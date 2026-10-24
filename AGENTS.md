@@ -32,6 +32,7 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - `evals/coding/` — coding eval set (`testdata/tasks`, hidden tests, independent `grade.sh`, `selftest.sh`) and runner `cmd/evalrun`. Run `./evals/coding/selftest.sh` after editing any task.
 - `research/` — general research reference: notebook (sources / verbatim evidence / claims), search (corpus, SearXNG), fetch, machine-checked report (`research.Check`). `presets.ResearchDefinition`, CLI `threads3 research`.
 - `evals/research/` — research eval (fictional-entity corpora, `grade` package, runner `cmd/researchrun`).
+- `server/` `GET /v1/usage?bucket=hour|day` adds `series` (contiguous UTC buckets: runs by outcome, tokens, active time); `serveapp` catalog entries accept `pricing {input_per_mtok, output_per_mtok, cache_read_per_mtok}` (USD) and `Env.PublicURL`.
 - `a2a/` — A2A 1.0 server (JSON-RPC binding, stdlib): Task↔run, contextId↔task; `serve --a2a`.
 - `trigger/` — cron/`@every` schedules + webhooks (`/v1/hooks/{id}`, hook-token auth); deterministic per-slot request ids.
 - `integrations/store/mysql/` — MySQL 8.4 prototype (go-sql-driver/mysql; utf8mb4_0900_bin, generated-column active-run index, clientFoundRows, GET_LOCK guard). `scripts/mysqltest.sh` (podman/docker) runs contract + runtime suites.

@@ -73,7 +73,7 @@ func TestMainHookAbortsStartup(t *testing.T) {
 func TestLoadModelCatalog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "catalog.json")
 	os.WriteFile(path, []byte(`[
-	  {"name":"nemo","provider":"openrouter","model":"nvidia/x:free","label":"Nemo (free)"},
+	  {"name":"nemo","provider":"openrouter","model":"nvidia/x:free","label":"Nemo (free)","pricing":{"input_per_mtok":0,"output_per_mtok":0,"cache_read_per_mtok":0}},
 	  {"name":"eyes","provider":"openrouter","model":"vision/y","vision":true},
 	  {"name":"noKey","provider":"anthropic","model":"claude-x"}
 	]`), 0o600)
@@ -85,6 +85,9 @@ func TestLoadModelCatalog(t *testing.T) {
 	if len(models) != 2 || models["nemo"] == nil || len(infos) != 2 ||
 		infos[0].Label != "Nemo (free)" || infos[0].Model != "nvidia/x:free" || infos[0].Vision || !infos[1].Vision {
 		t.Fatalf("models=%v infos=%+v", models, infos)
+	}
+	if infos[0].Pricing == nil || *infos[0].Pricing != (Pricing{}) || infos[1].Pricing != nil {
+		t.Fatalf("pricing: %+v %+v", infos[0].Pricing, infos[1].Pricing)
 	}
 	if len(warns) != 1 || !strings.Contains(warns[0], "noKey") {
 		t.Fatalf("warnings = %v", warns)

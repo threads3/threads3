@@ -59,6 +59,8 @@ type Env struct {
 	Log      *slog.Logger
 	// A2A reports whether the A2A binding was enabled by flags.
 	A2A bool
+	// PublicURL is the --public-url flag ("" when unset).
+	PublicURL string
 	// Banner lines are printed after the standard startup banner.
 	Banner []string
 	// OnClose callbacks run on shutdown, before the engine closes.
@@ -77,18 +79,28 @@ type ModelInfo struct {
 	Default  bool   `json:"default,omitempty"`
 	// Vision marks models that accept image input (set in the catalog file).
 	Vision bool `json:"vision,omitempty"`
+	// Pricing is the optional price list (USD per million tokens) used for cost estimates.
+	Pricing *Pricing `json:"pricing,omitempty"`
+}
+
+// Pricing is a model's price in USD per million tokens.
+type Pricing struct {
+	InputPerMTok     float64 `json:"input_per_mtok"`
+	OutputPerMTok    float64 `json:"output_per_mtok"`
+	CacheReadPerMTok float64 `json:"cache_read_per_mtok"`
 }
 
 // catalogEntry is one element of the --model-catalog JSON file. Keys are
 // never stored there: they come from the environment via
 // presets.ResolveProvider.
 type catalogEntry struct {
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	Model    string `json:"model"`
-	Label    string `json:"label"`
-	BaseURL  string `json:"base_url,omitempty"`
-	Vision   bool   `json:"vision,omitempty"`
+	Name     string   `json:"name"`
+	Provider string   `json:"provider"`
+	Model    string   `json:"model"`
+	Label    string   `json:"label"`
+	BaseURL  string   `json:"base_url,omitempty"`
+	Vision   bool     `json:"vision,omitempty"`
+	Pricing  *Pricing `json:"pricing,omitempty"`
 }
 
 // LoadModelCatalog reads a catalog file and builds its models. Entries
@@ -120,7 +132,7 @@ func LoadModelCatalog(path string, getenv func(string) string) (models map[strin
 		if label == "" {
 			label = e.Name
 		}
-		infos = append(infos, ModelInfo{Name: e.Name, Label: label, Provider: e.Provider, Model: spec.Model, Vision: e.Vision})
+		infos = append(infos, ModelInfo{Name: e.Name, Label: label, Provider: e.Provider, Model: spec.Model, Vision: e.Vision, Pricing: e.Pricing})
 	}
 	return models, infos, warnings, nil
 }
@@ -390,7 +402,7 @@ func MainWith(args []string, opts Options) error {
 		Workspace: ws, StateDir: sd, Addr: *addr,
 		ModelLabel: spec.Describe(), Store: storeDesc,
 		Model: mdl, Models: catalog, Client: cli, Triggers: trig,
-		Log: slog.Default(), A2A: *a2aOn,
+		Log: slog.Default(), A2A: *a2aOn, PublicURL: *publicURL,
 		Server: &server.Config{
 			Engine:      cli.Engine,
 			A2A:         a2aSrv,

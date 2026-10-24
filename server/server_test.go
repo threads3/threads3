@@ -1217,6 +1217,40 @@ func TestAgentSourceAndUsage(t *testing.T) {
 	if resp, _ := f.req("GET", "/v1/usage?since=yesterday", nil, f.auth()); resp.StatusCode != 400 {
 		t.Fatalf("bad since: %d", resp.StatusCode)
 	}
+	if resp, _ := f.req("GET", "/v1/usage?bucket=week", nil, f.auth()); resp.StatusCode != 400 {
+		t.Fatalf("bad bucket: %d", resp.StatusCode)
+	}
+	// without bucket the response is unchanged (no series)
+	if strings.Contains(string(b), `"series"`) {
+		t.Fatalf("series without bucket: %s", b)
+	}
+	// with a bucket the window is covered by contiguous buckets that sum to the totals
+	since := time.Now().UTC().Add(-3 * time.Hour).Format(time.RFC3339)
+	_, b = f.req("GET", "/v1/usage?bucket=hour&since="+since, nil, f.auth())
+	var h struct {
+		Series []struct {
+			Start     time.Time
+			Runs      int
+			Succeeded int
+		} `json:"series"`
+		Total struct{ Runs int } `json:"total"`
+	}
+	json.Unmarshal(b, &h)
+	runs, ok := 0, true
+	for i, p := range h.Series {
+		runs += p.Runs
+		if i > 0 && p.Start.Sub(h.Series[i-1].Start) != time.Hour {
+			ok = false
+		}
+	}
+	if len(h.Series) < 4 || len(h.Series) > 5 || !ok || runs != 1 || h.Total.Runs != 1 || h.Series[len(h.Series)-1].Succeeded+h.Series[len(h.Series)-2].Succeeded != 1 {
+		t.Fatalf("hour series: %s", b)
+	}
+	_, b = f.req("GET", "/v1/usage?bucket=day&since="+time.Now().UTC().Add(-7*24*time.Hour).Format(time.RFC3339), nil, f.auth())
+	json.Unmarshal(b, &h)
+	if len(h.Series) < 7 || len(h.Series) > 8 {
+		t.Fatalf("day series: %d", len(h.Series))
+	}
 }
 
 // TestExactPublicMountAndWriteError: an Exact public mount answers only
