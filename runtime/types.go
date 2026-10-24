@@ -301,6 +301,12 @@ type messageData struct {
 	MessageID  string `json:"message_id"`
 	Seq        int64  `json:"seq"`
 	StopReason string `json:"stop_reason,omitempty"`
+	// Timing and accounting of the model call that produced the message
+	// (additive; absent on events written before they existed).
+	Model      string        `json:"model,omitempty"`
+	StartedAt  string        `json:"started_at,omitempty"`
+	DurationMS int64         `json:"duration_ms,omitempty"`
+	Usage      *schema.Usage `json:"usage,omitempty"`
 }
 
 type toolData struct {
