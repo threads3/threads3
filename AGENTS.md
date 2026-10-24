@@ -14,7 +14,7 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - `tool/` — tool spec/call/result, registry, JSON-schema validation.
 - `policy/` — mode + rules → allow/ask/deny.
 - `agent/` — Definition + canonical digest.
-- `graph/` — durable workflow graphs: 7 node kinds, `{{key}}` templates, reducers, `Validate`/`Digest`. Must NOT import `runtime` (runtime imports graph).
+- `graph/` — durable workflow graphs: 7 node kinds (`Node.Model` per model node, validated against `Registry.Models`; `Cond` ops eq/ne/exists/truthy/falsy/contains/not_contains/starts_with/ends_with/gt/gte/lt/lte/empty/not_empty; parallel nests, branch steps replay/resume on recovery), `{{key}}` templates, reducers, `Validate`/`Digest`. Must NOT import `runtime` (runtime imports graph).
 - `instructions/` — project instruction loading (AGENTS.md chain, durable injection).
 - `skills/` — skill catalog (`*/SKILL.md` frontmatter, progressive loading via `skill` tool).
 - `memory/` — long-term memory: project entries in the store, user entries in `<configDir>/memories.json` (locked, atomic); `memory_write`/`memory_search`/`memory_delete` tools.

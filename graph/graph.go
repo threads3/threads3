@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -75,6 +76,9 @@ type Node struct {
 	// model: Schema non-empty requires JSON output validated against
 	// it (one retry with the error fed back).
 	Schema json.RawMessage `json:"schema,omitempty"`
+	// Model names a registered model for a model node; "" uses the run's
+	// model. Only valid on model nodes.
+	Model string `json:"model,omitempty"`
 	// tool: Tool is a registered tool; Input is a JSON template
 	// ({{key}} inside string values renders from state).
 	Tool  string          `json:"tool,omitempty"`
@@ -111,7 +115,8 @@ type Edge struct {
 // objects (e.g. "verdict.pass").
 type Cond struct {
 	Key string `json:"key"`
-	// Op: eq | ne | exists | truthy | falsy
+	// Op: eq | ne | exists | truthy | falsy | contains | not_contains |
+	// starts_with | ends_with | gt | gte | lt | lte | empty | not_empty
 	Op    string          `json:"op"`
 	Value json.RawMessage `json:"value,omitempty"`
 }
@@ -219,6 +224,102 @@ func (c *Cond) Eval(state map[string]json.RawMessage) bool {
 		return ok && truthy(v)
 	case "falsy":
 		return !ok || !truthy(v)
+	case "contains":
+		return ok && contains(v, c.Value)
+	case "not_contains":
+		return !(ok && contains(v, c.Value))
+	case "starts_with", "ends_with":
+		var s, operand string
+		if !ok || json.Unmarshal(v, &s) != nil || json.Unmarshal(c.Value, &operand) != nil {
+			return false
+		}
+		if c.Op == "starts_with" {
+			return strings.HasPrefix(s, operand)
+		}
+		return strings.HasSuffix(s, operand)
+	case "gt", "gte", "lt", "lte":
+		a, aok := number(v)
+		var b float64
+		if !ok || !aok || json.Unmarshal(c.Value, &b) != nil {
+			return false
+		}
+		switch c.Op {
+		case "gt":
+			return a > b
+		case "gte":
+			return a >= b
+		case "lt":
+			return a < b
+		}
+		return a <= b
+	case "empty":
+		return !ok || isEmpty(v)
+	case "not_empty":
+		return ok && !isEmpty(v)
+	}
+	return false
+}
+
+// contains: substring for a string value and operand; any element equal to
+// the operand for an array value; false otherwise.
+func contains(v, operand json.RawMessage) bool {
+	var x any
+	if json.Unmarshal(v, &x) != nil {
+		return false
+	}
+	switch t := x.(type) {
+	case string:
+		var op string
+		if json.Unmarshal(operand, &op) != nil {
+			return false
+		}
+		return strings.Contains(t, op)
+	case []any:
+		var op any
+		if json.Unmarshal(operand, &op) != nil {
+			return false
+		}
+		for _, e := range t {
+			if reflect.DeepEqual(e, op) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// number reads a JSON number, or a string holding one (LLM output often
+// quotes numbers).
+func number(v json.RawMessage) (float64, bool) {
+	var x any
+	if json.Unmarshal(v, &x) != nil {
+		return 0, false
+	}
+	switch t := x.(type) {
+	case float64:
+		return t, true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(t), 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// isEmpty: null, "", [] and {} (a missing key is handled by the caller).
+func isEmpty(v json.RawMessage) bool {
+	var x any
+	if json.Unmarshal(v, &x) != nil {
+		return false
+	}
+	switch t := x.(type) {
+	case nil:
+		return true
+	case string:
+		return t == ""
+	case []any:
+		return len(t) == 0
+	case map[string]any:
+		return len(t) == 0
 	}
 	return false
 }

@@ -192,7 +192,11 @@ func flattenResultText(res *tool.Result) string {
 // and when a schema is declared validates the JSON output (retrying
 // once with the error fed back). Usage folds into the run at commit.
 func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
-	m, err := e.resolveModel(run.Definition.Model)
+	modelName := run.Definition.Model
+	if n.Model != "" {
+		modelName = n.Model
+	}
+	m, err := e.resolveModel(modelName)
 	if err != nil {
 		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
 	}
