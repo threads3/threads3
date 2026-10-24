@@ -75,6 +75,8 @@ type ModelInfo struct {
 	Provider string `json:"provider"`
 	Model    string `json:"model"`
 	Default  bool   `json:"default,omitempty"`
+	// Vision marks models that accept image input (set in the catalog file).
+	Vision bool `json:"vision,omitempty"`
 }
 
 // catalogEntry is one element of the --model-catalog JSON file. Keys are
@@ -86,6 +88,7 @@ type catalogEntry struct {
 	Model    string `json:"model"`
 	Label    string `json:"label"`
 	BaseURL  string `json:"base_url,omitempty"`
+	Vision   bool   `json:"vision,omitempty"`
 }
 
 // LoadModelCatalog reads a catalog file and builds its models. Entries
@@ -117,7 +120,7 @@ func LoadModelCatalog(path string, getenv func(string) string) (models map[strin
 		if label == "" {
 			label = e.Name
 		}
-		infos = append(infos, ModelInfo{Name: e.Name, Label: label, Provider: e.Provider, Model: spec.Model})
+		infos = append(infos, ModelInfo{Name: e.Name, Label: label, Provider: e.Provider, Model: spec.Model, Vision: e.Vision})
 	}
 	return models, infos, warnings, nil
 }
@@ -285,6 +288,12 @@ func MainWith(args []string, opts Options) error {
 			fmt.Println("warning:", w)
 		}
 		extraModels = ms
+		// the default model inherits `vision` from a catalog entry for the same model
+		for _, in := range infos {
+			if in.Vision && in.Model == catalog[0].Model {
+				catalog[0].Vision = true
+			}
+		}
 		catalog = append(catalog, infos...)
 	}
 	lcfg := local.Config{

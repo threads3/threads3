@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -492,5 +493,40 @@ func TestHeadersAndToolChoice(t *testing.T) {
 	}
 	if !wire.Stream {
 		t.Fatal("stream flag missing")
+	}
+}
+
+func TestImageBlocksEncodeAsBase64OrURLSources(t *testing.T) {
+	var last []byte
+	srv := server(t, 200, textSSE, &last, nil)
+	c := clientFor(srv, nil)
+	gif := []byte("GIF89afake")
+	collect(t, c, &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockImage, MediaType: "image/gif", Data: gif},
+		{Type: schema.BlockImage, URL: "https://example.com/x.png"},
+		{Type: schema.BlockText, Text: "描述一下"},
+	}}}})
+	var wire struct {
+		Messages []struct {
+			Content []struct {
+				Type   string `json:"type"`
+				Source struct {
+					Type      string `json:"type"`
+					MediaType string `json:"media_type"`
+					Data      string `json:"data"`
+					URL       string `json:"url"`
+				} `json:"source"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(last, &wire); err != nil {
+		t.Fatal(err)
+	}
+	parts := wire.Messages[0].Content
+	if len(parts) != 3 || parts[0].Type != "image" || parts[0].Source.Type != "base64" || parts[0].Source.MediaType != "image/gif" || parts[0].Source.Data != base64.StdEncoding.EncodeToString(gif) {
+		t.Fatalf("base64 source: %+v", parts)
+	}
+	if parts[1].Source.Type != "url" || parts[1].Source.URL != "https://example.com/x.png" {
+		t.Fatalf("url source: %+v", parts[1])
 	}
 }

@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -283,5 +284,46 @@ data: {"type":"response.output_text.delta","output_index":0,"delta":"hi"}
 	_, err = model.Collect(st, nil)
 	if schema.CodeOf(err) != schema.CodeProviderUnavailable || !schema.IsRetryable(err) {
 		t.Fatalf("err = %v, want retryable provider_unavailable", err)
+	}
+}
+
+func TestResponsesImageBlocksEncodeAsInputImage(t *testing.T) {
+	srv := newRespServer(t, `
+event: response.completed
+data: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}}
+
+`)
+	c := respClient(srv)
+	jpg := []byte("\xff\xd8\xff\xe0fake")
+	st, err := c.Stream(context.Background(), &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockText, Text: "看图"},
+		{Type: schema.BlockImage, MediaType: "image/jpeg", Data: jpg},
+	}}}})
+	if err == nil {
+		model.Collect(st, nil)
+	}
+	if len(srv.Bodies) != 1 {
+		t.Fatalf("bodies: %d", len(srv.Bodies))
+	}
+	var wire struct {
+		Input []struct {
+			Type    string `json:"type"`
+			Role    string `json:"role"`
+			Content []struct {
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				ImageURL string `json:"image_url"`
+			} `json:"content"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(srv.Bodies[0], &wire); err != nil {
+		t.Fatal(err)
+	}
+	var parts = wire.Input[len(wire.Input)-1].Content
+	if len(parts) != 2 || parts[0].Type != "input_text" || parts[1].Type != "input_image" {
+		t.Fatalf("parts: %+v", parts)
+	}
+	if want := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(jpg); parts[1].ImageURL != want {
+		t.Fatalf("image_url: %q", parts[1].ImageURL)
 	}
 }
