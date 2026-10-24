@@ -15,6 +15,9 @@ type Registry struct {
 	Funcs  map[string]Func
 	Agents map[string]bool
 	Tools  map[string]bool
+	// Models names the registered models; nil skips the check of
+	// Node.Model.
+	Models map[string]bool
 }
 
 // Validate checks the definition statically: unknown targets,
@@ -77,6 +80,14 @@ func (g Graph) validateNode(name string, r Registry, stack map[string]bool) erro
 		return fmt.Errorf("node %q not defined", name)
 	}
 	ctx := "node " + name
+	if n.Model != "" {
+		if n.Kind != KindModel {
+			return fmt.Errorf("%s: model only applies to model nodes", ctx)
+		}
+		if r.Models != nil && !r.Models[n.Model] {
+			return fmt.Errorf("%s: unknown model %q", ctx, n.Model)
+		}
+	}
 	switch n.Kind {
 	case KindAgent:
 		if n.Agent != "" && n.Agent != "general" && !r.Agents[n.Agent] {
@@ -201,11 +212,25 @@ func (g Graph) validateNode(name string, r Registry, stack map[string]bool) erro
 		}
 		if e.When != nil {
 			switch e.When.Op {
-			case "eq", "ne":
+			case "eq", "ne", "contains", "not_contains", "starts_with", "ends_with", "gt", "gte", "lt", "lte":
 				if len(e.When.Value) == 0 {
 					return fmt.Errorf("%s: edge %d op %q requires value", ctx, i, e.When.Op)
 				}
-			case "exists", "truthy", "falsy":
+				var operand any
+				if err := json.Unmarshal(e.When.Value, &operand); err != nil {
+					return fmt.Errorf("%s: edge %d value is not valid JSON", ctx, i)
+				}
+				switch e.When.Op {
+				case "starts_with", "ends_with":
+					if _, ok := operand.(string); !ok {
+						return fmt.Errorf("%s: edge %d op %q needs a string value", ctx, i, e.When.Op)
+					}
+				case "gt", "gte", "lt", "lte":
+					if _, ok := operand.(float64); !ok {
+						return fmt.Errorf("%s: edge %d op %q needs a number value", ctx, i, e.When.Op)
+					}
+				}
+			case "exists", "truthy", "falsy", "empty", "not_empty":
 			default:
 				return fmt.Errorf("%s: edge %d has unknown op %q", ctx, i, e.When.Op)
 			}

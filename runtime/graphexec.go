@@ -296,8 +296,12 @@ func (e *Engine) graphRegistry() graph.Registry {
 		graphs[k] = g
 		graphs[g.Name] = g
 	}
+	models := map[string]bool{}
+	for name := range e.models {
+		models[name] = true
+	}
 	return graph.Registry{Graphs: graphs, Funcs: e.cfg.Funcs,
-		Agents: agents, Tools: tools}
+		Agents: agents, Tools: tools, Models: models}
 }
 
 // HasGraph reports whether a workflow graph is registered under name.
@@ -581,10 +585,15 @@ func (e *Engine) execGraphSeq(ctx context.Context, scope, runID string, g graph.
 		return "", errInfo(schema.CodeInternal, err.Error())
 	}
 	cur := g.Start
+	visits := map[string]int{}
 	for cur != "" {
 		n := g.Nodes[cur]
 		pfx := stepKey(branch, cur)
-		iter := stepCount(steps, pfx+"#") + 1
+		// The iteration is this chain's own visit count, so a re-run after a
+		// crash replays recorded steps (succeeded), resumes running/waiting
+		// ones and only then creates new ones.
+		visits[cur]++
+		iter := visits[cur]
 		if max := nodeMaxVisits(n); iter > max {
 			return "", errInfo(schema.CodeBudgetExhausted,
 				fmt.Sprintf("node %s exceeded max visits", cur))
@@ -624,6 +633,11 @@ func (e *Engine) execGraphSeq(ctx context.Context, scope, runID string, g graph.
 			return oc.park, nil
 		}
 		if oc.err != nil {
+			if e.ctx.Err() != nil || ctx.Err() != nil {
+				// shutting down or cancelled: leave the step running so a
+				// reopened engine resumes it instead of finding it failed
+				return "", oc.err
+			}
 			e.failGraphStep(scope, runID, run, step, oc.err)
 			return "", oc.err
 		}

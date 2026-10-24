@@ -877,6 +877,14 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 		return err
 	}
 
+	// A graph run that ends leaves no step running or waiting: whatever was
+	// in flight (or parked on an interrupt) is closed as cancelled.
+	if run.Definition.Graph != "" {
+		if err := e.closeGraphStepsTx(ctx, tx, *run, outcome); err != nil {
+			return err
+		}
+	}
+
 	if outcome == store.RunSucceeded {
 		if _, err := e.claimEnqueueTx(ctx, tx, run.Scope, run.TaskID, nil); err != nil {
 			return err
@@ -1017,4 +1025,35 @@ func hasMemoryTool(tools []string) bool {
 		}
 	}
 	return false
+}
+
+// closeGraphStepsTx marks every step of a finished graph run that is still
+// running or waiting (top level and nested) as cancelled and emits the same
+// per-step event a completed step does, so watchers update.
+func (e *Engine) closeGraphStepsTx(ctx context.Context, tx store.Tx, run store.RunRecord, outcome string) error {
+	steps, err := tx.Graph().ListSteps(ctx, run.Scope, run.ID)
+	if err != nil {
+		return err
+	}
+	reason := "run ended"
+	if outcome == store.RunCancelled {
+		reason = "run cancelled"
+	}
+	fin := e.now()
+	for i := range steps {
+		st := steps[i]
+		if st.Status != store.GraphStepRunning && st.Status != store.GraphStepWaiting {
+			continue
+		}
+		st.Status = store.GraphStepCancelled
+		st.Error = reason
+		st.FinishedAt = &fin
+		if err := tx.Graph().UpdateStep(ctx, &st); err != nil {
+			return err
+		}
+		e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
+			Node: st.Node, StepKey: st.StepKey, Branch: st.Branch,
+			Status: store.GraphStepCancelled, Error: reason})
+	}
+	return nil
 }

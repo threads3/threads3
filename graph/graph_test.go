@@ -330,3 +330,163 @@ func TestFuncSignature(t *testing.T) {
 		t.Fatalf("%s %v", out, err)
 	}
 }
+
+func TestDigestOfExistingGraphIsUnchanged(t *testing.T) {
+	g := New("wf", "1").State("input", ReducerLast).State("plan", ReducerLast).State("log", ReducerAppend).
+		Model("plan", "Plan {{input}}", "plan", json.RawMessage(`{"type":"object"}`), Edge{To: "act", When: &Cond{Key: "plan.ok", Op: "truthy"}}, Edge{To: END}).
+		Tool("act", "echo", json.RawMessage(`{"text":"{{plan}}"}`), "log").
+		Agent("ask", "general", "do {{plan}}", "log").MaxVisits("ask", 3).
+		StartFrom("plan").OutputKey("log").Build()
+	// computed on the code before Node.Model and the extra Cond ops existed
+	if got := g.Digest(); got != "4ed8fc6aaa3402c9c3c99d01e9e0a17fe6d4e3c08eedf7739a6d6bfc34e75b96" {
+		t.Fatalf("digest of an existing graph changed: %s", got)
+	}
+	n := g.Nodes["plan"]
+	n.Model = "m"
+	g.Nodes["plan"] = n
+	if g.Digest() == "4ed8fc6aaa3402c9c3c99d01e9e0a17fe6d4e3c08eedf7739a6d6bfc34e75b96" {
+		t.Fatal("a node model must change the digest")
+	}
+}
+
+func TestNodeModelValidation(t *testing.T) {
+	base := func() Graph {
+		return New("v", "1").State("input", "").State("o", "").Model("m", "x {{input}}", "o", nil).StartFrom("m").OutputKey("o").Build()
+	}
+	set := func(g Graph, node, model string) Graph {
+		n := g.Nodes[node]
+		n.Model = model
+		g.Nodes[node] = n
+		return g
+	}
+	reg := Registry{Models: map[string]bool{"second": true}, Tools: map[string]bool{"t": true}}
+	if err := Validate(set(base(), "m", "second"), reg); err != nil {
+		t.Fatal(err)
+	}
+	if err := Validate(set(base(), "m", "ghost"), reg); err == nil || !strings.Contains(err.Error(), "unknown model") {
+		t.Fatalf("unregistered model: %v", err)
+	}
+	if err := Validate(set(base(), "m", "ghost"), Registry{}); err != nil {
+		t.Fatalf("a nil Models set skips the check: %v", err)
+	}
+	tool := New("v", "1").State("input", "").State("o", "").Tool("t", "t", json.RawMessage(`{"a":"{{input}}"}`), "o").StartFrom("t").OutputKey("o").Build()
+	if err := Validate(set(tool, "t", "second"), reg); err == nil || !strings.Contains(err.Error(), "model only applies to model nodes") {
+		t.Fatalf("model on a tool node: %v", err)
+	}
+}
+
+func TestNewCondOps(t *testing.T) {
+	st := map[string]json.RawMessage{
+		"s": json.RawMessage(`"Hello, World"`), "n": json.RawMessage(`7`), "q": json.RawMessage(`" 3.5 "`), "bad": json.RawMessage(`"abc"`),
+		"arr": json.RawMessage(`["a",2,{"k":1}]`), "obj": json.RawMessage(`{"deep":{"v":"xyz","n":"12"}}`),
+		"es": json.RawMessage(`""`), "ea": json.RawMessage(`[]`), "eo": json.RawMessage(`{}`), "nul": json.RawMessage(`null`),
+		"zero": json.RawMessage(`0`), "f": json.RawMessage(`false`), "t": json.RawMessage(`true`),
+	}
+	c := func(key, op, val string) *Cond {
+		cd := &Cond{Key: key, Op: op}
+		if val != "" {
+			cd.Value = json.RawMessage(val)
+		}
+		return cd
+	}
+	tests := []struct {
+		name string
+		cond *Cond
+		want bool
+	}{
+		{"contains substring", c("s", "contains", `"World"`), true},
+		{"contains case sensitive", c("s", "contains", `"world"`), false},
+		{"contains non-string operand", c("s", "contains", `1`), false},
+		{"contains in array: string", c("arr", "contains", `"a"`), true},
+		{"contains in array: number", c("arr", "contains", `2`), true},
+		{"contains in array: object", c("arr", "contains", `{"k":1}`), true},
+		{"contains in array: absent", c("arr", "contains", `"zz"`), false},
+		{"contains on a number", c("n", "contains", `7`), false},
+		{"contains missing", c("missing", "contains", `"x"`), false},
+		{"contains dotted", c("obj.deep.v", "contains", `"y"`), true},
+		{"not_contains present", c("s", "not_contains", `"World"`), false},
+		{"not_contains absent", c("s", "not_contains", `"zzz"`), true},
+		{"not_contains missing key", c("missing", "not_contains", `"x"`), true},
+		{"not_contains on a number", c("n", "not_contains", `7`), true},
+		{"starts_with", c("s", "starts_with", `"Hello"`), true},
+		{"starts_with no", c("s", "starts_with", `"World"`), false},
+		{"starts_with non-string value", c("n", "starts_with", `"7"`), false},
+		{"starts_with missing", c("missing", "starts_with", `"x"`), false},
+		{"ends_with", c("s", "ends_with", `"World"`), true},
+		{"ends_with no", c("s", "ends_with", `"Hello"`), false},
+		{"ends_with dotted", c("obj.deep.v", "ends_with", `"z"`), true},
+		{"gt number", c("n", "gt", `6`), true},
+		{"gt equal", c("n", "gt", `7`), false},
+		{"gte equal", c("n", "gte", `7`), true},
+		{"lt", c("n", "lt", `8`), true},
+		{"lt equal", c("n", "lt", `7`), false},
+		{"lte equal", c("n", "lte", `7`), true},
+		{"numeric string, trimmed", c("q", "gt", `3`), true},
+		{"numeric string lt", c("q", "lt", `3.5`), false},
+		{"numeric string lte", c("q", "lte", `3.5`), true},
+		{"dotted numeric string", c("obj.deep.n", "gte", `12`), true},
+		{"non numeric string", c("bad", "gt", `0`), false},
+		{"non numeric string lt", c("bad", "lt", `100`), false},
+		{"array is not a number", c("arr", "gt", `0`), false},
+		{"bool is not a number", c("t", "gt", `0`), false},
+		{"missing number", c("missing", "lt", `5`), false},
+		{"empty: missing", c("missing", "empty", ``), true},
+		{"empty: null", c("nul", "empty", ``), true},
+		{"empty: empty string", c("es", "empty", ``), true},
+		{"empty: empty array", c("ea", "empty", ``), true},
+		{"empty: empty object", c("eo", "empty", ``), true},
+		{"empty: zero is not empty", c("zero", "empty", ``), false},
+		{"empty: false is not empty", c("f", "empty", ``), false},
+		{"empty: text", c("s", "empty", ``), false},
+		{"empty: array with items", c("arr", "empty", ``), false},
+		{"not_empty: text", c("s", "not_empty", ``), true},
+		{"not_empty: missing", c("missing", "not_empty", ``), false},
+		{"not_empty: empty string", c("es", "not_empty", ``), false},
+		{"not_empty: zero", c("zero", "not_empty", ``), true},
+		{"not_empty: object", c("obj", "not_empty", ``), true},
+		{"existing ops unchanged: eq", c("s", "eq", `"Hello, World"`), true},
+		{"existing ops unchanged: truthy on empty string", c("es", "truthy", ``), false},
+		{"unknown op", c("s", "matches", `"x"`), false},
+	}
+	for _, tc := range tests {
+		if got := tc.cond.Eval(st); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestNewCondOpsValidation(t *testing.T) {
+	mk := func(op, val string) Graph {
+		g := New("v", "1").State("input", "").State("o", "").Compute("a", "f", "o").Compute("b", "f", "o").StartFrom("a").OutputKey("o").Build()
+		n := g.Nodes["a"]
+		w := &Cond{Key: "input", Op: op}
+		if val != "" {
+			w.Value = json.RawMessage(val)
+		}
+		n.Next = []Edge{{To: "b", When: w}}
+		g.Nodes["a"] = n
+		return g
+	}
+	reg := Registry{Funcs: map[string]Func{"f": nil}}
+	ok := []struct{ op, val string }{
+		{"contains", `"x"`}, {"contains", `1`}, {"not_contains", `"x"`}, {"starts_with", `"x"`}, {"ends_with", `"x"`},
+		{"gt", `1`}, {"gte", `1.5`}, {"lt", `-2`}, {"lte", `0`}, {"empty", ``}, {"not_empty", ``}, {"eq", `1`}, {"ne", `"a"`},
+	}
+	for _, c := range ok {
+		if err := Validate(mk(c.op, c.val), reg); err != nil {
+			t.Errorf("%s %s rejected: %v", c.op, c.val, err)
+		}
+	}
+	bad := []struct{ op, val, want string }{
+		{"contains", ``, "requires value"}, {"not_contains", ``, "requires value"}, {"starts_with", ``, "requires value"}, {"gt", ``, "requires value"},
+		{"starts_with", `1`, "needs a string"}, {"ends_with", `true`, "needs a string"},
+		{"gt", `"3"`, "needs a number"}, {"gte", `null`, "needs a number"}, {"lt", `[1]`, "needs a number"}, {"lte", `"x"`, "needs a number"},
+		{"matches", `"x"`, "unknown op"}, {"contains", `{bad`, "not valid JSON"},
+	}
+	for _, c := range bad {
+		err := Validate(mk(c.op, c.val), reg)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s %q: err = %v, want %q", c.op, c.val, err, c.want)
+		}
+	}
+}
