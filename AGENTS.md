@@ -23,7 +23,7 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - `integrations/store/sqlite/` — modernc.org/sqlite backend (WAL, single writer, `BEGIN IMMEDIATE`).
 - `integrations/store/postgres/` — pgx/v5 backend (READ COMMITTED, tx-retry on 40001/40P01, advisory-lock coordinator guard).
 - `scripts/pgtest.sh` — throwaway PG 17 cluster + `THREADS3_PG_DSN` test run (runtime suite swaps stores via `testStore`).
-- `runtime/` — engine: scheduler, turn loop, approvals, steer/enqueue, watch, recovery, sub-agents (`task`), skill loading, background-process leases (`procs.go`), human reconciliation of unknown-effect calls (`reconcile.go`), memory tools, graph execution (`graphexec.go`/`graphnodes.go` — shares the `dispatchCall` pipeline with agent turns).
+- `runtime/` — engine (`message.completed` events carry `model`, `started_at`, `duration_ms`, `usage` of the model call): scheduler, turn loop, approvals, steer/enqueue, watch, recovery, sub-agents (`task`), skill loading, background-process leases (`procs.go`), human reconciliation of unknown-effect calls (`reconcile.go`), memory tools, graph execution (`graphexec.go`/`graphnodes.go` — shares the `dispatchCall` pipeline with agent turns).
 - `tools/coding/` — built-in tools: read/write/edit_file, list_dir, glob, grep, bash (incl. `run_in_background`), todo_write. Runtime-provided tools `task`/`skill`/`bash_output`/`kill_process`/`read_blob` are registered by the engine.
 - `local/` — `local.Open`: flock + SQLite + engine in one call.
 - `cmd/threads3` — CLI; `cookbook/` — runnable examples.

@@ -778,6 +778,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	}
 
 	var msg *schema.Message
+	callStart := e.now()
 	streamErr := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
 		st, err := m.Stream(ctx, req)
 		if err != nil {
@@ -855,7 +856,11 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			Scope: scope, TaskID: cur.TaskID, RunID: runID,
 			Type: schema.EventMessageCompleted,
 			Data: eventData(messageData{MessageID: msg.ID, Seq: seq,
-				StopReason: msg.StopReason}),
+				StopReason: msg.StopReason,
+				Model:      m.Info().Provider + "/" + m.Info().Model,
+				StartedAt:  callStart.UTC().Format(time.RFC3339Nano),
+				DurationMS: e.now().Sub(callStart).Milliseconds(),
+				Usage:      msg.Usage}),
 		})
 
 		// Fold usage into the run; Known is sticky-false once any call
