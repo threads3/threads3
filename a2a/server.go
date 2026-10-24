@@ -382,7 +382,9 @@ func toTask(v runtime.RunView, historyLength *int) *Task {
 	for _, mr := range v.Messages {
 		var b strings.Builder
 		for _, blk := range mr.Message.Content {
-			if blk.Type == schema.BlockText {
+			// only the user's and the agent's own text: engine-injected context
+			// (instructions, memories, knowledge) is not conversation
+			if blk.Type == schema.BlockText && !injectedContext(blk.Text) {
 				b.WriteString(blk.Text)
 			}
 		}
@@ -590,4 +592,16 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, id json.RawMessa
 			}
 		}
 	}
+}
+
+// injectedContext reports whether a user text block was injected by the
+// engine (project instructions, memories, knowledge) rather than written by
+// the caller.
+func injectedContext(text string) bool {
+	for _, p := range []string{"<project_instructions", "<memories", "<knowledge"} {
+		if strings.HasPrefix(text, p) {
+			return true
+		}
+	}
+	return false
 }

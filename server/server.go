@@ -879,16 +879,70 @@ func (s *srv) getUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		since = t
 	}
+	var step time.Duration
+	switch r.URL.Query().Get("bucket") {
+	case "":
+	case "hour":
+		step = time.Hour
+	case "day":
+		step = 24 * time.Hour
+	default:
+		s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput, "bucket must be hour or day"))
+		return
+	}
 	runs, err := s.cfg.Engine.ListRuns(r.Context(), cap)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
+	}
+	var series []usageBucket
+	var seriesStart time.Time
+	if step > 0 {
+		now := time.Now().UTC()
+		seriesStart = since.UTC().Truncate(step)
+		if since.IsZero() {
+			seriesStart = now
+			for _, run := range runs {
+				if run.CreatedAt.Before(seriesStart) {
+					seriesStart = run.CreatedAt.UTC()
+				}
+			}
+			seriesStart = seriesStart.Truncate(step)
+		}
+		n := int(now.Sub(seriesStart)/step) + 1
+		if n > 1000 {
+			seriesStart = now.Truncate(step).Add(-999 * step)
+			n = 1000
+		}
+		series = make([]usageBucket, n)
+		for i := range series {
+			series[i].Start = seriesStart.Add(time.Duration(i) * step)
+		}
 	}
 	rows := map[[2]string]*usageRow{}
 	total := usageRow{Agent: "*", Model: "*", ByStatus: map[string]int{}}
 	for _, run := range runs {
 		if !since.IsZero() && run.CreatedAt.Before(since) {
 			continue
+		}
+		if step > 0 {
+			if i := int(run.CreatedAt.UTC().Sub(seriesStart) / step); i >= 0 && i < len(series) {
+				b := &series[i]
+				b.Runs++
+				switch run.Status {
+				case "succeeded":
+					b.Succeeded++
+				case "failed":
+					b.Failed++
+				case "cancelled":
+					b.Cancelled++
+				}
+				b.InputTokens += run.Usage.InputTokens
+				b.OutputTokens += run.Usage.OutputTokens
+				b.CacheReadTokens += run.Usage.CacheReadTokens
+				b.ReasoningTokens += run.Usage.ReasoningTokens
+				b.ActiveTimeMS += run.ActiveTime.Milliseconds()
+			}
 		}
 		key := [2]string{run.Definition.Name, run.Definition.Model}
 		row := rows[key]
@@ -914,6 +968,23 @@ func (s *srv) getUsage(w http.ResponseWriter, r *http.Request) {
 		out = append(out, *row)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Runs > out[j].Runs })
-	s.writeJSON(w, r, http.StatusOK, map[string]any{
-		"rows": out, "total": total, "truncated": len(runs) == cap})
+	resp := map[string]any{"rows": out, "total": total, "truncated": len(runs) == cap}
+	if step > 0 {
+		resp["series"] = series
+	}
+	s.writeJSON(w, r, http.StatusOK, resp)
+}
+
+// usageBucket is one point of the usage time series.
+type usageBucket struct {
+	Start           time.Time `json:"start"`
+	Runs            int       `json:"runs"`
+	Succeeded       int       `json:"succeeded"`
+	Failed          int       `json:"failed"`
+	Cancelled       int       `json:"cancelled"`
+	InputTokens     int64     `json:"input_tokens"`
+	OutputTokens    int64     `json:"output_tokens"`
+	CacheReadTokens int64     `json:"cache_read_tokens"`
+	ReasoningTokens int64     `json:"reasoning_tokens"`
+	ActiveTimeMS    int64     `json:"active_time_ms"`
 }
