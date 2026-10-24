@@ -81,6 +81,9 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 // text blocks so they persist with the messages and reproduce on every
 // subsequent model call.
 func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID string, def agent.Definition, input []schema.Block, parentRunID, parentCallID string) (store.RunRecord, error) {
+	if _, err := e.checkWorkdir(def.Workdir); err != nil {
+		return store.RunRecord{}, err
+	}
 	now := e.now()
 	def = def.Normalize()
 	// read_blob is automatically available on every tool-bearing
@@ -302,6 +305,11 @@ func (e *Engine) Enqueue(ctx context.Context, in EnqueueInput) (RunRef, error) {
 	scope := ScopeOf(ctx)
 	if len(in.Content) == 0 {
 		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "enqueue: empty content")
+	}
+	if in.Definition != nil {
+		if _, err := e.checkWorkdir(in.Definition.Workdir); err != nil {
+			return RunRef{}, err
+		}
 	}
 	inputID := in.InputID
 	if inputID == "" {
@@ -660,9 +668,23 @@ func (e *Engine) ResolveOperation(ctx context.Context, res Resolution) (store.Re
 				schema.CodeCapabilityMissing,
 				"tool %s cannot requery its outcome", call.Name)
 		}
+		wd := e.workdir
+		var runDef agent.Definition
+		if rerr := e.readTx(ctx, func(tx store.Tx) error {
+			run, err := tx.Runs().Get(ctx, scope, call.RunID)
+			runDef = run.Definition
+			return err
+		}); rerr != nil {
+			return store.ReconciliationRecord{}, rerr
+		}
+		if w, werr := e.runWorkdir(runDef); werr != nil {
+			return store.ReconciliationRecord{}, schema.Errorf(schema.CodeStateConflict, "workdir unavailable: %v", werr)
+		} else {
+			wd = w
+		}
 		r, known, err := rt.Reconcile(ctx, tool.Call{
 			Scope: scope, RunID: call.RunID, CallID: call.CallID,
-			Input: call.Input, Workdir: e.workdir,
+			Input: call.Input, Workdir: wd,
 		})
 		if err != nil {
 			return store.ReconciliationRecord{}, err

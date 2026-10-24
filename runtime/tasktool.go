@@ -230,8 +230,9 @@ func (e *Engine) childDefinition(scope, name string, parent agent.Definition) (a
 	if child.Thinking == nil {
 		child.Thinking = parent.Thinking
 	}
-	// A child acts on the same machine as its parent.
+	// A child acts on the same machine and in the same directory as its parent.
 	child.Environment = parent.Environment
+	child.Workdir = parent.Workdir
 	return child, nil
 }
 
@@ -279,6 +280,7 @@ func (e *Engine) allowlistedChild(scope, name string, parent agent.Definition) (
 		child.Thinking = parent.Thinking
 	}
 	child.Environment = parent.Environment
+	child.Workdir = parent.Workdir
 	return child, nil
 }
 

@@ -64,6 +64,10 @@ type Definition struct {
 	// Extensions carries opaque, namespaced configuration for layers
 	// above the runtime (e.g. a platform); the runtime never interprets it.
 	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+	// Workdir is the absolute directory this run's tools and sandbox work in;
+	// "" selects the engine workdir. It must lie strictly inside one of
+	// runtime.Config.WorkdirRoots. Sub-agents always inherit the parent's.
+	Workdir string `json:"workdir,omitempty"`
 }
 
 // Normalize returns a copy of d with defaults applied: the legacy
@@ -104,6 +108,7 @@ func (d Definition) Digest() string {
 		// fields identical to earlier releases.
 		SubAgents  []string                   `json:"sub_agents,omitempty"`
 		Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+		Workdir    string                     `json:"workdir,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -119,6 +124,7 @@ func (d Definition) Digest() string {
 		Environment:     n.Environment,
 		SubAgents:       sortedCopy(n.SubAgents),
 		Extensions:      n.Extensions,
+		Workdir:         n.Workdir,
 	}
 	// json.Marshal on a struct is deterministic; map keys sort lexically.
 	b, _ := json.Marshal(canonical)

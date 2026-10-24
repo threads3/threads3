@@ -570,11 +570,15 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 			return nil
 		})
 	}
+	workdir, werr := e.runWorkdir(def)
+	if werr != nil && def.Environment == "" {
+		return errResult("workdir unavailable: " + werr.Error()), store.CallFailed
+	}
 	var sb *sandbox.Spec
 	if def.Sandbox != "" && def.Sandbox != sandbox.ModeNone {
 		sb = &sandbox.Spec{
 			Mode:      def.Sandbox,
-			Workspace: e.workdir,
+			Workspace: workdir,
 			// The state directory is denied even when it sits under the
 			// workspace (it does by default).
 			WritableRoots: e.cfg.SandboxRoots,
@@ -594,7 +598,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		AttemptID:      call.CallID + "/" + strconv.Itoa(attempt),
 		IdempotencyKey: call.CallID,
 		Input:          call.Input,
-		Workdir:        e.workdir,
+		Workdir:        workdir,
 		Emit:           emit,
 	}
 	if e.procs != nil {

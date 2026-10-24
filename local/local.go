@@ -53,6 +53,8 @@ type Config struct {
 	// SandboxRoots are extra writable paths granted to workspace-write
 	// sandboxes (the CLI adds GOCACHE and the user cache dir).
 	SandboxRoots []string
+	// WorkdirRoots bounds per-run agent.Definition.Workdir (see runtime.Config).
+	WorkdirRoots []string
 	// Store overrides the default SQLite store (e.g. Postgres for
 	// `threads3 serve --store postgres`). When set, the state-dir flock
 	// is skipped and Guard should carry the coordinator lock.
@@ -214,7 +216,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Store: st, Models: models, DefaultModel: "default",
 		Tools: reg, Workdir: ws, Logger: cfg.Logger,
 		Blobs:    blob.Open(filepath.Join(stateDir, "blobs")),
-		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots,
+		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots, WorkdirRoots: cfg.WorkdirRoots,
 		Guard:          cfg.Guard,
 		SubAgents:      cfg.SubAgents,
 		SubAgentSource: cfg.SubAgentSource,
