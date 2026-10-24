@@ -1,0 +1,572 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+)
+
+// --- interrupt --------------------------------------------------------------
+
+// parkInterrupt moves a running interrupt step to waiting, parks the
+// run waiting(input) and emits graph.interrupted. Providing a value via
+// ProvideInput marks the step succeeded and re-queues the run.
+func (e *Engine) parkInterrupt(scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+	prompt := n.Prompt
+	if len(graph.TemplateKeys(prompt)) > 0 {
+		if r, err := graph.RenderString(prompt, state); err == nil {
+			prompt = r
+		}
+	}
+	err := e.transactRetry(context.Background(), func() {}, func(tx store.Tx) error {
+		fresh, err := tx.Runs().Get(context.Background(), scope, runID)
+		if err != nil {
+			return err
+		}
+		s, err := tx.Graph().GetStep(context.Background(), scope, runID, step.StepKey)
+		if err != nil {
+			return err
+		}
+		if s.Status == store.GraphStepSucceeded {
+			return nil // input landed concurrently
+		}
+		s.Status = store.GraphStepWaiting
+		if err := tx.Graph().UpdateStep(context.Background(), &s); err != nil {
+			return err
+		}
+		e.appendEventTx(tx, &schema.Event{
+			Scope: scope, TaskID: fresh.TaskID, RunID: runID,
+			Type: schema.EventGraphInterrupted,
+			Data: eventData(graphInterruptedData{
+				Node: step.Node, StepKey: step.StepKey, Prompt: prompt}),
+		})
+		e.setStatusTx(tx, &fresh, store.RunWaiting, store.WaitInput,
+			"graph interrupt "+step.Node)
+		fresh.UpdatedAt = e.now()
+		return tx.Runs().Update(context.Background(), &fresh, fresh.Version)
+	})
+	if err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+	}
+	step.Status = store.GraphStepWaiting
+	return nodeOutcome{park: store.WaitInput}
+}
+
+// ProvideInput supplies a value to a waiting interrupt node: the step
+// records the value as its output and the run re-queues so the graph
+// executor folds it into state and continues.
+func (e *Engine) ProvideInput(ctx context.Context, runID, node string, value json.RawMessage) error {
+	scope := ScopeOf(ctx)
+	var taskID string
+	err := e.transactRetry(ctx, func() {}, func(tx store.Tx) error {
+		run, err := tx.Runs().Get(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		if run.Status != store.RunWaiting || run.WaitReason != store.WaitInput {
+			return schema.Errorf(schema.CodeStateConflict,
+				"run %s is not waiting for graph input", runID)
+		}
+		steps, err := tx.Graph().ListSteps(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		var match *store.GraphStepRecord
+		for i := range steps {
+			s := &steps[i]
+			if s.Node == node && s.Status == store.GraphStepWaiting {
+				if match != nil {
+					return schema.Errorf(schema.CodeInvalidInput,
+						"multiple interrupt steps wait on node %q", node)
+				}
+				match = s
+			}
+		}
+		if match == nil {
+			return schema.Errorf(schema.CodeNotFound,
+				"no interrupt step waiting on node %q", node)
+		}
+		fin := e.now()
+		match.Status = store.GraphStepSucceeded
+		match.Output = value
+		match.FinishedAt = &fin
+		if err := tx.Graph().UpdateStep(ctx, match); err != nil {
+			return err
+		}
+		taskID = run.TaskID
+		run.OwnerEpoch = 0
+		e.setStatusTx(tx, &run, store.RunQueued, "", "graph input provided")
+		run.UpdatedAt = e.now()
+		return tx.Runs().Update(ctx, &run, run.Version)
+	})
+	if err != nil {
+		return err
+	}
+	_ = taskID
+	e.publishRunEvents(scope, runID)
+	e.notify()
+	return nil
+}
+
+// --- tool -------------------------------------------------------------------
+
+// nestedToolCall renders the node's input template and drives the call
+// through dispatchCall — the same policy → approval → dispatch →
+// execute → save pipeline as agent turns. The call's turn is the
+// negative step seq so graph calls are distinguishable from agent turns.
+func (e *Engine) nestedToolCall(ctx context.Context, scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+	var input json.RawMessage
+	if step.CallID == "" {
+		var err error
+		input, err = graph.RenderJSON(n.Input, state)
+		if err != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
+		}
+	}
+	call, park, err := e.dispatchCall(ctx, scope, runID, step, n.Tool, input, int(-step.Seq))
+	if err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+	}
+	if park != "" {
+		return nodeOutcome{park: park}
+	}
+	switch call.Status {
+	case store.CallSucceeded:
+		return nodeOutcome{out: graphToolOutput(call.Result)}
+	case store.CallDenied, store.CallFailed, store.CallCancelled:
+		msg := "tool call " + call.Status
+		if call.Result != nil {
+			msg = flattenResultText(call.Result)
+		}
+		return nodeOutcome{err: errInfo(schema.CodeInvalidOutput, msg)}
+	}
+	return nodeOutcome{err: errInfo(schema.CodeInternal,
+		"tool call settled with status "+call.Status)}
+}
+
+// graphToolOutput flattens a tool result to a node output: a single
+// text block carrying JSON keeps its raw value; otherwise the joined
+// text is wrapped as a JSON string.
+func graphToolOutput(res *tool.Result) json.RawMessage {
+	if res == nil {
+		return nil
+	}
+	text := flattenResultText(res)
+	var v any
+	if json.Unmarshal([]byte(text), &v) == nil {
+		b, _ := json.Marshal(v)
+		return b
+	}
+	b, _ := json.Marshal(text)
+	return b
+}
+
+func flattenResultText(res *tool.Result) string {
+	var b strings.Builder
+	for _, blk := range res.Content {
+		if blk.Type == schema.BlockText {
+			if b.Len() > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(blk.Text)
+		}
+	}
+	return b.String()
+}
+
+// --- model ------------------------------------------------------------------
+
+// execGraphModelAt renders the prompt, makes one no-tools model call,
+// and when a schema is declared validates the JSON output (retrying
+// once with the error fed back). Usage folds into the run at commit.
+func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+	m, err := e.resolveModel(run.Definition.Model)
+	if err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
+	}
+	prompt, err := graph.RenderString(n.Prompt, state)
+	if err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
+	}
+	var sch *jsonschema.Schema
+	if len(n.Schema) > 0 {
+		var cerr error
+		sch, cerr = compileGraphSchema(n.Schema)
+		if cerr != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInvalidInput,
+				"node schema: "+cerr.Error())}
+		}
+		prompt += "\n\nRespond with a single JSON value that validates " +
+			"against this JSON Schema (no prose, no code fences):\n" +
+			string(n.Schema)
+	}
+	var usage *schema.Usage
+	callModel := func(userText string) (*schema.Message, error) {
+		req := &model.Request{
+			Messages: []schema.Message{{
+				ID:   "graph-" + step.StepKey,
+				Role: schema.RoleUser,
+				Content: []schema.Block{{Type: schema.BlockText,
+					Text: userText}},
+				CreatedAt: e.now(),
+			}},
+			ToolChoice:      "none", // graph model nodes never use tools
+			MaxOutputTokens: run.Definition.MaxOutputTokens,
+		}
+		st, err := m.Stream(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		msg, err := model.Collect(st, nil)
+		if err == nil && msg != nil && msg.Usage != nil {
+			if usage == nil {
+				usage = &schema.Usage{Known: true}
+			}
+			usage.InputTokens += msg.Usage.InputTokens
+			usage.OutputTokens += msg.Usage.OutputTokens
+			usage.CacheReadTokens += msg.Usage.CacheReadTokens
+			usage.CacheWriteTokens += msg.Usage.CacheWriteTokens
+			usage.ReasoningTokens += msg.Usage.ReasoningTokens
+			usage.Known = usage.Known && msg.Usage.Known
+		}
+		return msg, err
+	}
+	info := m.Info()
+	oc := nodeOutcome{model: info.Provider + "/" + info.Model}
+	msg, err := callModel(prompt)
+	if err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeProviderUnavailable, err.Error())}
+	}
+	oc.usage = usage
+	text := messageText(msg)
+	if sch == nil {
+		oc.out = graphModelOutput(text)
+		return oc
+	}
+	for attempt := 0; ; attempt++ {
+		v, verr := validateGraphJSON(sch, text)
+		if verr == nil {
+			b, _ := json.Marshal(v)
+			oc.out = b
+			return oc
+		}
+		if attempt >= 1 {
+			return nodeOutcome{usage: oc.usage, model: oc.model,
+				err: errInfo(schema.CodeInvalidOutput,
+					"model output failed schema validation: "+verr.Error())}
+		}
+		msg, err = callModel(prompt + "\n\nThe previous output failed " +
+			"schema validation: " + verr.Error() +
+			"\nRespond again with only the JSON value.")
+		if err != nil {
+			return nodeOutcome{usage: oc.usage, model: oc.model,
+				err: errInfo(schema.CodeProviderUnavailable, err.Error())}
+		}
+		if msg != nil && msg.Usage != nil && usage != nil {
+			usage.InputTokens += msg.Usage.InputTokens
+			usage.OutputTokens += msg.Usage.OutputTokens
+		}
+		text = messageText(msg)
+	}
+}
+
+// graphModelOutput keeps parseable JSON as a raw value; plain text is
+// wrapped as a JSON string.
+func graphModelOutput(text string) json.RawMessage {
+	trimmed := strings.TrimSpace(text)
+	var v any
+	if json.Unmarshal([]byte(trimmed), &v) == nil {
+		b, _ := json.Marshal(v)
+		return b
+	}
+	b, _ := json.Marshal(text)
+	return b
+}
+
+func messageText(m *schema.Message) string {
+	if m == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, blk := range m.Content {
+		if blk.Type == schema.BlockText {
+			b.WriteString(blk.Text)
+		}
+	}
+	return b.String()
+}
+
+var graphSchemaCache sync.Map // raw schema -> *jsonschema.Schema
+
+func compileGraphSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
+	key := string(raw)
+	if v, ok := graphSchemaCache.Load(key); ok {
+		return v.(*jsonschema.Schema), nil
+	}
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	c := jsonschema.NewCompiler()
+	const url = "https://threads3.invalid/graph-node-schema.json"
+	if err := c.AddResource(url, doc); err != nil {
+		return nil, err
+	}
+	sch, err := c.Compile(url)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := graphSchemaCache.LoadOrStore(key, sch)
+	return actual.(*jsonschema.Schema), nil
+}
+
+func validateGraphJSON(sch *jsonschema.Schema, text string) (any, error) {
+	doc, err := jsonschema.UnmarshalJSON(strings.NewReader(text))
+	if err != nil {
+		return nil, fmt.Errorf("output is not valid JSON: %w", err)
+	}
+	if err := sch.Validate(doc); err != nil {
+		return nil, err
+	}
+	var v any
+	if err := json.Unmarshal([]byte(text), &v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+// --- agent ------------------------------------------------------------------
+
+// execGraphAgentAt submits a child run for the named agent. The child
+// request id "graph:<run_id>:<step_key>" makes recovery idempotent:
+// re-dispatch attaches to the same child via request dedup.
+func (e *Engine) execGraphAgentAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+	if step.ChildRunID == "" {
+		prompt, err := graph.RenderString(n.Prompt, state)
+		if err != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
+		}
+		name := n.Agent
+		if name == "" {
+			name = "general"
+		}
+		depth, err := e.runDepth(scope, runID)
+		if err != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+		}
+		if depth+1 > e.cfg.MaxSubagentDepth {
+			return nodeOutcome{err: errInfo(schema.CodeBudgetExhausted,
+				fmt.Sprintf("sub-agent depth limit %d reached", e.cfg.MaxSubagentDepth))}
+		}
+		child, err := e.childDefinition(scope, name, run.Definition)
+		if err != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
+		}
+		child.Graph = "" // graph agent nodes spawn agent runs
+		requestID := "graph:" + runID + ":" + step.StepKey
+		sum := sha256.Sum256([]byte(requestID))
+		ref, err := e.Submit(WithScope(context.Background(), scope), SubmitRequest{
+			RequestID:  requestID,
+			TaskID:     "task_" + hex.EncodeToString(sum[:])[:16],
+			Definition: child, Input: TextInput(prompt),
+			ParentRunID: runID, ParentCallID: step.StepKey,
+		})
+		if err != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+		}
+		step.ChildRunID = ref.RunID
+		if err := e.transact(context.Background(), func(tx store.Tx) error {
+			return tx.Graph().UpdateStep(context.Background(), step)
+		}); err != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+		}
+		e.appendToolEvent(scope, runID, run.TaskID, schema.EventChildStarted,
+			childStartedData{CallID: step.StepKey, ChildRunID: ref.RunID,
+				ChildTaskID: ref.TaskID, Agent: name,
+				Description: "graph node " + step.Node})
+	}
+	view, err := e.WaitTerminal(ctx, step.ChildRunID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nodeOutcome{park: "cancel"} // resume decides
+		}
+		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+	}
+	e.appendToolEvent(scope, runID, run.TaskID, schema.EventChildCompleted,
+		childCompletedData{CallID: step.StepKey, ChildRunID: step.ChildRunID,
+			Status: view.Record.Status})
+	if view.Record.Status != store.RunSucceeded {
+		msg := "sub-agent ended with status " + view.Record.Status
+		if view.Record.Error != nil {
+			msg += ": " + view.Record.Error.Message
+		}
+		return nodeOutcome{err: errInfo(schema.CodeInternal, msg)}
+	}
+	result := view.Record.Result
+	if result == "" {
+		result = "(sub-agent finished without a final message)"
+	}
+	b, _ := json.Marshal(result)
+	return nodeOutcome{out: b}
+}
+
+// appendToolEvent persists one engine event outside the step tx.
+func (e *Engine) appendToolEvent(scope, runID, taskID, typ string, data any) {
+	_ = e.transact(context.Background(), func(tx store.Tx) error {
+		e.appendEventTx(tx, &schema.Event{
+			Scope: scope, TaskID: taskID, RunID: runID,
+			Type: typ, Data: eventData(data),
+		})
+		return nil
+	})
+}
+
+// --- parallel / subgraph ----------------------------------------------------
+
+// execGraphParallelAt runs each branch graph concurrently (≤4) inside
+// its own "p:<node>:<i>" branch prefix on a copy of the parent state.
+// Completed branch outputs merge into the parent state keys named by
+// each branch graph's Output field (Validate requires a non-last
+// reducer when branches collide).
+func (e *Engine) execGraphParallelAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
+	type branchResult struct {
+		out  json.RawMessage
+		park string
+		err  *store.ErrorInfo
+	}
+	results := make([]branchResult, len(n.Branches))
+	sem := make(chan struct{}, 4) // at most four branches run at once
+	var wg sync.WaitGroup
+	for i, bname := range n.Branches {
+		wg.Add(1)
+		go func(i int, bname string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			bg, err := e.graphByName(bname)
+			if err != nil {
+				results[i].err = errInfo(schema.CodeInternal, err.Error())
+				return
+			}
+			branch := stepKey(step.Branch, fmt.Sprintf("p:%s:%d", step.Node, i))
+			bstate := copyState(state)
+			park, einfo := e.execGraphSeq(ctx, scope, runID, bg, bstate, branch, depth+1)
+			if einfo != nil {
+				results[i].err = einfo
+				return
+			}
+			if park != "" {
+				results[i].park = park
+				return
+			}
+			if v, ok := bstate[bg.Output]; ok {
+				results[i].out = v
+			}
+		}(i, bname)
+	}
+	wg.Wait()
+	park := ""
+	// The node output is one {key: value} map per branch, in branch
+	// order; the commit folds each through the key's reducer so
+	// colliding keys merge instead of overwriting.
+	folds := make([]map[string]json.RawMessage, 0, len(results))
+	for i, r := range results {
+		if r.err != nil {
+			return nodeOutcome{err: r.err}
+		}
+		if r.park != "" {
+			park = r.park
+		}
+		if r.out != nil {
+			bg, _ := e.graphByName(n.Branches[i])
+			folds = append(folds, map[string]json.RawMessage{bg.Output: r.out})
+		}
+	}
+	if park != "" {
+		return nodeOutcome{park: park}
+	}
+	b, _ := json.Marshal(folds)
+	return nodeOutcome{out: b}
+}
+
+// execGraphSubgraphAt runs another graph inside "s:<node>" with a
+// state initialized from InMap; at END, OutMap entries fold child
+// values back into the mapped parent keys.
+func (e *Engine) execGraphSubgraphAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
+	sg, err := e.graphByName(n.Graph)
+	if err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+	}
+	child := map[string]json.RawMessage{}
+	for pk, ck := range n.InMap {
+		if v, ok := graph.Get(state, pk); ok {
+			child[ck] = v
+		}
+	}
+	// Record the child init for replay observability.
+	if len(step.Input) == 0 {
+		if b, merr := json.Marshal(child); merr == nil {
+			step.Input = b
+			_ = e.transact(context.Background(), func(tx store.Tx) error {
+				return tx.Graph().UpdateStep(context.Background(), step)
+			})
+		}
+	}
+	branch := stepKey(step.Branch, "s:"+step.Node)
+	park, einfo := e.execGraphSeq(ctx, scope, runID, sg, child, branch, depth+1)
+	if einfo != nil {
+		return nodeOutcome{err: einfo}
+	}
+	if park != "" {
+		return nodeOutcome{park: park}
+	}
+	folds := map[string]json.RawMessage{}
+	for ck, pk := range n.OutMap {
+		if v, ok := child[ck]; ok {
+			folds[pk] = v
+		}
+	}
+	b, _ := json.Marshal(folds)
+	return nodeOutcome{out: b}
+}
+
+// --- usage ------------------------------------------------------------------
+
+// foldGraphUsage adds a nested model node's usage to the run and
+// records the manifest (kind=graph).
+func (e *Engine) foldGraphUsage(scope, runID string, stepSeq int64, modelName string, u *schema.Usage) {
+	_ = e.transactRetry(context.Background(), func() {}, func(tx store.Tx) error {
+		run, err := tx.Runs().Get(context.Background(), scope, runID)
+		if err != nil {
+			return err
+		}
+		run.Usage.InputTokens += u.InputTokens
+		run.Usage.OutputTokens += u.OutputTokens
+		run.Usage.CacheReadTokens += u.CacheReadTokens
+		run.Usage.CacheWriteTokens += u.CacheWriteTokens
+		run.Usage.ReasoningTokens += u.ReasoningTokens
+		run.Usage.Known = run.Usage.Known && u.Known
+		run.UpdatedAt = e.now()
+		if err := tx.Runs().Update(context.Background(), &run, run.Version); err != nil {
+			return err
+		}
+		return tx.Manifests().Insert(context.Background(), &store.ManifestRecord{
+			Scope: scope, RunID: runID, Turn: int(-stepSeq), Kind: "graph",
+			Model: modelName, ActualInputTokens: u.InputTokens,
+			StrategyVersion: compactStrategyVersion,
+			CreatedAt:       e.now(),
+		})
+	})
+}

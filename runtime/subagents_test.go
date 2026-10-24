@@ -1,0 +1,173 @@
+package runtime_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/memory"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+)
+
+func collabEngine(t *testing.T, rm model.Model, src func(scope, name string) (agent.Definition, bool), tools ...tool.Tool) *runtime.Engine {
+	t.Helper()
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": rm},
+		Tools:  regWith(t, tools...), Workdir: t.TempDir(), Retry: fastRetry(),
+		SubAgentSource: src,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return e
+}
+
+// TestSubAgentAllowlist: with SubAgents set, `task` only spawns listed
+// names; the listed collaborator comes from SubAgentSource and keeps its
+// own tool set (no intersection with the parent) while sandbox and
+// policy still only tighten.
+func TestSubAgentAllowlist(t *testing.T) {
+	probe := funcTool("probe", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		return tool.TextResult("probed", false), nil
+	})
+	rm := &routingModel{fn: func(req *model.Request) model.Stream {
+		switch lastUserText(req) {
+		case "go":
+			return &oneShot{msg: toolMsg("t-bad", "task", json.RawMessage(
+				`{"description":"ask the stranger agent","prompt":"x","agent":"stranger"}`))}
+		case "probed":
+			return text("collab done")
+		case "kid":
+			return &oneShot{msg: toolMsg("p1", "probe", json.RawMessage(`{}`))}
+		}
+		// after the rejected task call the parent delegates to the allowed agent
+		for _, m := range req.Messages {
+			for _, b := range m.Content {
+				if b.Type == schema.BlockToolResult && b.ToolCallID == "t-ok" {
+					return text("parent done")
+				}
+			}
+		}
+		for _, m := range req.Messages {
+			for _, b := range m.Content {
+				if b.Type == schema.BlockToolResult && b.ToolCallID == "t-bad" {
+					for _, c := range b.Content {
+						if strings.Contains(c.Text, "not allowed") {
+							return &oneShot{msg: toolMsg("t-ok", "task", json.RawMessage(
+								`{"description":"ask the helper agent","prompt":"kid","agent":"helper"}`))}
+						}
+					}
+				}
+			}
+		}
+		return text("parent done")
+	}}
+	src := func(scope, name string) (agent.Definition, bool) {
+		if name != "helper" {
+			return agent.Definition{}, false
+		}
+		return agent.Definition{Name: "helper", Instructions: "h", Tools: []string{"probe"},
+			Sandbox: sandbox.ModeNone, Policy: policy.Config{Mode: policy.ModeFullAuto}}, true
+	}
+	e := collabEngine(t, rm, src, probe)
+	parent := agent.Definition{Name: "boss", Instructions: "b", Tools: []string{"task"}, Model: "fake",
+		SubAgents: []string{"helper"}, Sandbox: sandbox.ModeReadOnly,
+		Policy: policy.Config{Mode: policy.ModeAutoEdit}}
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: parent, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	var rejected bool
+	for _, c := range v.Calls {
+		if c.CallID == "t-bad" && c.Result != nil && c.Result.IsError &&
+			strings.Contains(c.Result.Content[0].Text, "not allowed") {
+			rejected = true
+		}
+	}
+	if !rejected {
+		t.Fatalf("task for a name outside the allowlist was not rejected: %+v", v.Calls)
+	}
+	if len(v.Children) != 1 || v.Children[0].AgentName != "helper" && v.Children[0].Status != store.RunSucceeded {
+		t.Fatalf("children = %+v", v.Children)
+	}
+	cv, _ := e.Get(context.Background(), v.Children[0].RunID)
+	d := cv.Record.Definition
+	if len(d.Tools) != 1 || d.Tools[0] != "probe" {
+		t.Fatalf("collaborator tools = %v, want its own [probe] (not intersected with the parent)", d.Tools)
+	}
+	if d.Sandbox != sandbox.ModeReadOnly || d.Policy.Mode != policy.ModeAutoEdit {
+		t.Fatalf("child sandbox/policy = %s/%s, want tightened to parent's", d.Sandbox, d.Policy.Mode)
+	}
+}
+
+// TestSubAgentGeneralNeedsAllowlist: general is only available when the
+// allowlist names it.
+func TestSubAgentGeneralNeedsAllowlist(t *testing.T) {
+	rm := &routingModel{fn: func(req *model.Request) model.Stream {
+		if lastUserText(req) == "go" {
+			return &oneShot{msg: toolMsg("g1", "task", json.RawMessage(
+				`{"description":"do some general work","prompt":"x"}`))}
+		}
+		return text("done")
+	}}
+	e := collabEngine(t, rm, nil)
+	parent := agent.Definition{Name: "boss", Instructions: "b", Tools: []string{"task"}, Model: "fake",
+		SubAgents: []string{"helper"}, Policy: policy.Config{Mode: policy.ModeFullAuto}}
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: parent, Input: runtime.TextInput("go")})
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if len(v.Children) != 0 || v.Calls[0].Result == nil || !v.Calls[0].Result.IsError {
+		t.Fatalf("general spawned outside the allowlist: children=%d call=%+v", len(v.Children), v.Calls[0])
+	}
+}
+
+// TestMemoryInjectionRequiresMemoryTool: a definition without any
+// memory_* tool never receives the <memories> block.
+func TestMemoryInjectionRequiresMemoryTool(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	mem := memory.NewProjectStore(st, "local")
+	if _, err := mem.Add(ctx, memory.Entry{Kind: memory.KindProject, Content: "secret preference"}); err != nil {
+		t.Fatal(err)
+	}
+	rm := &routingModel{fn: func(req *model.Request) model.Stream { return text("ok") }}
+	e, err := runtime.New(ctx, runtime.Config{
+		Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": rm},
+		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: fastRetry(), Memory: mem,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	run := func(def agent.Definition) string {
+		ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("hi")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+		v, _ := e.Get(ctx, ref.RunID)
+		var b strings.Builder
+		for _, bl := range v.Messages[0].Message.Content {
+			b.WriteString(bl.Text)
+		}
+		return b.String()
+	}
+	if got := run(autoDef()); strings.Contains(got, "secret preference") {
+		t.Fatalf("memory injected without memory tools: %q", got)
+	}
+	if got := run(memDef()); !strings.Contains(got, "secret preference") {
+		t.Fatalf("memory not injected with memory tools: %q", got)
+	}
+}

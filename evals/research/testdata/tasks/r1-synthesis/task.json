@@ -1,0 +1,2 @@
+{"id":"r1-synthesis","category":"synthesis","question":"How deep is Lake Mirren, which province is it in, and who first surveyed it?","max_turns":40,"timeout_sec":900,
+ "expect":{"must_mention":["312","Varda","Brandt"]}}

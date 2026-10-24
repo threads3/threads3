@@ -1,0 +1,1 @@
+{"id":"02-implement-median","category":"feature","split":"dev","prompt":"Implement the Median function in stats.go according to its doc comment. Add tests for it and make sure `go test ./...` passes.","timeout_sec":600,"max_turns":30,"protected":[]}

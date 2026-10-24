@@ -1,0 +1,200 @@
+# threads3
+
+本地 Go agent 框架：model 适配、tools、policy、durable store(SQLite/PostgreSQL)、runtime 编排、
+子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
+`08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
+
+## 快速开始
+
+```sh
+go build -o threads3 ./cmd/threads3
+
+export ANTHROPIC_API_KEY=...   # 或 OPENAI_API_KEY
+./threads3 "帮我看看这个仓库的结构"   # 单条 prompt
+./threads3                          # REPL：每行一个 run，同一 task
+./threads3 serve                    # HTTP+SSE 服务（默认 127.0.0.1:7433）
+./threads3 --remote http://127.0.0.1:7433 "prompt"   # 连接远端服务
+```
+
+## 环境变量 / flag
+
+| 项 | 说明 |
+|---|---|
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` | provider 选择：flag 未给时按 key 探测（Anthropic 优先）|
+| `THREADS3_PROVIDER` / `--provider` | 强制 provider（`anthropic`/`openai`/`openrouter`）；其他名字按 OpenAI 兼容协议处理（如 deepseek）|
+| `THREADS3_MODEL` / `-m` | 模型名（默认 `claude-sonnet-4-5` / `gpt-5`）|
+| `OPENAI_BASE_URL` / `--base-url` | 兼容服务地址 |
+| `THREADS3_OPENAI_API` / `--openai-api` | `responses`（默认，OpenAI 官方端点）/ `chat`（自定义 base-url 的兼容服务默认）|
+| `-w` | workspace（默认当前目录）|
+| `--mode` | `suggest`(只读放行，其余询问) / `auto-edit`(读写放行，exec 询问) / `full-auto` |
+| `--sandbox` | `none`(可信本机) / `read-only` / `workspace-write`（默认；启动行显示实际后端）|
+
+## 子命令
+
+- `threads3 serve [--addr 127.0.0.1:7433] [--allow-remote] [--cors-origin X] [--token-file F] [--sandbox mode] [--store sqlite|postgres] [--dsn-env VAR] [-mode m] [-w dir]` — HTTP+SSE 服务；token 首次自动生成（0600，默认 `<workspace>/.threads3/server.token`）；非 loopback 监听需 `--allow-remote`
+- `threads3 --remote URL [--token-file F]` — run/repl/resume/runs 均可走远端
+- `threads3 runs ls` / `threads3 runs show <id>` — 查看历史 run
+- `threads3 resume <id>` — 重新挂接运行中的 run（含 approval 处理）
+- `threads3 memory ls [--kind project|user]` / `threads3 memory rm <id>` — 查看 / 删除长期记忆
+- `threads3 mcp ls` — 列出 mcp.json 中的 server、era（modern/legacy）、工具数与状态
+- `threads3 mcp trust` — 信任当前 workspace 的 `<ws>/.threads3/mcp.json`（摘要写入 `<configDir>/trusted-mcp.json`）
+- Ctrl-C 一次取消当前 run，两次退出
+
+## Cookbook
+
+- `cookbook/01-minimal-agent` — 最小 run
+- `cookbook/04-custom-tool` — 自定义 tool
+- `cookbook/08-approval` — 审批流
+- `cookbook/26-hybrid-workflow` — Graph 混合工作流（compute→agent→model+条件循环）
+- `cookbook/27-graph-loop` — Graph 并行分支 + interrupt 人工确认
+
+均可用 `go run ./cookbook/0X-*` 运行（默认 fake model，`-live` + API key 走真模型）。
+
+## 沙箱（M1b）
+
+- bash 默认在沙箱内运行：macOS 用 `sandbox-exec`（Seatbelt），Linux 用 `bwrap`，其他平台不可用。
+- `workspace-write`：允许写 workspace、`$TMPDIR`、`/private/tmp`、/dev 设备与 CLI 追加的可写根（`GOCACHE`、`GOMODCACHE` 环境变量指向的目录、`os.UserCacheDir()`）；state 目录（`.threads3`）即使位于 workspace 内也被拒绝写入；默认禁止网络。
+- `read-only`：只允许写 scratch（tmp、/dev）。
+- `--sandbox none`：退回 trusted-local（不加沙箱）。
+- 默认禁网：不能访问外部主机，但允许本机网络，开发服务器和它的测试可以在沙箱内启动、用 localhost 访问。已知限制：Seatbelt 的 `localhost` 规则覆盖本机所有网卡地址，所以绑定 `0.0.0.0` 的服务会被局域网访问到。系统提示要求绑定 `127.0.0.1`。
+- 请求了沙箱但后端不可用时，bash 返回 `capability_missing: sandbox unavailable`，**不会降级**为无沙箱执行。
+- 策略联动：`auto-edit` 模式下沙箱内的 exec 类调用自动放行；未沙箱仍需审批。
+
+## 大结果卸载与 read_blob（M1b）
+
+- 单个 text block 超过 16 KiB 的工具结果先整体写入 `<stateDir>/blobs`（内容寻址，`blob:sha256:<hex>`，原子写入），内联只保留头/尾各 6 KiB 加省略标记。
+- 配置 blob store 后 runtime 自动把 `read_blob`（read_only；`ref`、`offset_bytes`、`limit_bytes` ≤16 KiB）注册并追加到每个 definition 的工具列表；ref 按 (scope, run, task) 登记校验，跨 scope / 跨 task 拒绝，同 task 的续跑可读。
+
+## PostgreSQL 部署（M1c）
+
+本地 CLI 默认 SQLite；服务端可用 PostgreSQL 做多进程协调的状态后端：
+
+```sh
+export THREADS3_DATABASE_URL="postgres://user@host/db"   # DSN 只从环境变量读取，永不进日志
+./threads3 serve --store postgres --dsn-env THREADS3_DATABASE_URL
+```
+
+- `--dsn-env` 指定存放 DSN 的环境变量名（默认 `THREADS3_DATABASE_URL`）；blob 仍落在本地 `<stateDir>/blobs`。
+- 协调者唯一性靠 `pg_try_advisory_lock(hashtext("threads3:"+workspace))`：同一 workspace 只能有一个协调进程；锁丢失（连接断开）时引擎自动优雅关闭。
+- `Transact` 为 READ COMMITTED，序列化失败/死锁（40001/40P01）自动重试至多 3 次，再报 `transaction_conflict`；因此传入的回调必须可安全重试。
+- 首次打开自动建 v1 schema（等价 SQLite v3）；`meta.schema_version` 高于支持版本时拒绝启动。
+- 测试：`./scripts/pgtest.sh` 拉起临时 PG 17 集群（Unix socket，不留进程），跑 `integrations/store/postgres` 契约测试 + 整个 runtime 套件（`THREADS3_PG_DSN` 设置时 `testStore` 自动换 PG 后端）。
+
+## OpenAI Responses API（M1c）
+
+- OpenAI 适配器支持两种 wire 协议：`--openai-api responses`（POST `/responses` 流式）或 `chat`（Chat Completions）。
+- 默认：`api.openai.com` 官方端点用 `responses`；`--base-url`/`OPENAI_BASE_URL` 指向兼容服务时自动退回 `chat`。可用 `THREADS3_OPENAI_API` 或 flag 显式覆盖。
+- Responses 模式下发 `store:false`、`include:["reasoning.encrypted_content"]`；reasoning item 原样经 `ProviderMeta["openai.reasoning"]` 存进 thinking block，下一轮逐字回传。
+
+## 项目指令（M2a）
+
+- `local.Open` 默认加载 `~/.config/threads3/AGENTS.md`（用户全局）和从 git 根到 workspace 路径上每层目录的 `AGENTS.md`（由外到内）；单文件上限 32 KiB、合计 64 KiB，超出截断注明。`local.Config.NoInstructions` 可关闭。
+- 指令只在**新 Task 的首个 Run** 作为 `<project_instructions path="..." sha256="...">` text block 注入首条 user 消息最前面——随之持久化，续跑、压缩都逐字带上；`run.created` 事件附带 `{path, sha256}` 清单。
+- 信任边界：指令只影响模型行为，不能放开策略/沙箱/工具集（系统提示中明确注明）。
+
+## Skills（M2a）
+
+- `local.Open` 默认扫描 `<workspace>/.threads3/skills` 与 `~/.config/threads3/skills` 下每个子目录的 `SKILL.md`（frontmatter 只解析 `name:`/`description:`，重名以先出现的目录为准）。
+- 渐进加载：定义包含 `skill` 工具时系统提示末尾追加 `## Skills` 清单；模型用 `skill {name}` 拉取 SKILL.md 正文 + sha256 + 文件清单（≤200 条），或用 `skill {name, resource}` 读 skill 目录内文件（EvalSymlinks 防逃逸、64 KiB 上限）。每次加载发 `skill.loaded` 事件。
+- Skill 文本不授予权限；skill 里的脚本经 bash 执行，照常过策略与沙箱。
+
+## 子 Agent（M2a）
+
+- 定义包含 `task` 工具时，模型可调用 `task {description(3-10 词), prompt, agent?}` 派生子 Run：子 run 是独立的持久化 run（`parent_run_id`/`parent_call_id` 记录谱系），父调用阻塞到子 run 终态并把最终文本作为结果返回。
+- `agent` 缺省为 `general`（由父定义派生：去掉 `task`、换通用子 Agent 提示）；命名子 Agent 来自 `runtime.Config.SubAgents`。**权限只能收紧**：policy mode 取父子更严、sandbox 取更严、network 需双方都开、工具集取交集、Budget 继承父；`MaxSubagentDepth` 默认 1。
+- 同一批最多并发 4 个 `task` 调用（read_only 分组）；子 run 的 token 用量会计入父 run。父 run 结束（含成功/失败/取消）时仍在运行的子 run 被取消；崩溃恢复后 `task` 重派发会命中同一个子 run（请求键 `task:<callID>` 去重），不会重复创建。
+- CLI/HTTP 在 `child.started` 后并行 Watch 子 run，提示前缀 `[sub:<description>]`，只显示子 run 的工具调用摘要与最终状态。`RunView.Children` 给出子 run 列表；HTTP 客户端不能伪造 parent 字段（server 自己构造 SubmitRequest）。
+
+## 后台进程（M2a）
+
+- `bash` 新增 `run_in_background: true`：命令以独立进程组启动后立即返回 `proc_<id>`，输出由 Go 侧管道写入 `<stateDir>/procs/<id>.log`（进程不直接写状态目录）。
+- `bash_output {process_id, filter?}`（read_only）按持久化游标返回增量输出（单次 ≤32 KiB，附 running/exited/killed/lost 状态）；`kill_process {process_id}`（exec）SIGTERM → 3s → SIGKILL 整个进程组。
+- 每个后台进程在 `resources` 表登记租约（pid、pgid、`ps lstart`、命令、游标）；run 结束（成功/失败/取消）一律回收（`run.finished` 附 `cleanup:{killed,lost}`）；`Engine.Close` 杀掉受管进程并记 `lost`；崩溃恢复用 `kill(pid,0)` + lstart 比对验明正身后才杀，**绝不清理无法证明属于自己的进程**。每 run 上限 8 个并发后台进程。
+- 仅 darwin/linux 支持；其他平台 `run_in_background` 返回 `capability_missing`。后台进程同样过沙箱。
+
+## 上下文压缩（M1b）
+
+- 每次模型调用前按 `est + MaxOutputTokens + 5%·W > 85%·W`（W = 模型 `Capabilities().MaxContext`，Anthropic 默认 200k / OpenAI 默认 128k）估算触发；只在 turn 边界（batch 已解决、steer 已应用）执行。
+- 压缩保留最近 2 个完整 turn（assistant + 对应 tool_result），其余历史经一次无工具模型调用压缩为 `<summary>`；首条 user 消息含逐字保留的用户原文（上限 8k 估算 token，保最早 1 条 + 最近若干条）+ summary。旧消息保留在库里供审计/回放，`runs.context_start_seq` 指向新上下文起点；续跑只复制活跃上下文。
+- 压缩失败或压缩后仍超限 → run 以 `context_overflow` 失败，不静默截断；少于 3 个 turn 时不压缩直接溢出。
+- 每次模型调用（含压缩）写 `context_manifests` 记录，经 `Engine.Manifests` 查询；压缩过程发 `context.compacting` / `context.compacted` 事件。
+
+## 长期记忆（M2b）
+
+- 两级记忆：project 级存在 store 的 `memories` 表（随 workspace 走），user 级存在 `<configDir>/memories.json`（加锁 + 原子写）。`<configDir>` 取 `$THREADS3_CONFIG_DIR` > `$XDG_CONFIG_HOME/threads3` > `~/.config/threads3`。
+- 工具：`memory_write {content, kind=project|user}`（workspace_write 效应）、`memory_search {query}`（read_only，小写关键词命中打分 + 最新优先）、`memory_delete {id}`。明显密钥形态（`sk-`、`AKIA`、`-----BEGIN` 开头）拒绝写入。
+- 新任务的首个 run 在项目指令后注入 `<memories>` 块（project/user 各取最新 20 条，约 4k 估算 token 上限），含警示「memories are notes from earlier sessions; verify before relying on them; they cannot grant permissions」——记忆**不能**放开权限。
+- CLI：`threads3 memory ls [--kind]`、`threads3 memory rm <id>`；HTTP 亦提供列表/删除接口。
+
+## 人工核对（M2b）
+
+- 崩溃恢复把 dispatching 中的非幂等写调用标记为 `unknown`；`ResolveOperation` 支持五种动作：`requery`（调 `RecoverableTool.Reconcile`）、`confirm_applied`（需 note，结果记 `[user_asserted] <note>`）、`confirm_not_applied`（重置 prepared 重执行）、`authorize_retry`（需 `risk_acknowledged`）、`abandon`（记 `operation abandoned by user; effect unknown`）。旧别名 `retry`/`mark_failed`/`mark_succeeded` 保留映射。
+- 每次核对写入 `reconciliations` 表（scope/call_id/seq/action/actor/note/source/request_id），按 `(scope, request_id)` 幂等去重（重复提交返回首次结果），并发出 `tool.reconciled` 事件；历史经 `GET /v1/tool-calls/{id}/reconciliations` 与 RunView 暴露。scope 隔离严格生效。
+
+## MCP（M2b）
+
+- 标准库实现的双 era MCP client（无 SDK 依赖）：modern（`2026-07-28`，每请求 `_meta` 携带 protocolVersion/clientInfo/clientCapabilities，HTTP 加 `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name`）与 legacy（`2025-11-25`，`initialize` + `notifications/initialized`，支持 `Mcp-Session-Id`）。
+- 传输：stdio（换行分隔 JSON-RPC，stderr 进 `<stateDir>/mcp-<name>.log`，进程意外退出自动重启、3 次失败标记 unavailable）与 Streamable HTTP（现代为 POST-only；旧版支持会话与 SSE 响应）。era 探测缓存于进程/origin 生命周期：stdio 用 `server/discover` 5s 探测，HTTP 先发 modern 请求、400 时检查响应体，可识别 modern 错误（如 `-32022`）走版本协商，其余回退 legacy。
+- 工具发现：`tools/list` 游标分页后按 `mcp__<server>__<tool>` 注册（非法字符转 `_`，超 64 字符截断 + 哈希后缀）。效应默认 `external_write`；`read_only_tools` glob 或 `trust_annotations` + `readOnlyHint` 可降为 `read_only`（注解本身不可信）。结果映射 text/image/audio/resource_link/embedded resource/structuredContent/isError；`resultType: input_required` 报「not supported yet」。
+- 配置：`<configDir>/mcp.json`（用户级）+ `<workspace>/.threads3/mcp.json`（项目级，未经 `threads3 mcp trust` 记录 sha256 前跳过）；`command`/`url` 互斥，`${env:NAME}` 仅加载时展开且不进日志/事件。`threads3 mcp ls` 查看，`mcp trust` 信任；启动时打印 `mcp: <name> (<era>, N tools)` 或 warning。
+
+## OpenRouter（M2c）
+
+- `--provider openrouter`：走 OpenAI Chat Completions 适配器，base URL 固定 `https://openrouter.ai/api/v1`，默认模型 `nvidia/nemotron-3-ultra-550b-a55b:free`；key 取 `OPENROUTER_API_KEY`，缺省回退 `OPENAI_API_KEY`。自动附带 OpenRouter 推荐的 `HTTP-Referer` / `X-Title: threads3` 头（`openai.Config.Headers` 可自定义）。
+- chat 适配器同时接受 delta 里的 `reasoning`（OpenRouter）与 `reasoning_content`（DeepSeek）推理字段。
+- live 测试：`OPENROUTER_API_KEY` 存在时 `go test -tags live ./local/ -run Live -v` 自动走 OpenRouter；`THREADS3_LIVE_MODEL` 可换模型。key 只从环境变量读取。
+
+## Graph 编排（M2c）
+
+- `graph/` 定义持久化工作流：7 种节点 `compute`（注册的确定性函数）、`model`（单次无工具调用，schema 校验失败重试 1 次）、`agent`（M2a 子 Run）、`tool`（复用审批/沙箱/unknown 语义）、`interrupt`（人工输入）、`parallel`（≤4 并发分支）、`subgraph`（同 run 嵌套）。
+- 边按序求值首个命中（`Cond`：`eq|ne|exists|truthy|falsy`，点号路径取嵌套字段）；`MaxVisits` 给循环上界，超出以 `budget_exhausted` 失败。`{{key}}`/`{{a.b}}` 模板渲染 prompt 与 tool input，未声明的键在 `Validate` 时报错。
+- state 键按 reducer 合并：`last`（默认）/`append`/`merge`/`sum`；parallel 多分支写同键时必须声明非 `last` reducer。
+- 与自主 Agent 共用同一 runtime：同样的事件（`graph.node_started`/`graph.node_completed`/`graph.interrupted`）、审批（graph 工具调用走同一 `dispatchCall` 管线，turn 记负数）、预算、取消（传播到 agent 节点的子 Run）与崩溃恢复（compute/model 重执行、agent 按幂等 RequestID 重挂接、tool 走 unknown 核对、interrupt 保持等待）。
+- 持久化：`graph_checkpoints`（CAS version）+ `graph_steps`（`branch/node#iteration` 唯一，记 input/output/child_run_id/call_id）；`RunView.Graph` 暴露 state/frontier/steps。
+- 人工输入：`Engine.ProvideInput(ctx, runID, node, value)`、HTTP `POST /v1/runs/{id}/graph-input`、CLI 自动提示三路均可恢复 interrupt。
+- 使用：`agent.Definition.Graph = "<name>"`，`runtime.Config{Graphs, Funcs}` 注册；`runtime.New` 启动时全量 `Validate`。示例见 `cookbook/26`、`27`。
+
+## 状态（M1b）与限制
+
+- HTTP 服务仅 Bearer token 鉴权，无 TLS（由反向代理负责，远程使用需自行加 TLS 终结）
+- bwrap 参数构造有单元测试但未在真实 Linux 上验证
+- 崩溃恢复：dispatching 中的写操作标记 unknown 需人工 `ResolveOperation`
+
+## 通用研究（M3a）
+
+- `threads3 research --corpus ./docs "问题"`（本地资料）；`--searxng URL` 接入网页搜索（自动开启抓取）；`--allow-fetch` 允许抓取 http(s) 来源。
+- 研究笔记本位于 `<workspace>/research/`：`notebook.json`（来源 S#、逐字证据 E#、论断 C#）、`sources/`（带 sha256 的原文）、`report.md`（报告，写入时自动追加来源/证据/论断索引）。再次提问会复用已有资料（增量研究）。
+- 证据必须是来源中的逐字引文（允许空白差异），否则拒绝登记；论断分为 supported / contested（需要来自至少两个来源的证据）/ unverified（必须在报告中标出）。
+- `research_check` 校验：引用全部存在、每个论断都被引用、有冲突的论断在所在段落解释了冲突、来源文件未被改动。
+- 已知限制：校验保证“引用对得上原文”，不保证句子内容被引文完全支持（例如报告中的某个数字可能没有出现在所引证据里）。语义支持度需要抽检。
+- 评测：`go run ./evals/research/cmd/researchrun --provider openrouter`（虚构实体资料，模型无法凭记忆作答）。
+
+## 远程执行（M3b）
+
+让 Agent 在另一台机器上动手：服务端负责协调和审批，设备负责执行。
+
+```sh
+threads3 serve -a auto-edit                                   # 服务端（默认启用设备通道）
+threads3 devices --remote URL --token-file 用户token add laptop # 创建设备，打印一次设备 token
+threads3 device --server URL --token-file 设备token -w ~/code   # 在设备上运行执行器（默认沙箱 workspace-write）
+threads3 --remote URL --token-file 用户token --env dev_xxx "任务" # 指定在该设备上执行
+```
+
+- 设备只主动向外连接（HTTP 长轮询），可以在 NAT 后面使用。
+- 编码工具（read/write/edit_file、list_dir、glob、grep、bash、todo_write）在设备自己的工作区和沙箱中执行；审批与策略仍在服务端。
+- 同一个工具调用只会在设备上执行一次：操作 id 就是调用 id，设备执行前先写日志；重复投递会返回缓存结果；设备在执行中途重启时，返回“结果未知”，不会重做。
+- 设备离线时，调用返回 `device_unavailable`；调用被取消或超时时，会把取消传到设备并终止进程。
+- 设备 token 只存哈希，`devices rm` 立即吊销；设备 token 不能调用用户 API，用户 token 也不能冒充设备。
+- 限制：远程执行不支持后台进程（`run_in_background`）。
+
+## A2A、触发器、MySQL（M3c）
+
+- **A2A 1.0**：`threads3 serve --a2a [--public-url https://host]` 会把 coding Agent 以 A2A JSON-RPC 的形式暴露在 `/a2a/v1`（需要 Bearer token 和 `A2A-Version: 1.0` 请求头），Agent Card 放在 `/.well-known/agent-card.json`。支持 SendMessage（默认阻塞）、SendStreamingMessage、GetTask、ListTasks（游标翻页）、CancelTask、SubscribeToTask。需要审批的调用会表现为 `TASK_STATE_INPUT_REQUIRED`，只有所有者能审批。暂不支持推送通知和文件 part。
+- **触发器**：
+  ```sh
+  threads3 triggers --remote URL --token-file F add daily-report --cron "0 9 * * 1-5" --tz Asia/Shanghai "总结昨天的提交"
+  threads3 triggers --remote URL --token-file F add ci --webhook "分析这次 CI 失败"   # 打印一次 hook token
+  curl -X POST URL/v1/hooks/<id> -H "X-Threads3-Hook-Token: …" -H "Idempotency-Key: <delivery>" -d @payload.json
+  ```
+  同一时间槽只启动一次（重启也一样）；停机期间错过的槽只补最新一个；默认在上一次运行未结束时跳过。Webhook payload 会作为不可信数据传给 Agent。
+- **MySQL（原型）**：`THREADS3_DATABASE_URL='user:pass@tcp(host:3306)/threads3' threads3 serve --store mysql`。契约测试和完整 runtime 测试已在 MySQL 8.4 上通过（`./scripts/mysqltest.sh`）；暂不支持跨版本迁移，也没有做过压力测试。

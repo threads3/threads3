@@ -1,0 +1,136 @@
+// Package agent defines the immutable agent definition and its canonical
+// digest.
+package agent
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"sort"
+	"time"
+
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/sandbox"
+)
+
+// DefaultMaxTurns bounds the model-call loop when MaxTurns is zero.
+const DefaultMaxTurns = 50
+
+// Budget bounds a run's consumption. Zero fields mean "no limit" except
+// MaxTurns, which defaults to DefaultMaxTurns via Normalize.
+type Budget struct {
+	// MaxTurns caps model calls; supersedes the legacy Definition.MaxTurns.
+	MaxTurns int `json:"max_turns,omitempty"`
+	// MaxInputTokens bounds cumulative input-side tokens (input plus
+	// cache-read/cache-write).
+	MaxInputTokens int64 `json:"max_input_tokens,omitempty"`
+	// MaxOutputTokens bounds cumulative output tokens (output plus
+	// reasoning).
+	MaxOutputTokens int64 `json:"max_output_tokens,omitempty"`
+	// MaxActiveTime bounds wall time spent in the running state; waiting
+	// and queued time do not count. Serialized as nanoseconds.
+	MaxActiveTime time.Duration `json:"max_active_time,omitempty"`
+}
+
+// Definition describes an agent. Tool instances are referenced by name and
+// resolved against a registry at run time, keeping the definition
+// serializable and digestible.
+type Definition struct {
+	Name         string   `json:"name"`
+	Instructions string   `json:"instructions"`
+	Tools        []string `json:"tools"`           // registered tool names
+	Model        string   `json:"model,omitempty"` // "" selects the default model
+	// MaxTurns is the legacy turns cap; Budget.MaxTurns supersedes it.
+	MaxTurns        int             `json:"max_turns,omitempty"`
+	MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
+	Thinking        *model.Thinking `json:"thinking,omitempty"`
+	Policy          policy.Config   `json:"policy"`
+	Budget          Budget          `json:"budget,omitempty"`
+	// Sandbox confines exec-class tools; ModeNone means trusted-local.
+	Sandbox sandbox.Mode `json:"sandbox,omitempty"`
+	// SandboxNetwork allows outbound network inside the sandbox.
+	SandboxNetwork bool `json:"sandbox_network,omitempty"`
+	// Graph names a registered workflow graph; when set, the run is
+	// driven by the graph executor instead of the agent turn loop.
+	Graph string `json:"graph,omitempty"`
+	// Environment names a remote device environment; its remote-capable
+	// tools execute there (runtime.Config.Remote) instead of locally.
+	Environment string `json:"environment,omitempty"`
+	// SubAgents is the allowlist of named agents the `task` tool may
+	// spawn. When set, names outside it are rejected and named
+	// collaborators keep their own declared tool set.
+	SubAgents []string `json:"sub_agents,omitempty"`
+	// Extensions carries opaque, namespaced configuration for layers
+	// above the runtime (e.g. a platform); the runtime never interprets it.
+	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+}
+
+// Normalize returns a copy of d with defaults applied: the legacy
+// MaxTurns folds into Budget.MaxTurns (which then defaults to
+// DefaultMaxTurns) and is mirrored back so old readers still work.
+func (d Definition) Normalize() Definition {
+	if d.Budget.MaxTurns <= 0 {
+		d.Budget.MaxTurns = d.MaxTurns
+	}
+	if d.Budget.MaxTurns <= 0 {
+		d.Budget.MaxTurns = DefaultMaxTurns
+	}
+	d.MaxTurns = d.Budget.MaxTurns
+	return d
+}
+
+// Digest returns the sha256 hex of the definition's canonical JSON
+// encoding: defaults applied and the tool list sorted. The receiver's
+// Tools slice is not mutated.
+func (d Definition) Digest() string {
+	n := d.Normalize()
+	tools := append([]string(nil), n.Tools...)
+	sort.Strings(tools)
+	canonical := struct {
+		Name            string          `json:"name"`
+		Instructions    string          `json:"instructions"`
+		Tools           []string        `json:"tools"`
+		Model           string          `json:"model,omitempty"`
+		Budget          Budget          `json:"budget"`
+		MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
+		Thinking        *model.Thinking `json:"thinking,omitempty"`
+		Policy          policy.Config   `json:"policy"`
+		Sandbox         sandbox.Mode    `json:"sandbox,omitempty"`
+		SandboxNetwork  bool            `json:"sandbox_network,omitempty"`
+		Graph           string          `json:"graph,omitempty"`
+		Environment     string          `json:"environment,omitempty"`
+		// omitempty keeps the digest of definitions without these
+		// fields identical to earlier releases.
+		SubAgents  []string                   `json:"sub_agents,omitempty"`
+		Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+	}{
+		Name:            n.Name,
+		Instructions:    n.Instructions,
+		Tools:           tools,
+		Model:           n.Model,
+		Budget:          n.Budget,
+		MaxOutputTokens: n.MaxOutputTokens,
+		Thinking:        n.Thinking,
+		Policy:          n.Policy,
+		Sandbox:         n.Sandbox,
+		SandboxNetwork:  n.SandboxNetwork,
+		Graph:           n.Graph,
+		Environment:     n.Environment,
+		SubAgents:       sortedCopy(n.SubAgents),
+		Extensions:      n.Extensions,
+	}
+	// json.Marshal on a struct is deterministic; map keys sort lexically.
+	b, _ := json.Marshal(canonical)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func sortedCopy(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := append([]string(nil), in...)
+	sort.Strings(out)
+	return out
+}

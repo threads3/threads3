@@ -1,0 +1,2 @@
+{"id":"r4-incremental","category":"incremental","after":"r1-synthesis","question":"When was Lake Mirren first surveyed, and what depth did that first survey estimate?","max_turns":30,"timeout_sec":900,
+ "expect":{"must_mention":["1874","250"],"max_new_sources":0}}

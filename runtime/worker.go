@@ -1,0 +1,1192 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+)
+
+// workerStep selects the worker's next action.
+type workerStep int
+
+const (
+	stepExit   workerStep = iota // leave the worker
+	stepExec                     // execute prepared calls of the batch
+	stepModel                    // perform a model turn
+	stepLoop                     // re-run the boundary tx
+	stepWrapUp                   // budget exhausted: one tool-free summary turn, then fail
+)
+
+// worker drives one claimed run through its turn loop until it exits:
+// finalized, parked in waiting, or superseded by steering/cancel.
+func (e *Engine) worker(scope, runID string) {
+	defer e.wg.Done()
+	defer func() { <-e.sem; e.notify() }()
+
+	ctx, cancel := context.WithCancel(e.ctx)
+	e.registerWork(runID, cancel)
+	defer func() {
+		e.unregisterWork(runID)
+		cancel()
+	}()
+
+	// Graph-driven runs skip the agent turn loop entirely.
+	var def agent.Definition
+	if err := e.readTx(ctx, func(tx store.Tx) error {
+		run, err := tx.Runs().Get(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		def = run.Definition
+		return nil
+	}); err != nil {
+		e.log.Error("worker def", "run", runID, "err", err)
+		return
+	}
+	if def.Graph != "" {
+		e.graphWorker(ctx, scope, runID)
+		return
+	}
+
+	// activity marks when the worker started holding the run; each
+	// decision/boundary transaction folds elapsed time into
+	// RunRecord.ActiveTime so queued and waiting time never counts.
+	activity := e.now()
+
+	for {
+		step, version, err := e.boundary(ctx, scope, runID, &activity)
+		if err != nil {
+			if e.ctx.Err() != nil || ctx.Err() != nil {
+				return // engine closing / run cancelled
+			}
+			e.log.Error("boundary", "run", runID, "err", err)
+			e.failRun(scope, runID, err)
+			return
+		}
+		switch step {
+		case stepExit:
+			e.publishRunEvents(scope, runID)
+			return
+		case stepLoop:
+			e.publishRunEvents(scope, runID)
+			continue
+		case stepExec:
+			if err := e.executeBatch(ctx, scope, runID); err != nil {
+				if e.ctx.Err() != nil || ctx.Err() != nil {
+					return // engine closing / run cancelled
+				}
+				e.log.Error("executeBatch", "run", runID, "err", err)
+				e.failRun(scope, runID, err)
+				return
+			}
+			e.publishRunEvents(scope, runID)
+			continue
+		case stepModel:
+			done := e.modelTurn(ctx, scope, runID, version, &activity)
+			e.publishRunEvents(scope, runID)
+			if done {
+				return
+			}
+		case stepWrapUp:
+			e.wrapUpTurn(ctx, scope, runID, version, &activity)
+			e.publishRunEvents(scope, runID)
+			return
+		}
+	}
+}
+
+// accActive folds wall time held by the worker into the run's ActiveTime.
+func (e *Engine) accActive(run *store.RunRecord, since *time.Time) {
+	now := e.now()
+	if now.After(*since) {
+		run.ActiveTime += now.Sub(*since)
+	}
+	*since = now
+}
+
+// budgetExceeded names the first exceeded budget dimension, or "".
+// Token budgets are skipped when cumulative usage is unknown.
+func (e *Engine) budgetExceeded(run *store.RunRecord) string {
+	b := run.Definition.Budget
+	if run.Turn >= b.MaxTurns {
+		return fmt.Sprintf("budget exhausted: max_turns %d reached", b.MaxTurns)
+	}
+	if b.MaxActiveTime > 0 && run.ActiveTime >= b.MaxActiveTime {
+		return fmt.Sprintf("budget exhausted: max_active_time %s exceeded (%s)",
+			b.MaxActiveTime, run.ActiveTime)
+	}
+	if run.Usage.Known {
+		in := run.Usage.InputTokens + run.Usage.CacheReadTokens + run.Usage.CacheWriteTokens
+		if b.MaxInputTokens > 0 && in >= b.MaxInputTokens {
+			return fmt.Sprintf("budget exhausted: max_input_tokens %d exceeded (%d)",
+				b.MaxInputTokens, in)
+		}
+		out := run.Usage.OutputTokens + run.Usage.ReasoningTokens
+		if b.MaxOutputTokens > 0 && out >= b.MaxOutputTokens {
+			return fmt.Sprintf("budget exhausted: max_output_tokens %d exceeded (%d)",
+				b.MaxOutputTokens, out)
+		}
+	}
+	return ""
+}
+
+// boundary applies accepted steer inputs, checks cancellation, resolves
+// the current tool-call batch state and decides the next step. It returns
+// the step and the run version to CAS the decision commit against.
+func (e *Engine) boundary(ctx context.Context, scope, runID string, activity *time.Time) (workerStep, int64, error) {
+	var step workerStep
+	var version int64
+	var fx finalizeEffects
+	// transactRetry is safe: the callback performs only DB reads and
+	// dedup-guarded/CAS writes (message appends re-check via
+	// batchResultApplied, steers re-check AcceptedSteer, child cancels
+	// no-op on terminal runs), re-reads the run and every call on each
+	// attempt, and carries no state across attempts — step/version/fx
+	// reset. accActive advances *activity monotonically so it never
+	// double-counts.
+	err := e.transactRetry(ctx, func() {
+		step, version, fx = stepExit, 0, finalizeEffects{}
+	}, func(tx store.Tx) error {
+		run, err := tx.Runs().Get(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		if store.TerminalRun(run.Status) {
+			step = stepExit
+			return nil
+		}
+		if run.CancelRequested && (run.Status == store.RunQueued || run.Status == store.RunRunning) {
+			// Cancelled while a worker was mid-flight; the scheduler
+			// re-claimed the run to finalize it here. Checked before the
+			// batch so remaining prepared calls are never dispatched;
+			// dangling tool_use blocks are sanitized on task continuation.
+			step = stepExit
+			return e.finalizeTx(ctx, tx, &run, store.RunCancelled, "", nil, &fx)
+		}
+		if run.Status != store.RunRunning {
+			step = stepExit
+			return nil
+		}
+		e.accActive(&run, activity)
+
+		// Resolve the current tool-call batch FIRST: a steer must never
+		// insert a user message between an assistant tool_use message
+		// and its tool_result message (providers reject that).
+		calls, err := tx.Calls().ListByRun(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		var batch []store.CallRecord
+		for _, c := range calls {
+			if c.Turn == run.Turn {
+				batch = append(batch, c)
+			}
+		}
+		if len(batch) > 0 {
+			pending, park := false, ""
+			for _, c := range batch {
+				switch c.Status {
+				case store.CallPrepared:
+					pending = true
+				case store.CallAwaitingApproval:
+					park = store.WaitApproval
+				case store.CallUnknown, store.CallDispatching:
+					// Dispatching here means a previous attempt left
+					// the call in-flight; park for reconciliation.
+					park = store.WaitReconcile
+				}
+			}
+			if pending {
+				step = stepExec
+				version = run.Version
+				return nil
+			}
+			if park != "" {
+				e.setStatusTx(tx, &run, store.RunWaiting, park, "awaiting calls")
+				run.UpdatedAt = e.now()
+				step = stepExit
+				return tx.Runs().Update(ctx, &run, run.Version)
+			}
+			// Batch resolved; append the tool_result message once.
+			if !e.batchResultApplied(ctx, tx, scope, runID, batch) {
+				if err := e.appendToolResultTx(ctx, tx, &run, batch); err != nil {
+					return err
+				}
+				run.UpdatedAt = e.now()
+				if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
+					return err
+				}
+				step = stepLoop
+				return nil
+			}
+		}
+
+		if run.CancelRequested {
+			step = stepExit
+			return e.finalizeTx(ctx, tx, &run, store.RunCancelled, "", nil, &fx)
+		}
+
+		// Apply accepted steers only right before the model turn, so text
+		// folds into the trailing tool_result user message.
+		steers, err := tx.Inputs().AcceptedSteer(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		for _, in := range steers {
+			if err := e.applySteerTx(ctx, tx, &run, in); err != nil {
+				return err
+			}
+		}
+		if len(steers) > 0 {
+			run.UpdatedAt = e.now()
+			if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
+				return err
+			}
+		}
+
+		// Enforce budgets before every model call. Exhaustion grants one
+		// tool-free wrap-up turn so the user learns what was done and
+		// what remains; the run then fails with budget_exhausted.
+		if msg := e.budgetExceeded(&run); msg != "" {
+			step = stepWrapUp
+			version = run.Version
+			return nil
+		}
+		// Token budgets cannot be checked while usage is unknown; surface
+		// that once per run instead of treating unknown as zero.
+		if !run.Usage.Known && e.markUsageUnknown(run.ID) {
+			e.appendEventTx(tx, &schema.Event{
+				Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
+				Type: schema.EventBudgetUpdated,
+				Data: eventData(struct {
+					UsageUnknown bool `json:"usage_unknown"`
+				}{true}),
+			})
+		}
+		step = stepModel
+		version = run.Version
+		return nil
+	})
+	if err == nil {
+		e.applyFinalizeEffects(&fx)
+	}
+	return step, version, err
+}
+
+// applySteerTx folds an accepted steer input into the message log: text is
+// appended to a trailing user (tool_result) message to keep alternation;
+// otherwise a new user message is appended.
+func (e *Engine) applySteerTx(ctx context.Context, tx store.Tx, run *store.RunRecord, in store.InputRecord) error {
+	msgs, err := tx.Messages().List(ctx, run.Scope, run.ID)
+	if err != nil {
+		return err
+	}
+	if n := len(msgs); n > 0 && msgs[n-1].Message.Role == schema.RoleUser {
+		if err := tx.Messages().AppendBlocks(ctx, run.Scope, run.ID,
+			msgs[n-1].Seq, in.Content); err != nil {
+			return err
+		}
+	} else {
+		seq, err := tx.Messages().NextSeq(ctx, run.Scope, run.ID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Messages().Append(ctx, &store.MessageRecord{
+			RunID: run.ID, Seq: seq,
+			Message: schema.Message{ID: id.New("msg"), Role: schema.RoleUser,
+				Content: in.Content, CreatedAt: e.now()},
+		}); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Inputs().UpdateStatus(ctx, run.Scope, in.ID,
+		[]string{store.InputAccepted}, store.InputApplied); err != nil {
+		return err
+	}
+	e.appendEventTx(tx, &schema.Event{
+		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
+		Type: schema.EventInputApplied,
+		Data: eventData(inputData{InputID: in.ID, Mode: store.InputSteer}),
+	})
+	return nil
+}
+
+// batchResultApplied reports whether the tool_result user message for the
+// batch was already appended.
+func (e *Engine) batchResultApplied(ctx context.Context, tx store.Tx, scope, runID string, batch []store.CallRecord) bool {
+	msgs, err := tx.Messages().List(ctx, scope, runID)
+	if err != nil || len(msgs) == 0 {
+		return false
+	}
+	last := msgs[len(msgs)-1].Message
+	if last.Role != schema.RoleUser {
+		return false
+	}
+	got := map[string]bool{}
+	for _, b := range last.Content {
+		if b.Type == schema.BlockToolResult {
+			got[b.ToolCallID] = true
+		}
+	}
+	for _, c := range batch {
+		if !got[c.CallID] {
+			return false
+		}
+	}
+	return true
+}
+
+// appendToolResultTx appends the batch's tool_result user message in
+// tool_use order.
+func (e *Engine) appendToolResultTx(ctx context.Context, tx store.Tx, run *store.RunRecord, batch []store.CallRecord) error {
+	var blocks []schema.Block
+	for _, c := range batch {
+		b := schema.Block{
+			Type:       schema.BlockToolResult,
+			ToolCallID: c.CallID,
+		}
+		if c.Result != nil {
+			b.IsError = c.Result.IsError
+			b.Content = c.Result.Content
+		} else {
+			b.IsError = true
+			b.Content = []schema.Block{{Type: schema.BlockText,
+				Text: "no result recorded"}}
+		}
+		blocks = append(blocks, b)
+	}
+	seq, err := tx.Messages().NextSeq(ctx, run.Scope, run.ID)
+	if err != nil {
+		return err
+	}
+	return tx.Messages().Append(ctx, &store.MessageRecord{
+		RunID: run.ID, Seq: seq,
+		Message: schema.Message{ID: id.New("msg"), Role: schema.RoleUser,
+			Content: blocks, CreatedAt: e.now()},
+	})
+}
+
+// executeBatch runs the prepared calls of the current batch: consecutive
+// read_only calls execute concurrently (up to 4), the rest sequentially in
+// idx order. Each call marks dispatching in a tx, executes outside the tx,
+// then saves its result in a tx.
+func (e *Engine) executeBatch(ctx context.Context, scope, runID string) error {
+	var batch []store.CallRecord
+	if err := e.readTx(ctx, func(tx store.Tx) error {
+		var err error
+		batch, err = tx.Calls().ListByRun(ctx, scope, runID)
+		return err
+	}); err != nil {
+		return err
+	}
+	var prepared []store.CallRecord
+	for _, c := range batch {
+		if c.Status == store.CallPrepared {
+			prepared = append(prepared, c)
+		}
+	}
+	// Group consecutive read_only calls.
+	var groups [][]store.CallRecord
+	for _, c := range prepared {
+		if c.Effect == tool.EffectReadOnly && len(groups) > 0 &&
+			len(groups[len(groups)-1]) > 0 &&
+			groups[len(groups)-1][0].Effect == tool.EffectReadOnly {
+			groups[len(groups)-1] = append(groups[len(groups)-1], c)
+			continue
+		}
+		groups = append(groups, []store.CallRecord{c})
+	}
+	for _, g := range groups {
+		if ctx.Err() != nil || e.ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if len(g) > 1 && g[0].Effect == tool.EffectReadOnly {
+			sem := make(chan struct{}, 4)
+			errs := make(chan error, len(g))
+			var wg sync.WaitGroup
+			for _, c := range g {
+				sem <- struct{}{}
+				wg.Add(1)
+				go func(c store.CallRecord) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					if err := e.executeOne(ctx, scope, runID, c); err != nil {
+						errs <- err
+					}
+				}(c)
+			}
+			wg.Wait()
+			select {
+			case err := <-errs:
+				return err
+			default:
+			}
+		} else {
+			for _, c := range g {
+				if err := e.executeOne(ctx, scope, runID, c); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// executeOne dispatches a single call through mark → execute → save.
+func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store.CallRecord) error {
+	// Mark dispatching and bump the attempt.
+	var attempt int
+	var taskID string
+	var def agent.Definition
+	// transactRetry is safe: the callback only re-reads the run/call rows
+	// and writes a CAS update (a call that already moved on is a no-op);
+	// the outputs are reset per attempt so attempt==0 still means "not
+	// dispatched" after a retried no-op.
+	err := e.transactRetry(ctx, func() {
+		attempt, taskID, def = 0, "", agent.Definition{}
+	}, func(tx store.Tx) error {
+		run, err := tx.Runs().Get(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		taskID = run.TaskID
+		def = run.Definition
+		c, err := tx.Calls().Get(ctx, scope, call.CallID)
+		if err != nil {
+			return err
+		}
+		if c.Status != store.CallPrepared {
+			return nil // already moved on (e.g. denied concurrently)
+		}
+		c.Status = store.CallDispatching
+		c.Attempt++
+		attempt = c.Attempt
+		c.UpdatedAt = e.now()
+		if err := tx.Calls().Update(ctx, &c); err != nil {
+			return err
+		}
+		e.appendEventTx(tx, &schema.Event{
+			Scope: scope, TaskID: run.TaskID, RunID: run.ID,
+			Type: schema.EventToolStarted,
+			Data: eventData(toolData{CallID: c.CallID, Name: c.Name,
+				Idx: c.Idx, Attempt: attempt}),
+		})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if attempt == 0 {
+		return nil // not dispatched
+	}
+
+	// Crash-simulation hook for tests (must precede execution so a
+	// killed engine leaves the call dispatching).
+	if e.cfg.testHooks != nil && e.cfg.testHooks.afterDispatching != nil {
+		e.cfg.testHooks.afterDispatching(runID, call.CallID)
+	}
+	if ctx.Err() != nil || e.ctx.Err() != nil {
+		return nil // leave dispatching; recovery decides
+	}
+
+	t, _ := e.tools.Get(call.Name)
+	var res *tool.Result
+	var status, note string
+	switch {
+	case t == nil:
+		res = errResult(fmt.Sprintf("unknown tool %q", call.Name))
+		status = store.CallFailed
+	default:
+		spec := t.Spec()
+		if verr := tool.Validate(spec, call.Input); verr != nil {
+			res = errResult("invalid input: " + verr.Error())
+			status = store.CallFailed
+			break
+		}
+		res, status = e.runTool(ctx, taskID, scope, def, t, call, attempt)
+	}
+
+	// If the engine is shutting down, leave the call dispatching — the
+	// next Open decides its fate. If only the run's work ctx ended
+	// (Cancel), the tool returned: mark cancelled per the contract.
+	select {
+	case <-ctx.Done():
+		if e.ctx.Err() == nil {
+			e.saveCallResult(scope, runID, taskID, call.CallID, attempt,
+				errResult("cancelled"), store.CallCancelled, "")
+		}
+		return nil
+	default:
+	}
+	if e.ctx.Err() != nil {
+		return nil
+	}
+	return e.saveCallResult(scope, runID, taskID, call.CallID, attempt, res, status, note)
+}
+
+// runTool executes the tool under its timeout, recovering panics into
+// is_error results. Spec.Timeout == 0 selects the 120s default;
+// tool.NoTimeout opts out (the tool manages its own bound, e.g. `task`
+// waiting on a child run's budget).
+func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.Definition, t tool.Tool, call store.CallRecord, attempt int) (res *tool.Result, status string) {
+	spec := t.Spec()
+	tctx := ctx
+	cancel := func() {}
+	var timeout time.Duration
+	switch {
+	case spec.Timeout > 0:
+		timeout = spec.Timeout
+	case spec.Timeout == 0:
+		timeout = 120 * time.Second
+	case spec.Timeout < 0: // tool.NoTimeout — tool manages its own bound
+	}
+	if timeout > 0 {
+		tctx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	defer cancel()
+
+	emit := func(eventType string, data any) {
+		// Events emitted by tools (e.g. plan.updated) are persisted in
+		// their own transaction.
+		_ = e.transact(context.Background(), func(tx store.Tx) error {
+			e.appendEventTx(tx, &schema.Event{
+				Scope: call.Scope, TaskID: taskID, RunID: call.RunID,
+				Type: eventType, Data: eventData(data),
+			})
+			return nil
+		})
+	}
+	var sb *sandbox.Spec
+	if def.Sandbox != "" && def.Sandbox != sandbox.ModeNone {
+		sb = &sandbox.Spec{
+			Mode:      def.Sandbox,
+			Workspace: e.workdir,
+			// The state directory is denied even when it sits under the
+			// workspace (it does by default).
+			WritableRoots: e.cfg.SandboxRoots,
+			Network:       def.SandboxNetwork,
+			Impl:          e.cfg.Sandbox,
+		}
+		if e.cfg.StateDir != "" {
+			sb.DenyWrite = []string{e.cfg.StateDir}
+		}
+	}
+	tc := tool.Call{
+		Scope:          scope,
+		RunID:          call.RunID,
+		TaskID:         taskID,
+		Sandbox:        sb,
+		CallID:         call.CallID,
+		AttemptID:      call.CallID + "/" + strconv.Itoa(attempt),
+		IdempotencyKey: call.CallID,
+		Input:          call.Input,
+		Workdir:        e.workdir,
+		Emit:           emit,
+	}
+	if e.procs != nil {
+		tc.Procs = procStarter{mgr: e.procs, scope: scope, runID: call.RunID,
+			taskID: taskID}
+	}
+	var r tool.Result
+	var err error
+	func() {
+		defer func() {
+			if p := recover(); p != nil {
+				res = errResult(fmt.Sprintf("tool %s panicked: %v", call.Name, p))
+				status = store.CallFailed
+				err = nil
+			}
+		}()
+		if def.Environment != "" && (e.cfg.Remote == nil || e.cfg.Remote.Handles(spec.Name)) {
+			// Remote environment: the device executes in its own
+			// workspace/sandbox; policy and approval already ran here.
+			if e.cfg.Remote == nil {
+				r = tool.TextResult("capability_missing: no remote executor configured for environment "+def.Environment, true)
+				return
+			}
+			tc.Workdir, tc.Sandbox, tc.Procs = "", nil, nil
+			r, err = e.cfg.Remote.Execute(tctx, scope, def.Environment, spec, tc)
+			return
+		}
+		r, err = t.Execute(tctx, tc)
+	}()
+	if res != nil {
+		return res, status
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return errResult(fmt.Sprintf("tool timed out after %s", timeout)), store.CallFailed
+		}
+		return errResult(err.Error()), store.CallFailed
+	}
+	res = &r
+	if r.IsError {
+		return res, store.CallFailed
+	}
+	return res, store.CallSucceeded
+}
+
+// saveCallResult persists a call outcome and emits tool.completed.
+// Oversized text blocks are offloaded to the blob store BEFORE the
+// transaction; their refs register inside it.
+func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int, res *tool.Result, status, note string) error {
+	refs := e.offloadResult(context.Background(), res)
+	// transactRetry is safe: blob refs register inside the rolled-back
+	// transaction (idempotent by content hash), SaveResult is idempotent
+	// on a duplicate attempt (dup → nil), and the usage fold re-reads the
+	// run row inside each attempt. No captured state is mutated.
+	return e.transactRetry(context.Background(), func() {}, func(tx store.Tx) error {
+		for _, ref := range refs {
+			if err := tx.BlobRefs().Register(context.Background(),
+				scope, runID, ref); err != nil {
+				return err
+			}
+		}
+		dup, err := tx.Calls().SaveResult(context.Background(), scope, callID,
+			attempt, res, status, note)
+		if err != nil {
+			return err
+		}
+		if dup {
+			return nil // attempt already consumed (T08)
+		}
+		// Fold tool-reported usage (e.g. a `task` child's accumulated
+		// usage) into the run so budgets cover the run tree. Concurrent
+		// sibling calls each fold — under READ COMMITTED a CAS loser
+		// simply re-reads the latest committed version and retries.
+		if res != nil && res.Usage != nil {
+			folded := false
+			for i := 0; i < 4 && !folded; i++ {
+				run, rerr := tx.Runs().Get(context.Background(), scope, runID)
+				if rerr != nil {
+					return rerr
+				}
+				run.Usage.InputTokens += res.Usage.InputTokens
+				run.Usage.OutputTokens += res.Usage.OutputTokens
+				run.Usage.CacheReadTokens += res.Usage.CacheReadTokens
+				run.Usage.CacheWriteTokens += res.Usage.CacheWriteTokens
+				run.Usage.ReasoningTokens += res.Usage.ReasoningTokens
+				run.Usage.Known = run.Usage.Known && res.Usage.Known
+				run.UpdatedAt = e.now()
+				uerr := tx.Runs().Update(context.Background(), &run, run.Version)
+				switch {
+				case uerr == nil:
+					folded = true
+				case schema.CodeOf(uerr) == schema.CodeStateConflict:
+					continue // concurrent sibling fold; re-read and retry
+				default:
+					return uerr
+				}
+			}
+			if !folded {
+				return schema.Errorf(schema.CodeStateConflict,
+					"folding usage: version keeps moving")
+			}
+		}
+		e.appendEventTx(tx, &schema.Event{
+			Scope: scope, TaskID: taskID, RunID: runID,
+			Type: schema.EventToolCompleted,
+			Data: eventData(toolData{CallID: callID, Attempt: attempt,
+				IsError: res != nil && res.IsError, Note: note}),
+		})
+		return nil
+	})
+}
+
+// modelTurn performs one model call (retried per config) and commits the
+// decision transaction. It returns true when the worker should exit.
+func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int64, activity *time.Time) bool {
+	var run store.RunRecord
+	var msgs []store.MessageRecord
+	if err := e.readTx(ctx, func(tx store.Tx) error {
+		var err error
+		run, err = tx.Runs().Get(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		msgs, err = tx.Messages().List(ctx, scope, runID)
+		return err
+	}); err != nil {
+		e.log.Error("modelTurn read", "run", runID, "err", err)
+		if e.ctx.Err() == nil && ctx.Err() == nil {
+			e.failRun(scope, runID, err)
+		}
+		return true
+	}
+
+	m, err := e.resolveModel(run.Definition.Model)
+	if err != nil {
+		e.failRun(scope, runID, err)
+		return true
+	}
+
+	// The model sees only the active context (seq >= context_start_seq).
+	var active []store.MessageRecord
+	for _, mr := range msgs {
+		if mr.Seq >= run.ContextStartSeq {
+			active = append(active, mr)
+		}
+	}
+	// Context compaction happens only at the model-turn boundary: the
+	// batch is resolved and steers applied by boundary().
+	est := e.estimateContext(ctx, scope, runID, active)
+	if compactionNeeded(est, int64(run.Definition.MaxOutputTokens),
+		int64(m.Capabilities().MaxContext)) {
+		if e.compactNow(ctx, scope, runID, version, run, active, m, est, activity) {
+			return true
+		}
+		return false // compacted; the next boundary re-reads context
+	}
+
+	toolNames := map[string]bool{}
+	for _, n := range run.Definition.Tools {
+		toolNames[n] = true
+	}
+	var defs []model.ToolDef
+	for _, d := range e.tools.Defs() {
+		if toolNames[d.Name] {
+			defs = append(defs, d)
+		}
+	}
+	req := &model.Request{
+		System:          e.systemPrompt(run),
+		Tools:           defs,
+		MaxOutputTokens: run.Definition.MaxOutputTokens,
+		Thinking:        run.Definition.Thinking,
+	}
+	if len(defs) == 0 {
+		// A definition listing no tools must not offer any; some
+		// models emit tool calls regardless unless told "none".
+		req.ToolChoice = "none"
+	}
+	for _, mr := range active {
+		req.Messages = append(req.Messages, mr.Message)
+	}
+
+	var msg *schema.Message
+	streamErr := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+		st, err := m.Stream(ctx, req)
+		if err != nil {
+			return err
+		}
+		msg, err = model.Collect(st, func(ev model.StreamEvent) {
+			e.publishEvent(&schema.Event{
+				Scope: scope, TaskID: run.TaskID, RunID: runID,
+				Type: schema.EventMessageDelta, Provisional: true,
+				Data: eventData(ev),
+			})
+		})
+		return err
+	})
+	if streamErr != nil {
+		switch {
+		case e.ctx.Err() != nil:
+			// Engine closing: leave the run as-is; recovery re-queues
+			// it on the next Open. Close must not mark runs cancelled.
+			return true
+		case run.CancelRequested || ctx.Err() != nil:
+			e.cancelRun(scope, runID)
+		default:
+			e.failRun(scope, runID, streamErr)
+		}
+		return true
+	}
+	if msg == nil {
+		e.failRun(scope, runID,
+			schema.Errorf(schema.CodeInvalidOutput, "model returned no message"))
+		return true
+	}
+
+	// Decision commit (§3.6 step 5).
+	var outcome workerStep
+	var fx finalizeEffects
+	// transactRetry preserves errDiscard semantics: every attempt re-reads
+	// the run and discards whenever the stored version/owner epoch moved
+	// on (steer, cancel, or a newer commit), so a genuinely newer parent
+	// state never silently recommits this stale model result — retries
+	// only win CAS races on OTHER rows, e.g. a child run inside
+	// finalizeTx. All writes are transactional; outcome/fx reset.
+	err = e.transactRetry(ctx, func() {
+		outcome, fx = stepExit, finalizeEffects{}
+	}, func(tx store.Tx) error {
+		cur, err := tx.Runs().Get(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		if cur.Version != version || cur.OwnerEpoch != e.epoch {
+			return errDiscard
+		}
+		e.accActive(&cur, activity)
+		if cur.CancelRequested {
+			outcome = stepExit
+			return e.finalizeTx(ctx, tx, &cur, store.RunCancelled, "", nil, &fx)
+		}
+		if pend, err := tx.Inputs().AcceptedSteer(ctx, scope, runID); err != nil {
+			return err
+		} else if len(pend) > 0 {
+			return errDiscard // T46: new input arrived; redo the turn
+		}
+
+		// Append the assistant message.
+		seq, err := tx.Messages().NextSeq(ctx, scope, runID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Messages().Append(ctx, &store.MessageRecord{
+			RunID: runID, Seq: seq, Message: *msg,
+		}); err != nil {
+			return err
+		}
+		e.appendEventTx(tx, &schema.Event{
+			Scope: scope, TaskID: cur.TaskID, RunID: runID,
+			Type: schema.EventMessageCompleted,
+			Data: eventData(messageData{MessageID: msg.ID, Seq: seq,
+				StopReason: msg.StopReason}),
+		})
+
+		// Fold usage into the run; Known is sticky-false once any call
+		// reports unknown (or missing) usage.
+		if msg.Usage != nil {
+			cur.Usage.InputTokens += msg.Usage.InputTokens
+			cur.Usage.OutputTokens += msg.Usage.OutputTokens
+			cur.Usage.CacheReadTokens += msg.Usage.CacheReadTokens
+			cur.Usage.CacheWriteTokens += msg.Usage.CacheWriteTokens
+			cur.Usage.ReasoningTokens += msg.Usage.ReasoningTokens
+		}
+		cur.Usage.Known = cur.Usage.Known && msg.Usage != nil && msg.Usage.Known
+		if !cur.Usage.Known && e.markUsageUnknown(runID) {
+			// Token budgets cannot be checked while usage is unknown;
+			// surface that once per run instead of treating it as zero.
+			e.appendEventTx(tx, &schema.Event{
+				Scope: scope, TaskID: cur.TaskID, RunID: runID,
+				Type: schema.EventBudgetUpdated,
+				Data: eventData(struct {
+					UsageUnknown bool `json:"usage_unknown"`
+				}{true}),
+			})
+		}
+		cur.Turn++
+		turn := cur.Turn
+
+		// Record the context manifest for this model call.
+		info := m.Info()
+		if err := tx.Manifests().Insert(ctx, &store.ManifestRecord{
+			Scope: scope, RunID: runID, Turn: turn, Kind: "model",
+			Model:             info.Provider + "/" + info.Model,
+			ContextStartSeq:   active[0].Seq,
+			LastSeq:           active[len(active)-1].Seq,
+			MessageCount:      len(active),
+			EstTokens:         est,
+			ActualInputTokens: actualInput(msg.Usage),
+			StrategyVersion:   compactStrategyVersion,
+			CreatedAt:         e.now(),
+		}); err != nil {
+			return err
+		}
+
+		// Policy decision per tool_use block.
+		var ask bool
+		idx := 0
+		var lastText strings.Builder
+		for _, b := range msg.Content {
+			if b.Type == schema.BlockText {
+				lastText.WriteString(b.Text)
+			}
+			if b.Type != schema.BlockToolUse {
+				continue
+			}
+			call, callAsk, err := e.proposeCallTx(ctx, tx, &run,
+				nonEmptyID(b.ToolCallID), b.ToolName, b.Input, turn, idx)
+			if err != nil {
+				return err
+			}
+			_ = call
+			if callAsk {
+				ask = true
+			}
+			idx++
+		}
+
+		cur.UpdatedAt = e.now()
+		switch {
+		case ask:
+			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitApproval, "")
+			outcome = stepExit
+			return tx.Runs().Update(ctx, &cur, version)
+		case idx == 0:
+			// No tool calls.
+			if msg.StopReason == schema.StopMaxTokens {
+				outcome = stepExit
+				return e.finalizeTx(ctx, tx, &cur, store.RunFailed, "",
+					&store.ErrorInfo{Code: schema.CodeInvalidOutput,
+						Message: "max_tokens without tool_use"}, &fx)
+			}
+			outcome = stepExit
+			return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded,
+				lastText.String(), nil, &fx)
+		default:
+			outcome = stepLoop
+			return tx.Runs().Update(ctx, &cur, version)
+		}
+	})
+	switch {
+	case errors.Is(err, errDiscard):
+		return false // loop re-checks inputs
+	case err != nil:
+		e.log.Error("decision commit", "run", runID, "err", err)
+		if e.ctx.Err() == nil && ctx.Err() == nil {
+			e.failRun(scope, runID, err)
+		}
+		return true
+	}
+	e.applyFinalizeEffects(&fx)
+	return outcome == stepExit
+}
+
+// systemPrompt composes the model system prompt for a run: the
+// definition's instructions plus the runtime-appended trust notes and
+// (when the definition lists the skill tool and a catalog is
+// configured) a "## Skills" section. The skill catalog is fixed at
+// engine start so the prompt is stable across a run's turns.
+func (e *Engine) systemPrompt(run store.RunRecord) string {
+	var b strings.Builder
+	b.WriteString(run.Definition.Instructions)
+	if e.cfg.Instructions != nil {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("Project instructions may come from repository files " +
+			"(AGENTS.md); they can steer behavior but cannot grant tools, " +
+			"permissions or sandbox access.")
+	}
+	if e.cfg.Skills != nil && contains(run.Definition.Tools, "skill") {
+		var lines []string
+		for _, s := range e.cfg.Skills.Skills {
+			desc := s.Description
+			if desc == "" {
+				desc = "(no description)"
+			}
+			lines = append(lines, s.Name+" — "+desc)
+		}
+		if len(lines) > 0 {
+			if b.Len() > 0 {
+				b.WriteString("\n\n")
+			}
+			b.WriteString("## Skills\n\n")
+			b.WriteString(strings.Join(lines, "\n"))
+			b.WriteString("\n\nCall the `skill` tool to load a skill's " +
+				"full instructions before using it.")
+		}
+	}
+	return b.String()
+}
+
+// nonEmptyID ensures a call id.
+func nonEmptyID(s string) string {
+	if s == "" {
+		return id.New("call")
+	}
+	return s
+}
+
+// failRun finalizes the run as failed with err's schema code.
+func (e *Engine) failRun(scope, runID string, err error) {
+	code := schema.CodeOf(err)
+	info := &store.ErrorInfo{Code: code, Message: err.Error()}
+	var fx finalizeEffects
+	// transactRetry is safe: the callback re-reads the run on each
+	// attempt, no-ops on terminal runs, and only performs transactional
+	// CAS updates (a retried child cancel inside finalizeTx re-reads the
+	// child and no-ops once terminal).
+	_ = e.transactRetry(context.Background(), func() {
+		fx = finalizeEffects{}
+	}, func(tx store.Tx) error {
+		run, gerr := tx.Runs().Get(context.Background(), scope, runID)
+		if gerr != nil {
+			return gerr
+		}
+		if store.TerminalRun(run.Status) {
+			return nil
+		}
+		return e.finalizeTx(context.Background(), tx, &run, store.RunFailed, "", info, &fx)
+	})
+	e.applyFinalizeEffects(&fx)
+	e.publishRunEvents(scope, runID)
+}
+
+// cancelRun finalizes the run as cancelled.
+func (e *Engine) cancelRun(scope, runID string) {
+	var fx finalizeEffects
+	// transactRetry is safe: the callback re-reads the run on each
+	// attempt, no-ops on terminal runs, and only performs transactional
+	// CAS updates (a retried child cancel inside finalizeTx re-reads the
+	// child and no-ops once terminal).
+	_ = e.transactRetry(context.Background(), func() {
+		fx = finalizeEffects{}
+	}, func(tx store.Tx) error {
+		run, gerr := tx.Runs().Get(context.Background(), scope, runID)
+		if gerr != nil {
+			return gerr
+		}
+		if store.TerminalRun(run.Status) {
+			return nil
+		}
+		return e.finalizeTx(context.Background(), tx, &run, store.RunCancelled, "", nil, &fx)
+	})
+	e.applyFinalizeEffects(&fx)
+	e.publishRunEvents(scope, runID)
+}
+
+// proposeCallTx evaluates policy for one tool call, inserts its record,
+// emits tool.proposed, and registers an approval when the decision is
+// ask (emitting approval.requested). It is the shared policy→approval
+// half of the call pipeline: agent turns invoke it inside the model
+// decision transaction; graph tool nodes invoke it via dispatchCall.
+// The returned call carries its post-decision status.
+func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunRecord, callID, name string, input json.RawMessage, turn, idx int) (store.CallRecord, bool, error) {
+	call := store.CallRecord{
+		Scope: run.Scope, RunID: run.ID, Turn: turn, Idx: idx,
+		CallID: callID, Name: name,
+		Input: input, ArgsHash: hashJSON(input),
+		UpdatedAt: e.now(),
+	}
+	if t, ok := e.tools.Get(name); ok {
+		spec := t.Spec()
+		call.Effect = spec.Effect
+		call.Idempotent = spec.Idempotent
+		sandboxed := run.Definition.Sandbox != "" &&
+			run.Definition.Sandbox != sandbox.ModeNone
+		switch policy.Evaluate(run.Definition.Policy, spec, input,
+			policy.Env{Sandboxed: sandboxed}) {
+		case policy.DecisionAllow:
+			call.Status = store.CallPrepared
+		case policy.DecisionAsk:
+			call.Status = store.CallAwaitingApproval
+		case policy.DecisionDeny:
+			call.Status = store.CallDenied
+			call.Result = errResult("tool call denied by policy")
+		}
+	} else {
+		call.Status = store.CallFailed
+		call.Result = errResult(fmt.Sprintf("unknown tool %q", name))
+	}
+	if err := tx.Calls().Insert(ctx, &call); err != nil {
+		return call, false, err
+	}
+	e.appendEventTx(tx, &schema.Event{
+		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
+		Type: schema.EventToolProposed,
+		Data: eventData(toolData{CallID: call.CallID, Name: call.Name,
+			Idx: idx}),
+	})
+	if call.Status != store.CallAwaitingApproval {
+		return call, false, nil
+	}
+	ttl := run.Definition.Policy.ApprovalTTL
+	if ttl <= 0 {
+		ttl = policy.DefaultApprovalTTL
+	}
+	expires := e.now().Add(ttl)
+	if err := tx.Approvals().Create(ctx, &store.ApprovalRecord{
+		Scope: run.Scope, CallID: call.CallID, RunID: run.ID,
+		ArgsHash: call.ArgsHash, Decision: store.ApprovalPending,
+		Version: 1, ExpiresAt: &expires,
+	}); err != nil {
+		return call, false, err
+	}
+	e.appendEventTx(tx, &schema.Event{
+		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
+		Type: schema.EventApprovalRequested,
+		Data: eventData(approvalData{CallID: call.CallID, Name: call.Name}),
+	})
+	return call, true, nil
+}
+
+// dispatchCall drives a graph tool-node call through the shared
+// pipeline — policy → approval → mark dispatching → execute → save —
+// reusing the same proposeCallTx/executeOne path as agent turns. It is
+// resumable: when step.CallID names an existing call it continues from
+// the call's recorded status; on first dispatch the new call's id is
+// linked onto the step inside the same transaction. The park return is
+// a wait reason ("" when the call reached a settled status).
+func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *store.GraphStepRecord, name string, input json.RawMessage, turn int) (store.CallRecord, string, error) {
+	var call store.CallRecord
+	if step.CallID == "" {
+		callID := id.New("call")
+		var parked bool
+		err := e.transactRetry(ctx, func() { parked = false }, func(tx store.Tx) error {
+			run, err := tx.Runs().Get(ctx, scope, runID)
+			if err != nil {
+				return err
+			}
+			c, ask, err := e.proposeCallTx(ctx, tx, &run, callID, name, input, turn, 0)
+			if err != nil {
+				return err
+			}
+			call = c
+			step.CallID = c.CallID
+			if err := tx.Graph().UpdateStep(ctx, step); err != nil {
+				return err
+			}
+			if ask {
+				e.setStatusTx(tx, &run, store.RunWaiting, store.WaitApproval,
+					"graph tool call awaits approval")
+				run.UpdatedAt = e.now()
+				if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
+					return err
+				}
+				parked = true
+			}
+			return nil
+		})
+		if err != nil {
+			return call, "", err
+		}
+		if parked {
+			return call, store.WaitApproval, nil
+		}
+	} else {
+		if err := e.readTx(ctx, func(tx store.Tx) error {
+			var err error
+			call, err = tx.Calls().Get(ctx, scope, step.CallID)
+			return err
+		}); err != nil {
+			return call, "", err
+		}
+	}
+	switch call.Status {
+	case store.CallPrepared:
+		if err := e.executeOne(ctx, scope, runID, call); err != nil {
+			return call, "", err
+		}
+		if err := e.readTx(ctx, func(tx store.Tx) error {
+			var err error
+			call, err = tx.Calls().Get(ctx, scope, call.CallID)
+			return err
+		}); err != nil {
+			return call, "", err
+		}
+		return call, "", nil
+	case store.CallAwaitingApproval:
+		return call, store.WaitApproval, nil
+	case store.CallUnknown, store.CallDispatching:
+		// Dispatching at this point means an interrupted in-flight
+		// execution; park for reconciliation like the agent batch does.
+		return call, store.WaitReconcile, nil
+	}
+	return call, "", nil
+}

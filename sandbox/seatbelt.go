@@ -1,0 +1,83 @@
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// seatbelt implements Sandbox via macOS /usr/bin/sandbox-exec (SBPL).
+type seatbelt struct{}
+
+func (seatbelt) Available() bool {
+	_, err := os.Stat("/usr/bin/sandbox-exec")
+	return err == nil
+}
+
+func (seatbelt) Wrap(ctx context.Context, s Spec, argv []string) (*exec.Cmd, error) {
+	profile, err := seatbeltProfile(s)
+	if err != nil {
+		return nil, err
+	}
+	args := append([]string{"-p", profile, "--"}, argv...)
+	return exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...), nil
+}
+
+// sbpl quotes a string for SBPL, escaping backslashes and quotes.
+func sbpl(s string) string {
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+// resolve returns EvalSymlinks(p) when it succeeds, else p.
+func resolve(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}
+
+// seatbeltProfile builds the SBPL profile: allow default, deny writes,
+// re-allow workspace/scratch/device paths, deny DenyWrite, and gate the
+// network. Later rules win over earlier ones.
+func seatbeltProfile(s Spec) (string, error) {
+	var b strings.Builder
+	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n")
+
+	var allows []string
+	if s.Mode == ModeWorkspaceWrite && s.Workspace != "" {
+		allows = append(allows, s.Workspace)
+	}
+	allows = append(allows, s.WritableRoots...)
+	if t := os.Getenv("TMPDIR"); t != "" {
+		allows = append(allows, t)
+	}
+	allows = append(allows, "/private/tmp")
+	seen := map[string]bool{}
+	for _, p := range allows {
+		p = resolve(p)
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		fmt.Fprintf(&b, "(allow file-write* (subpath %s))\n", sbpl(p))
+	}
+	b.WriteString(`(allow file-write* (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))` + "\n")
+	for _, d := range s.DenyWrite {
+		fmt.Fprintf(&b, "(deny file-write* (subpath %s))\n", sbpl(resolve(d)))
+	}
+	if !s.Network {
+		// Network off still permits Unix sockets and local TCP/UDP so dev
+		// servers and their tests work, while remote hosts stay
+		// unreachable. Seatbelt's "localhost" matches every local
+		// interface address, so a server bound to 0.0.0.0 is reachable
+		// from the LAN — a known limitation (bind to 127.0.0.1).
+		b.WriteString("(deny network*)\n(allow network* (local unix))\n" +
+			`(allow network-bind (local ip "localhost:*"))` + "\n" +
+			`(allow network-inbound (local ip "localhost:*"))` + "\n" +
+			`(allow network-outbound (remote ip "localhost:*"))` + "\n")
+	}
+	return b.String(), nil
+}

@@ -1,0 +1,1 @@
+{"id":"14-http-healthz","category":"feature","split":"holdout","prompt":"Add a GET /healthz endpoint to the server in cmd/server that returns HTTP 200 with body `ok`. Other routes must keep working and non-GET requests to /healthz must get 405. Verify it by actually starting the server and requesting the endpoint.","timeout_sec":900,"max_turns":40,"protected":[]}
