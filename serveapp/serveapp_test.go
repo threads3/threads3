@@ -74,6 +74,7 @@ func TestLoadModelCatalog(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "catalog.json")
 	os.WriteFile(path, []byte(`[
 	  {"name":"nemo","provider":"openrouter","model":"nvidia/x:free","label":"Nemo (free)"},
+	  {"name":"eyes","provider":"openrouter","model":"vision/y","vision":true},
 	  {"name":"noKey","provider":"anthropic","model":"claude-x"}
 	]`), 0o600)
 	env := map[string]string{"OPENROUTER_API_KEY": "k"}
@@ -81,8 +82,8 @@ func TestLoadModelCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(models) != 1 || models["nemo"] == nil || len(infos) != 1 ||
-		infos[0].Label != "Nemo (free)" || infos[0].Model != "nvidia/x:free" {
+	if len(models) != 2 || models["nemo"] == nil || len(infos) != 2 ||
+		infos[0].Label != "Nemo (free)" || infos[0].Model != "nvidia/x:free" || infos[0].Vision || !infos[1].Vision {
 		t.Fatalf("models=%v infos=%+v", models, infos)
 	}
 	if len(warns) != 1 || !strings.Contains(warns[0], "noKey") {

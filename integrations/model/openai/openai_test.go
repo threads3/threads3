@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -448,5 +449,42 @@ func Test429RetryAfter(t *testing.T) {
 	}
 	if d, _ := se.Details["retry_after"].(time.Duration); d != 5*time.Second {
 		t.Fatalf("retry_after = %v", se.Details)
+	}
+}
+
+func TestImageBlocksEncodeAsImageURLDataURIs(t *testing.T) {
+	var last []byte
+	srv := server(t, 200, textSSE, &last)
+	c := clientFor(srv, nil)
+	png := []byte("\x89PNG\r\n\x1a\nfake")
+	collect(t, c, &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockText, Text: "这张图里有什么？"},
+		{Type: schema.BlockImage, MediaType: "image/png", Data: png},
+		{Type: schema.BlockImage, URL: "https://example.com/a.jpg"},
+	}}}})
+	var wire struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content []struct {
+				Type     string `json:"type"`
+				Text     string `json:"text"`
+				ImageURL struct {
+					URL string `json:"url"`
+				} `json:"image_url"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(last, &wire); err != nil {
+		t.Fatal(err)
+	}
+	parts := wire.Messages[len(wire.Messages)-1].Content
+	if len(parts) != 3 || parts[0].Type != "text" || parts[1].Type != "image_url" || parts[2].Type != "image_url" {
+		t.Fatalf("parts: %+v", parts)
+	}
+	if want := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png); parts[1].ImageURL.URL != want {
+		t.Fatalf("data URI: %q", parts[1].ImageURL.URL)
+	}
+	if parts[2].ImageURL.URL != "https://example.com/a.jpg" {
+		t.Fatalf("url: %q", parts[2].ImageURL.URL)
 	}
 }
