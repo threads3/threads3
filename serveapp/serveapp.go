@@ -63,6 +63,9 @@ type Env struct {
 	Banner []string
 	// OnClose callbacks run on shutdown, before the engine closes.
 	OnClose []func()
+	// Wrap, when set by the hook, wraps the finished server handler
+	// (e.g. an authentication layer in front of the server's own).
+	Wrap func(http.Handler) http.Handler
 }
 
 // ModelInfo describes one catalog model.
@@ -398,9 +401,13 @@ func MainWith(args []string, opts Options) error {
 			return err
 		}
 	}
+	var handler http.Handler = server.New(*env.Server)
+	if env.Wrap != nil {
+		handler = env.Wrap(handler)
+	}
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           server.New(*env.Server),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
