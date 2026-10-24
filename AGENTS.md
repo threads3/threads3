@@ -1,0 +1,60 @@
+# threads3 — agent notes
+
+Module: `github.com/threads3/framework`, Go 1.25.
+
+## Layout
+
+- `schema/` — blocks, messages, usage, events, error codes (foundation, no deps).
+- `model/` — streaming model interface + retry helper.
+- `internal/sse`, `internal/apierr`, `internal/flock`, `internal/id`, `internal/tokens`, `internal/configdir`, `internal/mcptest` (fake MCP servers) — shared internals.
+- `version/` — `version.Version` const reported to peers (MCP clientInfo).
+- `blob/` — content-addressed blob store (`blob:sha256:…`) for offloaded tool output.
+- `sandbox/` — exec sandbox: Seatbelt (darwin) / bwrap (linux); unavailable elsewhere.
+- `integrations/model/{anthropic,openai,fake}` — net/http-only model adapters + scripted model.
+- `tool/` — tool spec/call/result, registry, JSON-schema validation.
+- `policy/` — mode + rules → allow/ask/deny.
+- `agent/` — Definition + canonical digest.
+- `graph/` — durable workflow graphs: 7 node kinds, `{{key}}` templates, reducers, `Validate`/`Digest`. Must NOT import `runtime` (runtime imports graph).
+- `instructions/` — project instruction loading (AGENTS.md chain, durable injection).
+- `skills/` — skill catalog (`*/SKILL.md` frontmatter, progressive loading via `skill` tool).
+- `memory/` — long-term memory: project entries in the store, user entries in `<configDir>/memories.json` (locked, atomic); `memory_write`/`memory_search`/`memory_delete` tools.
+- `mcp/` — stdlib-only dual-era MCP client (modern 2026-07-28 per-request `_meta` + legacy 2025-11-25 handshake) over stdio & Streamable HTTP; `mcp/mcptool` adapts server tools into the registry.
+- `store/` — backend-agnostic records + tx interfaces; `store/storetest` = contract suite.
+- `integrations/store/sqlite/` — modernc.org/sqlite backend (WAL, single writer, `BEGIN IMMEDIATE`).
+- `integrations/store/postgres/` — pgx/v5 backend (READ COMMITTED, tx-retry on 40001/40P01, advisory-lock coordinator guard).
+- `scripts/pgtest.sh` — throwaway PG 17 cluster + `THREADS3_PG_DSN` test run (runtime suite swaps stores via `testStore`).
+- `runtime/` — engine: scheduler, turn loop, approvals, steer/enqueue, watch, recovery, sub-agents (`task`), skill loading, background-process leases (`procs.go`), human reconciliation of unknown-effect calls (`reconcile.go`), memory tools, graph execution (`graphexec.go`/`graphnodes.go` — shares the `dispatchCall` pipeline with agent turns).
+- `tools/coding/` — built-in tools: read/write/edit_file, list_dir, glob, grep, bash (incl. `run_in_background`), todo_write. Runtime-provided tools `task`/`skill`/`bash_output`/`kill_process`/`read_blob` are registered by the engine.
+- `local/` — `local.Open`: flock + SQLite + engine in one call.
+- `cmd/threads3` — CLI; `cookbook/` — runnable examples.
+- `server/` — HTTP+SSE API; `client/` — Go SDK for it.
+- `presets/` — shared coding-agent definition, system prompt, sandbox roots and provider resolution (CLI, server and evals all use it).
+- `evals/coding/` — coding eval set (`testdata/tasks`, hidden tests, independent `grade.sh`, `selftest.sh`) and runner `cmd/evalrun`. Run `./evals/coding/selftest.sh` after editing any task.
+- `research/` — general research reference: notebook (sources / verbatim evidence / claims), search (corpus, SearXNG), fetch, machine-checked report (`research.Check`). `presets.ResearchDefinition`, CLI `threads3 research`.
+- `evals/research/` — research eval (fictional-entity corpora, `grade` package, runner `cmd/researchrun`).
+- `a2a/` — A2A 1.0 server (JSON-RPC binding, stdlib): Task↔run, contextId↔task; `serve --a2a`.
+- `trigger/` — cron/`@every` schedules + webhooks (`/v1/hooks/{id}`, hook-token auth); deterministic per-slot request ids.
+- `integrations/store/mysql/` — MySQL 8.4 prototype (go-sql-driver/mysql; utf8mb4_0900_bin, generated-column active-run index, clientFoundRows, GET_LOCK guard). `scripts/mysqltest.sh` (podman/docker) runs contract + runtime suites.
+- `remote/` — remote execution (design 11): `Hub` (server side, implements `runtime.RemoteExecutor`, long-poll device channel `/v1/device/*`), `Registry` (devices.json, hashed tokens), `Device` (executor loop with write-ahead journal → exactly-once per op id). CLI `threads3 device`, `threads3 devices`, `--remote … --env DEVICE`.
+
+## Verify
+
+```sh
+gofmt -l . && go vet ./... && go test -race -count=1 ./...
+go build ./cmd/threads3
+./scripts/pgtest.sh                          # Postgres adapter + runtime suite on a temp cluster
+./scripts/mysqltest.sh                       # MySQL adapter + runtime suite in a throwaway container
+go test -tags live ./local/ -run Live -v   # needs ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY
+```
+
+Live tests pick a provider from env: Anthropic → OpenAI → OpenRouter.
+`THREADS3_LIVE_MODEL` overrides the OpenRouter model (default
+`nvidia/nemotron-3-ultra-550b-a55b:free`). Keys come only from env vars —
+never write them into files.
+
+## Conventions
+
+- No vendor SDKs; only third-party deps: `modernc.org/sqlite`, `santhosh-tekuri/jsonschema/v6`, `github.com/jackc/pgx/v5` (Postgres only), `github.com/go-sql-driver/mysql` (MySQL prototype only). MCP is implemented from the spec on stdlib (`mcp/`), no MCP SDK.
+- Tests never touch the real home: set `THREADS3_CONFIG_DIR` (see `internal/configdir`).
+- All side effects go through runtime tool calls — never bypass the engine.
+- The authoritative design docs live in `../agent-design-v0.3/` (07-m1-design.md for M1, 06-review-v0.4.md for M0).

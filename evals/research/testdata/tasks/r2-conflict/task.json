@@ -1,0 +1,2 @@
+{"id":"r2-conflict","category":"conflict","question":"When was Corvane Systems founded, and what is its main product?","max_turns":40,"timeout_sec":900,
+ "expect":{"must_mention":["Halyard","2009","2011"],"must_contest":["found"]}}

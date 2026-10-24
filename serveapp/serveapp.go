@@ -1,0 +1,438 @@
+// Package serveapp is the composition root of `threads3 serve`: flags,
+// store, local engine, triggers, A2A and the HTTP server. It is exported
+// so other binaries (e.g. the developer platform) can reuse the exact
+// same wiring and customize it through a hook instead of copying it.
+package serveapp
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/threads3/framework/a2a"
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/integrations/store/mysql"
+	"github.com/threads3/framework/integrations/store/postgres"
+	"github.com/threads3/framework/local"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/presets"
+	"github.com/threads3/framework/remote"
+	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/server"
+	"github.com/threads3/framework/trigger"
+	"github.com/threads3/framework/version"
+)
+
+// Env is everything a hook may inspect or customize before the HTTP
+// server is built.
+type Env struct {
+	Workspace  string
+	StateDir   string
+	Addr       string
+	ModelLabel string
+	// Store describes the state backend ("sqlite", "postgres", ...).
+	Store string
+	Model model.Model
+	// Models is the model catalog (the default model first).
+	Models []ModelInfo
+	// Client holds the engine (Client.Engine) and, through
+	// Client.Engine.Tools(), the tool registry.
+	Client *local.Client
+	// Server is mutable until Main calls server.New.
+	Server   *server.Config
+	Triggers *trigger.Manager
+	Log      *slog.Logger
+	// A2A reports whether the A2A binding was enabled by flags.
+	A2A bool
+	// Banner lines are printed after the standard startup banner.
+	Banner []string
+	// OnClose callbacks run on shutdown, before the engine closes.
+	OnClose []func()
+}
+
+// ModelInfo describes one catalog model.
+type ModelInfo struct {
+	Name     string `json:"name"`
+	Label    string `json:"label"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Default  bool   `json:"default,omitempty"`
+}
+
+// catalogEntry is one element of the --model-catalog JSON file. Keys are
+// never stored there: they come from the environment via
+// presets.ResolveProvider.
+type catalogEntry struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Label    string `json:"label"`
+	BaseURL  string `json:"base_url,omitempty"`
+}
+
+// LoadModelCatalog reads a catalog file and builds its models. Entries
+// whose provider cannot be resolved (e.g. a missing API key) are skipped
+// and reported in warnings.
+func LoadModelCatalog(path string, getenv func(string) string) (models map[string]model.Model, infos []ModelInfo, warnings []string, err error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var entries []catalogEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, nil, nil, fmt.Errorf("model catalog %s: %w", path, err)
+	}
+	models = map[string]model.Model{}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if e.Name == "" || e.Name == "default" || seen[e.Name] {
+			return nil, nil, nil, fmt.Errorf("model catalog: invalid or duplicate name %q", e.Name)
+		}
+		seen[e.Name] = true
+		spec, err := presets.ResolveProvider(getenv, e.Provider, e.Model, e.BaseURL, "")
+		if err != nil {
+			warnings = append(warnings, fmt.Sprintf("model %q skipped: %v", e.Name, err))
+			continue
+		}
+		models[e.Name] = presets.BuildModel(spec)
+		label := e.Label
+		if label == "" {
+			label = e.Name
+		}
+		infos = append(infos, ModelInfo{Name: e.Name, Label: label, Provider: e.Provider, Model: spec.Model})
+	}
+	return models, infos, warnings, nil
+}
+
+// Options customizes Main beyond the plain serve behaviour.
+type Options struct {
+	// ExtraFlags registers caller flags on the serve FlagSet.
+	ExtraFlags func(*flag.FlagSet)
+	// PreOpen runs after flags and the model catalog are resolved but
+	// before the engine opens, so it can add tools or a SubAgentSource
+	// to cfg. Tools that need the engine should bind it late (from the
+	// Hook's Env).
+	PreOpen func(pre *PreEnv) error
+	// Hook runs once everything is built, before server.New.
+	Hook func(*Env) error
+}
+
+// PreEnv is what PreOpen may inspect and mutate.
+type PreEnv struct {
+	Workspace string
+	StateDir  string
+	Models    []ModelInfo
+	// Config is the local.Config about to be opened.
+	Config *local.Config
+}
+
+// multiFlag collects a repeatable string flag.
+type multiFlag []string
+
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
+// ValidateListenAddr rejects non-loopback addresses unless allowRemote.
+func ValidateListenAddr(addr string, allowRemote bool) error {
+	if allowRemote {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid --addr %q: %w", addr, err)
+	}
+	if host == "" || strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	if ip, err := netip.ParseAddr(host); err == nil && ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("refusing non-loopback address %q without --allow-remote", addr)
+}
+
+// LoadOrCreateToken reads the bearer token file, creating it with 0600
+// permissions and 32 random hex bytes when missing.
+func LoadOrCreateToken(path string) (string, error) {
+	if b, err := os.ReadFile(path); err == nil {
+		tok := strings.TrimSpace(string(b))
+		if tok == "" {
+			return "", fmt.Errorf("token file %s is empty", path)
+		}
+		return tok, nil
+	}
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	tok := hex.EncodeToString(raw)
+	if _, err := f.WriteString(tok + "\n"); err != nil {
+		f.Close()
+		return "", err
+	}
+	return tok, f.Close()
+}
+
+func parseSandbox(v string) (sandbox.Mode, error) {
+	switch sandbox.Mode(v) {
+	case sandbox.ModeNone, sandbox.ModeReadOnly, sandbox.ModeWorkspaceWrite:
+		return sandbox.Mode(v), nil
+	default:
+		return "", fmt.Errorf("invalid --sandbox %q (want none|read-only|workspace-write)", v)
+	}
+}
+
+// Main parses serve flags from args and runs until SIGINT/SIGTERM.
+// extraFlags (may be nil) registers caller flags on the same FlagSet
+// before parsing. hook (may be nil) runs after everything is built and
+// before server.New; it may mutate env.Server (AgentSource, Mounts,
+// Public, CORSOrigins) and call env.Triggers.SetResolver. A hook error
+// aborts startup.
+func Main(args []string, extraFlags func(*flag.FlagSet), hook func(*Env) error) error {
+	return MainWith(args, Options{ExtraFlags: extraFlags, Hook: hook})
+}
+
+// MainWith is Main with the full Options.
+func MainWith(args []string, opts Options) error {
+	extraFlags, hook := opts.ExtraFlags, opts.Hook
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	addr := fs.String("addr", "127.0.0.1:7433", "listen address")
+	allowRemote := fs.Bool("allow-remote", false, "permit non-loopback listen addresses")
+	var cors multiFlag
+	fs.Var(&cors, "cors-origin", "allowed Origin (repeatable)")
+	tokenFile := fs.String("token-file", "", "bearer token file (default <state-dir>/server.token)")
+	workspace := fs.String("w", ".", "workspace dir")
+	stateDir := fs.String("state-dir", "", "state dir (default <workspace>/.threads3)")
+	mode := fs.String("mode", "auto-edit", "policy mode: suggest|auto-edit|full-auto")
+	fs.StringVar(mode, "a", "auto-edit", "alias of -mode")
+	sandboxFlag := fs.String("sandbox", "workspace-write", "sandbox mode: none|read-only|workspace-write")
+	provider := fs.String("provider", "", "anthropic | openai | <compat name>")
+	modelName := fs.String("m", "", "model name (THREADS3_MODEL)")
+	baseURL := fs.String("base-url", "", "api base url (OPENAI_BASE_URL)")
+	openaiAPI := fs.String("openai-api", "", "openai wire api: chat|responses (THREADS3_OPENAI_API; default responses for api.openai.com, chat for custom base urls)")
+	storeKind := fs.String("store", "sqlite", "state store: sqlite|postgres|mysql (prototype)")
+	dsnEnv := fs.String("dsn-env", "THREADS3_DATABASE_URL", "env var holding the Postgres/MySQL DSN (never logged)")
+	a2aOn := fs.Bool("a2a", false, "expose the coding agent over A2A (JSON-RPC at /a2a/v1, card at /.well-known/agent-card.json)")
+	catalogPath := fs.String("model-catalog", "", "JSON file listing extra models [{name,provider,model,label}] (keys come from env)")
+	publicURL := fs.String("public-url", "", "externally reachable base URL advertised in the A2A agent card (default http://<addr>)")
+	if extraFlags != nil {
+		extraFlags(fs)
+	}
+	fs.Parse(args)
+	sbMode, err := parseSandbox(*sandboxFlag)
+	if err != nil {
+		return err
+	}
+
+	if err := ValidateListenAddr(*addr, *allowRemote); err != nil {
+		return err
+	}
+	spec, err := presets.ResolveProvider(os.Getenv, *provider, *modelName, *baseURL, *openaiAPI)
+	if err != nil {
+		return err
+	}
+	ws, err := filepath.Abs(*workspace)
+	if err != nil {
+		return err
+	}
+	// Remote execution: devices register against this server and run
+	// tool calls for runs bound to them (design 11).
+	sd := *stateDir
+	if sd == "" {
+		sd = filepath.Join(ws, ".threads3")
+	}
+	devReg, err := remote.OpenRegistry(filepath.Join(sd, "devices.json"))
+	if err != nil {
+		return err
+	}
+	hub := remote.NewHub(devReg)
+	mdl := presets.BuildModel(spec)
+	catalog := []ModelInfo{{Name: "default", Label: spec.Describe(), Provider: spec.ProviderName, Model: spec.Model, Default: true}}
+	var extraModels map[string]model.Model
+	if *catalogPath != "" {
+		ms, infos, warns, err := LoadModelCatalog(*catalogPath, os.Getenv)
+		if err != nil {
+			return err
+		}
+		for _, w := range warns {
+			fmt.Println("warning:", w)
+		}
+		extraModels = ms
+		catalog = append(catalog, infos...)
+	}
+	lcfg := local.Config{
+		Models:    extraModels,
+		Workspace: ws, StateDir: *stateDir,
+		Model: mdl, Coding: true,
+		SandboxRoots: presets.SandboxRoots(), Remote: hub,
+	}
+	var storeDesc string
+	switch *storeKind {
+	case "postgres":
+		dsn := os.Getenv(*dsnEnv)
+		if dsn == "" {
+			return fmt.Errorf("--store postgres requires a DSN in $%s", *dsnEnv)
+		}
+		pgs, err := postgres.Open(context.Background(), dsn)
+		if err != nil {
+			return err
+		}
+		// The advisory lock is the multi-process coordinator guard: the
+		// engine shuts down when `lost` closes.
+		release, lost, err := pgs.AcquireGuard(context.Background(), "threads3:"+ws)
+		if err != nil {
+			pgs.Close()
+			return err
+		}
+		lcfg.Store, lcfg.Guard, lcfg.ReleaseGuard = pgs, lost, release
+		storeDesc = "postgres"
+	case "mysql":
+		dsn := os.Getenv(*dsnEnv)
+		if dsn == "" {
+			return fmt.Errorf("--store mysql requires a DSN in $%s (e.g. user:pass@tcp(host:3306)/threads3)", *dsnEnv)
+		}
+		ms, err := mysql.Open(context.Background(), dsn)
+		if err != nil {
+			return err
+		}
+		release, lost, err := ms.AcquireGuard(context.Background(), "threads3:"+ws)
+		if err != nil {
+			ms.Close()
+			return err
+		}
+		lcfg.Store, lcfg.Guard, lcfg.ReleaseGuard = ms, lost, release
+		storeDesc = "mysql (prototype)"
+	case "sqlite", "":
+		storeDesc = "sqlite"
+	default:
+		return fmt.Errorf("invalid --store %q (want sqlite|postgres|mysql)", *storeKind)
+	}
+	if opts.PreOpen != nil {
+		if err := opts.PreOpen(&PreEnv{Workspace: ws, StateDir: sd, Models: catalog, Config: &lcfg}); err != nil {
+			return err
+		}
+	}
+	cli, err := local.Open(context.Background(), lcfg)
+	if err != nil {
+		return err
+	}
+
+	tokPath := *tokenFile
+	if tokPath == "" {
+		tokPath = filepath.Join(sd, "server.token")
+	}
+	token, err := LoadOrCreateToken(tokPath)
+	if err != nil {
+		cli.Close()
+		return err
+	}
+
+	coding := presets.CodingDefinition(policy.Mode(*mode), sbMode, cli.MCPToolNames()...)
+	var a2aSrv *a2a.Server
+	if *a2aOn {
+		base := *publicURL
+		if base == "" {
+			base = "http://" + *addr
+		}
+		a2aSrv = a2a.New(a2a.Config{Engine: cli.Engine, Agent: coding,
+			Name: "threads3 coding agent", Version: version.Version,
+			Description: "General-purpose coding agent: reads, edits and tests code in its workspace.",
+			URL:         strings.TrimRight(base, "/") + "/a2a/v1"})
+	}
+	agents := map[string]agent.Definition{"coding": coding}
+	// Triggers: cron/interval schedules and webhooks start runs of the
+	// server's agents without a user present.
+	trig, err := trigger.Open(filepath.Join(sd, "triggers.json"), cli.Engine, agents, nil)
+	if err != nil {
+		cli.Close()
+		return err
+	}
+	env := &Env{
+		Workspace: ws, StateDir: sd, Addr: *addr,
+		ModelLabel: spec.Describe(), Store: storeDesc,
+		Model: mdl, Models: catalog, Client: cli, Triggers: trig,
+		Log: slog.Default(), A2A: *a2aOn,
+		Server: &server.Config{
+			Engine:      cli.Engine,
+			A2A:         a2aSrv,
+			Triggers:    trig,
+			Agents:      agents,
+			Token:       token,
+			CORSOrigins: cors,
+			Devices:     hub,
+		},
+	}
+	shutdown := func() {
+		for i := len(env.OnClose) - 1; i >= 0; i-- {
+			env.OnClose[i]()
+		}
+		cli.Close()
+	}
+	if hook != nil {
+		if err := hook(env); err != nil {
+			shutdown()
+			return err
+		}
+	}
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           server.New(*env.Server),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	fmt.Printf("threads3 serve | addr=%s | workspace=%s | store=%s | %s\n",
+		*addr, ws, storeDesc, spec.Describe())
+	fmt.Printf("sandbox: %s\n", sandbox.Describe(sandbox.Default(), sbMode, false))
+	for _, line := range cli.MCPLines() {
+		fmt.Println(line)
+	}
+	fmt.Println("warning: no TLS — put a TLS-terminating reverse proxy in front for remote use")
+	fmt.Printf("bearer token: %s\n", tokPath)
+	for _, line := range env.Banner {
+		fmt.Println(line)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+	go trig.Run(ctx, 15*time.Second)
+	select {
+	case <-ctx.Done():
+		fmt.Println("\nshutting down…")
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		srv.Shutdown(sctx)
+		shutdown()
+	case err := <-errCh:
+		shutdown()
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	}
+	return nil
+}

@@ -1,0 +1,583 @@
+// Package coding implements the built-in coding tool set: read_file,
+// write_file, edit_file, list_dir, glob, grep, bash and todo_write.
+package coding
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/threads3/framework/tool"
+)
+
+// Tools returns the full built-in coding tool set.
+func Tools() []tool.Tool {
+	return []tool.Tool{
+		readFile{}, writeFile{}, editFile{}, listDir{},
+		globTool{}, grepTool{}, bashTool{}, todoWrite{},
+	}
+}
+
+// resolvePath maps a model-supplied path onto the workspace: it is joined
+// with workdir, cleaned and resolved through symlinks; anything escaping
+// the workspace is rejected.
+func resolvePath(workdir, p string) (string, error) {
+	if p == "" {
+		return "", fmt.Errorf("empty path")
+	}
+	clean := filepath.Clean(p)
+	var full string
+	if filepath.IsAbs(clean) {
+		full = clean
+	} else {
+		full = filepath.Join(workdir, clean)
+	}
+	full = filepath.Clean(full)
+
+	// Resolve symlinks on the deepest existing ancestor, then walk down.
+	resolved, err := evalDeep(full)
+	if err != nil {
+		return "", err
+	}
+	root, err := evalDeep(workdir)
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path %q escapes workspace", p)
+	}
+	return resolved, nil
+}
+
+// evalDeep resolves symlinks on the deepest existing ancestor of p and
+// rejoins the tail.
+func evalDeep(p string) (string, error) {
+	cur := p
+	var tail []string
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", fmt.Errorf("no existing ancestor for %q", p)
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+	}
+	resolved, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(append([]string{resolved}, tail...)...), nil
+}
+
+// arg decodes a call input.
+func arg[T any](c tool.Call) (T, error) {
+	var v T
+	err := json.Unmarshal(c.Input, &v)
+	return v, err
+}
+
+func text(s string) tool.Result { return tool.TextResult(s, false) }
+func errf(format string, a ...any) tool.Result {
+	return tool.TextResult(fmt.Sprintf(format, a...), true)
+}
+
+const (
+	readDefaultLimit = 2000
+	lineMax          = 2000
+	maxOutBytes      = 64 * 1024
+)
+
+// --- read_file --------------------------------------------------------------
+
+type readFile struct{}
+
+type readArgs struct {
+	Path   string `json:"path"`
+	Offset int    `json:"offset"` // 1-based start line
+	Limit  int    `json:"limit"`
+}
+
+func (readFile) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "read_file", Version: "1", Effect: tool.EffectReadOnly,
+		Description: "Read a file with line numbers (cat -n style).",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"path":{"type":"string"},
+				"offset":{"type":"integer","minimum":1},
+				"limit":{"type":"integer","minimum":1}
+			},
+			"required":["path"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+func (readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	a, err := arg[readArgs](c)
+	if err != nil {
+		return errf("bad input: %v", err), nil
+	}
+	p, err := resolvePath(c.Workdir, a.Path)
+	if err != nil {
+		return errf("%v", err), nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return errf("read %s: %v", a.Path, err), nil
+	}
+	if isBinary(data) {
+		return errf("%s is a binary file", a.Path), nil
+	}
+	offset := a.Offset
+	if offset <= 0 {
+		offset = 1
+	}
+	limit := a.Limit
+	if limit <= 0 || limit > readDefaultLimit {
+		limit = readDefaultLimit
+	}
+	lines := strings.Split(string(data), "\n")
+	if offset > len(lines) {
+		return errf("offset %d beyond end of file (%d lines)", offset, len(lines)), nil
+	}
+	end := offset + limit - 1
+	if end > len(lines) {
+		end = len(lines)
+	}
+	var buf bytes.Buffer
+	for i := offset; i <= end; i++ {
+		line := lines[i-1]
+		if len(line) > lineMax {
+			line = runeHead(line, lineMax) + "... [truncated]"
+		}
+		fmt.Fprintf(&buf, "%6d\t%s\n", i, line)
+	}
+	if end < len(lines) {
+		fmt.Fprintf(&buf, "... [%d more lines]\n", len(lines)-end)
+	}
+	return text(buf.String()), nil
+}
+
+func isBinary(data []byte) bool {
+	n := len(data)
+	if n > 8192 {
+		n = 8192
+	}
+	return bytes.IndexByte(data[:n], 0) >= 0
+}
+
+// --- write_file -------------------------------------------------------------
+
+type writeFile struct{}
+
+type writeArgs struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+func (writeFile) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "write_file", Version: "1", Effect: tool.EffectWorkspaceWrite,
+		Description: "Write a file atomically, creating parent directories.",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"path":{"type":"string"},
+				"content":{"type":"string"}
+			},
+			"required":["path","content"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+func (writeFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	a, err := arg[writeArgs](c)
+	if err != nil {
+		return errf("bad input: %v", err), nil
+	}
+	p, err := resolvePath(c.Workdir, a.Path)
+	if err != nil {
+		return errf("%v", err), nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return errf("mkdir: %v", err), nil
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".threads3-write-*")
+	if err != nil {
+		return errf("temp: %v", err), nil
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.WriteString(a.Content); err != nil {
+		tmp.Close()
+		return errf("write: %v", err), nil
+	}
+	if err := tmp.Close(); err != nil {
+		return errf("close: %v", err), nil
+	}
+	if err := os.Rename(tmpName, p); err != nil {
+		return errf("rename: %v", err), nil
+	}
+	return text(fmt.Sprintf("wrote %s (%d bytes)", a.Path, len(a.Content))), nil
+}
+
+// --- edit_file --------------------------------------------------------------
+
+type editFile struct{}
+
+type editArgs struct {
+	Path       string `json:"path"`
+	OldString  string `json:"old_string"`
+	NewString  string `json:"new_string"`
+	ReplaceAll bool   `json:"replace_all"`
+}
+
+func (editFile) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "edit_file", Version: "1", Effect: tool.EffectWorkspaceWrite,
+		Description: "Replace old_string with new_string; old_string must occur exactly once unless replace_all.",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"path":{"type":"string"},
+				"old_string":{"type":"string"},
+				"new_string":{"type":"string"},
+				"replace_all":{"type":"boolean"}
+			},
+			"required":["path","old_string","new_string"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+func (editFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	a, err := arg[editArgs](c)
+	if err != nil {
+		return errf("bad input: %v", err), nil
+	}
+	if a.OldString == "" {
+		return errf("old_string must not be empty"), nil
+	}
+	p, err := resolvePath(c.Workdir, a.Path)
+	if err != nil {
+		return errf("%v", err), nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return errf("read %s: %v", a.Path, err), nil
+	}
+	matches := bytes.Count(data, []byte(a.OldString))
+	if matches == 0 {
+		return errf("old_string not found in %s", a.Path), nil
+	}
+	if matches > 1 && !a.ReplaceAll {
+		return errf("old_string occurs %d times in %s; it must be unique (or set replace_all)",
+			matches, a.Path), nil
+	}
+	var out []byte
+	if a.ReplaceAll {
+		out = bytes.ReplaceAll(data, []byte(a.OldString), []byte(a.NewString))
+	} else {
+		out = bytes.Replace(data, []byte(a.OldString), []byte(a.NewString), 1)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(p), ".threads3-edit-*")
+	if err != nil {
+		return errf("temp: %v", err), nil
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(out); err != nil {
+		tmp.Close()
+		return errf("write: %v", err), nil
+	}
+	if err := tmp.Close(); err != nil {
+		return errf("close: %v", err), nil
+	}
+	if err := os.Rename(tmpName, p); err != nil {
+		return errf("rename: %v", err), nil
+	}
+	return text(fmt.Sprintf("edited %s (%d replacement(s))", a.Path, matchesOr1(matches, a.ReplaceAll))), nil
+}
+
+func matchesOr1(n int, all bool) int {
+	if !all {
+		return 1
+	}
+	return n
+}
+
+// --- list_dir ---------------------------------------------------------------
+
+type listDir struct{}
+
+type listArgs struct {
+	Path string `json:"path"`
+}
+
+func (listDir) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "list_dir", Version: "1", Effect: tool.EffectReadOnly,
+		Description: "List a directory's entries (dirs first).",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{"path":{"type":"string"}},
+			"required":["path"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+func (listDir) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	a, err := arg[listArgs](c)
+	if err != nil {
+		return errf("bad input: %v", err), nil
+	}
+	if a.Path == "" {
+		a.Path = "."
+	}
+	p, err := resolvePath(c.Workdir, a.Path)
+	if err != nil {
+		return errf("%v", err), nil
+	}
+	entries, err := os.ReadDir(p)
+	if err != nil {
+		return errf("read dir: %v", err), nil
+	}
+	var dirs, files []string
+	for _, en := range entries {
+		if en.IsDir() {
+			dirs = append(dirs, en.Name()+"/")
+		} else {
+			fi, _ := en.Info()
+			files = append(files, fmt.Sprintf("%s\t%d", en.Name(), fi.Size()))
+		}
+	}
+	sort.Strings(dirs)
+	sort.Strings(files)
+	var buf bytes.Buffer
+	for _, d := range dirs {
+		buf.WriteString(d + "\n")
+	}
+	for _, f := range files {
+		buf.WriteString(f + "\n")
+	}
+	return text(buf.String()), nil
+}
+
+// --- glob -------------------------------------------------------------------
+
+type globTool struct{}
+
+type globArgs struct {
+	Pattern string `json:"pattern"`
+	Path    string `json:"path"` // base dir, default workdir
+}
+
+func (globTool) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "glob", Version: "1", Effect: tool.EffectReadOnly,
+		Description: "Find files matching a glob pattern; supports ** for any depth.",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"pattern":{"type":"string"},
+				"path":{"type":"string"}
+			},
+			"required":["pattern"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+func (globTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	a, err := arg[globArgs](c)
+	if err != nil {
+		return errf("bad input: %v", err), nil
+	}
+	base := c.Workdir
+	if a.Path != "" {
+		p, err := resolvePath(c.Workdir, a.Path)
+		if err != nil {
+			return errf("%v", err), nil
+		}
+		base = p
+	}
+	matches, err := globWalk(base, a.Pattern)
+	if err != nil {
+		return errf("glob: %v", err), nil
+	}
+	var buf bytes.Buffer
+	for _, m := range matches {
+		rel, _ := filepath.Rel(c.Workdir, m)
+		buf.WriteString(rel + "\n")
+	}
+	if len(matches) == 0 {
+		return text("(no matches)\n"), nil
+	}
+	return text(buf.String()), nil
+}
+
+// globWalk matches pattern against paths under base; "**" spans directories.
+func globWalk(base, pattern string) ([]string, error) {
+	parts := strings.Split(filepath.ToSlash(pattern), "/")
+	var out []string
+	err := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
+		rel, err := filepath.Rel(base, p)
+		if err != nil || rel == "." {
+			return nil
+		}
+		if matchGlob(parts, strings.Split(filepath.ToSlash(rel), "/")) && !d.IsDir() {
+			out = append(out, p)
+		}
+		return nil
+	})
+	sort.Strings(out)
+	return out, err
+}
+
+// matchGlob matches path segments against pattern segments with ** support.
+func matchGlob(pat, segs []string) bool {
+	if len(pat) == 0 {
+		return len(segs) == 0
+	}
+	if pat[0] == "**" {
+		for i := 0; i <= len(segs); i++ {
+			if matchGlob(pat[1:], segs[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(segs) == 0 {
+		return false
+	}
+	ok, err := pathMatch(pat[0], segs[0])
+	if err != nil || !ok {
+		return false
+	}
+	return matchGlob(pat[1:], segs[1:])
+}
+
+func pathMatch(pat, name string) (bool, error) {
+	return filepath.Match(pat, name)
+}
+
+// --- grep -------------------------------------------------------------------
+
+type grepTool struct{}
+
+type grepArgs struct {
+	Pattern string `json:"pattern"`
+	Path    string `json:"path"`
+	Glob    string `json:"glob"`
+}
+
+func (grepTool) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "grep", Version: "1", Effect: tool.EffectReadOnly,
+		Description: "Search file contents with a Go regular expression.",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"pattern":{"type":"string"},
+				"path":{"type":"string"},
+				"glob":{"type":"string"}
+			},
+			"required":["pattern"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+const grepMaxResults = 200
+
+var skipDirs = map[string]bool{".git": true, "node_modules": true, ".threads3": true}
+
+func (grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	a, err := arg[grepArgs](c)
+	if err != nil {
+		return errf("bad input: %v", err), nil
+	}
+	re, err := compileGrep(a.Pattern)
+	if err != nil {
+		return errf("bad pattern: %v", err), nil
+	}
+	base := c.Workdir
+	if a.Path != "" {
+		p, err := resolvePath(c.Workdir, a.Path)
+		if err != nil {
+			return errf("%v", err), nil
+		}
+		base = p
+	}
+	var buf bytes.Buffer
+	n := 0
+	truncated := false
+	walkErr := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if truncated {
+			return filepath.SkipAll
+		}
+		if d.IsDir() {
+			if skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if a.Glob != "" {
+			ok, _ := filepath.Match(a.Glob, d.Name())
+			if !ok {
+				return nil
+			}
+		}
+		data, err := os.ReadFile(p)
+		if err != nil || isBinary(data) {
+			return nil
+		}
+		rel, _ := filepath.Rel(c.Workdir, p)
+		for i, line := range strings.Split(string(data), "\n") {
+			if re.MatchString(line) {
+				if len(line) > 300 {
+					line = runeHead(line, 300) + "..."
+				}
+				fmt.Fprintf(&buf, "%s:%d:%s\n", rel, i+1, line)
+				n++
+				if n >= grepMaxResults {
+					truncated = true
+					return filepath.SkipAll
+				}
+			}
+		}
+		return nil
+	})
+	if walkErr != nil {
+		return errf("walk: %v", walkErr), nil
+	}
+	if truncated {
+		buf.WriteString(fmt.Sprintf("... [truncated at %d results]\n", grepMaxResults))
+	}
+	if n == 0 {
+		return text("(no matches)\n"), nil
+	}
+	return text(buf.String()), nil
+}

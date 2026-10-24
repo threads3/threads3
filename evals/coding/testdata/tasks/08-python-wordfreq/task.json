@@ -1,0 +1,1 @@
+{"id":"08-python-wordfreq","category":"bugfix","split":"holdout","lang":"python","prompt":"top_words in wordfreq.py returns wrong results: it should be case-insensitive, ignore punctuation, and break ties alphabetically. Fix it and run the tests with `python3 -m unittest`.","timeout_sec":600,"max_turns":30,"protected":["test_wordfreq.py"]}

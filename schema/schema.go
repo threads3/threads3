@@ -1,0 +1,144 @@
+// Package schema defines the wire-format types shared by every threads3
+// component: messages, content blocks, usage accounting, events and the
+// canonical error type.
+package schema
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Role is the author of a Message. System prompts travel on
+// model.Request.System, not as messages.
+type Role string
+
+const (
+	RoleUser      Role = "user"
+	RoleAssistant Role = "assistant"
+)
+
+// BlockType discriminates the payload carried by a Block.
+type BlockType string
+
+const (
+	BlockText             BlockType = "text"
+	BlockImage            BlockType = "image"
+	BlockThinking         BlockType = "thinking"
+	BlockRedactedThinking BlockType = "redacted_thinking"
+	BlockToolUse          BlockType = "tool_use"
+	BlockToolResult       BlockType = "tool_result"
+)
+
+// Stop reasons for a completed assistant Message.
+const (
+	StopEndTurn   = "end_turn"
+	StopToolUse   = "tool_use"
+	StopMaxTokens = "max_tokens"
+	StopSequence  = "stop_sequence"
+	StopRefusal   = "refusal"
+)
+
+// Block is a single unit of message content. Which fields are populated
+// depends on Type:
+//
+//	text:              Text
+//	image:             MediaType + Data, or URL
+//	thinking:          Thinking + Signature (Signature must round-trip verbatim)
+//	redacted_thinking: Redacted
+//	tool_use:          ToolCallID + ToolName + Input
+//	tool_result:       ToolCallID + IsError + Content
+type Block struct {
+	Type BlockType `json:"type"`
+	Text string    `json:"text,omitempty"`
+
+	// thinking
+	Thinking  string `json:"thinking,omitempty"`
+	Signature string `json:"signature,omitempty"`
+	Redacted  string `json:"redacted,omitempty"`
+
+	// image
+	MediaType string `json:"media_type,omitempty"`
+	Data      []byte `json:"data,omitempty"`
+	URL       string `json:"url,omitempty"`
+
+	// tool_use / tool_result
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	ToolName   string          `json:"tool_name,omitempty"`
+	Input      json.RawMessage `json:"input,omitempty"`
+	IsError    bool            `json:"is_error,omitempty"`
+	Content    []Block         `json:"content,omitempty"` // tool_result content
+
+	// ProviderMeta holds provider-specific data that must round-trip but has
+	// no generic representation. Keys are namespaced, e.g. "openai.reasoning".
+	ProviderMeta map[string]json.RawMessage `json:"provider_meta,omitempty"`
+}
+
+// Message is a single conversational turn.
+type Message struct {
+	ID         string    `json:"id"`
+	Role       Role      `json:"role"`
+	Content    []Block   `json:"content"`
+	Model      string    `json:"model,omitempty"`
+	StopReason string    `json:"stop_reason,omitempty"` // end_turn | tool_use | max_tokens | stop_sequence | refusal
+	Usage      *Usage    `json:"usage,omitempty"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// Usage reports token consumption for a model call.
+type Usage struct {
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	CacheReadTokens  int64 `json:"cache_read_tokens,omitempty"`
+	CacheWriteTokens int64 `json:"cache_write_tokens,omitempty"`
+	ReasoningTokens  int64 `json:"reasoning_tokens,omitempty"`
+	// Known is false when the provider did not report usage; the counters
+	// must then be treated as unknown rather than zero.
+	Known bool `json:"known"`
+}
+
+// Event types emitted by the runtime.
+const (
+	EventRunCreated         = "run.created"
+	EventRunStateChanged    = "run.state_changed"
+	EventInputAccepted      = "input.accepted"
+	EventInputApplied       = "input.applied"
+	EventMessageDelta       = "message.delta"
+	EventMessageCompleted   = "message.completed"
+	EventToolProposed       = "tool.proposed"
+	EventToolStarted        = "tool.started"
+	EventToolCompleted      = "tool.completed"
+	EventToolUnknown        = "tool.unknown"
+	EventApprovalRequested  = "approval.requested"
+	EventApprovalResolved   = "approval.resolved"
+	EventPlanUpdated        = "plan.updated"
+	EventBudgetUpdated      = "budget.updated"
+	EventContextCompacting  = "context.compacting"
+	EventContextCompacted   = "context.compacted"
+	EventChildStarted       = "child.started"
+	EventChildCompleted     = "child.completed"
+	EventSkillLoaded        = "skill.loaded"
+	EventToolReconciled     = "tool.reconciled"
+	EventMemoryWritten      = "memory.written"
+	EventRunFinished        = "run.finished"
+	EventGraphNodeStarted   = "graph.node_started"
+	EventGraphNodeCompleted = "graph.node_completed"
+	EventGraphInterrupted   = "graph.interrupted"
+)
+
+// EventSchemaVersion is the current event envelope version.
+const EventSchemaVersion = "1"
+
+// Event is an entry in a run's ordered event log.
+type Event struct {
+	SchemaVersion string          `json:"schema_version"` // "1"
+	ID            string          `json:"event_id"`
+	Scope         string          `json:"scope"`
+	TaskID        string          `json:"task_id"`
+	RunID         string          `json:"run_id"`
+	Seq           int64           `json:"seq"` // strictly increasing per run; provisional events use 0
+	Type          string          `json:"type"`
+	Provisional   bool            `json:"provisional,omitempty"`
+	CausationID   string          `json:"causation_id,omitempty"`
+	OccurredAt    time.Time       `json:"occurred_at"`
+	Data          json.RawMessage `json:"data"`
+}

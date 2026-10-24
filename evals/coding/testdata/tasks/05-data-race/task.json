@@ -1,0 +1,1 @@
+{"id":"05-data-race","category":"concurrency","split":"dev","prompt":"`go test -race ./...` reports a data race. Fix the race in the library code (not by changing the tests) and verify with the race detector.","timeout_sec":600,"max_turns":30,"protected":["counter_test.go"]}

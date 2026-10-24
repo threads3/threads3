@@ -1,0 +1,313 @@
+// Package local is the desktop entrypoint: it opens the flock on the
+// state dir, the SQLite store and the runtime engine, wiring the
+// default coding tool set — one call gives a fully working client.
+package local
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/blob"
+	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/instructions"
+	"github.com/threads3/framework/integrations/store/sqlite"
+	"github.com/threads3/framework/internal/configdir"
+	"github.com/threads3/framework/internal/flock"
+	"github.com/threads3/framework/mcp"
+	"github.com/threads3/framework/mcp/mcptool"
+	"github.com/threads3/framework/memory"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/skills"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+	"github.com/threads3/framework/tools/coding"
+)
+
+// Config configures Open.
+type Config struct {
+	// Workspace is the directory tools operate in (required).
+	Workspace string
+	// StateDir holds state.db and the LOCK file; defaults to
+	// <Workspace>/.threads3.
+	StateDir string
+	// Model is registered under name "default" and used when no
+	// Definition.Model is set.
+	Model model.Model
+	// Models registers additional named models.
+	Models map[string]model.Model
+	// SubAgentSource resolves named sub-agents dynamically; forwarded to
+	// runtime.Config.SubAgentSource.
+	SubAgentSource func(scope, name string) (agent.Definition, bool)
+	// Tools registers extra tools alongside the built-in set.
+	Tools []tool.Tool
+	// Coding registers the built-in coding tools (read_file, bash, ...).
+	Coding bool
+	// Logger receives diagnostics; nil discards.
+	Logger *slog.Logger
+	// SandboxRoots are extra writable paths granted to workspace-write
+	// sandboxes (the CLI adds GOCACHE and the user cache dir).
+	SandboxRoots []string
+	// Store overrides the default SQLite store (e.g. Postgres for
+	// `threads3 serve --store postgres`). When set, the state-dir flock
+	// is skipped and Guard should carry the coordinator lock.
+	Store store.Store
+	// Guard is forwarded to runtime.Config.Guard.
+	Guard <-chan struct{}
+	// ReleaseGuard is invoked by Close (e.g. dropping an advisory lock).
+	ReleaseGuard func()
+	// NoInstructions disables project-instruction (AGENTS.md) loading.
+	NoInstructions bool
+	// Skills overrides the skill catalog; nil loads
+	// <workspace>/.threads3/skills and ~/.config/threads3/skills.
+	Skills *skills.Catalog
+	// SubAgents names the definitions the `task` tool may spawn.
+	SubAgents map[string]agent.Definition
+	// Memory overrides the long-term memory store; nil builds the
+	// default Router (project entries in the runtime store, user
+	// entries in <configDir>/memories.json).
+	Memory memory.Store
+	// NoMCP disables MCP server loading; default loads
+	// <configDir>/mcp.json plus a trusted <workspace>/.threads3/mcp.json.
+	NoMCP bool
+	// Graphs names workflow graphs runnable via Definition.Graph.
+	Graphs map[string]graph.Graph
+	// Funcs names the deterministic functions graph compute nodes call.
+	Funcs map[string]graph.Func
+	// Remote executes tool calls of remote-environment runs (remote.Hub).
+	Remote runtime.RemoteExecutor
+	// ConfigDir overrides the user config dir (global AGENTS.md, skills,
+	// memories, MCP) for this instance only; "" uses internal/configdir.
+	ConfigDir string
+}
+
+// Client is a running local threads3 instance: flock + store + engine.
+type Client struct {
+	*runtime.Engine
+	st         store.Store
+	lk         *flock.Lock
+	release    func()
+	mcpServers []*mcp.Server
+	mcpLines   []string
+	mcpTools   []string
+}
+
+// Open starts a local instance: acquires the state-dir lock (a second
+// Open on the same dir fails with state_conflict), opens SQLite at
+// StateDir/state.db and starts the engine.
+func Open(ctx context.Context, cfg Config) (*Client, error) {
+	if cfg.Workspace == "" {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "local: Workspace required")
+	}
+	ws, err := filepath.Abs(cfg.Workspace)
+	if err != nil {
+		return nil, err
+	}
+	stateDir := cfg.StateDir
+	if stateDir == "" {
+		stateDir = filepath.Join(ws, ".threads3")
+	}
+	cfgDir := cfg.ConfigDir
+	if cfgDir == "" {
+		cfgDir = configdir.Dir()
+	}
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		return nil, err
+	}
+	// Keep runtime state out of git status: skills/ and mcp.json are
+	// user-authored config and stay unignored.
+	gi := filepath.Join(stateDir, ".gitignore")
+	if _, err := os.Stat(gi); os.IsNotExist(err) {
+		_ = os.WriteFile(gi, []byte("state.db*\nLOCK\nblobs/\nprocs/\nmcp/\nserver.token\n"), 0o644)
+	}
+	var lk *flock.Lock
+	st := cfg.Store
+	if st == nil {
+		// SQLite mode: the state-dir flock enforces a single local
+		// writer. Postgres mode replaces it with the advisory guard
+		// (multiple coordinators for one instance key are impossible).
+		lk, err = flock.Acquire(stateDir)
+		if err != nil {
+			return nil, err
+		}
+		st, err = sqlite.Open(filepath.Join(stateDir, "state.db"))
+		if err != nil {
+			lk.Release()
+			return nil, err
+		}
+	}
+	release := func() {
+		if cfg.ReleaseGuard != nil {
+			cfg.ReleaseGuard()
+		}
+		if lk != nil {
+			lk.Release()
+		}
+	}
+	reg := tool.NewRegistry()
+	if cfg.Coding {
+		for _, t := range coding.Tools() {
+			reg.Register(t)
+		}
+	}
+	for _, t := range cfg.Tools {
+		reg.Register(t)
+	}
+	// MCP servers start at Open so their tools exist in the registry
+	// before the engine is created; expanded env/header secrets never
+	// reach logs or events (Server log lines carry no config values).
+	var mcpServers []*mcp.Server
+	var mcpLines, mcpToolNames []string
+	closeMCP := func() {
+		for _, s := range mcpServers {
+			s.Close()
+		}
+	}
+	if !cfg.NoMCP {
+		res, err := mcp.Load(cfgDir, ws)
+		if err != nil {
+			mcpLines = append(mcpLines, "mcp: warning: "+err.Error())
+		} else {
+			for _, skipped := range res.Skipped {
+				mcpLines = append(mcpLines, "mcp: warning: "+skipped)
+			}
+			for _, scfg := range res.Configs {
+				srv, err := mcp.Connect(ctx, scfg, mcp.Options{
+					LogDir: filepath.Join(stateDir, "mcp"),
+					Log: func(f string, a ...any) {
+						if cfg.Logger != nil {
+							cfg.Logger.Info(fmt.Sprintf(f, a...))
+						}
+					},
+				})
+				if err != nil {
+					mcpLines = append(mcpLines,
+						fmt.Sprintf("mcp: warning: %s failed: %v", scfg.Name, err))
+					continue
+				}
+				mcpServers = append(mcpServers, srv)
+				for _, t := range mcptool.FromServer(srv) {
+					reg.Register(t)
+					mcpToolNames = append(mcpToolNames, t.Spec().Name)
+				}
+				mcpLines = append(mcpLines,
+					fmt.Sprintf("mcp: %s (%s, %d tools)", scfg.Name, srv.Era(), srv.ToolCount()))
+			}
+		}
+	}
+	models := map[string]model.Model{}
+	for n, m := range cfg.Models {
+		models[n] = m
+	}
+	if cfg.Model != nil {
+		models["default"] = cfg.Model
+	}
+	rcfg := runtime.Config{
+		Store: st, Models: models, DefaultModel: "default",
+		Tools: reg, Workdir: ws, Logger: cfg.Logger,
+		Blobs:    blob.Open(filepath.Join(stateDir, "blobs")),
+		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots,
+		Guard:          cfg.Guard,
+		SubAgents:      cfg.SubAgents,
+		SubAgentSource: cfg.SubAgentSource,
+		Graphs:         cfg.Graphs,
+		Funcs:          cfg.Funcs,
+		Remote:         cfg.Remote,
+	}
+	if !cfg.NoInstructions {
+		rcfg.Instructions = func() ([]instructions.File, error) {
+			return instructions.Load(ws, cfgDir)
+		}
+	}
+	sc := cfg.Skills
+	if sc == nil {
+		sc = skills.Load(
+			filepath.Join(ws, ".threads3", "skills"),
+			filepath.Join(cfgDir, "skills"))
+	}
+	rcfg.Skills = sc
+	mem := cfg.Memory
+	if mem == nil {
+		// Default: project memory in the runtime store, user memory in
+		// <configDir>/memories.json.
+		var userStore memory.Store
+		if dir := cfgDir; dir != "" {
+			userStore = memory.NewFileStore(
+				filepath.Join(dir, "memories.json"), memory.KindUser)
+		}
+		mem = &memory.Router{
+			Project: memory.NewProjectStore(st, ""),
+			User:    userStore,
+		}
+	}
+	rcfg.Memory = mem
+	e, err := runtime.New(ctx, rcfg)
+	if err != nil {
+		closeMCP()
+		st.Close()
+		release()
+		return nil, err
+	}
+	return &Client{
+		Engine: e, st: st, lk: lk, release: release,
+		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
+	}, nil
+}
+
+// CodingToolNames lists the built-in coding tools for Definitions,
+// including the runtime-provided tools (task, skill, bash_output,
+// kill_process) that the engine registers.
+func CodingToolNames() []string {
+	var names []string
+	for _, t := range coding.Tools() {
+		names = append(names, t.Spec().Name)
+	}
+	return append(names, "bash_output", "kill_process", "task", "skill",
+		"memory_write", "memory_search", "memory_delete")
+}
+
+// Start submits a simple text run on the default definition.
+func (c *Client) Start(ctx context.Context, def agent.Definition, text, requestID string) (runtime.RunRef, error) {
+	return c.Submit(ctx, runtime.SubmitRequest{
+		RequestID:  requestID,
+		Definition: def,
+		Input:      runtime.TextInput(text),
+	})
+}
+
+// Store exposes the underlying store for inspection commands.
+func (c *Client) Store() store.Store { return c.st }
+
+// MCPLines are the startup status lines for configured MCP servers:
+// `mcp: <name> (<era>, N tools)` on success or a warning for
+// skipped/untrusted/failed entries.
+func (c *Client) MCPLines() []string { return c.mcpLines }
+
+// MCPToolNames lists registered MCP tool names so Definitions can
+// expose them (append to local.CodingToolNames()).
+func (c *Client) MCPToolNames() []string { return c.mcpTools }
+
+// MCPServers returns the live MCP server handles.
+func (c *Client) MCPServers() []*mcp.Server { return c.mcpServers }
+
+// Close shuts the engine down, stops MCP servers, closes the store and
+// releases the state-dir lock / coordinator guard. Runs left in flight
+// stay untouched for recovery on next Open.
+func (c *Client) Close() error {
+	err := c.Engine.Close()
+	for _, s := range c.mcpServers {
+		s.Close()
+	}
+	if sterr := c.st.Close(); err == nil {
+		err = sterr
+	}
+	if c.release != nil {
+		c.release()
+	}
+	return err
+}

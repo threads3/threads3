@@ -1,0 +1,1 @@
+{"id":"07-cli-flag","category":"feature","split":"holdout","prompt":"Add a `-upper` boolean flag to the greet command (cmd/greet) that prints the greeting in upper case. Default behavior must stay the same. Build it and try it to verify.","timeout_sec":600,"max_turns":30,"protected":[]}

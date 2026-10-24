@@ -1,0 +1,593 @@
+package a2a
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
+)
+
+// Config configures the A2A server.
+type Config struct {
+	Engine *runtime.Engine
+	// Agent is the definition every A2A task runs with. Its policy applies
+	// unchanged: tool calls needing approval park the task in
+	// TASK_STATE_INPUT_REQUIRED until the owner decides via threads3.
+	Agent agent.Definition
+	// Card fields; URL is the absolute JSON-RPC endpoint URL.
+	Name, Description, Version, URL string
+	Skills                          []AgentSkill
+}
+
+// Server serves the JSON-RPC binding and the agent card.
+type Server struct{ cfg Config }
+
+// New returns a Server.
+func New(cfg Config) *Server {
+	if cfg.Version == "" {
+		cfg.Version = "0.1.0"
+	}
+	if cfg.Name == "" {
+		cfg.Name = "threads3 agent"
+	}
+	return &Server{cfg: cfg}
+}
+
+// Card returns the public agent card.
+func (s *Server) Card() AgentCard {
+	skills := s.cfg.Skills
+	if skills == nil {
+		skills = []AgentSkill{{ID: "general", Name: s.cfg.Name, Description: s.cfg.Description, Tags: []string{"general"}}}
+	}
+	return AgentCard{
+		Name: s.cfg.Name, Description: s.cfg.Description, Version: s.cfg.Version,
+		SupportedInterfaces: []AgentInterface{{URL: s.cfg.URL, ProtocolBinding: "JSONRPC", ProtocolVersion: ProtocolVersion}},
+		Capabilities:        AgentCapabilities{Streaming: true},
+		SecuritySchemes: map[string]map[string]any{
+			"bearer": {"httpAuthSecurityScheme": map[string]any{"scheme": "Bearer"}}},
+		SecurityRequirements: []map[string]any{{"schemes": map[string]any{"bearer": map[string]any{"list": []string{}}}}},
+		DefaultInputModes:    []string{"text/plain", "application/json"},
+		DefaultOutputModes:   []string{"text/plain"},
+		Skills:               skills,
+	}
+}
+
+// CardHandler serves GET /.well-known/agent-card.json (unauthenticated).
+func (s *Server) CardHandler(w http.ResponseWriter, r *http.Request) {
+	b, _ := json.Marshal(s.Card())
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "max-age=300")
+	w.Header().Set("ETag", fmt.Sprintf(`"%s"`, s.cfg.Version))
+	w.Write(b)
+}
+
+type rpcRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *RPCError       `json:"error,omitempty"`
+}
+
+func rpcErr(code int, format string, a ...any) *RPCError {
+	return &RPCError{Code: code, Message: fmt.Sprintf(format, a...)}
+}
+
+// ServeHTTP handles the JSON-RPC endpoint. The caller (threads3 server)
+// has already authenticated the request and put its scope in ctx.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req rpcRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: rpcErr(CodeParseError, "Invalid JSON payload")})
+		return
+	}
+	if req.ID == nil {
+		req.ID = json.RawMessage("null")
+	}
+	fail := func(e *RPCError) { writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: e}) }
+	if req.JSONRPC != "2.0" || req.Method == "" {
+		fail(rpcErr(CodeInvalidRequest, "Request payload validation error"))
+		return
+	}
+	v := r.Header.Get("A2A-Version")
+	if v == "" {
+		v = r.URL.Query().Get("A2A-Version")
+	}
+	if v == "" {
+		v = "0.3" // spec §3.6.2: empty means 0.3
+	}
+	if v != ProtocolVersion {
+		fail(rpcErr(CodeVersionNotSupported, "A2A version %s not supported; this agent serves %s", v, ProtocolVersion))
+		return
+	}
+	ctx := r.Context()
+	switch req.Method {
+	case "SendMessage":
+		var p SendMessageRequest
+		if e := decode(req.Params, &p); e != nil {
+			fail(e)
+			return
+		}
+		t, e := s.sendMessage(ctx, p)
+		if e != nil {
+			fail(e)
+			return
+		}
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"task": t}})
+	case "SendStreamingMessage":
+		var p SendMessageRequest
+		if e := decode(req.Params, &p); e != nil {
+			fail(e)
+			return
+		}
+		p.Configuration = ensureCfg(p.Configuration)
+		p.Configuration.ReturnImmediately = true
+		t, e := s.sendMessage(ctx, p)
+		if e != nil {
+			fail(e)
+			return
+		}
+		s.stream(w, r, req.ID, t.ID)
+	case "GetTask":
+		var p struct {
+			ID            string `json:"id"`
+			HistoryLength *int   `json:"historyLength"`
+		}
+		if e := decode(req.Params, &p); e != nil {
+			fail(e)
+			return
+		}
+		t, e := s.task(ctx, p.ID, p.HistoryLength)
+		if e != nil {
+			fail(e)
+			return
+		}
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: t})
+	case "ListTasks":
+		res, e := s.listTasks(ctx, req.Params)
+		if e != nil {
+			fail(e)
+			return
+		}
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res})
+	case "CancelTask":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if e := decode(req.Params, &p); e != nil {
+			fail(e)
+			return
+		}
+		t, e := s.cancel(ctx, p.ID)
+		if e != nil {
+			fail(e)
+			return
+		}
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: t})
+	case "SubscribeToTask":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if e := decode(req.Params, &p); e != nil {
+			fail(e)
+			return
+		}
+		t, e := s.task(ctx, p.ID, intp(0))
+		if e != nil {
+			fail(e)
+			return
+		}
+		if Terminal(t.Status.State) {
+			fail(rpcErr(CodeUnsupportedOperation, "task %s is in terminal state %s", p.ID, t.Status.State))
+			return
+		}
+		s.stream(w, r, req.ID, p.ID)
+	case "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig",
+		"ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig":
+		fail(rpcErr(CodePushNotSupported, "push notifications are not supported"))
+	case "GetExtendedAgentCard":
+		fail(rpcErr(CodeExtendedCardNotConfig, "no extended agent card is configured"))
+	default:
+		fail(rpcErr(CodeMethodNotFound, "Method not found"))
+	}
+}
+
+func ensureCfg(c *SendMessageConfiguration) *SendMessageConfiguration {
+	if c == nil {
+		return &SendMessageConfiguration{}
+	}
+	return c
+}
+
+func intp(n int) *int { return &n }
+
+func decode(raw json.RawMessage, v any) *RPCError {
+	if len(raw) == 0 {
+		return rpcErr(CodeInvalidParams, "Invalid parameters: params required")
+	}
+	if err := json.Unmarshal(raw, v); err != nil {
+		return rpcErr(CodeInvalidParams, "Invalid parameters: %v", err)
+	}
+	return nil
+}
+
+func writeRPC(w http.ResponseWriter, resp rpcResponse) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(resp)
+}
+
+// mapErr translates engine errors.
+func mapErr(err error, taskID string) *RPCError {
+	switch schema.CodeOf(err) {
+	case schema.CodeNotFound:
+		return rpcErr(CodeTaskNotFound, "task %s not found", taskID)
+	case schema.CodeInvalidInput:
+		return rpcErr(CodeInvalidParams, "Invalid parameters: %v", err)
+	}
+	return rpcErr(CodeInternal, "Internal error: %v", err)
+}
+
+// partsToBlocks converts inbound parts; files are not supported yet.
+func partsToBlocks(parts []Part) ([]schema.Block, *RPCError) {
+	var out []schema.Block
+	for i, p := range parts {
+		switch {
+		case p.Text != nil:
+			out = append(out, schema.Block{Type: schema.BlockText, Text: *p.Text})
+		case len(p.Data) > 0:
+			out = append(out, schema.Block{Type: schema.BlockText, Text: "```json\n" + string(p.Data) + "\n```"})
+		case p.URL != nil || len(p.Raw) > 0:
+			return nil, rpcErr(CodeContentTypeNotSupport, "part %d: file parts are not supported by this agent", i)
+		default:
+			return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d has no content", i)
+		}
+	}
+	if len(out) == 0 {
+		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: message has no parts")
+	}
+	return out, nil
+}
+
+// sendMessage starts or continues work and returns the resulting task
+// (blocking until terminal/interrupted unless returnImmediately).
+func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, *RPCError) {
+	m := p.Message
+	if m.MessageID == "" {
+		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: message.messageId required")
+	}
+	if m.Role != RoleUser {
+		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: message.role must be %s", RoleUser)
+	}
+	content, e := partsToBlocks(m.Parts)
+	if e != nil {
+		return nil, e
+	}
+	// messageId deduplicates retries of the same send.
+	reqID := "a2a:" + m.MessageID
+	e2 := s.cfg.Engine
+	var runID string
+	switch {
+	case m.TaskID != "":
+		v, err := e2.Get(ctx, m.TaskID)
+		if err != nil {
+			return nil, mapErr(err, m.TaskID)
+		}
+		if m.ContextID != "" && m.ContextID != v.Record.TaskID {
+			return nil, rpcErr(CodeInvalidParams, "Invalid parameters: contextId does not match task %s", m.TaskID)
+		}
+		if store.TerminalRun(v.Record.Status) {
+			return nil, rpcErr(CodeUnsupportedOperation, "task %s is terminal; send a new message with its contextId to continue the conversation", m.TaskID)
+		}
+		if err := e2.Steer(ctx, runtime.SteerInput{InputID: reqID, RunID: m.TaskID, Content: content}); err != nil {
+			return nil, mapErr(err, m.TaskID)
+		}
+		runID = m.TaskID
+	case m.ContextID != "":
+		prev, ok, err := e2.LatestRunOfTask(ctx, m.ContextID)
+		if err != nil {
+			return nil, mapErr(err, "")
+		}
+		if !ok {
+			// Only server-generated contexts are accepted (spec §3.4.1).
+			return nil, rpcErr(CodeInvalidParams, "Invalid parameters: unknown contextId %q", m.ContextID)
+		}
+		if !store.TerminalRun(prev.Status) {
+			return nil, rpcErr(CodeUnsupportedOperation, "context %s has an active task %s; send to that taskId instead", m.ContextID, prev.ID)
+		}
+		def := s.cfg.Agent
+		ref, err := e2.Enqueue(ctx, runtime.EnqueueInput{InputID: reqID, TaskID: m.ContextID, Definition: &def, Content: content})
+		if err != nil {
+			return nil, mapErr(err, "")
+		}
+		if ref.RunID == "" {
+			return nil, rpcErr(CodeUnsupportedOperation, "context %s is busy; retry shortly", m.ContextID)
+		}
+		runID = ref.RunID
+	default:
+		ref, err := e2.Submit(ctx, runtime.SubmitRequest{RequestID: reqID, Definition: s.cfg.Agent, Input: content})
+		if err != nil {
+			return nil, mapErr(err, "")
+		}
+		runID = ref.RunID
+	}
+	cfg := ensureCfg(p.Configuration)
+	if !cfg.ReturnImmediately {
+		if _, err := e2.Wait(ctx, runID); err != nil && ctx.Err() == nil {
+			return nil, mapErr(err, runID)
+		}
+	}
+	return s.task(ctx, runID, cfg.HistoryLength)
+}
+
+func stateOf(st string) string {
+	switch st {
+	case store.RunQueued:
+		return StateSubmitted
+	case store.RunRunning:
+		return StateWorking
+	case store.RunWaiting:
+		return StateInputRequired
+	case store.RunSucceeded:
+		return StateCompleted
+	case store.RunCancelled:
+		return StateCanceled
+	}
+	return StateFailed
+}
+
+func agentMsg(v runtime.RunView, text string) *Message {
+	return &Message{MessageID: "status-" + v.Record.ID + "-" + strconv.FormatInt(v.Record.Version, 10),
+		ContextID: v.Record.TaskID, TaskID: v.Record.ID, Role: RoleAgent, Parts: []Part{TextPart(text)}}
+}
+
+// toTask renders a run view as an A2A task.
+func toTask(v runtime.RunView, historyLength *int) *Task {
+	r := v.Record
+	t := &Task{ID: r.ID, ContextID: r.TaskID,
+		Status: TaskStatus{State: stateOf(r.Status), Timestamp: r.UpdatedAt.UTC().Format(time.RFC3339)}}
+	switch {
+	case r.Status == store.RunWaiting:
+		why := "waiting: " + r.WaitReason
+		if r.WaitReason == store.WaitApproval {
+			why = "waiting for the agent owner to approve a pending tool call"
+		}
+		t.Status.Message = agentMsg(v, why)
+	case r.Error != nil:
+		t.Status.Message = agentMsg(v, string(r.Error.Code)+": "+r.Error.Message)
+	}
+	if r.Result != "" {
+		t.Artifacts = []Artifact{{ArtifactID: "result", Name: "result", Parts: []Part{TextPart(r.Result)}}}
+	}
+	var hist []Message
+	for _, mr := range v.Messages {
+		var b strings.Builder
+		for _, blk := range mr.Message.Content {
+			if blk.Type == schema.BlockText {
+				b.WriteString(blk.Text)
+			}
+		}
+		if strings.TrimSpace(b.String()) == "" {
+			continue
+		}
+		role := RoleUser
+		if mr.Message.Role == schema.RoleAssistant {
+			role = RoleAgent
+		}
+		hist = append(hist, Message{MessageID: fmt.Sprintf("%s-m%d", r.ID, mr.Seq),
+			ContextID: r.TaskID, TaskID: r.ID, Role: role, Parts: []Part{TextPart(b.String())}})
+	}
+	if historyLength != nil {
+		if *historyLength <= 0 {
+			hist = nil
+		} else if len(hist) > *historyLength {
+			hist = hist[len(hist)-*historyLength:]
+		}
+	}
+	t.History = hist
+	return t
+}
+
+func (s *Server) task(ctx context.Context, id string, historyLength *int) (*Task, *RPCError) {
+	if id == "" {
+		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: id required")
+	}
+	v, err := s.cfg.Engine.Get(ctx, id)
+	if err != nil {
+		return nil, mapErr(err, id)
+	}
+	if v.Record.ParentRunID != "" {
+		// Sub-agent runs are internal, not A2A tasks.
+		return nil, rpcErr(CodeTaskNotFound, "task %s not found", id)
+	}
+	return toTask(v, historyLength), nil
+}
+
+func (s *Server) cancel(ctx context.Context, id string) (*Task, *RPCError) {
+	t, e := s.task(ctx, id, intp(0))
+	if e != nil {
+		return nil, e
+	}
+	if t.Status.State == StateCanceled {
+		return t, nil // idempotent
+	}
+	if Terminal(t.Status.State) {
+		return nil, rpcErr(CodeTaskNotCancelable, "task %s is %s and cannot be canceled", id, t.Status.State)
+	}
+	if err := s.cfg.Engine.Cancel(ctx, id); err != nil {
+		return nil, mapErr(err, id)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	s.cfg.Engine.WaitTerminal(wctx, id)
+	return s.task(ctx, id, intp(0))
+}
+
+// listTasks pages over the scope's most recent top-level runs. The page
+// token encodes the last returned (updated_at, id) pair (cursor).
+func (s *Server) listTasks(ctx context.Context, raw json.RawMessage) (any, *RPCError) {
+	var p struct {
+		ContextID        string `json:"contextId"`
+		Status           string `json:"status"`
+		PageSize         int    `json:"pageSize"`
+		PageToken        string `json:"pageToken"`
+		HistoryLength    *int   `json:"historyLength"`
+		IncludeArtifacts bool   `json:"includeArtifacts"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, rpcErr(CodeInvalidParams, "Invalid parameters: %v", err)
+		}
+	}
+	if p.PageSize == 0 {
+		p.PageSize = 50
+	}
+	if p.PageSize < 1 || p.PageSize > 100 {
+		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: pageSize must be 1-100")
+	}
+	var after struct {
+		T  time.Time `json:"t"`
+		ID string    `json:"id"`
+	}
+	if p.PageToken != "" {
+		b, err := base64.RawURLEncoding.DecodeString(p.PageToken)
+		if err != nil || json.Unmarshal(b, &after) != nil {
+			return nil, rpcErr(CodeInvalidParams, "Invalid parameters: bad pageToken")
+		}
+	}
+	runs, err := s.cfg.Engine.ListRuns(ctx, 1000)
+	if err != nil {
+		return nil, mapErr(err, "")
+	}
+	sort.SliceStable(runs, func(i, j int) bool {
+		if !runs[i].UpdatedAt.Equal(runs[j].UpdatedAt) {
+			return runs[i].UpdatedAt.After(runs[j].UpdatedAt)
+		}
+		return runs[i].ID > runs[j].ID
+	})
+	var matched []store.RunRecord
+	for _, r := range runs {
+		if r.ParentRunID != "" || (p.ContextID != "" && r.TaskID != p.ContextID) ||
+			(p.Status != "" && stateOf(r.Status) != p.Status) {
+			continue
+		}
+		matched = append(matched, r)
+	}
+	start := 0
+	if p.PageToken != "" {
+		start = len(matched)
+		for i, r := range matched {
+			if r.UpdatedAt.Before(after.T) || (r.UpdatedAt.Equal(after.T) && r.ID < after.ID) {
+				start = i
+				break
+			}
+		}
+	}
+	end := min(start+p.PageSize, len(matched))
+	tasks := []*Task{}
+	for _, r := range matched[start:end] {
+		v, err := s.cfg.Engine.Get(ctx, r.ID)
+		if err != nil {
+			continue
+		}
+		t := toTask(v, p.HistoryLength)
+		if !p.IncludeArtifacts {
+			t.Artifacts = nil
+		}
+		tasks = append(tasks, t)
+	}
+	next := ""
+	if end < len(matched) {
+		last := matched[end-1]
+		b, _ := json.Marshal(map[string]any{"t": last.UpdatedAt, "id": last.ID})
+		next = base64.RawURLEncoding.EncodeToString(b)
+	}
+	return map[string]any{"tasks": tasks, "nextPageToken": next, "pageSize": p.PageSize, "totalSize": len(matched)}, nil
+}
+
+// stream writes the task-lifecycle SSE stream: the Task first, then a
+// statusUpdate on every state change, the result artifact, and closes
+// at a terminal state (or an interrupted one, after reporting it).
+func (s *Server) stream(w http.ResponseWriter, r *http.Request, id json.RawMessage, runID string) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	send := func(sr StreamResponse) {
+		b, _ := json.Marshal(rpcResponse{JSONRPC: "2.0", ID: id, Result: sr})
+		fmt.Fprintf(w, "data: %s\n\n", b)
+		fl.Flush()
+	}
+	ctx := r.Context()
+	eng := s.cfg.Engine
+	t, e := s.task(ctx, runID, intp(0))
+	if e != nil {
+		send(StreamResponse{Message: &Message{MessageID: "err", Role: RoleAgent, Parts: []Part{TextPart(e.Message)}}})
+		return
+	}
+	send(StreamResponse{Task: t})
+	last := t.Status.State
+	finish := func(t *Task) bool {
+		if Terminal(t.Status.State) || t.Status.State == StateInputRequired {
+			if t.Status.State == StateCompleted && len(t.Artifacts) > 0 {
+				send(StreamResponse{ArtifactUpdate: &TaskArtifactUpdateEvent{TaskID: t.ID, ContextID: t.ContextID,
+					Artifact: t.Artifacts[0], LastChunk: true}})
+			}
+			return true
+		}
+		return false
+	}
+	if finish(t) {
+		return
+	}
+	ch, err := eng.Watch(ctx, runID, 0)
+	if err != nil {
+		return
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if ev.Type != schema.EventRunStateChanged && ev.Type != schema.EventRunFinished {
+				continue
+			}
+			t, e := s.task(ctx, runID, intp(0))
+			if e != nil {
+				return
+			}
+			if t.Status.State != last {
+				last = t.Status.State
+				send(StreamResponse{StatusUpdate: &TaskStatusUpdateEvent{TaskID: t.ID, ContextID: t.ContextID, Status: t.Status}})
+			}
+			if finish(t) {
+				return
+			}
+		}
+	}
+}

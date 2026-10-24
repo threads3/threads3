@@ -1,0 +1,366 @@
+// Package runtime implements the threads3 execution engine: the scheduler,
+// the turn loop (model → policy → tools), approvals, steering, recovery
+// and the event log described by the design contract §3.6.
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"time"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/blob"
+	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/instructions"
+	"github.com/threads3/framework/memory"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/skills"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+)
+
+// Config configures an Engine.
+type Config struct {
+	Store store.Store
+	// Models maps names to model instances; DefaultModel selects the
+	// fallback when Definition.Model is empty.
+	Models       map[string]model.Model
+	DefaultModel string
+	// Tools is the registry resolving Definition tool names.
+	Tools *tool.Registry
+	// Workdir is the workspace root passed to tool calls.
+	Workdir string
+	// MaxActiveRuns bounds concurrent workers; zero defaults to 8.
+	MaxActiveRuns int
+	// Clock supplies timestamps; nil uses time.Now.
+	Clock func() time.Time
+	// Retry tunes the model-call retry loop.
+	Retry model.RetryConfig
+	// Logger receives diagnostic logs; nil discards.
+	Logger *slog.Logger
+	// Blobs stores offloaded tool output; nil disables offload and the
+	// built-in read_blob tool.
+	Blobs blob.Store
+	// InlineLimit is the per-text-block byte threshold for blob offload;
+	// zero defaults to 16 KiB.
+	InlineLimit int
+	// StateDir is the engine state directory; sandboxed tool calls get
+	// it as a DenyWrite root.
+	StateDir string
+	// Sandbox wraps exec-class tool calls; nil uses sandbox.Default().
+	Sandbox sandbox.Sandbox
+	// SandboxRoots are extra writable paths granted to workspace-write
+	// sandboxes (e.g. Go caches).
+	SandboxRoots []string
+	// Guard is an optional leadership channel (e.g. a Postgres advisory
+	// lock via postgres.Store.AcquireGuard): when it closes, the engine
+	// stops claiming/dispatching and shuts down gracefully. Nil disables.
+	Guard <-chan struct{}
+	// Instructions loads project instruction files (AGENTS.md) injected
+	// into a new task's first user message; nil disables.
+	Instructions func() ([]instructions.File, error)
+	// Skills is the fixed skill catalog; when set, the built-in skill
+	// tool is registered and definitions listing "skill" get a Skills
+	// section in their system prompt.
+	Skills *skills.Catalog
+	// SubAgents names the definitions the `task` tool may spawn
+	// ("general" is derived from the parent when absent).
+	SubAgents map[string]agent.Definition
+	// SubAgentSource resolves named sub-agents dynamically (e.g. from a
+	// versioned registry) after SubAgents; the `task` tool uses it for
+	// definitions that carry a SubAgents allowlist.
+	SubAgentSource func(scope, name string) (agent.Definition, bool)
+	// MaxSubagentDepth bounds task-tool nesting; zero defaults to 1
+	// (children cannot spawn grandchildren).
+	MaxSubagentDepth int
+	// Memory is the long-term memory store; when set, the memory_write /
+	// memory_search / memory_delete tools are registered and a
+	// <memories> block is injected into a new task's first run.
+	Memory memory.Store
+	// Graphs names workflow graphs; a Definition whose Graph field
+	// matches a key here is executed by the graph executor. All graphs
+	// are validated at New; an invalid graph fails startup.
+	Graphs map[string]graph.Graph
+	// Funcs names the deterministic functions compute nodes call.
+	Funcs map[string]graph.Func
+	// Remote executes tool calls of definitions that name an
+	// Environment on that remote device (see remote.Hub); nil means
+	// remote environments are unavailable.
+	Remote RemoteExecutor
+
+	// testHooks is reserved for tests (crash simulation); see hooks_test.
+	testHooks *testHooks
+}
+
+// testHooks instrument internal boundaries for deterministic crash tests.
+type testHooks struct {
+	// afterDispatching runs right after a call is marked dispatching and
+	// before the tool executes.
+	afterDispatching func(runID, callID string)
+	// beforeSettleEvent runs inside settleApprovalTx after the run row is
+	// read and before approval.resolved takes the run-row lock; tests use
+	// it to force a sibling CAS conflict on the run row.
+	beforeSettleEvent func()
+}
+
+// RemoteExecutor runs tool calls on a remote device environment.
+type RemoteExecutor interface {
+	// Handles reports whether the named tool can execute remotely;
+	// other tools of a remote-environment run still execute locally.
+	Handles(tool string) bool
+	// Execute runs one call on environment env (a device id in scope).
+	// The call's IdempotencyKey is the stable operation id the device
+	// deduplicates on.
+	Execute(ctx context.Context, scope, env string, spec tool.Spec, c tool.Call) (tool.Result, error)
+}
+
+// SubmitRequest is the input to Submit.
+type SubmitRequest struct {
+	// RequestID deduplicates submissions (T01); empty disables dedup.
+	RequestID string
+	// TaskID continues an existing task; empty creates a new task.
+	TaskID     string
+	Definition agent.Definition
+	// Input is the first user message content.
+	Input []schema.Block
+	// ParentRunID/ParentCallID mark a sub-agent run spawned by a `task`
+	// tool call. They are set by the runtime itself — the HTTP surface
+	// never maps them from client input.
+	ParentRunID  string
+	ParentCallID string
+}
+
+// TextInput builds a text-only input for Submit/Steer/Enqueue.
+func TextInput(text string) []schema.Block {
+	return []schema.Block{{Type: schema.BlockText, Text: text}}
+}
+
+// RunRef identifies a created run.
+type RunRef struct {
+	TaskID string `json:"task_id"`
+	RunID  string `json:"run_id"`
+}
+
+// SteerInput targets an active run with mid-flight input.
+type SteerInput struct {
+	// InputID deduplicates the steer (T01-style).
+	InputID string
+	RunID   string
+	Content []schema.Block
+}
+
+// EnqueueInput queues a follow-up run on a task.
+type EnqueueInput struct {
+	InputID string
+	TaskID  string
+	// Definition is used when the claimed input starts a fresh task or the
+	// previous run is unavailable; otherwise the previous run's definition
+	// is inherited.
+	Definition *agent.Definition
+	Content    []schema.Block
+}
+
+// Decision is an approval verdict.
+type Decision struct {
+	CallID          string
+	Approve         bool
+	Actor           string
+	ExpectedVersion int64 // approval version; 0 disables the CAS check
+	// ExpectedArgsHash binds the verdict to the arguments the caller
+	// reviewed; a mismatch fails with state_conflict.
+	ExpectedArgsHash string
+}
+
+// Resolution actions for an unknown-effect call.
+const (
+	// ResolveRequery asks a RecoverableTool to re-check the call's
+	// outcome; a known result updates the call, an unknown one keeps it
+	// unknown and is recorded.
+	ResolveRequery = "requery"
+	// ResolveConfirmApplied saves the user's declaration that the call
+	// took effect (requires Note) and marks it succeeded.
+	ResolveConfirmApplied = "confirm_applied"
+	// ResolveConfirmNotApplied saves the user's declaration that the
+	// call never took effect (requires Note) and re-executes it.
+	ResolveConfirmNotApplied = "confirm_not_applied"
+	// ResolveAuthorizeRetry re-executes the call under explicit
+	// duplicate-effect risk (requires RiskAcknowledged).
+	ResolveAuthorizeRetry = "authorize_retry"
+	// ResolveAbandon feeds an unknown-effect error result to the model
+	// and fails the call.
+	ResolveAbandon = "abandon"
+)
+
+// resolveAliases maps the pre-M2b action names to their canonical form.
+var resolveAliases = map[string]string{
+	"retry":          ResolveAuthorizeRetry,
+	"mark_failed":    ResolveAbandon,
+	"mark_succeeded": ResolveConfirmApplied,
+}
+
+// Resolution resolves an unknown-effect call after a crash.
+type Resolution struct {
+	CallID string
+	// Action is one of the Resolve* constants (or a legacy alias).
+	Action string
+	// Note carries the user's declaration; required for
+	// confirm_applied and confirm_not_applied.
+	Note string
+	// Actor names who issued the resolution (audit only).
+	Actor string
+	// RiskAcknowledged is required for authorize_retry.
+	RiskAcknowledged bool
+	// RequestID deduplicates submissions on (scope, request_id); an
+	// empty value is replaced by a generated id.
+	RequestID string
+}
+
+// PendingApproval is the presentation view of a pending approval: it
+// joins the approval record with the call's name and input so clients can
+// render and verify the request without a second lookup.
+type PendingApproval struct {
+	CallID    string          `json:"call_id"`
+	RunID     string          `json:"run_id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ArgsHash  string          `json:"args_hash"`
+	Version   int64           `json:"version"`
+	ExpiresAt *time.Time      `json:"expires_at,omitempty"`
+}
+
+// ChildRef summarizes a sub-agent run spawned by a `task` call.
+type ChildRef struct {
+	RunID string `json:"run_id"`
+	// CallID is the parent's tool-call id that spawned the child.
+	CallID    string `json:"call_id"`
+	Status    string `json:"status"`
+	TaskID    string `json:"task_id"`
+	AgentName string `json:"agent,omitempty"`
+}
+
+// GraphView is the graph-execution snapshot inside RunView: the latest
+// checkpoint plus every durable node step.
+type GraphView struct {
+	Version  int64                      `json:"version"`
+	State    map[string]json.RawMessage `json:"state"`
+	Frontier []string                   `json:"frontier"`
+	Steps    []store.GraphStepRecord    `json:"steps"`
+}
+
+// RunView is a consistent snapshot of a run for inspection.
+type RunView struct {
+	Record   store.RunRecord       `json:"record"`
+	Messages []store.MessageRecord `json:"messages"`
+	Calls    []store.CallRecord    `json:"calls"`
+	Pending  []PendingApproval     `json:"pending_approvals"`
+	Children []ChildRef            `json:"children,omitempty"`
+	// Reconciliations maps call_id → resolution audit history.
+	Reconciliations map[string][]store.ReconciliationRecord `json:"reconciliations,omitempty"`
+	// Graph is set for graph-driven runs once a checkpoint exists.
+	Graph *GraphView `json:"graph,omitempty"`
+}
+
+type scopeKey struct{}
+
+// WithScope attaches a scope (tenant/workspace partition) to ctx.
+func WithScope(ctx context.Context, scope string) context.Context {
+	return context.WithValue(ctx, scopeKey{}, scope)
+}
+
+// ScopeOf extracts the scope from ctx, defaulting to "local".
+func ScopeOf(ctx context.Context) string {
+	if s, ok := ctx.Value(scopeKey{}).(string); ok && s != "" {
+		return s
+	}
+	return "local"
+}
+
+// --- event payloads -------------------------------------------------------
+
+func eventData(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+type stateChangedData struct {
+	From       string `json:"from"`
+	To         string `json:"to"`
+	WaitReason string `json:"wait_reason,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+type inputData struct {
+	InputID string `json:"input_id"`
+	Mode    string `json:"mode"`
+}
+
+type messageData struct {
+	MessageID  string `json:"message_id"`
+	Seq        int64  `json:"seq"`
+	StopReason string `json:"stop_reason,omitempty"`
+}
+
+type toolData struct {
+	CallID  string `json:"call_id"`
+	Name    string `json:"name"`
+	Idx     int    `json:"idx"`
+	Attempt int    `json:"attempt,omitempty"`
+	IsError bool   `json:"is_error,omitempty"`
+	Note    string `json:"note,omitempty"`
+}
+
+type approvalData struct {
+	CallID   string `json:"call_id"`
+	Name     string `json:"name"`
+	Decision string `json:"decision,omitempty"`
+	Actor    string `json:"actor,omitempty"`
+}
+
+type cleanupData struct {
+	Killed int `json:"killed"`
+	Lost   int `json:"lost"`
+}
+
+type runFinishedData struct {
+	Status  string           `json:"status"`
+	Result  string           `json:"result,omitempty"`
+	Error   *store.ErrorInfo `json:"error,omitempty"`
+	Usage   schema.Usage     `json:"usage"`
+	Cleanup cleanupData      `json:"cleanup"`
+}
+
+type childStartedData struct {
+	CallID      string `json:"call_id"`
+	ChildRunID  string `json:"child_run_id"`
+	ChildTaskID string `json:"child_task_id"`
+	Agent       string `json:"agent"`
+	Description string `json:"description"`
+}
+
+type childCompletedData struct {
+	CallID     string `json:"call_id"`
+	ChildRunID string `json:"child_run_id"`
+	Status     string `json:"status"`
+}
+
+type skillLoadedData struct {
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+}
+
+type graphNodeData struct {
+	Node    string `json:"node"`
+	StepKey string `json:"step_key"`
+	Branch  string `json:"branch,omitempty"`
+	Status  string `json:"status,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+type graphInterruptedData struct {
+	Node    string `json:"node"`
+	StepKey string `json:"step_key"`
+	Prompt  string `json:"prompt,omitempty"`
+}

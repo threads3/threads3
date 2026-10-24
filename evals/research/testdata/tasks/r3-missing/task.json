@@ -1,0 +1,2 @@
+{"id":"r3-missing","category":"missing","question":"How long is the Ostrel Bridge, when did it open, and who was its chief engineer?","max_turns":40,"timeout_sec":900,
+ "expect":{"must_mention":["4.2","1998"],"must_unverified":["engineer"]}}
