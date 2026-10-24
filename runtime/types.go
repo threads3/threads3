@@ -84,6 +84,12 @@ type Config struct {
 	// matches a key here is executed by the graph executor. All graphs
 	// are validated at New; an invalid graph fails startup.
 	Graphs map[string]graph.Graph
+	// GraphSource resolves additional workflow graphs by name, consulted
+	// after Graphs. Graphs from a source must be immutable per name (e.g.
+	// content-addressed): an in-flight run re-resolves its graph on every
+	// step and after crash recovery. Source graphs are not validated at
+	// New; callers use ValidateGraph/ValidateGraphSet before publishing.
+	GraphSource func(name string) (graph.Graph, bool)
 	// Funcs names the deterministic functions compute nodes call.
 	Funcs map[string]graph.Func
 	// Remote executes tool calls of definitions that name an

@@ -77,6 +77,9 @@ type Config struct {
 	NoMCP bool
 	// Graphs names workflow graphs runnable via Definition.Graph.
 	Graphs map[string]graph.Graph
+	// GraphSource resolves further workflow graphs by name (immutable per
+	// name); forwarded to runtime.Config.GraphSource.
+	GraphSource func(name string) (graph.Graph, bool)
 	// Funcs names the deterministic functions graph compute nodes call.
 	Funcs map[string]graph.Func
 	// Remote executes tool calls of remote-environment runs (remote.Hub).
@@ -216,6 +219,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		SubAgents:      cfg.SubAgents,
 		SubAgentSource: cfg.SubAgentSource,
 		Graphs:         cfg.Graphs,
+		GraphSource:    cfg.GraphSource,
 		Funcs:          cfg.Funcs,
 		Remote:         cfg.Remote,
 	}

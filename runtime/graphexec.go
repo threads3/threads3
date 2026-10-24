@@ -315,8 +315,36 @@ func (e *Engine) graphByName(name string) (graph.Graph, error) {
 			return g, nil
 		}
 	}
+	if e.cfg.GraphSource != nil {
+		if g, ok := e.cfg.GraphSource(name); ok {
+			return g, nil
+		}
+	}
 	return graph.Graph{}, schema.Errorf(schema.CodeInvalidInput,
 		"unknown graph %q", name)
+}
+
+// ValidateGraph statically validates g against the engine's registered
+// tools, compute functions and configured graphs. extraAgents are
+// additional agent names agent nodes may reference (e.g. published
+// platform agents). Parallel/subgraph targets must already be known to
+// the engine; use ValidateGraphSet for graphs that bring their own.
+func (e *Engine) ValidateGraph(g graph.Graph, extraAgents []string) error {
+	return e.ValidateGraphSet(g, nil, extraAgents)
+}
+
+// ValidateGraphSet is ValidateGraph with sibling graphs (parallel
+// branches, subgraphs) supplied by name.
+func (e *Engine) ValidateGraphSet(g graph.Graph, siblings map[string]graph.Graph, extraAgents []string) error {
+	reg := e.graphRegistry()
+	for _, a := range extraAgents {
+		reg.Agents[a] = true
+	}
+	for name, sg := range siblings {
+		reg.Graphs[name] = sg
+		reg.Graphs[sg.Name] = sg
+	}
+	return graph.Validate(g, reg)
 }
 
 // nodeOutcome is what execGraphNode produces outside transactions.
