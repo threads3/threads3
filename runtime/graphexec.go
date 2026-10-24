@@ -47,7 +47,7 @@ func (e *Engine) graphWorker(ctx context.Context, scope, runID string) {
 			e.publishRunEvents(scope, runID)
 			return // parked; Decide/ProvideInput re-queues the run
 		}
-		if err := e.graphCommit(ctx, scope, runID, act, outcome); err != nil {
+		if err := e.graphCommit(ctx, scope, runID, act, outcome, &activity); err != nil {
 			if e.ctx.Err() != nil || ctx.Err() != nil {
 				return
 			}
@@ -94,6 +94,7 @@ type graphAction struct {
 func (e *Engine) graphBoundary(ctx context.Context, scope, runID string, activity *time.Time) (*graphAction, error) {
 	var act *graphAction
 	var fx finalizeEffects
+	since := *activity
 	err := e.transactRetry(ctx, func() {
 		act = nil
 		fx = finalizeEffects{}
@@ -111,7 +112,11 @@ func (e *Engine) graphBoundary(ctx context.Context, scope, runID string, activit
 		if run.Status != store.RunRunning {
 			return nil // queued elsewhere or waiting
 		}
-		e.accActive(&run, activity)
+		// Fold the held time on a per-attempt copy: transactRetry may run this
+		// closure again and the caller's marker only moves once a transaction
+		// that persists the run has committed.
+		since = *activity
+		e.accActive(&run, &since)
 
 		g, err := e.graphByName(run.Definition.Graph)
 		if err != nil {
@@ -223,6 +228,12 @@ func (e *Engine) graphBoundary(ctx context.Context, scope, runID string, activit
 	})
 	if err == nil {
 		e.applyFinalizeEffects(&fx)
+		// This transaction wrote the run (finalize or park) only when no node
+		// is to be executed; otherwise graphCommit folds the time with the
+		// node's own.
+		if act == nil || act.park != "" || (act.step.StepKey == "" && !act.commit) {
+			*activity = since
+		}
 	}
 	if act != nil && act.step.StepKey == "" && act.park == "" {
 		return nil, err // finalized or parked without an action
@@ -389,14 +400,21 @@ func errInfo(code schema.Code, msg string) *store.ErrorInfo {
 // graphCommit folds a node's output into state (per its Out reducer or
 // the parallel/subgraph key map), evaluates edges, advances the
 // frontier, bumps visits and CAS-writes the checkpoint.
-func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *graphAction, oc nodeOutcome) error {
+func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *graphAction, oc nodeOutcome, activity *time.Time) error {
 	var fx finalizeEffects
+	since := *activity
 	err := e.transactRetry(ctx, func() {
 		fx = finalizeEffects{}
 	}, func(tx store.Tx) error {
 		run, err := tx.Runs().Get(ctx, scope, runID)
 		if err != nil {
 			return err
+		}
+		// per-attempt copy of the marker: a retried attempt starts from the
+		// caller's value again, so no time is lost or counted twice
+		since = *activity
+		if run.Status == store.RunRunning {
+			e.accActive(&run, &since)
 		}
 		if run.CancelRequested && !store.TerminalRun(run.Status) {
 			return e.finalizeTx(ctx, tx, &run, store.RunCancelled, "", nil, &fx)
@@ -491,6 +509,7 @@ func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *grap
 	})
 	if err == nil {
 		e.applyFinalizeEffects(&fx)
+		*activity = since
 	}
 	return err
 }

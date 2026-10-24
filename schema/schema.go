@@ -123,6 +123,8 @@ const (
 	EventGraphNodeStarted   = "graph.node_started"
 	EventGraphNodeCompleted = "graph.node_completed"
 	EventGraphInterrupted   = "graph.interrupted"
+	// EventProcessKilled is emitted when a user (not the agent) stops a background process.
+	EventProcessKilled = "process.killed"
 )
 
 // EventSchemaVersion is the current event envelope version.

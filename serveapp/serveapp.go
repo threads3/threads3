@@ -136,6 +136,9 @@ type Options struct {
 	PreOpen func(pre *PreEnv) error
 	// Hook runs once everything is built, before server.New.
 	Hook func(*Env) error
+	// Stop, when closed, shuts the server down like SIGTERM does (for
+	// embedders that run several servers in one process).
+	Stop <-chan struct{}
 }
 
 // PreEnv is what PreOpen may inspect and mutate.
@@ -434,6 +437,15 @@ func MainWith(args []string, opts Options) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if opts.Stop != nil {
+		go func() {
+			select {
+			case <-opts.Stop:
+				stop()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	go trig.Run(ctx, 15*time.Second)
