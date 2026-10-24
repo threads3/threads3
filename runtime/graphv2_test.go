@@ -12,6 +12,7 @@ import (
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
 
@@ -271,5 +272,53 @@ func TestFinishedRunsLeaveNoOpenSteps(t *testing.T) {
 		if st == store.GraphStepRunning || st == store.GraphStepWaiting {
 			t.Errorf("step %s is %s on a failed run", key, st)
 		}
+	}
+}
+
+// delayModel waits before every call.
+type delayModel struct {
+	model.Model
+	d time.Duration
+}
+
+func (m delayModel) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
+	select {
+	case <-time.After(m.d):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return m.Model.Stream(ctx, req)
+}
+
+func TestGraphRunsAccumulateActiveTime(t *testing.T) {
+	g := graph.New("at", "1").State("input", "").State("a", "").Model("m", "x {{input}}", "a", nil).StartFrom("m").OutputKey("a").Build()
+	slow := delayModel{fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("done")}}}), 250 * time.Millisecond}
+	e := graphEngine(t, testStore(t), slow, regWith(t), map[string]graph.Graph{"at": g}, nil, nil)
+	ref := submitGraph(t, e, graphDef("at"), "hi")
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if v.Record.ActiveTime < 200*time.Millisecond || v.Record.ActiveTime > 5*time.Second {
+		t.Fatalf("ActiveTime = %s, want ≥ 200ms", v.Record.ActiveTime)
+	}
+}
+
+func TestGraphMaxActiveTimeStopsALoop(t *testing.T) {
+	g := graph.New("loop", "1").State("input", "").State("o", "").
+		Compute("c", "nap", "o", graph.Edge{To: "c"}).MaxVisits("c", 200).StartFrom("c").OutputKey("o").Build()
+	nap := func(ctx context.Context, in map[string]json.RawMessage) (json.RawMessage, error) {
+		time.Sleep(40 * time.Millisecond)
+		return jraw("x"), nil
+	}
+	e := graphEngine(t, testStore(t), fake.New(fake.Config{}), regWith(t), map[string]graph.Graph{"loop": g}, map[string]graph.Func{"nap": nap}, nil)
+	def := graphDef("loop")
+	def.Budget.MaxActiveTime = 300 * time.Millisecond
+	ref := submitGraph(t, e, def, "hi")
+	mustTerminal(t, e, ref.RunID, store.RunFailed)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if v.Record.Error == nil || v.Record.Error.Code != schema.CodeBudgetExhausted || !strings.Contains(v.Record.Error.Message, "max_active_time") {
+		t.Fatalf("error: %+v", v.Record.Error)
+	}
+	if v.Record.ActiveTime < 300*time.Millisecond {
+		t.Fatalf("ActiveTime = %s", v.Record.ActiveTime)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/blob"
@@ -100,6 +101,19 @@ type Client struct {
 	mcpServers []*mcp.Server
 	mcpLines   []string
 	mcpTools   []string
+	mcpFailed  []MCPServerStatus
+	skills     *skills.Catalog
+	ws, cfgDir string
+	noInstr    bool
+}
+
+// MCPServerStatus describes one configured MCP server for status displays.
+type MCPServerStatus struct {
+	Name   string   `json:"name"`
+	Era    string   `json:"era,omitempty"`
+	Status string   `json:"status"` // ok | unavailable | failed
+	Tools  []string `json:"tools"`
+	Error  string   `json:"error,omitempty"`
 }
 
 // Open starts a local instance: acquires the state-dir lock (a second
@@ -168,6 +182,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	// reach logs or events (Server log lines carry no config values).
 	var mcpServers []*mcp.Server
 	var mcpLines, mcpToolNames []string
+	var mcpFailed []MCPServerStatus
 	closeMCP := func() {
 		for _, s := range mcpServers {
 			s.Close()
@@ -193,6 +208,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 				if err != nil {
 					mcpLines = append(mcpLines,
 						fmt.Sprintf("mcp: warning: %s failed: %v", scfg.Name, err))
+					mcpFailed = append(mcpFailed, MCPServerStatus{Name: scfg.Name, Status: "failed", Tools: []string{}, Error: err.Error()})
 					continue
 				}
 				mcpServers = append(mcpServers, srv)
@@ -262,6 +278,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{
 		Engine: e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
+		mcpFailed: mcpFailed, skills: sc, ws: ws, cfgDir: cfgDir, noInstr: cfg.NoInstructions,
 	}, nil
 }
 
@@ -300,6 +317,46 @@ func (c *Client) MCPToolNames() []string { return c.mcpTools }
 
 // MCPServers returns the live MCP server handles.
 func (c *Client) MCPServers() []*mcp.Server { return c.mcpServers }
+
+// MCPStatus reports every configured MCP server: live ones with their era,
+// tool names and availability, and the ones that failed to start with the
+// error.
+func (c *Client) MCPStatus() []MCPServerStatus {
+	out := []MCPServerStatus{}
+	for _, s := range c.mcpServers {
+		st := MCPServerStatus{Name: s.Name(), Era: string(s.Era()), Status: "ok", Tools: []string{}}
+		if !s.Available() {
+			st.Status = "unavailable"
+			st.Error = s.StatusLine()
+		}
+		for _, t := range s.ToolDefs() {
+			st.Tools = append(st.Tools, t.Name)
+		}
+		out = append(out, st)
+	}
+	out = append(out, c.mcpFailed...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// Skills returns the skill catalog the engine uses.
+func (c *Client) Skills() *skills.Catalog { return c.skills }
+
+// Instructions loads the instruction files the engine injects (the same
+// loader and config dir); empty when the instance runs with NoInstructions.
+func (c *Client) Instructions() ([]instructions.File, error) {
+	if c.noInstr {
+		return nil, nil
+	}
+	return instructions.Load(c.ws, c.cfgDir)
+}
+
+// ConfigDir is the user config directory this instance reads
+// (memories.json, mcp.json, skills/).
+func (c *Client) ConfigDir() string { return c.cfgDir }
+
+// Workspace is the absolute workspace path.
+func (c *Client) Workspace() string { return c.ws }
 
 // Close shuts the engine down, stops MCP servers, closes the store and
 // releases the state-dir lock / coordinator guard. Runs left in flight
