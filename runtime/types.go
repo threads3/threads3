@@ -33,6 +33,10 @@ type Config struct {
 	Tools *tool.Registry
 	// Workdir is the workspace root passed to tool calls.
 	Workdir string
+	// WorkdirRoots bounds agent.Definition.Workdir: a run's own working
+	// directory must lie strictly inside one of these roots (symlinks
+	// resolved). Empty: per-run workdirs are rejected.
+	WorkdirRoots []string
 	// MaxActiveRuns bounds concurrent workers; zero defaults to 8.
 	MaxActiveRuns int
 	// Clock supplies timestamps; nil uses time.Now.

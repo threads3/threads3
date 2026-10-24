@@ -385,9 +385,15 @@ func (e *Engine) recoverRun(ctx context.Context, run store.RunRecord) error {
 			rc.act = "prepared" // safe to retry with a fresh attempt
 		case t != nil:
 			if rt, ok := t.(tool.RecoverableTool); ok {
+				wd, werr := e.runWorkdir(run.Definition)
+				if werr != nil {
+					rc.act = "unknown" // the run's directory is gone: let a human decide
+					recons = append(recons, rc)
+					continue
+				}
 				r, known, err := rt.Reconcile(ctx, tool.Call{
 					RunID: c.RunID, CallID: c.CallID, Input: c.Input,
-					Workdir: e.workdir,
+					Workdir: wd,
 				})
 				if err == nil && known {
 					res := r

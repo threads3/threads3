@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/threads3/framework/model"
@@ -125,5 +126,25 @@ func TestDigestCoversSubAgentsAndExtensions(t *testing.T) {
 	}
 	if withSub.Digest() != reordered.Digest() {
 		t.Fatal("sub-agent order should not matter")
+	}
+}
+
+func TestDigestUnchangedWithoutWorkdir(t *testing.T) {
+	// computed on the code before Definition.Workdir existed
+	d := Definition{Name: "coding", Instructions: "be helpful", Tools: []string{"write_file", "bash", "read_file"}, Model: "m1",
+		Policy: policy.Config{Mode: policy.ModeAutoEdit}, Sandbox: sandbox.ModeWorkspaceWrite, SubAgents: []string{"b", "a"}}
+	if got := d.Digest(); got != "a712b75f7d20d93df3a6dd939da94d73b0f2d4dfbbc14769f5c824d3a77083f9" {
+		t.Fatalf("digest of an existing definition changed: %s", got)
+	}
+	if got := (Definition{Name: "x"}).Digest(); got != "cb78474321dbebfe3879abb15b65bfa02a22f6f54d7ff2058cf7f1b081d6d553" {
+		t.Fatalf("digest of a bare definition changed: %s", got)
+	}
+	raw, _ := json.Marshal(d)
+	if strings.Contains(string(raw), "workdir") {
+		t.Fatalf("empty Workdir must not be encoded: %s", raw)
+	}
+	d.Workdir = "/x"
+	if d.Digest() == "a712b75f7d20d93df3a6dd939da94d73b0f2d4dfbbc14769f5c824d3a77083f9" {
+		t.Fatal("a Workdir must change the digest")
 	}
 }
