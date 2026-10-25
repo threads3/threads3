@@ -5,11 +5,13 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/blob"
@@ -98,12 +100,15 @@ type Client struct {
 	st         store.Store
 	lk         *flock.Lock
 	release    func()
+	mcpMu      sync.Mutex
 	mcpServers []*mcp.Server
 	mcpLines   []string
 	mcpTools   []string
 	mcpFailed  []MCPServerStatus
+	mcpLog     func(string, ...any)
 	skills     *skills.Catalog
 	ws, cfgDir string
+	stateDir   string
 	noInstr    bool
 }
 
@@ -279,6 +284,12 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Engine: e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
 		mcpFailed: mcpFailed, skills: sc, ws: ws, cfgDir: cfgDir, noInstr: cfg.NoInstructions,
+		stateDir: stateDir,
+		mcpLog: func(f string, a ...any) {
+			if cfg.Logger != nil {
+				cfg.Logger.Info(fmt.Sprintf(f, a...))
+			}
+		},
 	}, nil
 }
 
@@ -333,19 +344,33 @@ func (c *Client) Watch(ctx context.Context, runID string, fn func(schema.Event) 
 // MCPLines are the startup status lines for configured MCP servers:
 // `mcp: <name> (<era>, N tools)` on success or a warning for
 // skipped/untrusted/failed entries.
-func (c *Client) MCPLines() []string { return c.mcpLines }
+func (c *Client) MCPLines() []string {
+	c.mcpMu.Lock()
+	defer c.mcpMu.Unlock()
+	return append([]string(nil), c.mcpLines...)
+}
 
 // MCPToolNames lists registered MCP tool names so Definitions can
 // expose them (append to local.CodingToolNames()).
-func (c *Client) MCPToolNames() []string { return c.mcpTools }
+func (c *Client) MCPToolNames() []string {
+	c.mcpMu.Lock()
+	defer c.mcpMu.Unlock()
+	return append([]string(nil), c.mcpTools...)
+}
 
 // MCPServers returns the live MCP server handles.
-func (c *Client) MCPServers() []*mcp.Server { return c.mcpServers }
+func (c *Client) MCPServers() []*mcp.Server {
+	c.mcpMu.Lock()
+	defer c.mcpMu.Unlock()
+	return append([]*mcp.Server(nil), c.mcpServers...)
+}
 
 // MCPStatus reports every configured MCP server: live ones with their era,
 // tool names and availability, and the ones that failed to start with the
 // error.
 func (c *Client) MCPStatus() []MCPServerStatus {
+	c.mcpMu.Lock()
+	defer c.mcpMu.Unlock()
 	out := []MCPServerStatus{}
 	for _, s := range c.mcpServers {
 		st := MCPServerStatus{Name: s.Name(), Era: string(s.Era()), Status: "ok", Tools: []string{}}
@@ -361,6 +386,106 @@ func (c *Client) MCPStatus() []MCPServerStatus {
 	out = append(out, c.mcpFailed...)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+// ReloadMCP re-reads the MCP config files, connects new/changed
+// servers and closes removed/changed ones, updating the engine's tool
+// registry. Runs in flight keep working (a removed tool fails as
+// unknown-tool like any other). Returns the post-reload status.
+func (c *Client) ReloadMCP(ctx context.Context) ([]MCPServerStatus, error) {
+	c.mcpMu.Lock()
+	defer c.mcpMu.Unlock()
+	res, err := mcp.Load(c.cfgDir, c.ws)
+	if err != nil {
+		return nil, err
+	}
+	canon := func(scfg mcp.ServerConfig) string {
+		b, _ := json.Marshal(scfg)
+		return string(b)
+	}
+	want := map[string]mcp.ServerConfig{}
+	for _, scfg := range res.Configs {
+		want[scfg.Name] = scfg
+	}
+	reg := c.Engine.Tools()
+	var keep []*mcp.Server
+	var lines []string
+	var toolNames []string
+	var failed []MCPServerStatus
+	for _, skipped := range res.Skipped {
+		lines = append(lines, "mcp: warning: "+skipped)
+	}
+	for _, s := range c.mcpServers {
+		wcfg, ok := want[s.Name()]
+		if !ok || canon(wcfg) != canon(s.Config()) {
+			for _, t := range mcptool.FromServer(s) {
+				reg.Remove(t.Spec().Name)
+			}
+			s.Close()
+			continue
+		}
+		keep = append(keep, s)
+	}
+	live := map[string]bool{}
+	for _, s := range keep {
+		live[s.Name()] = true
+	}
+	var newServers []*mcp.Server
+	for _, scfg := range res.Configs {
+		if live[scfg.Name] {
+			continue
+		}
+		srv, err := mcp.Connect(ctx, scfg, mcp.Options{
+			LogDir: filepath.Join(c.stateDir, "mcp"),
+			Log:    c.mcpLog,
+		})
+		if err != nil {
+			lines = append(lines,
+				fmt.Sprintf("mcp: warning: %s failed: %v", scfg.Name, err))
+			failed = append(failed, MCPServerStatus{
+				Name: scfg.Name, Status: "failed", Tools: []string{}, Error: err.Error()})
+			continue
+		}
+		newServers = append(newServers, srv)
+		for _, t := range mcptool.FromServer(srv) {
+			reg.Put(t)
+			toolNames = append(toolNames, t.Spec().Name)
+		}
+		lines = append(lines,
+			fmt.Sprintf("mcp: %s (%s, %d tools)", scfg.Name, srv.Era(), srv.ToolCount()))
+	}
+	all := append(keep, newServers...)
+	for _, s := range keep {
+		for _, t := range mcptool.FromServer(s) {
+			toolNames = append(toolNames, t.Spec().Name)
+		}
+	}
+	c.mcpServers = all
+	c.mcpFailed = failed
+	c.mcpTools = toolNames
+	// keep the startup lines for servers that survived intact; only the
+	// changed portion gets fresh lines — keep it simple: rebuild the
+	// non-warning lines per live server.
+	var out []string
+	for _, s := range all {
+		out = append(out, fmt.Sprintf("mcp: %s (%s, %d tools)", s.Name(), s.Era(), s.ToolCount()))
+	}
+	c.mcpLines = append(out, lines...)
+	status := []MCPServerStatus{}
+	for _, s := range all {
+		st := MCPServerStatus{Name: s.Name(), Era: string(s.Era()), Status: "ok", Tools: []string{}}
+		if !s.Available() {
+			st.Status = "unavailable"
+			st.Error = s.StatusLine()
+		}
+		for _, t := range s.ToolDefs() {
+			st.Tools = append(st.Tools, t.Name)
+		}
+		status = append(status, st)
+	}
+	status = append(status, failed...)
+	sort.Slice(status, func(i, j int) bool { return status[i].Name < status[j].Name })
+	return status, nil
 }
 
 // Skills returns the skill catalog the engine uses.
