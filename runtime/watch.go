@@ -186,6 +186,11 @@ func (e *Engine) Get(ctx context.Context, runID string) (RunView, error) {
 			if c, ok := byCall[ap.CallID]; ok {
 				pa.Name = c.Name
 				pa.Input = c.Input
+				if t, ok2 := e.tools.Get(c.Name); ok2 {
+					if sp := t.Spec(); sp.Classify != nil {
+						pa.Reason = classReason(sp.Classify(c.Input))
+					}
+				}
 			}
 			v.Pending = append(v.Pending, pa)
 		}

@@ -250,6 +250,9 @@ type PendingApproval struct {
 	ArgsHash  string          `json:"args_hash"`
 	Version   int64           `json:"version"`
 	ExpiresAt *time.Time      `json:"expires_at,omitempty"`
+	// Reason explains policy classes (e.g. "discards uncommitted
+	// changes"); empty for ordinary approvals.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ChildRef summarizes a sub-agent run spawned by a `task` call.
@@ -344,6 +347,7 @@ type approvalData struct {
 	Name     string `json:"name"`
 	Decision string `json:"decision,omitempty"`
 	Actor    string `json:"actor,omitempty"`
+	Reason   string `json:"reason,omitempty"`
 }
 
 type cleanupData struct {

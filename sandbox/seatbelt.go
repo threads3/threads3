@@ -44,7 +44,11 @@ func resolve(p string) string {
 // network. Later rules win over earlier ones.
 func seatbeltProfile(s Spec) (string, error) {
 	var b strings.Builder
-	b.WriteString("(version 1)\n(allow default)\n(deny file-write*)\n")
+	b.WriteString("(version 1)\n(allow default)\n")
+	// Signal isolation: processes inside the sandbox may only signal each
+	// other — never unrelated user processes (e.g. a stray `kill <pid>`
+	// must not reach the user's daemons).
+	b.WriteString("(deny signal)\n(allow signal (target same-sandbox))\n(deny file-write*)\n")
 
 	var allows []string
 	if s.Mode == ModeWorkspaceWrite && s.Workspace != "" {

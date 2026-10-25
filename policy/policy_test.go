@@ -185,3 +185,52 @@ func TestPlanIsTheStrictestModeAndValid(t *testing.T) {
 		t.Fatal("invalid modes accepted")
 	}
 }
+
+func TestClassifiedInput(t *testing.T) {
+	spec := tool.Spec{
+		Name: "bash", Effect: tool.EffectExec,
+		Classify: func(input json.RawMessage) string {
+			var a struct {
+				C string `json:"command"`
+			}
+			_ = json.Unmarshal(input, &a)
+			if a.C == "bad" {
+				return "git_discard"
+			}
+			return ""
+		},
+	}
+	bad := json.RawMessage(`{"command":"bad"}`)
+	ok := json.RawMessage(`{"command":"fine"}`)
+	for _, tc := range []struct {
+		mode  Mode
+		rules []Rule
+		want  Decision
+	}{
+		{ModeFullAuto, nil, DecisionDeny},
+		{ModeAutoEdit, nil, DecisionAsk},
+		{ModeSuggest, nil, DecisionAsk},
+		{ModeSuggest, []Rule{{Tool: "bash", Decision: DecisionAllow}}, DecisionAsk},
+		{ModeFullAuto, []Rule{{Tool: "bash", Decision: DecisionAllow}}, DecisionDeny},
+		{ModeFullAuto, []Rule{{Tool: "bash:git_discard", Decision: DecisionAllow}}, DecisionAllow},
+		{ModeFullAuto, []Rule{{Tool: "bash:*", Decision: DecisionAllow}}, DecisionAllow},
+		{ModeFullAuto, []Rule{{Tool: "*", Decision: DecisionAllow}}, DecisionAllow},
+		{ModeSuggest, []Rule{{Tool: "bash:git_discard", Decision: DecisionDeny}}, DecisionDeny},
+		// a plain-name deny/ask still applies to classified input
+		{ModeSuggest, []Rule{{Tool: "bash", Decision: DecisionDeny}}, DecisionDeny},
+		{ModeSuggest, []Rule{{Tool: "ba*", Decision: DecisionDeny}}, DecisionDeny},
+		{ModeFullAuto, []Rule{{Tool: "bash", Decision: DecisionDeny}, {Tool: "bash:git_discard", Decision: DecisionAllow}}, DecisionDeny},
+	} {
+		if got := Evaluate(Config{Mode: tc.mode, Rules: tc.rules}, spec, bad, Env{}); got != tc.want {
+			t.Errorf("%v %v → %s want %s", tc.mode, tc.rules, got, tc.want)
+		}
+	}
+	// unclassified input unaffected
+	if got := Evaluate(Config{Mode: ModeFullAuto}, spec, ok, Env{}); got != DecisionAllow {
+		t.Errorf("unclassified: %s", got)
+	}
+	// plan mode still denies regardless
+	if got := Evaluate(Config{Mode: ModePlan, Rules: []Rule{{Tool: "*", Decision: DecisionAllow}}}, spec, bad, Env{}); got != DecisionDeny {
+		t.Errorf("plan: %s", got)
+	}
+}

@@ -802,6 +802,11 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	for _, mr := range active {
 		req.Messages = append(req.Messages, mr.Message)
 	}
+	// Stall signals: request-only nudges; the stored records stay
+	// untouched. Both are deterministic in history so recovery replays
+	// the same request.
+	markRepeatedToolResults(req.Messages)
+	appendBudgetNudge(req.Messages, run.Definition.Budget.MaxTurns, run.Turn)
 
 	var msg *schema.Message
 	callStart := e.now()
@@ -1095,12 +1100,16 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 		Input: input, ArgsHash: hashJSON(input),
 		UpdatedAt: e.now(),
 	}
+	class := ""
 	if t, ok := e.tools.Get(name); ok {
 		spec := t.Spec()
 		call.Effect = spec.Effect
 		call.Idempotent = spec.Idempotent
 		sandboxed := run.Definition.Sandbox != "" &&
 			run.Definition.Sandbox != sandbox.ModeNone
+		if spec.Classify != nil {
+			class = spec.Classify(input)
+		}
 		switch policy.Evaluate(run.Definition.Policy, spec, input,
 			policy.Env{Sandboxed: sandboxed}) {
 		case policy.DecisionAllow:
@@ -1109,7 +1118,7 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 			call.Status = store.CallAwaitingApproval
 		case policy.DecisionDeny:
 			call.Status = store.CallDenied
-			call.Result = errResult(denyMessage(run.Definition.Policy.Mode))
+			call.Result = errResult(denyMessageFor(run.Definition.Policy.Mode, class))
 		}
 	} else {
 		call.Status = store.CallFailed
@@ -1142,7 +1151,8 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 	e.appendEventTx(tx, &schema.Event{
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventApprovalRequested,
-		Data: eventData(approvalData{CallID: call.CallID, Name: call.Name}),
+		Data: eventData(approvalData{CallID: call.CallID, Name: call.Name,
+			Reason: classReason(class)}),
 	})
 	return call, true, nil
 }
@@ -1228,4 +1238,20 @@ func denyMessage(m policy.Mode) string {
 		return "tool call denied by policy: plan mode is read-only; do not retry it, write the plan instead"
 	}
 	return "tool call denied by policy"
+}
+
+// classReason names a policy class in approval events (empty when none).
+func classReason(class string) string {
+	if class == "git_discard" {
+		return "discards uncommitted changes"
+	}
+	return ""
+}
+
+// denyMessageFor gives the deny result for a classified call.
+func denyMessageFor(m policy.Mode, class string) string {
+	if class == "git_discard" {
+		return "tool call denied by policy: this command would discard uncommitted changes (git checkout/restore/reset --hard/clean/stash drop). Uncommitted changes may be the user's work. Do not retry it: undo your own edits with edit_file, use git switch to change branches, or ask the user."
+	}
+	return denyMessage(m)
 }
