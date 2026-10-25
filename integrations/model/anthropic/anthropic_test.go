@@ -530,3 +530,41 @@ func TestImageBlocksEncodeAsBase64OrURLSources(t *testing.T) {
 		t.Fatalf("url source: %+v", parts[1])
 	}
 }
+
+// A user message mixing a tool_result with a trailing text block
+// (the stall-signal shape) serializes inside one user message.
+func TestMixedToolResultText(t *testing.T) {
+	var last []byte
+	var hdr http.Header
+	srv := server(t, 200, textSSE, &last, &hdr)
+	defer srv.Close()
+	c := clientFor(srv, nil)
+	msg := schema.Message{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockToolResult, ToolCallID: "toolu_1",
+			Content: []schema.Block{{Type: schema.BlockText, Text: "out"}}},
+		{Type: schema.BlockText, Text: "[threads3] nudge"},
+	}}
+	collect(t, c, &model.Request{Messages: []schema.Message{msg}})
+	var body struct {
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(last, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Messages) != 1 || body.Messages[0].Role != "user" {
+		t.Fatalf("wire: %+v", body.Messages)
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(body.Messages[0].Content, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 2 || blocks[0].Type != "tool_result" || blocks[1].Type != "text" {
+		t.Fatalf("blocks: %+v", blocks)
+	}
+}

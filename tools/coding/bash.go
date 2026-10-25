@@ -29,7 +29,8 @@ type bashArgs struct {
 
 func (bashTool) Spec() tool.Spec {
 	return tool.Spec{
-		Name: "bash", Version: "1", Effect: tool.EffectExec,
+		Classify: classifyBash,
+		Name:     "bash", Version: "1", Effect: tool.EffectExec,
 		// The tool self-bounds at ≤600s; set the runtime bound just above
 		// that so a model-requested long timeout is not cut at 120s.
 		Timeout: 11 * time.Minute,
@@ -72,6 +73,16 @@ func (bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 		})
 		if err != nil {
 			return errf("background start: %v", err), nil
+		}
+		if w, ok := c.Procs.(tool.StartWaiter); ok {
+			exited, code, tail, werr := w.AwaitStarted(ctx, id, 1500*time.Millisecond)
+			if werr == nil && exited && code != 0 {
+				out := tail
+				if len(out) > 4096 {
+					out = out[len(out)-4096:]
+				}
+				return errf("background process exited immediately (exit %d); it is not running. Output:\n%s", code, out), nil
+			}
 		}
 		return text(fmt.Sprintf("started background process %s (pid %d); "+
 			"use bash_output to read output and kill_process to stop it", id, pid)), nil

@@ -5,6 +5,7 @@ package policy
 import (
 	"encoding/json"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/threads3/framework/tool"
@@ -75,12 +76,31 @@ type Env struct {
 // name, deny beats ask beats allow; without a matching rule the mode
 // default applies.
 func Evaluate(cfg Config, spec tool.Spec, input json.RawMessage, env Env) Decision {
-	_ = input // reserved for future input-aware rules
 	if cfg.Mode == ModePlan && spec.Effect != tool.EffectReadOnly {
 		return DecisionDeny // plan mode cannot be loosened by an allow rule
 	}
+	class := ""
+	if spec.Classify != nil {
+		class = spec.Classify(input)
+	}
 	best := Decision("")
 	for _, r := range cfg.Rules {
+		if class != "" {
+			// Classified inputs are matched as "<tool>:<class>" (so "*",
+			// "bash:*" and "bash:git_discard" apply). A rule naming just
+			// the tool may still tighten the decision, but its allow must
+			// not unlock the class.
+			if !strings.Contains(r.Tool, ":") && r.Tool != "*" {
+				if ok, err := path.Match(r.Tool, spec.Name); err == nil && ok && r.Decision != DecisionAllow {
+					best = stricter(best, r.Decision)
+				}
+				continue
+			}
+			if ok, err := path.Match(r.Tool, spec.Name+":"+class); err == nil && ok {
+				best = stricter(best, r.Decision)
+			}
+			continue
+		}
 		ok, err := path.Match(r.Tool, spec.Name)
 		if err != nil || !ok {
 			continue
@@ -89,6 +109,15 @@ func Evaluate(cfg Config, spec tool.Spec, input json.RawMessage, env Env) Decisi
 	}
 	if best != "" {
 		return best
+	}
+	if class != "" {
+		// No matching rule for the class: suggest/auto-edit ask, full-auto denies.
+		switch cfg.Mode {
+		case ModeFullAuto:
+			return DecisionDeny
+		default:
+			return DecisionAsk
+		}
 	}
 	return modeDefault(cfg.Mode, spec.Effect, env)
 }

@@ -64,6 +64,11 @@ func (s procStarter) Start(ctx context.Context, spec tool.ProcessSpec) (string, 
 	return s.mgr.start(ctx, s.scope, s.runID, s.taskID, spec.Sandbox, spec)
 }
 
+// AwaitStarted implements tool.StartWaiter.
+func (s procStarter) AwaitStarted(ctx context.Context, id string, maxd time.Duration) (bool, int, string, error) {
+	return s.mgr.AwaitStarted(ctx, id, maxd)
+}
+
 // start spawns the command as a detached process group, registers the
 // lease and reaps asynchronously. The 8-running-per-run cap is enforced
 // inside the registration transaction.
@@ -167,6 +172,43 @@ func (m *procManager) start(ctx context.Context, scope, runID, taskID string, sb
 
 	go m.reapWhenDone(scope, procID, mp)
 	return procID, pid, nil
+}
+
+// AwaitStarted implements tool.StartWaiter: poll the lease's in-memory
+// completion for up to max so callers can fail fast on instant exits.
+func (m *procManager) AwaitStarted(ctx context.Context, id string, maxd time.Duration) (bool, int, string, error) {
+	m.mu.Lock()
+	mp, ok := m.byID[id]
+	m.mu.Unlock()
+	if !ok {
+		return false, -1, "", fmt.Errorf("unknown process %q", id)
+	}
+	deadline := time.Now().Add(maxd)
+	for {
+		select {
+		case <-mp.done:
+			code := -1
+			if mp.cmd.ProcessState != nil {
+				code = mp.cmd.ProcessState.ExitCode()
+			}
+			var tail string
+			if f, err := os.Open(filepath.Join(m.dir, id+".log")); err == nil {
+				data, _ := io.ReadAll(io.LimitReader(f, 1<<20))
+				_ = f.Close()
+				if len(data) > 4096 {
+					data = data[len(data)-4096:]
+				}
+				tail = string(data)
+			}
+			return true, code, tail, nil
+		case <-ctx.Done():
+			return false, -1, "", ctx.Err()
+		case <-time.After(80 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			return false, -1, "", nil
+		}
+	}
 }
 
 // reapWhenDone waits for process exit and records it.

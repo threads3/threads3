@@ -70,7 +70,7 @@ func bwrapArgs(s Spec) []string {
 		}
 	}
 	args = append(args, "--tmpfs", "/tmp", "--dev", "/dev",
-		"--proc", "/proc", "--die-with-parent")
+		"--unshare-pid", "--proc", "/proc", "--die-with-parent")
 	if !s.Network { // also isolates loopback (NoLocalNetwork is implied)
 		args = append(args, "--unshare-net")
 	}

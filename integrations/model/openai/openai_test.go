@@ -488,3 +488,31 @@ func TestImageBlocksEncodeAsImageURLDataURIs(t *testing.T) {
 		t.Fatalf("url: %q", parts[2].ImageURL.URL)
 	}
 }
+
+// A user message mixing a tool_result with a trailing text block
+// (the stall-signal shape) serializes as role:tool then role:user.
+func TestMixedToolResultText(t *testing.T) {
+	var last []byte
+	srv := server(t, 200, textSSE, &last)
+	defer srv.Close()
+	c := clientFor(srv, nil)
+	msg := schema.Message{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockToolResult, ToolCallID: "call_1",
+			Content: []schema.Block{{Type: schema.BlockText, Text: "out"}}},
+		{Type: schema.BlockText, Text: "[threads3] nudge"},
+	}}
+	collect(t, c, &model.Request{Messages: []schema.Message{msg}})
+	var body struct {
+		Messages []struct {
+			Role       string          `json:"role"`
+			ToolCallID string          `json:"tool_call_id"`
+			Content    json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(last, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Messages) != 2 || body.Messages[0].Role != "tool" || body.Messages[0].ToolCallID != "call_1" || body.Messages[1].Role != "user" {
+		t.Fatalf("wire shape: %+v", body.Messages)
+	}
+}

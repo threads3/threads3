@@ -43,6 +43,10 @@ type Spec struct {
 	// (120s); NoTimeout means the tool manages its own bound (e.g.
 	// `task` waits on a child run's budget).
 	Timeout time.Duration `json:"timeout,omitempty"`
+	// Classify maps a call's input to a policy class (empty = none).
+	// Policy rules may then match "<tool>:<class>" specifically — a plain
+	// tool-name allow does not unlock the class.
+	Classify func(input json.RawMessage) string `json:"-"`
 }
 
 // NoTimeout opts a tool out of the runtime's default execution bound.
@@ -65,6 +69,17 @@ type ProcessSpec struct {
 type ProcessStarter interface {
 	// Start launches the process and returns its lease id and pid.
 	Start(ctx context.Context, spec ProcessSpec) (id string, pid int, err error)
+}
+
+// StartWaiter is an optional ProcessStarter extension: AwaitStarted
+// blocks briefly (the starter caps at its own bound) and reports whether
+// the process is still alive, so a tool can fail fast on a command that
+// dies at startup instead of lying about a live background job.
+type StartWaiter interface {
+	// AwaitStarted waits up to max for the lease to either still be
+	// running (exited=false) or to have died (exited=true, with the exit
+	// code and an output tail). Unknown ids return an error.
+	AwaitStarted(ctx context.Context, id string, max time.Duration) (exited bool, code int, outputTail string, err error)
 }
 
 // Call is one tool invocation.

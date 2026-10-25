@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/threads3/framework/schema"
 	"sync/atomic"
 	"testing"
 
@@ -77,5 +78,78 @@ func TestPutAndRemoveToolAtRunTime(t *testing.T) {
 	v, _ = e.Get(waitCtx(t), ref.RunID)
 	if len(v.Calls) != 3 || v.Calls[2].Status != store.CallFailed {
 		t.Fatalf("calls: %+v", v.Calls)
+	}
+}
+
+// git_discard: full-auto denies with the discard-uncommitted text;
+// suggest mode asks and the approval event carries the reason.
+func TestGitDiscardPolicy(t *testing.T) {
+	st := testStore(t)
+	bash := funcTool("bash", tool.EffectExec, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		return tool.TextResult("ran", false), nil
+	})
+	spec := bash.Spec()
+	spec.Classify = func(input json.RawMessage) string {
+		var a struct {
+			C string `json:"command"`
+		}
+		_ = json.Unmarshal(input, &a)
+		if a.C == "git checkout ." {
+			return "git_discard"
+		}
+		return ""
+	}
+	classed := tool.Func(spec, nil)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("c1", "bash", json.RawMessage(`{"command":"git checkout ."}`))},
+		{Message: textMsg("done")},
+	}})
+	e := newEngine(t, st, m, regWith(t, classed))
+	def := autoDef("bash")
+	ref, err := e.Submit(waitCtx(t), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(waitCtx(t), ref.RunID)
+	if len(v.Calls) != 1 || v.Calls[0].Status != store.CallDenied {
+		t.Fatalf("calls: %+v", v.Calls)
+	}
+	want := "tool call denied by policy: this command would discard uncommitted changes (git checkout/restore/reset --hard/clean/stash drop). Uncommitted changes may be the user's work. Do not retry it: undo your own edits with edit_file, use git switch to change branches, or ask the user."
+	if v.Calls[0].Result == nil || v.Calls[0].Result.Content[0].Text != want {
+		t.Fatalf("deny text: %+v", v.Calls[0].Result)
+	}
+	// suggest mode → awaiting approval with the reason in the event
+	m2 := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("c1", "bash", json.RawMessage(`{"command":"git checkout ."}`))},
+		{Message: textMsg("done")},
+	}})
+	e2 := newEngine(t, testStore(t), m2, regWith(t, classed))
+	def2 := suggestDef("bash")
+	ref2, err := e2.Submit(waitCtx(t), runtime.SubmitRequest{Definition: def2, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "approval requested event", func() bool {
+		evs, _ := e2.ReadEvents(waitCtx(t), ref2.RunID, 0, 100)
+		for _, ev := range evs {
+			if ev.Type == schema.EventApprovalRequested {
+				return true
+			}
+		}
+		return false
+	})
+	v2, _ := e2.ReadEvents(waitCtx(t), ref2.RunID, 0, 100)
+	found := false
+	for _, ev := range v2 {
+		if ev.Type == schema.EventApprovalRequested {
+			var d map[string]any
+			if err := json.Unmarshal(ev.Data, &d); err == nil && d["reason"] == "discards uncommitted changes" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("approval.requested lacks reason")
 	}
 }
