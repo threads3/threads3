@@ -1290,3 +1290,72 @@ func TestExactPublicMountAndWriteError(t *testing.T) {
 		t.Fatalf("mounted error: %d %s", resp.StatusCode, body)
 	}
 }
+
+// inputSource records AgentWithInputs calls and returns a rendered def.
+type inputSource struct {
+	staticSource
+	got   map[string]string
+	badIn bool
+}
+
+func (s *inputSource) AgentWithInputs(scope, name string, inputs map[string]string) (agent.Definition, error) {
+	if s.badIn {
+		return agent.Definition{}, schema.Errorf(schema.CodeInvalidInput, "bad inputs")
+	}
+	s.got = inputs
+	d, ok := s.Agent(scope, name)
+	if !ok {
+		return agent.Definition{}, schema.Errorf(schema.CodeNotFound, "no agent")
+	}
+	d.Instructions = "rendered:" + inputs["city"]
+	return d, nil
+}
+
+func TestRunInputsRoute(t *testing.T) {
+	f := newFixture(t, []fake.Step{{Message: textMsg("done")}})
+	src := &inputSource{staticSource: staticSource{"dyn": {Name: "dyn", Model: "fake", Instructions: "x",
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}}}
+	cfg := f.cfg
+	cfg.AgentSource = src
+	ts := httptest.NewServer(server.New(cfg))
+	defer ts.Close()
+	f.ts = ts
+
+	// inputs route through AgentWithInputs and land in the run's def
+	resp, b := f.req("POST", "/v1/runs", map[string]any{"agent": "dyn", "input": "hi", "inputs": map[string]string{"city": "成都"}}, f.auth())
+	if resp.StatusCode != 201 {
+		t.Fatalf("inputs submit: %d %s", resp.StatusCode, b)
+	}
+	if src.got["city"] != "成都" {
+		t.Fatalf("inputs not forwarded: %v", src.got)
+	}
+	var ref runtime.RunRef
+	json.Unmarshal(b, &ref)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	v, err := f.e.WaitTerminal(runtime.WithScope(ctx, "local"), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = v
+
+	// inputs when the source lacks the interface → 400
+	cfg2 := f.cfg
+	cfg2.AgentSource = staticSource{"dyn": {Name: "dyn", Model: "fake", Instructions: "x",
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}}
+	ts2 := httptest.NewServer(server.New(cfg2))
+	defer ts2.Close()
+	f.ts = ts2
+	resp, b = f.req("POST", "/v1/runs", map[string]any{"agent": "dyn", "input": "hi", "inputs": map[string]string{"city": "x"}}, f.auth())
+	if resp.StatusCode != 400 || !strings.Contains(string(b), "not supported") {
+		t.Fatalf("non-input source: %d %s", resp.StatusCode, b)
+	}
+
+	// validation error from the source → 400 invalid_input
+	f.ts = ts
+	src.badIn = true
+	resp, b = f.req("POST", "/v1/runs", map[string]any{"agent": "dyn", "input": "hi", "inputs": map[string]string{"city": "x"}}, f.auth())
+	if resp.StatusCode != 400 || !strings.Contains(string(b), "bad inputs") {
+		t.Fatalf("validation: %d %s", resp.StatusCode, b)
+	}
+}
