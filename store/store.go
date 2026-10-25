@@ -355,6 +355,9 @@ type CallTx interface {
 	SaveResult(ctx context.Context, scope, callID string, attempt int, res *tool.Result, status, note string) (dup bool, err error)
 	// ListByRun returns the run's calls ordered by turn and idx.
 	ListByRun(ctx context.Context, scope, runID string) ([]CallRecord, error)
+	// Exists reports whether call_id is already taken — scope-agnostic,
+	// matching the globally unique key.
+	Exists(ctx context.Context, callID string) (bool, error)
 }
 
 // ApprovalTx manages approvals. call_id is unique.

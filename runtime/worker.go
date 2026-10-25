@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -873,6 +874,17 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			return errDiscard // T46: new input arrived; redo the turn
 		}
 
+		// Normalize tool_use ids before persisting: tool_calls.call_id
+		// is globally unique, and a provider may emit empty, malformed
+		// or reused ids. Replacement happens on the message itself so
+		// tool_result pairing, history replay to adapters, events,
+		// approvals and the UI all see the one id. (message.delta
+		// events already streamed may still carry the provider id —
+		// that is expected.)
+		if err := e.normalizeToolUseIDs(ctx, tx, msg); err != nil {
+			return err
+		}
+
 		// Append the assistant message.
 		seq, err := tx.Messages().NextSeq(ctx, scope, runID)
 		if err != nil {
@@ -946,7 +958,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 				continue
 			}
 			call, callAsk, err := e.proposeCallTx(ctx, tx, &run,
-				nonEmptyID(b.ToolCallID), b.ToolName, b.Input, turn, idx)
+				b.ToolCallID, b.ToolName, b.Input, turn, idx)
 			if err != nil {
 				return err
 			}
@@ -1031,12 +1043,34 @@ func (e *Engine) systemPrompt(run store.RunRecord) string {
 	return b.String()
 }
 
-// nonEmptyID ensures a call id.
-func nonEmptyID(s string) string {
-	if s == "" {
-		return id.New("call")
+// callIDRe mirrors the providers' tool-call id shape (Anthropic's
+// documented charset; also what OpenAI-compatible servers emit).
+var callIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// normalizeToolUseIDs rewrites tool_use ids in msg that are empty,
+// malformed, duplicated within the message, or already taken in the
+// store. Random provider ids pass through untouched.
+func (e *Engine) normalizeToolUseIDs(ctx context.Context, tx store.Tx, msg *schema.Message) error {
+	seen := map[string]bool{}
+	for i := range msg.Content {
+		b := &msg.Content[i]
+		if b.Type != schema.BlockToolUse {
+			continue
+		}
+		keep := callIDRe.MatchString(b.ToolCallID) && !seen[b.ToolCallID]
+		if keep {
+			taken, err := tx.Calls().Exists(ctx, b.ToolCallID)
+			if err != nil {
+				return err
+			}
+			keep = !taken
+		}
+		if !keep {
+			b.ToolCallID = id.New("call")
+		}
+		seen[b.ToolCallID] = true
 	}
-	return s
+	return nil
 }
 
 // failRun finalizes the run as failed with err's schema code.

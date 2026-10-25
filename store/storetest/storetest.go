@@ -29,6 +29,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Rollback", func(t *testing.T) { testRollback(t, f(t)) })
 	t.Run("ApprovalCAS", func(t *testing.T) { testApprovalCAS(t, f(t)) })
 	t.Run("SaveResultIdempotent", func(t *testing.T) { testSaveResultIdempotent(t, f(t)) })
+	t.Run("CallExists", func(t *testing.T) { testCallExists(t, f(t)) })
 	t.Run("MetaEpoch", func(t *testing.T) { testMetaEpoch(t, f(t)) })
 	t.Run("ListChildren", func(t *testing.T) { testListChildren(t, f(t)) })
 	t.Run("Resources", func(t *testing.T) { testResources(t, f(t)) })
@@ -354,6 +355,34 @@ func testSaveResultIdempotent(t *testing.T, s store.Store) {
 
 func textResult(s string) *tool.Result {
 	return &tool.Result{Content: []schema.Block{{Type: schema.BlockText, Text: s}}}
+}
+
+func testCallExists(t *testing.T, s store.Store) {
+	defer s.Close()
+	ctx := context.Background()
+	tx(t, s, func(tx store.Tx) error {
+		return tx.Calls().Insert(ctx, &store.CallRecord{
+			Scope: "s", RunID: "r1", Turn: 0, Idx: 0, CallID: "cx",
+			Name: "f", Input: json.RawMessage(`{}`), Status: store.CallDispatching,
+			Attempt: 1, UpdatedAt: time.Now(),
+		})
+	})
+	tx(t, s, func(tx store.Tx) error {
+		ok, err := tx.Calls().Exists(ctx, "cx")
+		if err != nil || !ok {
+			t.Fatalf("Exists(cx): %v %v", ok, err)
+		}
+		// scope-agnostic: another scope still sees it
+		ok, err = tx.Calls().Exists(ctx, "cx")
+		if err != nil || !ok {
+			t.Fatalf("Exists cross-scope: %v %v", ok, err)
+		}
+		ok, err = tx.Calls().Exists(ctx, "never-seen")
+		if err != nil || ok {
+			t.Fatalf("Exists(never-seen): %v %v", ok, err)
+		}
+		return nil
+	})
 }
 
 func testMetaEpoch(t *testing.T, s store.Store) {

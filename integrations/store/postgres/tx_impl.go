@@ -557,6 +557,13 @@ func (t callTx) SaveResult(ctx context.Context, scope, callID string, attempt in
 		"call %s attempt %d not consumable", callID, attempt)
 }
 
+func (t callTx) Exists(ctx context.Context, callID string) (bool, error) {
+	var n int
+	err := t.q.QueryRow(ctx,
+		`SELECT COUNT(1) FROM tool_calls WHERE call_id = $1`, callID).Scan(&n)
+	return n > 0, err
+}
+
 func (t callTx) ListByRun(ctx context.Context, scope, runID string) ([]store.CallRecord, error) {
 	rows, err := t.q.Query(ctx,
 		`SELECT `+callCols+` FROM tool_calls
