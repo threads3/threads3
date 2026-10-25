@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/cookbook/internal/demo"
 	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/store"
@@ -61,7 +61,7 @@ func buildGraphs() map[string]graph.Graph {
 func main() {
 	ws := filepath.Join(os.TempDir(), "t3-cookbook-27")
 	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: fake.New(fake.Config{}),
+		Workspace: ws, Model: demo.Model(false),
 		Graphs: buildGraphs(),
 		Funcs: map[string]graph.Func{
 			"scan-a": findingsFunc("A", 200*time.Millisecond),

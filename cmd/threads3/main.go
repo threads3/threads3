@@ -193,6 +193,7 @@ func main() {
 
 	var be Backend
 	var closeBackend func() error
+	var localCli *local.Client
 	if *remote != "" {
 		token := ""
 		if *tokenFile != "" {
@@ -223,7 +224,8 @@ func main() {
 		if err != nil {
 			fatal(err)
 		}
-		be = cli
+		be = cli.Engine
+		localCli = cli
 		closeBackend = cli.Close
 		fmt.Printf("threads3 | mode=%s | workspace=%s | %s\n", *mode, ws, spec.Describe())
 		fmt.Printf("sandbox: %s\n", sandbox.Describe(sandbox.Default(), sbMode, false))
@@ -235,8 +237,8 @@ func main() {
 
 	ctx := runtime.WithScope(context.Background(), *scope)
 	var def agent.Definition
-	if cli, ok := be.(*local.Client); ok {
-		def = codingDef(*mode, sbMode, cli.MCPToolNames()...)
+	if localCli != nil {
+		def = codingDef(*mode, sbMode, localCli.MCPToolNames()...)
 	} else {
 		def = codingDef(*mode, sbMode)
 	}

@@ -4,6 +4,35 @@
 子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
 `08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
 
+## 作为库使用
+
+```go
+// 类型化工具：input schema 与解码都来自入参 struct
+type SearchIn struct {
+	Query string `json:"query" desc:"搜索词"`
+	Limit int    `json:"limit,omitempty" desc:"最多返回条数"`
+}
+search := tool.Typed(tool.Spec{Name: "search", Version: "1", Description: "搜索文档",
+	Effect: tool.EffectReadOnly}, func(ctx context.Context, c tool.Call, in SearchIn) (tool.Result, error) {
+	return tool.TextResult(hit(in.Query, in.Limit), false), nil
+})
+
+ws, _ := os.MkdirTemp("", "demo-")
+cli, err := local.Open(ctx, local.Config{Workspace: ws, Model: m, Tools: []tool.Tool{search}})
+if err != nil {
+	return err
+}
+defer cli.Close()
+
+v, err := cli.Run(ctx, agent.Definition{
+	Name: "demo", Instructions: "…", Tools: []string{"search"},
+	Policy: policy.Config{Mode: policy.ModeAutoEdit},
+}, "搜索 threads3")
+fmt.Println(v.Record.Result)
+```
+
+概念地图：`local.Client` 一行封装 → `runtime.Engine` 调度 run（task=会话 / run=一次执行）；`tool.Tool`+`Effect` 定义副作用面；`policy` 决定 allow/ask/deny；`store` 持久化一切（SQLite/PG）；`sandbox` 约束 exec 类工具；`graph` 编排多节点工作流。
+
 ## 快速开始
 
 ```sh
@@ -42,13 +71,24 @@ export ANTHROPIC_API_KEY=...   # 或 OPENAI_API_KEY
 
 ## Cookbook
 
-- `cookbook/01-minimal-agent` — 最小 run
-- `cookbook/04-custom-tool` — 自定义 tool
-- `cookbook/08-approval` — 审批流
-- `cookbook/26-hybrid-workflow` — Graph 混合工作流（compute→agent→model+条件循环）
-- `cookbook/27-graph-loop` — Graph 并行分支 + interrupt 人工确认
+| 目录 | 展示 |
+|---|---|
+| `01-minimal-agent` | 最小 run：Start + WaitTerminal |
+| `02-streaming` | `Client.Watch` 实时事件流 |
+| `03-typed-tool` | `tool.Typed` 入参 struct → schema + 解码 |
+| `04-custom-tool` | `tool.Func` 自定义工具 |
+| `05-sub-agents` | `task` 工具委派子代理 + run 树 |
+| `06-mcp-tools` | 进程内 MCP server + `mcptool` 适配 |
+| `07-durable-resume` | 引擎中途关闭、同 store 重开后 run 完成（崩溃恢复）|
+| `08-approval` | 审批模式（suggest）拒绝写工具 |
+| `10-embed-server` | 进程内 `server` + `client` SDK |
+| `12-memory` | `memory_write`/`memory_search` 内置工具 |
+| `13-skills` | `.threads3/skills` SKILL.md 按需加载 |
+| `26-hybrid-workflow` | Graph 混合工作流（compute→agent→model+条件循环）|
+| `27-graph-loop` | Graph 并行分支 + interrupt 人工确认 |
+| `28-graph-map` | Graph `map` 节点并发子图、有序结果 |
 
-均可用 `go run ./cookbook/0X-*` 运行（默认 fake model，`-live` + API key 走真模型）。
+均可用 `go run ./cookbook/0X-*` 运行（默认 fake model，`-live` + API key 走真模型）。共享 plumbing 在 `cookbook/internal/demo`（`demo.Model(live, steps…)`、`demo.Text`、`demo.Call`）。
 
 ## 沙箱（M1b）
 

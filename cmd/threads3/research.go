@@ -73,6 +73,6 @@ func researchCmd(args []string) {
 	if err != nil {
 		fatal(err)
 	}
-	session(ctx, cli, ref.RunID)
+	session(ctx, cli.Engine, ref.RunID)
 	fmt.Printf("\nreport: %s\n", filepath.Join(ws, *dir, "report.md"))
 }

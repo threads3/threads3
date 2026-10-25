@@ -7,17 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"math/rand/v2"
-	"os"
 	"path/filepath"
 
 	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/anthropic"
+	"github.com/threads3/framework/cookbook/internal/demo"
 	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/integrations/model/openai"
 	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
@@ -48,35 +44,15 @@ var dice = tool.Func(tool.Spec{
 	return tool.TextResult(fmt.Sprintf("rolled %dd%d = %d", a.N, a.S, total), false), nil
 })
 
-func pickModel(live bool) model.Model {
-	if live && os.Getenv("ANTHROPIC_API_KEY") != "" {
-		return anthropic.New(anthropic.Config{
-			APIKey: os.Getenv("ANTHROPIC_API_KEY"), Model: "claude-sonnet-4-5"})
-	}
-	if live && os.Getenv("OPENAI_API_KEY") != "" {
-		return openai.New(openai.Config{
-			APIKey: os.Getenv("OPENAI_API_KEY"), Model: "gpt-5"})
-	}
-	// Scripted: the model "decides" to call dice, then answers.
-	return fake.New(fake.Config{Steps: []fake.Step{
-		{Message: &schema.Message{
-			ID: "m1", Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
-			Content: []schema.Block{{
-				Type: schema.BlockToolUse, ToolCallID: "d1", ToolName: "dice",
-				Input: json.RawMessage(`{"n":2,"s":6}`)}}}},
-		{Message: &schema.Message{
-			ID: "m2", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
-			Content: []schema.Block{{Type: schema.BlockText,
-				Text: "骰子已掷，结果见上"}}}},
-	}})
-}
-
 func main() {
 	live := flag.Bool("live", false, "use a real provider (needs API key env)")
 	flag.Parse()
 	ws, _ := filepath.Abs(".")
 	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: pickModel(*live), Tools: []tool.Tool{dice}})
+		Workspace: ws, Model: demo.Model(*live,
+			fake.Step{Message: demo.Call("d1", "dice", `{"n":2,"s":6}`)},
+			fake.Step{Message: demo.Text("骰子已掷，结果见上")}),
+		Tools: []tool.Tool{dice}})
 	if err != nil {
 		panic(err)
 	}
