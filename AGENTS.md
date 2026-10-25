@@ -11,12 +11,13 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - `blob/` — content-addressed blob store (`blob:sha256:…`) for offloaded tool output.
 - `sandbox/` — exec sandbox: Seatbelt (darwin) / bwrap (linux); unavailable elsewhere. Signals are sandbox-scoped (seatbelt `deny signal` + `allow signal (target same-sandbox)`, bwrap `--unshare-pid`): a sandboxed `kill <pid>` cannot reach user processes; own children still die.
 - `integrations/model/{anthropic,openai,fake}` — net/http-only model adapters + scripted model.
-- `tool/` — tool spec/call/result, registry, JSON-schema validation.
+- `tool/` — tool spec/call/result, registry, JSON-schema validation. `tool.Typed[In]` derives the input schema from a Go struct (`json`/`desc`/`enum` tags; omitempty/pointer → optional; nested structs/maps/slices/time.Time) and decodes calls with DisallowUnknownFields → `invalid arguments` IsError.
 - `policy/` — mode + rules → allow/ask/deny. `Spec.Classify(input)` maps a call to a policy class (bash → `git_discard` for checkout/restore/reset --hard/clean/stash drop); classified inputs match only `name:class`, `name:*` or `*` rules (plain `name` never unlocks); unmatched: plan/full-auto deny, suggest/auto-edit ask with `reason` on the approval event.
 - `agent/` — Definition + canonical digest.
 - `graph/` — durable workflow graphs: 7 node kinds (`Node.Model` per model node, validated against `Registry.Models`; `Cond` ops eq/ne/exists/truthy/falsy/contains/not_contains/starts_with/ends_with/gt/gte/lt/lte/empty/not_empty; parallel nests, branch steps replay/resume on recovery), `{{key}}` templates, reducers, `Validate`/`Digest`. Must NOT import `runtime` (runtime imports graph).
 - `instructions/` — project instruction loading (AGENTS.md chain, durable injection).
 - `skills/` — skill catalog (`*/SKILL.md` frontmatter, progressive loading via `skill` tool).
+- `commands/` — custom slash commands: `<workspace>/.threads3/commands/**/*.md` (project) + `<configDir>/commands/**/*.md` (user), namespaced `git:pr`, `description`/`argument-hint` frontmatter, `$ARGUMENTS`/`$1..$9` expansion.
 - `commands/` — custom slash commands: `<workspace>/.threads3/commands/**/*.md` (project) + `<configDir>/commands/**/*.md` (user), namespaced by dirs (`git/pr.md` → `git:pr`), `description`/`argument-hint` frontmatter, `$ARGUMENTS`/`$1..$9` expansion.
 - `memory/` — long-term memory: project entries in the store, user entries in `<configDir>/memories.json` (locked, atomic); `memory_write`/`memory_search`/`memory_delete` tools.
 - `mcp/` — stdlib-only dual-era MCP client (modern 2026-07-28 per-request `_meta` + legacy 2025-11-25 handshake) over stdio & Streamable HTTP; `mcp/mcptool` adapts server tools into the registry.
@@ -31,7 +32,7 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - Fork: `SubmitRequest.Fork{RunID, BeforeSeq}` (runtime `forkPrefix` in `api.go`) starts a NEW task from a terminal source run's active context before the user message at BeforeSeq (rejects compacted ranges, non-terminal sources, non-user/tool_result-only targets; foreign scope → not_found; copied history gets the uncovered-tool_use closing; no instruction/memory injection unless nothing is copied). Policy `plan` (`policy.ModePlan`): read_only allowed, everything else denied (no allow rule can loosen it), strictest in `Stricter`.
 - `tools/coding/` — built-in tools: read/write/edit_file, list_dir, glob, grep, bash (incl. `run_in_background`), todo_write. Foreground bash streams combined output as `tool.output` events ({call_id, seq, chunk, truncated?}; throttled 4 KiB / 400 ms, 256 KiB cap per call; live view only — the tool result stays authoritative). Tool-emitted events are published to watchers immediately. Runtime-provided tools `task`/`skill`/`bash_output`/`kill_process`/`read_blob` are registered by the engine.
 - `local/` — `local.Open`: flock + SQLite + engine in one call; `Client.Skills()/Instructions()/MCPStatus()/ConfigDir()/Workspace()` expose the same loaders the engine uses.
-- `cmd/threads3` — CLI; `cookbook/` — runnable examples.
+- `cmd/threads3` — CLI; `cookbook/` — runnable examples (`NN-name/main.go` each with `run(ctx,live,out)` + test; shared `cookbook/internal/demo` picks fake-or-live models).
 - `server/` — HTTP+SSE API; `client/` — Go SDK for it.
 - `presets/` — shared coding-agent definition, system prompt, sandbox roots and provider resolution (CLI, server and evals all use it).
 - `evals/coding/` — coding eval set (`testdata/tasks`, hidden tests, independent `grade.sh`, `selftest.sh`) and runner `cmd/evalrun`. Run `./evals/coding/selftest.sh` after editing any task.

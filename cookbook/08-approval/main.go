@@ -13,14 +13,12 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/anthropic"
+	"github.com/threads3/framework/cookbook/internal/demo"
 	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/integrations/model/openai"
 	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/model"
+
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
@@ -46,34 +44,15 @@ var writeNote = tool.Func(tool.Spec{
 	return tool.TextResult("wrote "+a.Path, false), nil
 })
 
-func pickModel(live bool) model.Model {
-	if live && os.Getenv("ANTHROPIC_API_KEY") != "" {
-		return anthropic.New(anthropic.Config{
-			APIKey: os.Getenv("ANTHROPIC_API_KEY"), Model: "claude-sonnet-4-5"})
-	}
-	if live && os.Getenv("OPENAI_API_KEY") != "" {
-		return openai.New(openai.Config{
-			APIKey: os.Getenv("OPENAI_API_KEY"), Model: "gpt-5"})
-	}
-	return fake.New(fake.Config{Steps: []fake.Step{
-		{Message: &schema.Message{
-			ID: "m1", Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
-			Content: []schema.Block{{
-				Type: schema.BlockToolUse, ToolCallID: "w1", ToolName: "write_note",
-				Input: json.RawMessage(`{"path":"note.txt","text":"hello from threads3"}`)}}}},
-		{Message: &schema.Message{
-			ID: "m2", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
-			Content: []schema.Block{{Type: schema.BlockText,
-				Text: "文件已写好"}}}},
-	}})
-}
-
 func main() {
 	live := flag.Bool("live", false, "use a real provider (needs API key env)")
 	flag.Parse()
 	ws, _ := filepath.Abs(".")
 	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: pickModel(*live), Tools: []tool.Tool{writeNote}})
+		Workspace: ws, Model: demo.Model(*live,
+			fake.Step{Message: demo.Call("w1", "write_note", `{"name":"note.txt","text":"备忘内容"}`)},
+			fake.Step{Message: demo.Text("已写入 note.txt")}),
+		Tools: []tool.Tool{writeNote}})
 	if err != nil {
 		panic(err)
 	}

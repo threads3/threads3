@@ -306,6 +306,30 @@ func (c *Client) Start(ctx context.Context, def agent.Definition, text, requestI
 // Store exposes the underlying store for inspection commands.
 func (c *Client) Store() store.Store { return c.st }
 
+// Run starts a run and waits for its terminal view — Start + WaitTerminal.
+func (c *Client) Run(ctx context.Context, def agent.Definition, prompt string) (runtime.RunView, error) {
+	ref, err := c.Start(ctx, def, prompt, "")
+	if err != nil {
+		return runtime.RunView{}, err
+	}
+	return c.WaitTerminal(ctx, ref.RunID)
+}
+
+// Watch streams a run's events to fn until the run finishes, fn returns an
+// error, or ctx ends. It wraps the engine's Watch channel.
+func (c *Client) Watch(ctx context.Context, runID string, fn func(schema.Event) error) error {
+	ch, err := c.Engine.Watch(ctx, runID, 0)
+	if err != nil {
+		return err
+	}
+	for ev := range ch {
+		if err := fn(ev); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MCPLines are the startup status lines for configured MCP servers:
 // `mcp: <name> (<era>, N tools)` on success or a warning for
 // skipped/untrusted/failed entries.
