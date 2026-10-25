@@ -570,6 +570,8 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 			})
 			return nil
 		})
+		// fan out now: live views (tool.output) must not wait for the next state commit
+		e.publishRunEvents(call.Scope, call.RunID)
 	}
 	workdir, werr := e.runWorkdir(def)
 	if werr != nil && def.Environment == "" {

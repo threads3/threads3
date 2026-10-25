@@ -98,15 +98,17 @@ type Usage struct {
 
 // Event types emitted by the runtime.
 const (
-	EventRunCreated         = "run.created"
-	EventRunStateChanged    = "run.state_changed"
-	EventInputAccepted      = "input.accepted"
-	EventInputApplied       = "input.applied"
-	EventMessageDelta       = "message.delta"
-	EventMessageCompleted   = "message.completed"
-	EventToolProposed       = "tool.proposed"
-	EventToolStarted        = "tool.started"
-	EventToolCompleted      = "tool.completed"
+	EventRunCreated       = "run.created"
+	EventRunStateChanged  = "run.state_changed"
+	EventInputAccepted    = "input.accepted"
+	EventInputApplied     = "input.applied"
+	EventMessageDelta     = "message.delta"
+	EventMessageCompleted = "message.completed"
+	EventToolProposed     = "tool.proposed"
+	EventToolStarted      = "tool.started"
+	EventToolCompleted    = "tool.completed"
+	// EventToolOutput carries a chunk of a running foreground command's output (live view only; the tool result stays authoritative).
+	EventToolOutput         = "tool.output"
 	EventToolUnknown        = "tool.unknown"
 	EventApprovalRequested  = "approval.requested"
 	EventApprovalResolved   = "approval.resolved"
