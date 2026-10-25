@@ -24,7 +24,7 @@ func researchCmd(args []string) {
 	corpus := fs.String("corpus", "", "local document directory to search and read")
 	allowFetch := fs.Bool("allow-fetch", false, "allow fetching http(s) sources")
 	searxng := fs.String("searxng", "", "SearXNG base URL for web search (implies --allow-fetch)")
-	mode := fs.String("mode", "auto-edit", "policy mode: suggest|auto-edit|full-auto")
+	mode := fs.String("mode", "auto-edit", "policy mode: suggest|auto-edit|full-auto|plan")
 	provider := fs.String("provider", "", "anthropic | openai | openrouter | <compat name>")
 	modelName := fs.String("m", "", "model name (THREADS3_MODEL)")
 	baseURL := fs.String("base-url", "", "api base url (OPENAI_BASE_URL)")

@@ -762,9 +762,17 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	}
 	var defs []model.ToolDef
 	for _, d := range e.tools.Defs() {
-		if toolNames[d.Name] {
-			defs = append(defs, d)
+		if !toolNames[d.Name] {
+			continue
 		}
+		// Plan mode denies everything that is not read-only: do not offer
+		// those tools at all, so the model plans instead of retrying them.
+		if run.Definition.Policy.Mode == policy.ModePlan {
+			if t, ok := e.tools.Get(d.Name); ok && t.Spec().Effect != tool.EffectReadOnly {
+				continue
+			}
+		}
+		defs = append(defs, d)
 	}
 	req := &model.Request{
 		System:          e.systemPrompt(run),
@@ -1087,7 +1095,7 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 			call.Status = store.CallAwaitingApproval
 		case policy.DecisionDeny:
 			call.Status = store.CallDenied
-			call.Result = errResult("tool call denied by policy")
+			call.Result = errResult(denyMessage(run.Definition.Policy.Mode))
 		}
 	} else {
 		call.Status = store.CallFailed
@@ -1198,4 +1206,12 @@ func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *st
 		return call, store.WaitReconcile, nil
 	}
 	return call, "", nil
+}
+
+// denyMessage is the tool result of a policy denial.
+func denyMessage(m policy.Mode) string {
+	if m == policy.ModePlan {
+		return "tool call denied by policy: plan mode is read-only; do not retry it, write the plan instead"
+	}
+	return "tool call denied by policy"
 }

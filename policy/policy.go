@@ -22,7 +22,19 @@ const (
 	ModeAutoEdit Mode = "auto-edit"
 	// ModeFullAuto approves everything, subject to deny rules.
 	ModeFullAuto Mode = "full-auto"
+	// ModePlan is read-only analysis: read_only tools are allowed and every
+	// other effect is denied outright (never asked, and no rule can allow it).
+	ModePlan Mode = "plan"
 )
+
+// Valid reports whether m is a known mode.
+func (m Mode) Valid() bool {
+	switch m {
+	case ModeSuggest, ModeAutoEdit, ModeFullAuto, ModePlan:
+		return true
+	}
+	return false
+}
 
 // Decision is the outcome of evaluating a tool call.
 type Decision string
@@ -64,6 +76,9 @@ type Env struct {
 // default applies.
 func Evaluate(cfg Config, spec tool.Spec, input json.RawMessage, env Env) Decision {
 	_ = input // reserved for future input-aware rules
+	if cfg.Mode == ModePlan && spec.Effect != tool.EffectReadOnly {
+		return DecisionDeny // plan mode cannot be loosened by an allow rule
+	}
 	best := Decision("")
 	for _, r := range cfg.Rules {
 		ok, err := path.Match(r.Tool, spec.Name)
@@ -79,7 +94,7 @@ func Evaluate(cfg Config, spec tool.Spec, input json.RawMessage, env Env) Decisi
 }
 
 // Stricter merges two policy configs into the more restrictive one:
-// the tighter mode wins (suggest > auto-edit > full-auto), rules are
+// the tighter mode wins (plan > suggest > auto-edit > full-auto), rules are
 // unioned (deny beats ask beats allow inside Evaluate), and the shorter
 // approval TTL applies (zero reads as DefaultApprovalTTL).
 func Stricter(a, b Config) Config {
@@ -102,6 +117,8 @@ func modeRank(m Mode) int {
 		return 1
 	case ModeAutoEdit:
 		return 2
+	case ModePlan:
+		return 4
 	default: // ModeSuggest, "", unknown
 		return 3
 	}
@@ -141,6 +158,11 @@ func modeDefault(m Mode, e tool.Effect, env Env) Decision {
 			return DecisionAllow
 		}
 		return DecisionAsk
+	case ModePlan:
+		if e == tool.EffectReadOnly {
+			return DecisionAllow
+		}
+		return DecisionDeny
 	case ModeSuggest, "":
 		if e == tool.EffectReadOnly {
 			return DecisionAllow

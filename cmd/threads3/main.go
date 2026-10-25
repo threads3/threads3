@@ -142,7 +142,7 @@ func main() {
 	openaiAPI := fs.String("openai-api", "", "openai wire api: chat|responses (THREADS3_OPENAI_API; default responses for api.openai.com, chat for custom base urls)")
 	workspace := fs.String("w", ".", "workspace dir")
 	stateDir := fs.String("state-dir", "", "state dir (default <workspace>/.threads3)")
-	mode := fs.String("mode", "auto-edit", "policy mode: suggest|auto-edit|full-auto")
+	mode := fs.String("mode", "auto-edit", "policy mode: suggest|auto-edit|full-auto|plan")
 	sandboxFlag := fs.String("sandbox", "workspace-write", "sandbox mode: none|read-only|workspace-write")
 	scope := fs.String("scope", "local", "tenant scope")
 	remote := fs.String("remote", "", "server URL (http://host:port) — use a remote threads3 serve instead of opening local state")

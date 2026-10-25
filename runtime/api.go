@@ -23,6 +23,9 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 	if len(req.Input) == 0 {
 		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "submit: empty input")
 	}
+	if req.Fork != nil && req.TaskID != "" {
+		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "submit: a fork starts a new task")
+	}
 	requestID := req.RequestID
 	if requestID == "" {
 		requestID = id.New("req")
@@ -31,7 +34,8 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 		TaskID string           `json:"task_id"`
 		Def    agent.Definition `json:"definition"`
 		Input  []schema.Block   `json:"input"`
-	}{req.TaskID, req.Definition.Normalize(), req.Input})
+		Fork   *ForkFrom        `json:"fork,omitempty"`
+	}{req.TaskID, req.Definition.Normalize(), req.Input, req.Fork})
 
 	var ref RunRef
 	err := e.transact(ctx, func(tx store.Tx) error {
@@ -52,7 +56,7 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 			return err
 		}
 		run, err := e.createRunTx(ctx, tx, scope, taskID, req.Definition, req.Input,
-			req.ParentRunID, req.ParentCallID)
+			req.ParentRunID, req.ParentCallID, req.Fork)
 		if err != nil {
 			return err
 		}
@@ -80,7 +84,7 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 // instructions are prepended to the input as <project_instructions>
 // text blocks so they persist with the messages and reproduce on every
 // subsequent model call.
-func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID string, def agent.Definition, input []schema.Block, parentRunID, parentCallID string) (store.RunRecord, error) {
+func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID string, def agent.Definition, input []schema.Block, parentRunID, parentCallID string, fork *ForkFrom) (store.RunRecord, error) {
 	if _, err := e.checkWorkdir(def.Workdir); err != nil {
 		return store.RunRecord{}, err
 	}
@@ -104,15 +108,24 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 	}
 	// Copy context from the previous (terminal) run of the task.
 	var prevStart int64
-	if prev, ok, err := tx.Runs().LatestByTask(ctx, scope, taskID); err != nil {
+	var carry []store.MessageRecord // messages copied into the new run
+	if fork != nil {
+		var err error
+		if carry, err = e.forkPrefix(ctx, tx, scope, *fork); err != nil {
+			return run, err
+		}
+	} else if prev, ok, err := tx.Runs().LatestByTask(ctx, scope, taskID); err != nil {
 		return run, err
 	} else if ok && store.TerminalRun(prev.Status) {
 		run.PreviousRunID = prev.ID
 		prevStart = prev.ContextStartSeq
 	}
+	// The history a fork copies already carries its instruction and
+	// memory blocks; a fork with nothing copied starts like a first run.
+	firstRun := run.PreviousRunID == "" && len(carry) == 0
 	// First run of a task: prepend instruction files to the input.
 	var instrFiles []instructions.File
-	if run.PreviousRunID == "" && e.cfg.Instructions != nil {
+	if firstRun && e.cfg.Instructions != nil {
 		files, ferr := e.cfg.Instructions()
 		if ferr != nil {
 			e.log.Warn("instructions load failed", "err", ferr)
@@ -127,7 +140,7 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 	}
 	// Long-term memory follows the instruction blocks on a task's first
 	// run only, and only for definitions that carry a memory tool.
-	if run.PreviousRunID == "" && e.cfg.Memory != nil && hasMemoryTool(run.Definition.Tools) {
+	if firstRun && e.cfg.Memory != nil && hasMemoryTool(run.Definition.Tools) {
 		if block, merr := e.memoryInjection(ctx); merr != nil {
 			e.log.Warn("memory injection failed", "err", merr)
 		} else if block != "" {
@@ -144,10 +157,13 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 	seq := int64(1)
 	var lastRole schema.Role
 	var uncovered []string // tool_use ids missing their tool_result
-	if run.PreviousRunID != "" {
-		prevMsgs, err := tx.Messages().List(ctx, scope, run.PreviousRunID)
-		if err != nil {
-			return run, err
+	if run.PreviousRunID != "" || len(carry) > 0 {
+		prevMsgs := carry
+		if run.PreviousRunID != "" {
+			var err error
+			if prevMsgs, err = tx.Messages().List(ctx, scope, run.PreviousRunID); err != nil {
+				return run, err
+			}
 		}
 		for _, m := range prevMsgs {
 			// Only the previous run's active context carries over.
@@ -395,7 +411,7 @@ func (e *Engine) claimEnqueueTx(ctx context.Context, tx store.Tx, scope, taskID 
 	// aborts the whole tx on any statement error).
 	var run store.RunRecord
 	create := func(inner store.Tx) error {
-		r, err := e.createRunTx(ctx, inner, scope, taskID, d, in.Content, "", "")
+		r, err := e.createRunTx(ctx, inner, scope, taskID, d, in.Content, "", "", nil)
 		if err != nil {
 			return err
 		}
@@ -1056,4 +1072,51 @@ func (e *Engine) closeGraphStepsTx(ctx context.Context, tx store.Tx, run store.R
 			Status: store.GraphStepCancelled, Error: reason})
 	}
 	return nil
+}
+
+// forkPrefix returns the source run's messages a fork copies: the active
+// context (ContextStartSeq ≤ seq) before BeforeSeq. The message at
+// BeforeSeq must be a user message with text or an image (the one the fork's
+// input replaces).
+func (e *Engine) forkPrefix(ctx context.Context, tx store.Tx, scope string, f ForkFrom) ([]store.MessageRecord, error) {
+	src, err := tx.Runs().Get(ctx, scope, f.RunID)
+	if err != nil {
+		return nil, err // not_found for other scopes
+	}
+	if !store.TerminalRun(src.Status) {
+		return nil, schema.Errorf(schema.CodeStateConflict, "fork: run %s is still active", f.RunID)
+	}
+	if src.ContextStartSeq > 1 && f.BeforeSeq <= src.ContextStartSeq {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "上下文已被压缩，无法从这里分叉")
+	}
+	msgs, err := tx.Messages().List(ctx, scope, f.RunID)
+	if err != nil {
+		return nil, err
+	}
+	var at *store.MessageRecord
+	var out []store.MessageRecord
+	for i := range msgs {
+		m := msgs[i]
+		switch {
+		case m.Seq == f.BeforeSeq:
+			at = &msgs[i]
+		case m.Seq < f.BeforeSeq && m.Seq >= src.ContextStartSeq:
+			out = append(out, m)
+		}
+	}
+	if at == nil {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "fork: no message at seq %d", f.BeforeSeq)
+	}
+	hasContent := false
+	if at.Message.Role == schema.RoleUser {
+		for _, b := range at.Message.Content {
+			if (b.Type == schema.BlockText && strings.TrimSpace(b.Text) != "") || b.Type == schema.BlockImage {
+				hasContent = true
+			}
+		}
+	}
+	if !hasContent {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "fork: the message at seq %d is not a user message with text or an image", f.BeforeSeq)
+	}
+	return out, nil
 }

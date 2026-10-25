@@ -248,7 +248,7 @@ func MainWith(args []string, opts Options) error {
 	tokenFile := fs.String("token-file", "", "bearer token file (default <state-dir>/server.token)")
 	workspace := fs.String("w", ".", "workspace dir")
 	stateDir := fs.String("state-dir", "", "state dir (default <workspace>/.threads3)")
-	mode := fs.String("mode", "auto-edit", "policy mode: suggest|auto-edit|full-auto")
+	mode := fs.String("mode", "auto-edit", "policy mode: suggest|auto-edit|full-auto|plan")
 	fs.StringVar(mode, "a", "auto-edit", "alias of -mode")
 	sandboxFlag := fs.String("sandbox", "workspace-write", "sandbox mode: none|read-only|workspace-write")
 	provider := fs.String("provider", "", "anthropic | openai | <compat name>")
