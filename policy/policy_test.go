@@ -30,6 +30,10 @@ func TestModeDefaults(t *testing.T) {
 		{ModeFullAuto, tool.EffectWorkspaceWrite, DecisionAllow},
 		{ModeFullAuto, tool.EffectExec, DecisionAllow},
 		{ModeFullAuto, tool.EffectExternalWrite, DecisionAllow},
+		{ModePlan, tool.EffectReadOnly, DecisionAllow},
+		{ModePlan, tool.EffectWorkspaceWrite, DecisionDeny},
+		{ModePlan, tool.EffectExec, DecisionDeny},
+		{ModePlan, tool.EffectExternalWrite, DecisionDeny},
 		{"", tool.EffectReadOnly, DecisionAllow},    // empty behaves like suggest
 		{"bogus", tool.EffectReadOnly, DecisionAsk}, // unknown fails closed
 	}
@@ -148,5 +152,36 @@ func TestStricter(t *testing.T) {
 	got = Stricter(Config{}, Config{ApprovalTTL: time.Minute})
 	if got.ApprovalTTL != time.Minute {
 		t.Fatalf("ttl vs default = %s", got.ApprovalTTL)
+	}
+}
+
+func TestPlanModeDeniesWritesEvenWithAllowRules(t *testing.T) {
+	cfg := Config{Mode: ModePlan, Rules: []Rule{{Tool: "*", Decision: DecisionAllow}}}
+	if got := Evaluate(cfg, spec(tool.EffectWorkspaceWrite), nil, Env{Sandboxed: true}); got != DecisionDeny {
+		t.Fatalf("an allow rule loosened plan mode: %v", got)
+	}
+	if got := Evaluate(cfg, spec(tool.EffectReadOnly), nil, Env{}); got != DecisionAllow {
+		t.Fatalf("read-only under plan: %v", got)
+	}
+	// a deny rule still applies to read-only tools
+	cfg = Config{Mode: ModePlan, Rules: []Rule{{Tool: "t", Decision: DecisionDeny}}}
+	if got := Evaluate(cfg, spec(tool.EffectReadOnly), nil, Env{}); got != DecisionDeny {
+		t.Fatalf("deny rule: %v", got)
+	}
+}
+
+func TestPlanIsTheStrictestModeAndValid(t *testing.T) {
+	for _, other := range []Mode{ModeSuggest, ModeAutoEdit, ModeFullAuto} {
+		if Stricter(Config{Mode: other}, Config{Mode: ModePlan}).Mode != ModePlan || Stricter(Config{Mode: ModePlan}, Config{Mode: other}).Mode != ModePlan {
+			t.Fatalf("plan must win against %s", other)
+		}
+	}
+	for _, m := range []Mode{ModeSuggest, ModeAutoEdit, ModeFullAuto, ModePlan} {
+		if !m.Valid() {
+			t.Errorf("%s not valid", m)
+		}
+	}
+	if Mode("bogus").Valid() || Mode("").Valid() {
+		t.Fatal("invalid modes accepted")
 	}
 }

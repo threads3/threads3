@@ -141,6 +141,17 @@ type SubmitRequest struct {
 	// never maps them from client input.
 	ParentRunID  string
 	ParentCallID string
+	// Fork starts a NEW task whose first run begins with a copy of a
+	// terminal run's messages before BeforeSeq, then Input. TaskID must be
+	// empty.
+	Fork *ForkFrom
+}
+
+// ForkFrom names where a forked task branches off: the source run and the
+// seq of the user message that is replaced by the fork's input.
+type ForkFrom struct {
+	RunID     string
+	BeforeSeq int64
 }
 
 // TextInput builds a text-only input for Submit/Steer/Enqueue.
