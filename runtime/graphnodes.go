@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/threads3/framework/graph"
@@ -543,6 +544,111 @@ func (e *Engine) execGraphSubgraphAt(ctx context.Context, scope, runID string, r
 		}
 	}
 	b, _ := json.Marshal(folds)
+	return nodeOutcome{out: b}
+}
+
+// execGraphMapAt runs the node's child graph once per element of the Items
+// array (at most Concurrency at a time). Every item is its own branch with a
+// deterministic step prefix, so after a crash finished items replay their
+// recorded steps and running ones resume. The output is the array of the child
+// graph's Output value per item, in item order.
+func (e *Engine) execGraphMapAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
+	raw, ok := graph.Get(state, n.Items)
+	if !ok {
+		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, fmt.Sprintf("迭代：变量 %q 没有值", n.Items))}
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, fmt.Sprintf("迭代：变量 %q 不是数组", n.Items))}
+	}
+	max := n.MaxItems
+	if max <= 0 {
+		max = graph.DefaultMapMaxItems
+	}
+	if len(items) > max {
+		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, fmt.Sprintf("迭代：共 %d 项，超过上限 %d", len(items), max))}
+	}
+	cg, err := e.graphByName(n.Graph)
+	if err != nil {
+		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+	}
+	conc := n.Concurrency
+	if conc <= 0 {
+		conc = 1
+	}
+	itemKey := n.ItemKeyOrDefault()
+	type itemResult struct {
+		out  json.RawMessage
+		park string
+		err  *store.ErrorInfo
+		ran  bool
+	}
+	results := make([]itemResult, len(items))
+	var failed atomic.Bool
+	runItem := func(i int) {
+		if failed.Load() || ctx.Err() != nil {
+			return // an earlier item failed (or the run ended): do not start more
+		}
+		cstate := copyState(state)
+		cstate[itemKey] = items[i]
+		if n.IndexKey != "" {
+			cstate[n.IndexKey], _ = json.Marshal(i)
+		}
+		branch := stepKey(step.Branch, fmt.Sprintf("m:%s#%d:%d", step.Node, step.Iteration, i))
+		park, einfo := e.execGraphSeq(ctx, scope, runID, cg, cstate, branch, depth+1)
+		results[i].ran = true
+		switch {
+		case einfo != nil:
+			results[i].err = einfo
+			failed.Store(true)
+		case park != "":
+			results[i].park = park
+		default:
+			if v, ok := cstate[cg.Output]; ok {
+				results[i].out = v
+			}
+		}
+	}
+	var wg sync.WaitGroup
+	if conc == 1 {
+		for i := range items { // in order, stopping at the first failure
+			runItem(i)
+		}
+	} else {
+		sem := make(chan struct{}, conc)
+		for i := range items {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				runItem(i)
+			}(i)
+		}
+	}
+	wg.Wait()
+	park := ""
+	outs := make([]json.RawMessage, len(items))
+	for i, r := range results {
+		if r.err != nil {
+			return nodeOutcome{err: errInfo(r.err.Code, fmt.Sprintf("迭代第 %d 项失败：%s", i+1, r.err.Message))}
+		}
+		if r.park != "" {
+			park = r.park
+		}
+		if r.out != nil {
+			outs[i] = r.out
+		} else {
+			outs[i] = json.RawMessage("null")
+		}
+	}
+	if ctx.Err() != nil {
+		return nodeOutcome{err: errInfo(schema.CodeCancelled, "cancelled")}
+	}
+	if park != "" {
+		return nodeOutcome{park: park}
+	}
+	b, _ := json.Marshal(outs)
 	return nodeOutcome{out: b}
 }
 

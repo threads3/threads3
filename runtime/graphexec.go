@@ -136,9 +136,8 @@ func (e *Engine) graphBoundary(ctx context.Context, scope, runID string, activit
 			}
 			cp = store.GraphCheckpointRecord{
 				Scope: scope, RunID: runID,
-				Frontier: []string{g.Start},
-				State: map[string]json.RawMessage{
-					graph.ImplicitInputKey: json.RawMessage(input)},
+				Frontier:  []string{g.Start},
+				State:     initialGraphState(g, input),
 				Visits:    map[string]int{},
 				UpdatedAt: e.now(),
 			}
@@ -714,6 +713,8 @@ func (e *Engine) execNestedNode(ctx context.Context, scope, runID string, run st
 		return e.execGraphParallelAt(ctx, scope, runID, run, g, n, state, step, depth)
 	case graph.KindSubgraph:
 		return e.execGraphSubgraphAt(ctx, scope, runID, run, g, n, state, step, depth)
+	case graph.KindMap:
+		return e.execGraphMapAt(ctx, scope, runID, run, g, n, state, step, depth)
 	case graph.KindAgent:
 		return e.execGraphAgentAt(ctx, scope, runID, run, g, n, state, step)
 	case graph.KindModel:
@@ -807,4 +808,14 @@ func (e *Engine) graphRunRecord(ctx context.Context, scope, runID string) (store
 
 func iterStr(i int) string {
 	return fmt.Sprintf("%d", i)
+}
+
+// initialGraphState is the state a graph run starts with: the input text
+// plus the graph's InitState values.
+func initialGraphState(g graph.Graph, input json.RawMessage) map[string]json.RawMessage {
+	st := map[string]json.RawMessage{graph.ImplicitInputKey: input}
+	for k, v := range g.InitState {
+		st[k] = v
+	}
+	return st
 }

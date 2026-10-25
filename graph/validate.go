@@ -47,6 +47,11 @@ func (g Graph) validate(r Registry, stack map[string]bool) error {
 			return fmt.Errorf("graph: state key %q has unknown reducer %q", key, f.Reducer)
 		}
 	}
+	for key := range g.InitState {
+		if !g.declared(key) {
+			return fmt.Errorf("graph: init_state key %q not declared in state", key)
+		}
+	}
 	for _, name := range sortedNodes(g.Nodes) {
 		if err := g.validateNode(name, r, stack); err != nil {
 			return err
@@ -196,6 +201,35 @@ func (g Graph) validateNode(name string, r Registry, stack map[string]bool) erro
 			}
 		}
 		if err := sg.validate(r, clone(stack, sg.Name)); err != nil {
+			return err
+		}
+	case KindMap:
+		if n.Items == "" || !g.declared(n.Items) {
+			return fmt.Errorf("%s: items key %q not declared in state", ctx, n.Items)
+		}
+		cg, ok := r.Graphs[n.Graph]
+		if !ok {
+			return fmt.Errorf("%s: unknown map graph %q", ctx, n.Graph)
+		}
+		if stack[cg.Name] {
+			return fmt.Errorf("%s: recursive subgraph %q", ctx, cg.Name)
+		}
+		if n.Concurrency < 0 || n.Concurrency > MaxMapConcurrency {
+			return fmt.Errorf("%s: concurrency must be 1-%d", ctx, MaxMapConcurrency)
+		}
+		if n.MaxItems < 0 || n.MaxItems > MaxMapItems {
+			return fmt.Errorf("%s: max_items must be 1-%d", ctx, MaxMapItems)
+		}
+		if k := n.ItemKeyOrDefault(); !cg.declared(k) {
+			return fmt.Errorf("%s: item key %q not declared in graph %q", ctx, k, cg.Name)
+		}
+		if n.IndexKey != "" && !cg.declared(n.IndexKey) {
+			return fmt.Errorf("%s: index key %q not declared in graph %q", ctx, n.IndexKey, cg.Name)
+		}
+		if n.Out == "" {
+			return fmt.Errorf("%s: out required", ctx)
+		}
+		if err := cg.validate(r, clone(stack, cg.Name)); err != nil {
 			return err
 		}
 	default:
