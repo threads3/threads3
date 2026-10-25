@@ -307,7 +307,7 @@ func (e *Engine) graphRegistry() graph.Registry {
 		graphs[g.Name] = g
 	}
 	models := map[string]bool{}
-	for name := range e.models {
+	for _, name := range e.ModelNames() {
 		models[name] = true
 	}
 	return graph.Registry{Graphs: graphs, Funcs: e.cfg.Funcs,

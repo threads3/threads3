@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -21,7 +22,8 @@ import (
 type Engine struct {
 	cfg        Config
 	store      store.Store
-	models     map[string]model.Model
+	modelMu    sync.RWMutex
+	models     map[string]model.Model // guarded by modelMu (SetModel/RemoveModel change it at run time)
 	tools      *tool.Registry
 	workdir    string
 	clock      func() time.Time
@@ -80,7 +82,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	e := &Engine{
 		cfg:        cfg,
 		store:      cfg.Store,
-		models:     cfg.Models,
+		models:     copyModels(cfg.Models),
 		tools:      cfg.Tools,
 		workdir:    cfg.Workdir,
 		clock:      cfg.Clock,
@@ -567,10 +569,51 @@ func (e *Engine) resolveModel(name string) (model.Model, error) {
 	if name == "" {
 		name = e.cfg.DefaultModel
 	}
-	if m, ok := e.models[name]; ok {
+	e.modelMu.RLock()
+	m, ok := e.models[name]
+	e.modelMu.RUnlock()
+	if ok {
 		return m, nil
 	}
-	return nil, schema.Errorf(schema.CodeCapabilityMissing, "model %q not registered", name)
+	return nil, schema.Errorf(schema.CodeCapabilityMissing, "model %q is not registered", name)
+}
+
+func copyModels(in map[string]model.Model) map[string]model.Model {
+	out := make(map[string]model.Model, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// SetModel registers (or replaces) a model under name at run time. Runs
+// resolve their model on every turn, so they pick the change up at their next
+// model call.
+func (e *Engine) SetModel(name string, m model.Model) {
+	e.modelMu.Lock()
+	e.models[name] = m
+	e.modelMu.Unlock()
+}
+
+// RemoveModel unregisters a model. A run that still names it fails its next
+// model call with capability_missing; the default model can be removed too
+// (calls then fail the same way until it is registered again).
+func (e *Engine) RemoveModel(name string) {
+	e.modelMu.Lock()
+	delete(e.models, name)
+	e.modelMu.Unlock()
+}
+
+// ModelNames lists the registered model names.
+func (e *Engine) ModelNames() []string {
+	e.modelMu.RLock()
+	defer e.modelMu.RUnlock()
+	out := make([]string, 0, len(e.models))
+	for n := range e.models {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // Closed reports whether Close has been called.
