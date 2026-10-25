@@ -299,10 +299,11 @@ func (d *Device) execute(ctx context.Context, tools map[string]tool.Tool, op Ope
 		rep.Result = &r
 		return rep
 	}
-	c := tool.Call{CallID: op.ID, IdempotencyKey: op.ID, Input: op.Input, Workdir: d.Workspace}
+	c := tool.Call{CallID: op.ID, IdempotencyKey: op.ID, Input: op.Input, Workdir: d.Workspace,
+		HiddenPaths: []string{d.stateDir()}}
 	if d.Sandbox != "" && d.Sandbox != sandbox.ModeNone {
 		c.Sandbox = &sandbox.Spec{Mode: d.Sandbox, Workspace: d.Workspace,
-			WritableRoots: d.WritableRoots, DenyWrite: []string{d.stateDir()}}
+			WritableRoots: d.WritableRoots, DenyWrite: []string{d.stateDir()}, DenyRead: []string{d.stateDir()}}
 	}
 	var r tool.Result
 	var err error

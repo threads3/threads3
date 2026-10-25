@@ -250,3 +250,150 @@ func TestStricter(t *testing.T) {
 		}
 	}
 }
+
+// --- read restrictions --------------------------------------------------------
+
+func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
+	ws, sd, skills := t.TempDir(), t.TempDir(), t.TempDir()
+	p, err := seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, DenyRead: []string{sd}, AllowRead: []string{skills}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deny := strings.Index(p, "(deny file-read* (subpath "+sbpl(resolve(sd))+"))")
+	allow := strings.Index(p, "(allow file-read* (subpath "+sbpl(resolve(skills))+"))")
+	if deny < 0 || allow < 0 || allow < deny {
+		t.Fatalf("the AllowRead exception must follow the DenyRead rule (later rules win):\n%s", p)
+	}
+	if strings.Contains(p, "(deny file-read*)\n") {
+		t.Fatalf("DenyRead alone must not restrict all reads:\n%s", p)
+	}
+	// restricted reads: global deny, metadata allowed, then allowlist, then DenyRead and AllowRead last
+	root := t.TempDir()
+	p, _ = seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}, DenyRead: []string{sd}, AllowRead: []string{skills}})
+	order := []string{"(deny file-read*)\n", "(allow file-read-metadata)", "(allow file-read* (literal \"/\"))", "(allow file-read* (subpath " + sbpl(resolve("/usr")) + "))",
+		"(allow file-read* (subpath " + sbpl(resolve(root)) + "))", "(allow file-read* (subpath " + sbpl(resolve(ws)) + "))",
+		"(deny file-read* (subpath " + sbpl(resolve(sd)) + "))", "(allow file-read* (subpath " + sbpl(resolve(skills)) + "))"}
+	last := -1
+	for _, o := range order {
+		i := strings.Index(p, o)
+		if i < 0 || i < last {
+			t.Fatalf("rule %q missing or out of order:\n%s", o, p)
+		}
+		last = i
+	}
+}
+
+func TestSeatbeltNoLocalNetworkHasNoExceptions(t *testing.T) {
+	p, _ := seatbeltProfile(Spec{Mode: ModeReadOnly, NoLocalNetwork: true})
+	if !strings.Contains(p, "(deny network*)") || strings.Contains(p, "allow network") {
+		t.Fatalf("no exceptions expected:\n%s", p)
+	}
+	p, _ = seatbeltProfile(Spec{Mode: ModeReadOnly})
+	if !strings.Contains(p, "allow network-outbound (remote ip \"localhost:*\")") {
+		t.Fatalf("the default keeps localhost:\n%s", p)
+	}
+}
+
+func TestBwrapReadRestrictions(t *testing.T) {
+	ws, sd, skills, root := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	args := bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, DenyRead: []string{sd}, AllowRead: []string{skills}})
+	got := strings.Join(args, " ")
+	tm := strings.Index(got, "--tmpfs "+sd)
+	rb := strings.Index(got, "--ro-bind "+skills+" "+skills)
+	if tm < 0 || rb < tm || !strings.Contains(got, "--ro-bind / /") {
+		t.Fatalf("DenyRead = tmpfs, AllowRead re-bound after it:\n%s", got)
+	}
+	args = bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}})
+	got = strings.Join(args, " ")
+	if strings.Contains(got, "--ro-bind / /") || !strings.Contains(got, "--ro-bind-try /usr /usr") || !strings.Contains(got, "--ro-bind "+root+" "+root) || !strings.Contains(got, "--ro-bind "+ws+" "+ws) || !strings.Contains(got, "--unshare-net") {
+		t.Fatalf("restricted reads:\n%s", got)
+	}
+}
+
+func TestSeatbeltDenyReadAndAllowRead(t *testing.T) {
+	seatbeltOrSkip(t)
+	base, err := os.MkdirTemp(os.Getenv("HOME"), "t3-sbread-")
+	if err != nil {
+		t.Skip("cannot create a dir outside TMPDIR")
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	ws := filepath.Join(base, "ws")
+	sd := filepath.Join(ws, ".threads3")
+	os.MkdirAll(filepath.Join(sd, "skills"), 0o755)
+	os.WriteFile(filepath.Join(ws, "ok.txt"), []byte("fine"), 0o644)
+	os.WriteFile(filepath.Join(sd, "server.token"), []byte("SECRET"), 0o600)
+	os.WriteFile(filepath.Join(sd, "skills", "run.sh"), []byte("echo skill-ran\n"), 0o755)
+	s := Spec{Mode: ModeWorkspaceWrite, Workspace: ws, DenyWrite: []string{sd}, DenyRead: []string{sd}, AllowRead: []string{filepath.Join(sd, "skills")}}
+	if out, err := runSB(t, s, "bash", "-c", "cat .threads3/server.token"); err == nil || strings.Contains(out, "SECRET") {
+		t.Fatalf("the token was readable: %v %q", err, out)
+	}
+	if out, err := runSB(t, s, "bash", "-c", "cat ok.txt"); err != nil || !strings.Contains(out, "fine") {
+		t.Fatalf("a workspace file must stay readable: %v %q", err, out)
+	}
+	if out, err := runSB(t, s, "bash", "-c", "bash .threads3/skills/run.sh"); err != nil || !strings.Contains(out, "skill-ran") {
+		t.Fatalf("a skills script must run: %v %q", err, out)
+	}
+	if out, err := runSB(t, s, "bash", "-c", "echo x > .threads3/skills/evil.sh"); err == nil {
+		t.Fatalf("skills must stay read-only: %q", out)
+	}
+	if out, err := runSB(t, s, "bash", "-c", "ls .threads3"); err == nil && strings.Contains(out, "server.token") {
+		t.Fatalf("the state dir was listable: %q", out)
+	}
+}
+
+func TestSeatbeltRestrictReadsAndNoLocalNetwork(t *testing.T) {
+	seatbeltOrSkip(t)
+	base, err := os.MkdirTemp(os.Getenv("HOME"), "t3-sbrestrict-")
+	if err != nil {
+		t.Skip("cannot create a dir outside TMPDIR")
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	scratch := filepath.Join(base, "scratch")
+	other := filepath.Join(base, "other")
+	os.MkdirAll(scratch, 0o755)
+	os.MkdirAll(other, 0o755)
+	os.WriteFile(filepath.Join(scratch, "mine.txt"), []byte("mine"), 0o644)
+	os.WriteFile(filepath.Join(other, "secret.txt"), []byte("OTHER"), 0o644)
+	s := Spec{Mode: ModeReadOnly, Workspace: scratch, WritableRoots: []string{scratch}, RestrictReads: true, NoLocalNetwork: true}
+	if out, err := runSB(t, s, "bash", "-c", "cat "+filepath.Join(scratch, "mine.txt")); err != nil || !strings.Contains(out, "mine") {
+		t.Fatalf("a read root must be readable: %v %q", err, out)
+	}
+	if out, err := runSB(t, s, "bash", "-c", "cat "+filepath.Join(other, "secret.txt")); err == nil || strings.Contains(out, "OTHER") {
+		t.Fatalf("a path outside the roots was readable: %v %q", err, out)
+	}
+	if out, err := runSB(t, s, "bash", "-c", "cat $HOME/.zshrc $HOME/.ssh/id_rsa 2>&1 | head -c 100; test $(cat $HOME/.zshrc 2>/dev/null | wc -c) -eq 0"); err != nil {
+		t.Fatalf("home dotfiles must not be readable: %v %q", err, out)
+	}
+}
+
+func TestSeatbeltDenyReadIgnoresCaseOnCaseInsensitiveFilesystems(t *testing.T) {
+	seatbeltOrSkip(t)
+	base, err := os.MkdirTemp(os.Getenv("HOME"), "t3-sbcase-")
+	if err != nil {
+		t.Skip("cannot create a dir outside TMPDIR")
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	ws := filepath.Join(base, "ws")
+	sd := filepath.Join(ws, ".threads3")
+	os.MkdirAll(filepath.Join(sd, "skills"), 0o755)
+	os.WriteFile(filepath.Join(sd, "server.token"), []byte("SECRET"), 0o600)
+	os.WriteFile(filepath.Join(sd, "skills", "run.sh"), []byte("echo skill-ran\n"), 0o755)
+	if _, err := os.Stat(filepath.Join(ws, ".THREADS3")); err != nil {
+		t.Skip("case-sensitive filesystem")
+	}
+	s := Spec{Mode: ModeWorkspaceWrite, Workspace: ws, DenyWrite: []string{sd}, DenyRead: []string{sd}, AllowRead: []string{filepath.Join(sd, "skills")}}
+	for _, p := range []string{".THREADS3/server.token", ".Threads3/server.token", ".threads3/SERVER.TOKEN", strings.Replace(sd, ".threads3", ".THREADS3", 1) + "/server.token", strings.ToUpper(sd) + "/server.token"} {
+		if out, err := runSB(t, s, "bash", "-c", "cat '"+p+"'"); err == nil || strings.Contains(out, "SECRET") {
+			t.Errorf("cat %s: %v %q", p, err, out)
+		}
+		if out, err := runSB(t, s, "bash", "-c", "echo x > '"+p+"'"); err == nil {
+			t.Errorf("write %s succeeded: %q", p, out)
+		}
+	}
+	if out, err := runSB(t, s, "bash", "-c", "bash .THREADS3/SKILLS/run.sh"); err != nil || !strings.Contains(out, "skill-ran") {
+		t.Errorf("skills via a case variant: %v %q", err, out)
+	}
+	if b, _ := os.ReadFile(filepath.Join(sd, "server.token")); string(b) != "SECRET" {
+		t.Fatalf("token changed: %q", b)
+	}
+}

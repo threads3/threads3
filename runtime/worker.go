@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -587,9 +588,20 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		}
 		if e.cfg.StateDir != "" {
 			sb.DenyWrite = []string{e.cfg.StateDir}
+			// the state directory holds the server token: unreadable in the
+			// sandbox too (shipped skills may be read and run)
+			sb.DenyRead = []string{e.cfg.StateDir}
+			sb.AllowRead = []string{filepath.Join(e.cfg.StateDir, "skills")}
 		}
 	}
+	var hiddenPaths, hiddenReadable []string
+	if e.cfg.StateDir != "" {
+		hiddenPaths = []string{e.cfg.StateDir}
+		hiddenReadable = []string{filepath.Join(e.cfg.StateDir, "skills")}
+	}
 	tc := tool.Call{
+		HiddenPaths:    hiddenPaths,
+		HiddenReadable: hiddenReadable,
 		Scope:          scope,
 		RunID:          call.RunID,
 		TaskID:         taskID,

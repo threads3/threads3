@@ -56,6 +56,17 @@ type Spec struct {
 	// DenyWrite paths are denied even when nested inside an allowed
 	// root (e.g. the state directory inside the workspace).
 	DenyWrite []string `json:"deny_write,omitempty"`
+	// DenyRead paths cannot be read at all (the state directory, which holds
+	// the server token); AllowRead are exceptions inside them.
+	DenyRead  []string `json:"deny_read,omitempty"`
+	AllowRead []string `json:"allow_read,omitempty"`
+	// RestrictReads switches reads to an allowlist: only the system paths a
+	// process needs, ReadRoots and the workspace are readable.
+	RestrictReads bool     `json:"restrict_reads,omitempty"`
+	ReadRoots     []string `json:"read_roots,omitempty"`
+	// NoLocalNetwork also denies loopback and unix-socket networking
+	// (without it "network off" still reaches localhost).
+	NoLocalNetwork bool `json:"no_local_network,omitempty"`
 	// Network allows outbound network access; default false.
 	Network bool `json:"network,omitempty"`
 	// Impl overrides the Sandbox implementation; nil uses Default().

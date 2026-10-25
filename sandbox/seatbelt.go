@@ -68,7 +68,35 @@ func seatbeltProfile(s Spec) (string, error) {
 	for _, d := range s.DenyWrite {
 		fmt.Fprintf(&b, "(deny file-write* (subpath %s))\n", sbpl(resolve(d)))
 	}
-	if !s.Network {
+	// Reads: the allowlist first (when restricted), then DenyRead, then the
+	// AllowRead exceptions — later rules win, so the order matters.
+	if s.RestrictReads {
+		// the root directory itself must be readable for bash (getcwd/readdir "/")
+		b.WriteString("(deny file-read*)\n(allow file-read-metadata)\n(allow file-read* (literal \"/\"))\n")
+		roots := append([]string(nil), restrictedSystemRoots()...)
+		roots = append(roots, s.ReadRoots...)
+		if s.Workspace != "" {
+			roots = append(roots, s.Workspace)
+		}
+		seen := map[string]bool{}
+		for _, p := range roots {
+			p = resolve(p)
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			fmt.Fprintf(&b, "(allow file-read* (subpath %s))\n", sbpl(p))
+		}
+	}
+	for _, d := range s.DenyRead {
+		fmt.Fprintf(&b, "(deny file-read* (subpath %s))\n", sbpl(resolve(d)))
+	}
+	for _, d := range s.AllowRead {
+		fmt.Fprintf(&b, "(allow file-read* (subpath %s))\n", sbpl(resolve(d)))
+	}
+	if !s.Network && s.NoLocalNetwork {
+		b.WriteString("(deny network*)\n")
+	} else if !s.Network {
 		// Network off still permits Unix sockets and local TCP/UDP so dev
 		// servers and their tests work, while remote hosts stay
 		// unreachable. Seatbelt's "localhost" matches every local
@@ -80,4 +108,16 @@ func seatbeltProfile(s Spec) (string, error) {
 			`(allow network-outbound (remote ip "localhost:*"))` + "\n")
 	}
 	return b.String(), nil
+}
+
+// restrictedSystemRoots are the system locations a process needs to read in
+// RestrictReads mode (the dynamic linker, frameworks, certificates, tools).
+func restrictedSystemRoots() []string {
+	out := []string{"/usr", "/bin", "/sbin", "/System", "/Library", "/private/etc", "/private/var/db", "/dev", "/private/var/select"}
+	for _, p := range []string{"/opt/homebrew", "/usr/local"} {
+		if _, err := os.Stat(p); err == nil {
+			out = append(out, p)
+		}
+	}
+	return out
 }

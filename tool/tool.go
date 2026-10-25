@@ -83,6 +83,11 @@ type Call struct {
 	// Sandbox confines exec-class tools when non-nil; filled by the
 	// runtime from the Definition's sandbox settings.
 	Sandbox *sandbox.Spec `json:"sandbox,omitempty"`
+	// HiddenPaths are never read, listed, searched or written by file tools
+	// (the engine sets the state directory); HiddenReadable are exceptions
+	// inside them that may be read but not written (shipped skills).
+	HiddenPaths    []string `json:"hidden_paths,omitempty"`
+	HiddenReadable []string `json:"hidden_readable,omitempty"`
 	// Progress optionally reports human-readable progress; may be nil.
 	Progress func(text string)
 	// Emit optionally lets a tool emit a domain event (e.g. plan.updated).
