@@ -113,6 +113,13 @@ type AgentSource interface {
 	List(scope string) []AgentInfo
 }
 
+// InputAgentSource is an optional AgentSource extension for agents that
+// declare run-time variable inputs: AgentWithInputs validates the inputs
+// against the agent's spec and returns the rendered definition.
+type InputAgentSource interface {
+	AgentWithInputs(scope, name string, inputs map[string]string) (agent.Definition, error)
+}
+
 // agent resolves a named agent from AgentSource or the static map.
 func (s *srv) agent(scope, name string) (agent.Definition, bool) {
 	if s.cfg.AgentSource != nil {
@@ -377,20 +384,38 @@ func actorOf(r *http.Request) string {
 
 func (s *srv) postRun(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Agent       string `json:"agent"`
-		TaskID      string `json:"task_id,omitempty"`
-		Input       blocks `json:"input"`
-		Environment string `json:"environment,omitempty"`
+		Agent       string            `json:"agent"`
+		TaskID      string            `json:"task_id,omitempty"`
+		Input       blocks            `json:"input"`
+		Environment string            `json:"environment,omitempty"`
+		Inputs      map[string]string `json:"inputs"`
 	}
 	if !s.decode(w, r, &body) {
 		return
 	}
 	runScope, _ := r.Context().Value(scopeKey).(string)
-	def, ok := s.agent(runScope, body.Agent)
-	if !ok {
-		s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput,
-			"unknown agent %q", body.Agent))
-		return
+	var def agent.Definition
+	if len(body.Inputs) > 0 {
+		src, ok := s.cfg.AgentSource.(InputAgentSource)
+		if !ok {
+			s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput,
+				"inputs are not supported by this agent source"))
+			return
+		}
+		var err error
+		def, err = src.AgentWithInputs(runScope, body.Agent, body.Inputs)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+	} else {
+		var ok bool
+		def, ok = s.agent(runScope, body.Agent)
+		if !ok {
+			s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput,
+				"unknown agent %q", body.Agent))
+			return
+		}
 	}
 	if body.Environment != "" {
 		scope, _ := r.Context().Value(scopeKey).(string)
