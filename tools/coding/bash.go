@@ -1,7 +1,6 @@
 package coding
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -103,9 +102,10 @@ func (bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	}
 	cmd.Dir = c.Workdir
 	cmd.SysProcAttr = sysProcAttr()
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := newStreamWriter(c.CallID, c.Emit)
+	defer out.close()
+	cmd.Stdout = out
+	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
 		return errf("start: %v", err), nil
 	}
@@ -122,6 +122,7 @@ func (bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 		werr = <-done
 	}
 	output := out.String()
+	out.close()
 	if len(output) > maxOutBytes {
 		half := maxOutBytes / 2
 		output = runeHead(output, half) +
