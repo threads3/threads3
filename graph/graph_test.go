@@ -490,3 +490,68 @@ func TestNewCondOpsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestMapNodeValidation(t *testing.T) {
+	child := New("child", "1").State("input", "").State("item", "").State("idx", "").State("r", "").
+		Compute("c", "f", "r").StartFrom("c").OutputKey("r").Build()
+	reg := Registry{Graphs: map[string]Graph{"child": child}, Funcs: map[string]Func{"f": nil}}
+	mk := func(items, graphName, itemKey, indexKey string, conc, max int, out string) Graph {
+		return New("outer", "1").State("input", "").State("list", "").State("res", "").
+			Compute("mk", "f", "list").Map("m", items, graphName, itemKey, indexKey, conc, max, out).Edge("mk", "m", nil).
+			StartFrom("mk").OutputKey("res").Build()
+	}
+	if err := Validate(mk("list", "child", "item", "idx", 2, 10, "res"), reg); err != nil {
+		t.Fatalf("valid map rejected: %v", err)
+	}
+	if err := Validate(mk("list", "child", "", "", 0, 0, "res"), reg); err != nil {
+		t.Fatalf("defaults rejected: %v", err)
+	}
+	for name, c := range map[string]struct {
+		g    Graph
+		want string
+	}{
+		"items undeclared":    {mk("nope", "child", "item", "", 1, 1, "res"), "items key"},
+		"unknown graph":       {mk("list", "ghost", "item", "", 1, 1, "res"), "unknown map graph"},
+		"concurrency too big": {mk("list", "child", "item", "", 5, 1, "res"), "concurrency"},
+		"negative max":        {mk("list", "child", "item", "", 1, -1, "res"), "max_items"},
+		"max too big":         {mk("list", "child", "item", "", 1, 201, "res"), "max_items"},
+		"item key undeclared": {mk("list", "child", "zzz", "", 1, 1, "res"), "item key"},
+		"index undeclared":    {mk("list", "child", "item", "zzz", 1, 1, "res"), "index key"},
+		"out missing":         {mk("list", "child", "item", "", 1, 1, ""), "out required"},
+		"out undeclared":      {mk("list", "child", "item", "", 1, 1, "zzz"), "out key"},
+	} {
+		if err := Validate(c.g, reg); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v (want %q)", name, err, c.want)
+		}
+	}
+	// a map over its own graph is recursive
+	self := New("loop", "1").State("input", "").State("list", "").State("item", "").State("res", "").
+		Map("m", "list", "loop", "item", "", 1, 1, "res").StartFrom("m").OutputKey("res").Build()
+	if err := Validate(self, Registry{Graphs: map[string]Graph{"loop": self}}); err == nil || !strings.Contains(err.Error(), "recursive") {
+		t.Errorf("recursive map: %v", err)
+	}
+}
+
+func TestInitStateKeysMustBeDeclaredAndDoNotChangeOldDigests(t *testing.T) {
+	g := New("g", "1").State("input", "").State("name", "").State("r", "").Compute("c", "f", "r").StartFrom("c").OutputKey("r").Build()
+	reg := Registry{Funcs: map[string]Func{"f": nil}}
+	base := g.Digest()
+	g2 := New("g", "1").State("input", "").State("name", "").State("r", "").Compute("c", "f", "r").InitStateValue("name", json.RawMessage(`"x"`)).StartFrom("c").OutputKey("r").Build()
+	if err := Validate(g2, reg); err != nil {
+		t.Fatal(err)
+	}
+	if g2.Digest() == base {
+		t.Fatal("init_state must be part of the digest")
+	}
+	g3 := New("g", "1").State("input", "").State("r", "").Compute("c", "f", "r").InitStateValue("ghost", json.RawMessage(`1`)).StartFrom("c").OutputKey("r").Build()
+	if err := Validate(g3, reg); err == nil || !strings.Contains(err.Error(), "init_state") {
+		t.Fatalf("undeclared init_state key: %v", err)
+	}
+	// graphs without the new fields encode exactly as before (no new keys appear)
+	b, _ := json.Marshal(g)
+	for _, k := range []string{"init_state", "items", "item_key", "index_key", "concurrency", "max_items"} {
+		if strings.Contains(string(b), k) {
+			t.Fatalf("new field %q leaked into an old graph's encoding: %s", k, b)
+		}
+	}
+}

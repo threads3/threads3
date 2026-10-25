@@ -39,6 +39,7 @@ const (
 	KindInterrupt Kind = "interrupt" // wait for human input
 	KindParallel  Kind = "parallel"  // concurrent branch subgraphs
 	KindSubgraph  Kind = "subgraph"  // another graph, inlined
+	KindMap       Kind = "map"       // a graph run once per element of an array
 )
 
 // END is the sentinel edge target terminating the run.
@@ -58,6 +59,9 @@ type Graph struct {
 	Output string
 	State  map[string]Field
 	Nodes  map[string]Node
+	// InitState seeds state keys at the start of a run, after `input`
+	// (single-node debugging feeds a node the values it reads this way).
+	InitState map[string]json.RawMessage `json:"init_state,omitempty"`
 }
 
 // Field declares a state key.
@@ -95,6 +99,17 @@ type Node struct {
 	InMap map[string]string `json:"in_map,omitempty"`
 	// OutMap maps child state keys back to parent state keys.
 	OutMap map[string]string `json:"out_map,omitempty"`
+	// map: Items is the state key path of a JSON array; Graph names the
+	// child graph run once per element, with the element in the child's
+	// ItemKey (default "item") and its 0-based index in IndexKey. At most
+	// Concurrency (1-4, default 1) items run at once and MaxItems (default
+	// 50, max 200) bounds the array. Out receives the array of the child
+	// graph's Output value per item, in item order.
+	Items       string `json:"items,omitempty"`
+	ItemKey     string `json:"item_key,omitempty"`
+	IndexKey    string `json:"index_key,omitempty"`
+	Concurrency int    `json:"concurrency,omitempty"`
+	MaxItems    int    `json:"max_items,omitempty"`
 	// Out is the state key this node's output is written to.
 	Out string `json:"out,omitempty"`
 	// Next edges are evaluated in order; the first match wins. No
@@ -103,6 +118,21 @@ type Node struct {
 	// MaxVisits bounds how many times this node may execute (loop
 	// upper bound); 0 means 1.
 	MaxVisits int `json:"max_visits,omitempty"`
+}
+
+// Limits of a map node.
+const (
+	MaxMapConcurrency  = 4
+	MaxMapItems        = 200
+	DefaultMapMaxItems = 50
+)
+
+// ItemKeyOrDefault is the child state key receiving the element.
+func (n Node) ItemKeyOrDefault() string {
+	if n.ItemKey == "" {
+		return "item"
+	}
+	return n.ItemKey
 }
 
 // Edge is a conditional transition. When nil it is unconditional.
@@ -421,6 +451,23 @@ func (b *B) Parallel(name string, branches []string, out string, next ...Edge) *
 func (b *B) Subgraph(name, graph string, in, out map[string]string, outKey string, next ...Edge) *B {
 	b.g.Nodes[name] = Node{Kind: KindSubgraph, Graph: graph,
 		InMap: in, OutMap: out, Out: outKey, Next: next}
+	return b
+}
+
+// Map adds a map node: the child graph runs once per element of the array
+// at state key items (element in itemKey, index in indexKey when set).
+func (b *B) Map(name, items, graphName, itemKey, indexKey string, concurrency, maxItems int, out string, next ...Edge) *B {
+	b.g.Nodes[name] = Node{Kind: KindMap, Items: items, Graph: graphName, ItemKey: itemKey,
+		IndexKey: indexKey, Concurrency: concurrency, MaxItems: maxItems, Out: out, Next: next}
+	return b
+}
+
+// InitStateValue seeds a state key at the start of a run.
+func (b *B) InitStateValue(key string, v json.RawMessage) *B {
+	if b.g.InitState == nil {
+		b.g.InitState = map[string]json.RawMessage{}
+	}
+	b.g.InitState[key] = v
 	return b
 }
 
