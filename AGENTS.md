@@ -17,6 +17,7 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - `graph/` — durable workflow graphs: 7 node kinds (`Node.Model` per model node, validated against `Registry.Models`; `Cond` ops eq/ne/exists/truthy/falsy/contains/not_contains/starts_with/ends_with/gt/gte/lt/lte/empty/not_empty; parallel nests, branch steps replay/resume on recovery), `{{key}}` templates, reducers, `Validate`/`Digest`. Must NOT import `runtime` (runtime imports graph).
 - `instructions/` — project instruction loading (AGENTS.md chain, durable injection).
 - `skills/` — skill catalog (`*/SKILL.md` frontmatter, progressive loading via `skill` tool).
+- `commands/` — custom slash commands: `<workspace>/.threads3/commands/**/*.md` (project) + `<configDir>/commands/**/*.md` (user), namespaced by dirs (`git/pr.md` → `git:pr`), `description`/`argument-hint` frontmatter, `$ARGUMENTS`/`$1..$9` expansion.
 - `memory/` — long-term memory: project entries in the store, user entries in `<configDir>/memories.json` (locked, atomic); `memory_write`/`memory_search`/`memory_delete` tools.
 - `mcp/` — stdlib-only dual-era MCP client (modern 2026-07-28 per-request `_meta` + legacy 2025-11-25 handshake) over stdio & Streamable HTTP; `mcp/mcptool` adapts server tools into the registry.
 - `store/` — backend-agnostic records + tx interfaces; `store/storetest` = contract suite.
