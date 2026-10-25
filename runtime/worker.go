@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
@@ -537,6 +538,33 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 	if e.ctx.Err() != nil {
 		return nil
 	}
+	if e.cfg.Hooks != nil && res != nil {
+		var resText string
+		for _, b := range res.Content {
+			resText += b.Text
+		}
+		wd := e.cfg.Workdir
+		if def.Workdir != "" {
+			wd = def.Workdir
+		}
+		po := e.hooks().Post(ctx, call.Name, call.Input, runID, taskID,
+			wd, resText, res.IsError)
+		if po.Append != "" {
+			res.Content = append(res.Content, schema.Block{
+				Type: schema.BlockText, Text: po.Append})
+		}
+		if po.IsError {
+			res.IsError = true
+		}
+		for _, tr := range po.Traces {
+			tr.CallID = call.CallID
+			evType := schema.EventHookRan
+			if tr.Err != "" {
+				evType = schema.EventHookError
+			}
+			e.emitEvent(ctx, scope, taskID, runID, evType, eventData(tr))
+		}
+	}
 	return e.saveCallResult(scope, runID, taskID, call.CallID, attempt, res, status, note)
 }
 
@@ -844,6 +872,29 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		return true
 	}
 
+	// Pre-hooks run OUTSIDE the decision tx — their verdicts are captured
+	// here and reused across tx retries (a persisted call is never
+	// re-hooked; recovery re-dispatches without re-running hooks).
+	var hookVerdicts []hooks.PreOutcome
+	var hookTraces []hooks.Trace
+	if e.hooks() != nil {
+		wd := e.cfg.Workdir
+		if run.Definition.Workdir != "" {
+			wd = run.Definition.Workdir
+		}
+		for i, b := range msg.Content {
+			if b.Type != schema.BlockToolUse {
+				continue
+			}
+			o := e.hooks().Pre(ctx, b.ToolName, b.Input, runID, run.TaskID, wd)
+			hookVerdicts = append(hookVerdicts, o)
+			_ = i
+			for _, tr := range o.Traces {
+				tr.CallID = b.ToolCallID
+				hookTraces = append(hookTraces, tr)
+			}
+		}
+	}
 	// Decision commit (§3.6 step 5).
 	var outcome workerStep
 	var fx finalizeEffects
@@ -957,8 +1008,12 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			if b.Type != schema.BlockToolUse {
 				continue
 			}
+			var hk hooks.PreOutcome
+			if idx < len(hookVerdicts) {
+				hk = hookVerdicts[idx]
+			}
 			call, callAsk, err := e.proposeCallTx(ctx, tx, &run,
-				b.ToolCallID, b.ToolName, b.Input, turn, idx)
+				b.ToolCallID, b.ToolName, b.Input, turn, idx, hk)
 			if err != nil {
 				return err
 			}
@@ -969,6 +1024,15 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			idx++
 		}
 
+		for _, tr := range hookTraces {
+			evType := schema.EventHookRan
+			if tr.Err != "" {
+				evType = schema.EventHookError
+			}
+			e.appendEventTx(tx, &schema.Event{
+				Scope: scope, TaskID: cur.TaskID, RunID: runID,
+				Type: evType, Data: eventData(tr)})
+		}
 		cur.UpdatedAt = e.now()
 		switch {
 		case ask:
@@ -1073,6 +1137,28 @@ func (e *Engine) normalizeToolUseIDs(ctx context.Context, tx store.Tx, msg *sche
 	return nil
 }
 
+func truncStr(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
+func (e *Engine) hooks() HookRunner {
+	e.hookMu.RLock()
+	defer e.hookMu.RUnlock()
+	return e.cfg.Hooks
+}
+
+// emitEvent persists a single event outside any open transaction.
+func (e *Engine) emitEvent(ctx context.Context, scope, taskID, runID, typ string, data json.RawMessage) {
+	_ = e.transactRetry(ctx, func() {}, func(tx store.Tx) error {
+		e.appendEventTx(tx, &schema.Event{
+			Scope: scope, TaskID: taskID, RunID: runID, Type: typ, Data: data})
+		return nil
+	})
+}
+
 // failRun finalizes the run as failed with err's schema code.
 func (e *Engine) failRun(scope, runID string, err error) {
 	code := schema.CodeOf(err)
@@ -1127,7 +1213,7 @@ func (e *Engine) cancelRun(scope, runID string) {
 // half of the call pipeline: agent turns invoke it inside the model
 // decision transaction; graph tool nodes invoke it via dispatchCall.
 // The returned call carries its post-decision status.
-func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunRecord, callID, name string, input json.RawMessage, turn, idx int) (store.CallRecord, bool, error) {
+func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunRecord, callID, name string, input json.RawMessage, turn, idx int, hk hooks.PreOutcome) (store.CallRecord, bool, error) {
 	call := store.CallRecord{
 		Scope: run.Scope, RunID: run.ID, Turn: turn, Idx: idx,
 		CallID: callID, Name: name,
@@ -1144,8 +1230,21 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 		if spec.Classify != nil {
 			class = spec.Classify(input)
 		}
-		switch policy.Evaluate(run.Definition.Policy, spec, input,
-			policy.Env{Sandboxed: sandboxed}) {
+		dec := policy.Evaluate(run.Definition.Policy, spec, input,
+			policy.Env{Sandboxed: sandboxed})
+		switch {
+		case dec == policy.DecisionDeny:
+			// policy deny keeps its own message
+		case hk.Decision == hooks.DecDeny:
+			// A hook deny wins over allow AND ask: an approval must not
+			// be able to run a call the user's hook blocked.
+			call.Status = store.CallDenied
+			call.Result = errResult("tool call blocked by hook: " + truncStr(hk.Reason, 1024))
+			dec = ""
+		case hk.Decision == hooks.DecAsk:
+			dec = policy.DecisionAsk
+		}
+		switch dec {
 		case policy.DecisionAllow:
 			call.Status = store.CallPrepared
 		case policy.DecisionAsk:
@@ -1186,7 +1285,12 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventApprovalRequested,
 		Data: eventData(approvalData{CallID: call.CallID, Name: call.Name,
-			Reason: classReason(class)}),
+			Reason: func() string {
+				if class == "" && hk.Decision == hooks.DecAsk {
+					return "hook: " + truncStr(hk.Reason, 256)
+				}
+				return classReason(class)
+			}()}),
 	})
 	return call, true, nil
 }
@@ -1199,6 +1303,18 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 // linked onto the step inside the same transaction. The park return is
 // a wait reason ("" when the call reached a settled status).
 func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *store.GraphStepRecord, name string, input json.RawMessage, turn int) (store.CallRecord, string, error) {
+	var hk hooks.PreOutcome
+	var traces []hooks.Trace
+	if e.hooks() != nil {
+		var r0 store.RunRecord
+		_ = e.readTx(ctx, func(tx store.Tx) error {
+			var err error
+			r0, err = tx.Runs().Get(ctx, scope, runID)
+			return err
+		})
+		hk = e.hooks().Pre(ctx, name, input, runID, r0.TaskID, e.cfg.Workdir)
+		traces = hk.Traces
+	}
 	var call store.CallRecord
 	if step.CallID == "" {
 		callID := id.New("call")
@@ -1208,7 +1324,17 @@ func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *st
 			if err != nil {
 				return err
 			}
-			c, ask, err := e.proposeCallTx(ctx, tx, &run, callID, name, input, turn, 0)
+			for _, tr := range traces {
+				tr.CallID = callID
+				evType := schema.EventHookRan
+				if tr.Err != "" {
+					evType = schema.EventHookError
+				}
+				e.appendEventTx(tx, &schema.Event{
+					Scope: scope, TaskID: run.TaskID, RunID: runID,
+					Type: evType, Data: eventData(tr)})
+			}
+			c, ask, err := e.proposeCallTx(ctx, tx, &run, callID, name, input, turn, 0, hk)
 			if err != nil {
 				return err
 			}

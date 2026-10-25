@@ -47,6 +47,8 @@ usage:
   threads3 memory rm <id>         delete a memory entry
   threads3 mcp ls                 list configured MCP servers
   threads3 mcp trust              trust this workspace's mcp.json
+  threads3 hooks ls               list configured tool hooks
+  threads3 hooks trust            trust this workspace's hooks.json
 
 remote mode: --remote URL [--token-file F] works for run/repl/resume/runs.
 
@@ -173,7 +175,7 @@ func main() {
 		return
 	}
 	// Store-level subcommands don't need a provider or an engine.
-	if len(args) > 0 && (args[0] == "memory" || args[0] == "mcp") {
+	if len(args) > 0 && (args[0] == "memory" || args[0] == "mcp" || args[0] == "hooks") {
 		ws, err := filepath.Abs(*workspace)
 		if err != nil {
 			fatal(err)
@@ -187,6 +189,8 @@ func main() {
 			memoryCmd(args[1:], sd)
 		case "mcp":
 			mcpCmd(args[1:], ws)
+		case "hooks":
+			hooksCmd(args[1:], ws)
 		}
 		return
 	}

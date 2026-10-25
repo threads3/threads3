@@ -6,6 +6,8 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/threads3/framework/hooks"
 	"log/slog"
 	"time"
 
@@ -22,8 +24,17 @@ import (
 	"github.com/threads3/framework/tool"
 )
 
+// HookRunner evaluates PreToolUse/PostToolUse hooks outside DB
+// transactions; nil means none.
+type HookRunner interface {
+	Pre(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir string) hooks.PreOutcome
+	Post(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir, resText string, isErr bool) hooks.PostOutcome
+}
+
 // Config configures an Engine.
 type Config struct {
+	// Hooks is the optional tool-hook runner (user/project hooks.json).
+	Hooks HookRunner
 	Store store.Store
 	// Models maps names to model instances; DefaultModel selects the
 	// fallback when Definition.Model is empty.
