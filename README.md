@@ -4,6 +4,15 @@
 子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
 `08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
 
+## 工具钩子（hooks）
+
+`~/.config/threads3/hooks.json`（或 `.threads3/hooks.json`——需 `threads3 hooks trust`）声明
+`PreToolUse`/`PostToolUse` 钩子：`{"hooks":{"PreToolUse":[{"matcher":"bash","command":"…","timeout":30}]}}`。
+钩子用 `bash -c` 在用户工作目录运行（**不在** Agent 沙箱内），stdin 收 `{event,tool,input,run_id,…}` JSON；
+exit 2 或 stdout `{"decision":"deny"|"ask"}` 可拒绝/要求审批（只会更严，不会放宽策略）；
+PostToolUse 的 stdout 会以 `[hook] …` 附加到工具结果。`threads3 hooks ls` 列表、`hooks trust` 信任项目文件。
+
+
 ## 作为库使用
 
 ```go

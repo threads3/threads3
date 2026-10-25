@@ -109,6 +109,8 @@ const (
 	EventToolCompleted    = "tool.completed"
 	// EventToolOutput carries a chunk of a running foreground command's output (live view only; the tool result stays authoritative).
 	EventToolOutput         = "tool.output"
+	EventHookRan            = "hook.ran"
+	EventHookError          = "hook.error"
 	EventToolUnknown        = "tool.unknown"
 	EventApprovalRequested  = "approval.requested"
 	EventApprovalResolved   = "approval.resolved"

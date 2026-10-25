@@ -20,6 +20,7 @@ import (
 
 // Engine runs agent definitions against a store.
 type Engine struct {
+	hookMu     sync.RWMutex
 	cfg        Config
 	store      store.Store
 	modelMu    sync.RWMutex
@@ -622,6 +623,14 @@ func (e *Engine) Closed() bool { return e.ctx.Err() != nil }
 // Tools returns the engine's tool registry, including runtime-provided
 // tools (task, read_blob, …) registered at Open.
 func (e *Engine) Tools() *tool.Registry { return e.tools }
+
+// SetHooks swaps the tool-hook runner (nil disables); the worker reads
+// it under hookMu so a reload takes effect on the next tool call.
+func (e *Engine) SetHooks(h HookRunner) {
+	e.hookMu.Lock()
+	defer e.hookMu.Unlock()
+	e.cfg.Hooks = h
+}
 
 // ReadEvents pages persisted events for a run (JSON paging path).
 func (e *Engine) ReadEvents(ctx context.Context, runID string, afterSeq int64, limit int) ([]schema.Event, error) {

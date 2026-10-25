@@ -16,6 +16,7 @@ import (
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/blob"
 	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/instructions"
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/internal/configdir"
@@ -102,6 +103,8 @@ type Client struct {
 	release    func()
 	mcpMu      sync.Mutex
 	mcpServers []*mcp.Server
+	hooksRes   *hooks.Result
+	hookLines  []string
 	mcpLines   []string
 	mcpTools   []string
 	mcpFailed  []MCPServerStatus
@@ -226,6 +229,25 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			}
 		}
 	}
+	// Tool hooks load at Open alongside MCP — user config always applies;
+	// the project file needs a pinned digest (same trust model as MCP).
+	var hookRes *hooks.Result
+	var hookLines []string
+	if !cfg.NoMCP {
+		res, err := hooks.Load(cfgDir, ws)
+		if err != nil {
+			hookLines = append(hookLines, "hooks: warning: "+err.Error())
+		} else {
+			hookRes = res
+			for _, sk := range res.Skipped {
+				hookLines = append(hookLines, "hooks: warning: "+sk)
+			}
+			for ev, list := range res.ByEvent {
+				hookLines = append(hookLines,
+					fmt.Sprintf("hooks: %d %s", len(list), ev))
+			}
+		}
+	}
 	models := map[string]model.Model{}
 	for n, m := range cfg.Models {
 		models[n] = m
@@ -283,6 +305,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{
 		Engine: e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
+		hooksRes: hookRes, hookLines: hookLines,
 		mcpFailed: mcpFailed, skills: sc, ws: ws, cfgDir: cfgDir, noInstr: cfg.NoInstructions,
 		stateDir: stateDir,
 		mcpLog: func(f string, a ...any) {
@@ -503,6 +526,32 @@ func (c *Client) Instructions() ([]instructions.File, error) {
 // ConfigDir is the user config directory this instance reads
 // (memories.json, mcp.json, skills/).
 func (c *Client) ConfigDir() string { return c.cfgDir }
+
+// Hooks returns the loaded hook configuration result (nil when hooks
+// were not loaded — e.g. NoMCP/disabled environments).
+func (c *Client) Hooks() *hooks.Result { return c.hooksRes }
+
+// HookLines returns the load-status lines (skipped warnings, counts).
+func (c *Client) HookLines() []string { return append([]string(nil), c.hookLines...) }
+
+// ReloadHooks re-reads hooks.json (user + trusted project) and swaps
+// the engine's runner atomically; returns the new result.
+func (c *Client) ReloadHooks(ctx context.Context) (*hooks.Result, error) {
+	res, err := hooks.Load(c.cfgDir, c.ws)
+	if err != nil {
+		return nil, err
+	}
+	c.hooksRes = res
+	c.hookLines = c.hookLines[:0]
+	for _, sk := range res.Skipped {
+		c.hookLines = append(c.hookLines, "hooks: warning: "+sk)
+	}
+	for ev, list := range res.ByEvent {
+		c.hookLines = append(c.hookLines, fmt.Sprintf("hooks: %d %s", len(list), ev))
+	}
+	c.Engine.SetHooks(hooks.NewRunner(res))
+	return res, nil
+}
 
 // Workspace is the absolute workspace path.
 func (c *Client) Workspace() string { return c.ws }

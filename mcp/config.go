@@ -1,10 +1,9 @@
 package mcp
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/internal/trustpin"
 	"os"
 	"path/filepath"
 	"sort"
@@ -125,41 +124,16 @@ func expandEnv(cfg *ServerConfig) {
 }
 
 // trustedFile is trusted-mcp.json: workspace abs path -> mcp.json
-// sha256 hex.
-type trustedFile struct {
-	Trusted map[string]string `json:"trusted"`
-}
+// trusted files pin sha256 digests per workspace in
+// <configDir>/trusted-mcp.json — shared implementation lives in
+// internal/trustpin (same shape for trusted-hooks.json).
 
 func isTrusted(configDir, workspace, projPath string) (bool, error) {
-	raw, err := os.ReadFile(projPath)
-	if err != nil {
-		return false, err
-	}
-	sum := sha256.Sum256(raw)
 	abs, err := filepath.Abs(workspace)
 	if err != nil {
 		return false, err
 	}
-	tf, err := readTrusted(configDir)
-	if err != nil {
-		return false, err
-	}
-	return tf.Trusted[abs] == hex.EncodeToString(sum[:]), nil
-}
-
-func readTrusted(configDir string) (*trustedFile, error) {
-	tf := &trustedFile{Trusted: map[string]string{}}
-	raw, err := os.ReadFile(filepath.Join(configDir, "trusted-mcp.json"))
-	if os.IsNotExist(err) {
-		return tf, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(raw, tf); err != nil {
-		return nil, fmt.Errorf("trusted-mcp.json: %w", err)
-	}
-	return tf, nil
+	return trustpin.Check(configDir, "trusted-mcp.json", abs, projPath)
 }
 
 // TrustProject records the current <workspace>/.threads3/mcp.json
@@ -167,36 +141,11 @@ func readTrusted(configDir string) (*trustedFile, error) {
 // digest.
 func TrustProject(configDir, workspace string) (string, error) {
 	projPath := filepath.Join(workspace, ".threads3", "mcp.json")
-	raw, err := os.ReadFile(projPath)
-	if err != nil {
-		return "", fmt.Errorf("mcp trust: read %s: %w", projPath, err)
-	}
 	abs, err := filepath.Abs(workspace)
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(raw)
-	digest := hex.EncodeToString(sum[:])
-	tf, err := readTrusted(configDir)
-	if err != nil {
-		return "", err
-	}
-	tf.Trusted[abs] = digest
-	out, err := json.MarshalIndent(tf, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	tmp := filepath.Join(configDir, ".trusted-mcp.json.tmp")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(tmp, out, 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, filepath.Join(configDir, "trusted-mcp.json")); err != nil {
-		return "", err
-	}
-	return digest, nil
+	return trustpin.Pin(configDir, "trusted-mcp.json", abs, projPath)
 }
 
 func fileExists(p string) bool {
