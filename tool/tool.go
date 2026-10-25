@@ -180,6 +180,29 @@ func (r *Registry) Register(t Tool) error {
 	return nil
 }
 
+// Put adds or replaces a tool under its spec name (register-or-replace
+// for runtime-managed tools such as platform toolsets).
+func (r *Registry) Put(t Tool) error {
+	name := t.Spec().Name
+	if !namePattern.MatchString(name) {
+		return schema.Errorf(schema.CodeInvalidInput,
+			"invalid tool name %q", name)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.tools[name] = t
+	return nil
+}
+
+// Remove unregisters a tool by name; reports whether it existed.
+func (r *Registry) Remove(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.tools[name]
+	delete(r.tools, name)
+	return ok
+}
+
 // Get looks up a tool by name.
 func (r *Registry) Get(name string) (Tool, bool) {
 	r.mu.RLock()

@@ -106,3 +106,30 @@ func TestValidateErrorIsSchemaError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestRegistryPutRemove(t *testing.T) {
+	r := NewRegistry()
+	a := Func(spec("demo"), nil)
+	b := Func(Spec{Name: "demo", Version: "2", Description: "v2"}, nil)
+	if err := r.Put(a); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.Get("demo"); got != a {
+		t.Fatal("Put did not register")
+	}
+	if err := r.Put(b); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.Get("demo"); got != b {
+		t.Fatal("Put did not replace")
+	}
+	if err := r.Put(Func(Spec{Name: "bad name!"}, nil)); err == nil {
+		t.Fatal("Put accepted invalid name")
+	}
+	if !r.Remove("demo") || r.Remove("demo") {
+		t.Fatal("Remove did not report existence")
+	}
+	if _, ok := r.Get("demo"); ok {
+		t.Fatal("tool still present after Remove")
+	}
+}
