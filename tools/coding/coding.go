@@ -128,7 +128,7 @@ func (readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	if err != nil {
 		return errf("bad input: %v", err), nil
 	}
-	p, err := resolvePath(c.Workdir, a.Path)
+	p, err := resolveCall(c, a.Path, false)
 	if err != nil {
 		return errf("%v", err), nil
 	}
@@ -207,7 +207,7 @@ func (writeFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) 
 	if err != nil {
 		return errf("bad input: %v", err), nil
 	}
-	p, err := resolvePath(c.Workdir, a.Path)
+	p, err := resolveCall(c, a.Path, true)
 	if err != nil {
 		return errf("%v", err), nil
 	}
@@ -270,7 +270,7 @@ func (editFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	if a.OldString == "" {
 		return errf("old_string must not be empty"), nil
 	}
-	p, err := resolvePath(c.Workdir, a.Path)
+	p, err := resolveCall(c, a.Path, true)
 	if err != nil {
 		return errf("%v", err), nil
 	}
@@ -347,7 +347,7 @@ func (listDir) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	if a.Path == "" {
 		a.Path = "."
 	}
-	p, err := resolvePath(c.Workdir, a.Path)
+	p, err := resolveCall(c, a.Path, false)
 	if err != nil {
 		return errf("%v", err), nil
 	}
@@ -356,7 +356,11 @@ func (listDir) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 		return errf("read dir: %v", err), nil
 	}
 	var dirs, files []string
+	hid := newHidden(c)
 	for _, en := range entries {
+		if hid.deniedEntry(filepath.Join(p, en.Name()), en) {
+			continue
+		}
 		if en.IsDir() {
 			dirs = append(dirs, en.Name()+"/")
 		} else {
@@ -408,13 +412,13 @@ func (globTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	}
 	base := c.Workdir
 	if a.Path != "" {
-		p, err := resolvePath(c.Workdir, a.Path)
+		p, err := resolveCall(c, a.Path, false)
 		if err != nil {
 			return errf("%v", err), nil
 		}
 		base = p
 	}
-	matches, err := globWalk(base, a.Pattern)
+	matches, err := globWalk(base, a.Pattern, newHidden(c))
 	if err != nil {
 		return errf("glob: %v", err), nil
 	}
@@ -430,7 +434,7 @@ func (globTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 }
 
 // globWalk matches pattern against paths under base; "**" spans directories.
-func globWalk(base, pattern string) ([]string, error) {
+func globWalk(base, pattern string, hid hidden) ([]string, error) {
 	parts := strings.Split(filepath.ToSlash(pattern), "/")
 	var out []string
 	err := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
@@ -439,6 +443,12 @@ func globWalk(base, pattern string) ([]string, error) {
 		}
 		if d.IsDir() && d.Name() == ".git" {
 			return filepath.SkipDir
+		}
+		if hid.deniedEntry(p, d) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		rel, err := filepath.Rel(base, p)
 		if err != nil || rel == "." {
@@ -522,7 +532,7 @@ func (grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	}
 	base := c.Workdir
 	if a.Path != "" {
-		p, err := resolvePath(c.Workdir, a.Path)
+		p, err := resolveCall(c, a.Path, false)
 		if err != nil {
 			return errf("%v", err), nil
 		}
@@ -531,12 +541,19 @@ func (grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	var buf bytes.Buffer
 	n := 0
 	truncated := false
+	hid := newHidden(c)
 	walkErr := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if truncated {
 			return filepath.SkipAll
+		}
+		if hid.deniedEntry(p, d) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if d.IsDir() {
 			if skipDirs[d.Name()] {

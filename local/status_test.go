@@ -2,13 +2,21 @@ package local_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/local"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/presets"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/schema"
 )
 
 func TestClientExposesSkillsInstructionsAndMCPStatus(t *testing.T) {
@@ -64,5 +72,58 @@ func TestMCPStatusOfALiveServer(t *testing.T) {
 	st := c.MCPStatus()
 	if len(st) != 1 || st[0].Name != "srv" || st[0].Status != "ok" || st[0].Era != "modern" || len(st[0].Tools) == 0 {
 		t.Fatalf("status: %+v", st)
+	}
+}
+
+func fakeToolCall(id, name, input string) fake.Step {
+	return fake.Step{Message: &schema.Message{ID: "m-" + id, Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+}
+
+func TestStateDirIsUnreachableForFileToolsAndSandboxedBash(t *testing.T) {
+	t.Setenv("THREADS3_CONFIG_DIR", t.TempDir())
+	ws := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		fakeToolCall("c1", "read_file", `{"path":".threads3/server.token"}`),
+		fakeToolCall("c2", "bash", `{"command":"cat .threads3/server.token"}`),
+		fakeToolCall("c3", "bash", `{"command":"cat visible.txt"}`),
+		{Message: &schema.Message{ID: "end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+	}})
+	os.WriteFile(filepath.Join(ws, "visible.txt"), []byte("VISIBLE-FILE"), 0o644)
+	c, err := local.Open(context.Background(), local.Config{Workspace: ws, Model: m, ConfigDir: t.TempDir(), NoInstructions: true, NoMCP: true, Coding: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := os.WriteFile(filepath.Join(ws, ".threads3", "server.token"), []byte("TOP-SECRET-TOKEN"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	def := presets.CodingDefinition(policy.ModeFullAuto, sandbox.ModeWorkspaceWrite)
+	ref, err := c.Start(context.Background(), def, "go", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(runtime.WithScope(context.Background(), "local"), 60*time.Second)
+	defer cancel()
+	if _, err := c.WaitTerminal(ctx, ref.RunID); err != nil {
+		t.Fatal(err)
+	}
+	v, _ := c.Get(ctx, ref.RunID)
+	var got []string
+	for _, call := range v.Calls {
+		var b strings.Builder
+		for _, bl := range call.Result.Content {
+			b.WriteString(bl.Text)
+		}
+		got = append(got, call.Name+"|"+b.String())
+		if strings.Contains(b.String(), "TOP-SECRET-TOKEN") {
+			t.Fatalf("the token reached the model via %s: %s", call.Name, b.String())
+		}
+	}
+	if len(got) != 3 || !strings.Contains(got[0], "path is not accessible") || !strings.Contains(got[2], "VISIBLE-FILE") {
+		t.Fatalf("calls: %q", got)
+	}
+	if goruntime.GOOS == "darwin" && strings.Contains(got[1], "TOP-SECRET") {
+		t.Fatalf("sandboxed cat: %q", got[1])
 	}
 }
