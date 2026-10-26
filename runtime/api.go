@@ -251,6 +251,7 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 		Scope: scope, TaskID: taskID, RunID: run.ID,
 		Type: schema.EventRunCreated,
 		Data: eventData(struct {
+			Agent            string     `json:"agent"`
 			DefinitionDigest string     `json:"definition_digest"`
 			PreviousRunID    string     `json:"previous_run_id,omitempty"`
 			ParentRunID      string     `json:"parent_run_id,omitempty"`
@@ -258,7 +259,7 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 			Instructions     []instrRef `json:"instructions,omitempty"`
 			Graph            string     `json:"graph,omitempty"`
 			GraphDigest      string     `json:"graph_digest,omitempty"`
-		}{run.DefinitionDigest, run.PreviousRunID,
+		}{run.Definition.Name, run.DefinitionDigest, run.PreviousRunID,
 			run.ParentRunID, run.ParentCallID, instrs,
 			def.Graph, graphDigest}),
 	})

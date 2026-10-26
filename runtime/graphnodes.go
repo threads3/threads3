@@ -197,9 +197,26 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 	if n.Model != "" {
 		modelName = n.Model
 	}
-	m, err := e.resolveModel(modelName)
-	if err != nil {
-		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
+	// the node's own model plus the agent's fallback chain — each
+	// candidate gets its own retry; capability gaps skip a fallback.
+	var candModels []model.Model
+	var candNames []string
+	for i, name := range append([]string{modelName}, run.Definition.FallbackModels...) {
+		cm, rerr := e.resolveModel(name)
+		if rerr != nil {
+			candNames = append(candNames, name)
+			candModels = append(candModels, nil)
+			continue
+		}
+		candModels = append(candModels, cm)
+		candNames = append(candNames, name)
+		if i == 0 {
+			_ = i // primary: no capability gate (same as agent turns)
+		}
+	}
+	m := candModels[0]
+	if m == nil {
+		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, "model "+modelName+" is not registered")}
 	}
 	prompt, err := graph.RenderString(n.Prompt, state)
 	if err != nil {
@@ -230,11 +247,33 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			ToolChoice:      "none", // graph model nodes never use tools
 			MaxOutputTokens: run.Definition.MaxOutputTokens,
 		}
-		st, err := m.Stream(ctx, req)
-		if err != nil {
+		var st model.Stream
+		var err error
+		var streamed bool
+		streamed = false
+		var got *schema.Message
+		for ci, cm := range candModels {
+			if cm == nil {
+				continue
+			}
+			got, err = nil, nil
+			st, err = cm.Stream(ctx, req)
+			if err != nil {
+				if !fallbackable(err) || ci == len(candModels)-1 {
+					return nil, err
+				}
+				continue
+			}
+			got, err = model.Collect(st, func(model.StreamEvent) { streamed = true })
+			if err == nil || streamed || !fallbackable(err) {
+				break
+			}
+		}
+		if err != nil && streamed {
+			// deltas already published to the caller — surface the error
 			return nil, err
 		}
-		msg, err := model.Collect(st, nil)
+		msg := got
 		if err == nil && msg != nil && msg.Usage != nil {
 			if usage == nil {
 				usage = &schema.Usage{Known: true}

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/integrations/otel"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -98,6 +99,7 @@ type Config struct {
 
 // Client is a running local threads3 instance: flock + store + engine.
 type Client struct {
+	otel *otel.Exporter
 	*runtime.Engine
 	st         store.Store
 	lk         *flock.Lock
@@ -274,6 +276,12 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Funcs:          cfg.Funcs,
 		Remote:         cfg.Remote,
 	}
+	// OTEL: env-configured OTLP/HTTP exporter (nil when unset).
+	var otelEx *otel.Exporter
+	if ex, _ := otel.FromEnv("threads3"); ex != nil {
+		rcfg.EventSink = ex.Sink()
+		otelEx = ex
+	}
 	if !cfg.NoInstructions {
 		rcfg.Instructions = func() ([]instructions.File, error) {
 			return instructions.Load(ws, cfgDir)
@@ -309,6 +317,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		return nil, err
 	}
 	return &Client{
+		otel:   otelEx,
 		Engine: e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
 		hooksRes: hookRes, hookLines: hookLines,
@@ -567,6 +576,9 @@ func (c *Client) Workspace() string { return c.ws }
 // releases the state-dir lock / coordinator guard. Runs left in flight
 // stay untouched for recovery on next Open.
 func (c *Client) Close() error {
+	if c.otel != nil {
+		defer c.otel.Close()
+	}
 	err := c.Engine.Close()
 	for _, s := range c.mcpServers {
 		s.Close()
