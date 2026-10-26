@@ -84,7 +84,7 @@ const runCols = `scope, id, task_id, previous_run_id, parent_run_id,
 	parent_call_id, status, wait_reason, version,
 	owner_epoch, turn, definition_json, definition_digest, usage_json,
 	active_time_ns, result, error_code, error_message, cancel_requested,
-	context_start_seq, created_at, updated_at, finished_at`
+	context_start_seq, created_at, updated_at, finished_at, output_json`
 
 func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error) {
 	var r store.RunRecord
@@ -93,13 +93,13 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 	var cancel int
 	var activeNs int64
 	var created, updated string
-	var finished *string
+	var finished, outJSON *string
 	err := row.Scan(&r.Scope, &r.ID, &r.TaskID, &r.PreviousRunID,
 		&r.ParentRunID, &r.ParentCallID, &r.Status,
 		&r.WaitReason, &r.Version, &r.OwnerEpoch, &r.Turn,
 		&defJSON, &r.DefinitionDigest, &usageJSON, &activeNs,
 		&r.Result, &errCode, &errMsg, &cancel, &r.ContextStartSeq,
-		&created, &updated, &finished)
+		&created, &updated, &finished, &outJSON)
 	if err != nil {
 		return r, err
 	}
@@ -112,12 +112,15 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 	r.ActiveTime = time.Duration(activeNs)
 	r.CreatedAt, r.UpdatedAt = ptime(created), ptime(updated)
 	r.FinishedAt = ppt(finished)
+	if outJSON != nil {
+		r.Output = json.RawMessage(*outJSON)
+	}
 	return r, nil
 }
 
 func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 	_, err := t.q.ExecContext(ctx,
-		`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		rec.Scope, rec.ID, rec.TaskID, rec.PreviousRunID,
 		rec.ParentRunID, rec.ParentCallID, rec.Status,
 		rec.WaitReason, rec.Version, rec.OwnerEpoch, rec.Turn,
@@ -125,7 +128,8 @@ func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 		int64(rec.ActiveTime),
 		rec.Result, errCode(rec.Error), errMsg(rec.Error),
 		boolInt(rec.CancelRequested), rec.ContextStartSeq,
-		tstr(rec.CreatedAt), tstr(rec.UpdatedAt), ptstr(rec.FinishedAt))
+		tstr(rec.CreatedAt), tstr(rec.UpdatedAt), ptstr(rec.FinishedAt),
+		jnull(rec.Output))
 	if err != nil {
 		if isConstraint(err) {
 			// The partial unique index reports "runs.scope, runs.task_id"
@@ -163,6 +167,7 @@ func (t runTx) Update(ctx context.Context, rec *store.RunRecord, expectedVersion
 		   result = ?, error_code = ?, error_message = ?,
 		   cancel_requested = ?, context_start_seq = ?,
 		   created_at = ?, updated_at = ?, finished_at = ?,
+		   output_json = ?,
 		   parent_run_id = ?, parent_call_id = ?
 		 WHERE scope = ? AND id = ? AND version = ?`,
 		rec.TaskID, rec.PreviousRunID, rec.Status, rec.WaitReason,
@@ -172,6 +177,7 @@ func (t runTx) Update(ctx context.Context, rec *store.RunRecord, expectedVersion
 		rec.Result, errCode(rec.Error), errMsg(rec.Error),
 		boolInt(rec.CancelRequested), rec.ContextStartSeq,
 		tstr(rec.CreatedAt), tstr(rec.UpdatedAt), ptstr(rec.FinishedAt),
+		jnull(rec.Output),
 		rec.ParentRunID, rec.ParentCallID,
 		rec.Scope, rec.ID, expectedVersion)
 	if err != nil {

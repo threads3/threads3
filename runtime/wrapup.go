@@ -141,8 +141,17 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 			Content: []schema.Block{instr}})
 	}
 	req := &model.Request{
-		System: e.systemPrompt(run), ToolChoice: "none",
-		MaxOutputTokens: wrapUpMaxOutput, Messages: history,
+		System:          e.systemPrompt(run),
+		ToolChoice:      "none",
+		MaxOutputTokens: wrapUpMaxOutput,
+		Messages:        history,
+	}
+	if o := run.Definition.Output; o != nil {
+		// the wrap-up may only call the final-answer tool.
+		req.Tools = []model.ToolDef{{Name: o.Name,
+			Description: "Call this exactly once with your final answer when you are done.",
+			InputSchema: o.Schema}}
+		req.ToolChoice = o.Name
 	}
 	var reply *schema.Message
 	if err := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {

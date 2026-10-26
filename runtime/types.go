@@ -122,6 +122,10 @@ type Config struct {
 
 // testHooks instrument internal boundaries for deterministic crash tests.
 type testHooks struct {
+	// afterOutputNudge runs inside the decision tx right after the
+	// output.nudged event is appended; a non-nil return aborts the tx
+	// (tests force a deterministic retry).
+	afterOutputNudge func() error
 	// afterDispatching runs right after a call is marked dispatching and
 	// before the tool executes.
 	afterDispatching func(runID, callID string)
@@ -374,8 +378,11 @@ type cleanupData struct {
 }
 
 type runFinishedData struct {
-	Status  string           `json:"status"`
-	Result  string           `json:"result,omitempty"`
+	Status string `json:"status"`
+	Result string `json:"result,omitempty"`
+	// Output is the structured final answer (Definition.Output) — the
+	// canonical JSON object; nil when the run has no structured output.
+	Output  json.RawMessage  `json:"output,omitempty"`
 	Error   *store.ErrorInfo `json:"error,omitempty"`
 	Usage   schema.Usage     `json:"usage"`
 	Cleanup cleanupData      `json:"cleanup"`

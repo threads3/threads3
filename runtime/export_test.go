@@ -31,6 +31,16 @@ func (c *Config) SetBeforeSettleEvent(f func()) {
 	c.testHooks.beforeSettleEvent = f
 }
 
+// SetAfterOutputNudge installs a hook invoked inside the decision tx
+// after the output.nudged event is appended; returning an error aborts
+// the tx so tests can force a retried decision.
+func (c *Config) SetAfterOutputNudge(f func() error) {
+	if c.testHooks == nil {
+		c.testHooks = &testHooks{}
+	}
+	c.testHooks.afterOutputNudge = f
+}
+
 // AppendEventInTx runs one engine transaction that appends ev and then
 // returns fail (nil commits): tests use it to prove EventSink only sees
 // committed events.

@@ -34,7 +34,7 @@ import (
 
 // SchemaVersion is the current store schema version (equivalent to the
 // SQLite adapter's v6 / Postgres v4).
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 const tableOpts = ` ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`
 
@@ -70,6 +70,7 @@ var schemaDDL = []string{
     definition_digest VARCHAR(128) NOT NULL,
     usage_json TEXT NOT NULL,
     result LONGTEXT NOT NULL DEFAULT (''),
+    output_json LONGTEXT,
     error_code VARCHAR(64) NOT NULL DEFAULT '',
     error_message TEXT NOT NULL DEFAULT (''),
     cancel_requested INT NOT NULL DEFAULT 0,
@@ -319,6 +320,22 @@ func (s *Store) migrate(ctx context.Context) error {
 	for _, stmt := range schemaDDL {
 		if _, err := s.write.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("mysql schema: %w", err)
+		}
+	}
+	if version < 2 { // v2: runs.output_json
+		var n int
+		err := s.write.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM information_schema.columns
+			 WHERE table_schema = DATABASE() AND table_name = 'runs'
+			   AND column_name = 'output_json'`).Scan(&n)
+		if err != nil {
+			return fmt.Errorf("mysql schema: %w", err)
+		}
+		if n == 0 {
+			if _, err := s.write.ExecContext(ctx,
+				`ALTER TABLE runs ADD COLUMN output_json LONGTEXT`); err != nil {
+				return fmt.Errorf("mysql schema: %w", err)
+			}
 		}
 	}
 	_, err = s.write.ExecContext(ctx,
@@ -723,6 +740,13 @@ func ppt(s *string) *time.Time {
 	}
 	t := ptime(*s)
 	return &t
+}
+
+func jnull(v json.RawMessage) any {
+	if len(v) == 0 {
+		return nil
+	}
+	return string(v)
 }
 
 func jmust(v any) string {

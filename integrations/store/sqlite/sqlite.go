@@ -22,7 +22,7 @@ import (
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 6
+const SchemaVersion = 7
 
 // migrations[v-1] upgrades a database from version v-1 to v.
 // v1 is the M0 schema; v2 adds M1a columns; v3 adds M1b tables; v4 adds
@@ -65,6 +65,8 @@ var migrations = [][]string{
 	{
 		`ALTER TABLE runs ADD COLUMN parent_run_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE runs ADD COLUMN parent_call_id TEXT NOT NULL DEFAULT ''`,
+	},
+	{
 		`CREATE TABLE resources (
     scope TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -83,8 +85,6 @@ var migrations = [][]string{
     updated_at TEXT NOT NULL,
     PRIMARY KEY (scope, id)
 )`,
-	},
-	{
 		`CREATE TABLE memories (
     scope TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -139,6 +139,9 @@ var migrations = [][]string{
     PRIMARY KEY (scope, run_id, step_key)
 )`,
 		`CREATE UNIQUE INDEX graph_steps_seq ON graph_steps (scope, run_id, seq)`,
+	},
+	{
+		`ALTER TABLE runs ADD COLUMN output_json TEXT`,
 	},
 }
 
@@ -678,6 +681,14 @@ func ppt(s *string) *time.Time {
 	}
 	t := ptime(*s)
 	return &t
+}
+
+// jnull encodes a raw JSON value as TEXT or NULL when empty.
+func jnull(v json.RawMessage) any {
+	if len(v) == 0 {
+		return nil
+	}
+	return string(v)
 }
 
 func jmust(v any) string {

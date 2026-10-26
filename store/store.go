@@ -133,7 +133,10 @@ type RunRecord struct {
 	// serialized as nanoseconds.
 	ActiveTime time.Duration `json:"active_time"`
 	Result     string        `json:"result,omitempty"`
-	Error      *ErrorInfo    `json:"error,omitempty"`
+	// Output is the canonical JSON of a structured final answer
+	// (Definition.Output); nil when the run has no structured output.
+	Output json.RawMessage `json:"output,omitempty"`
+	Error  *ErrorInfo      `json:"error,omitempty"`
 	// ContextStartSeq is the first message seq of the active context
 	// (0/1 = from the beginning); set by compaction.
 	ContextStartSeq int64      `json:"context_start_seq,omitempty"`

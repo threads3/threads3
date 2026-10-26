@@ -108,7 +108,7 @@ const runCols = `scope, id, task_id, previous_run_id, parent_run_id,
 	parent_call_id, status, wait_reason, version,
 	owner_epoch, turn, definition_json, definition_digest, usage_json,
 	active_time_ns, result, error_code, error_message, cancel_requested,
-	context_start_seq, created_at, updated_at, finished_at`
+	context_start_seq, created_at, updated_at, finished_at, output_json`
 
 func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error) {
 	var r store.RunRecord
@@ -116,14 +116,18 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 	var errCode, errMsg string
 	var activeNs int64
 	var finished *time.Time
+	var outJSON []byte
 	err := row.Scan(&r.Scope, &r.ID, &r.TaskID, &r.PreviousRunID,
 		&r.ParentRunID, &r.ParentCallID, &r.Status,
 		&r.WaitReason, &r.Version, &r.OwnerEpoch, &r.Turn,
 		&defJSON, &r.DefinitionDigest, &usageJSON, &activeNs,
 		&r.Result, &errCode, &errMsg, &r.CancelRequested, &r.ContextStartSeq,
-		&r.CreatedAt, &r.UpdatedAt, &finished)
+		&r.CreatedAt, &r.UpdatedAt, &finished, &outJSON)
 	if err != nil {
 		return r, err
+	}
+	if len(outJSON) > 0 {
+		r.Output = json.RawMessage(outJSON)
 	}
 	junmarshal(defJSON, &r.Definition)
 	junmarshal(usageJSON, &r.Usage)
@@ -137,7 +141,7 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 
 func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 	_, err := t.q.Exec(ctx,
-		`INSERT INTO runs (`+runCols+`) VALUES (`+dollars(1, 23)+`)`,
+		`INSERT INTO runs (`+runCols+`) VALUES (`+dollars(1, 24)+`)`,
 		rec.Scope, rec.ID, rec.TaskID, rec.PreviousRunID,
 		rec.ParentRunID, rec.ParentCallID, rec.Status,
 		rec.WaitReason, rec.Version, rec.OwnerEpoch, rec.Turn,
@@ -145,7 +149,8 @@ func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 		int64(rec.ActiveTime),
 		rec.Result, errCodeStr(rec.Error), errMsgStr(rec.Error),
 		rec.CancelRequested, rec.ContextStartSeq,
-		rec.CreatedAt, rec.UpdatedAt, rec.FinishedAt)
+		rec.CreatedAt, rec.UpdatedAt, rec.FinishedAt,
+		jnull(rec.Output))
 	if err != nil {
 		if isUnique(err, "runs_one_active") {
 			return schema.Errorf(schema.CodeTaskBusy,
@@ -177,8 +182,9 @@ func (t runTx) Update(ctx context.Context, rec *store.RunRecord, expectedVersion
 		   result = $11, error_code = $12, error_message = $13,
 		   cancel_requested = $14, context_start_seq = $15,
 		   created_at = $16, updated_at = $17, finished_at = $18,
-		   parent_run_id = $19, parent_call_id = $20
-		 WHERE scope = $21 AND id = $22 AND version = $23`,
+		   output_json = $19,
+		   parent_run_id = $20, parent_call_id = $21
+		 WHERE scope = $22 AND id = $23 AND version = $24`,
 		rec.TaskID, rec.PreviousRunID, rec.Status, rec.WaitReason,
 		rec.OwnerEpoch, rec.Turn,
 		jmust(rec.Definition), rec.DefinitionDigest, jmust(rec.Usage),
@@ -186,6 +192,7 @@ func (t runTx) Update(ctx context.Context, rec *store.RunRecord, expectedVersion
 		rec.Result, errCodeStr(rec.Error), errMsgStr(rec.Error),
 		rec.CancelRequested, rec.ContextStartSeq,
 		rec.CreatedAt, rec.UpdatedAt, rec.FinishedAt,
+		jnull(rec.Output),
 		rec.ParentRunID, rec.ParentCallID,
 		rec.Scope, rec.ID, expectedVersion)
 	if err != nil {

@@ -7,6 +7,12 @@
 ## 
 ## Model fallback & OpenTelemetry
 
+## Structured output
+
+`Definition.Output` enforces a JSON-schema final answer: the engine injects a synthetic `final_answer` tool; a schema-valid call ends the run with `record.output` (canonical JSON), invalid input feeds the validation error back for a retry, a text-only turn is nudged once then `output_invalid`, and the wrap-up is restricted to that tool. `RunRecord.Output` persists in all stores; `run.finished` events and the API projection carry it. See `cookbook/09-structured-output` for a runnable example.
+
+## Model fallback & OpenTelemetry
+
 `agent.Definition.FallbackModels` (≤3, ordered): after the retry policy is exhausted on a retryable/unavailable error — and only before any content streamed — the engine moves to the next candidate (capability-gated: vision/tools/context; skipped reasons recorded). Mid-stream failures surface, never switch. `message.completed`/`model.fallback` events name the actual model + `{from,to,reason}`; crash recovery restarts from the primary.
 
 `integrations/otel` exports OTLP/HTTP JSON traces (stdlib only): `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`. One trace per run — `run <agent>` root + `model`/`tool`/`approval`/`child` spans; privacy-safe attributes (no text); batched (≤512/5s), bounded queue, 429/5xx retry, 5s shutdown flush. Wired through `local.Open`/`serveapp`.
