@@ -1137,3 +1137,62 @@ func (e *Engine) forkPrefix(ctx context.Context, tx store.Tx, scope string, f Fo
 	}
 	return out, nil
 }
+
+// AppendExchange records a user input and a fixed assistant reply as a
+// finished run of the task without calling any model (used for content
+// moderation). It continues the task exactly like a normal run — the
+// previous run's context is carried over, so later runs keep the whole
+// conversation — and fails with task_busy while a run is active. An empty
+// taskID starts a new task. The run's definition carries the "moderated"
+// extension and has zero usage.
+func (e *Engine) AppendExchange(ctx context.Context, scope, taskID, agentName string, user, assistant []schema.Block) (RunRef, error) {
+	if len(user) == 0 || len(assistant) == 0 {
+		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "exchange needs user and assistant content")
+	}
+	if taskID == "" {
+		taskID = id.New("task")
+	}
+	var ref RunRef
+	var fx finalizeEffects
+	err := e.transact(ctx, func(tx store.Tx) error {
+		fx = finalizeEffects{}
+		// Tasks are keyed by (scope, id): Ensure creates the task in this
+		// scope when a caller-chosen id (e.g. a session) has no run yet.
+		if _, err := tx.Tasks().Ensure(ctx, scope, taskID); err != nil {
+			return err
+		}
+		def := agent.Definition{Name: agentName,
+			Extensions: map[string]json.RawMessage{"moderated": json.RawMessage(`true`)}}
+		run, err := e.createRunTx(ctx, tx, scope, taskID, def, user, "", "", nil)
+		if err != nil {
+			return err
+		}
+		seq, err := tx.Messages().NextSeq(ctx, scope, run.ID)
+		if err != nil {
+			return err
+		}
+		if err := tx.Messages().Append(ctx, &store.MessageRecord{RunID: run.ID, Seq: seq,
+			Message: schema.Message{ID: id.New("msg"), Role: schema.RoleAssistant,
+				Content: assistant, StopReason: schema.StopEndTurn, CreatedAt: e.now()}}); err != nil {
+			return err
+		}
+		ref = RunRef{TaskID: taskID, RunID: run.ID}
+		return e.finalizeTx(ctx, tx, &run, store.RunSucceeded, blockText(assistant), nil, &fx)
+	})
+	if err != nil {
+		return RunRef{}, err
+	}
+	e.applyFinalizeEffects(&fx)
+	e.publishRunEvents(scope, ref.RunID)
+	return ref, nil
+}
+
+func blockText(blocks []schema.Block) string {
+	var b strings.Builder
+	for _, bl := range blocks {
+		if bl.Type == schema.BlockText {
+			b.WriteString(bl.Text)
+		}
+	}
+	return b.String()
+}
