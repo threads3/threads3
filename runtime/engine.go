@@ -21,6 +21,7 @@ import (
 // Engine runs agent definitions against a store.
 type Engine struct {
 	hookMu     sync.RWMutex
+	sinkPend   sync.Map // store.Tx → *[]schema.Event awaiting commit (EventSink)
 	cfg        Config
 	store      store.Store
 	modelMu    sync.RWMutex
@@ -160,7 +161,24 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 // transact wraps store.Transact using the engine lifetime context so
 // in-flight bookkeeping finishes even if the caller ctx is cancelled.
 func (e *Engine) transact(ctx context.Context, fn func(store.Tx) error) error {
-	return e.store.Transact(ctx, fn)
+	if e.cfg.EventSink == nil {
+		return e.store.Transact(ctx, fn)
+	}
+	// Events appended inside the tx reach the sink only after it commits;
+	// a store that retries fn starts each attempt with an empty buffer.
+	var buf []schema.Event
+	err := e.store.Transact(ctx, func(tx store.Tx) error {
+		buf = buf[:0]
+		e.sinkPend.Store(tx, &buf)
+		defer e.sinkPend.Delete(tx)
+		return fn(tx)
+	})
+	if err == nil {
+		for _, ev := range buf {
+			e.cfg.EventSink(ev.Scope, ev)
+		}
+	}
+	return err
 }
 
 // readTx runs fn against a read-only transaction when the store supports
@@ -496,7 +514,27 @@ func (e *Engine) appendEventTx(tx store.Tx, ev *schema.Event) int64 {
 		e.log.Error("event append failed", "type", ev.Type, "run", ev.RunID, "err", err)
 		return 0
 	}
+	if e.cfg.EventSink != nil {
+		if p, ok := e.sinkPend.Load(tx); ok {
+			cp := *ev
+			cp.Seq = seq
+			*p.(*[]schema.Event) = append(*p.(*[]schema.Event), cp)
+		}
+	}
 	return seq
+}
+
+// recordEvent persists ev in its own transaction (out-of-band events that
+// are not part of a state-changing commit, e.g. model.fallback) then fans
+// it out to live watchers.
+func (e *Engine) recordEvent(ev *schema.Event) {
+	if err := e.transact(e.ctx, func(tx store.Tx) error {
+		e.appendEventTx(tx, ev)
+		return nil
+	}); err != nil {
+		e.log.Error("event persist failed", "type", ev.Type, "run", ev.RunID, "err", err)
+	}
+	e.publishEvent(ev)
 }
 
 // publishEvent fans a persisted event out to live watchers. Call it after

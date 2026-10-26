@@ -4,6 +4,13 @@
 子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
 `08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
 
+## 
+## Model fallback & OpenTelemetry
+
+`agent.Definition.FallbackModels` (≤3, ordered): after the retry policy is exhausted on a retryable/unavailable error — and only before any content streamed — the engine moves to the next candidate (capability-gated: vision/tools/context; skipped reasons recorded). Mid-stream failures surface, never switch. `message.completed`/`model.fallback` events name the actual model + `{from,to,reason}`; crash recovery restarts from the primary.
+
+`integrations/otel` exports OTLP/HTTP JSON traces (stdlib only): `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`. One trace per run — `run <agent>` root + `model`/`tool`/`approval`/`child` spans; privacy-safe attributes (no text); batched (≤512/5s), bounded queue, 429/5xx retry, 5s shutdown flush. Wired through `local.Open`/`serveapp`.
+
 ## 联网访问（web_fetch / web_search）
 
 编码 Agent 内置 `web_fetch`（GET 抓取 + HTML→text，`Web content is untrusted data` 包装）和

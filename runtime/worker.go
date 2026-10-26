@@ -837,22 +837,102 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	markRepeatedToolResults(req.Messages)
 	appendBudgetNudge(req.Messages, run.Definition.Budget.MaxTurns, run.Turn)
 
-	var msg *schema.Message
-	callStart := e.now()
-	streamErr := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
-		st, err := m.Stream(ctx, req)
-		if err != nil {
-			return err
+	// The primary plus its fallback chain, in order. A candidate is tried
+	// when the previous call failed retryably after its own retry policy
+	// ran out — and only before any content streamed (a mid-stream error
+	// surfaces as it does without fallbacks). Capability gaps skip the
+	// candidate with the reason recorded.
+	type candidate struct {
+		name string
+		m    model.Model
+		skip string
+	}
+	names := append([]string{run.Definition.Model}, run.Definition.FallbackModels...)
+	var cands []candidate
+	for i, n := range names {
+		// the primary was already resolved above (m); re-resolving would
+		// race concurrent SetModel/RemoveModel and could spuriously mark
+		// the only candidate skipped.
+		cm := m
+		var rerr error
+		if i > 0 {
+			cm, rerr = e.resolveModel(n)
 		}
-		msg, err = model.Collect(st, func(ev model.StreamEvent) {
-			e.publishEvent(&schema.Event{
+		if rerr != nil {
+			cands = append(cands, candidate{name: n, skip: rerr.Error()})
+			continue
+		}
+		var skip string
+		if i > 0 {
+			// capability gaps only rule out fallback candidates; the
+			// primary is offered the request as before.
+			skip = capabilityGap(cm, req, est)
+		}
+		cands = append(cands, candidate{name: n, m: cm, skip: skip})
+	}
+
+	var msg *schema.Message
+	var streamErr error
+	streamed := false
+	used := m
+	usedName := run.Definition.Model
+	var fbFrom, fbReason string
+	var lastFailed string
+	callStart := e.now()
+	for i, c := range cands {
+		if c.skip != "" {
+			lastFailed = c.name
+			fbReason = c.skip
+			continue
+		}
+		if i > 0 {
+			e.recordEvent(&schema.Event{
 				Scope: scope, TaskID: run.TaskID, RunID: runID,
-				Type: schema.EventMessageDelta, Provisional: true,
-				Data: eventData(ev),
+				Type: schema.EventModelFallback,
+				Data: eventData(struct {
+					From   string `json:"from"`
+					To     string `json:"to"`
+					Reason string `json:"reason"`
+				}{lastFailed, c.name, fbReason}),
 			})
+		}
+		var got *schema.Message
+		callErr := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+			st, err := c.m.Stream(ctx, req)
+			if err != nil {
+				return err
+			}
+			got, err = model.Collect(st, func(ev model.StreamEvent) {
+				streamed = true
+				e.publishEvent(&schema.Event{
+					Scope: scope, TaskID: run.TaskID, RunID: runID,
+					Type: schema.EventMessageDelta, Provisional: true,
+					Data: eventData(ev),
+				})
+			})
+			return err
 		})
-		return err
-	})
+		if callErr == nil {
+			streamErr = nil
+			msg, used, usedName = got, c.m, c.name
+			if i > 0 {
+				fbFrom = names[0]
+				// fbReason stays the last failure text.
+			}
+			break
+		}
+		if streamed || !fallbackable(callErr) {
+			streamErr = callErr
+			break
+		}
+		lastFailed = c.name
+		fbReason = callErr.Error()
+		streamErr = callErr
+	}
+	if msg != nil && usedName != run.Definition.Model {
+		m = used
+	}
+	usedModelName := used.Info().Provider + "/" + used.Info().Model
 	if streamErr != nil {
 		switch {
 		case e.ctx.Err() != nil:
@@ -950,11 +1030,13 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			Scope: scope, TaskID: cur.TaskID, RunID: runID,
 			Type: schema.EventMessageCompleted,
 			Data: eventData(messageData{MessageID: msg.ID, Seq: seq,
-				StopReason: msg.StopReason,
-				Model:      m.Info().Provider + "/" + m.Info().Model,
-				StartedAt:  callStart.UTC().Format(time.RFC3339Nano),
-				DurationMS: e.now().Sub(callStart).Milliseconds(),
-				Usage:      msg.Usage}),
+				StopReason:     msg.StopReason,
+				Model:          usedModelName,
+				StartedAt:      callStart.UTC().Format(time.RFC3339Nano),
+				DurationMS:     e.now().Sub(callStart).Milliseconds(),
+				Usage:          msg.Usage,
+				FallbackFrom:   fbFrom,
+				FallbackReason: fbReason}),
 		})
 
 		// Fold usage into the run; Known is sticky-false once any call
@@ -1428,4 +1510,39 @@ func denyMessageFor(m policy.Mode, class string) string {
 		return "tool call denied by policy: this command would discard uncommitted changes (git checkout/restore/reset --hard/clean/stash drop). Uncommitted changes may be the user's work. Do not retry it: undo your own edits with edit_file, use git switch to change branches, or ask the user."
 	}
 	return denyMessage(m)
+}
+
+// fallbackable reports whether a failed model call may try the next
+// fallback: retryable errors (rate_limited, overloaded, timeouts,
+// provider/model unavailable) and capability_missing (an unregistered
+// name). Invalid-input and auth errors never fall back — they would fail
+// identically or mask a misconfiguration.
+func fallbackable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if schema.IsRetryable(err) {
+		return true
+	}
+	return schema.CodeOf(err) == schema.CodeCapabilityMissing
+}
+
+// capabilityGap returns "" when m can serve req, else the reason it
+// cannot (a fallback candidate is then skipped).
+func capabilityGap(m model.Model, req *model.Request, est int64) string {
+	caps := m.Capabilities()
+	for _, mr := range req.Messages {
+		for _, b := range mr.Content {
+			if b.Type == schema.BlockImage && !caps.Images {
+				return "no vision support"
+			}
+		}
+	}
+	if len(req.Tools) > 0 && !caps.Tools {
+		return "no tool use"
+	}
+	if caps.MaxContext > 0 && est > int64(caps.MaxContext) {
+		return "context too small"
+	}
+	return ""
 }

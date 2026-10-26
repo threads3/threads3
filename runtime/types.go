@@ -35,7 +35,11 @@ type HookRunner interface {
 type Config struct {
 	// Hooks is the optional tool-hook runner (user/project hooks.json).
 	Hooks HookRunner
-	Store store.Store
+	// EventSink receives every persisted engine event after its commit
+	// (nil disables). It must be non-blocking — the engine does not wait
+	// for consumers; implementations drop or batch asynchronously.
+	EventSink func(scope string, ev schema.Event)
+	Store     store.Store
 	// Models maps names to model instances; DefaultModel selects the
 	// fallback when Definition.Model is empty.
 	Models       map[string]model.Model
@@ -342,6 +346,9 @@ type messageData struct {
 	StartedAt  string        `json:"started_at,omitempty"`
 	DurationMS int64         `json:"duration_ms,omitempty"`
 	Usage      *schema.Usage `json:"usage,omitempty"`
+	// FallbackFrom/Reason name the primary that failed over, when set.
+	FallbackFrom   string `json:"fallback_from,omitempty"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
 }
 
 type toolData struct {

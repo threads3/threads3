@@ -1,5 +1,12 @@
 package runtime
 
+import (
+	"context"
+
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
+)
+
 // ValidateProtocol exposes validateProtocol to tests.
 var ValidateProtocol = validateProtocol
 
@@ -22,4 +29,14 @@ func (c *Config) SetBeforeSettleEvent(f func()) {
 		c.testHooks = &testHooks{}
 	}
 	c.testHooks.beforeSettleEvent = f
+}
+
+// AppendEventInTx runs one engine transaction that appends ev and then
+// returns fail (nil commits): tests use it to prove EventSink only sees
+// committed events.
+func AppendEventInTx(e *Engine, ev schema.Event, fail error) error {
+	return e.transact(context.Background(), func(tx store.Tx) error {
+		e.appendEventTx(tx, &ev)
+		return fail
+	})
 }

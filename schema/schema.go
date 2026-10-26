@@ -104,9 +104,11 @@ const (
 	EventInputApplied     = "input.applied"
 	EventMessageDelta     = "message.delta"
 	EventMessageCompleted = "message.completed"
-	EventToolProposed     = "tool.proposed"
-	EventToolStarted      = "tool.started"
-	EventToolCompleted    = "tool.completed"
+	// EventModelFallback fires when a model call fails over to a fallback model.
+	EventModelFallback = "model.fallback"
+	EventToolProposed  = "tool.proposed"
+	EventToolStarted   = "tool.started"
+	EventToolCompleted = "tool.completed"
 	// EventToolOutput carries a chunk of a running foreground command's output (live view only; the tool result stays authoritative).
 	EventToolOutput         = "tool.output"
 	EventHookRan            = "hook.ran"

@@ -41,6 +41,9 @@ type Definition struct {
 	Instructions string   `json:"instructions"`
 	Tools        []string `json:"tools"`           // registered tool names
 	Model        string   `json:"model,omitempty"` // "" selects the default model
+	// FallbackModels names up to three registered models tried in order
+	// when the primary's call fails retryably before any content streamed.
+	FallbackModels []string `json:"fallback_models,omitempty"`
 	// MaxTurns is the legacy turns cap; Budget.MaxTurns supersedes it.
 	MaxTurns        int             `json:"max_turns,omitempty"`
 	MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
@@ -81,6 +84,22 @@ func (d Definition) Normalize() Definition {
 		d.Budget.MaxTurns = DefaultMaxTurns
 	}
 	d.MaxTurns = d.Budget.MaxTurns
+	// FallbackModels: dedupe, drop the primary, cap at three.
+	if len(d.FallbackModels) > 0 {
+		seen := map[string]bool{d.Model: true}
+		var fb []string
+		for _, f := range d.FallbackModels {
+			if f == "" || seen[f] {
+				continue
+			}
+			seen[f] = true
+			fb = append(fb, f)
+		}
+		if len(fb) > 3 {
+			fb = fb[:3]
+		}
+		d.FallbackModels = fb
+	}
 	return d
 }
 
@@ -109,6 +128,7 @@ func (d Definition) Digest() string {
 		SubAgents  []string                   `json:"sub_agents,omitempty"`
 		Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
 		Workdir    string                     `json:"workdir,omitempty"`
+		Fallback   []string                   `json:"fallback_models,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -123,6 +143,7 @@ func (d Definition) Digest() string {
 		Graph:           n.Graph,
 		Environment:     n.Environment,
 		SubAgents:       sortedCopy(n.SubAgents),
+		Fallback:        n.FallbackModels,
 		Extensions:      n.Extensions,
 		Workdir:         n.Workdir,
 	}
