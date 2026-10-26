@@ -562,7 +562,7 @@ func (e *Engine) Decide(ctx context.Context, d Decision) error {
 			return err
 		}
 		runID, err = e.settleApprovalTx(ctx, tx, ap, decision, d.Actor,
-			"tool call denied by user")
+			"tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed.")
 		return err
 	})
 	if err != nil {
