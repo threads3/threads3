@@ -17,6 +17,7 @@ const (
 	CodeProviderUnavailable Code = "provider_unavailable"
 	CodeInvalidOutput       Code = "invalid_output"
 	CodeInvalidInput        Code = "invalid_input"
+	CodeOutputInvalid       Code = "output_invalid"
 	CodeEffectUnknown       Code = "effect_unknown"
 	CodeVersionIncompatible Code = "version_incompatible"
 	CodeBudgetExhausted     Code = "budget_exhausted"

@@ -817,6 +817,15 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 		defs = append(defs, d)
 	}
+	// Structured output: offer the synthetic final-answer tool whose
+	// input schema is the declared output schema.
+	if o := run.Definition.Output; o != nil {
+		defs = append(defs, model.ToolDef{
+			Name:        o.Name,
+			Description: firstNonEmpty(o.Description, "Call this exactly once with your final answer when you are done."),
+			InputSchema: o.Schema,
+		})
+	}
 	req := &model.Request{
 		System:          e.systemPrompt(run),
 		Tools:           defs,
@@ -836,6 +845,33 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	// the same request.
 	markRepeatedToolResults(req.Messages)
 	appendBudgetNudge(req.Messages, run.Definition.Budget.MaxTurns, run.Turn)
+	// Structured output: when the last active message is an assistant
+	// turn that ended on text only, the model gets the request-only
+	// nudge to call the final-answer tool. Derived from history so a
+	// restart replays the identical request; once the model answers
+	// with a tool_use or a user/tool_result lands, no nudge is sent.
+	if o := run.Definition.Output; o != nil {
+		if n := len(req.Messages); n > 0 {
+			last := req.Messages[n-1]
+			needsNudge := last.Role == schema.RoleAssistant
+			if needsNudge {
+				for _, bl := range last.Content {
+					if bl.Type == schema.BlockToolUse {
+						needsNudge = false
+						break
+					}
+				}
+			}
+			if needsNudge {
+				req.Messages = append(req.Messages, schema.Message{
+					Role: schema.RoleUser,
+					Content: []schema.Block{{Type: schema.BlockText,
+						Text: "[threads3] Call " + o.Name + " with your final answer."}},
+					CreatedAt: e.now(),
+				})
+			}
+		}
+	}
 
 	// The primary plus its fallback chain, in order. A candidate is tried
 	// when the previous call failed retryably after its own retry policy
@@ -1083,11 +1119,42 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		var ask bool
 		idx := 0
 		var lastText strings.Builder
+		outName := ""
+		if run.Definition.Output != nil {
+			outName = run.Definition.Output.Name
+		}
+		var outFinal json.RawMessage // canonical JSON of a valid final answer
+		finalSeen := false
 		for _, b := range msg.Content {
 			if b.Type == schema.BlockText {
 				lastText.WriteString(b.Text)
 			}
 			if b.Type != schema.BlockToolUse {
+				continue
+			}
+			if finalSeen {
+				// a valid final answer already ended the run — record
+				// any further tool calls in the message as skipped.
+				_, _, err := e.proposeCallTx(ctx, tx, &run,
+					b.ToolCallID, b.ToolName, b.Input, turn, idx, hooks.PreOutcome{})
+				if err == nil {
+					skipCallTx(ctx, tx, &run, b.ToolCallID, "final answer already provided")
+				}
+				idx++
+				continue
+			}
+			if outName != "" && b.ToolName == outName {
+				// synthetic final-answer tool: bypass policy/hooks; a
+				// valid call ends the run, an invalid one gets a tool
+				// error the model can retry against.
+				if verr := validateOutput(run.Definition.Output, b.Input); verr != nil {
+					resultToolErrorTx(ctx, tx, &run, b, verr, turn)
+					idx++
+					continue
+				}
+				outFinal = canonJSON(b.Input)
+				finalSeen = true
+				idx++
 				continue
 			}
 			var hk hooks.PreOutcome
@@ -1121,6 +1188,51 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitApproval, "")
 			outcome = stepExit
 			return tx.Runs().Update(ctx, &cur, version)
+		case finalSeen:
+			// A valid final-answer call ends the run with the JSON as
+			// both Result (compact) and Output.
+			run.Output = outFinal
+			cur.Output = outFinal
+			outcome = stepExit
+			return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded,
+				string(outFinal), nil, &fx)
+		case idx == 0 && outName != "":
+			// A structured-output run that ended on text without the
+			// final-answer call gets exactly one nudge turn; a second
+			// text-only end fails output_invalid with the text kept.
+			// "Already nudged" is a persisted fact (the output.nudged
+			// event) so a rolled-back tx doesn't count and recovery
+			// replays the same decision.
+			evs, _ := tx.Events().List(ctx, store.EventQuery{Scope: scope, RunID: runID})
+			already := false
+			for _, ev := range evs {
+				if ev.Type == schema.EventOutputNudged {
+					already = true
+					break
+				}
+			}
+			if already {
+				outcome = stepExit
+				return e.finalizeTx(ctx, tx, &cur, store.RunFailed,
+					lastText.String(),
+					&store.ErrorInfo{Code: schema.CodeOutputInvalid,
+						Message: "model ended without calling the final-answer tool"}, &fx)
+			}
+			// request-only nudge — only this event is persisted; the
+			// next turn's request text is derived, never stored.
+			e.appendEventTx(tx, &schema.Event{
+				Scope: scope, TaskID: cur.TaskID, RunID: runID,
+				Type: schema.EventOutputNudged, Data: eventData(struct {
+					Tool string `json:"tool"`
+				}{outName})})
+			if h := e.cfg.testHooks; h != nil && h.afterOutputNudge != nil {
+				if err := h.afterOutputNudge(); err != nil {
+					return err
+				}
+			}
+			cur.UpdatedAt = e.now()
+			outcome = stepLoop
+			return tx.Runs().Update(ctx, &cur, version)
 		case idx == 0:
 			// No tool calls.
 			if msg.StopReason == schema.StopMaxTokens {
@@ -1149,6 +1261,13 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	}
 	e.applyFinalizeEffects(&fx)
 	return outcome == stepExit
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 // systemPrompt composes the model system prompt for a run: the
@@ -1545,4 +1664,69 @@ func capabilityGap(m model.Model, req *model.Request, est int64) string {
 		return "context too small"
 	}
 	return ""
+}
+
+// validateOutput checks a final-answer call's input against the
+// declared output schema; nil means the call may finalize the run.
+func validateOutput(o *agent.OutputSpec, input json.RawMessage) error {
+	spec := tool.Spec{Name: o.Name, InputSchema: o.Schema}
+	if err := tool.Validate(spec, input); err != nil {
+		msg := err.Error()
+		if len(msg) > 2048 {
+			msg = msg[:2048]
+		}
+		return schema.Errorf(schema.CodeInvalidInput, "%s", msg)
+	}
+	return nil
+}
+
+// canonJSON returns input re-encoded compactly (whitespace dropped,
+// object key order preserved as written).
+func canonJSON(input json.RawMessage) json.RawMessage {
+	var v any
+	if err := json.Unmarshal(input, &v); err != nil {
+		return input
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return input
+	}
+	return b
+}
+
+// skipCallTx marks a proposed call as skipped (the final answer
+// already won the message) with a persisted error result.
+func skipCallTx(ctx context.Context, tx store.Tx, run *store.RunRecord, callID, note string) {
+	res := tool.Result{Content: []schema.Block{{Type: schema.BlockText,
+		Text: "skipped: " + note}}, IsError: true}
+	_, _ = tx.Calls().SaveResult(ctx, run.Scope, callID, 0, &res,
+		store.CallFailed, note)
+}
+
+// resultToolErrorTx persists a synthetic tool error result so the
+// model sees the validation failure and can retry.
+func resultToolErrorTx(ctx context.Context, tx store.Tx, run *store.RunRecord, b schema.Block, verr error, turn int) {
+	eerr := schema.Errorf(schema.CodeInvalidInput, "%s input failed schema validation: %s", b.ToolName, verr.Error())
+	res := tool.Result{Content: []schema.Block{{Type: schema.BlockText, Text: eerr.Error()}}, IsError: true}
+	_, _ = tx.Calls().SaveResult(ctx, run.Scope, b.ToolCallID, 0, &res, store.CallFailed, "output schema invalid")
+}
+
+var outputNameRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// validateOutputSpecSchema compiles the declared schema and requires a
+// top-level object (the final answer is always an object).
+func validateOutputSpecSchema(o *agent.OutputSpec) error {
+	var doc map[string]any
+	if err := json.Unmarshal(o.Schema, &doc); err != nil {
+		return schema.Errorf(schema.CodeInvalidInput, "output schema is not valid JSON: %v", err)
+	}
+	if t, _ := doc["type"].(string); t != "object" {
+		return schema.Errorf(schema.CodeInvalidInput, "output schema must declare type \"object\"")
+	}
+	if err := tool.Validate(tool.Spec{Name: o.Name, InputSchema: o.Schema}, json.RawMessage(`{}`)); err != nil {
+		if !strings.Contains(err.Error(), "schema") {
+			return schema.Errorf(schema.CodeInvalidInput, "output schema does not compile: %v", err)
+		}
+	}
+	return nil
 }

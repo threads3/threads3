@@ -21,7 +21,7 @@ import (
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 4
+const SchemaVersion = 5
 
 // migrations[v-1] upgrades a database from version v-1 to v. PostgreSQL
 // has no legacy databases: v1 is the full schema (equivalent to the
@@ -107,6 +107,9 @@ var migrations = [][]string{
     PRIMARY KEY (scope, run_id, step_key)
 )`,
 		`CREATE UNIQUE INDEX graph_steps_seq ON graph_steps (scope, run_id, seq)`,
+	},
+	{
+		`ALTER TABLE runs ADD COLUMN output_json JSONB`,
 	},
 }
 
@@ -544,6 +547,13 @@ func mapErr(err error, notFoundWhat string) error {
 
 func notFound(what string) error {
 	return schema.Errorf(schema.CodeNotFound, "%s not found", what)
+}
+
+func jnull(v json.RawMessage) any {
+	if len(v) == 0 {
+		return nil
+	}
+	return string(v)
 }
 
 func jmust(v any) string {

@@ -90,6 +90,21 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 	}
 	now := e.now()
 	def = def.Normalize()
+	if o := def.Output; o != nil {
+		if !outputNameRe.MatchString(o.Name) {
+			return store.RunRecord{}, schema.Errorf(schema.CodeInvalidInput,
+				"output name %q must match ^[a-zA-Z0-9_-]{1,64}$", o.Name)
+		}
+		if e.tools != nil {
+			if _, ok := e.tools.Get(o.Name); ok {
+				return store.RunRecord{}, schema.Errorf(schema.CodeInvalidInput,
+					"output name %q collides with a registered tool", o.Name)
+			}
+		}
+		if err := validateOutputSpecSchema(o); err != nil {
+			return store.RunRecord{}, err
+		}
+	}
 	// read_blob is automatically available on every tool-bearing
 	// definition while a blob store is configured (it is registered by
 	// New as well). Definitions declaring no tools stay tool-free —
@@ -973,7 +988,8 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventRunFinished,
 		Data: eventData(runFinishedData{Status: outcome, Result: result,
-			Error: errInfo, Usage: run.Usage, Cleanup: cleanup}),
+			Output: run.Output,
+			Error:  errInfo, Usage: run.Usage, Cleanup: cleanup}),
 	})
 	return nil
 }

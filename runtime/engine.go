@@ -20,8 +20,9 @@ import (
 
 // Engine runs agent definitions against a store.
 type Engine struct {
-	hookMu     sync.RWMutex
-	sinkPend   sync.Map // store.Tx → *[]schema.Event awaiting commit (EventSink)
+	hookMu   sync.RWMutex
+	sinkPend sync.Map // store.Tx → *[]schema.Event awaiting commit (EventSink)
+
 	cfg        Config
 	store      store.Store
 	modelMu    sync.RWMutex

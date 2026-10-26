@@ -71,7 +71,24 @@ type Definition struct {
 	// "" selects the engine workdir. It must lie strictly inside one of
 	// runtime.Config.WorkdirRoots. Sub-agents always inherit the parent's.
 	Workdir string `json:"workdir,omitempty"`
+	// Output declares a structured final answer: the engine offers a
+	// synthetic final-answer tool whose input schema is Output.Schema; a
+	// valid call ends the run with Result/Output set to the canonical JSON.
+	Output *OutputSpec `json:"output,omitempty"`
 }
+
+// OutputSpec names and shapes the structured final answer.
+type OutputSpec struct {
+	// Name is the synthetic tool's name (default "final_answer").
+	Name string `json:"name,omitempty"`
+	// Description describes the expected answer (shown to the model).
+	Description string `json:"description,omitempty"`
+	// Schema is a JSON Schema; the top level must be an object.
+	Schema json.RawMessage `json:"schema"`
+}
+
+// OutputName is the default synthetic-tool name.
+const OutputName = "final_answer"
 
 // Normalize returns a copy of d with defaults applied: the legacy
 // MaxTurns folds into Budget.MaxTurns (which then defaults to
@@ -84,6 +101,9 @@ func (d Definition) Normalize() Definition {
 		d.Budget.MaxTurns = DefaultMaxTurns
 	}
 	d.MaxTurns = d.Budget.MaxTurns
+	if d.Output != nil && d.Output.Name == "" {
+		d.Output.Name = OutputName
+	}
 	// FallbackModels: dedupe, drop the primary, cap at three.
 	if len(d.FallbackModels) > 0 {
 		seen := map[string]bool{d.Model: true}

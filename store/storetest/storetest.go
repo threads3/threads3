@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -50,6 +51,7 @@ func mkRun(id, task, status string) *store.RunRecord {
 	return &store.RunRecord{
 		Scope: "s", ID: id, TaskID: task, Status: status,
 		Version: 1, Turn: 0, CreatedAt: now, UpdatedAt: now,
+		Output: json.RawMessage(`{"category":"技术","urgency":4}`),
 	}
 }
 
@@ -74,6 +76,12 @@ func testCRUD(t *testing.T, s store.Store) {
 	r, err := s.ReadRun(ctx, "s", "r1")
 	if err != nil || r.Status != store.RunQueued {
 		t.Fatalf("ReadRun: %v %+v", err, r)
+	}
+	var gotOut, wantOut any
+	if json.Unmarshal(r.Output, &gotOut) != nil ||
+		json.Unmarshal(json.RawMessage(`{"category":"技术","urgency":4}`), &wantOut) != nil ||
+		!reflect.DeepEqual(gotOut, wantOut) {
+		t.Fatalf("output round-trip: %s", r.Output)
 	}
 	tx(t, s, func(txx store.Tx) error {
 		msgs, err := txx.Messages().List(ctx, "s", "r1")

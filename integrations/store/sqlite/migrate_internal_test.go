@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -199,5 +200,65 @@ func TestRefuseNewerSchema(t *testing.T) {
 
 	if _, err := Open(path); schema.CodeOf(err) != schema.CodeVersionIncompatible {
 		t.Fatalf("open newer: %v, want version_incompatible", err)
+	}
+}
+
+// A v6 database (runs has no output_json) gains the column on open; an
+// existing run reads back with Output nil.
+func TestMigrateV6AddsRunOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v6.db")
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range migrations[:6] {
+		for _, stmt := range m {
+			if _, err := db.Exec(stmt); err != nil {
+				t.Fatalf("v6 ddl: %v", err)
+			}
+		}
+	}
+	if _, err := db.Exec(
+		`INSERT INTO meta (id, coordinator_epoch, schema_version) VALUES (1, 3, 6)`); err != nil {
+		t.Fatalf("meta: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO runs (scope, id, task_id, previous_run_id, status,
+		  wait_reason, version, owner_epoch, turn, definition_json,
+		  definition_digest, usage_json, active_time_ns, result, error_code,
+		  error_message, cancel_requested, context_start_seq,
+		  created_at, updated_at, finished_at, parent_run_id, parent_call_id)
+		 VALUES ('s','r1','t1','','succeeded','',1,0,0,'{}','dg','{"known":true}',
+		 0,'ok','','',0,0,'2024-01-01T00:00:00Z','2024-01-01T00:00:01Z',
+		 '2024-01-01T00:00:02Z','','')`); err != nil {
+		t.Fatalf("insert run: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := Open(path)
+	if err != nil {
+		t.Fatalf("open migrated: %v", err)
+	}
+	defer st.Close()
+	r, err := st.ReadRun(context.Background(), "s", "r1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Output) != 0 {
+		t.Fatalf("v6 row should read Output nil, got %s", r.Output)
+	}
+	// a new run with output round-trips through the migrated schema
+	err = st.Transact(context.Background(), func(tx store.Tx) error {
+		rec := store.RunRecord{Scope: "s", ID: "r2", TaskID: "t2", Status: store.RunSucceeded,
+			Version: 1, Output: json.RawMessage(`{"category":"技术","urgency":4}`)}
+		return tx.Runs().Create(context.Background(), &rec)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ = st.ReadRun(context.Background(), "s", "r2")
+	if string(r.Output) != `{"category":"技术","urgency":4}` {
+		t.Fatalf("output: %s", r.Output)
 	}
 }
