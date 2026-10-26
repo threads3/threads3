@@ -154,8 +154,8 @@ type Decision int
 
 const (
 	DecNone Decision = iota // no objection
-	DecDeny                 // block the call (stderr/JSON reason)
 	DecAsk                  // force approval even in full-auto
+	DecDeny                 // block the call (stderr/JSON reason) — strictest
 )
 
 // Outcome is one hook execution's result.
@@ -219,15 +219,16 @@ func Run(ctx context.Context, h Hook, event string, in Input) Outcome {
 	var so, se bytes.Buffer
 	cmd.Stdout = &capWriter{w: &so, max: ioCap}
 	cmd.Stderr = &capWriter{w: &se, max: ioCap}
+	if err := cmd.Start(); err != nil {
+		return Outcome{Err: err}
+	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- cmd.Run() }()
+	go func() { errCh <- cmd.Wait() }() // Wait joins cmd's io goroutines
 	var err error
 	select {
 	case err = <-errCh:
 	case <-ctx.Done():
-		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // whole group
-		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // whole group
 		err = <-errCh
 		if ctx.Err() == context.DeadlineExceeded {
 			out := Outcome{Stdout: so.String(), Stderr: se.String(), Duration: time.Since(start)}

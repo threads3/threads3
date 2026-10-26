@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/internal/htmltext"
 	"io"
 	"net/http"
 	"os"
@@ -206,7 +207,7 @@ func (cfg Config) retrieve(ctx context.Context, locator string) (title string, t
 			return "", nil, err
 		}
 		if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "html") {
-			t, body := HTMLToText(string(raw))
+			t, body := htmltext.Convert(string(raw))
 			return t, []byte(body), nil
 		}
 		return firstLine(string(raw)), raw, nil
