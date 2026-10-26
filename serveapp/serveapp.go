@@ -47,7 +47,11 @@ type Env struct {
 	ModelLabel string
 	// Store describes the state backend ("sqlite", "postgres", ...).
 	Store string
-	Model model.Model
+	// DSNEnv names the environment variable holding the engine store DSN
+	// ("" for file backends). Consumers should read the DSN from
+	// os.Getenv(DSNEnv) — the value is never stored on Env itself.
+	DSNEnv string
+	Model  model.Model
 	// Models is the model catalog (the default model first).
 	Models []ModelInfo
 	// Client holds the engine (Client.Engine) and, through
@@ -400,7 +404,7 @@ func MainWith(args []string, opts Options) error {
 	}
 	env := &Env{
 		Workspace: ws, StateDir: sd, Addr: *addr,
-		ModelLabel: spec.Describe(), Store: storeDesc,
+		ModelLabel: spec.Describe(), Store: storeDesc, DSNEnv: *dsnEnv,
 		Model: mdl, Models: catalog, Client: cli, Triggers: trig,
 		Log: slog.Default(), A2A: *a2aOn, PublicURL: *publicURL,
 		Server: &server.Config{
