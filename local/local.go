@@ -583,11 +583,13 @@ func (c *Client) Close() error {
 	for _, s := range c.mcpServers {
 		s.Close()
 	}
-	if sterr := c.st.Close(); err == nil {
-		err = sterr
-	}
+	// Release the instance guard before closing the store: the Postgres
+	// guard unlocks on a connection from the store's pool.
 	if c.release != nil {
 		c.release()
+	}
+	if sterr := c.st.Close(); err == nil {
+		err = sterr
 	}
 	return err
 }

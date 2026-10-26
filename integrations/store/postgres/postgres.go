@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -428,6 +429,8 @@ func (s *Store) AcquireGuard(ctx context.Context, instance string) (release func
 	}
 	lostCh := make(chan struct{})
 	done := make(chan struct{})
+	var mu sync.Mutex
+	released := false // conn handed back (lost or released): never touch it again
 	go func() {
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
@@ -440,20 +443,34 @@ func (s *Store) AcquireGuard(ctx context.Context, instance string) (release func
 				err := conn.Ping(pctx)
 				cancel()
 				if err != nil {
-					close(lostCh)
-					conn.Release()
+					mu.Lock()
+					if !released {
+						released = true
+						close(lostCh)
+						conn.Release()
+					}
+					mu.Unlock()
 					return
 				}
 			}
 		}
 	}()
+	var once sync.Once
 	release = func() {
-		close(done)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = conn.Exec(ctx,
-			`SELECT pg_advisory_unlock(hashtext($1)::bigint)`, instance)
-		conn.Release()
+		once.Do(func() {
+			close(done)
+			mu.Lock()
+			defer mu.Unlock()
+			if released {
+				return
+			}
+			released = true
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, _ = conn.Exec(ctx,
+				`SELECT pg_advisory_unlock(hashtext($1)::bigint)`, instance)
+			conn.Release()
+		})
 	}
 	return release, lostCh, nil
 }

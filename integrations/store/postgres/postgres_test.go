@@ -149,6 +149,7 @@ func TestAcquireGuard(t *testing.T) {
 	case <-time.After(10 * time.Millisecond):
 	}
 	release2()
+	release2() // idempotent: a second release must not touch the returned conn
 }
 
 func mustRand(t *testing.T) []byte {
