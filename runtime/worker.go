@@ -1239,7 +1239,9 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 			// A hook deny wins over allow AND ask: an approval must not
 			// be able to run a call the user's hook blocked.
 			call.Status = store.CallDenied
-			call.Result = errResult("tool call blocked by hook: " + truncStr(hk.Reason, 1024))
+			call.Result = errResult("tool call blocked by hook: " +
+				strings.TrimRight(truncStr(hk.Reason, 1024), ".") +
+				". Do not retry it or work around the block; ask the user how to proceed.")
 			dec = ""
 		case hk.Decision == hooks.DecAsk:
 			dec = policy.DecisionAsk
@@ -1403,10 +1405,10 @@ func denyMessage(m policy.Mode) string {
 // classReason names a policy class in approval events (empty when none).
 func classReason(class string) string {
 	if class == "new_domain" {
-		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain."
+		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain. Do not retry it or work around it."
 	}
 	if class == "query" {
-		return "web search needs the user's approval."
+		return "web search needs the user's approval. Do not retry it or work around it."
 	}
 	if class == "git_discard" {
 		return "discards uncommitted changes"
@@ -1417,10 +1419,10 @@ func classReason(class string) string {
 // denyMessageFor gives the deny result for a classified call.
 func denyMessageFor(m policy.Mode, class string) string {
 	if class == "new_domain" {
-		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain."
+		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain. Do not retry it or work around it."
 	}
 	if class == "query" {
-		return "web search needs the user's approval."
+		return "web search needs the user's approval. Do not retry it or work around it."
 	}
 	if class == "git_discard" {
 		return "tool call denied by policy: this command would discard uncommitted changes (git checkout/restore/reset --hard/clean/stash drop). Uncommitted changes may be the user's work. Do not retry it: undo your own edits with edit_file, use git switch to change branches, or ask the user."
