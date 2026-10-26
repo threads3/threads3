@@ -4,6 +4,15 @@
 子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
 `08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
 
+## 联网访问（web_fetch / web_search）
+
+编码 Agent 内置 `web_fetch`（GET 抓取 + HTML→text，`Web content is untrusted data` 包装）和
+`web_search`（需配置 `THREADS3_SEARXNG_URL` 或 `BRAVE_API_KEY`）。出站走 `netguard` SSRF 防护
+（默认拒绝私网/回环/链路本地）。新域名需审批：`<configDir>/web-allow.json` 的
+`{"domains":["go.dev","*.example.com"],"search_without_approval":false}` 放行后免审；
+Settings → 联网或审批卡的"始终允许"会写入该文件。
+
+
 ## 工具钩子（hooks）
 
 `~/.config/threads3/hooks.json`（或 `.threads3/hooks.json`——需 `threads3 hooks trust`）声明

@@ -31,6 +31,7 @@ import (
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 	"github.com/threads3/framework/tools/coding"
+	webtools "github.com/threads3/framework/tools/web"
 )
 
 // Config configures Open.
@@ -181,6 +182,11 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		for _, t := range coding.Tools() {
 			reg.Register(t)
 		}
+		for _, t := range webtools.Tools(webtools.Config{
+			AllowPrivate: os.Getenv("THREADS3_WEB_ALLOW_PRIVATE") == "1",
+			ConfigDir:    cfgDir, Search: webtools.Backend()}) {
+			reg.Register(t)
+		}
 	}
 	for _, t := range cfg.Tools {
 		reg.Register(t)
@@ -325,7 +331,8 @@ func CodingToolNames() []string {
 		names = append(names, t.Spec().Name)
 	}
 	return append(names, "bash_output", "kill_process", "task", "skill",
-		"memory_write", "memory_search", "memory_delete")
+		"memory_write", "memory_search", "memory_delete",
+		"web_fetch", "web_search")
 }
 
 // Start submits a simple text run on the default definition.

@@ -1402,6 +1402,12 @@ func denyMessage(m policy.Mode) string {
 
 // classReason names a policy class in approval events (empty when none).
 func classReason(class string) string {
+	if class == "new_domain" {
+		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain."
+	}
+	if class == "query" {
+		return "web search needs the user's approval."
+	}
 	if class == "git_discard" {
 		return "discards uncommitted changes"
 	}
@@ -1410,6 +1416,12 @@ func classReason(class string) string {
 
 // denyMessageFor gives the deny result for a classified call.
 func denyMessageFor(m policy.Mode, class string) string {
+	if class == "new_domain" {
+		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain."
+	}
+	if class == "query" {
+		return "web search needs the user's approval."
+	}
 	if class == "git_discard" {
 		return "tool call denied by policy: this command would discard uncommitted changes (git checkout/restore/reset --hard/clean/stash drop). Uncommitted changes may be the user's work. Do not retry it: undo your own edits with edit_file, use git switch to change branches, or ask the user."
 	}
