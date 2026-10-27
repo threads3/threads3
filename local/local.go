@@ -92,6 +92,9 @@ type Config struct {
 	Funcs map[string]graph.Func
 	// Remote executes tool calls of remote-environment runs (remote.Hub).
 	Remote runtime.RemoteExecutor
+	// DefinitionHooks resolves a per-definition hook runner (see
+	// runtime.Config.DefinitionHooks).
+	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) runtime.HookRunner
 	// ConfigDir overrides the user config dir (global AGENTS.md, skills,
 	// memories, MCP) for this instance only; "" uses internal/configdir.
 	ConfigDir string
@@ -268,13 +271,14 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Tools: reg, Workdir: ws, Logger: cfg.Logger,
 		Blobs:    blob.Open(filepath.Join(stateDir, "blobs")),
 		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots, WorkdirRoots: cfg.WorkdirRoots,
-		Guard:          cfg.Guard,
-		SubAgents:      cfg.SubAgents,
-		SubAgentSource: cfg.SubAgentSource,
-		Graphs:         cfg.Graphs,
-		GraphSource:    cfg.GraphSource,
-		Funcs:          cfg.Funcs,
-		Remote:         cfg.Remote,
+		Guard:           cfg.Guard,
+		SubAgents:       cfg.SubAgents,
+		SubAgentSource:  cfg.SubAgentSource,
+		Graphs:          cfg.Graphs,
+		GraphSource:     cfg.GraphSource,
+		Funcs:           cfg.Funcs,
+		Remote:          cfg.Remote,
+		DefinitionHooks: cfg.DefinitionHooks,
 	}
 	// OTEL: env-configured OTLP/HTTP exporter (nil when unset).
 	var otelEx *otel.Exporter
