@@ -538,7 +538,7 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 	if e.ctx.Err() != nil {
 		return nil
 	}
-	if e.cfg.Hooks != nil && res != nil {
+	if hr := e.hooksFor(def); hr != nil && res != nil {
 		var resText string
 		for _, b := range res.Content {
 			resText += b.Text
@@ -547,8 +547,11 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 		if def.Workdir != "" {
 			wd = def.Workdir
 		}
-		po := e.hooks().Post(ctx, call.Name, call.Input, runID, taskID,
+		po := hr.Post(ctx, call.Name, call.Input, runID, taskID,
 			wd, resText, res.IsError)
+		if po.Text != nil {
+			replaceText(res, *po.Text)
+		}
 		if po.Append != "" {
 			res.Content = append(res.Content, schema.Block{
 				Type: schema.BlockText, Text: po.Append})
@@ -993,7 +996,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	// re-hooked; recovery re-dispatches without re-running hooks).
 	var hookVerdicts []hooks.PreOutcome
 	var hookTraces []hooks.Trace
-	if e.hooks() != nil {
+	if hr := e.hooksFor(run.Definition); hr != nil {
 		wd := e.cfg.Workdir
 		if run.Definition.Workdir != "" {
 			wd = run.Definition.Workdir
@@ -1002,7 +1005,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			if b.Type != schema.BlockToolUse {
 				continue
 			}
-			o := e.hooks().Pre(ctx, b.ToolName, b.Input, runID, run.TaskID, wd)
+			o := hr.Pre(ctx, b.ToolName, b.Input, runID, run.TaskID, wd)
 			hookVerdicts = append(hookVerdicts, o)
 			_ = i
 			for _, tr := range o.Traces {
@@ -1351,6 +1354,84 @@ func (e *Engine) hooks() HookRunner {
 	return e.cfg.Hooks
 }
 
+// effectOf reports a registered tool's effect class ("" when unknown).
+func (e *Engine) effectOf(name string) string {
+	if t, ok := e.tools.Get(name); ok {
+		return string(t.Spec().Effect)
+	}
+	return ""
+}
+
+// hooksFor is the hook runner of one run: the engine-wide runner merged
+// with the definition's own (Config.DefinitionHooks); nil when neither
+// exists. A resolver must return a nil interface for "no policy".
+func (e *Engine) hooksFor(def agent.Definition) HookRunner {
+	base := e.hooks()
+	var dh HookRunner
+	if e.cfg.DefinitionHooks != nil {
+		dh = e.cfg.DefinitionHooks(def, e.effectOf)
+	}
+	switch {
+	case base == nil:
+		return dh
+	case dh == nil:
+		return base
+	}
+	return mergedHooks{base, dh}
+}
+
+// mergedHooks runs two runners: the strictest PreToolUse decision wins
+// (the first source of that decision supplies the reason), PostToolUse runs
+// a then b (b sees a's rewritten text), appends concatenate and IsError ORs.
+type mergedHooks struct{ a, b HookRunner }
+
+func (m mergedHooks) Pre(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir string) hooks.PreOutcome {
+	x := m.a.Pre(ctx, toolName, input, runID, taskID, workdir)
+	y := m.b.Pre(ctx, toolName, input, runID, taskID, workdir)
+	out := hooks.PreOutcome{Decision: x.Decision, Reason: x.Reason,
+		Traces: append(append([]hooks.Trace(nil), x.Traces...), y.Traces...)}
+	if y.Decision > x.Decision {
+		out.Decision, out.Reason = y.Decision, y.Reason
+	}
+	return out
+}
+
+func (m mergedHooks) Post(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir, resText string, isErr bool) hooks.PostOutcome {
+	x := m.a.Post(ctx, toolName, input, runID, taskID, workdir, resText, isErr)
+	text := resText
+	if x.Text != nil {
+		text = *x.Text
+	}
+	y := m.b.Post(ctx, toolName, input, runID, taskID, workdir, text, isErr || x.IsError)
+	out := hooks.PostOutcome{Append: x.Append + y.Append, IsError: x.IsError || y.IsError,
+		Text: x.Text, Traces: append(append([]hooks.Trace(nil), x.Traces...), y.Traces...)}
+	if y.Text != nil {
+		out.Text = y.Text
+	}
+	return out
+}
+
+// replaceText swaps every text block of a result for one block holding
+// text (placed where the first text block was); other blocks are kept.
+func replaceText(res *tool.Result, text string) {
+	var out []schema.Block
+	done := false
+	for _, b := range res.Content {
+		if b.Type != schema.BlockText {
+			out = append(out, b)
+			continue
+		}
+		if !done {
+			out = append(out, schema.Block{Type: schema.BlockText, Text: text})
+			done = true
+		}
+	}
+	if !done {
+		out = append(out, schema.Block{Type: schema.BlockText, Text: text})
+	}
+	res.Content = out
+}
+
 // emitEvent persists a single event outside any open transaction.
 func (e *Engine) emitEvent(ctx context.Context, scope, taskID, runID, typ string, data json.RawMessage) {
 	_ = e.transactRetry(ctx, func() {}, func(tx store.Tx) error {
@@ -1508,15 +1589,21 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *store.GraphStepRecord, name string, input json.RawMessage, turn int) (store.CallRecord, string, error) {
 	var hk hooks.PreOutcome
 	var traces []hooks.Trace
-	if e.hooks() != nil {
+	if e.hooks() != nil || e.cfg.DefinitionHooks != nil {
 		var r0 store.RunRecord
 		_ = e.readTx(ctx, func(tx store.Tx) error {
 			var err error
 			r0, err = tx.Runs().Get(ctx, scope, runID)
 			return err
 		})
-		hk = e.hooks().Pre(ctx, name, input, runID, r0.TaskID, e.cfg.Workdir)
-		traces = hk.Traces
+		if hr := e.hooksFor(r0.Definition); hr != nil {
+			wd := e.cfg.Workdir
+			if r0.Definition.Workdir != "" {
+				wd = r0.Definition.Workdir
+			}
+			hk = hr.Pre(ctx, name, input, runID, r0.TaskID, wd)
+			traces = hk.Traces
+		}
 	}
 	var call store.CallRecord
 	if step.CallID == "" {

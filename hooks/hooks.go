@@ -368,7 +368,10 @@ func (r *Runner) Pre(ctx context.Context, toolName string, input json.RawMessage
 type PostOutcome struct {
 	Append  string
 	IsError bool
-	Traces  []Trace
+	// Text, when non-nil, is the rewritten full result text (declarative
+	// policies redact/truncate); the command Runner never sets it.
+	Text   *string
+	Traces []Trace
 }
 
 // Post runs every matching PostToolUse hook in config order.

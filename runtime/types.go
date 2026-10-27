@@ -35,6 +35,11 @@ type HookRunner interface {
 type Config struct {
 	// Hooks is the optional tool-hook runner (user/project hooks.json).
 	Hooks HookRunner
+	// DefinitionHooks, when set, resolves an extra hook runner for one run's
+	// definition (e.g. a platform's per-agent policy in Definition.Extensions).
+	// It returns nil for "no policy"; effectOf reports a registered tool's
+	// effect class ("" when unknown). Merged with Hooks: strictest wins.
+	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) HookRunner
 	// EventSink receives every persisted engine event after its commit
 	// (nil disables). It must be non-blocking — the engine does not wait
 	// for consumers; implementations drop or batch asynchronously.
