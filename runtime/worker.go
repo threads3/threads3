@@ -927,6 +927,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	var fbFrom, fbReason string
 	var lastFailed string
 	callStart := e.now()
+	ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
 	for i, c := range cands {
 		if c.skip != "" {
 			lastFailed = c.name
@@ -945,7 +946,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			})
 		}
 		var got *schema.Message
-		callErr := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+		callErr := model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
 			st, err := c.m.Stream(ctx, req)
 			if err != nil {
 				return err
@@ -981,6 +982,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		m = used
 	}
 	usedModelName := used.Info().Provider + "/" + used.Info().Model
+	e.saveModelIO(scope, run.TaskID, runID, "turn", "", usedModelName, capt)
 	if streamErr != nil {
 		switch {
 		case e.ctx.Err() != nil:

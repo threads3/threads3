@@ -106,6 +106,8 @@ const (
 	EventMessageCompleted = "message.completed"
 	// EventModelFallback fires when a model call fails over to a fallback model.
 	EventModelFallback = "model.fallback"
+	// EventModelIO announces a stored raw provider exchange (modelio.Summary).
+	EventModelIO = "model.io"
 	// EventOutputNudged fires once when a structured-output run ended on
 	// text without calling the final-answer tool (request-only nudge).
 	EventOutputNudged  = "output.nudged"

@@ -94,7 +94,7 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 	httpReq.Header.Set("x-api-key", c.cfg.APIKey)
 	httpReq.Header.Set("anthropic-version", apiVersion)
 
-	resp, err := c.cfg.HTTPClient.Do(httpReq)
+	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
 	if err != nil {
 		return nil, apierr.NetError(err)
 	}
