@@ -148,6 +148,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/agents", s.listAgents)
 	mux.HandleFunc("GET /v1/usage", s.getUsage)
 	mux.HandleFunc("GET /v1/runs/{id}/events", s.getEvents)
+	mux.HandleFunc("GET /v1/runs/{id}/model-io", s.listModelIO)
+	mux.HandleFunc("GET /v1/runs/{id}/model-io/{xid}", s.getModelIO)
 	mux.HandleFunc("POST /v1/runs/{id}/inputs", s.postRunInput)
 	mux.HandleFunc("POST /v1/runs/{id}/cancel", s.postCancel)
 	mux.HandleFunc("POST /v1/runs/{id}/graph-input", s.postGraphInput)
@@ -1012,4 +1014,46 @@ type usageBucket struct {
 	CacheReadTokens int64     `json:"cache_read_tokens"`
 	ReasoningTokens int64     `json:"reasoning_tokens"`
 	ActiveTimeMS    int64     `json:"active_time_ms"`
+}
+
+// listModelIO lists the run's raw model exchanges (from its model.io
+// events, oldest first); records older than the retention 404 on fetch.
+func (s *srv) listModelIO(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("id")
+	if _, err := s.cfg.Engine.Get(r.Context(), runID); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	out := []json.RawMessage{}
+	var after int64
+	for {
+		evs, err := s.cfg.Engine.ReadEvents(r.Context(), runID, after, 500)
+		if err != nil {
+			s.writeErr(w, r, err)
+			return
+		}
+		for _, ev := range evs {
+			if ev.Seq > after {
+				after = ev.Seq
+			}
+			if ev.Type == schema.EventModelIO {
+				out = append(out, ev.Data)
+			}
+		}
+		if len(evs) < 500 {
+			break
+		}
+	}
+	s.writeJSON(w, r, http.StatusOK, map[string]any{"records": out})
+}
+
+// getModelIO returns one raw exchange (request body as sent, streamed
+// response as received; credentials are never recorded).
+func (s *srv) getModelIO(w http.ResponseWriter, r *http.Request) {
+	ex, err := s.cfg.Engine.ModelIO(r.Context(), r.PathValue("id"), r.PathValue("xid"))
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, ex)
 }

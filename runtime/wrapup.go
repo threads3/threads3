@@ -154,7 +154,12 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 		req.ToolChoice = o.Name
 	}
 	var reply *schema.Message
-	if err := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+	ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
+	defer func() {
+		info := m.Info()
+		e.saveModelIO(run.Scope, run.TaskID, run.ID, "wrapup", "", info.Provider+"/"+info.Model, capt)
+	}()
+	if err := model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
 		st, err := m.Stream(ctx, req)
 		if err != nil {
 			return err

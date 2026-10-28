@@ -17,6 +17,7 @@ import (
 	"github.com/threads3/framework/instructions"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/modelio"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/skills"
@@ -76,6 +77,10 @@ type Config struct {
 	StateDir string
 	// Sandbox wraps exec-class tool calls; nil uses sandbox.Default().
 	Sandbox sandbox.Sandbox
+	// ModelIO keeps the raw provider exchange of every recorded model
+	// call (nil: off); RecordModelIO selects the runs (nil: all).
+	ModelIO       *modelio.Store
+	RecordModelIO func(def agent.Definition) bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).
 	DefaultSandbox sandbox.Mode

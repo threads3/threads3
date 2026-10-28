@@ -252,12 +252,17 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 		var streamed bool
 		streamed = false
 		var got *schema.Message
+		ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
+		defer func() {
+			info := m.Info()
+			e.saveModelIO(scope, run.TaskID, runID, "graph", step.Node, info.Provider+"/"+info.Model, capt)
+		}()
 		for ci, cm := range candModels {
 			if cm == nil {
 				continue
 			}
 			got, err = nil, nil
-			st, err = cm.Stream(ctx, req)
+			st, err = cm.Stream(ioCtx, req)
 			if err != nil {
 				if !fallbackable(err) || ci == len(candModels)-1 {
 					return nil, err

@@ -26,6 +26,7 @@ import (
 	"github.com/threads3/framework/mcp/mcptool"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/modelio"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -96,6 +97,9 @@ type Config struct {
 	// DefinitionHooks resolves a per-definition hook runner (see
 	// runtime.Config.DefinitionHooks).
 	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) runtime.HookRunner
+	// ModelIO / RecordModelIO: see runtime.Config.
+	ModelIO       *modelio.Store
+	RecordModelIO func(def agent.Definition) bool
 	// DefaultSandbox / RequireSandbox: see runtime.Config.
 	DefaultSandbox sandbox.Mode
 	RequireSandbox bool
@@ -284,6 +288,8 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Remote:          cfg.Remote,
 		DefinitionHooks: cfg.DefinitionHooks,
 		DefaultSandbox:  cfg.DefaultSandbox,
+		ModelIO:         cfg.ModelIO,
+		RecordModelIO:   cfg.RecordModelIO,
 		RequireSandbox:  cfg.RequireSandbox,
 	}
 	// OTEL: env-configured OTLP/HTTP exporter (nil when unset).

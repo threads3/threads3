@@ -46,7 +46,7 @@ func (c *Client) streamResponses(ctx context.Context, req *model.Request) (model
 	for k, v := range c.cfg.Headers {
 		httpReq.Header.Set(k, v)
 	}
-	resp, err := c.cfg.HTTPClient.Do(httpReq)
+	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
 	if err != nil {
 		return nil, apierr.NetError(err)
 	}

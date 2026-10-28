@@ -116,7 +116,7 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 		httpReq.Header.Set(k, v)
 	}
 
-	resp, err := c.cfg.HTTPClient.Do(httpReq)
+	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
 	if err != nil {
 		return nil, apierr.NetError(err)
 	}

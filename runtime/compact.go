@@ -223,7 +223,8 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 		MaxOutputTokens: compactMaxOutput,
 	}
 	var cmsg *schema.Message
-	streamErr := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+	ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
+	streamErr := model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
 		st, err := m.Stream(ctx, req)
 		if err != nil {
 			return err
@@ -232,6 +233,9 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 		cmsg, cerr = model.Collect(st, nil)
 		return cerr
 	})
+	if info := m.Info(); capt != nil {
+		e.saveModelIO(scope, run.TaskID, runID, "compact", "", info.Provider+"/"+info.Model, capt)
+	}
 	switch {
 	case streamErr != nil:
 		if e.ctx.Err() != nil {
