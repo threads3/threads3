@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/hooks"
@@ -220,5 +221,48 @@ func TestPolicyPostRewritesChainAfterEngineHook(t *testing.T) {
 	got := callText(v, 0)
 	if !strings.HasPrefix(got, "echo:hel"+"…[truncated by policy]") || !strings.Contains(got, "[hook] NOTE") {
 		t.Fatalf("truncate then append, got %q", got)
+	}
+}
+
+func TestPolicyWebhookDenyBlocksTheCall(t *testing.T) {
+	var runs atomic.Int32
+	var got hooks.WebhookPayload
+	wh := func(_ context.Context, _ string, _ time.Duration, p hooks.WebhookPayload) ([]byte, error) {
+		got = p
+		return []byte(`{"decision":"deny","reason":"风控拒绝"}`), nil
+	}
+	st := testStore(t)
+	echo := funcTool("echo", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		runs.Add(1)
+		return tool.Result{Content: []schema.Block{{Type: schema.BlockText, Text: "ran"}}}, nil
+	})
+	resolver := func(def agent.Definition, effectOf func(string) string) runtime.HookRunner {
+		p, err := hooks.ParsePolicy(def.Extensions[policyExt])
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := hooks.NewPolicyRunner(p, effectOf, hooks.WithWebhook(wh))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	e, err := runtime.New(context.Background(), runtime.Config{Store: st,
+		Models:       map[string]model.Model{"fake": fake.New(fake.Config{Steps: []fake.Step{callWith("pay"), {Message: textMsg("done")}}})},
+		DefaultModel: "fake", Tools: regWith(t, echo), Workdir: t.TempDir(), Retry: fastRetry(), DefinitionHooks: resolver})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	ref := submitWith(t, e, withPolicy(`[{"name":"risk","event":"pre","action":"webhook","url":"https://risk.example/check"}]`))
+	v, err := e.WaitTerminal(context.Background(), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs.Load() != 0 || len(v.Calls) != 1 || v.Calls[0].Status != store.CallDenied || !strings.Contains(callText(v, 0), "风控拒绝") {
+		t.Fatalf("runs=%d calls=%+v", runs.Load(), v.Calls)
+	}
+	if got.Tool != "echo" || got.Effect != "read_only" || got.RunID != ref.RunID || got.Rule != "risk" {
+		t.Fatalf("payload %+v", got)
 	}
 }
