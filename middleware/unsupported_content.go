@@ -38,6 +38,27 @@ func (u UnsupportedContent) BeforeModel(ctx context.Context, c *runtime.ModelCal
 				}
 				blocks[j] = schema.Block{Type: schema.BlockText, Text: omittedImageNote}
 				replaced++
+			} else if bl.Type == schema.BlockToolResult {
+				var subBlocks []schema.Block
+				for k, sub := range bl.Content {
+					if sub.Type == schema.BlockImage {
+						if subBlocks == nil {
+							subBlocks = make([]schema.Block, len(bl.Content))
+							copy(subBlocks, bl.Content)
+						}
+						subBlocks[k] = schema.Block{Type: schema.BlockText, Text: omittedImageNote}
+						replaced++
+					}
+				}
+				if subBlocks != nil {
+					if blocks == nil {
+						blocks = make([]schema.Block, len(m.Content))
+						copy(blocks, m.Content)
+					}
+					cp := bl
+					cp.Content = subBlocks
+					blocks[j] = cp
+				}
 			}
 		}
 		if blocks != nil {

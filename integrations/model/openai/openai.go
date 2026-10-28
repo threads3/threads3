@@ -228,6 +228,13 @@ func mapUserMessage(m schema.Message) []map[string]any {
 				"tool_call_id": b.ToolCallID,
 				"content":      flattenContent(b.Content),
 			})
+			for _, sub := range b.Content {
+				if sub.Type == schema.BlockImage {
+					if p := contentPart(sub); p != nil {
+						parts = append(parts, p)
+					}
+				}
+			}
 			continue
 		}
 		if p := contentPart(b); p != nil {

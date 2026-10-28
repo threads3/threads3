@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/threads3/framework/schema"
 	"time"
 
 	"github.com/threads3/framework/sandbox"
@@ -280,5 +282,13 @@ func TestBashSandboxedReal(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(os.Getenv("HOME"),
 		"threads3-sbtest-escape")); statErr == nil {
 		t.Fatal("escape write succeeded inside sandbox")
+	}
+}
+
+func TestReadFileImageBlock(t *testing.T) {
+	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0}
+	res := FormatRead(png, "shot.png", 0, 0)
+	if res.IsError || len(res.Content) != 2 || res.Content[1].Type != schema.BlockImage || res.Content[1].MediaType != "image/png" {
+		t.Fatalf("unexpected image read result: %+v", res)
 	}
 }
