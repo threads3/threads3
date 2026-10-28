@@ -105,3 +105,52 @@ func (n RunNotify) AfterAgent(ctx context.Context, r runtime.AgentResult) error 
 	}
 	return n.Send(ctx, n.URL, r)
 }
+
+// ——— ReplyCheck (after_model, jump back to the model) ———
+
+// ReplyCheck validates the final reply (one without tool calls): a rule
+// whose Must is "match" requires the pattern, "not_match" forbids it. A
+// failing reply is sent back to the model with Feedback (at most twice).
+type ReplyCheck struct {
+	Rules []CheckRule `json:"rules"`
+}
+
+// CheckRule is one requirement on the reply text.
+type CheckRule struct {
+	Pattern  string `json:"pattern"`
+	Must     string `json:"must"` // match | not_match
+	Feedback string `json:"feedback,omitempty"`
+}
+
+func (ReplyCheck) Name() string { return "reply_check" }
+
+func (r ReplyCheck) AfterModel(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
+	var text string
+	for _, b := range msg.Content {
+		switch b.Type {
+		case schema.BlockToolUse:
+			return nil
+		case schema.BlockText:
+			text += b.Text
+		}
+	}
+	for _, rule := range r.Rules {
+		re, err := regexp.Compile(rule.Pattern)
+		if err != nil {
+			continue
+		}
+		if re.MatchString(text) == (rule.Must == "not_match") {
+			fb := rule.Feedback
+			if fb == "" {
+				if rule.Must == "match" {
+					fb = fmt.Sprintf("the reply must match %q.", rule.Pattern)
+				} else {
+					fb = fmt.Sprintf("the reply must not contain anything matching %q.", rule.Pattern)
+				}
+			}
+			c.Retry(r.Name(), fb)
+			return nil
+		}
+	}
+	return nil
+}

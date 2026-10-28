@@ -441,3 +441,30 @@ func TestNodeStrategies(t *testing.T) {
 		}
 	}
 }
+
+func TestReplyCheckSendsTheReplyBack(t *testing.T) {
+	cfg, err := middleware.Parse([]byte(`{"reply_check":{"rules":[{"pattern":"抱歉","must":"not_match","feedback":"不要道歉，直接回答。"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newEnv(t, cfg.Build(middleware.BuildEnv{}), nil, text("抱歉，我不能"), text("答案是 42"))
+	rv := v.run(t)
+	if rv.Record.Result != "答案是 42" || len(v.fm.Requests()) != 2 {
+		t.Fatalf("result %q calls %d", rv.Record.Result, len(v.fm.Requests()))
+	}
+	second := v.fm.Requests()[1].Messages
+	if last := second[len(second)-1].Content[0].Text; !strings.Contains(last, "不要道歉") {
+		t.Fatalf("feedback %q", last)
+	}
+	for _, m := range rv.Messages {
+		if m.Message.Role == schema.RoleAssistant && strings.Contains(m.Message.Content[0].Text, "抱歉") {
+			t.Fatal("the rejected reply must not be persisted")
+		}
+	}
+	// bounded: a model that never complies stops after two retries
+	v2 := newEnv(t, cfg.Build(middleware.BuildEnv{}), nil, text("抱歉1"), text("抱歉2"), text("抱歉3"), text("never"))
+	rv2 := v2.run(t)
+	if rv2.Record.Result != "抱歉3" || len(v2.fm.Requests()) != 3 {
+		t.Fatalf("result %q calls %d", rv2.Record.Result, len(v2.fm.Requests()))
+	}
+}

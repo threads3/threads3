@@ -26,6 +26,7 @@ type Config struct {
 	ModelLimit       *ModelLimit       `json:"model_limit,omitempty"`
 	KeywordReply     *KeywordReply     `json:"keyword_reply,omitempty"`
 	ReplyRedact      *ReplyRedact      `json:"reply_redact,omitempty"`
+	ReplyCheck       *ReplyCheck       `json:"reply_check,omitempty"`
 	RunNotify        *NotifyConfig     `json:"run_notify,omitempty"`
 }
 
@@ -158,6 +159,22 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if r := c.ReplyCheck; r != nil {
+		if len(r.Rules) == 0 || len(r.Rules) > 20 {
+			return fmt.Errorf("回复校验：需要 1–20 条规则")
+		}
+		for _, x := range r.Rules {
+			if err := checkPattern("回复校验", x.Pattern); err != nil {
+				return err
+			}
+			if x.Must != "match" && x.Must != "not_match" {
+				return fmt.Errorf("回复校验：要求必须是 match 或 not_match")
+			}
+			if len([]rune(x.Feedback)) > 500 {
+				return fmt.Errorf("回复校验：反馈不超过 500 字")
+			}
+		}
+	}
 	if n := c.RunNotify; n != nil {
 		u, err := url.Parse(n.URL)
 		if n.URL == "" || len(n.URL) > 2048 || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
@@ -181,7 +198,7 @@ func (c Config) Validate() error {
 // Empty reports a config that builds nothing.
 func (c Config) Empty() bool {
 	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
-		c.KeywordReply == nil && c.ReplyRedact == nil && c.RunNotify == nil
+		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.RunNotify == nil
 }
 
 // Build returns the middleware chain in its fixed order.
@@ -206,6 +223,11 @@ func (c Config) Build(env BuildEnv) []runtime.Middleware {
 		out = append(out, *l)
 	}
 	if r := c.ToolRetry; r != nil {
+		out = append(out, *r)
+	}
+	// after_model runs last to first: redaction (later in the list) runs
+	// before the check sees the reply
+	if r := c.ReplyCheck; r != nil && len(r.Rules) > 0 {
 		out = append(out, *r)
 	}
 	if r := c.ReplyRedact; r != nil && len(r.Rules) > 0 {
