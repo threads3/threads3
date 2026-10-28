@@ -263,7 +263,7 @@ func (e *Engine) expireApproval(scope, callID string) {
 			return err
 		}
 		runID, err = e.settleApprovalTx(e.ctx, tx, ap, store.ApprovalExpired,
-			"ttl", "approval expired")
+			"ttl", "approval expired", nil)
 		return err
 	})
 	if err != nil {
@@ -603,6 +603,9 @@ func (e *Engine) cancelWork(runID string) {
 	}
 	e.workMu.Unlock()
 }
+
+// ResolveModel returns the registered model for name ("" = the default).
+func (e *Engine) ResolveModel(name string) (model.Model, error) { return e.resolveModel(name) }
 
 // resolveModel picks the model named by def or the default.
 func (e *Engine) resolveModel(name string) (model.Model, error) {

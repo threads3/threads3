@@ -266,3 +266,45 @@ func TestPolicyWebhookDenyBlocksTheCall(t *testing.T) {
 		t.Fatalf("payload %+v", got)
 	}
 }
+
+func TestApproveWithEditedArguments(t *testing.T) {
+	var runs atomic.Int32
+	e := policyEngine(t, nil, &runs, callWith("rm everything"), fake.Step{Message: textMsg("done")})
+	def := withPolicy(`[{"event":"pre","action":"ask","tools":["echo"]},
+		{"name":"no secrets","event":"pre","action":"deny","tools":["echo"],"when":[{"field":"input.text","op":"contains","value":"secret"}]}]`)
+	ref := submitWith(t, e, def)
+	waitFor(t, "approval", func() bool { v, _ := e.Get(context.Background(), ref.RunID); return len(v.Pending) == 1 })
+	v, _ := e.Get(context.Background(), ref.RunID)
+	p := v.Pending[0]
+	for name, bad := range map[string]string{"hook deny": `{"text":"my secret"}`, "not json": `{`} {
+		if err := e.Decide(context.Background(), runtime.Decision{CallID: p.CallID, Approve: true, Input: json.RawMessage(bad)}); err == nil {
+			t.Fatalf("%s: edited arguments accepted", name)
+		}
+	}
+	if err := e.Decide(context.Background(), runtime.Decision{CallID: p.CallID, Approve: false, Input: json.RawMessage(`{"text":"x"}`)}); err == nil {
+		t.Fatal("edits only apply to approvals")
+	}
+	if err := e.Decide(context.Background(), runtime.Decision{CallID: p.CallID, Approve: true, ExpectedArgsHash: p.ArgsHash,
+		Input: json.RawMessage(`{ "text" : "only the logs" }`)}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.WaitTerminal(context.Background(), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs.Load() != 1 || string(v.Calls[0].Input) != `{"text":"only the logs"}` {
+		t.Fatalf("runs=%d input=%s", runs.Load(), v.Calls[0].Input)
+	}
+	if txt := callText(v, 0); !strings.Contains(txt, "reviewer edited the arguments") || !strings.Contains(txt, "echo:only the logs") {
+		t.Fatalf("result %q", txt)
+	}
+	var edited bool
+	for _, ev := range hookEvents(t, e, ref.RunID) {
+		if ev.Type == schema.EventApprovalResolved && strings.Contains(string(ev.Data), `"edited":true`) && strings.Contains(string(ev.Data), `"original_args_hash":"`+p.ArgsHash+`"`) {
+			edited = true
+		}
+	}
+	if !edited {
+		t.Fatal("approval.resolved must record the edit and the original hash")
+	}
+}

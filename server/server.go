@@ -635,11 +635,14 @@ func (s *srv) postDecision(w http.ResponseWriter, r *http.Request) {
 		Approve          bool   `json:"approve"`
 		ExpectedVersion  int64  `json:"expected_version,omitempty"`
 		ExpectedArgsHash string `json:"expected_args_hash,omitempty"`
+		// Input: edited arguments to run instead (approve only).
+		Input json.RawMessage `json:"input,omitempty"`
 	}
 	if !s.decode(w, r, &body) {
 		return
 	}
 	err := s.cfg.Engine.Decide(r.Context(), runtime.Decision{
+		Input:            body.Input,
 		CallID:           r.PathValue("call_id"),
 		Approve:          body.Approve,
 		Actor:            actorOf(r),

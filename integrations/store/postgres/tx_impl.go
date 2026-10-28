@@ -528,10 +528,10 @@ func (t callTx) Get(ctx context.Context, scope, callID string) (store.CallRecord
 func (t callTx) Update(ctx context.Context, rec *store.CallRecord) error {
 	tag, err := t.q.Exec(ctx,
 		`UPDATE tool_calls SET status = $1, attempt = $2, result_json = $3,
-		   note = $4, updated_at = $5
-		 WHERE scope = $6 AND call_id = $7`,
+		   note = $4, updated_at = $5, input = $6, args_hash = $7
+		 WHERE scope = $8 AND call_id = $9`,
 		rec.Status, rec.Attempt, resJSON(rec.Result), rec.Note,
-		rec.UpdatedAt, rec.Scope, rec.CallID)
+		rec.UpdatedAt, string(rec.Input), rec.ArgsHash, rec.Scope, rec.CallID)
 	if err != nil {
 		return err
 	}

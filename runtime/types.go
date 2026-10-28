@@ -233,6 +233,11 @@ type Decision struct {
 	// ExpectedArgsHash binds the verdict to the arguments the caller
 	// reviewed; a mismatch fails with state_conflict.
 	ExpectedArgsHash string
+	// Input, with Approve, replaces the call's arguments ("edit and
+	// approve"). It must validate against the tool's schema and pass the
+	// policy deny rules and pre-hooks again; the original arguments stay
+	// recorded in the approval.resolved event.
+	Input json.RawMessage
 }
 
 // Resolution actions for an unknown-effect call.
@@ -391,6 +396,10 @@ type approvalData struct {
 	Decision string `json:"decision,omitempty"`
 	Actor    string `json:"actor,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	// Edited approvals carry the reviewer's arguments and the original hash.
+	Edited           bool            `json:"edited,omitempty"`
+	Input            json.RawMessage `json:"input,omitempty"`
+	OriginalArgsHash string          `json:"original_args_hash,omitempty"`
 }
 
 type cleanupData struct {
