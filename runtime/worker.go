@@ -703,6 +703,11 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		}
 		return errResult(err.Error()), store.CallFailed
 	}
+	if call.Note == noteEditedByReviewer {
+		// the model proposed other arguments: say what actually ran
+		r.Content = append([]schema.Block{{Type: schema.BlockText,
+			Text: "[the reviewer edited the arguments before approving; this call ran with: " + truncStr(string(call.Input), 2000) + "]\n"}}, r.Content...)
+	}
 	res = &r
 	if r.IsError {
 		return res, store.CallFailed

@@ -8,8 +8,11 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/instructions"
 	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -539,6 +542,15 @@ func (e *Engine) Cancel(ctx context.Context, runID string) error {
 func (e *Engine) Decide(ctx context.Context, d Decision) error {
 	scope := ScopeOf(ctx)
 	var runID string
+	if len(d.Input) > 0 && !d.Approve {
+		return schema.Errorf(schema.CodeInvalidInput, "edited arguments only apply to an approval")
+	}
+	if len(d.Input) > 0 {
+		var err error
+		if d.Input, err = e.checkEditedInput(ctx, scope, d.CallID, d.Input); err != nil {
+			return err
+		}
+	}
 	// transactRetry is safe: every attempt re-reads the approval, so an
 	// already decided/expired approval still returns its explicit
 	// conflict, while a CAS loss on the sibling call/run rows inside
@@ -578,7 +590,7 @@ func (e *Engine) Decide(ctx context.Context, d Decision) error {
 			return err
 		}
 		runID, err = e.settleApprovalTx(ctx, tx, ap, decision, d.Actor,
-			"tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed.")
+			"tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed.", d.Input)
 		return err
 	})
 	if err != nil {
@@ -594,13 +606,18 @@ func (e *Engine) Decide(ctx context.Context, d Decision) error {
 // settleApprovalTx applies a resolved approval to its call, emits
 // approval.resolved, and re-queues the run when no approval remains
 // pending. denyText is the tool_result shown to the model on denial.
-func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.ApprovalRecord, decision, actor, denyText string) (string, error) {
+func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.ApprovalRecord, decision, actor, denyText string, edited json.RawMessage) (string, error) {
 	call, err := tx.Calls().Get(ctx, ap.Scope, ap.CallID)
 	if err != nil {
 		return "", err
 	}
+	ad := approvalData{CallID: ap.CallID, Name: call.Name, Decision: decision, Actor: actor}
 	if decision == store.ApprovalApproved {
 		call.Status = store.CallPrepared
+		if len(edited) > 0 && hashJSON(edited) != call.ArgsHash {
+			ad.Edited, ad.Input, ad.OriginalArgsHash = true, edited, call.ArgsHash
+			call.Input, call.ArgsHash, call.Note = edited, hashJSON(edited), noteEditedByReviewer
+		}
 	} else {
 		call.Status = store.CallDenied
 		call.Result = errResult(denyText)
@@ -619,8 +636,7 @@ func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.App
 	e.appendEventTx(tx, &schema.Event{
 		Scope: ap.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventApprovalResolved,
-		Data: eventData(approvalData{CallID: ap.CallID, Name: call.Name,
-			Decision: decision, Actor: actor}),
+		Data: eventData(ad),
 	})
 	pending, err := tx.Approvals().PendingForRun(ctx, ap.Scope, run.ID)
 	if err != nil {
@@ -1196,3 +1212,49 @@ func blockText(blocks []schema.Block) string {
 	}
 	return b.String()
 }
+
+// checkEditedInput validates reviewer-edited arguments for a pending
+// approval: canonical JSON, the tool's schema, the definition's policy
+// deny rules and the pre-hooks (a hook deny cannot be approved around).
+func (e *Engine) checkEditedInput(ctx context.Context, scope, callID string, input json.RawMessage) (json.RawMessage, error) {
+	if len(input) > 256<<10 || !json.Valid(input) {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "edited arguments must be valid JSON (≤256 KiB)")
+	}
+	var v any
+	_ = json.Unmarshal(input, &v)
+	canon, _ := json.Marshal(v)
+	var call store.CallRecord
+	var run store.RunRecord
+	if err := e.readTx(ctx, func(tx store.Tx) error {
+		var err error
+		if call, err = tx.Calls().Get(ctx, scope, callID); err != nil {
+			return err
+		}
+		run, err = tx.Runs().Get(ctx, scope, call.RunID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	t, ok := e.tools.Get(call.Name)
+	if !ok {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "tool %q is not registered", call.Name)
+	}
+	spec := t.Spec()
+	if err := tool.Validate(spec, canon); err != nil {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "edited arguments do not match the tool schema: %v", err)
+	}
+	sandboxed := run.Definition.Sandbox != "" && run.Definition.Sandbox != sandbox.ModeNone
+	if policy.Evaluate(run.Definition.Policy, spec, canon, policy.Env{Sandboxed: sandboxed}) == policy.DecisionDeny {
+		return nil, schema.Errorf(schema.CodePolicyDenied, "the edited arguments are denied by the agent's policy")
+	}
+	if hr := e.hooksFor(run.Definition); hr != nil {
+		if out := hr.Pre(ctx, call.Name, canon, run.ID, run.TaskID, e.cfg.Workdir); out.Decision == hooks.DecDeny {
+			return nil, schema.Errorf(schema.CodePolicyDenied, "the edited arguments are blocked by a hook: %s", truncStr(out.Reason, 512))
+		}
+	}
+	return canon, nil
+}
+
+// noteEditedByReviewer marks a call whose arguments a reviewer changed:
+// its result tells the model which arguments actually ran.
+const noteEditedByReviewer = "edited_by_reviewer"

@@ -349,7 +349,9 @@ type CallTx interface {
 	Insert(ctx context.Context, rec *CallRecord) error
 	// Get loads a call; absent calls yield schema.CodeNotFound.
 	Get(ctx context.Context, scope, callID string) (CallRecord, error)
-	// Update writes the record identified by call_id.
+	// Update writes the record identified by call_id (status, attempt,
+	// result, note, input and args hash — input changes only when a
+	// reviewer edits the arguments of a pending approval).
 	Update(ctx context.Context, rec *CallRecord) error
 	// SaveResult persists a call outcome for the given attempt. If the
 	// attempt was already consumed (the record moved past it or already

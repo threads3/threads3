@@ -97,6 +97,9 @@ type Config struct {
 	// DefinitionHooks resolves a per-definition hook runner (see
 	// runtime.Config.DefinitionHooks).
 	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) runtime.HookRunner
+	// Middleware / DefinitionMiddleware: see runtime.Config.
+	Middleware           []runtime.Middleware
+	DefinitionMiddleware func(def agent.Definition) []runtime.Middleware
 	// ModelIO / RecordModelIO: see runtime.Config.
 	ModelIO       *modelio.Store
 	RecordModelIO func(def agent.Definition) bool
@@ -279,18 +282,20 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Tools: reg, Workdir: ws, Logger: cfg.Logger,
 		Blobs:    blob.Open(filepath.Join(stateDir, "blobs")),
 		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots, WorkdirRoots: cfg.WorkdirRoots,
-		Guard:           cfg.Guard,
-		SubAgents:       cfg.SubAgents,
-		SubAgentSource:  cfg.SubAgentSource,
-		Graphs:          cfg.Graphs,
-		GraphSource:     cfg.GraphSource,
-		Funcs:           cfg.Funcs,
-		Remote:          cfg.Remote,
-		DefinitionHooks: cfg.DefinitionHooks,
-		DefaultSandbox:  cfg.DefaultSandbox,
-		ModelIO:         cfg.ModelIO,
-		RecordModelIO:   cfg.RecordModelIO,
-		RequireSandbox:  cfg.RequireSandbox,
+		Guard:                cfg.Guard,
+		SubAgents:            cfg.SubAgents,
+		SubAgentSource:       cfg.SubAgentSource,
+		Graphs:               cfg.Graphs,
+		GraphSource:          cfg.GraphSource,
+		Funcs:                cfg.Funcs,
+		Remote:               cfg.Remote,
+		DefinitionHooks:      cfg.DefinitionHooks,
+		DefaultSandbox:       cfg.DefaultSandbox,
+		ModelIO:              cfg.ModelIO,
+		Middleware:           cfg.Middleware,
+		DefinitionMiddleware: cfg.DefinitionMiddleware,
+		RecordModelIO:        cfg.RecordModelIO,
+		RequireSandbox:       cfg.RequireSandbox,
 	}
 	// OTEL: env-configured OTLP/HTTP exporter (nil when unset).
 	var otelEx *otel.Exporter
