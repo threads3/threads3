@@ -55,8 +55,10 @@ type Middleware interface {
 type ModelCall struct {
 	Scope, TaskID, RunID string
 	// Turn is the 1-based model call of this run being prepared.
-	Turn       int
-	Definition agent.Definition
+	Turn         int
+	Definition   agent.Definition
+	Model        model.Model
+	Capabilities model.Capabilities
 	// Request is the request about to be sent; before_model may edit it.
 	Request *model.Request
 	// State is the run's middleware state (see State).
@@ -103,6 +105,20 @@ func (c *ModelCall) Note(mw, note string) {
 
 // ModelNext sends the (possibly edited) request down the chain.
 type ModelNext func(ctx context.Context, req *model.Request) (*schema.Message, error)
+
+// MiddlewareTools lets a middleware bundle its own tools (Deep Agents
+// style: a capability unit provides tools + system-prompt guidance +
+// request/response hooks together, without requiring the caller to list
+// those tool names on the agent definition).
+type MiddlewareTools interface {
+	Tools() []tool.Tool
+}
+
+// MiddlewarePrompt lets a middleware append capability instructions to
+// the request's system prompt on every model call.
+type MiddlewarePrompt interface {
+	SystemPrompt(c *ModelCall) string
+}
 
 // BeforeAgentHook (before_agent) runs once per run, before its first
 // model call; it may Finish the run.
@@ -199,6 +215,44 @@ func (e *Engine) SetMiddleware(mws []Middleware) {
 	e.mwMu.Unlock()
 }
 
+// toolFor resolves a tool from the engine registry or from the
+// definition's middleware chain (MiddlewareTools).
+func (e *Engine) toolFor(def agent.Definition, name string) (tool.Tool, bool) {
+	if t, ok := e.tools.Get(name); ok {
+		return t, true
+	}
+	for _, m := range e.middlewareFor(def) {
+		if mt, ok := m.(MiddlewareTools); ok {
+			for _, t := range mt.Tools() {
+				if t.Spec().Name == name {
+					return t, true
+				}
+			}
+		}
+	}
+	return nil, false
+}
+
+// middlewareToolDefs returns the ToolDefs contributed by mws.
+func middlewareToolDefs(mws []Middleware, planOnly bool, have map[string]bool) []model.ToolDef {
+	var out []model.ToolDef
+	for _, m := range mws {
+		mt, ok := m.(MiddlewareTools)
+		if !ok {
+			continue
+		}
+		for _, t := range mt.Tools() {
+			s := t.Spec()
+			if have[s.Name] || (planOnly && s.Effect != tool.EffectReadOnly) {
+				continue
+			}
+			have[s.Name] = true
+			out = append(out, model.ToolDef{Name: s.Name, Description: s.Description, InputSchema: s.InputSchema})
+		}
+	}
+	return out
+}
+
 func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
 	e.mwMu.RLock()
 	out := append([]Middleware(nil), e.cfg.Middleware...)
@@ -213,6 +267,17 @@ func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
 // in order, stopping once one finished the run; a failing hook is
 // recorded and skipped (it never fails the run).
 func (e *Engine) beforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTurn bool) {
+	for _, m := range mws {
+		if mp, ok := m.(MiddlewarePrompt); ok && c.Request != nil {
+			if add := mp.SystemPrompt(c); add != "" {
+				if c.Request.System == "" {
+					c.Request.System = add
+				} else {
+					c.Request.System += "\n\n" + add
+				}
+			}
+		}
+	}
 	run := func(hook string, call func(Middleware) (bool, error)) {
 		c.hook = hook
 		for _, m := range mws {

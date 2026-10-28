@@ -506,7 +506,7 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 		return nil // leave dispatching; recovery decides
 	}
 
-	t, _ := e.tools.Get(call.Name)
+	t, _ := e.toolFor(def, call.Name)
 	var res *tool.Result
 	var status, note string
 	switch {
@@ -849,6 +849,8 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 		defs = append(defs, d)
 	}
+	mws := e.middlewareFor(run.Definition)
+	defs = append(defs, middlewareToolDefs(mws, run.Definition.Policy.Mode == policy.ModePlan, toolNames)...)
 	// Structured output: offer the synthetic final-answer tool whose
 	// input schema is the declared output schema.
 	if o := run.Definition.Output; o != nil {
@@ -907,8 +909,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 
 	// Middleware: preparers edit this request (never persisted); wrappers
 	// nest around the whole fallback/retry chain below.
-	mws := e.middlewareFor(run.Definition)
-	mcall := &ModelCall{Scope: scope, TaskID: run.TaskID, RunID: runID, Turn: run.Turn + 1, Definition: run.Definition, Request: req}
+	mcall := &ModelCall{Scope: scope, TaskID: run.TaskID, RunID: runID, Turn: run.Turn + 1, Definition: run.Definition, Model: m, Capabilities: m.Capabilities(), Request: req}
 	if len(mws) > 0 {
 		if usesState(mws) {
 			mcall.State = e.loadState(ctx, scope, run.TaskID, runID)
@@ -1596,7 +1597,7 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 		UpdatedAt: e.now(),
 	}
 	class := ""
-	if t, ok := e.tools.Get(name); ok {
+	if t, ok := e.toolFor(run.Definition, name); ok {
 		spec := t.Spec()
 		call.Effect = spec.Effect
 		call.Idempotent = spec.Idempotent

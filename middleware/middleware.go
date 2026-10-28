@@ -185,9 +185,11 @@ func (r ToolRetry) WrapToolCall(ctx context.Context, c *runtime.ToolCall, next r
 // Trigger tokens: tool results older than the last Keep are replaced by a
 // placeholder. Deterministic in the history, so replays edit alike.
 type ClearToolResults struct {
-	Trigger int      `json:"trigger,omitempty"` // estimated tokens; default 60000
-	Keep    int      `json:"keep,omitempty"`    // newest tool results kept intact; default 3
-	Exclude []string `json:"exclude,omitempty"` // tool names/globs never cleared
+	Trigger         int      `json:"trigger,omitempty"`          // estimated tokens; default 60000
+	TriggerFraction float64  `json:"trigger_fraction,omitempty"` // 0..1 of model MaxContext
+	Keep            int      `json:"keep,omitempty"`             // newest tool results kept intact; default 3
+	PreviewLines    int      `json:"preview_lines,omitempty"`    // head+tail lines kept with line numbers; 0 = placeholder only
+	Exclude         []string `json:"exclude,omitempty"`          // tool names/globs never cleared
 }
 
 func (ClearToolResults) Name() string { return "clear_tool_results" }
@@ -209,6 +211,9 @@ func estTokens(req *model.Request) int {
 
 func (cl ClearToolResults) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
 	trigger, keep := cl.Trigger, cl.Keep
+	if cl.TriggerFraction > 0 && c.Capabilities.MaxContext > 0 {
+		trigger = int(float64(c.Capabilities.MaxContext) * cl.TriggerFraction)
+	}
 	if trigger <= 0 {
 		trigger = 60000
 	}
@@ -241,14 +246,18 @@ func (cl ClearToolResults) BeforeModel(ctx context.Context, c *runtime.ModelCall
 	copied := map[int]bool{}
 	for _, p := range results[:len(results)-keep] {
 		b := msgs[p.m].Content[p.b]
-		if excluded(cl.Exclude, names[b.ToolCallID]) || (len(b.Content) == 1 && b.Content[0].Text == clearedNote) {
+		if excluded(cl.Exclude, names[b.ToolCallID]) || (len(b.Content) == 1 && (b.Content[0].Text == clearedNote || strings.HasPrefix(b.Content[0].Text, "[earlier tool output condensed"))) {
 			continue
 		}
 		if !copied[p.m] { // copy-on-write: the stored history must not change
 			msgs[p.m].Content = append([]schema.Block(nil), msgs[p.m].Content...)
 			copied[p.m] = true
 		}
-		b.Content = []schema.Block{{Type: schema.BlockText, Text: clearedNote}}
+		repl := clearedNote
+		if cl.PreviewLines > 0 && len(b.Content) > 0 {
+			repl = headTailPreview(b.Content[0].Text, cl.PreviewLines)
+		}
+		b.Content = []schema.Block{{Type: schema.BlockText, Text: repl}}
 		msgs[p.m].Content[p.b] = b
 		cleared++
 	}

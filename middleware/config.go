@@ -19,15 +19,19 @@ import (
 // selection → context editing (preparers), then limit → retry (tool
 // wrappers: a blocked call is never retried).
 type Config struct {
-	ToolLimit        *ToolLimit        `json:"tool_limit,omitempty"`
-	ToolRetry        *ToolRetry        `json:"tool_retry,omitempty"`
-	ClearToolResults *ClearToolResults `json:"clear_tool_results,omitempty"`
-	ToolSelector     *SelectorConfig   `json:"tool_selector,omitempty"`
-	ModelLimit       *ModelLimit       `json:"model_limit,omitempty"`
-	KeywordReply     *KeywordReply     `json:"keyword_reply,omitempty"`
-	ReplyRedact      *ReplyRedact      `json:"reply_redact,omitempty"`
-	ReplyCheck       *ReplyCheck       `json:"reply_check,omitempty"`
-	RunNotify        *NotifyConfig     `json:"run_notify,omitempty"`
+	ToolLimit          *ToolLimit          `json:"tool_limit,omitempty"`
+	ToolRetry          *ToolRetry          `json:"tool_retry,omitempty"`
+	ClearToolResults   *ClearToolResults   `json:"clear_tool_results,omitempty"`
+	ToolSelector       *SelectorConfig     `json:"tool_selector,omitempty"`
+	ModelLimit         *ModelLimit         `json:"model_limit,omitempty"`
+	KeywordReply       *KeywordReply       `json:"keyword_reply,omitempty"`
+	ReplyRedact        *ReplyRedact        `json:"reply_redact,omitempty"`
+	ReplyCheck         *ReplyCheck         `json:"reply_check,omitempty"`
+	Rubric             *RubricConfig       `json:"rubric,omitempty"`
+	TruncateArgs       *TruncateArgs       `json:"truncate_args,omitempty"`
+	CompactTool        *CompactTool        `json:"compact_tool,omitempty"`
+	UnsupportedContent *UnsupportedContent `json:"unsupported_content,omitempty"`
+	RunNotify          *NotifyConfig       `json:"run_notify,omitempty"`
 }
 
 // NotifyConfig configures RunNotify (delivery comes from BuildEnv.Notify).
@@ -118,6 +122,12 @@ func (c Config) Validate() error {
 		if cl.Trigger != 0 && (cl.Trigger < 2000 || cl.Trigger > 2000000) {
 			return fmt.Errorf("清理旧工具输出：触发阈值需在 2000–2000000 token 之间")
 		}
+		if cl.TriggerFraction < 0 || cl.TriggerFraction > 1 {
+			return fmt.Errorf("清理旧工具输出：上下文比例需在 0–1 之间")
+		}
+		if cl.PreviewLines < 0 || cl.PreviewLines > 50 {
+			return fmt.Errorf("清理旧工具输出：首尾预览行数需在 0–50 之间")
+		}
 		if cl.Keep < 0 || cl.Keep > 100 {
 			return fmt.Errorf("清理旧工具输出：保留条数需在 0–100 之间")
 		}
@@ -175,6 +185,36 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if r := c.Rubric; r != nil {
+		if len(r.Criteria) == 0 || len(r.Criteria) > 10 {
+			return fmt.Errorf("AI 评分自检：需要 1–10 条评分标准")
+		}
+		for _, cr := range r.Criteria {
+			if strings.TrimSpace(cr) == "" || len([]rune(cr)) > 500 {
+				return fmt.Errorf("AI 评分自检：每条标准不能为空且不超过 500 字")
+			}
+		}
+		if r.MaxIterations < 0 || r.MaxIterations > 5 {
+			return fmt.Errorf("AI 评分自检：最多修订次数需在 0–5 之间")
+		}
+		if len(r.Model) > 128 || strings.ContainsAny(r.Model, " \t\n") {
+			return fmt.Errorf("AI 评分自检：评分模型名不合法")
+		}
+	}
+	if ta := c.TruncateArgs; ta != nil {
+		if ta.Trigger != 0 && (ta.Trigger < 2000 || ta.Trigger > 2000000) {
+			return fmt.Errorf("旧工具入参裁剪：触发阈值需在 2000–2000000 token 之间")
+		}
+		if ta.TriggerFraction < 0 || ta.TriggerFraction > 1 {
+			return fmt.Errorf("旧工具入参裁剪：上下文比例需在 0–1 之间")
+		}
+		if ta.Keep < 0 || ta.Keep > 100 {
+			return fmt.Errorf("旧工具入参裁剪：保留消息数需在 0–100 之间")
+		}
+		if ta.MaxChars != 0 && (ta.MaxChars < 100 || ta.MaxChars > 50000) {
+			return fmt.Errorf("旧工具入参裁剪：参数最大字符数需在 100–50000 之间")
+		}
+	}
 	if n := c.RunNotify; n != nil {
 		u, err := url.Parse(n.URL)
 		if n.URL == "" || len(n.URL) > 2048 || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
@@ -198,7 +238,8 @@ func (c Config) Validate() error {
 // Empty reports a config that builds nothing.
 func (c Config) Empty() bool {
 	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
-		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.RunNotify == nil
+		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.Rubric == nil &&
+		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil
 }
 
 // Build returns the middleware chain in its fixed order.
@@ -211,13 +252,22 @@ func (c Config) Build(env BuildEnv) []runtime.Middleware {
 	if l := c.ModelLimit; l != nil && l.PerTask > 0 {
 		out = append(out, *l) // first: an exhausted budget skips everything else
 	}
+	if ct := c.CompactTool; ct != nil {
+		out = append(out, *ct)
+	}
 	if s := c.ToolSelector; s != nil && resolveModel != nil {
 		if m, err := resolveModel(s.Model); err == nil && m != nil {
 			out = append(out, NewToolSelector(m, s.Threshold, s.Max, s.Always))
 		}
 	}
+	if ta := c.TruncateArgs; ta != nil {
+		out = append(out, *ta)
+	}
 	if cl := c.ClearToolResults; cl != nil {
 		out = append(out, *cl)
+	}
+	if uc := c.UnsupportedContent; uc != nil && uc.Enabled {
+		out = append(out, *uc)
 	}
 	if l := c.ToolLimit; l != nil && (len(l.PerRun) > 0 || len(l.PerTask) > 0) {
 		out = append(out, *l)
@@ -227,6 +277,13 @@ func (c Config) Build(env BuildEnv) []runtime.Middleware {
 	}
 	// after_model runs last to first: redaction (later in the list) runs
 	// before the check sees the reply
+	if rb := c.Rubric; rb != nil && len(rb.Criteria) > 0 {
+		var gm model.Model
+		if resolveModel != nil && rb.Model != "" {
+			gm, _ = resolveModel(rb.Model)
+		}
+		out = append(out, &Rubric{Criteria: rb.Criteria, Grader: gm, MaxIterations: rb.MaxIterations})
+	}
 	if r := c.ReplyCheck; r != nil && len(r.Rules) > 0 {
 		out = append(out, *r)
 	}

@@ -468,3 +468,104 @@ func TestReplyCheckSendsTheReplyBack(t *testing.T) {
 		t.Fatalf("result %q calls %d", rv2.Record.Result, len(v2.fm.Requests()))
 	}
 }
+
+func TestRubricGraderIteratesUntilSatisfied(t *testing.T) {
+	grader := fake.New(fake.Config{Steps: []fake.Step{
+		text(`{"result":"needs_revision","explanation":"missing source","criteria":[{"name":"标注数据来源","passed":false,"gap":"未注明数据出处"}]}`),
+		text(`{"result":"satisfied","explanation":"ok","criteria":[{"name":"标注数据来源","passed":true}]}`),
+	}})
+	rb := &middleware.Rubric{Criteria: []string{"标注数据来源"}, Grader: grader}
+	v := newEnv(t, []runtime.Middleware{rb}, nil, text("GDP 增长 5%"), text("GDP 增长 5%（来源：统计局 2025 公报）"))
+	rv := v.run(t)
+	if !strings.Contains(rv.Record.Result, "统计局") || len(v.fm.Requests()) != 2 {
+		t.Fatalf("result %q model calls %d", rv.Record.Result, len(v.fm.Requests()))
+	}
+	second := v.fm.Requests()[1].Messages
+	if last := second[len(second)-1].Content[0].Text; !strings.Contains(last, "未注明数据出处") {
+		t.Fatalf("expected gap feedback in retry request, got %q", last)
+	}
+}
+
+func TestTruncateArgsAndHeadTailPreview(t *testing.T) {
+	var runs atomic.Int32
+	write := tool.Func(tool.Spec{Name: "write", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			runs.Add(1)
+			var lines []string
+			for i := 1; i <= 20; i++ {
+				lines = append(lines, "line-"+string(rune('A'+i-1))+"-"+strings.Repeat("y", 400))
+			}
+			return tool.TextResult(strings.Join(lines, "\n"), false), nil
+		})
+	bigArg := `{"content":"` + strings.Repeat("Z", 3000) + `"}`
+	mws := []runtime.Middleware{
+		middleware.TruncateArgs{Trigger: 500, Keep: 2, MaxChars: 200},
+		middleware.ClearToolResults{Trigger: 500, Keep: 1, PreviewLines: 2},
+	}
+	v := newEnv(t, mws, []tool.Tool{write},
+		toolUse("c1", "write", bigArg),
+		toolUse("c2", "write", `{}`),
+		text("done"))
+	v.run(t, "write")
+	reqs := v.fm.Requests()
+	last := reqs[len(reqs)-1]
+	var sawTruncArg, sawPreview bool
+	for _, m := range last.Messages {
+		for _, b := range m.Content {
+			if b.Type == schema.BlockToolUse && strings.Contains(string(b.Input), "truncated to save context") {
+				sawTruncArg = true
+			}
+			if b.Type == schema.BlockToolResult && len(b.Content) > 0 && strings.Contains(b.Content[0].Text, "lines omitted") && strings.Contains(b.Content[0].Text, "line-A") && strings.Contains(b.Content[0].Text, "line-T") {
+				sawPreview = true
+			}
+		}
+	}
+	if !sawTruncArg || !sawPreview {
+		t.Fatalf("sawTruncArg=%v sawPreview=%v", sawTruncArg, sawPreview)
+	}
+}
+
+func TestCompactToolBundlesToolPromptAndFoldsHistory(t *testing.T) {
+	v := newEnv(t, []runtime.Middleware{middleware.CompactTool{}}, nil,
+		toolUse("c1", "compact_conversation", `{"summary":"phase 1 complete: created foo.go"}`),
+		text("all done"))
+	// Note: we do NOT pass "compact_conversation" in def.Tools — MiddlewareTools provides it automatically!
+	rv := v.run(t)
+	if rv.Record.Result != "all done" || len(v.fm.Requests()) != 2 {
+		t.Fatalf("result=%q reqs=%d", rv.Record.Result, len(v.fm.Requests()))
+	}
+	if !strings.Contains(v.fm.Requests()[0].System, "compact_conversation") {
+		t.Fatalf("SystemPrompt not injected: %q", v.fm.Requests()[0].System)
+	}
+	second := v.fm.Requests()[1].Messages
+	if len(second) != 1 || !strings.Contains(second[0].Content[0].Text, "<conversation_summary>\nphase 1 complete: created foo.go\n</conversation_summary>") {
+		t.Fatalf("expected folded summary in second request, got %+v", second)
+	}
+}
+
+func TestUnsupportedContentReplacesImagesForTextOnlyModel(t *testing.T) {
+	v := newEnv(t, []runtime.Middleware{middleware.UnsupportedContent{Enabled: true}}, nil, text("ok"))
+	def := agent.Definition{Name: "a", Instructions: "SYS", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}}
+	ref, err := v.e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: def,
+		Input: []schema.Block{
+			{Type: schema.BlockText, Text: "describe"},
+			{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv, err := v.e.WaitTerminal(context.Background(), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := v.fm.Requests()[0].Messages[0].Content
+	if sent[1].Type != schema.BlockText || !strings.Contains(sent[1].Text, "图片已省略") {
+		t.Fatalf("expected image replaced in request, got %+v", sent)
+	}
+	// Stored history keeps the original image block intact
+	if rv.Messages[0].Message.Content[1].Type != schema.BlockImage {
+		t.Fatalf("stored history mutated: %+v", rv.Messages[0].Message.Content)
+	}
+}
