@@ -20,6 +20,7 @@ type Config struct {
 	ToolRetry        *ToolRetry        `json:"tool_retry,omitempty"`
 	ClearToolResults *ClearToolResults `json:"clear_tool_results,omitempty"`
 	ToolSelector     *SelectorConfig   `json:"tool_selector,omitempty"`
+	ModelLimit       *ModelLimit       `json:"model_limit,omitempty"`
 }
 
 // SelectorConfig configures ToolSelector; Model names an engine model
@@ -103,6 +104,14 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
+	if l := c.ModelLimit; l != nil {
+		if l.PerTask < 1 || l.PerTask > 100000 {
+			return fmt.Errorf("模型调用上限：每个会话需在 1–100000 次之间")
+		}
+		if len([]rune(l.Message)) > 500 {
+			return fmt.Errorf("模型调用上限：提示语不超过 500 字")
+		}
+	}
 	if s := c.ToolSelector; s != nil {
 		if s.Threshold < 0 || s.Threshold > 500 || s.Max < 0 || s.Max > 100 {
 			return fmt.Errorf("智能选工具：阈值需在 0–500、保留数需在 0–100 之间")
@@ -119,7 +128,7 @@ func (c Config) Validate() error {
 
 // Empty reports a config that builds nothing.
 func (c Config) Empty() bool {
-	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil
+	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil
 }
 
 // Build returns the middleware chain. resolveModel maps a model name
@@ -127,6 +136,9 @@ func (c Config) Empty() bool {
 // disables the selector.
 func (c Config) Build(resolveModel func(name string) (model.Model, error)) []runtime.Middleware {
 	var out []runtime.Middleware
+	if l := c.ModelLimit; l != nil && l.PerTask > 0 {
+		out = append(out, *l) // first: an exhausted budget skips everything else
+	}
 	if s := c.ToolSelector; s != nil && resolveModel != nil {
 		if m, err := resolveModel(s.Model); err == nil && m != nil {
 			out = append(out, NewToolSelector(m, s.Threshold, s.Max, s.Always))

@@ -436,3 +436,34 @@ func outputName(c *runtime.ModelCall) string {
 	}
 	return agent.OutputName
 }
+
+// ——— ModelLimit ———
+
+// ModelLimit caps model calls per conversation (task): once PerTask calls
+// were made, the next turn ends the run with Message instead of calling
+// the model. The count lives in the durable middleware state, so it
+// survives restarts and spans the conversation's runs.
+type ModelLimit struct {
+	PerTask int    `json:"per_task"`
+	Message string `json:"message,omitempty"`
+}
+
+func (ModelLimit) Name() string { return "model_limit" }
+func (ModelLimit) UsesState()   {}
+
+func (l ModelLimit) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+	if l.PerTask <= 0 {
+		return nil
+	}
+	var n int
+	c.State.Get(l.Name(), "calls", &n)
+	if n >= l.PerTask {
+		msg := l.Message
+		if msg == "" {
+			msg = fmt.Sprintf("本次会话的模型调用次数已达上限（%d 次），请开启新会话继续。", l.PerTask)
+		}
+		c.Finish(l.Name(), msg)
+		return nil
+	}
+	return c.State.Set(l.Name(), "calls", n+1)
+}
