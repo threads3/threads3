@@ -834,6 +834,9 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	toolNames := map[string]bool{}
 	for _, n := range run.Definition.Tools {
 		toolNames[n] = true
+		if n == "task" {
+			toolNames["task_output"] = true
+		}
 	}
 	var defs []model.ToolDef
 	for _, d := range e.tools.Defs() {
@@ -1214,6 +1217,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 		var outFinal json.RawMessage // canonical JSON of a valid final answer
 		finalSeen := false
+		mutatedPaths := map[string]bool{}
 		for _, b := range msg.Content {
 			if b.Type == schema.BlockText {
 				lastText.WriteString(b.Text)
@@ -1249,6 +1253,15 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			var hk hooks.PreOutcome
 			if idx < len(hookVerdicts) {
 				hk = hookVerdicts[idx]
+			}
+			if p := fileMutationPath(b.ToolName, b.Input); p != "" {
+				if mutatedPaths[p] && hk.Decision != hooks.DecDeny {
+					hk = hooks.PreOutcome{
+						Decision: hooks.DecDeny,
+						Reason:   fmt.Sprintf("parallel file mutations to the same path (%s) in one turn are not allowed; wait for the first edit to complete, then make the next change", p),
+					}
+				}
+				mutatedPaths[p] = true
 			}
 			call, callAsk, err := e.proposeCallTx(ctx, tx, &run,
 				b.ToolCallID, b.ToolName, b.Input, turn, idx, hk)
@@ -1910,4 +1923,17 @@ func validateOutputSpecSchema(o *agent.OutputSpec) error {
 		}
 	}
 	return nil
+}
+
+func fileMutationPath(toolName string, input json.RawMessage) string {
+	if toolName != "write_file" && toolName != "edit_file" {
+		return ""
+	}
+	var in struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(input, &in) != nil || strings.TrimSpace(in.Path) == "" {
+		return ""
+	}
+	return filepath.Clean(strings.TrimSpace(in.Path))
 }

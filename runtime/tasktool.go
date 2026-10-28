@@ -46,16 +46,22 @@ func (e *Engine) taskTool() tool.Tool {
 				"prompt":{"type":"string",
 					"description":"Complete instructions for the sub-agent"},
 				"agent":{"type":"string",
-					"description":"Sub-agent name; \"general\" when omitted"}
+					"description":"Sub-agent name; \"general\" when omitted"},
+				"mode":{"type":"string","enum":["isolated","fork"],
+					"description":"isolated (default) sends only prompt; fork copies this conversation's active context snapshot into the sub-agent"},
+				"run_in_background":{"type":"boolean",
+					"description":"Start the sub-agent in the background and return its run_id immediately; check, wait on, or message it with task_output"}
 			},
 			"required":["description","prompt"],
 			"additionalProperties":false
 		}`),
 	}, func(ctx context.Context, c tool.Call) (tool.Result, error) {
 		var a struct {
-			Description string `json:"description"`
-			Prompt      string `json:"prompt"`
-			Agent       string `json:"agent"`
+			Description     string `json:"description"`
+			Prompt          string `json:"prompt"`
+			Agent           string `json:"agent"`
+			Mode            string `json:"mode"`
+			RunInBackground bool   `json:"run_in_background"`
 		}
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
@@ -94,6 +100,13 @@ func (e *Engine) taskTool() tool.Tool {
 			return tool.TextResult(err.Error(), true), nil
 		}
 
+		inputBlocks := TextInput(a.Prompt)
+		if a.Mode == "fork" {
+			if ctxSnap := e.forkContextBlock(c.Scope, c.RunID); ctxSnap != "" {
+				inputBlocks = append([]schema.Block{{Type: schema.BlockText, Text: ctxSnap}}, inputBlocks...)
+			}
+		}
+
 		// Deterministic child identity for idempotent re-dispatch.
 		sum := sha256.Sum256([]byte(c.CallID))
 		taskID := "task_" + hex.EncodeToString(sum[:])[:16]
@@ -102,7 +115,7 @@ func (e *Engine) taskTool() tool.Tool {
 				RequestID:    "task:" + c.CallID,
 				TaskID:       taskID,
 				Definition:   child,
-				Input:        TextInput(a.Prompt),
+				Input:        inputBlocks,
 				ParentRunID:  c.RunID,
 				ParentCallID: c.CallID,
 			})
@@ -117,6 +130,11 @@ func (e *Engine) taskTool() tool.Tool {
 			})
 		}
 		e.notify()
+		if a.RunInBackground {
+			return tool.TextResult(fmt.Sprintf(
+				"sub-agent started in background (run_id: %s, task_id: %s) — call task_output with run_id %q to check status, wait for completion, or send a follow-up message.",
+				ref.RunID, ref.TaskID, ref.RunID), false), nil
+		}
 
 		view, err := e.WaitTerminal(WithScope(ctx, c.Scope), ref.RunID)
 		if err != nil {
@@ -306,4 +324,119 @@ func intersect(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+// forkContextBlock renders a snapshot of the parent run's active conversation
+// history so a mode:"fork" sub-agent inherits the parent's context.
+func (e *Engine) forkContextBlock(scope, runID string) string {
+	var run store.RunRecord
+	var msgs []store.MessageRecord
+	if err := e.readTx(context.Background(), func(tx store.Tx) error {
+		var err error
+		if run, err = tx.Runs().Get(context.Background(), scope, runID); err != nil {
+			return err
+		}
+		msgs, err = tx.Messages().List(context.Background(), scope, runID)
+		return err
+	}); err != nil {
+		return ""
+	}
+	var active []schema.Message
+	for _, mr := range msgs {
+		if mr.Seq >= run.ContextStartSeq {
+			active = append(active, mr.Message)
+		}
+	}
+	if len(active) == 0 {
+		return ""
+	}
+	body := renderCompactedTranscript(active)
+	if len(body) > 32*1024 {
+		body = body[len(body)-32*1024:]
+	}
+	return "<forked_context>\n" + strings.TrimSpace(body) + "\n</forked_context>"
+}
+
+// taskOutputTool checks on, awaits, or sends a follow-up message to a
+// sub-agent spawned by the current run (Deep Agents async_subagents).
+func (e *Engine) taskOutputTool() tool.Tool {
+	return tool.Func(tool.Spec{
+		Name: "task_output", Version: "1",
+		Effect:      tool.EffectReadOnly,
+		Idempotent:  true,
+		Timeout:     tool.NoTimeout,
+		Description: "Check status, wait for completion, or send a follow-up message to a background sub-agent started with task(run_in_background=true).",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"run_id":{"type":"string","description":"The sub-agent run_id returned by task"},
+				"wait":{"type":"boolean","description":"Wait until the sub-agent finishes before returning"},
+				"message":{"type":"string","description":"Optional follow-up instruction to steer or continue the sub-agent"}
+			},
+			"required":["run_id"],
+			"additionalProperties":false
+		}`),
+	}, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		var a struct {
+			RunID   string `json:"run_id"`
+			Wait    bool   `json:"wait"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(c.Input, &a); err != nil || strings.TrimSpace(a.RunID) == "" {
+			return tool.TextResult("run_id is required", true), nil
+		}
+		sctx := WithScope(ctx, c.Scope)
+		targetRunID := strings.TrimSpace(a.RunID)
+		if targetRunID == "latest" || strings.HasPrefix(targetRunID, "task_") {
+			parentView, perr := e.Get(sctx, c.RunID)
+			if perr == nil && len(parentView.Children) > 0 {
+				targetRunID = parentView.Children[len(parentView.Children)-1].RunID
+			}
+		}
+		view, err := e.Get(sctx, targetRunID)
+		if err != nil {
+			return tool.TextResult("sub-agent not found: "+err.Error(), true), nil
+		}
+		if view.Record.ParentRunID != c.RunID {
+			return tool.TextResult("sub-agent does not belong to this run", true), nil
+		}
+		if msg := strings.TrimSpace(a.Message); msg != "" {
+			if !store.TerminalRun(view.Record.Status) {
+				_ = e.Steer(sctx, SteerInput{RunID: a.RunID, Content: TextInput(msg)})
+			} else {
+				ref, serr := e.Submit(sctx, SubmitRequest{
+					TaskID:      view.Record.TaskID,
+					Definition:  view.Record.Definition,
+					Input:       TextInput(msg),
+					ParentRunID: c.RunID,
+				})
+				if serr != nil {
+					return tool.TextResult("follow-up failed: "+serr.Error(), true), nil
+				}
+				targetRunID = ref.RunID
+			}
+		}
+		if a.Wait {
+			view, err = e.WaitTerminal(sctx, targetRunID)
+			if err != nil {
+				return tool.TextResult("waiting for sub-agent: "+err.Error(), true), nil
+			}
+		} else {
+			view, err = e.Get(sctx, targetRunID)
+			if err != nil {
+				return tool.TextResult("get sub-agent: "+err.Error(), true), nil
+			}
+		}
+		if !store.TerminalRun(view.Record.Status) {
+			return tool.TextResult(fmt.Sprintf("sub-agent %s is %s (turns: %d)", targetRunID, view.Record.Status, view.Record.Turn), false), nil
+		}
+		if view.Record.Status != store.RunSucceeded {
+			errMsg := "sub-agent ended with status " + view.Record.Status
+			if view.Record.Error != nil {
+				errMsg += ": " + view.Record.Error.Message
+			}
+			return tool.TextResult(errMsg, true), nil
+		}
+		return tool.TextResult(view.Record.Result, false), nil
+	})
 }
