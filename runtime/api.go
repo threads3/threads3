@@ -1273,7 +1273,7 @@ func (e *Engine) checkEditedInput(ctx context.Context, scope, callID string, inp
 	}); err != nil {
 		return nil, err
 	}
-	t, ok := e.tools.Get(call.Name)
+	t, ok := e.toolFor(run.Definition, call.Name)
 	if !ok {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "tool %q is not registered", call.Name)
 	}
