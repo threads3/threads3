@@ -1,0 +1,263 @@
+package middleware_test
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/integrations/store/sqlite"
+	"github.com/threads3/framework/middleware"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+)
+
+func toolUse(id, name, input string) fake.Step {
+	return fake.Step{Message: &schema.Message{ID: "m-" + id, Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+}
+
+func text(s string) fake.Step {
+	return fake.Step{Message: &schema.Message{ID: "m-" + s, Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
+}
+
+type env struct {
+	e  *runtime.Engine
+	fm *fake.Model
+}
+
+func newEnv(t *testing.T, mws []runtime.Middleware, tools []tool.Tool, steps ...fake.Step) env {
+	t.Helper()
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	reg := tool.NewRegistry()
+	for _, tl := range tools {
+		if err := reg.Register(tl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fm := fake.New(fake.Config{Steps: steps})
+	e, err := runtime.New(context.Background(), runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
+		Tools: reg, Workdir: t.TempDir(), Middleware: mws, Retry: model.RetryConfig{MaxAttempts: 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return env{e, fm}
+}
+
+func (v env) run(t *testing.T, tools ...string) runtime.RunView {
+	t.Helper()
+	ref, err := v.e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Instructions: "SYS", Model: "fake",
+		Tools: tools, Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rv, err := v.e.WaitTerminal(ctx, ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rv
+}
+
+func callText(c store.CallRecord) string {
+	if c.Result == nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, bl := range c.Result.Content {
+		b.WriteString(bl.Text)
+	}
+	return b.String()
+}
+
+func notes(t *testing.T, e *runtime.Engine, runID string) []string {
+	evs, _ := e.ReadEvents(context.Background(), runID, 0, 500)
+	var out []string
+	for _, ev := range evs {
+		if ev.Type == schema.EventMiddlewareApplied {
+			out = append(out, string(ev.Data))
+		}
+	}
+	return out
+}
+
+func counter(name string, effect tool.Effect, runs *atomic.Int32, fail func(n int32) bool) tool.Tool {
+	return tool.Func(tool.Spec{Name: name, Version: "1", Effect: effect, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			n := runs.Add(1)
+			if fail != nil && fail(n) {
+				return tool.TextResult("upstream timed out", true), nil
+			}
+			return tool.TextResult("ok "+name, false), nil
+		})
+}
+
+func TestToolLimitBlocksOverTheLimitWithoutExecuting(t *testing.T) {
+	var runs atomic.Int32
+	v := newEnv(t, []runtime.Middleware{middleware.ToolLimit{PerRun: map[string]int{"search": 2}}},
+		[]tool.Tool{counter("search", tool.EffectReadOnly, &runs, nil)},
+		toolUse("c1", "search", `{}`), toolUse("c2", "search", `{}`), toolUse("c3", "search", `{}`), text("done"))
+	rv := v.run(t, "search")
+	if runs.Load() != 2 || len(rv.Calls) != 3 || !strings.Contains(callText(rv.Calls[2]), "at most 2 times in this run") || !rv.Calls[2].Result.IsError {
+		t.Fatalf("runs=%d calls=%+v", runs.Load(), rv.Calls)
+	}
+	if n := notes(t, v.e, rv.Record.ID); len(n) != 1 || !strings.Contains(n[0], `"middleware":"tool_limit"`) {
+		t.Fatalf("notes %v", n)
+	}
+}
+
+func TestToolLimitPerTaskAndGlobs(t *testing.T) {
+	var a, b atomic.Int32
+	v := newEnv(t, []runtime.Middleware{middleware.ToolLimit{PerTask: map[string]int{"api__*": 1, "*": 5}}},
+		[]tool.Tool{counter("api__x", tool.EffectReadOnly, &a, nil), counter("api__y", tool.EffectReadOnly, &b, nil)},
+		toolUse("c1", "api__x", `{}`), toolUse("c2", "api__y", `{}`), text("done"))
+	v.run(t, "api__x", "api__y")
+	if a.Load() != 1 || b.Load() != 0 {
+		t.Fatalf("glob limit shared across matching tools: x=%d y=%d", a.Load(), b.Load())
+	}
+}
+
+func TestToolRetryRetriesTransientReadOnlyFailures(t *testing.T) {
+	var runs, writes atomic.Int32
+	v := newEnv(t, []runtime.Middleware{middleware.ToolLimit{PerRun: map[string]int{"*": 100}}, middleware.ToolRetry{Backoff: time.Millisecond}},
+		[]tool.Tool{counter("fetch", tool.EffectReadOnly, &runs, func(n int32) bool { return n < 3 }),
+			counter("send", tool.EffectExternalWrite, &writes, func(int32) bool { return true })},
+		toolUse("c1", "fetch", `{}`), toolUse("c2", "send", `{}`), text("done"))
+	rv := v.run(t, "fetch", "send")
+	if runs.Load() != 3 || rv.Calls[0].Result.IsError || callText(rv.Calls[0]) != "ok fetch" {
+		t.Fatalf("fetch runs=%d %+v", runs.Load(), rv.Calls[0])
+	}
+	if writes.Load() != 1 {
+		t.Fatalf("a write must never be retried implicitly (ran %d)", writes.Load())
+	}
+	if n := notes(t, v.e, rv.Record.ID); len(n) != 1 || !strings.Contains(n[0], "retried 2 time(s)") {
+		t.Fatalf("notes %v", n)
+	}
+}
+
+func TestClearToolResultsEditsTheRequestNotTheHistory(t *testing.T) {
+	var runs atomic.Int32
+	big := tool.Func(tool.Spec{Name: "dump", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			runs.Add(1)
+			return tool.TextResult(strings.Repeat("x", 12000), false), nil
+		})
+	v := newEnv(t, []runtime.Middleware{middleware.ClearToolResults{Trigger: 2000, Keep: 1}}, []tool.Tool{big},
+		toolUse("c1", "dump", `{}`), toolUse("c2", "dump", `{}`), toolUse("c3", "dump", `{}`), text("done"))
+	rv := v.run(t, "dump")
+	reqs := v.fm.Requests()
+	last := reqs[len(reqs)-1]
+	var cleared, kept int
+	for _, m := range last.Messages {
+		for _, b := range m.Content {
+			if b.Type == schema.BlockToolResult {
+				if strings.Contains(b.Content[0].Text, "earlier tool output cleared") {
+					cleared++
+				} else {
+					kept++
+				}
+			}
+		}
+	}
+	if cleared != 2 || kept != 1 {
+		t.Fatalf("cleared=%d kept=%d", cleared, kept)
+	}
+	for _, c := range rv.Calls {
+		if len(callText(c)) != 12000 && !strings.HasPrefix(callText(c), "blob:") && c.Result.Content[0].Text == "" {
+			t.Fatalf("stored result changed: %q", callText(c)[:40])
+		}
+	}
+	msgs := rv.Messages
+	for _, m := range msgs {
+		for _, b := range m.Message.Content {
+			if b.Type == schema.BlockToolResult && len(b.Content) > 0 && strings.Contains(b.Content[0].Text, "earlier tool output cleared") {
+				t.Fatal("the stored history must keep every tool result")
+			}
+		}
+	}
+}
+
+// order: preparers first→last, model wrappers nest (first = outermost), and a
+// wrapper may swap the request it passes down.
+type trace struct {
+	name string
+	log  *[]string
+}
+
+func (t trace) Name() string { return t.name }
+func (t trace) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+	*t.log = append(*t.log, "prepare:"+t.name)
+	c.Request.System += "|" + t.name
+	return nil
+}
+func (t trace) WrapModel(ctx context.Context, c *runtime.ModelCall, next runtime.ModelNext) (*schema.Message, error) {
+	*t.log = append(*t.log, "enter:"+t.name)
+	m, err := next(ctx, c.Request)
+	*t.log = append(*t.log, "exit:"+t.name)
+	return m, err
+}
+
+func TestOrderingAndDynamicPrompt(t *testing.T) {
+	var log []string
+	dp := middleware.DynamicPrompt{Func: func(c *runtime.ModelCall) string { return "TURN " + string(rune('0'+c.Turn)) }}
+	v := newEnv(t, []runtime.Middleware{trace{"a", &log}, trace{"b", &log}, dp}, nil, text("hi"))
+	v.run(t)
+	want := "prepare:a prepare:b enter:a enter:b exit:b exit:a"
+	if strings.Join(log, " ") != want {
+		t.Fatalf("order %v", log)
+	}
+	if sys := v.fm.Requests()[0].System; !strings.HasSuffix(sys, "|a|b\n\nTURN 1") || !strings.HasPrefix(sys, "SYS") {
+		t.Fatalf("system %q", sys)
+	}
+}
+
+func TestToolSelectorKeepsRelevantTools(t *testing.T) {
+	var tools []tool.Tool
+	var names []string
+	var runs atomic.Int32
+	for _, n := range []string{"weather", "calendar", "email", "crm", "search", "files"} {
+		tools = append(tools, counter(n, tool.EffectReadOnly, &runs, nil))
+		names = append(names, n)
+	}
+	sel := fake.New(fake.Config{Steps: []fake.Step{text(`["weather","calendar"]`)}})
+	v := newEnv(t, []runtime.Middleware{middleware.NewToolSelector(sel, 3, 2, []string{"files"})}, tools, text("sunny"))
+	rv := v.run(t, names...)
+	var got []string
+	for _, td := range v.fm.Requests()[0].Tools {
+		got = append(got, td.Name)
+	}
+	if strings.Join(got, ",") != "calendar,files,weather" {
+		t.Fatalf("tools %v", got)
+	}
+	if n := notes(t, v.e, rv.Record.ID); len(n) != 1 || !strings.Contains(n[0], "kept 3 of 6 tools") {
+		t.Fatalf("notes %v", n)
+	}
+}
+
+func TestConfigParseValidateBuild(t *testing.T) {
+	c, err := middleware.Parse([]byte(`{"tool_limit":{"per_run":{"web_fetch":5}},"tool_retry":{"max_retries":2},"clear_tool_results":{"trigger":50000,"keep":3}}`))
+	if err != nil || len(c.Build(nil)) != 3 {
+		t.Fatalf("%v %d", err, len(c.Build(nil)))
+	}
+	for _, bad := range []string{`{"x":1}`, `{"tool_limit":{"per_run":{"a":0}}}`, `{"tool_retry":{"max_retries":9}}`, `{"clear_tool_results":{"trigger":10}}`, `{"tool_limit":{"per_run":{"[":1}}}`} {
+		if _, err := middleware.Parse([]byte(bad)); err == nil {
+			t.Fatalf("%s accepted", bad)
+		}
+	}
+}

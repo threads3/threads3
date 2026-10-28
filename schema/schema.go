@@ -108,6 +108,8 @@ const (
 	EventModelFallback = "model.fallback"
 	// EventModelIO announces a stored raw provider exchange (modelio.Summary).
 	EventModelIO = "model.io"
+	// EventMiddlewareApplied records a middleware decision (runtime.MiddlewareNote).
+	EventMiddlewareApplied = "middleware.applied"
 	// EventOutputNudged fires once when a structured-output run ended on
 	// text without calling the final-answer tool (request-only nudge).
 	EventOutputNudged  = "output.nudged"

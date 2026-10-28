@@ -671,6 +671,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 				err = nil
 			}
 		}()
+		exec := func(ctx context.Context) (tool.Result, error) { return t.Execute(ctx, tc) }
 		if remoteCall {
 			// Remote environment: the device executes in its own
 			// workspace/sandbox; policy and approval already ran here.
@@ -679,10 +680,19 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 				return
 			}
 			tc.Workdir, tc.Sandbox, tc.Procs = "", nil, nil
-			r, err = e.cfg.Remote.Execute(tctx, scope, def.Environment, spec, tc)
+			exec = func(ctx context.Context) (tool.Result, error) {
+				return e.cfg.Remote.Execute(ctx, scope, def.Environment, spec, tc)
+			}
+		}
+		if mws := e.middlewareFor(def); hasToolWrapper(mws) {
+			var notes []MiddlewareNote
+			mc := &ToolCall{Scope: scope, TaskID: taskID, RunID: call.RunID, CallID: call.CallID, Spec: spec,
+				Input: call.Input, Attempt: attempt, Prior: e.callCounts(ctx, scope, taskID, call.RunID, call.CallID), notes: &notes}
+			r, err = wrapTool(mws, mc, exec)(tctx)
+			e.recordMiddlewareNotes(scope, taskID, call.RunID, notes)
 			return
 		}
-		r, err = t.Execute(tctx, tc)
+		r, err = exec(tctx)
 	}()
 	if res != nil {
 		return res, status
@@ -886,6 +896,15 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 	}
 
+	// Middleware: preparers edit this request (never persisted); wrappers
+	// nest around the whole fallback/retry chain below.
+	mws := e.middlewareFor(run.Definition)
+	mcall := &ModelCall{Scope: scope, TaskID: run.TaskID, RunID: runID, Turn: run.Turn + 1, Definition: run.Definition, Request: req}
+	if len(mws) > 0 {
+		e.prepareModel(ctx, mws, mcall)
+		req = mcall.Request
+	}
+
 	// The primary plus its fallback chain, in order. A candidate is tried
 	// when the previous call failed retryably after its own retry policy
 	// ran out — and only before any content streamed (a mid-stream error
@@ -929,55 +948,72 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	var lastFailed string
 	callStart := e.now()
 	ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
-	for i, c := range cands {
-		if c.skip != "" {
-			lastFailed = c.name
-			fbReason = c.skip
-			continue
-		}
-		if i > 0 {
-			e.recordEvent(&schema.Event{
-				Scope: scope, TaskID: run.TaskID, RunID: runID,
-				Type: schema.EventModelFallback,
-				Data: eventData(struct {
-					From   string `json:"from"`
-					To     string `json:"to"`
-					Reason string `json:"reason"`
-				}{lastFailed, c.name, fbReason}),
-			})
-		}
-		var got *schema.Message
-		callErr := model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
-			st, err := c.m.Stream(ctx, req)
-			if err != nil {
-				return err
+	chain := func(cctx context.Context, rq *model.Request) (*schema.Message, error) {
+		msg, streamErr, fbFrom = nil, nil, ""
+		for i, c := range cands {
+			if c.skip != "" {
+				lastFailed = c.name
+				fbReason = c.skip
+				continue
 			}
-			got, err = model.Collect(st, func(ev model.StreamEvent) {
-				streamed = true
-				e.publishEvent(&schema.Event{
-					Scope: scope, TaskID: run.TaskID, RunID: runID,
-					Type: schema.EventMessageDelta, Provisional: true,
-					Data: eventData(ev),
-				})
-			})
-			return err
-		})
-		if callErr == nil {
-			streamErr = nil
-			msg, used, usedName = got, c.m, c.name
 			if i > 0 {
-				fbFrom = names[0]
-				// fbReason stays the last failure text.
+				e.recordEvent(&schema.Event{
+					Scope: scope, TaskID: run.TaskID, RunID: runID,
+					Type: schema.EventModelFallback,
+					Data: eventData(struct {
+						From   string `json:"from"`
+						To     string `json:"to"`
+						Reason string `json:"reason"`
+					}{lastFailed, c.name, fbReason}),
+				})
 			}
-			break
-		}
-		if streamed || !fallbackable(callErr) {
+			var got *schema.Message
+			callErr := model.Retry(cctx, e.retryCfg, func(ctx context.Context) error {
+				st, err := c.m.Stream(ctx, rq)
+				if err != nil {
+					return err
+				}
+				got, err = model.Collect(st, func(ev model.StreamEvent) {
+					streamed = true
+					e.publishEvent(&schema.Event{
+						Scope: scope, TaskID: run.TaskID, RunID: runID,
+						Type: schema.EventMessageDelta, Provisional: true,
+						Data: eventData(ev),
+					})
+				})
+				return err
+			})
+			if callErr == nil {
+				streamErr = nil
+				msg, used, usedName = got, c.m, c.name
+				if i > 0 {
+					fbFrom = names[0]
+					// fbReason stays the last failure text.
+				}
+				break
+			}
+			if streamed || !fallbackable(callErr) {
+				streamErr = callErr
+				break
+			}
+			lastFailed = c.name
+			fbReason = callErr.Error()
 			streamErr = callErr
-			break
 		}
-		lastFailed = c.name
-		fbReason = callErr.Error()
-		streamErr = callErr
+		return msg, streamErr
+	}
+	if len(mws) > 0 {
+		var got *schema.Message
+		got, streamErr = wrapModel(mws, mcall, chain)(ioCtx, req)
+		if streamErr == nil {
+			msg = got
+			if msg == nil {
+				streamErr = schema.Errorf(schema.CodeInvalidOutput, "model returned no message")
+			}
+		}
+		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
+	} else {
+		_, _ = chain(ioCtx, req)
 	}
 	if msg != nil && usedName != run.Definition.Model {
 		m = used

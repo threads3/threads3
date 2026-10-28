@@ -77,6 +77,10 @@ type Config struct {
 	StateDir string
 	// Sandbox wraps exec-class tool calls; nil uses sandbox.Default().
 	Sandbox sandbox.Sandbox
+	// Middleware wraps every run's model and tool calls (middleware.go);
+	// DefinitionMiddleware adds per-definition middleware after them.
+	Middleware           []Middleware
+	DefinitionMiddleware func(def agent.Definition) []Middleware
 	// ModelIO keeps the raw provider exchange of every recorded model
 	// call (nil: off); RecordModelIO selects the runs (nil: all).
 	ModelIO       *modelio.Store
