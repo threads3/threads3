@@ -261,3 +261,65 @@ func TestConfigParseValidateBuild(t *testing.T) {
 		}
 	}
 }
+
+// a stateful middleware: counts the turns of the whole conversation and
+// ends the run (without a model call) once the conversation used 2.
+type turnBudget struct{}
+
+func (turnBudget) Name() string { return "turn_budget" }
+func (turnBudget) UsesState()   {}
+func (turnBudget) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+	var n int
+	c.State.Get("turn_budget", "turns", &n)
+	if n >= 2 {
+		c.Finish("turn_budget", "本次会话的模型调用额度已用完。")
+		return nil
+	}
+	return c.State.Set("turn_budget", "turns", n+1)
+}
+
+func TestStateSpansRunsAndFinishEndsTheRun(t *testing.T) {
+	v := newEnv(t, []runtime.Middleware{turnBudget{}}, nil, text("one"), text("two"), text("never"))
+	def := agent.Definition{Name: "a", Instructions: "SYS", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}}
+	ctx := context.Background()
+	var task string
+	answers := []string{}
+	for i := 0; i < 3; i++ {
+		ref, err := v.e.Submit(ctx, runtime.SubmitRequest{TaskID: task, Definition: def, Input: runtime.TextInput("hi")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task = ref.TaskID
+		rv, err := v.e.WaitTerminal(ctx, ref.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last := rv.Messages[len(rv.Messages)-1].Message
+		answers = append(answers, last.Content[0].Text)
+	}
+	if strings.Join(answers, "|") != "one|two|本次会话的模型调用额度已用完。" {
+		t.Fatalf("answers %v", answers)
+	}
+	if n := len(v.fm.Requests()); n != 2 {
+		t.Fatalf("the model must not be called once the budget ended the run (calls=%d)", n)
+	}
+}
+
+func TestModelLimitFromConfig(t *testing.T) {
+	c, err := middleware.Parse([]byte(`{"model_limit":{"per_task":1,"message":"额度用完"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := newEnv(t, c.Build(nil), nil, text("one"), text("never"))
+	def := agent.Definition{Name: "a", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}}
+	ref, _ := v.e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("hi")})
+	_, _ = v.e.WaitTerminal(context.Background(), ref.RunID)
+	ref2, _ := v.e.Submit(context.Background(), runtime.SubmitRequest{TaskID: ref.TaskID, Definition: def, Input: runtime.TextInput("again")})
+	rv, _ := v.e.WaitTerminal(context.Background(), ref2.RunID)
+	if got := rv.Messages[len(rv.Messages)-1].Message.Content[0].Text; got != "额度用完" || len(v.fm.Requests()) != 1 {
+		t.Fatalf("got %q calls=%d", got, len(v.fm.Requests()))
+	}
+	if _, err := middleware.Parse([]byte(`{"model_limit":{"per_task":0}}`)); err == nil {
+		t.Fatal("per_task 0 accepted")
+	}
+}

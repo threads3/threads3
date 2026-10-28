@@ -110,6 +110,8 @@ const (
 	EventModelIO = "model.io"
 	// EventMiddlewareApplied records a middleware decision (runtime.MiddlewareNote).
 	EventMiddlewareApplied = "middleware.applied"
+	// EventMiddlewareState persists a middleware state write ({middleware, key, value}).
+	EventMiddlewareState = "middleware.state"
 	// EventOutputNudged fires once when a structured-output run ended on
 	// text without calling the final-answer tool (request-only nudge).
 	EventOutputNudged  = "output.nudged"

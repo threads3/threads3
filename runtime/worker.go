@@ -688,7 +688,11 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 			var notes []MiddlewareNote
 			mc := &ToolCall{Scope: scope, TaskID: taskID, RunID: call.RunID, CallID: call.CallID, Spec: spec,
 				Input: call.Input, Attempt: attempt, Prior: e.callCounts(ctx, scope, taskID, call.RunID, call.CallID), notes: &notes}
+			if usesState(mws) {
+				mc.State = e.loadState(ctx, scope, taskID, call.RunID)
+			}
 			r, err = wrapTool(mws, mc, exec)(tctx)
+			e.flushState(scope, taskID, call.RunID, mc.State)
 			e.recordMiddlewareNotes(scope, taskID, call.RunID, notes)
 			return
 		}
@@ -906,6 +910,9 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	mws := e.middlewareFor(run.Definition)
 	mcall := &ModelCall{Scope: scope, TaskID: run.TaskID, RunID: runID, Turn: run.Turn + 1, Definition: run.Definition, Request: req}
 	if len(mws) > 0 {
+		if usesState(mws) {
+			mcall.State = e.loadState(ctx, scope, run.TaskID, runID)
+		}
 		e.prepareModel(ctx, mws, mcall)
 		req = mcall.Request
 	}
@@ -1007,9 +1014,16 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 		return msg, streamErr
 	}
-	if len(mws) > 0 {
+	if mcall.finish != nil {
+		// a middleware ended the run: its answer stands in for the model's
+		msg = &schema.Message{ID: id.New("msg"), Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+			Content: []schema.Block{{Type: schema.BlockText, Text: *mcall.finish}}, CreatedAt: e.now(), Usage: &schema.Usage{Known: true}}
+		e.flushState(scope, run.TaskID, runID, mcall.State)
+		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
+	} else if len(mws) > 0 {
 		var got *schema.Message
 		got, streamErr = wrapModel(mws, mcall, chain)(ioCtx, req)
+		e.flushState(scope, run.TaskID, runID, mcall.State)
 		if streamErr == nil {
 			msg = got
 			if msg == nil {

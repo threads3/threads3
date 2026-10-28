@@ -3,6 +3,8 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"sync"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/model"
@@ -39,9 +41,19 @@ type ModelCall struct {
 	Definition agent.Definition
 	// Request is the request about to be sent; PrepareModel may edit it.
 	Request *model.Request
-	// Note records a middleware decision (shown as a middleware.applied
-	// event in traces); empty notes are not recorded.
+	// State is the run's middleware state (see State).
+	State *State
 	notes []MiddlewareNote
+	// finish, when set by PrepareModel, ends the turn without a model call.
+	finish *string
+}
+
+// Finish ends the run with text as the final answer instead of calling
+// the model (LangChain's jump_to "end" from before_model): a cache hit, a
+// guard, a budget stop. The answer is persisted like a model reply.
+func (c *ModelCall) Finish(mw, text string) {
+	c.finish = &text
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: "prepare_model", Note: "finished the run without a model call"})
 }
 
 // MiddlewareNote is one recorded middleware decision.
@@ -80,6 +92,8 @@ type ToolCall struct {
 	// Prior counts earlier calls of this run / task by tool name (the
 	// current call excluded) — for limits.
 	Prior CallCounts
+	// State is the run's middleware state (see State).
+	State *State
 	notes *[]MiddlewareNote
 }
 
@@ -203,4 +217,121 @@ func (e *Engine) recordMiddlewareNotes(scope, taskID, runID string, notes []Midd
 	for _, n := range notes {
 		e.recordEvent(&schema.Event{Scope: scope, TaskID: taskID, RunID: runID, Type: schema.EventMiddlewareApplied, Data: eventData(n)})
 	}
+}
+
+// State is durable key/value state shared by a task's middleware
+// (LangChain's state_schema): every Set is persisted as a
+// middleware.state event, so it survives restarts and spans the runs of
+// one conversation. Values are JSON; keys are namespaced by middleware.
+type State struct {
+	mu      sync.Mutex
+	vals    map[string]json.RawMessage
+	pending []stateWrite
+}
+
+type stateWrite struct {
+	Middleware string          `json:"middleware"`
+	Key        string          `json:"key"`
+	Value      json.RawMessage `json:"value"`
+}
+
+func stateKey(mw, key string) string { return mw + "/" + key }
+
+// Get decodes the value of mw's key into v; false when unset.
+func (s *State) Get(mw, key string, v any) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	raw, ok := s.vals[stateKey(mw, key)]
+	s.mu.Unlock()
+	return ok && json.Unmarshal(raw, v) == nil
+}
+
+// Set stores v (JSON, ≤64 KiB) under mw's key; it is persisted when the
+// hook returns.
+func (s *State) Set(mw, key string, v any) error {
+	if s == nil {
+		return nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(raw) > 64<<10 {
+		return fmt.Errorf("middleware state %s/%s exceeds 64 KiB", mw, key)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.vals[stateKey(mw, key)] = raw
+	s.pending = append(s.pending, stateWrite{Middleware: mw, Key: key, Value: raw})
+	return nil
+}
+
+// loadState rebuilds a task's middleware state from its runs' events.
+func (e *Engine) loadState(ctx context.Context, scope, taskID, runID string) *State {
+	st := &State{vals: map[string]json.RawMessage{}}
+	runs := []string{runID}
+	if taskID != "" {
+		_ = e.readTx(ctx, func(tx store.Tx) error {
+			if rs, err := tx.Runs().ListByTask(ctx, scope, taskID); err == nil && len(rs) > 0 {
+				runs = runs[:0]
+				for _, r := range rs {
+					runs = append(runs, r.ID)
+				}
+			}
+			return nil
+		})
+	}
+	for _, id := range runs {
+		var after int64
+		for {
+			evs, err := e.store.ReadEvents(ctx, store.EventQuery{Scope: scope, RunID: id, AfterSeq: after, Limit: 500})
+			if err != nil {
+				break
+			}
+			for _, ev := range evs {
+				after = ev.Seq
+				if ev.Type == schema.EventMiddlewareState {
+					var w stateWrite
+					if json.Unmarshal(ev.Data, &w) == nil {
+						st.vals[stateKey(w.Middleware, w.Key)] = w.Value
+					}
+				}
+			}
+			if len(evs) < 500 {
+				break
+			}
+		}
+	}
+	return st
+}
+
+// flushState persists the pending writes as middleware.state events.
+func (e *Engine) flushState(scope, taskID, runID string, st *State) {
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	ws := st.pending
+	st.pending = nil
+	st.mu.Unlock()
+	for _, w := range ws {
+		e.recordEvent(&schema.Event{Scope: scope, TaskID: taskID, RunID: runID, Type: schema.EventMiddlewareState, Data: eventData(w)})
+	}
+}
+
+func usesState(mws []Middleware) bool {
+	for _, m := range mws {
+		if _, ok := m.(StatefulMiddleware); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// StatefulMiddleware marks middleware that reads or writes State (the
+// engine only loads state for chains that contain one).
+type StatefulMiddleware interface {
+	UsesState()
 }
