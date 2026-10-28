@@ -609,10 +609,19 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	if werr != nil && def.Environment == "" {
 		return errResult("workdir unavailable: " + werr.Error()), store.CallFailed
 	}
+	mode := def.Sandbox
+	if mode == "" {
+		mode = e.cfg.DefaultSandbox
+	}
+	if e.cfg.RequireSandbox && spec.Effect == tool.EffectExec && def.Environment == "" &&
+		(mode == "" || mode == sandbox.ModeNone) {
+		return errResult("capability_missing: unsandboxed execution is disabled on this server (sandbox " +
+			strconv.Quote(string(mode)) + "); choose a sandbox or start the server with --exec-unsandboxed"), store.CallFailed
+	}
 	var sb *sandbox.Spec
-	if def.Sandbox != "" && def.Sandbox != sandbox.ModeNone {
+	if mode != "" && mode != sandbox.ModeNone {
 		sb = &sandbox.Spec{
-			Mode:      def.Sandbox,
+			Mode:      mode,
 			Workspace: workdir,
 			// The state directory is denied even when it sits under the
 			// workspace (it does by default).
