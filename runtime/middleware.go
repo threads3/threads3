@@ -64,7 +64,20 @@ type ModelCall struct {
 	notes []MiddlewareNote
 	// finish, when set before the model call, ends the run without one.
 	finish *string
-	hook   string // the hook running (for notes)
+	// retry, set by after_model, rejects the reply and asks the model again.
+	retry *string
+	hook  string // the hook running (for notes)
+}
+
+// maxModelRetries bounds Retry per model call.
+const maxModelRetries = 2
+
+// Retry, from after_model, rejects the reply (it is not persisted) and asks
+// the model again with feedback — LangChain's jump_to "model". At most
+// two retries per call; the last reply then stands.
+func (c *ModelCall) Retry(mw, feedback string) {
+	c.retry = &feedback
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "reply rejected, asked again: " + feedback})
 }
 
 // Finish ends the run with text as the final answer instead of calling
@@ -526,4 +539,13 @@ func usesState(mws []Middleware) bool {
 // engine only loads state for chains that contain one).
 type StatefulMiddleware interface {
 	UsesState()
+}
+
+func hasToolUse(m *schema.Message) bool {
+	for _, b := range m.Content {
+		if b.Type == schema.BlockToolUse {
+			return true
+		}
+	}
+	return false
 }

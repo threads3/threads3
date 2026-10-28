@@ -1021,15 +1021,31 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		e.flushState(scope, run.TaskID, runID, mcall.State)
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
 	} else if len(mws) > 0 {
-		var got *schema.Message
-		got, streamErr = wrapModel(mws, mcall, chain)(ioCtx, req)
-		if streamErr == nil {
+		// after_model may send the reply back (jump_to "model"): the
+		// rejected reply is dropped (never persisted) and the model is asked
+		// again with the feedback appended to this request only.
+		for attempt := 0; ; attempt++ {
+			var got *schema.Message
+			got, streamErr = wrapModel(mws, mcall, chain)(ioCtx, req)
+			if streamErr != nil {
+				break
+			}
 			msg = got
 			if msg == nil {
 				streamErr = schema.Errorf(schema.CodeInvalidOutput, "model returned no message")
-			} else {
-				e.afterModel(ctx, mws, mcall, msg)
+				break
 			}
+			mcall.retry = nil
+			e.afterModel(ctx, mws, mcall, msg)
+			if mcall.retry == nil || attempt >= maxModelRetries || hasToolUse(msg) {
+				break // a reply proposing tool calls is never re-asked (its calls need results)
+			}
+			req = mcall.Request
+			req.Messages = append(append([]schema.Message(nil), req.Messages...), *msg, schema.Message{
+				Role: schema.RoleUser, CreatedAt: e.now(),
+				Content: []schema.Block{{Type: schema.BlockText, Text: "[threads3] Your previous reply was rejected: " + *mcall.retry + " Write the reply again."}},
+			})
+			mcall.Request = req
 		}
 		e.flushState(scope, run.TaskID, runID, mcall.State)
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
