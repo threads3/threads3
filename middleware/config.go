@@ -2,9 +2,12 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path"
+	"regexp"
 	"strings"
 
 	"github.com/threads3/framework/model"
@@ -21,6 +24,23 @@ type Config struct {
 	ClearToolResults *ClearToolResults `json:"clear_tool_results,omitempty"`
 	ToolSelector     *SelectorConfig   `json:"tool_selector,omitempty"`
 	ModelLimit       *ModelLimit       `json:"model_limit,omitempty"`
+	KeywordReply     *KeywordReply     `json:"keyword_reply,omitempty"`
+	ReplyRedact      *ReplyRedact      `json:"reply_redact,omitempty"`
+	RunNotify        *NotifyConfig     `json:"run_notify,omitempty"`
+}
+
+// NotifyConfig configures RunNotify (delivery comes from BuildEnv.Notify).
+type NotifyConfig struct {
+	URL string `json:"url"`
+}
+
+// BuildEnv supplies what built-ins need from the host.
+type BuildEnv struct {
+	// ResolveModel maps a model name ("" = the agent's) for the tool
+	// selector; nil disables it.
+	ResolveModel func(name string) (model.Model, error)
+	// Notify delivers run_notify callouts; nil disables run_notify.
+	Notify func(ctx context.Context, url string, r runtime.AgentResult) error
 }
 
 // SelectorConfig configures ToolSelector; Model names an engine model
@@ -112,6 +132,38 @@ func (c Config) Validate() error {
 			return fmt.Errorf("模型调用上限：提示语不超过 500 字")
 		}
 	}
+	if k := c.KeywordReply; k != nil {
+		if len(k.Rules) == 0 || len(k.Rules) > 50 {
+			return fmt.Errorf("关键词直接回复：需要 1–50 条规则")
+		}
+		for _, r := range k.Rules {
+			if err := checkPattern("关键词直接回复", r.Pattern); err != nil {
+				return err
+			}
+			if r.Reply == "" || len([]rune(r.Reply)) > 4000 {
+				return fmt.Errorf("关键词直接回复：回复内容不能为空且不超过 4000 字")
+			}
+		}
+	}
+	if r := c.ReplyRedact; r != nil {
+		if len(r.Rules) == 0 || len(r.Rules) > 50 {
+			return fmt.Errorf("回复内容遮盖：需要 1–50 条规则")
+		}
+		for _, x := range r.Rules {
+			if err := checkPattern("回复内容遮盖", x.Pattern); err != nil {
+				return err
+			}
+			if len(x.Replace) > 200 {
+				return fmt.Errorf("回复内容遮盖：替换文本不超过 200 字符")
+			}
+		}
+	}
+	if n := c.RunNotify; n != nil {
+		u, err := url.Parse(n.URL)
+		if n.URL == "" || len(n.URL) > 2048 || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return fmt.Errorf("运行结束通知：地址必须是 http(s):// 开头的完整地址（不含用户名密码）")
+		}
+	}
 	if s := c.ToolSelector; s != nil {
 		if s.Threshold < 0 || s.Threshold > 500 || s.Max < 0 || s.Max > 100 {
 			return fmt.Errorf("智能选工具：阈值需在 0–500、保留数需在 0–100 之间")
@@ -128,14 +180,17 @@ func (c Config) Validate() error {
 
 // Empty reports a config that builds nothing.
 func (c Config) Empty() bool {
-	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil
+	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
+		c.KeywordReply == nil && c.ReplyRedact == nil && c.RunNotify == nil
 }
 
-// Build returns the middleware chain. resolveModel maps a model name
-// ("" = the agent's default) to a model for the tool selector; nil
-// disables the selector.
-func (c Config) Build(resolveModel func(name string) (model.Model, error)) []runtime.Middleware {
+// Build returns the middleware chain in its fixed order.
+func (c Config) Build(env BuildEnv) []runtime.Middleware {
+	resolveModel := env.ResolveModel
 	var out []runtime.Middleware
+	if k := c.KeywordReply; k != nil && len(k.Rules) > 0 {
+		out = append(out, *k)
+	}
 	if l := c.ModelLimit; l != nil && l.PerTask > 0 {
 		out = append(out, *l) // first: an exhausted budget skips everything else
 	}
@@ -153,5 +208,21 @@ func (c Config) Build(resolveModel func(name string) (model.Model, error)) []run
 	if r := c.ToolRetry; r != nil {
 		out = append(out, *r)
 	}
+	if r := c.ReplyRedact; r != nil && len(r.Rules) > 0 {
+		out = append(out, *r)
+	}
+	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
+		out = append(out, RunNotify{URL: n.URL, Send: env.Notify})
+	}
 	return out
+}
+
+func checkPattern(what, p string) error {
+	if p == "" || len(p) > 500 {
+		return fmt.Errorf("%s：正则不能为空且不超过 500 字符", what)
+	}
+	if _, err := regexp.Compile(p); err != nil {
+		return fmt.Errorf("%s：正则 %q 写法不正确", what, p)
+	}
+	return nil
 }

@@ -253,8 +253,8 @@ func TestToolSelectorKeepsRelevantTools(t *testing.T) {
 
 func TestConfigParseValidateBuild(t *testing.T) {
 	c, err := middleware.Parse([]byte(`{"tool_limit":{"per_run":{"web_fetch":5}},"tool_retry":{"max_retries":2},"clear_tool_results":{"trigger":50000,"keep":3}}`))
-	if err != nil || len(c.Build(nil)) != 3 {
-		t.Fatalf("%v %d", err, len(c.Build(nil)))
+	if err != nil || len(c.Build(middleware.BuildEnv{})) != 3 {
+		t.Fatalf("%v %d", err, len(c.Build(middleware.BuildEnv{})))
 	}
 	for _, bad := range []string{`{"x":1}`, `{"tool_limit":{"per_run":{"a":0}}}`, `{"tool_retry":{"max_retries":9}}`, `{"clear_tool_results":{"trigger":10}}`, `{"tool_limit":{"per_run":{"[":1}}}`} {
 		if _, err := middleware.Parse([]byte(bad)); err == nil {
@@ -311,7 +311,7 @@ func TestModelLimitFromConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := newEnv(t, c.Build(nil), nil, text("one"), text("never"))
+	v := newEnv(t, c.Build(middleware.BuildEnv{}), nil, text("one"), text("never"))
 	def := agent.Definition{Name: "a", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}}
 	ref, _ := v.e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("hi")})
 	_, _ = v.e.WaitTerminal(context.Background(), ref.RunID)
@@ -404,5 +404,40 @@ func TestGuardFromDeclarativePolicy(t *testing.T) {
 	rv := v.run(t, "lookup")
 	if runs.Load() != 1 || !strings.Contains(callText(rv.Calls[0]), "blocked") || !strings.Contains(callText(rv.Calls[1]), "tel ***") {
 		t.Fatalf("calls %+v", rv.Calls)
+	}
+}
+
+func TestNodeStrategies(t *testing.T) {
+	var notified []runtime.AgentResult
+	cfg, err := middleware.Parse([]byte(`{"keyword_reply":{"rules":[{"pattern":"营业时间","reply":"每天 9:00–18:00"}]},
+		"reply_redact":{"rules":[{"pattern":"1[3-9]\\d{9}"}]},"run_notify":{"url":"https://hooks.example/done"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mws := cfg.Build(middleware.BuildEnv{Notify: func(ctx context.Context, url string, r runtime.AgentResult) error {
+		notified = append(notified, r)
+		return nil
+	}})
+	v := newEnv(t, mws, nil, text("call 13800138000"))
+	def := agent.Definition{Name: "a", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}}
+	for _, q := range []string{"你们营业时间是？", "联系方式"} {
+		ref, _ := v.e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput(q)})
+		rv, _ := v.e.WaitTerminal(context.Background(), ref.RunID)
+		t.Logf("%s → %s", q, rv.Record.Result)
+		if q == "你们营业时间是？" && (rv.Record.Result != "每天 9:00–18:00" || len(v.fm.Requests()) != 0) {
+			t.Fatalf("keyword reply: %q calls=%d", rv.Record.Result, len(v.fm.Requests()))
+		}
+		if q == "联系方式" && rv.Record.Result != "call ***" {
+			t.Fatalf("redact: %q", rv.Record.Result)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	if len(notified) != 2 || notified[0].Status != "succeeded" {
+		t.Fatalf("notified %+v", notified)
+	}
+	for _, bad := range []string{`{"keyword_reply":{"rules":[]}}`, `{"reply_redact":{"rules":[{"pattern":"("}]}}`, `{"run_notify":{"url":"ftp://x"}}`} {
+		if _, err := middleware.Parse([]byte(bad)); err == nil {
+			t.Fatalf("%s accepted", bad)
+		}
 	}
 }
