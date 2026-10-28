@@ -76,6 +76,13 @@ type Config struct {
 	StateDir string
 	// Sandbox wraps exec-class tool calls; nil uses sandbox.Default().
 	Sandbox sandbox.Sandbox
+	// DefaultSandbox is the sandbox of definitions that leave Sandbox
+	// empty; "" keeps the historical meaning (no sandbox).
+	DefaultSandbox sandbox.Mode
+	// RequireSandbox refuses local exec-class calls whose sandbox resolves
+	// to none (multi-tenant servers: an unsandboxed bash runs as the
+	// server's user, outside the workspace).
+	RequireSandbox bool
 	// SandboxRoots are extra writable paths granted to workspace-write
 	// sandboxes (e.g. Go caches).
 	SandboxRoots []string

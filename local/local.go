@@ -27,6 +27,7 @@ import (
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/store"
@@ -95,6 +96,9 @@ type Config struct {
 	// DefinitionHooks resolves a per-definition hook runner (see
 	// runtime.Config.DefinitionHooks).
 	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) runtime.HookRunner
+	// DefaultSandbox / RequireSandbox: see runtime.Config.
+	DefaultSandbox sandbox.Mode
+	RequireSandbox bool
 	// ConfigDir overrides the user config dir (global AGENTS.md, skills,
 	// memories, MCP) for this instance only; "" uses internal/configdir.
 	ConfigDir string
@@ -279,6 +283,8 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Funcs:           cfg.Funcs,
 		Remote:          cfg.Remote,
 		DefinitionHooks: cfg.DefinitionHooks,
+		DefaultSandbox:  cfg.DefaultSandbox,
+		RequireSandbox:  cfg.RequireSandbox,
 	}
 	// OTEL: env-configured OTLP/HTTP exporter (nil when unset).
 	var otelEx *otel.Exporter
