@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -265,8 +266,17 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 		first.Content = append(first.Content,
 			schema.Block{Type: schema.BlockText, Text: t})
 	}
-	first.Content = append(first.Content, schema.Block{Type: schema.BlockText,
-		Text: "<summary>\n" + summary.String() + "\n</summary>"})
+	var archiveRef string
+	if e.cfg.Blobs != nil {
+		if ref, err := e.cfg.Blobs.Put(ctx, []byte(renderCompactedTranscript(preMsgs))); err == nil {
+			archiveRef = ref
+		}
+	}
+	sumText := "<summary>\n" + summary.String() + "\n</summary>"
+	if archiveRef != "" {
+		sumText += "\n[Full pre-compaction transcript archived at " + archiveRef + " — call read_blob with that ref if you need exact earlier details.]"
+	}
+	first.Content = append(first.Content, schema.Block{Type: schema.BlockText, Text: sumText})
 	newMsgs := []schema.Message{first}
 	for _, mr := range tail {
 		newMsgs = append(newMsgs, mr.Message)
@@ -318,6 +328,11 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 			return errDiscard // new input arrived; redo the turn
 		}
 
+		if archiveRef != "" {
+			if err := tx.BlobRefs().Register(ctx, scope, runID, archiveRef); err != nil {
+				return err
+			}
+		}
 		var firstSeq int64
 		for _, nm := range newMsgs {
 			seq, err := tx.Messages().NextSeq(ctx, scope, runID)
@@ -416,4 +431,27 @@ func messageViews(recs []store.MessageRecord) []schema.Message {
 		out[i] = r.Message
 	}
 	return out
+}
+
+func renderCompactedTranscript(msgs []schema.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "### %s\n", m.Role)
+		for _, bl := range m.Content {
+			switch bl.Type {
+			case schema.BlockText:
+				b.WriteString(bl.Text + "\n")
+			case schema.BlockToolUse:
+				fmt.Fprintf(&b, "→ %s(%s)\n", bl.ToolName, string(bl.Input))
+			case schema.BlockToolResult:
+				for _, sub := range bl.Content {
+					if sub.Text != "" {
+						b.WriteString(sub.Text + "\n")
+					}
+				}
+			}
+		}
+		b.WriteString("\n")
+	}
+	return b.String()
 }

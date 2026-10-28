@@ -122,3 +122,21 @@ func TestLoadMissing(t *testing.T) {
 		t.Fatalf("files = %+v err %v", files, err)
 	}
 }
+
+func TestStripHTMLCommentsAndWrapGuidelines(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("Rule 1\n<!-- secret author note -->\nRule 2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files, err := Load(ws, "")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files=%+v err=%v", files, err)
+	}
+	if strings.Contains(files[0].Content, "secret author note") || !strings.Contains(files[0].Content, "Rule 1") || !strings.Contains(files[0].Content, "Rule 2") {
+		t.Fatalf("content=%q", files[0].Content)
+	}
+	wrapped := Wrap(files[0])
+	if !strings.Contains(wrapped, "<instruction_guidelines>") {
+		t.Fatalf("missing guidelines in wrapped output: %q", wrapped)
+	}
+}

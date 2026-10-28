@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
@@ -169,5 +171,93 @@ func TestMemoryInjectionRequiresMemoryTool(t *testing.T) {
 	}
 	if got := run(memDef()); !strings.Contains(got, "secret preference") {
 		t.Fatalf("memory not injected with memory tools: %q", got)
+	}
+}
+
+func TestParallelSamePathFileMutationDenied(t *testing.T) {
+	var writes atomic.Int32
+	wf := funcTool("write_file", tool.EffectWorkspaceWrite, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		writes.Add(1)
+		return tool.TextResult("wrote", false), nil
+	})
+	ef := funcTool("edit_file", tool.EffectWorkspaceWrite, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		writes.Add(1)
+		return tool.TextResult("edited", false), nil
+	})
+	dupTurn := fake.Step{Message: &schema.Message{
+		ID: "m-dup", Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+		Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "write_file", Input: json.RawMessage(`{"path":"./a/b.go","content":"1"}`)},
+			{Type: schema.BlockToolUse, ToolCallID: "c2", ToolName: "edit_file", Input: json.RawMessage(`{"path":"a/b.go","old_string":"1","new_string":"2"}`)},
+		},
+	}}
+	st := testStore(t)
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: st, Models: map[string]model.Model{"fake": fake.New(fake.Config{Steps: []fake.Step{dupTurn, {Message: textMsg("done")}}})},
+		DefaultModel: "fake", Tools: regWith(t, wf, ef), Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: autoDef("write_file", "edit_file"), Input: runtime.TextInput("edit"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.WaitTerminal(context.Background(), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writes.Load() != 1 || len(v.Calls) != 2 || v.Calls[0].Status != store.CallSucceeded || v.Calls[1].Status != store.CallDenied || !strings.Contains(callText(v, 1), "parallel file mutations") {
+		t.Fatalf("writes=%d calls=%+v", writes.Load(), v.Calls)
+	}
+}
+
+func TestSubagentForkAndBackgroundTaskOutput(t *testing.T) {
+	st := testStore(t)
+	childModel := fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("child report from forked context")}}})
+	parentSteps := []fake.Step{
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"analyze parent context","prompt":"summarize it","agent":"helper","mode":"fork","run_in_background":true}`))},
+		{Message: toolMsg("t2", "task_output", json.RawMessage(`{"run_id":"latest","wait":true}`))},
+		{Message: textMsg("parent done")},
+	}
+	parentModel := fake.New(fake.Config{Steps: parentSteps})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: st,
+		Models: map[string]model.Model{
+			"parent": parentModel,
+			"child":  childModel,
+		},
+		DefaultModel: "parent",
+		Tools:        tool.NewRegistry(),
+		SubAgents: map[string]agent.Definition{
+			"helper": {Name: "helper", Instructions: "help", Model: "child", Policy: policy.Config{Mode: policy.ModeFullAuto}},
+		},
+		Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	def := autoDef("task")
+	def.Model = "parent"
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: def, Input: runtime.TextInput("PARENT-SECRET-FACT-42"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.WaitTerminal(context.Background(), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Record.Status != store.RunSucceeded || !strings.Contains(callText(v, 1), "child report from forked context") {
+		t.Fatalf("status=%s calls=%+v", v.Record.Status, v.Calls)
+	}
+	creqs := childModel.Requests()
+	if len(creqs) != 1 || !strings.Contains(creqs[0].Messages[0].Content[0].Text, "PARENT-SECRET-FACT-42") || !strings.Contains(creqs[0].Messages[0].Content[0].Text, "<forked_context>") {
+		t.Fatalf("child did not receive forked context: %+v", creqs[0].Messages)
 	}
 }
