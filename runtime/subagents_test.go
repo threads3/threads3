@@ -3,6 +3,8 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
@@ -259,5 +262,92 @@ func TestSubagentForkAndBackgroundTaskOutput(t *testing.T) {
 	creqs := childModel.Requests()
 	if len(creqs) != 1 || !strings.Contains(creqs[0].Messages[0].Content[0].Text, "PARENT-SECRET-FACT-42") || !strings.Contains(creqs[0].Messages[0].Content[0].Text, "<forked_context>") {
 		t.Fatalf("child did not receive forked context: %+v", creqs[0].Messages)
+	}
+}
+
+func TestProgressiveToolDisclosureAndSubagentStructuredOutput(t *testing.T) {
+	// 1. Progressive tool disclosure via SKILL.md include_tools
+	skillDir := t.TempDir()
+	s1 := filepath.Join(skillDir, "linear")
+	_ = os.MkdirAll(s1, 0o755)
+	_ = os.WriteFile(filepath.Join(s1, "SKILL.md"), []byte("---\nname: linear\ndescription: Linear integration\ninclude_tools: mcp__linear__*\n---\nUse mcp__linear__issue to query issues.\n"), 0o644)
+	cat := skills.Load(skillDir)
+	if len(cat.Skills) != 1 || len(cat.Skills[0].IncludeTools) != 1 {
+		t.Fatalf("parsed skill: %+v", cat.Skills)
+	}
+	linearTool := funcTool("mcp__linear__issue", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		return tool.TextResult("LIN-1", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		// Turn 1: mcp__linear__issue is gated by the "linear" skill and not yet in req.Tools; model loads the skill
+		{Message: toolMsg("s1", "skill", json.RawMessage(`{"name":"linear"}`))},
+		// Turn 2: after loading "linear", mcp__linear__issue is disclosed in req.Tools!
+		{Message: toolMsg("c1", "mcp__linear__issue", json.RawMessage(`{}`))},
+		{Message: textMsg("done")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake",
+		Models:  map[string]model.Model{"fake": fm},
+		Tools:   regWith(t, linearTool),
+		Skills:  cat,
+		Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	def := autoDef("skill", "mcp__linear__issue")
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("check linear")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := e.WaitTerminal(context.Background(), ref.RunID)
+	if err != nil || v.Record.Status != store.RunSucceeded {
+		t.Fatalf("run: %v %+v", err, v.Record)
+	}
+	reqs := fm.Requests()
+	for _, td := range reqs[0].Tools {
+		if td.Name == "mcp__linear__issue" {
+			t.Fatalf("gated tool must be withheld on turn 1 before skill is loaded")
+		}
+	}
+	var disclosedOnTurn2 bool
+	for _, td := range reqs[1].Tools {
+		if td.Name == "mcp__linear__issue" {
+			disclosedOnTurn2 = true
+		}
+	}
+	if !disclosedOnTurn2 {
+		t.Fatalf("gated tool must be disclosed on turn 2 after skill is loaded: %+v", reqs[1].Tools)
+	}
+
+	// 2. Subagent structured output returned as JSON tool_result
+	childModel := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("fa", "final_answer", json.RawMessage(`{"score":95}`))},
+	}})
+	parentModel := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"grade the item now","prompt":"grade","agent":"grader","response_schema":{"type":"object","properties":{"score":{"type":"integer"}},"required":["score"]}}`))},
+		{Message: textMsg("received score")},
+	}})
+	e2, err := runtime.New(context.Background(), runtime.Config{
+		Store:        testStore(t),
+		DefaultModel: "parent",
+		Models:       map[string]model.Model{"parent": parentModel, "child": childModel},
+		Tools:        tool.NewRegistry(),
+		SubAgents: map[string]agent.Definition{
+			"grader": {Name: "grader", Instructions: "grade", Model: "child", Policy: policy.Config{Mode: policy.ModeFullAuto}},
+		},
+		Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e2.Close()
+	pdef := autoDef("task")
+	pdef.Model = "parent"
+	ref2, _ := e2.Submit(context.Background(), runtime.SubmitRequest{Definition: pdef, Input: runtime.TextInput("go")})
+	v2, err := e2.WaitTerminal(context.Background(), ref2.RunID)
+	if err != nil || callText(v2, 0) != `{"score":95}` {
+		t.Fatalf("structured subagent output: %q err=%v", callText(v2, 0), err)
 	}
 }

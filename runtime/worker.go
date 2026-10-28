@@ -838,8 +838,18 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			toolNames["task_output"] = true
 		}
 	}
+	loadedSkills := loadedSkillsFromMessages(active)
+	useSkillGate := e.cfg.Skills != nil && toolNames["skill"]
 	var defs []model.ToolDef
 	for _, d := range e.tools.Defs() {
+		if useSkillGate {
+			if gated, disclosed := e.cfg.Skills.ResolveDisclosed(d.Name, loadedSkills); gated {
+				if !disclosed {
+					continue // withheld until its skill is read
+				}
+				toolNames[d.Name] = true
+			}
+		}
 		if !toolNames[d.Name] {
 			continue
 		}
@@ -1936,4 +1946,23 @@ func fileMutationPath(toolName string, input json.RawMessage) string {
 		return ""
 	}
 	return filepath.Clean(strings.TrimSpace(in.Path))
+}
+
+func loadedSkillsFromMessages(active []store.MessageRecord) map[string]bool {
+	out := map[string]bool{}
+	for _, mr := range active {
+		for _, b := range mr.Message.Content {
+			if b.Type != schema.BlockToolResult {
+				continue
+			}
+			for _, sub := range b.Content {
+				for _, line := range strings.Split(sub.Text, "\n") {
+					if name, ok := strings.CutPrefix(line, "skill: "); ok {
+						out[strings.TrimSpace(name)] = true
+					}
+				}
+			}
+		}
+	}
+	return out
 }

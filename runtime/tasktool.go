@@ -50,18 +50,21 @@ func (e *Engine) taskTool() tool.Tool {
 				"mode":{"type":"string","enum":["isolated","fork"],
 					"description":"isolated (default) sends only prompt; fork copies this conversation's active context snapshot into the sub-agent"},
 				"run_in_background":{"type":"boolean",
-					"description":"Start the sub-agent in the background and return its run_id immediately; check, wait on, or message it with task_output"}
+					"description":"Start the sub-agent in the background and return its run_id immediately; check, wait on, or message it with task_output"},
+				"response_schema":{"type":"object",
+					"description":"Optional JSON Schema the sub-agent's final output must conform to"}
 			},
 			"required":["description","prompt"],
 			"additionalProperties":false
 		}`),
 	}, func(ctx context.Context, c tool.Call) (tool.Result, error) {
 		var a struct {
-			Description     string `json:"description"`
-			Prompt          string `json:"prompt"`
-			Agent           string `json:"agent"`
-			Mode            string `json:"mode"`
-			RunInBackground bool   `json:"run_in_background"`
+			Description     string          `json:"description"`
+			Prompt          string          `json:"prompt"`
+			Agent           string          `json:"agent"`
+			Mode            string          `json:"mode"`
+			RunInBackground bool            `json:"run_in_background"`
+			ResponseSchema  json.RawMessage `json:"response_schema"`
 		}
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
@@ -98,6 +101,9 @@ func (e *Engine) taskTool() tool.Tool {
 		child, err := e.childDefinition(c.Scope, a.Agent, parent)
 		if err != nil {
 			return tool.TextResult(err.Error(), true), nil
+		}
+		if len(a.ResponseSchema) > 0 {
+			child.Output = &agent.OutputSpec{Schema: a.ResponseSchema}
 		}
 
 		inputBlocks := TextInput(a.Prompt)
@@ -157,11 +163,15 @@ func (e *Engine) taskTool() tool.Tool {
 			res.IsError = true
 			return res, nil
 		}
-		if view.Record.Result == "" {
-			view.Record.Result = "(sub-agent finished without a final message)"
+		outText := view.Record.Result
+		if len(view.Record.Output) > 0 {
+			outText = string(view.Record.Output)
+		}
+		if outText == "" {
+			outText = "(sub-agent finished without a final message)"
 		}
 		res.Content = []schema.Block{{Type: schema.BlockText,
-			Text: view.Record.Result}}
+			Text: outText}}
 		return res, nil
 	})
 }
@@ -436,6 +446,9 @@ func (e *Engine) taskOutputTool() tool.Tool {
 				errMsg += ": " + view.Record.Error.Message
 			}
 			return tool.TextResult(errMsg, true), nil
+		}
+		if len(view.Record.Output) > 0 {
+			return tool.TextResult(string(view.Record.Output), false), nil
 		}
 		return tool.TextResult(view.Record.Result, false), nil
 	})

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -19,6 +20,10 @@ import (
 type Skill struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	// IncludeTools lists tool names or globs (e.g. "mcp__linear__*") that
+	// stay withheld from the model until this skill is loaded (Deep Agents
+	// progressive tool disclosure).
+	IncludeTools []string `json:"include_tools,omitempty"`
 	// Dir is the skill directory (parent of SKILL.md).
 	Dir string `json:"dir"`
 	// Digest is the hex sha256 of the SKILL.md file.
@@ -93,6 +98,14 @@ func parseSkill(dirname, dir string, data []byte) Skill {
 			}
 		case "description":
 			sk.Description = val
+		case "include_tools", "allowed_tools":
+			for _, tok := range strings.FieldsFunc(val, func(r rune) bool {
+				return strings.ContainsRune(", \t[]\"'", r)
+			}) {
+				if tok != "" {
+					sk.IncludeTools = append(sk.IncludeTools, tok)
+				}
+			}
 		}
 	}
 	return sk
@@ -123,4 +136,25 @@ func frontmatter(body string) string {
 func (s Skill) Body() (string, error) {
 	data, err := os.ReadFile(filepath.Join(s.Dir, "SKILL.md"))
 	return string(data), err
+}
+
+// ResolveDisclosed evaluates progressive tool disclosure for toolName:
+// gated is true when at least one skill in the catalog claims toolName via
+// include_tools; disclosed is true when at least one claiming skill is in
+// loadedSkills. Tools claimed by no skill are neither gated nor disclosed.
+func (c *Catalog) ResolveDisclosed(toolName string, loadedSkills map[string]bool) (gated, disclosed bool) {
+	if c == nil {
+		return false, false
+	}
+	for _, sk := range c.Skills {
+		for _, pat := range sk.IncludeTools {
+			if ok, _ := path.Match(pat, toolName); ok || pat == toolName {
+				gated = true
+				if loadedSkills[sk.Name] {
+					disclosed = true
+				}
+			}
+		}
+	}
+	return gated, disclosed
 }

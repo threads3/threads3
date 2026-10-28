@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
@@ -142,6 +143,17 @@ func (readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 // FormatRead renders read_file output (cat -n style) — shared with remote
 // executors so a sandboxed read looks exactly like a local one.
 func FormatRead(data []byte, path string, offset, limit int) tool.Result {
+	if mt := detectImageMediaType(path, data); mt != "" {
+		if len(data) > 4<<20 {
+			return errf("%s is an image larger than 4 MiB (%d bytes)", path, len(data))
+		}
+		return tool.Result{
+			Content: []schema.Block{
+				{Type: schema.BlockText, Text: fmt.Sprintf("read image %s (%s, %d bytes)", path, mt, len(data))},
+				{Type: schema.BlockImage, MediaType: mt, Data: data},
+			},
+		}
+	}
 	if isBinary(data) {
 		return errf("%s is a binary file", path)
 	}
@@ -613,4 +625,22 @@ func (grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 // remote executors.
 func MatchGlob(pattern, rel string) bool {
 	return matchGlob(strings.Split(filepath.ToSlash(pattern), "/"), strings.Split(filepath.ToSlash(rel), "/"))
+}
+
+func detectImageMediaType(p string, data []byte) string {
+	if len(data) < 12 {
+		return ""
+	}
+	ext := strings.ToLower(filepath.Ext(p))
+	switch {
+	case (ext == ".png" || ext == "") && bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}):
+		return "image/png"
+	case (ext == ".jpg" || ext == ".jpeg" || ext == "") && bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		return "image/jpeg"
+	case (ext == ".gif" || ext == "") && (bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a"))):
+		return "image/gif"
+	case (ext == ".webp" || ext == "") && bytes.HasPrefix(data, []byte("RIFF")) && string(data[8:12]) == "WEBP":
+		return "image/webp"
+	}
+	return ""
 }
