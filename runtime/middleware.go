@@ -191,8 +191,18 @@ type WrapToolCallHook interface {
 	WrapToolCall(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)
 }
 
+// SetMiddleware swaps the engine-wide middleware (Config.Middleware);
+// calls already in flight keep the chain they started with.
+func (e *Engine) SetMiddleware(mws []Middleware) {
+	e.mwMu.Lock()
+	e.cfg.Middleware = append([]Middleware(nil), mws...)
+	e.mwMu.Unlock()
+}
+
 func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
+	e.mwMu.RLock()
 	out := append([]Middleware(nil), e.cfg.Middleware...)
+	e.mwMu.RUnlock()
 	if e.cfg.DefinitionMiddleware != nil {
 		out = append(out, e.cfg.DefinitionMiddleware(def)...)
 	}
