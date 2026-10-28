@@ -540,64 +540,88 @@ func (e *Engine) Cancel(ctx context.Context, runID string) error {
 // decider gets state_conflict (T09). When no approval remains pending the
 // run returns to queued.
 func (e *Engine) Decide(ctx context.Context, d Decision) error {
+	return e.DecideBatch(ctx, []Decision{d})
+}
+
+// DecideBatch applies several approval verdicts atomically (one
+// transaction: all land or none) — "approve the whole turn". Each
+// decision is checked exactly like Decide (pending, not expired, args
+// hash, edited arguments re-validated).
+func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 	scope := ScopeOf(ctx)
-	var runID string
-	if len(d.Input) > 0 && !d.Approve {
-		return schema.Errorf(schema.CodeInvalidInput, "edited arguments only apply to an approval")
+	if len(ds) == 0 || len(ds) > 100 {
+		return schema.Errorf(schema.CodeInvalidInput, "1-100 decisions per batch")
 	}
-	if len(d.Input) > 0 {
-		var err error
-		if d.Input, err = e.checkEditedInput(ctx, scope, d.CallID, d.Input); err != nil {
-			return err
+	seen := map[string]bool{}
+	for i := range ds {
+		d := &ds[i]
+		if seen[d.CallID] {
+			return schema.Errorf(schema.CodeInvalidInput, "duplicate decision for %s", d.CallID)
+		}
+		seen[d.CallID] = true
+		if len(d.Input) > 0 && !d.Approve {
+			return schema.Errorf(schema.CodeInvalidInput, "edited arguments only apply to an approval")
+		}
+		if len(d.Input) > 0 {
+			var err error
+			if d.Input, err = e.checkEditedInput(ctx, scope, d.CallID, d.Input); err != nil {
+				return err
+			}
 		}
 	}
-	// transactRetry is safe: every attempt re-reads the approval, so an
+	runs := map[string]bool{}
+	// transactRetry is safe: every attempt re-reads the approvals, so an
 	// already decided/expired approval still returns its explicit
 	// conflict, while a CAS loss on the sibling call/run rows inside
-	// settleApprovalTx retries cleanly. runID is reset per attempt.
-	err := e.transactRetry(ctx, func() { runID = "" }, func(tx store.Tx) error {
-		ap, err := tx.Approvals().Get(ctx, scope, d.CallID)
-		if err != nil {
-			return err
+	// settleApprovalTx retries cleanly. runs is reset per attempt.
+	err := e.transactRetry(ctx, func() { runs = map[string]bool{} }, func(tx store.Tx) error {
+		for _, d := range ds {
+			ap, err := tx.Approvals().Get(ctx, scope, d.CallID)
+			if err != nil {
+				return err
+			}
+			switch ap.Decision {
+			case store.ApprovalPending:
+			case store.ApprovalExpired:
+				return schema.Errorf(schema.CodeStateConflict, "approval %s expired", d.CallID)
+			default:
+				return schema.Errorf(schema.CodeStateConflict, "approval %s already decided", d.CallID)
+			}
+			if ap.ExpiresAt != nil && !e.now().Before(*ap.ExpiresAt) {
+				return schema.Errorf(schema.CodeStateConflict, "approval %s expired", d.CallID)
+			}
+			if d.ExpectedArgsHash != "" && d.ExpectedArgsHash != ap.ArgsHash {
+				return schema.Errorf(schema.CodeStateConflict, "approval %s args hash mismatch", d.CallID)
+			}
+			wantVersion := ap.Version
+			if d.ExpectedVersion > 0 {
+				wantVersion = d.ExpectedVersion
+			}
+			decision := store.ApprovalDenied
+			if d.Approve {
+				decision = store.ApprovalApproved
+			}
+			if _, err := tx.Approvals().Decide(ctx, scope, d.CallID, decision, d.Actor, wantVersion, e.now()); err != nil {
+				return err
+			}
+			runID, err := e.settleApprovalTx(ctx, tx, ap, decision, d.Actor,
+				"tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed.", d.Input)
+			if err != nil {
+				return err
+			}
+			if runID != "" {
+				runs[runID] = true
+			}
 		}
-		switch ap.Decision {
-		case store.ApprovalPending:
-		case store.ApprovalExpired:
-			return schema.Errorf(schema.CodeStateConflict,
-				"approval %s expired", d.CallID)
-		default:
-			return schema.Errorf(schema.CodeStateConflict,
-				"approval %s already decided", d.CallID)
-		}
-		if ap.ExpiresAt != nil && !e.now().Before(*ap.ExpiresAt) {
-			return schema.Errorf(schema.CodeStateConflict,
-				"approval %s expired", d.CallID)
-		}
-		if d.ExpectedArgsHash != "" && d.ExpectedArgsHash != ap.ArgsHash {
-			return schema.Errorf(schema.CodeStateConflict,
-				"approval %s args hash mismatch", d.CallID)
-		}
-		wantVersion := ap.Version
-		if d.ExpectedVersion > 0 {
-			wantVersion = d.ExpectedVersion
-		}
-		decision := store.ApprovalDenied
-		if d.Approve {
-			decision = store.ApprovalApproved
-		}
-		if _, err := tx.Approvals().Decide(ctx, scope, d.CallID, decision,
-			d.Actor, wantVersion, e.now()); err != nil {
-			return err
-		}
-		runID, err = e.settleApprovalTx(ctx, tx, ap, decision, d.Actor,
-			"tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed.", d.Input)
-		return err
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if runID != "" {
+	for runID := range runs {
 		e.publishRunEvents(scope, runID)
+	}
+	if len(runs) > 0 {
 		e.notify()
 	}
 	return nil

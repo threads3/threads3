@@ -156,6 +156,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /v1/tasks/{id}/inputs", s.postTaskInput)
 	mux.HandleFunc("POST /v1/tasks/{id}/continue", s.postContinue)
 	mux.HandleFunc("POST /v1/approvals/{call_id}/decisions", s.postDecision)
+	mux.HandleFunc("POST /v1/approvals/decisions", s.postDecisions)
 	mux.HandleFunc("POST /v1/tool-calls/{call_id}/resolutions", s.postResolution)
 	mux.HandleFunc("GET /v1/tool-calls/{call_id}/reconciliations", s.getReconciliations)
 	mux.HandleFunc("GET /v1/memories", s.getMemories)
@@ -1059,4 +1060,31 @@ func (s *srv) getModelIO(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, ex)
+}
+
+// postDecisions applies several verdicts atomically ("approve the whole
+// turn"): {"decisions":[{call_id, approve, expected_args_hash?, input?}]}.
+func (s *srv) postDecisions(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Decisions []struct {
+			CallID           string          `json:"call_id"`
+			Approve          bool            `json:"approve"`
+			ExpectedVersion  int64           `json:"expected_version,omitempty"`
+			ExpectedArgsHash string          `json:"expected_args_hash,omitempty"`
+			Input            json.RawMessage `json:"input,omitempty"`
+		} `json:"decisions"`
+	}
+	if !s.decode(w, r, &body) {
+		return
+	}
+	ds := make([]runtime.Decision, 0, len(body.Decisions))
+	for _, d := range body.Decisions {
+		ds = append(ds, runtime.Decision{CallID: d.CallID, Approve: d.Approve, Actor: actorOf(r),
+			ExpectedVersion: d.ExpectedVersion, ExpectedArgsHash: d.ExpectedArgsHash, Input: d.Input})
+	}
+	if err := s.cfg.Engine.DecideBatch(r.Context(), ds); err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, nil)
 }

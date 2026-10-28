@@ -308,3 +308,33 @@ func TestApproveWithEditedArguments(t *testing.T) {
 		t.Fatal("approval.resolved must record the edit and the original hash")
 	}
 }
+
+func TestDecideBatchIsAtomic(t *testing.T) {
+	var runs atomic.Int32
+	two := fake.Step{Message: &schema.Message{ID: "m-two", Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+		{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "echo", Input: json.RawMessage(`{"text":"a"}`)},
+		{Type: schema.BlockToolUse, ToolCallID: "c2", ToolName: "echo", Input: json.RawMessage(`{"text":"b"}`)},
+	}}}
+	e := policyEngine(t, nil, &runs, two, fake.Step{Message: textMsg("done")})
+	ref := submitWith(t, e, withPolicy(`[{"event":"pre","action":"ask","tools":["echo"]}]`))
+	waitFor(t, "two approvals", func() bool { v, _ := e.Get(context.Background(), ref.RunID); return len(v.Pending) == 2 })
+	v, _ := e.Get(context.Background(), ref.RunID)
+	p0, p1 := v.Pending[0], v.Pending[1]
+	// one stale hash → nothing is decided
+	err := e.DecideBatch(context.Background(), []runtime.Decision{{CallID: p0.CallID, Approve: true, ExpectedArgsHash: p0.ArgsHash}, {CallID: p1.CallID, Approve: true, ExpectedArgsHash: "stale"}})
+	if err == nil {
+		t.Fatal("a stale hash must fail the whole batch")
+	}
+	if v, _ := e.Get(context.Background(), ref.RunID); len(v.Pending) != 2 {
+		t.Fatalf("batch must be all-or-nothing, pending=%d", len(v.Pending))
+	}
+	if err := e.DecideBatch(context.Background(), []runtime.Decision{{CallID: p0.CallID, Approve: true, ExpectedArgsHash: p0.ArgsHash}, {CallID: p1.CallID, Approve: false}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.WaitTerminal(context.Background(), ref.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("approved one, denied one: ran %d", runs.Load())
+	}
+}
