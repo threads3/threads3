@@ -10,9 +10,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path"
 	"regexp"
 	"strconv"
+	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -23,17 +26,20 @@ type Policy struct {
 
 // Rule is one declarative guard on tool calls.
 type Rule struct {
-	ID       string   `json:"id,omitempty"`
-	Name     string   `json:"name,omitempty"`
-	Disabled bool     `json:"disabled,omitempty"`
-	Event    string   `json:"event"`             // "pre" | "post"
-	Tools    []string `json:"tools,omitempty"`   // tool-name globs (path.Match)
-	Effects  []string `json:"effects,omitempty"` // read_only|workspace_write|exec|external_write
-	When     []Cond   `json:"when,omitempty"`    // ALL must hold
-	Action   string   `json:"action"`            // pre: deny|ask ; post: redact|append|error|truncate
-	Message  string   `json:"message,omitempty"` // deny/ask reason; append/error text; redact replacement (default "***")
-	Pattern  string   `json:"pattern,omitempty"` // redact: RE2 regex
-	Max      int      `json:"max,omitempty"`     // truncate: max runes
+	ID        string   `json:"id,omitempty"`
+	Name      string   `json:"name,omitempty"`
+	Disabled  bool     `json:"disabled,omitempty"`
+	Event     string   `json:"event"`                // "pre" | "post"
+	Tools     []string `json:"tools,omitempty"`      // tool-name globs (path.Match)
+	Effects   []string `json:"effects,omitempty"`    // read_only|workspace_write|exec|external_write
+	When      []Cond   `json:"when,omitempty"`       // ALL must hold
+	Action    string   `json:"action"`               // pre: deny|ask ; post: redact|append|error|truncate
+	Message   string   `json:"message,omitempty"`    // deny/ask reason; append/error text; redact replacement (default "***")
+	Pattern   string   `json:"pattern,omitempty"`    // redact: RE2 regex
+	Max       int      `json:"max,omitempty"`        // truncate: max runes
+	URL       string   `json:"url,omitempty"`        // webhook: http(s) endpoint
+	TimeoutMS int      `json:"timeout_ms,omitempty"` // webhook: ms, default 5000 (500..10000)
+	OnError   string   `json:"on_error,omitempty"`   // webhook: pre allow|ask|deny (default deny); post ignore|block (default block)
 }
 
 // Cond tests one field of the call.
@@ -44,6 +50,34 @@ type Cond struct {
 }
 
 var condFieldRe = regexp.MustCompile(`^input(\.[A-Za-z0-9_-]{1,64}){1,8}$`)
+
+// WebhookPayload is the JSON body a webhook rule POSTs to its URL.
+type WebhookPayload struct {
+	Event      string          `json:"event"` // "pre" | "post"
+	Agent      string          `json:"agent,omitempty"`
+	Tool       string          `json:"tool"`
+	Effect     string          `json:"effect,omitempty"`
+	Input      json.RawMessage `json:"input"`
+	RunID      string          `json:"run_id"`
+	TaskID     string          `json:"task_id"`
+	Result     *string         `json:"result,omitempty"`   // post only: current working text
+	IsError    bool            `json:"is_error,omitempty"` // post only
+	Simulation bool            `json:"simulation,omitempty"`
+	Rule       string          `json:"rule"`
+}
+
+// WebhookFunc performs the HTTP call; it returns the 2xx response body —
+// every failure (network, timeout, non-2xx, oversize) is one error.
+type WebhookFunc func(ctx context.Context, url string, timeout time.Duration, p WebhookPayload) ([]byte, error)
+
+// Option tunes a PolicyRunner.
+type Option func(*PolicyRunner)
+
+// WithWebhook installs the callout used by action:"webhook" rules; a nil
+// func makes webhook rules fail per their on_error (fail closed).
+func WithWebhook(fn WebhookFunc) Option {
+	return func(pr *PolicyRunner) { pr.webhook = fn }
+}
 
 // selector reports whether the rule applies to a tool.
 func (r *Rule) selector(toolName, effect string) bool {
@@ -188,15 +222,19 @@ type compiledRule struct {
 type PolicyRunner struct {
 	rules    []compiledRule
 	effectOf func(string) string
+	webhook  WebhookFunc
 }
 
 // NewPolicyRunner validates+compiles a Policy; effectOf reports a tool's
 // effect ("" when unknown) and may be nil.
-func NewPolicyRunner(p Policy, effectOf func(tool string) string) (*PolicyRunner, error) {
+func NewPolicyRunner(p Policy, effectOf func(tool string) string, opts ...Option) (*PolicyRunner, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
 	pr := &PolicyRunner{effectOf: effectOf}
+	for _, o := range opts {
+		o(pr)
+	}
 	for _, r := range p.Rules {
 		cr := compiledRule{Rule: r}
 		for _, c := range r.When {
@@ -233,22 +271,32 @@ func (pr *PolicyRunner) Pre(ctx context.Context, toolName string, input json.Raw
 		if !r.allConds(input, "") {
 			continue
 		}
-		decision := Decision(0)
+		if r.Action == "webhook" && out.Decision == DecDeny {
+			continue // already denied: don't call further webhooks
+		}
+		var decision Decision
+		msg := out1024(r.Message)
+		trOut := ""
 		switch r.Action {
 		case "deny":
 			decision = DecDeny
 		case "ask":
 			decision = DecAsk
+		case "webhook":
+			decision, msg, trOut = pr.preWebhook(ctx, r, i, toolName, input, runID, taskID)
 		}
-		msg := out1024(r.Message)
 		if msg == "" {
-			if decision == DecDeny {
+			switch decision {
+			case DecDeny:
 				msg = "blocked by policy"
-			} else {
+			case DecAsk:
 				msg = "approval required by policy"
 			}
 		}
-		tr := Trace{Event: EventPreToolUse, Matcher: r.matcher(i), Output: msg}
+		if trOut == "" {
+			trOut = msg
+		}
+		tr := Trace{Event: EventPreToolUse, Matcher: r.matcher(i), Output: trOut}
 		switch decision {
 		case DecDeny:
 			tr.Decision = "deny"
@@ -320,6 +368,14 @@ func (pr *PolicyRunner) Post(ctx context.Context, toolName string, input json.Ra
 		case "append":
 			out.Append += "[hook] " + r.Message
 			tr.Output = r.Message
+		case "webhook":
+			next, app, isErr2, trOut := pr.postWebhook(ctx, r, i, toolName, input, runID, taskID, text, isErr)
+			if next != nil && *next != text {
+				text, changed = *next, true
+			}
+			out.Append += app
+			out.IsError = out.IsError || isErr2
+			tr.Output = trOut
 		case "error":
 			msg := r.Message
 			if msg == "" {
@@ -350,9 +406,9 @@ var validEffects = map[string]bool{
 func validEventAction(event, action string) bool {
 	switch event {
 	case "pre":
-		return action == "deny" || action == "ask"
+		return action == "deny" || action == "ask" || action == "webhook"
 	case "post":
-		return action == "redact" || action == "append" || action == "error" || action == "truncate"
+		return action == "redact" || action == "append" || action == "error" || action == "truncate" || action == "webhook"
 	}
 	return false
 }
@@ -368,8 +424,17 @@ func (p Policy) Validate() error {
 		"regex": true, "not_regex": true, "gt": true, "gte": true, "lt": true,
 		"lte": true, "exists": true, "not_exists": true,
 	}
+	webhooks := 0
 	for i, r := range p.Rules {
 		at := fmt.Sprintf("第 %d 条规则", i+1)
+		if err := validateWebhook(r, at); err != nil {
+			return err
+		}
+		if r.Action == "webhook" {
+			if webhooks++; webhooks > maxWebhookRules {
+				return fmt.Errorf("Webhook 规则过多：最多 %d 条", maxWebhookRules)
+			}
+		}
 		if r.Event != "pre" && r.Event != "post" {
 			return fmt.Errorf("%s：event 必须是 \"pre\" 或 \"post\"（当前 %q）", at, r.Event)
 		}
@@ -445,6 +510,164 @@ func (p Policy) Validate() error {
 		}
 	}
 	return nil
+}
+
+const (
+	maxWebhookRules   = 4
+	defaultWebhookTTL = 5000
+	maxWebhookText    = 256 << 10
+	blockedByWebhook  = "[hook] 结果已被拦截：外部审查服务不可用"
+)
+
+func validateWebhook(r Rule, at string) error {
+	if r.Action != "webhook" {
+		if r.URL != "" || r.TimeoutMS != 0 || r.OnError != "" {
+			return fmt.Errorf("%s：url / timeout_ms / on_error 只能用于 webhook 规则", at)
+		}
+		return nil
+	}
+	if r.URL == "" {
+		return fmt.Errorf("%s：请填写 Webhook 地址", at)
+	}
+	if len(r.URL) > 2048 {
+		return fmt.Errorf("%s：Webhook 地址超过 2048 字符", at)
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%s：Webhook 地址必须是 http(s):// 开头的完整地址", at)
+	}
+	if u.User != nil {
+		return fmt.Errorf("%s：Webhook 地址不能包含用户名或密码", at)
+	}
+	if r.TimeoutMS != 0 && (r.TimeoutMS < 500 || r.TimeoutMS > 10000) {
+		return fmt.Errorf("%s：超时需在 500–10000 毫秒之间（当前 %d）", at, r.TimeoutMS)
+	}
+	ok := r.OnError == ""
+	switch r.Event {
+	case "pre":
+		ok = ok || r.OnError == "allow" || r.OnError == "ask" || r.OnError == "deny"
+	case "post":
+		ok = ok || r.OnError == "ignore" || r.OnError == "block"
+	}
+	if !ok {
+		return fmt.Errorf("%s：失败处理 %q 不合法（调用前可选 allow|ask|deny，调用后可选 ignore|block）", at, r.OnError)
+	}
+	return nil
+}
+
+func (r *compiledRule) webhookTimeout() time.Duration {
+	if r.TimeoutMS == 0 {
+		return defaultWebhookTTL * time.Millisecond
+	}
+	return time.Duration(r.TimeoutMS) * time.Millisecond
+}
+
+func (pr *PolicyRunner) callWebhook(ctx context.Context, r *compiledRule, p WebhookPayload) ([]byte, error) {
+	if pr.webhook == nil {
+		return nil, fmt.Errorf("webhook 未配置")
+	}
+	t := r.webhookTimeout()
+	cctx, cancel := context.WithTimeout(ctx, t)
+	defer cancel()
+	return pr.webhook(cctx, r.URL, t, p)
+}
+
+func errText(err error) string {
+	s := err.Error()
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
+}
+
+// preWebhook returns the decision, the reason the model sees and the
+// trace text.
+func (pr *PolicyRunner) preWebhook(ctx context.Context, r *compiledRule, i int, toolName string, input json.RawMessage, runID, taskID string) (Decision, string, string) {
+	body, err := pr.callWebhook(ctx, r, WebhookPayload{
+		Event: "pre", Tool: toolName, Effect: pr.effect(toolName), Input: input,
+		RunID: runID, TaskID: taskID, Rule: r.matcher(i),
+	})
+	var resp struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	if err == nil {
+		if jerr := json.Unmarshal(body, &resp); jerr != nil {
+			err = fmt.Errorf("响应不是合法 JSON")
+		} else if resp.Decision != "allow" && resp.Decision != "ask" && resp.Decision != "deny" {
+			err = fmt.Errorf("未知的 decision %q", out1024(resp.Decision))
+		}
+	}
+	if err != nil {
+		onErr := r.OnError
+		if onErr == "" {
+			onErr = "deny"
+		}
+		d := map[string]Decision{"allow": DecNone, "ask": DecAsk, "deny": DecDeny}[onErr]
+		reason := ""
+		if d != DecNone {
+			reason = "外部审查服务不可用：" + errText(err)
+		}
+		return d, reason, fmt.Sprintf("webhook 失败（%s）→ %s", errText(err), onErr)
+	}
+	reason := out1024(resp.Reason)
+	d := map[string]Decision{"allow": DecNone, "ask": DecAsk, "deny": DecDeny}[resp.Decision]
+	tr := "webhook → " + resp.Decision
+	if reason != "" {
+		tr += "：" + reason
+	}
+	return d, reason, tr
+}
+
+// postWebhook returns the replacement text (nil = unchanged), text to
+// append, whether to flag the result as an error, and the trace text.
+func (pr *PolicyRunner) postWebhook(ctx context.Context, r *compiledRule, i int, toolName string, input json.RawMessage, runID, taskID, text string, isErr bool) (*string, string, bool, string) {
+	cur := text
+	body, err := pr.callWebhook(ctx, r, WebhookPayload{
+		Event: "post", Tool: toolName, Effect: pr.effect(toolName), Input: input,
+		RunID: runID, TaskID: taskID, Result: &cur, IsError: isErr, Rule: r.matcher(i),
+	})
+	var resp struct {
+		Text   *string `json:"text"`
+		Append string  `json:"append"`
+		Error  bool    `json:"error"`
+	}
+	if err == nil {
+		switch {
+		case json.Unmarshal(body, &resp) != nil:
+			err = fmt.Errorf("响应不是合法 JSON")
+		case resp.Text != nil && len(*resp.Text) > maxWebhookText:
+			err = fmt.Errorf("返回的 text 超过 256 KiB")
+		case resp.Text != nil && !utf8.ValidString(*resp.Text):
+			err = fmt.Errorf("返回的 text 不是合法 UTF-8")
+		case len(resp.Append) > 1024:
+			err = fmt.Errorf("返回的 append 超过 1024 字符")
+		}
+	}
+	if err != nil {
+		if r.OnError == "ignore" {
+			return nil, "", false, fmt.Sprintf("webhook 失败（%s）→ ignore", errText(err))
+		}
+		blocked := blockedByWebhook
+		return &blocked, "", true, fmt.Sprintf("webhook 失败（%s）→ block", errText(err))
+	}
+	var parts []string
+	app := ""
+	if resp.Text != nil && *resp.Text != text {
+		parts = append(parts, "改写结果")
+	}
+	if resp.Append != "" {
+		app = "[hook] " + resp.Append
+		parts = append(parts, "追加提示")
+	}
+	if resp.Error {
+		parts = append(parts, "标记为错误")
+	}
+	tr := "webhook → 无改动"
+	if len(parts) > 0 {
+		tr = "webhook → " + strings.Join(parts, "、")
+	}
+	return resp.Text, app, resp.Error, tr
 }
 
 // ParsePolicy decodes a strict JSON policy and validates it.
