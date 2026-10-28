@@ -101,10 +101,10 @@ func (r *Rule) matcher(fallback int) string {
 	if r.Name != "" {
 		return r.Name
 	}
-	if r.ID != "" {
+	if r.ID != "" && !strings.HasPrefix(r.ID, "r_") {
 		return r.ID
 	}
-	return fmt.Sprintf("rule %d", fallback+1)
+	return fmt.Sprintf("规则 %d", fallback+1)
 }
 
 // fieldValue resolves a Cond field into a comparable string + exists flag.
