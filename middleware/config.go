@@ -32,6 +32,7 @@ type Config struct {
 	CompactTool        *CompactTool        `json:"compact_tool,omitempty"`
 	UnsupportedContent *UnsupportedContent `json:"unsupported_content,omitempty"`
 	RunNotify          *NotifyConfig       `json:"run_notify,omitempty"`
+	Custom             []CustomConfig      `json:"custom,omitempty"`
 }
 
 // NotifyConfig configures RunNotify (delivery comes from BuildEnv.Notify).
@@ -221,6 +222,26 @@ func (c Config) Validate() error {
 			return fmt.Errorf("运行结束通知：地址必须是 http(s):// 开头的完整地址（不含用户名密码）")
 		}
 	}
+	if len(c.Custom) > 32 {
+		return fmt.Errorf("自定义中间件过多：最多 32 个")
+	}
+	seenCustom := map[string]bool{}
+	for _, cc := range c.Custom {
+		if cc.Name == "" {
+			return fmt.Errorf("自定义中间件：缺少名称")
+		}
+		if seenCustom[cc.Name] {
+			return fmt.Errorf("自定义中间件：%q 重复添加", cc.Name)
+		}
+		seenCustom[cc.Name] = true
+		entry, ok := Lookup(cc.Name)
+		if !ok {
+			return fmt.Errorf("自定义中间件：%q 未注册", cc.Name)
+		}
+		if _, err := entry.Build(cc.Config, BuildEnv{}); err != nil {
+			return err
+		}
+	}
 	if s := c.ToolSelector; s != nil {
 		if s.Threshold < 0 || s.Threshold > 500 || s.Max < 0 || s.Max > 100 {
 			return fmt.Errorf("智能选工具：阈值需在 0–500、保留数需在 0–100 之间")
@@ -239,7 +260,7 @@ func (c Config) Validate() error {
 func (c Config) Empty() bool {
 	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
 		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.Rubric == nil &&
-		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil
+		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0
 }
 
 // Build returns the middleware chain in its fixed order.
@@ -292,6 +313,13 @@ func (c Config) Build(env BuildEnv) []runtime.Middleware {
 	}
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
 		out = append(out, RunNotify{URL: n.URL, Send: env.Notify})
+	}
+	for _, cc := range c.Custom {
+		if entry, ok := Lookup(cc.Name); ok {
+			if mw, err := entry.Build(cc.Config, env); err == nil && mw != nil {
+				out = append(out, mw)
+			}
+		}
 	}
 	return out
 }

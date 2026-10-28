@@ -569,3 +569,49 @@ func TestUnsupportedContentReplacesImagesForTextOnlyModel(t *testing.T) {
 		t.Fatalf("stored history mutated: %+v", rv.Messages[0].Message.Content)
 	}
 }
+
+func TestFuncMiddlewareAndRegisteredCustomConfig(t *testing.T) {
+	type tagCfg struct {
+		Suffix string `json:"suffix"`
+	}
+	middleware.RegisterTyped("reply_tag", "回复尾注", "after_model", "在最终回复末尾追加固定尾注", tagCfg{Suffix: " [verified]"}, []string{"自定义扩展"},
+		func(cfg tagCfg, _ middleware.BuildEnv) (runtime.Middleware, error) {
+			return runtime.AfterModel("reply_tag", func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
+				for i, b := range msg.Content {
+					if b.Type == schema.BlockText {
+						msg.Content[i].Text += cfg.Suffix
+					}
+				}
+				c.Note("reply_tag", "appended suffix "+cfg.Suffix)
+				return nil
+			}), nil
+		})
+	defer middleware.Unregister("reply_tag")
+
+	if len(middleware.Registered()) == 0 {
+		t.Fatal("expected registered custom middleware")
+	}
+	cfg, err := middleware.Parse([]byte(`{"custom":[{"name":"reply_tag","config":{"suffix":" [custom-ok]"}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := middleware.Parse([]byte(`{"custom":[{"name":"unknown_mw"}]}`)); err == nil {
+		t.Fatal("expected error for unregistered custom middleware")
+	}
+	if _, err := middleware.Parse([]byte(`{"custom":[{"name":"reply_tag","config":{"bad_field":1}}]}`)); err == nil {
+		t.Fatal("expected error for invalid custom middleware config")
+	}
+
+	var beforeRan bool
+	mws := append([]runtime.Middleware{
+		runtime.BeforeModel("header_inject", func(ctx context.Context, c *runtime.ModelCall) error {
+			beforeRan = true
+			return nil
+		}),
+	}, cfg.Build(middleware.BuildEnv{})...)
+	v := newEnv(t, mws, nil, text("hello"))
+	rv := v.run(t)
+	if !beforeRan || rv.Record.Result != "hello [custom-ok]" {
+		t.Fatalf("beforeRan=%v result=%q", beforeRan, rv.Record.Result)
+	}
+}

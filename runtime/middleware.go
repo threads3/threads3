@@ -337,6 +337,12 @@ func (e *Engine) afterAgent(r AgentResult) {
 
 func hasAfterAgent(mws []Middleware) bool {
 	for _, m := range mws {
+		if fm, ok := m.(*FuncMiddleware); ok {
+			if fm.AfterAgentFn != nil {
+				return true
+			}
+			continue
+		}
 		if _, ok := m.(AfterAgentHook); ok {
 			return true
 		}
@@ -409,6 +415,12 @@ func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMe
 
 func hasGuard(mws []Middleware) bool {
 	for _, m := range mws {
+		if fm, ok := m.(*FuncMiddleware); ok {
+			if fm.BeforeToolCallFn != nil || fm.AfterToolCallFn != nil {
+				return true
+			}
+			continue
+		}
 		if _, ok := m.(BeforeToolCallHook); ok {
 			return true
 		}
@@ -452,6 +464,12 @@ func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 
 func hasToolWrapper(mws []Middleware) bool {
 	for _, m := range mws {
+		if fm, ok := m.(*FuncMiddleware); ok {
+			if fm.WrapToolCallFn != nil {
+				return true
+			}
+			continue
+		}
 		if _, ok := m.(WrapToolCallHook); ok {
 			return true
 		}
@@ -603,11 +621,142 @@ func (e *Engine) flushState(scope, taskID, runID string, st *State) {
 
 func usesState(mws []Middleware) bool {
 	for _, m := range mws {
+		if fm, ok := m.(*FuncMiddleware); ok {
+			if fm.Stateful {
+				return true
+			}
+			continue
+		}
 		if _, ok := m.(StatefulMiddleware); ok {
 			return true
 		}
 	}
 	return false
+}
+
+// FuncMiddleware is the decorator- and bundle-style way to write custom
+// middleware in Go without defining a new struct type per middleware.
+// Set any combination of fields: ToolsList + Prompt + hook functions.
+type FuncMiddleware struct {
+	ID               string
+	ToolsList        []tool.Tool
+	Prompt           string
+	PromptFn         func(c *ModelCall) string
+	Stateful         bool
+	BeforeAgentFn    func(ctx context.Context, c *ModelCall) error
+	BeforeModelFn    func(ctx context.Context, c *ModelCall) error
+	AfterModelFn     func(ctx context.Context, c *ModelCall, msg *schema.Message) error
+	WrapModelCallFn  func(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)
+	BeforeToolCallFn func(ctx context.Context, c *ToolCall) hooks.PreOutcome
+	WrapToolCallFn   func(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)
+	AfterToolCallFn  func(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome
+	AfterAgentFn     func(ctx context.Context, r AgentResult) error
+}
+
+func (f *FuncMiddleware) Name() string {
+	if f.ID != "" {
+		return f.ID
+	}
+	return "custom"
+}
+
+func (f *FuncMiddleware) Tools() []tool.Tool { return f.ToolsList }
+
+func (f *FuncMiddleware) SystemPrompt(c *ModelCall) string {
+	if f.PromptFn != nil {
+		return f.PromptFn(c)
+	}
+	return f.Prompt
+}
+
+func (f *FuncMiddleware) BeforeAgent(ctx context.Context, c *ModelCall) error {
+	if f.BeforeAgentFn != nil {
+		return f.BeforeAgentFn(ctx, c)
+	}
+	return nil
+}
+
+func (f *FuncMiddleware) BeforeModel(ctx context.Context, c *ModelCall) error {
+	if f.BeforeModelFn != nil {
+		return f.BeforeModelFn(ctx, c)
+	}
+	return nil
+}
+
+func (f *FuncMiddleware) AfterModel(ctx context.Context, c *ModelCall, msg *schema.Message) error {
+	if f.AfterModelFn != nil {
+		return f.AfterModelFn(ctx, c, msg)
+	}
+	return nil
+}
+
+func (f *FuncMiddleware) WrapModelCall(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error) {
+	if f.WrapModelCallFn != nil {
+		return f.WrapModelCallFn(ctx, c, next)
+	}
+	return next(ctx, c.Request)
+}
+
+func (f *FuncMiddleware) BeforeToolCall(ctx context.Context, c *ToolCall) hooks.PreOutcome {
+	if f.BeforeToolCallFn != nil {
+		return f.BeforeToolCallFn(ctx, c)
+	}
+	return hooks.PreOutcome{}
+}
+
+func (f *FuncMiddleware) WrapToolCall(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error) {
+	if f.WrapToolCallFn != nil {
+		return f.WrapToolCallFn(ctx, c, next)
+	}
+	return next(ctx)
+}
+
+func (f *FuncMiddleware) AfterToolCall(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome {
+	if f.AfterToolCallFn != nil {
+		return f.AfterToolCallFn(ctx, c, text, isErr)
+	}
+	return hooks.PostOutcome{}
+}
+
+func (f *FuncMiddleware) AfterAgent(ctx context.Context, r AgentResult) error {
+	if f.AfterAgentFn != nil {
+		return f.AfterAgentFn(ctx, r)
+	}
+	return nil
+}
+
+// One-line decorator-style constructors (LangChain @before_model, @wrap_tool_call, etc.).
+
+func BeforeAgent(name string, fn func(ctx context.Context, c *ModelCall) error) Middleware {
+	return &FuncMiddleware{ID: name, BeforeAgentFn: fn}
+}
+
+func BeforeModel(name string, fn func(ctx context.Context, c *ModelCall) error) Middleware {
+	return &FuncMiddleware{ID: name, BeforeModelFn: fn}
+}
+
+func AfterModel(name string, fn func(ctx context.Context, c *ModelCall, msg *schema.Message) error) Middleware {
+	return &FuncMiddleware{ID: name, AfterModelFn: fn}
+}
+
+func WrapModelCall(name string, fn func(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)) Middleware {
+	return &FuncMiddleware{ID: name, WrapModelCallFn: fn}
+}
+
+func BeforeToolCall(name string, fn func(ctx context.Context, c *ToolCall) hooks.PreOutcome) Middleware {
+	return &FuncMiddleware{ID: name, BeforeToolCallFn: fn}
+}
+
+func WrapToolCall(name string, fn func(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)) Middleware {
+	return &FuncMiddleware{ID: name, WrapToolCallFn: fn}
+}
+
+func AfterToolCall(name string, fn func(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome) Middleware {
+	return &FuncMiddleware{ID: name, AfterToolCallFn: fn}
+}
+
+func AfterAgent(name string, fn func(ctx context.Context, r AgentResult) error) Middleware {
+	return &FuncMiddleware{ID: name, AfterAgentFn: fn}
 }
 
 // StatefulMiddleware marks middleware that reads or writes State (the
