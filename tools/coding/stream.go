@@ -6,7 +6,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"fmt"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/tool"
 )
 
 // Live output limits.
@@ -138,3 +140,41 @@ func (w *streamWriter) close() {
 		w.timer = nil
 	}
 }
+
+// OutputStream is the live tool.output writer of foreground bash, for
+// executors that run commands elsewhere (remote sandboxes).
+type OutputStream struct{ w *streamWriter }
+
+// NewOutputStream streams chunks as tool.output events of callID.
+func NewOutputStream(callID string, emit func(eventType string, data any)) *OutputStream {
+	return &OutputStream{w: newStreamWriter(callID, emit)}
+}
+
+func (o *OutputStream) Write(p []byte) (int, error) { return o.w.Write(p) }
+
+// String is everything written so far.
+func (o *OutputStream) String() string { return o.w.String() }
+
+// Close stops the throttle timer.
+func (o *OutputStream) Close() { o.w.close() }
+
+// BashResult renders bash's result exactly like the local tool: output
+// capped to the same size (head + tail), then the exit code or timeout.
+func BashResult(output string, exitCode int, timedOut bool, timeout time.Duration) tool.Result {
+	if len(output) > maxOutBytes {
+		half := maxOutBytes / 2
+		output = runeHead(output, half) +
+			fmt.Sprintf("\n... [%d bytes truncated] ...\n", len(output)-maxOutBytes) +
+			runeTail(output, half)
+	}
+	if timedOut {
+		return tool.TextResult(fmt.Sprintf("%s\n[timed out after %s]", output, timeout), true)
+	}
+	return text(fmt.Sprintf("%s\n[exit code: %d]", output, exitCode))
+}
+
+// Bash timeouts (seconds-based, as the tool accepts them).
+const (
+	BashDefaultTimeout = bashDefaultTimeout
+	BashMaxTimeout     = bashMaxTimeout
+)

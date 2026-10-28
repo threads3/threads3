@@ -613,7 +613,8 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	if mode == "" {
 		mode = e.cfg.DefaultSandbox
 	}
-	if e.cfg.RequireSandbox && spec.Effect == tool.EffectExec && def.Environment == "" &&
+	remoteCall := def.Environment != "" && (e.cfg.Remote == nil || e.cfg.Remote.Handles(spec.Name))
+	if e.cfg.RequireSandbox && spec.Effect == tool.EffectExec && !remoteCall &&
 		(mode == "" || mode == sandbox.ModeNone) {
 		return errResult("capability_missing: unsandboxed execution is disabled on this server (sandbox " +
 			strconv.Quote(string(mode)) + "); choose a sandbox or start the server with --exec-unsandboxed"), store.CallFailed
@@ -670,7 +671,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 				err = nil
 			}
 		}()
-		if def.Environment != "" && (e.cfg.Remote == nil || e.cfg.Remote.Handles(spec.Name)) {
+		if remoteCall {
 			// Remote environment: the device executes in its own
 			// workspace/sandbox; policy and approval already ran here.
 			if e.cfg.Remote == nil {

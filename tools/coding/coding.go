@@ -136,20 +136,24 @@ func (readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	if err != nil {
 		return errf("read %s: %v", a.Path, err), nil
 	}
+	return FormatRead(data, a.Path, a.Offset, a.Limit), nil
+}
+
+// FormatRead renders read_file output (cat -n style) — shared with remote
+// executors so a sandboxed read looks exactly like a local one.
+func FormatRead(data []byte, path string, offset, limit int) tool.Result {
 	if isBinary(data) {
-		return errf("%s is a binary file", a.Path), nil
+		return errf("%s is a binary file", path)
 	}
-	offset := a.Offset
 	if offset <= 0 {
 		offset = 1
 	}
-	limit := a.Limit
 	if limit <= 0 || limit > readDefaultLimit {
 		limit = readDefaultLimit
 	}
 	lines := strings.Split(string(data), "\n")
 	if offset > len(lines) {
-		return errf("offset %d beyond end of file (%d lines)", offset, len(lines)), nil
+		return errf("offset %d beyond end of file (%d lines)", offset, len(lines))
 	}
 	end := offset + limit - 1
 	if end > len(lines) {
@@ -166,7 +170,7 @@ func (readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	if end < len(lines) {
 		fmt.Fprintf(&buf, "... [%d more lines]\n", len(lines)-end)
 	}
-	return text(buf.String()), nil
+	return text(buf.String())
 }
 
 func isBinary(data []byte) bool {
@@ -267,30 +271,20 @@ func (editFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	if err != nil {
 		return errf("bad input: %v", err), nil
 	}
-	if a.OldString == "" {
-		return errf("old_string must not be empty"), nil
-	}
 	p, err := resolveCall(c, a.Path, true)
 	if err != nil {
 		return errf("%v", err), nil
+	}
+	if a.OldString == "" {
+		return errf("old_string must not be empty"), nil
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
 		return errf("read %s: %v", a.Path, err), nil
 	}
-	matches := bytes.Count(data, []byte(a.OldString))
-	if matches == 0 {
-		return errf("old_string not found in %s", a.Path), nil
-	}
-	if matches > 1 && !a.ReplaceAll {
-		return errf("old_string occurs %d times in %s; it must be unique (or set replace_all)",
-			matches, a.Path), nil
-	}
-	var out []byte
-	if a.ReplaceAll {
-		out = bytes.ReplaceAll(data, []byte(a.OldString), []byte(a.NewString))
-	} else {
-		out = bytes.Replace(data, []byte(a.OldString), []byte(a.NewString), 1)
+	out, n, bad := ApplyEdit(data, a.Path, a.OldString, a.NewString, a.ReplaceAll)
+	if bad != nil {
+		return *bad, nil
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(p), ".threads3-edit-*")
 	if err != nil {
@@ -308,14 +302,29 @@ func (editFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	if err := os.Rename(tmpName, p); err != nil {
 		return errf("rename: %v", err), nil
 	}
-	return text(fmt.Sprintf("edited %s (%d replacement(s))", a.Path, matchesOr1(matches, a.ReplaceAll))), nil
+	return text(fmt.Sprintf("edited %s (%d replacement(s))", a.Path, n)), nil
 }
 
-func matchesOr1(n int, all bool) int {
-	if !all {
-		return 1
+// ApplyEdit performs edit_file's replacement on data: the new content and
+// the replacement count, or the error result the tool returns.
+func ApplyEdit(data []byte, path, old, repl string, all bool) ([]byte, int, *tool.Result) {
+	if old == "" {
+		r := errf("old_string must not be empty")
+		return nil, 0, &r
 	}
-	return n
+	matches := bytes.Count(data, []byte(old))
+	if matches == 0 {
+		r := errf("old_string not found in %s", path)
+		return nil, 0, &r
+	}
+	if matches > 1 && !all {
+		r := errf("old_string occurs %d times in %s; it must be unique (or set replace_all)", matches, path)
+		return nil, 0, &r
+	}
+	if all {
+		return bytes.ReplaceAll(data, []byte(old), []byte(repl)), matches, nil
+	}
+	return bytes.Replace(data, []byte(old), []byte(repl), 1), 1, nil
 }
 
 // --- list_dir ---------------------------------------------------------------
@@ -597,4 +606,11 @@ func (grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 		return text("(no matches)\n"), nil
 	}
 	return text(buf.String()), nil
+}
+
+// MatchGlob reports whether the slash-separated relative path matches the
+// glob pattern ("**" spans directories) — glob's matcher, exported for
+// remote executors.
+func MatchGlob(pattern, rel string) bool {
+	return matchGlob(strings.Split(filepath.ToSlash(pattern), "/"), strings.Split(filepath.ToSlash(rel), "/"))
 }
