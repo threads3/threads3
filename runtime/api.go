@@ -873,6 +873,8 @@ func (e *Engine) Reconciliations(ctx context.Context, callID string) ([]store.Re
 type finalizeEffects struct {
 	cancelRuns []string
 	procs      []store.ResourceRecord
+	// finished feeds the after_agent hooks once the commit landed.
+	finished map[string]AgentResult
 }
 
 // applyFinalizeEffects performs the post-commit half of finalizeTx:
@@ -893,6 +895,10 @@ func (e *Engine) applyFinalizeEffects(fx *finalizeEffects) {
 	if len(fx.cancelRuns) > 0 {
 		e.notify()
 	}
+	for _, r := range fx.finished {
+		e.afterAgent(r)
+	}
+	fx.finished = nil
 }
 
 // finalizeTx commits a terminal status: the run moves through draining to
@@ -1000,6 +1006,14 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 		}
 	}
 
+	if fx != nil && hasAfterAgent(e.middlewareFor(run.Definition)) {
+		if fx.finished == nil {
+			fx.finished = map[string]AgentResult{}
+		}
+		// keyed by run: a retried transaction overwrites, never duplicates
+		fx.finished[run.ID] = AgentResult{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
+			Definition: run.Definition, Status: outcome, Result: result}
+	}
 	e.appendEventTx(tx, &schema.Event{
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventRunFinished,

@@ -5,30 +5,48 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
 
-// Middleware extends the agent loop. A middleware implements any of
-// ModelPreparer, ModelWrapper and ToolWrapper; Config.Middleware applies
-// to every run, Config.DefinitionMiddleware adds per-definition ones.
+// Middleware extends the agent loop, with the hook names of LangChain's
+// middleware. A middleware implements any of these hooks:
 //
-// Ordering (like an onion): PrepareModel runs first to last; WrapModel /
-// WrapTool nest — the first middleware is the outermost layer.
+//	node-style (run at a point, in order):
+//	  before_agent      BeforeAgentHook     once, before the run's first model call
+//	  before_model      BeforeModelHook     before each model call (edit the request)
+//	  after_model       AfterModelHook      after each model response (inspect/edit it)
+//	  after_agent       AfterAgentHook      once, after the run finished
+//	  before_tool_call  BeforeToolCallHook  guard: allow / ask / deny a proposed call
+//	  after_tool_call   AfterToolCallHook   guard: rewrite / annotate a result
+//	wrap-style (nest around the call):
+//	  wrap_model_call   WrapModelCallHook   around the whole fallback/retry chain
+//	  wrap_tool_call    WrapToolCallHook    around local and remote execution
+//
+// Order: before_* first to last, after_* last to first, wrap_* nested with
+// the first middleware outermost. Config.Middleware applies to every run,
+// Config.DefinitionMiddleware adds per-definition ones; the engine-wide
+// Config.Hooks (shell hooks.json) and Config.DefinitionHooks are tool
+// guards too and run with the before/after_tool_call hooks.
 //
 // Durability contract — what makes this safe under crash recovery:
-//   - PrepareModel edits the request only (never persisted). It must be
+//   - before_model edits the request only (never persisted). It must be
 //     derived from the request and history so a replay prepares the same
 //     request (or an equally valid one).
-//   - WrapModel / WrapTool results are persisted by the engine exactly
-//     like unwrapped ones (the assistant message, the call result), so a
-//     recovered run never re-runs a middleware for work already recorded.
+//   - after_model edits happen before the message is persisted; wrap_*
+//     results are persisted exactly like unwrapped ones, so a recovered run
+//     never re-runs a middleware for work already recorded.
+//   - before_tool_call runs once, before policy and approval; its verdict
+//     is reused on transaction retries and never re-run on recovery. It can
+//     only tighten (ask/deny), and an approval cannot override its deny.
 //   - Tool input is never changed after policy and approval decided on it:
-//     wrappers see the input, they cannot swap it.
+//     wrap_tool_call sees the input, it cannot swap it.
 type Middleware interface {
 	Name() string
 }
@@ -39,13 +57,14 @@ type ModelCall struct {
 	// Turn is the 1-based model call of this run being prepared.
 	Turn       int
 	Definition agent.Definition
-	// Request is the request about to be sent; PrepareModel may edit it.
+	// Request is the request about to be sent; before_model may edit it.
 	Request *model.Request
 	// State is the run's middleware state (see State).
 	State *State
 	notes []MiddlewareNote
-	// finish, when set by PrepareModel, ends the turn without a model call.
+	// finish, when set before the model call, ends the run without one.
 	finish *string
+	hook   string // the hook running (for notes)
 }
 
 // Finish ends the run with text as the final answer instead of calling
@@ -53,34 +72,73 @@ type ModelCall struct {
 // guard, a budget stop. The answer is persisted like a model reply.
 func (c *ModelCall) Finish(mw, text string) {
 	c.finish = &text
-	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: "prepare_model", Note: "finished the run without a model call"})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "finished the run without a model call"})
 }
 
 // MiddlewareNote is one recorded middleware decision.
 type MiddlewareNote struct {
 	Middleware string `json:"middleware"`
-	Hook       string `json:"hook"` // prepare_model | wrap_model | wrap_tool
+	Hook       string `json:"hook"` // before_agent | before_model | after_model | wrap_model_call | wrap_tool_call | after_agent
 	CallID     string `json:"call_id,omitempty"`
 	Note       string `json:"note"`
 }
 
 // Note records a decision of mw on this model call.
 func (c *ModelCall) Note(mw, note string) {
-	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: "prepare_model", Note: note})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: note})
 }
 
 // ModelNext sends the (possibly edited) request down the chain.
 type ModelNext func(ctx context.Context, req *model.Request) (*schema.Message, error)
 
-// ModelPreparer edits the request before each model call (dynamic
-// prompts, tool selection, context editing).
-type ModelPreparer interface {
-	PrepareModel(ctx context.Context, c *ModelCall) error
+// BeforeAgentHook (before_agent) runs once per run, before its first
+// model call; it may Finish the run.
+type BeforeAgentHook interface {
+	BeforeAgent(ctx context.Context, c *ModelCall) error
 }
 
-// ModelWrapper wraps each model call (retry, caching, routing, guards).
-type ModelWrapper interface {
-	WrapModel(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)
+// BeforeModelHook (before_model) edits the request before each model call
+// (dynamic prompts, tool selection, context editing); it may Finish.
+type BeforeModelHook interface {
+	BeforeModel(ctx context.Context, c *ModelCall) error
+}
+
+// AfterModelHook (after_model) sees each model response before it is
+// persisted and may edit it (e.g. block or rewrite an answer).
+type AfterModelHook interface {
+	AfterModel(ctx context.Context, c *ModelCall, msg *schema.Message) error
+}
+
+// WrapModelCallHook (wrap_model_call) wraps each model call (retry,
+// caching, routing, guards).
+type WrapModelCallHook interface {
+	WrapModelCall(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)
+}
+
+// AgentResult is a finished run as after_agent sees it.
+type AgentResult struct {
+	Scope, TaskID, RunID string
+	Definition           agent.Definition
+	Status               string // succeeded | failed | cancelled
+	Result               string
+}
+
+// AfterAgentHook (after_agent) runs once after a run finished (observe:
+// notify, export, bill). It runs after the commit and never changes the run.
+type AfterAgentHook interface {
+	AfterAgent(ctx context.Context, r AgentResult) error
+}
+
+// BeforeToolCallHook (before_tool_call) is a guard on each proposed tool
+// call, before policy and approval: allow, ask or deny (tighten only).
+type BeforeToolCallHook interface {
+	BeforeToolCall(ctx context.Context, c *ToolCall) hooks.PreOutcome
+}
+
+// AfterToolCallHook (after_tool_call) rewrites or annotates a tool result
+// before it is persisted and shown to the model.
+type AfterToolCallHook interface {
+	AfterToolCall(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome
 }
 
 // ToolCall is one tool execution as middleware sees it.
@@ -100,7 +158,7 @@ type ToolCall struct {
 // Note records a decision of mw on this tool call.
 func (c *ToolCall) Note(mw, note string) {
 	if c.notes != nil {
-		*c.notes = append(*c.notes, MiddlewareNote{Middleware: mw, Hook: "wrap_tool", CallID: c.CallID, Note: note})
+		*c.notes = append(*c.notes, MiddlewareNote{Middleware: mw, Hook: "wrap_tool_call", CallID: c.CallID, Note: note})
 	}
 }
 
@@ -113,10 +171,11 @@ type CallCounts struct {
 // ToolNext executes the tool (or the next wrapper).
 type ToolNext func(ctx context.Context) (tool.Result, error)
 
-// ToolWrapper wraps each tool execution (retry, limits, caching,
-// result shaping). Returning without calling next short-circuits.
-type ToolWrapper interface {
-	WrapTool(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)
+// WrapToolCallHook (wrap_tool_call) wraps each tool execution (retry,
+// limits, caching, result shaping). Returning without calling next
+// short-circuits.
+type WrapToolCallHook interface {
+	WrapToolCall(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)
 }
 
 func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
@@ -127,52 +186,185 @@ func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
 	return out
 }
 
-// prepareModel runs every ModelPreparer in order; a failing middleware is
+// beforeModel runs before_agent (first turn only) then before_model hooks
+// in order, stopping once one finished the run; a failing hook is
 // recorded and skipped (it never fails the run).
-func (e *Engine) prepareModel(ctx context.Context, mws []Middleware, c *ModelCall) {
-	for _, m := range mws {
-		if p, ok := m.(ModelPreparer); ok {
-			if err := p.PrepareModel(ctx, c); err != nil {
-				c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: "prepare_model", Note: "error: " + err.Error()})
+func (e *Engine) beforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTurn bool) {
+	run := func(hook string, call func(Middleware) (bool, error)) {
+		c.hook = hook
+		for _, m := range mws {
+			if c.finish != nil {
+				return
+			}
+			if ok, err := call(m); ok && err != nil {
+				c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: hook, Note: "error: " + err.Error()})
+			}
+		}
+	}
+	if firstTurn {
+		run("before_agent", func(m Middleware) (bool, error) {
+			if h, ok := m.(BeforeAgentHook); ok {
+				return true, h.BeforeAgent(ctx, c)
+			}
+			return false, nil
+		})
+	}
+	run("before_model", func(m Middleware) (bool, error) {
+		if h, ok := m.(BeforeModelHook); ok {
+			return true, h.BeforeModel(ctx, c)
+		}
+		return false, nil
+	})
+}
+
+// afterModel runs after_model hooks last to first on the response.
+func (e *Engine) afterModel(ctx context.Context, mws []Middleware, c *ModelCall, msg *schema.Message) {
+	c.hook = "after_model"
+	for i := len(mws) - 1; i >= 0; i-- {
+		if h, ok := mws[i].(AfterModelHook); ok {
+			if err := h.AfterModel(ctx, c, msg); err != nil {
+				c.notes = append(c.notes, MiddlewareNote{Middleware: mws[i].Name(), Hook: "after_model", Note: "error: " + err.Error()})
 			}
 		}
 	}
 }
 
-// wrapModel nests the ModelWrappers around call.
+// afterAgent runs after_agent hooks last to first (post-commit, best effort).
+func (e *Engine) afterAgent(r AgentResult) {
+	mws := e.middlewareFor(r.Definition)
+	var notes []MiddlewareNote
+	for i := len(mws) - 1; i >= 0; i-- {
+		h, ok := mws[i].(AfterAgentHook)
+		if !ok {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+		if err := h.AfterAgent(ctx, r); err != nil {
+			notes = append(notes, MiddlewareNote{Middleware: mws[i].Name(), Hook: "after_agent", Note: "error: " + err.Error()})
+		}
+		cancel()
+	}
+	e.recordMiddlewareNotes(r.Scope, r.TaskID, r.RunID, notes)
+}
+
+func hasAfterAgent(mws []Middleware) bool {
+	for _, m := range mws {
+		if _, ok := m.(AfterAgentHook); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// guardRunner adapts the before/after_tool_call hooks of a chain into the
+// engine's tool-guard pipeline (merged with Config.Hooks / DefinitionHooks).
+type guardRunner struct {
+	e   *Engine
+	mws []Middleware
+}
+
+func (g guardRunner) call(toolName string, input json.RawMessage, runID, taskID string) *ToolCall {
+	spec := tool.Spec{Name: toolName}
+	if t, ok := g.e.tools.Get(toolName); ok {
+		spec = t.Spec()
+	}
+	return &ToolCall{RunID: runID, TaskID: taskID, Spec: spec, Input: input}
+}
+
+func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir string) hooks.PreOutcome {
+	var out hooks.PreOutcome
+	c := g.call(toolName, input, runID, taskID)
+	for _, m := range g.mws {
+		h, ok := m.(BeforeToolCallHook)
+		if !ok {
+			continue
+		}
+		o := h.BeforeToolCall(ctx, c)
+		for i := range o.Traces {
+			if o.Traces[i].Matcher == "" {
+				o.Traces[i].Matcher = m.Name()
+			}
+		}
+		out.Traces = append(out.Traces, o.Traces...)
+		if o.Decision > out.Decision {
+			out.Decision, out.Reason = o.Decision, o.Reason
+		}
+		if out.Decision == hooks.DecDeny {
+			break
+		}
+	}
+	return out
+}
+
+func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir, resText string, isErr bool) hooks.PostOutcome {
+	var out hooks.PostOutcome
+	c := g.call(toolName, input, runID, taskID)
+	text, changed := resText, false
+	for i := len(g.mws) - 1; i >= 0; i-- {
+		h, ok := g.mws[i].(AfterToolCallHook)
+		if !ok {
+			continue
+		}
+		o := h.AfterToolCall(ctx, c, text, isErr || out.IsError)
+		if o.Text != nil {
+			text, changed = *o.Text, true
+		}
+		out.Append += o.Append
+		out.IsError = out.IsError || o.IsError
+		out.Traces = append(out.Traces, o.Traces...)
+	}
+	if changed {
+		out.Text = &text
+	}
+	return out
+}
+
+func hasGuard(mws []Middleware) bool {
+	for _, m := range mws {
+		if _, ok := m.(BeforeToolCallHook); ok {
+			return true
+		}
+		if _, ok := m.(AfterToolCallHook); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// wrapModel nests the wrap_model_call hooks around call.
 func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 	next := call
 	for i := len(mws) - 1; i >= 0; i-- {
-		w, ok := mws[i].(ModelWrapper)
+		w, ok := mws[i].(WrapModelCallHook)
 		if !ok {
 			continue
 		}
 		inner := next
 		next = func(ctx context.Context, req *model.Request) (*schema.Message, error) {
-			c.Request = req
-			return w.WrapModel(ctx, c, inner)
+			c.Request, c.hook = req, "wrap_model_call"
+			return w.WrapModelCall(ctx, c, inner)
 		}
 	}
 	return next
 }
 
-// wrapTool nests the ToolWrappers around exec.
+// wrapTool nests the wrap_tool_call hooks around exec.
 func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 	next := exec
 	for i := len(mws) - 1; i >= 0; i-- {
-		w, ok := mws[i].(ToolWrapper)
+		w, ok := mws[i].(WrapToolCallHook)
 		if !ok {
 			continue
 		}
 		inner := next
-		next = func(ctx context.Context) (tool.Result, error) { return w.WrapTool(ctx, c, inner) }
+		next = func(ctx context.Context) (tool.Result, error) { return w.WrapToolCall(ctx, c, inner) }
 	}
 	return next
 }
 
 func hasToolWrapper(mws []Middleware) bool {
 	for _, m := range mws {
-		if _, ok := m.(ToolWrapper); ok {
+		if _, ok := m.(WrapToolCallHook); ok {
 			return true
 		}
 	}

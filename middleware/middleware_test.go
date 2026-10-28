@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/middleware"
@@ -201,12 +202,12 @@ type trace struct {
 }
 
 func (t trace) Name() string { return t.name }
-func (t trace) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+func (t trace) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
 	*t.log = append(*t.log, "prepare:"+t.name)
 	c.Request.System += "|" + t.name
 	return nil
 }
-func (t trace) WrapModel(ctx context.Context, c *runtime.ModelCall, next runtime.ModelNext) (*schema.Message, error) {
+func (t trace) WrapModelCall(ctx context.Context, c *runtime.ModelCall, next runtime.ModelNext) (*schema.Message, error) {
 	*t.log = append(*t.log, "enter:"+t.name)
 	m, err := next(ctx, c.Request)
 	*t.log = append(*t.log, "exit:"+t.name)
@@ -268,7 +269,7 @@ type turnBudget struct{}
 
 func (turnBudget) Name() string { return "turn_budget" }
 func (turnBudget) UsesState()   {}
-func (turnBudget) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+func (turnBudget) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
 	var n int
 	c.State.Get("turn_budget", "turns", &n)
 	if n >= 2 {
@@ -321,5 +322,87 @@ func TestModelLimitFromConfig(t *testing.T) {
 	}
 	if _, err := middleware.Parse([]byte(`{"model_limit":{"per_task":0}}`)); err == nil {
 		t.Fatal("per_task 0 accepted")
+	}
+}
+
+// every LangChain-style hook in one middleware
+type allHooks struct {
+	log *[]string
+}
+
+func (allHooks) Name() string { return "all" }
+func (a allHooks) BeforeAgent(ctx context.Context, c *runtime.ModelCall) error {
+	*a.log = append(*a.log, "before_agent")
+	return nil
+}
+func (a allHooks) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
+	*a.log = append(*a.log, "before_model")
+	return nil
+}
+func (a allHooks) AfterModel(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
+	*a.log = append(*a.log, "after_model")
+	for i, b := range msg.Content {
+		if b.Type == schema.BlockText {
+			msg.Content[i].Text = strings.ReplaceAll(b.Text, "PASSWORD", "***")
+		}
+	}
+	return nil
+}
+func (a allHooks) AfterAgent(ctx context.Context, r runtime.AgentResult) error {
+	*a.log = append(*a.log, "after_agent:"+r.Status)
+	return nil
+}
+func (a allHooks) BeforeToolCall(ctx context.Context, c *runtime.ToolCall) hooks.PreOutcome {
+	*a.log = append(*a.log, "before_tool_call:"+c.Spec.Name)
+	if strings.Contains(string(c.Input), "rm") {
+		return hooks.PreOutcome{Decision: hooks.DecDeny, Reason: "no rm"}
+	}
+	return hooks.PreOutcome{}
+}
+func (a allHooks) AfterToolCall(ctx context.Context, c *runtime.ToolCall, text string, isErr bool) hooks.PostOutcome {
+	*a.log = append(*a.log, "after_tool_call")
+	t := strings.ToUpper(text)
+	return hooks.PostOutcome{Text: &t}
+}
+
+func TestAllLangChainHooks(t *testing.T) {
+	var log []string
+	var runs atomic.Int32
+	v := newEnv(t, []runtime.Middleware{allHooks{&log}}, []tool.Tool{counter("sh", tool.EffectReadOnly, &runs, nil)},
+		toolUse("c1", "sh", `{"cmd":"rm x"}`), toolUse("c2", "sh", `{"cmd":"ls"}`), text("the PASSWORD is safe"))
+	rv := v.run(t, "sh")
+	time.Sleep(100 * time.Millisecond) // after_agent runs post-commit
+	got := strings.Join(log, " ")
+	want := "before_agent before_model after_model before_tool_call:sh before_model after_model before_tool_call:sh after_tool_call before_model after_model after_agent:succeeded"
+	if got != want {
+		t.Fatalf("hooks:\n got %s\nwant %s", got, want)
+	}
+	if runs.Load() != 1 || !strings.Contains(callText(rv.Calls[0]), "no rm") || callText(rv.Calls[1]) != "OK SH" {
+		t.Fatalf("calls %+v", rv.Calls)
+	}
+	last := rv.Messages[len(rv.Messages)-1].Message.Content[0].Text
+	if last != "the *** is safe" || rv.Record.Result != "the *** is safe" {
+		t.Fatalf("after_model edit must be persisted: %q / %q", last, rv.Record.Result)
+	}
+}
+
+func TestGuardFromDeclarativePolicy(t *testing.T) {
+	g, err := middleware.NewGuard("no secrets", hooks.Policy{Rules: []hooks.Rule{
+		{Event: "pre", Action: "deny", When: []hooks.Cond{{Field: "input.q", Op: "contains", Value: "secret"}}, Message: "blocked"},
+		{Event: "post", Action: "redact", Pattern: `\d{11}`},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runs atomic.Int32
+	phone := tool.Func(tool.Spec{Name: "lookup", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			runs.Add(1)
+			return tool.TextResult("tel 13800138000", false), nil
+		})
+	v := newEnv(t, []runtime.Middleware{g}, []tool.Tool{phone}, toolUse("c1", "lookup", `{"q":"secret"}`), toolUse("c2", "lookup", `{"q":"bob"}`), text("done"))
+	rv := v.run(t, "lookup")
+	if runs.Load() != 1 || !strings.Contains(callText(rv.Calls[0]), "blocked") || !strings.Contains(callText(rv.Calls[1]), "tel ***") {
+		t.Fatalf("calls %+v", rv.Calls)
 	}
 }

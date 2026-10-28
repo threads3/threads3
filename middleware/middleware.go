@@ -90,7 +90,7 @@ func countMatching(prior map[string]int, key, name string) int {
 	return n
 }
 
-func (l ToolLimit) WrapTool(ctx context.Context, c *runtime.ToolCall, next runtime.ToolNext) (tool.Result, error) {
+func (l ToolLimit) WrapToolCall(ctx context.Context, c *runtime.ToolCall, next runtime.ToolNext) (tool.Result, error) {
 	for _, lim := range []struct {
 		m     map[string]int
 		prior map[string]int
@@ -147,7 +147,7 @@ func resultText(res tool.Result) string {
 	return b.String()
 }
 
-func (r ToolRetry) WrapTool(ctx context.Context, c *runtime.ToolCall, next runtime.ToolNext) (tool.Result, error) {
+func (r ToolRetry) WrapToolCall(ctx context.Context, c *runtime.ToolCall, next runtime.ToolNext) (tool.Result, error) {
 	if !r.applies(c.Spec) {
 		return next(ctx)
 	}
@@ -207,7 +207,7 @@ func estTokens(req *model.Request) int {
 	return n / 4
 }
 
-func (cl ClearToolResults) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+func (cl ClearToolResults) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
 	trigger, keep := cl.Trigger, cl.Keep
 	if trigger <= 0 {
 		trigger = 60000
@@ -285,7 +285,7 @@ func (d DynamicPrompt) Name() string {
 	return "dynamic_prompt"
 }
 
-func (d DynamicPrompt) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+func (d DynamicPrompt) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
 	if d.Func == nil {
 		return nil
 	}
@@ -339,7 +339,7 @@ func lastUserText(msgs []schema.Message) (string, int) {
 	return "", -1
 }
 
-func (s *ToolSelector) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+func (s *ToolSelector) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
 	threshold, max := s.Threshold, s.Max
 	if threshold <= 0 {
 		threshold = 15
@@ -451,7 +451,7 @@ type ModelLimit struct {
 func (ModelLimit) Name() string { return "model_limit" }
 func (ModelLimit) UsesState()   {}
 
-func (l ModelLimit) PrepareModel(ctx context.Context, c *runtime.ModelCall) error {
+func (l ModelLimit) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
 	if l.PerTask <= 0 {
 		return nil
 	}
