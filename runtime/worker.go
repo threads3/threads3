@@ -913,7 +913,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		if usesState(mws) {
 			mcall.State = e.loadState(ctx, scope, run.TaskID, runID)
 		}
-		e.prepareModel(ctx, mws, mcall)
+		e.beforeModel(ctx, mws, mcall, run.Turn == 0)
 		req = mcall.Request
 	}
 
@@ -1023,13 +1023,15 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	} else if len(mws) > 0 {
 		var got *schema.Message
 		got, streamErr = wrapModel(mws, mcall, chain)(ioCtx, req)
-		e.flushState(scope, run.TaskID, runID, mcall.State)
 		if streamErr == nil {
 			msg = got
 			if msg == nil {
 				streamErr = schema.Errorf(schema.CodeInvalidOutput, "model returned no message")
+			} else {
+				e.afterModel(ctx, mws, mcall, msg)
 			}
 		}
+		e.flushState(scope, run.TaskID, runID, mcall.State)
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
 	} else {
 		_, _ = chain(ioCtx, req)
@@ -1437,6 +1439,14 @@ func (e *Engine) hooksFor(def agent.Definition) HookRunner {
 	var dh HookRunner
 	if e.cfg.DefinitionHooks != nil {
 		dh = e.cfg.DefinitionHooks(def, e.effectOf)
+	}
+	if mws := e.middlewareFor(def); hasGuard(mws) {
+		g := HookRunner(guardRunner{e: e, mws: mws})
+		if dh == nil {
+			dh = g
+		} else {
+			dh = mergedHooks{dh, g}
+		}
 	}
 	switch {
 	case base == nil:
