@@ -54,3 +54,34 @@ func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
 }
+
+func TestPlacesMoveBuiltins(t *testing.T) {
+	c := cfg(t, `{"keyword_reply":{"rules":[{"pattern":"hi","reply":"hello"}]},"model_limit":{"per_task":5}}`)
+	names := func(c middleware.Config) []string {
+		mws, err := c.BuildChecked(middleware.BuildEnv{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, m := range mws {
+			out = append(out, m.Name())
+		}
+		return out
+	}
+	if got := names(c); got[0] != "keyword_reply" || got[1] != "model_limit" {
+		t.Fatalf("default order %v", got)
+	}
+	c = cfg(t, `{"keyword_reply":{"rules":[{"pattern":"hi","reply":"hello"}]},"model_limit":{"per_task":5},"places":{"model_limit":{"phase":10,"before":["keyword_reply"]}}}`)
+	if got := names(c); got[0] != "model_limit" || got[1] != "keyword_reply" {
+		t.Fatalf("moved order %v", got)
+	}
+	// moving across phases without saying so contradicts the built-in's phase
+	if _, err := middleware.Parse([]byte(`{"keyword_reply":{"rules":[{"pattern":"hi","reply":"hello"}]},"model_limit":{"per_task":5},"places":{"model_limit":{"before":["keyword_reply"]}}}`)); err == nil {
+		t.Fatal("a contradicting placement must be refused when the config is saved")
+	}
+	for _, bad := range []string{`{"places":{"nope":{}}}`, `{"places":{"model_limit":{"phase":15}}}`} {
+		if _, err := middleware.Parse([]byte(bad)); err == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}
