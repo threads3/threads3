@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -388,5 +389,45 @@ func TestStateWritesCommitWithTheTurn(t *testing.T) {
 	rv = ok.run(t)
 	if stateEvents(ok, rv.Record.ID) != 1 {
 		t.Fatalf("committed turn: events=%d", stateEvents(ok, rv.Record.ID))
+	}
+}
+
+var notesTaken = runtime.NewReducedKey("notebook", "notes", runtime.ReduceAppend[string](10))
+
+// A tool reads and writes the task's middleware state (ToolRuntime.state);
+// its writes commit with its result and the next turn sees them.
+func TestToolsReadAndWriteMiddlewareState(t *testing.T) {
+	take := tool.Func(tool.Spec{Name: "take_note", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			st := runtime.ToolState(c)
+			if st == nil {
+				return tool.TextResult("no state", true), nil
+			}
+			var in struct{ Text string }
+			_ = json.Unmarshal(c.Input, &in)
+			if err := notesTaken.Update(st, []string{in.Text}); err != nil {
+				return tool.Result{}, err
+			}
+			all, _ := notesTaken.Get(st)
+			return tool.TextResult(fmt.Sprintf("%d note(s)", len(all)), false), nil
+		})
+	var seen atomic.Value
+	notebook := &runtime.FuncMiddleware{ID: "notebook", Stateful: true, ToolsList: []tool.Tool{take},
+		BeforeModelFn: func(ctx context.Context, c *runtime.ModelCall) error {
+			all, _ := notesTaken.Get(c.State)
+			seen.Store(strings.Join(all, ","))
+			return nil
+		}}
+	v := newEnv(t, []runtime.Middleware{notebook}, nil,
+		toolUse("c1", "take_note", `{"text":"a"}`), toolUse("c2", "take_note", `{"text":"b"}`), text("done"))
+	rv := v.run(t)
+	if callText(rv.Calls[1]) != "2 note(s)" || seen.Load() != "a,b" {
+		t.Fatalf("tool result=%q before_model saw %v", callText(rv.Calls[1]), seen.Load())
+	}
+	// without a stateful chain the tool gets no state
+	plain := newEnv(t, []runtime.Middleware{&runtime.FuncMiddleware{ID: "notebook", ToolsList: []tool.Tool{take}}}, nil,
+		toolUse("c1", "take_note", `{"text":"a"}`), text("done"))
+	if rv := plain.run(t); callText(rv.Calls[0]) != "no state" {
+		t.Fatalf("stateless chain: %q", callText(rv.Calls[0]))
 	}
 }

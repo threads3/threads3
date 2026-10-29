@@ -667,7 +667,20 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	}
 	var r tool.Result
 	var err error
+	mws := e.middlewareFor(def)
+	var st *State
+	if usesState(mws) && !remoteCall {
+		st = e.loadState(ctx, scope, taskID, call.RunID)
+		tc.State = st
+	}
 	func() {
+		// the state writes of the wrappers and the tool commit with the
+		// call's result (saveCallResult)
+		defer func() {
+			if ws := st.takePending(); len(ws) > 0 {
+				callState.Store(callStateKey(call.CallID, attempt), ws)
+			}
+		}()
 		defer func() {
 			if p := recover(); p != nil {
 				res = errResult(fmt.Sprintf("tool %s panicked: %v", call.Name, p))
@@ -688,18 +701,11 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 				return e.cfg.Remote.Execute(ctx, scope, def.Environment, spec, tc)
 			}
 		}
-		if mws := e.middlewareFor(def); hasToolWrapper(mws) {
+		if hasToolWrapper(mws) {
 			var notes []MiddlewareNote
 			mc := &ToolCall{Scope: scope, TaskID: taskID, RunID: call.RunID, CallID: call.CallID, Spec: spec,
-				Input: call.Input, Attempt: attempt, Prior: e.callCounts(ctx, scope, taskID, call.RunID, call.CallID), notes: &notes}
-			if usesState(mws) {
-				mc.State = e.loadState(ctx, scope, taskID, call.RunID)
-			}
+				Input: call.Input, Attempt: attempt, Prior: e.callCounts(ctx, scope, taskID, call.RunID, call.CallID), notes: &notes, State: st}
 			r, err = wrapTool(mws, mc, exec)(tctx)
-			// the writes commit with the call's result (saveCallResult)
-			if ws := mc.State.takePending(); len(ws) > 0 {
-				callState.Store(callStateKey(call.CallID, attempt), ws)
-			}
 			e.recordMiddlewareNotes(scope, taskID, call.RunID, notes)
 			return
 		}
