@@ -1,7 +1,7 @@
 package runtime
 
-// Runtime-provided long-term-memory tools (§9), registered by New when
-// Config.Memory is set.
+// Long-term-memory tools (§9) of MemoryCapability, also registered by New
+// when Config.Memory is set.
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/threads3/framework/tool"
 )
 
-func (e *Engine) memoryWriteTool() tool.Tool {
+func newMemoryWriteTool(st memory.Store) tool.Tool {
 	return tool.Func(tool.Spec{
 		Name: "memory_write", Version: "1", Effect: tool.EffectWorkspaceWrite,
 		Description: "Save a durable note for later sessions. kind=project " +
@@ -39,7 +39,7 @@ func (e *Engine) memoryWriteTool() tool.Tool {
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
 		}
-		entry, err := e.cfg.Memory.Add(ctx, memory.Entry{
+		entry, err := st.Add(ctx, memory.Entry{
 			Kind: a.Kind, Content: a.Content, Source: c.RunID,
 		})
 		if err != nil {
@@ -54,7 +54,7 @@ func (e *Engine) memoryWriteTool() tool.Tool {
 	})
 }
 
-func (e *Engine) memorySearchTool() tool.Tool {
+func newMemorySearchTool(st memory.Store) tool.Tool {
 	return tool.Func(tool.Spec{
 		Name: "memory_search", Version: "1", Effect: tool.EffectReadOnly,
 		Description: "Search long-term memory across project and user " +
@@ -79,7 +79,7 @@ func (e *Engine) memorySearchTool() tool.Tool {
 		if a.Limit <= 0 {
 			a.Limit = 10
 		}
-		entries, err := e.cfg.Memory.Search(ctx, a.Query, a.Limit)
+		entries, err := st.Search(ctx, a.Query, a.Limit)
 		if err != nil {
 			return tool.TextResult("memory search: "+err.Error(), true), nil
 		}
@@ -95,7 +95,7 @@ func (e *Engine) memorySearchTool() tool.Tool {
 	})
 }
 
-func (e *Engine) memoryDeleteTool() tool.Tool {
+func newMemoryDeleteTool(st memory.Store) tool.Tool {
 	return tool.Func(tool.Spec{
 		Name: "memory_delete", Version: "1", Effect: tool.EffectWorkspaceWrite,
 		Description: "Delete a long-term memory entry by id.",
@@ -112,25 +112,25 @@ func (e *Engine) memoryDeleteTool() tool.Tool {
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
 		}
-		if err := e.cfg.Memory.Delete(ctx, a.ID); err != nil {
+		if err := st.Delete(ctx, a.ID); err != nil {
 			return tool.TextResult("memory delete: "+err.Error(), true), nil
 		}
 		return tool.TextResult("memory "+a.ID+" deleted", false), nil
 	})
 }
 
-// memoryInjection renders the <memories> block injected after
-// instructions on a task's first run: up to 20 recent entries per kind
-// bounded by ~4k estimated tokens.
-func (e *Engine) memoryInjection(ctx context.Context) (string, error) {
-	if e.cfg.Memory == nil {
+// memoryBlock renders the <memories> block seeded after instructions on
+// a task's first run: up to 20 recent entries per kind bounded by ~4k
+// estimated tokens.
+func memoryBlock(ctx context.Context, st memory.Store) (string, error) {
+	if st == nil {
 		return "", nil
 	}
-	project, err := e.cfg.Memory.List(ctx, memory.KindProject)
+	project, err := st.List(ctx, memory.KindProject)
 	if err != nil {
 		return "", err
 	}
-	user, err := e.cfg.Memory.List(ctx, memory.KindUser)
+	user, err := st.List(ctx, memory.KindUser)
 	if err != nil {
 		return "", err
 	}

@@ -36,6 +36,7 @@ func TestBuiltinsHonorTheDurabilityContract(t *testing.T) {
 		{"truncate_args", []runtime.Middleware{middleware.TruncateArgs{Trigger: 2000, Keep: 2, MaxChars: 100}}},
 		{"clear_tool_results", []runtime.Middleware{middleware.ClearToolResults{Trigger: 2000, Keep: 2, PreviewLines: 3}}},
 		{"unsupported_content", []runtime.Middleware{middleware.UnsupportedContent{Enabled: true}}},
+		{"skills_capability", []runtime.Middleware{runtime.SkillsCapability{Catalog: skillCatalog(t)}}},
 		{"dynamic_prompt", []runtime.Middleware{middleware.DynamicPrompt{Label: "p", Func: func(c *runtime.ModelCall) string { return "turn rules" }}}},
 		{"chain", mustBuild(t, `{"keyword_reply":{"rules":[{"pattern":"^never$","reply":"x"}]},"model_limit":{"per_task":9},"compact_tool":{},
 			"truncate_args":{"trigger":2000,"keep":2,"max_chars":100},"clear_tool_results":{"trigger":2000,"keep":2},"unsupported_content":{"enabled":true},

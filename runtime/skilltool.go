@@ -20,12 +20,12 @@ const skillResourceCap = 64 * 1024
 // skillListMax bounds the file listing returned by a bare `skill` call.
 const skillListMax = 200
 
-// skillTool is the built-in read_only tool registered when
-// Config.Skills is set. Without `resource` it returns the SKILL.md
+// newSkillTool is the read_only skill tool of SkillsCapability (also
+// registered with the engine when Config.Skills is set). Without `resource` it returns the SKILL.md
 // body, the skill digest and a directory listing; with `resource` it
 // reads one file inside the skill directory (symlink-escape checked).
 // Every successful load emits a persisted skill.loaded event.
-func (e *Engine) skillTool() tool.Tool {
+func newSkillTool(cat *skills.Catalog) tool.Tool {
 	return tool.Func(tool.Spec{
 		Name: "skill", Version: "1",
 		Effect:     tool.EffectReadOnly,
@@ -53,7 +53,7 @@ func (e *Engine) skillTool() tool.Tool {
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
 		}
-		sk, ok := e.cfg.Skills.Get(a.Name)
+		sk, ok := cat.Get(a.Name)
 		if !ok {
 			return tool.TextResult(fmt.Sprintf("unknown skill %q", a.Name), true), nil
 		}
