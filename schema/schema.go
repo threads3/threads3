@@ -112,6 +112,9 @@ const (
 	EventMiddlewareApplied = "middleware.applied"
 	// EventMiddlewareState persists a middleware state write ({middleware, key, value}).
 	EventMiddlewareState = "middleware.state"
+	// EventMiddlewareTiming reports a model call's middleware time
+	// ({turn, total_ms, slow:[{middleware, hook, ms}]}; only when ≥ 1 ms).
+	EventMiddlewareTiming = "middleware.timing"
 	// EventMiddlewareChain records, once per run, the middleware chain the
 	// run started with (runtime.ChainInfo: entries + digest).
 	EventMiddlewareChain = "middleware.chain"

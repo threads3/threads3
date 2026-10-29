@@ -982,7 +982,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	// leads, the definition's chain stays behind it as fallbacks.
 	if u := mcall.useModel; u != "" && u != run.Definition.Model && mcall.failed == nil && mcall.finish == nil {
 		if rm, rerr := e.resolveModel(u); rerr != nil {
-			mcall.notes = append(mcall.notes, MiddlewareNote{Middleware: "engine", Hook: "before_model", Note: "UseModel ignored: " + rerr.Error()})
+			mcall.notes = append(mcall.notes, MiddlewareNote{Middleware: "engine", Hook: "before_model", Note: "UseModel ignored: " + rerr.Error(), Decision: DecisionError})
 		} else {
 			mcall.Model, mcall.Capabilities = rm, rm.Capabilities()
 			routed := []string{u}
@@ -1084,11 +1084,13 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		// a fail-closed before_* hook failed: the run fails without a call
 		streamErr = mcall.failed // its state writes die with the turn
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
+		e.recordMiddlewareTiming(mcall)
 	} else if mcall.finish != nil {
 		// a middleware ended the run: its answer stands in for the model's
 		msg = &schema.Message{ID: id.New("msg"), Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
 			Content: []schema.Block{{Type: schema.BlockText, Text: *mcall.finish}}, CreatedAt: e.now(), Usage: &schema.Usage{Known: true}}
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
+		e.recordMiddlewareTiming(mcall)
 	} else if len(mws) > 0 {
 		// after_model may send the reply back (jump_to "model"): the
 		// rejected reply is dropped (never persisted) and the model is asked
@@ -1121,6 +1123,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			mcall.Request = req
 		}
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
+		e.recordMiddlewareTiming(mcall)
 	} else {
 		_, _ = chain(ioCtx, req)
 	}

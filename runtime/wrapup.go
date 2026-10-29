@@ -229,7 +229,7 @@ func (e *Engine) wrapUpAfterModel(ctx context.Context, run store.RunRecord, req 
 	e.afterModel(ctx, mws, mc, out)
 	ok := mc.failed == nil && mc.retry == nil
 	if mc.retry != nil {
-		mc.notes = append(mc.notes, MiddlewareNote{Middleware: "runtime", Hook: "after_model", Note: "wrap-up reply rejected (no budget for another call): runtime summary used"})
+		mc.notes = append(mc.notes, MiddlewareNote{Middleware: "runtime", Hook: "after_model", Note: "wrap-up reply rejected (no budget for another call): runtime summary used", Decision: DecisionRetry})
 	}
 	e.recordMiddlewareNotes(run.Scope, run.TaskID, run.ID, mc.notes)
 	return ok

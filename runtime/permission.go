@@ -148,7 +148,7 @@ func (c *ModelCall) permit(p Permission) bool {
 }
 
 func (c *ModelCall) deny(m Middleware, p Permission) {
-	c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: c.hook, Note: "permission denied: " + string(p) + " is not granted"})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: c.hook, Note: "permission denied: " + string(p) + " is not granted", Decision: DecisionDenied})
 	if c.failed == nil && failsClosed(m, false) {
 		c.failed = middlewareFailure(m.Name(), c.hook, errPermission(p))
 	}

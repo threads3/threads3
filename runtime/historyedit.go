@@ -64,11 +64,11 @@ func (c *ModelCall) ProposeHistoryEdit(mw string, e HistoryEdit) {
 		return
 	}
 	if c.edit != nil {
-		c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "history edit ignored: " + c.editBy + " already proposed one"})
+		c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "history edit ignored: " + c.editBy + " already proposed one", Decision: DecisionNote})
 		return
 	}
 	c.edit, c.editBy = &e, mw
-	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: fmt.Sprintf("proposed folding the history through seq %d", e.ThroughSeq)})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: fmt.Sprintf("proposed folding the history through seq %d", e.ThroughSeq), Decision: DecisionHistoryEdit})
 }
 
 type historyEditedData struct {
@@ -122,7 +122,7 @@ func (e *Engine) applyHistoryEdit(ctx context.Context, scope, runID string, vers
 	active []store.MessageRecord, mws []Middleware, mcall *ModelCall, activity *time.Time) (exit, applied bool) {
 	ed := *mcall.edit
 	reject := func(err error) (bool, bool) {
-		mcall.notes = append(mcall.notes, MiddlewareNote{Middleware: mcall.editBy, Hook: "history_edit", Note: "history edit rejected: " + err.Error()})
+		mcall.notes = append(mcall.notes, MiddlewareNote{Middleware: mcall.editBy, Hook: "history_edit", Note: "history edit rejected: " + err.Error(), Decision: DecisionError})
 		for _, m := range mws {
 			if m.Name() == mcall.editBy && failsClosed(m, false) {
 				e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
