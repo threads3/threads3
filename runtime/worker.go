@@ -696,7 +696,10 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 				mc.State = e.loadState(ctx, scope, taskID, call.RunID)
 			}
 			r, err = wrapTool(mws, mc, exec)(tctx)
-			e.flushState(scope, taskID, call.RunID, mc.State)
+			// the writes commit with the call's result (saveCallResult)
+			if ws := mc.State.takePending(); len(ws) > 0 {
+				callState.Store(callStateKey(call.CallID, attempt), ws)
+			}
 			e.recordMiddlewareNotes(scope, taskID, call.RunID, notes)
 			return
 		}
@@ -728,6 +731,10 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 // transaction; their refs register inside it.
 func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int, res *tool.Result, status, note string) error {
 	refs := e.offloadResult(context.Background(), res)
+	var stateWrites []StateWrite
+	if v, ok := callState.LoadAndDelete(callStateKey(callID, attempt)); ok {
+		stateWrites = v.([]StateWrite)
+	}
 	// transactRetry is safe: blob refs register inside the rolled-back
 	// transaction (idempotent by content hash), SaveResult is idempotent
 	// on a duplicate attempt (dup → nil), and the usage fold re-reads the
@@ -747,6 +754,7 @@ func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int
 		if dup {
 			return nil // attempt already consumed (T08)
 		}
+		e.appendStateTx(tx, scope, taskID, runID, stateWrites)
 		// Fold tool-reported usage (e.g. a `task` child's accumulated
 		// usage) into the run so budgets cover the run tree. Concurrent
 		// sibling calls each fold — under READ COMMITTED a CAS loser
@@ -1068,14 +1076,12 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	}
 	if mcall.failed != nil {
 		// a fail-closed before_* hook failed: the run fails without a call
-		streamErr = mcall.failed
-		e.flushState(scope, run.TaskID, runID, mcall.State)
+		streamErr = mcall.failed // its state writes die with the turn
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
 	} else if mcall.finish != nil {
 		// a middleware ended the run: its answer stands in for the model's
 		msg = &schema.Message{ID: id.New("msg"), Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
 			Content: []schema.Block{{Type: schema.BlockText, Text: *mcall.finish}}, CreatedAt: e.now(), Usage: &schema.Usage{Known: true}}
-		e.flushState(scope, run.TaskID, runID, mcall.State)
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
 	} else if len(mws) > 0 {
 		// after_model may send the reply back (jump_to "model"): the
@@ -1108,7 +1114,6 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			})
 			mcall.Request = req
 		}
-		e.flushState(scope, run.TaskID, runID, mcall.State)
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
 	} else {
 		_, _ = chain(ioCtx, req)
@@ -1139,11 +1144,13 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	// prepare_tool_call rewrites proposed inputs before the reply is
 	// persisted and before hooks, policy and approval decide on them.
 	if hasPrepare(mws) && hasToolUse(msg) {
-		if err := e.prepareToolCalls(ctx, mws, run.Definition, scope, run.TaskID, runID, msg); err != nil {
+		if err := e.prepareToolCalls(ctx, mws, run.Definition, scope, run.TaskID, runID, msg, mcall.State); err != nil {
 			e.failRun(scope, runID, err)
 			return true
 		}
 	}
+	// the turn's middleware state writes commit with its decision below
+	stateWrites := mcall.State.takePending()
 
 	// Callable tools: the ones offered in this request plus the ones the
 	// definition grants (a granted tool hidden this turn — plan mode, tool
@@ -1231,6 +1238,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}); err != nil {
 			return err
 		}
+		e.appendStateTx(tx, scope, cur.TaskID, runID, stateWrites)
 		e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: cur.TaskID, RunID: runID,
 			Type: schema.EventMessageCompleted,

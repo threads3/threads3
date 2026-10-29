@@ -292,16 +292,30 @@ func (e *Engine) loadState(ctx context.Context, scope, taskID, runID string) *St
 	return st
 }
 
-// flushState persists the pending writes as middleware.state events.
-func (e *Engine) flushState(scope, taskID, runID string, st *State) {
-	if st == nil {
-		return
+// takePending removes and returns the writes not yet persisted.
+func (s *State) takePending() []StateWrite {
+	if s == nil {
+		return nil
 	}
-	st.mu.Lock()
-	ws := st.pending
-	st.pending = nil
-	st.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws := s.pending
+	s.pending = nil
+	return ws
+}
+
+// appendStateTx persists writes as middleware.state events inside the
+// transaction that commits the work they belong to (a turn's decision, a
+// tool call's result): a write lands exactly when that work commits — a
+// discarded or redone turn, or a duplicate call attempt, records none.
+func (e *Engine) appendStateTx(tx store.Tx, scope, taskID, runID string, ws []StateWrite) {
 	for _, w := range ws {
-		e.recordEvent(&schema.Event{Scope: scope, TaskID: taskID, RunID: runID, Type: schema.EventMiddlewareState, Data: eventData(w)})
+		e.appendEventTx(tx, &schema.Event{Scope: scope, TaskID: taskID, RunID: runID, Type: schema.EventMiddlewareState, Data: eventData(w)})
 	}
 }
+
+// callState holds a tool call's middleware state writes until its
+// result commits (key: callID#attempt).
+var callState sync.Map
+
+func callStateKey(callID string, attempt int) string { return fmt.Sprintf("%s#%d", callID, attempt) }
