@@ -112,6 +112,12 @@ const (
 	EventMiddlewareApplied = "middleware.applied"
 	// EventMiddlewareState persists a middleware state write ({middleware, key, value}).
 	EventMiddlewareState = "middleware.state"
+	// EventMiddlewareChain records, once per run, the middleware chain the
+	// run started with (runtime.ChainInfo: entries + digest).
+	EventMiddlewareChain = "middleware.chain"
+	// EventHistoryEdited records a committed middleware HistoryEdit (the
+	// folded seq range, the new context start and the summary message).
+	EventHistoryEdited = "history.edited"
 	// EventOutputNudged fires once when a structured-output run ended on
 	// text without calling the final-answer tool (request-only nudge).
 	EventOutputNudged  = "output.nudged"

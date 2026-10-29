@@ -541,6 +541,28 @@ func TestCompactToolBundlesToolPromptAndFoldsHistory(t *testing.T) {
 	if len(second) != 1 || !strings.Contains(second[0].Content[0].Text, "<conversation_summary>\nphase 1 complete: created foo.go\n</conversation_summary>") {
 		t.Fatalf("expected folded summary in second request, got %+v", second)
 	}
+	// the fold is durable: one history.edited event, the context start
+	// moved onto the persisted summary, the original turns still stored
+	evs, _ := v.e.ReadEvents(context.Background(), rv.Record.ID, 0, 500)
+	var edited []string
+	for _, ev := range evs {
+		if ev.Type == schema.EventHistoryEdited {
+			edited = append(edited, string(ev.Data))
+		}
+	}
+	if len(edited) != 1 || !strings.Contains(edited[0], `"middleware":"compact_tool"`) || rv.Record.ContextStartSeq <= 1 {
+		t.Fatalf("edited=%v start=%d", edited, rv.Record.ContextStartSeq)
+	}
+	var sawOriginal, sawSummary bool
+	for _, m := range rv.Messages {
+		for _, b := range m.Message.Content {
+			sawOriginal = sawOriginal || (b.Type == schema.BlockToolUse && b.ToolName == "compact_conversation")
+			sawSummary = sawSummary || (m.Seq == rv.Record.ContextStartSeq && strings.Contains(b.Text, "<conversation_summary>"))
+		}
+	}
+	if !sawOriginal || !sawSummary {
+		t.Fatalf("original=%v summary=%v messages=%+v", sawOriginal, sawSummary, rv.Messages)
+	}
 }
 
 func TestUnsupportedContentReplacesImagesForTextOnlyModel(t *testing.T) {
