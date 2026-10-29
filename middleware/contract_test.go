@@ -3,9 +3,11 @@ package middleware_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/middleware"
 	"github.com/threads3/framework/middleware/mwtest"
@@ -155,5 +157,40 @@ func TestTypedStateKeysAndReducers(t *testing.T) {
 	runtime.NewState(append(seed, legacy.PendingWrites()...)...).Get("model_limit", "calls", &n)
 	if n != 8 {
 		t.Fatalf("legacy fold = %d", n)
+	}
+}
+
+// The extended contract catches nondeterministic replies and tool
+// decisions, and in-place input edits.
+func TestMwtestCatchesReplyAndToolBreaches(t *testing.T) {
+	c := mwtest.DefaultCases()[0]
+	n := 0
+	flaky := &runtime.FuncMiddleware{ID: "flaky", AfterModelFn: func(ctx context.Context, mc *runtime.ModelCall, msg *schema.Message) error {
+		n++
+		msg.Content[0].Text += fmt.Sprint(n)
+		return nil
+	}}
+	if err := mwtest.CheckCase(t, []runtime.Middleware{flaky}, c); err == nil || !strings.Contains(err.Error(), "after_model") {
+		t.Fatalf("nondeterministic after_model: %v", err)
+	}
+	k := 0
+	coin := &runtime.FuncMiddleware{ID: "coin", BeforeToolCallFn: func(ctx context.Context, tc *runtime.ToolCall) hooks.PreOutcome {
+		k++
+		if k%2 == 0 {
+			return hooks.PreOutcome{Decision: hooks.DecDeny, Reason: "random"}
+		}
+		return hooks.PreOutcome{}
+	}}
+	if err := mwtest.CheckCase(t, []runtime.Middleware{coin}, c); err == nil || !strings.Contains(err.Error(), "tool hooks") {
+		t.Fatalf("nondeterministic guard: %v", err)
+	}
+	inplace := &runtime.FuncMiddleware{ID: "inplace", PrepareToolCallFn: func(ctx context.Context, tc *runtime.ToolCall) (json.RawMessage, error) {
+		if len(tc.Input) > 2 {
+			tc.Input[2] = 'X'
+		}
+		return nil, nil
+	}}
+	if err := mwtest.CheckCase(t, []runtime.Middleware{inplace}, c); err == nil || !strings.Contains(err.Error(), "in place") {
+		t.Fatalf("in-place input edit: %v", err)
 	}
 }

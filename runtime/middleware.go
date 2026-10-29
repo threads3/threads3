@@ -635,9 +635,30 @@ func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTu
 	})
 }
 
+// AfterOutcome is what the after_model hooks decided for one reply.
+type AfterOutcome struct {
+	// Retry is the feedback of a hook that sent the reply back (nil = none).
+	Retry *string
+	// Err is the run error of a fail-closed hook.
+	Err   error
+	Notes []MiddlewareNote
+}
+
+// RunAfterModel runs the after_model hooks of mws on msg exactly as the
+// engine does (last to first, permission-checked) — without an engine, for
+// tests and contract checks (middleware/mwtest). msg is edited in place.
+func RunAfterModel(ctx context.Context, mws []Middleware, c *ModelCall, msg *schema.Message) AfterOutcome {
+	runAfterModel(ctx, mws, c, msg)
+	return AfterOutcome{Retry: c.retry, Err: c.failed, Notes: append([]MiddlewareNote(nil), c.notes...)}
+}
+
 // afterModel runs after_model hooks last to first on the response,
 // stopping at the first fail-closed failure.
 func (e *Engine) afterModel(ctx context.Context, mws []Middleware, c *ModelCall, msg *schema.Message) {
+	runAfterModel(ctx, mws, c, msg)
+}
+
+func runAfterModel(ctx context.Context, mws []Middleware, c *ModelCall, msg *schema.Message) {
 	c.hook = "after_model"
 	for i := len(mws) - 1; i >= 0 && c.failed == nil; i-- {
 		h, ok := Unwrap(mws[i]).(AfterModelHook)
