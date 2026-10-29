@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/threads3/framework/middleware/remote"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 )
@@ -50,6 +51,9 @@ type ExternalConfig struct {
 	// Revision pins the registration revision the agent was compiled
 	// against (0 = the current one).
 	Revision int `json:"revision,omitempty"`
+	// Frequency thins out the model hooks further; an agent can only call
+	// less often than the registration (remote.Sparser).
+	Frequency *remote.Frequency `json:"frequency,omitempty"`
 }
 
 // MaxExternal bounds the external middleware of one agent.
@@ -300,6 +304,11 @@ func (c Config) Validate() error {
 		}
 		if ec.Revision < 0 {
 			return fmt.Errorf("外部中间件 %q：修订号不合法", ec.ID)
+		}
+		if ec.Frequency != nil {
+			if err := ec.Frequency.Validate(); err != nil {
+				return fmt.Errorf("外部中间件 %q：%v", ec.ID, err)
+			}
 		}
 	}
 	if len(c.Custom) > 0 {

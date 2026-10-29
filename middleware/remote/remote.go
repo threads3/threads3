@@ -10,7 +10,8 @@
 // endpoint, signing, SSRF guard — belongs to the host and is injected as
 // a Caller, so the package has no network code of its own.
 //
-// Supported hooks (P1): before_tool_call, after_tool_call, after_agent.
+// Supported hooks: before_agent, before_model, after_model,
+// prepare_tool_call, before_tool_call, after_tool_call, after_agent.
 package remote
 
 import (
@@ -36,17 +37,23 @@ const Protocol = "middleware/v1"
 
 // Hook names of the protocol.
 const (
-	HookBeforeToolCall = "before_tool_call"
-	HookAfterToolCall  = "after_tool_call"
-	HookAfterAgent     = "after_agent"
+	HookBeforeAgent     = "before_agent"
+	HookBeforeModel     = "before_model"
+	HookAfterModel      = "after_model"
+	HookPrepareToolCall = "prepare_tool_call"
+	HookBeforeToolCall  = "before_tool_call"
+	HookAfterToolCall   = "after_tool_call"
+	HookAfterAgent      = "after_agent"
 )
 
 // SupportedHooks are the hooks this version implements.
-var SupportedHooks = []string{HookBeforeToolCall, HookAfterToolCall, HookAfterAgent}
+var SupportedHooks = []string{HookBeforeAgent, HookBeforeModel, HookAfterModel, HookPrepareToolCall,
+	HookBeforeToolCall, HookAfterToolCall, HookAfterAgent}
 
 // Limits of the protocol.
 const (
 	MaxResponse    = 64 << 10
+	MaxRequest     = 256 << 10
 	MaxNote        = 500
 	DefaultMaxChar = 8000
 	MinTimeout     = 200 * time.Millisecond
@@ -65,11 +72,24 @@ type Spec struct {
 	Fail    runtime.FailMode  `json:"-"`
 	Timeout time.Duration     `json:"-"`
 	Place   runtime.Placement `json:"place,omitempty"`
+	// Frequency thins out before_model / after_model calls.
+	Frequency Frequency `json:"frequency,omitempty"`
 }
 
 // DataScope declares what the service may receive (§5). The zero value
 // sends nothing optional.
 type DataScope struct {
+	// Messages selects history for the model hooks: none (default) |
+	// last_user | last_turn | window:<n> (1–200) | all.
+	Messages string `json:"messages,omitempty"`
+	// MessageParts selects the parts of those messages: text (default),
+	// tool_calls, tool_results, images (type and size only).
+	MessageParts []string `json:"message_parts,omitempty"`
+	// System sends the system prompt to the model hooks.
+	System bool `json:"system,omitempty"`
+	// Tools sends the offered tools to the model hooks: none (default) |
+	// names | specs.
+	Tools string `json:"tools,omitempty"`
 	// ToolInput sends tool inputs to the tool hooks.
 	ToolInput bool `json:"tool_input,omitempty"`
 	// ToolResult sends tool results to after_tool_call.
@@ -99,7 +119,96 @@ func (s Spec) Validate() error {
 	if m := s.Scope.MaxChars; m != 0 && (m < 100 || m > 64000) {
 		return errors.New("文本截断上限需在 100–64000 之间")
 	}
+	if _, err := messageWindow(s.Scope.Messages); err != nil {
+		return err
+	}
+	for _, p := range s.Scope.MessageParts {
+		if !slices.Contains([]string{"text", "tool_calls", "tool_results", "images"}, p) {
+			return fmt.Errorf("消息部分 %q 不合法（text / tool_calls / tool_results / images）", p)
+		}
+	}
+	if !slices.Contains([]string{"", "none", "names", "specs"}, s.Scope.Tools) {
+		return errors.New("工具范围只能是 none / names / specs")
+	}
+	return s.Frequency.Validate()
+}
+
+// Frequency thins out the per-model-call hooks (§7.1): every (default),
+// first (the run's first model call only), every_n (calls 1, 1+n, 1+2n…).
+// Whether a call is due depends on the call number only, so a replay
+// decides alike.
+type Frequency struct {
+	Mode string `json:"mode,omitempty"`
+	N    int    `json:"n,omitempty"`
+}
+
+// Validate checks the frequency.
+func (f Frequency) Validate() error {
+	switch f.Mode {
+	case "", "every", "first":
+	case "every_n":
+		if f.N < 2 || f.N > 50 {
+			return errors.New("every_n 的 n 需在 2–50 之间")
+		}
+	default:
+		return fmt.Errorf("调用频率 %q 不合法（every / first / every_n）", f.Mode)
+	}
 	return nil
+}
+
+// Due reports whether model call turn (1-based) is called.
+func (f Frequency) Due(turn int) bool {
+	switch f.Mode {
+	case "first":
+		return turn <= 1
+	case "every_n":
+		return f.N <= 1 || (turn-1)%f.N == 0
+	}
+	return true
+}
+
+// rate is the share of calls made (for comparing frequencies).
+func (f Frequency) rate() float64 {
+	switch f.Mode {
+	case "first":
+		return 0
+	case "every_n":
+		if f.N > 1 {
+			return 1 / float64(f.N)
+		}
+	}
+	return 1
+}
+
+// Sparser returns the sparser of a registration's frequency and an
+// agent's override: an agent may call less often, never more.
+func Sparser(registered, override Frequency) Frequency {
+	if override.Validate() != nil || override.rate() >= registered.rate() {
+		return registered
+	}
+	return override
+}
+
+// messageWindow parses DataScope.Messages; -1 = all, 0 = none, -2 =
+// last_user, -3 = last_turn, n = the last n messages.
+func messageWindow(s string) (int, error) {
+	switch s {
+	case "", "none":
+		return 0, nil
+	case "all":
+		return -1, nil
+	case "last_user":
+		return -2, nil
+	case "last_turn":
+		return -3, nil
+	}
+	if rest, ok := strings.CutPrefix(s, "window:"); ok {
+		var n int
+		if _, err := fmt.Sscanf(rest, "%d", &n); err == nil && n >= 1 && n <= 200 && fmt.Sprint(n) == rest {
+			return n, nil
+		}
+	}
+	return 0, fmt.Errorf("消息范围 %q 不合法（none / last_user / last_turn / window:<1–200> / all）", s)
 }
 
 // Request is one protocol request (§4.2); the host marshals it as the
@@ -185,10 +294,18 @@ type envelope struct {
 }
 
 // exchange sends one request and decodes the decision into dec (a pointer
-// to the hook's decision struct). It returns the service's note.
-func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key string, data map[string]any, dec any) (string, time.Duration, error) {
+// to the hook's decision struct). It returns the service's note. With a
+// state (model hooks), a response already recorded for the same delivery
+// is reused instead of calling again, and a new one is recorded; the
+// record commits with the turn.
+func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key string, data map[string]any, dec any, st *runtime.State) (string, time.Duration, error) {
 	if m.Call == nil {
 		return "", 0, errors.New("未配置外呼")
+	}
+	delivery := Delivery(m.Spec, hook, run.RunID, key, data)
+	if body, ok := recall(st, m.Spec.ID, delivery); ok {
+		err := decode(body, dec)
+		return noteOf(body, err), 0, err
 	}
 	if m.Breaker != nil && !m.Breaker.Allow() {
 		return "", 0, ErrBreakerOpen
@@ -197,9 +314,12 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	req := &Request{Protocol: Protocol, Hook: hook, Delivery: Delivery(m.Spec, hook, run.RunID, key, data),
+	req := &Request{Protocol: Protocol, Hook: hook, Delivery: delivery,
 		Middleware: MiddlewareRef{m.Spec.ID, m.Spec.Revision}, Agent: AgentRef{m.Agent, m.AgentVersion}, Run: run,
 		Config: m.Config, Data: data, Simulation: m.Simulation}
+	if raw, _ := json.Marshal(req); len(raw) > MaxRequest {
+		return "", 0, errors.New("请求超过 256 KiB，请收窄数据范围（消息窗口或截断上限）")
+	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	start := time.Now()
@@ -208,16 +328,70 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 	if err == nil {
 		err = decode(body, dec)
 	}
-	note := ""
-	if err == nil {
-		var env envelope
-		_ = json.Unmarshal(body, &env)
-		note = clip(env.Note, MaxNote)
-	}
 	if m.Breaker != nil {
 		m.Breaker.Record(err == nil)
 	}
-	return note, took, err
+	if err == nil {
+		record(st, m.Spec.ID, delivery, body)
+	}
+	return noteOf(body, err), took, err
+}
+
+func noteOf(body []byte, err error) string {
+	if err != nil {
+		return ""
+	}
+	var env envelope
+	_ = json.Unmarshal(body, &env)
+	return clip(env.Note, MaxNote)
+}
+
+// recorded is one remembered response.
+type recorded struct {
+	Delivery string          `json:"delivery"`
+	Body     json.RawMessage `json:"body"`
+}
+
+const (
+	maxRecorded      = 8
+	maxRecordedBytes = 48 << 10
+)
+
+func recall(st *runtime.State, id, delivery string) ([]byte, bool) {
+	if st == nil {
+		return nil, false
+	}
+	var list []recorded
+	st.Get(id, "responses", &list)
+	for _, r := range list {
+		if r.Delivery == delivery {
+			return r.Body, true
+		}
+	}
+	return nil, false
+}
+
+// record keeps the newest responses within the state's size limits; a
+// response too large to keep is simply not reused.
+func record(st *runtime.State, id, delivery string, body []byte) {
+	if st == nil || len(body) > maxRecordedBytes {
+		return
+	}
+	var list []recorded
+	st.Get(id, "responses", &list)
+	list = append(list, recorded{delivery, json.RawMessage(body)})
+	for len(list) > maxRecorded || size(list) > maxRecordedBytes {
+		list = list[1:]
+	}
+	_ = st.Set(id, "responses", list)
+}
+
+func size(list []recorded) int {
+	n := 0
+	for _, r := range list {
+		n += len(r.Body) + len(r.Delivery) + 32
+	}
+	return n
 }
 
 // decode validates the envelope and the decision strictly: unknown
@@ -303,7 +477,7 @@ func (m *Middleware) BeforeToolCall(ctx context.Context, c *runtime.ToolCall) ho
 		return hooks.PreOutcome{}
 	}
 	var dec guardDecision
-	note, took, err := m.exchange(ctx, HookBeforeToolCall, RunRef{c.RunID, c.TaskID}, c.CallID, m.toolData(c), &dec)
+	note, took, err := m.exchange(ctx, HookBeforeToolCall, RunRef{c.RunID, c.TaskID}, c.CallID, m.toolData(c), &dec, nil)
 	if err == nil {
 		switch dec.Verdict {
 		case "", "allow", "ask", "deny":
@@ -355,7 +529,7 @@ func (m *Middleware) AfterToolCall(ctx context.Context, c *runtime.ToolCall, tex
 		data["omitted"] = append(om, "result")
 	}
 	var dec resultDecision
-	note, took, err := m.exchange(ctx, HookAfterToolCall, RunRef{c.RunID, c.TaskID}, c.CallID, data, &dec)
+	note, took, err := m.exchange(ctx, HookAfterToolCall, RunRef{c.RunID, c.TaskID}, c.CallID, data, &dec, nil)
 	if err != nil {
 		out := hooks.PostOutcome{Traces: []hooks.Trace{m.trace(hooks.EventPostToolUse, took, "", note, err)}}
 		if m.closed(true) {
@@ -390,7 +564,7 @@ func (m *Middleware) AfterAgent(ctx context.Context, r runtime.AgentResult) erro
 		data["omitted"] = []string{"result"}
 	}
 	var none struct{}
-	_, _, err := m.exchange(ctx, HookAfterAgent, RunRef{r.RunID, r.TaskID}, "", data, &none)
+	_, _, err := m.exchange(ctx, HookAfterAgent, RunRef{r.RunID, r.TaskID}, "", data, &none, nil)
 	return err
 }
 
