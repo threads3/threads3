@@ -8,6 +8,7 @@ import (
 
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
 )
 
 // State is durable key/value state shared by a task's middleware
@@ -137,6 +138,15 @@ func (s *State) apply(w StateWrite) {
 	if next, err := r(s.vals[k], w.Delta); err == nil && len(next) <= maxStateValue {
 		s.vals[k] = next
 	}
+}
+
+// ToolState returns the middleware state of a tool call (nil when the
+// definition's chain uses no state), for typed keys:
+//
+//	n, _ := hits.Get(runtime.ToolState(c))
+func ToolState(c tool.Call) *State {
+	st, _ := c.State.(*State)
+	return st
 }
 
 // ——— typed keys ———

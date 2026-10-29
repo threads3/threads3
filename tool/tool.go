@@ -112,6 +112,18 @@ type Call struct {
 	// Procs launches background processes (bash run_in_background); nil
 	// when the engine has no process manager.
 	Procs ProcessStarter `json:"-"`
+	// State is the task's durable middleware state when the definition's
+	// middleware chain uses state (LangChain's ToolRuntime.state); nil
+	// otherwise and for remote execution. Writes commit with the call's
+	// result. runtime.ToolState gives the typed view.
+	State State `json:"-"`
+}
+
+// State is the middleware state a tool may read and write (implemented
+// by *runtime.State; keys are namespaced by middleware name).
+type State interface {
+	Get(mw, key string, v any) bool
+	Set(mw, key string, v any) error
 }
 
 // Result is a tool's outcome, reported back to the model as a tool_result.
