@@ -28,6 +28,30 @@ type State struct {
 	mu      sync.Mutex
 	vals    map[string]json.RawMessage
 	pending []StateWrite
+	// a tool's view (scopedTo): reads see everything, writes go to the
+	// parent and only under owner's namespace ("" = read-only)
+	parent *State
+	owner  string
+}
+
+// scopedTo is the view of s given to a tool: it may read all state but
+// write only the namespace of the middleware that bundled it (owner), so a
+// plain tool cannot reset another middleware's counters.
+func (s *State) scopedTo(owner string) *State {
+	if s == nil {
+		return nil
+	}
+	return &State{parent: s, owner: owner}
+}
+
+func (s *State) writable(mw string) error {
+	if s.parent != nil && mw != s.owner {
+		if s.owner == "" {
+			return fmt.Errorf("tools may only read middleware state (write to %s refused)", mw)
+		}
+		return fmt.Errorf("a tool of %s may only write its own middleware state (write to %s refused)", s.owner, mw)
+	}
+	return nil
 }
 
 // StateWrite is one persisted state write (a middleware.state event).
@@ -60,6 +84,9 @@ func (s *State) Get(mw, key string, v any) bool {
 	if s == nil {
 		return false
 	}
+	if s.parent != nil {
+		return s.parent.Get(mw, key, v)
+	}
 	s.mu.Lock()
 	raw, ok := s.vals[stateKey(mw, key)]
 	s.mu.Unlock()
@@ -71,6 +98,12 @@ func (s *State) Get(mw, key string, v any) bool {
 func (s *State) Set(mw, key string, v any) error {
 	if s == nil {
 		return nil
+	}
+	if err := s.writable(mw); err != nil {
+		return err
+	}
+	if s.parent != nil {
+		return s.parent.Set(mw, key, v)
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -90,6 +123,12 @@ func (s *State) Set(mw, key string, v any) error {
 func (s *State) reduce(mw, key string, delta any) error {
 	if s == nil {
 		return nil
+	}
+	if err := s.writable(mw); err != nil {
+		return err
+	}
+	if s.parent != nil {
+		return s.parent.reduce(mw, key, delta)
 	}
 	r, ok := lookupReducer(mw, key)
 	if !ok {
@@ -119,6 +158,9 @@ func (s *State) PendingWrites() []StateWrite {
 	if s == nil {
 		return nil
 	}
+	if s.parent != nil {
+		return s.parent.PendingWrites()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]StateWrite(nil), s.pending...)
@@ -141,7 +183,9 @@ func (s *State) apply(w StateWrite) {
 }
 
 // ToolState returns the middleware state of a tool call (nil when the
-// definition's chain uses no state), for typed keys:
+// definition's chain uses no state). A tool reads all of it but writes
+// only the namespace of the middleware that bundled it (MiddlewareTools);
+// other tools are read-only. For typed keys:
 //
 //	n, _ := hits.Get(runtime.ToolState(c))
 func ToolState(c tool.Call) *State {

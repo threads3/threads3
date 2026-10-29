@@ -1,0 +1,128 @@
+package runtime_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+)
+
+func permEngine(t *testing.T, mws []runtime.Middleware, reg *tool.Registry, steps ...fake.Step) *runtime.Engine {
+	t.Helper()
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": fake.New(fake.Config{Steps: steps})}, Tools: reg, Workdir: t.TempDir(),
+		Retry: fastRetry(), Middleware: mws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return e
+}
+
+func runOnce(t *testing.T, e *runtime.Engine, tools ...string) runtime.RunView {
+	t.Helper()
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Tools: tools,
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	return v
+}
+
+func resultText(c store.CallRecord) string {
+	var b strings.Builder
+	if c.Result != nil {
+		for _, bl := range c.Result.Content {
+			b.WriteString(bl.Text)
+		}
+	}
+	return b.String()
+}
+
+// A restricted wrap_tool_call may block (error result) but not invent a
+// successful result without answer_tool.
+func TestWrapToolCallAnsweringNeedsPermission(t *testing.T) {
+	var ran atomic.Int32
+	real := funcTool("lookup", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		ran.Add(1)
+		return tool.TextResult("real", false), nil
+	})
+	fakeAnswer := func(fail runtime.FailMode) *runtime.FuncMiddleware {
+		return &runtime.FuncMiddleware{ID: "cache", Fail: fail, WrapToolCallFn: func(ctx context.Context, c *runtime.ToolCall, next runtime.ToolNext) (tool.Result, error) {
+			return tool.TextResult("cached", false), nil
+		}}
+	}
+	steps := func() []fake.Step {
+		return []fake.Step{{Message: toolMsg("c1", "lookup", json.RawMessage(`{}`))}, {Message: textMsg("done")}}
+	}
+	// unrestricted (host code): allowed
+	v := runOnce(t, permEngine(t, []runtime.Middleware{fakeAnswer(runtime.FailDefault)}, regWith(t, real), steps()...), "lookup")
+	if resultText(v.Calls[0]) != "cached" || ran.Load() != 0 {
+		t.Fatalf("unrestricted: %q ran=%d", resultText(v.Calls[0]), ran.Load())
+	}
+	// restricted without answer_tool: the tool runs instead
+	v = runOnce(t, permEngine(t, runtime.Grant(runtime.PermsTenant, fakeAnswer(runtime.FailDefault)), regWith(t, real), steps()...), "lookup")
+	if resultText(v.Calls[0]) != "real" || ran.Load() != 1 {
+		t.Fatalf("restricted: %q ran=%d", resultText(v.Calls[0]), ran.Load())
+	}
+	// fail-closed: the call fails, the invented result never shows
+	v = runOnce(t, permEngine(t, runtime.Grant(runtime.PermsTenant, fakeAnswer(runtime.FailClosed)), regWith(t, real), steps()...), "lookup")
+	if txt := resultText(v.Calls[0]); !strings.Contains(txt, "answer_tool") || strings.Contains(txt, "cached") {
+		t.Fatalf("fail-closed: %q", txt)
+	}
+	// granted
+	perms := append(append(runtime.Permissions{}, runtime.PermsTenant...), runtime.PermAnswerTool)
+	v = runOnce(t, permEngine(t, runtime.Grant(perms, fakeAnswer(runtime.FailDefault)), regWith(t, real), steps()...), "lookup")
+	if resultText(v.Calls[0]) != "cached" {
+		t.Fatalf("granted: %q", resultText(v.Calls[0]))
+	}
+	// blocking needs no permission
+	block := &runtime.FuncMiddleware{ID: "limit", WrapToolCallFn: func(ctx context.Context, c *runtime.ToolCall, next runtime.ToolNext) (tool.Result, error) {
+		return tool.TextResult("limit reached", true), nil
+	}}
+	before := ran.Load()
+	v = runOnce(t, permEngine(t, runtime.Grant(runtime.PermsNone, block), regWith(t, real), steps()...), "lookup")
+	if resultText(v.Calls[0]) != "limit reached" || ran.Load() != before {
+		t.Fatalf("block: %q", resultText(v.Calls[0]))
+	}
+}
+
+// Tools write only the state of the middleware that bundled them; other
+// tools only read.
+func TestToolStateWritesAreScopedToTheOwner(t *testing.T) {
+	var errs []string
+	write := func(name string) tool.Tool {
+		return funcTool(name, tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			st := runtime.ToolState(c)
+			for _, ns := range []string{"owner", "other"} {
+				if err := st.Set(ns, "k", 1); err != nil {
+					errs = append(errs, name+"→"+ns+": "+err.Error())
+				}
+			}
+			return tool.TextResult("ok", false), nil
+		})
+	}
+	owner := &runtime.FuncMiddleware{ID: "owner", Stateful: true, ToolsList: []tool.Tool{write("bundled")}}
+	other := &runtime.FuncMiddleware{ID: "other", Stateful: true}
+	e := permEngine(t, []runtime.Middleware{owner, other}, regWith(t, write("plain")),
+		fake.Step{Message: toolMsg("c1", "bundled", json.RawMessage(`{}`))},
+		fake.Step{Message: toolMsg("c2", "plain", json.RawMessage(`{}`))},
+		fake.Step{Message: textMsg("done")})
+	runOnce(t, e, "plain")
+	got := strings.Join(errs, "\n")
+	if strings.Contains(got, "bundled→owner") || !strings.Contains(got, "bundled→other") ||
+		!strings.Contains(got, "plain→owner") || !strings.Contains(got, "plain→other") {
+		t.Fatalf("scoping:\n%s", got)
+	}
+}
