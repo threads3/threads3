@@ -242,3 +242,68 @@ func (m *Middleware) Conformance(ctx context.Context, perms runtime.Permissions)
 	}
 	return out
 }
+
+// ReplayData builds hook's data from a real run, within the scope: for the
+// model hooks from its stored messages (the reply is the last assistant
+// text for after_model), for the tool hooks from one of its calls.
+func (m *Middleware) ReplayData(hook string, def ReplayDefinition, history []runtime.HistoryMessage, call *runtime.ToolCall, result string, isErr bool, status, final string) (map[string]any, error) {
+	switch hook {
+	case HookBeforeAgent, HookBeforeModel:
+		c := &runtime.ModelCall{Turn: 1, Request: &model.Request{}}
+		c.Definition.Model = def.Model
+		c.Request.System = def.System
+		for _, n := range def.Tools {
+			c.Request.Tools = append(c.Request.Tools, model.ToolDef{Name: n})
+		}
+		c.SetHistory(history)
+		return m.modelData(c), nil
+	case HookAfterModel:
+		var reply string
+		for i := len(history) - 1; i >= 0 && reply == ""; i-- {
+			if history[i].Message.Role == schema.RoleAssistant {
+				for _, b := range history[i].Message.Content {
+					if b.Type == schema.BlockText {
+						reply += b.Text
+					}
+				}
+			}
+		}
+		text, cut := m.text(reply)
+		data := map[string]any{"turn": 1, "reply": text, "tool_calls": []wireBlock{}}
+		if cut {
+			data["truncated"] = true
+		}
+		return data, nil
+	case HookPrepareToolCall, HookBeforeToolCall, HookAfterToolCall:
+		if call == nil {
+			return nil, fmt.Errorf("这次运行没有可用于 %s 的工具调用", hook)
+		}
+		data := m.toolData(call)
+		if hook == HookAfterToolCall {
+			data["is_error"] = isErr
+			if m.Spec.Scope.ToolResult {
+				t, c := m.text(result)
+				data["result"] = t
+				if c {
+					data["truncated"] = true
+				}
+			}
+		}
+		return data, nil
+	case HookAfterAgent:
+		data := map[string]any{"status": status}
+		if m.Spec.Scope.RunResult {
+			t, _ := m.text(final)
+			data["result"] = t
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("钩子 %q 不支持", hook)
+}
+
+// ReplayDefinition is the part of a run's definition a replay sends.
+type ReplayDefinition struct {
+	Model  string
+	System string
+	Tools  []string
+}
