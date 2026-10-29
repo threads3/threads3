@@ -363,18 +363,12 @@ func hasPrepare(mws []Middleware) bool {
 }
 
 // prepareToolCalls runs the prepare_tool_call hooks over msg's tool_use
-// blocks, rewriting their inputs in place. It returns the run error of a
-// fail-closed hook.
-func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def agent.Definition, scope, taskID, runID string, msg *schema.Message) error {
+// blocks, rewriting their inputs in place. st is the turn's state (its
+// writes commit with the turn). It returns the run error of a fail-closed
+// hook.
+func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def agent.Definition, scope, taskID, runID string, msg *schema.Message, st *State) error {
 	var notes []MiddlewareNote
-	var st *State
-	if usesState(mws) {
-		st = e.loadState(ctx, scope, taskID, runID)
-	}
-	defer func() {
-		e.flushState(scope, taskID, runID, st)
-		e.recordMiddlewareNotes(scope, taskID, runID, notes)
-	}()
+	defer func() { e.recordMiddlewareNotes(scope, taskID, runID, notes) }()
 	for i, b := range msg.Content {
 		if b.Type != schema.BlockToolUse {
 			continue

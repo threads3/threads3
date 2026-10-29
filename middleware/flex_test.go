@@ -360,3 +360,33 @@ func TestOnlyOfferedToolsRun(t *testing.T) {
 		t.Fatalf("secret=%d searched=%d calls=%+v", secret.Load(), searched.Load(), rv.Calls)
 	}
 }
+
+var turnHits = runtime.NewReducedKey("turn_counter", "hits", runtime.ReduceSum[int]())
+
+// State writes commit with the work they belong to: a turn whose model
+// call fails records none; a committed turn records its writes once.
+func TestStateWritesCommitWithTheTurn(t *testing.T) {
+	count := &runtime.FuncMiddleware{ID: "turn_counter", Stateful: true, BeforeModelFn: func(ctx context.Context, c *runtime.ModelCall) error {
+		return turnHits.Update(c.State, 1)
+	}}
+	stateEvents := func(v env, runID string) int {
+		evs, _ := v.e.ReadEvents(context.Background(), runID, 0, 500)
+		n := 0
+		for _, ev := range evs {
+			if ev.Type == schema.EventMiddlewareState {
+				n++
+			}
+		}
+		return n
+	}
+	failing := newEnv(t, []runtime.Middleware{count}, nil, fake.Step{Err: schema.Errorf(schema.CodeInvalidInput, "bad request")})
+	rv := failing.run(t)
+	if rv.Record.Status != store.RunFailed || stateEvents(failing, rv.Record.ID) != 0 {
+		t.Fatalf("failed turn recorded state: status=%s events=%d", rv.Record.Status, stateEvents(failing, rv.Record.ID))
+	}
+	ok := newEnv(t, []runtime.Middleware{count}, nil, text("one"))
+	rv = ok.run(t)
+	if stateEvents(ok, rv.Record.ID) != 1 {
+		t.Fatalf("committed turn: events=%d", stateEvents(ok, rv.Record.ID))
+	}
+}
