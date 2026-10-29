@@ -671,7 +671,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	var st *State
 	if usesState(mws) && !remoteCall {
 		st = e.loadState(ctx, scope, taskID, call.RunID)
-		tc.State = st
+		tc.State = st.scopedTo(toolOwner(mws, call.Name))
 	}
 	func() {
 		// the state writes of the wrappers and the tool commit with the

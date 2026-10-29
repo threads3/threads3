@@ -24,6 +24,9 @@ import (
 //	                    tool_use blocks in after_model)
 //	grant_tools         offer tools the request did not offer before
 //	                    (narrowing the list needs no permission)
+//	answer_tool         wrap_tool_call: return a successful result without
+//	                    running the tool (blocking with an error result
+//	                    needs nothing)
 //	network             declared only: the middleware talks to the
 //	                    network itself (checked when a config is built,
 //	                    see middleware.Config.CheckPermissions)
@@ -38,6 +41,9 @@ const (
 	PermPrepareInput Permission = "prepare_tool_input"
 	PermGrantTools   Permission = "grant_tools"
 	PermNetwork      Permission = "network"
+	// PermAnswerTool lets wrap_tool_call return a successful result
+	// without running the tool (caches, mocks).
+	PermAnswerTool Permission = "answer_tool"
 )
 
 // Permissions is a permission set; nil means unrestricted.

@@ -842,7 +842,27 @@ func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 	return next
 }
 
-// wrapTool nests the wrap_tool_call hooks around exec.
+// toolOwner is the middleware that bundles tool name ("" = none).
+func toolOwner(mws []Middleware, name string) string {
+	for _, m := range mws {
+		mt, ok := Unwrap(m).(MiddlewareTools)
+		if !ok {
+			continue
+		}
+		for _, t := range mt.Tools() {
+			if t.Spec().Name == name {
+				return m.Name()
+			}
+		}
+	}
+	return ""
+}
+
+// wrapTool nests the wrap_tool_call hooks around exec. A restricted
+// wrapper that answers a call itself — a non-error result without calling
+// next — needs answer_tool; without it the answer is discarded and the
+// tool runs (fail-closed wrappers fail the call instead). Blocking (an
+// error result) and retrying are always allowed.
 func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 	next := exec
 	for i := len(mws) - 1; i >= 0; i-- {
@@ -850,8 +870,23 @@ func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 		if !ok {
 			continue
 		}
-		inner := next
-		next = func(ctx context.Context) (tool.Result, error) { return w.WrapToolCall(ctx, c, inner) }
+		inner, mw := next, mws[i]
+		perms := PermissionsOf(mw)
+		next = func(ctx context.Context) (tool.Result, error) {
+			called := false
+			r, err := w.WrapToolCall(ctx, c, func(ctx context.Context) (tool.Result, error) {
+				called = true
+				return inner(ctx)
+			})
+			if called || err != nil || r.IsError || perms == nil || perms.Has(PermAnswerTool) {
+				return r, err
+			}
+			c.Note(mw.Name(), "permission denied: answer_tool (a result the tool did not produce was discarded)")
+			if failsClosed(mw, false) {
+				return tool.TextResult("middleware "+mw.Name()+" tried to answer the call without running the tool (permission denied: answer_tool)", true), nil
+			}
+			return inner(ctx)
+		}
 	}
 	return next
 }
