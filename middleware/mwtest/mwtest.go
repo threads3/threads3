@@ -13,6 +13,12 @@
 //     history. The engine hands them messages whose blocks share memory
 //     with the history it read, so an in-place edit of a message's
 //     content would leak into it; the check catches that.
+//   - Deterministic replies: after_model, run twice on the same reply and
+//     state, must edit it the same way, send it back the same way and
+//     record the same notes and writes.
+//   - Deterministic tool decisions: prepare_tool_call and
+//     before_tool_call, run twice on the same call, must rewrite and
+//     decide the same way, and never edit the proposed input in place.
 //
 // Use it for every middleware you ship, the way store/storetest is used
 // for stores:
@@ -35,6 +41,7 @@ import (
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/tool"
 )
 
 // Case is one prepared model call.
@@ -51,6 +58,33 @@ type Case struct {
 	Capabilities model.Capabilities
 	// State seeds the middleware state (earlier writes, in order).
 	State []runtime.StateWrite
+	// Reply is the model reply after_model sees (default: DefaultReply).
+	Reply *schema.Message
+	// ToolCalls are proposed calls for the tool hooks (default:
+	// DefaultToolCalls).
+	ToolCalls []ToolCase
+}
+
+// ToolCase is one proposed tool call.
+type ToolCase struct {
+	Name   string
+	Effect string // tool effect class (read_only, workspace_write, exec, ...)
+	Input  json.RawMessage
+}
+
+// DefaultReply is a reply with text the output guards usually care about.
+func DefaultReply() *schema.Message {
+	return &schema.Message{ID: "msg_mwtest", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: "已为你查询：订单 A1024 明天送达，联系电话 13800138000，内部代号 ORION。"}}}
+}
+
+// DefaultToolCalls are a read, a write and a command.
+func DefaultToolCalls() []ToolCase {
+	return []ToolCase{
+		{Name: "read_file", Effect: "read_only", Input: json.RawMessage(`{"path":"README.md"}`)},
+		{Name: "write_file", Effect: "workspace_write", Input: json.RawMessage(`{"path":"notes.txt","content":"` + strings.Repeat("x", 3000) + `"}`)},
+		{Name: "bash", Effect: "exec", Input: json.RawMessage(`{"command":"rm -rf build && make test"}`)},
+	}
 }
 
 // result is everything a preparation produced, in comparable form.
@@ -181,6 +215,12 @@ func CheckCase(t testing.TB, mws []runtime.Middleware, c Case) error {
 	if wa, wb := mustJSON(first.Writes), mustJSON(second.Writes); !bytes.Equal(wa, wb) {
 		return fmt.Errorf("mwtest: state writes differ between two preparations:\n%s", diff(wa, wb))
 	}
+	if err := checkReply(mws, c); err != nil {
+		return err
+	}
+	if err := checkTools(mws, c); err != nil {
+		return err
+	}
 	// Convergence: once the proposed fold is committed, the turn is
 	// prepared again on the new history — it must not propose again.
 	if first.Edit != nil {
@@ -195,6 +235,104 @@ func CheckCase(t testing.TB, mws []runtime.Middleware, c Case) error {
 		}
 	}
 	return nil
+}
+
+func modelCall(c Case, req *model.Request) *runtime.ModelCall {
+	turn := c.Turn
+	if turn <= 0 {
+		turn = 1
+	}
+	caps := c.Capabilities
+	if c.Model != nil {
+		caps = c.Model.Capabilities()
+	}
+	mc := &runtime.ModelCall{Scope: "mwtest", TaskID: "task_mwtest", RunID: "run_mwtest", Turn: turn, Definition: c.Definition,
+		Model: c.Model, Capabilities: caps, Request: req, State: runtime.NewState(c.State...)}
+	mc.SetHistory(historyOf(req.Messages))
+	return mc
+}
+
+// checkReply runs after_model twice on copies of the same reply.
+func checkReply(mws []runtime.Middleware, c Case) error {
+	reply := c.Reply
+	if reply == nil {
+		reply = DefaultReply()
+	}
+	run := func() []byte {
+		var msg schema.Message
+		_ = json.Unmarshal(mustJSON(reply), &msg)
+		mc := modelCall(c, cloneReq(c.Request))
+		out := runtime.RunAfterModel(context.Background(), mws, mc, &msg)
+		return mustJSON(struct {
+			Msg    schema.Message
+			Retry  *string
+			Failed bool
+			Notes  []runtime.MiddlewareNote
+			Writes []runtime.StateWrite
+		}{msg, out.Retry, out.Err != nil, out.Notes, mc.State.PendingWrites()})
+	}
+	if a, b := run(), run(); !bytes.Equal(a, b) {
+		return fmt.Errorf("mwtest: after_model handled the same reply differently (it must depend on the reply, request, history and state only):\n%s", diff(a, b))
+	}
+	return nil
+}
+
+// checkTools runs prepare_tool_call and before_tool_call twice per call.
+func checkTools(mws []runtime.Middleware, c Case) error {
+	calls := c.ToolCalls
+	if calls == nil {
+		calls = DefaultToolCalls()
+	}
+	for i, tc := range calls {
+		run := func() ([]byte, error) {
+			input := append(json.RawMessage(nil), tc.Input...)
+			call := &runtime.ToolCall{Scope: "mwtest", TaskID: "task_mwtest", RunID: "run_mwtest", CallID: fmt.Sprintf("call_mwtest_%d", i),
+				Spec: tool.Spec{Name: tc.Name, Effect: tool.Effect(tc.Effect)}, Input: input, State: runtime.NewState(c.State...)}
+			var outs []any
+			for _, m := range mws {
+				h, ok := runtime.Unwrap(m).(runtime.PrepareToolCallHook)
+				if !ok {
+					continue
+				}
+				out, err := h.PrepareToolCall(context.Background(), call)
+				if !bytes.Equal(input, tc.Input) {
+					return nil, fmt.Errorf("mwtest: %s edited the proposed %s input in place (return a rewritten input instead)", m.Name(), tc.Name)
+				}
+				outs = append(outs, string(out), err != nil)
+				if err == nil && out != nil {
+					call.Input = out
+				}
+			}
+			for _, m := range mws {
+				h, ok := runtime.Unwrap(m).(runtime.BeforeToolCallHook)
+				if !ok {
+					continue
+				}
+				o := h.BeforeToolCall(context.Background(), call)
+				outs = append(outs, int(o.Decision), o.Reason)
+			}
+			return mustJSON(outs), nil
+		}
+		a, err := run()
+		if err != nil {
+			return err
+		}
+		b, err := run()
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(a, b) {
+			return fmt.Errorf("mwtest: the tool hooks decided the same %s call differently:\n%s", tc.Name, diff(a, b))
+		}
+	}
+	return nil
+}
+
+// cloneReq deep-copies a request without a testing.TB.
+func cloneReq(req *model.Request) *model.Request {
+	var out model.Request
+	_ = json.Unmarshal(mustJSON(req), &out)
+	return &out
 }
 
 func mustJSON(v any) []byte {
