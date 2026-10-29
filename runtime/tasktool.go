@@ -165,7 +165,8 @@ func (e *Engine) taskTool() tool.Tool {
 		}
 		outText := view.Record.Result
 		if len(view.Record.Output) > 0 {
-			outText = string(view.Record.Output)
+			// canonical form: stores may re-render JSON (Postgres jsonb)
+			outText = string(canonJSON(view.Record.Output))
 		}
 		if outText == "" {
 			outText = "(sub-agent finished without a final message)"
@@ -448,7 +449,7 @@ func (e *Engine) taskOutputTool() tool.Tool {
 			return tool.TextResult(errMsg, true), nil
 		}
 		if len(view.Record.Output) > 0 {
-			return tool.TextResult(string(view.Record.Output), false), nil
+			return tool.TextResult(string(canonJSON(view.Record.Output)), false), nil
 		}
 		return tool.TextResult(view.Record.Result, false), nil
 	})
