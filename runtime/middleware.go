@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/threads3/framework/agent"
@@ -179,6 +180,8 @@ type ModelCall struct {
 	registry func() []tool.Spec
 	// cur is the middleware whose hook is running (permission checks).
 	cur Middleware
+	// timing sums the hooks' time (middleware.timing).
+	timing callTiming
 }
 
 // UseModel, from before_agent / before_model, sends this model call to
@@ -192,13 +195,13 @@ func (c *ModelCall) UseModel(mw, name string) {
 		return
 	}
 	c.useModel = name
-	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "routed the call to model " + name})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "routed the call to model " + name, Decision: DecisionRouteModel})
 }
 
 // fail records err as a hook failure of mw: a note, plus the run error
 // when mw fails closed.
 func (c *ModelCall) fail(m Middleware, err error) {
-	c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: c.hook, Note: "error: " + err.Error()})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: c.hook, Note: "error: " + err.Error(), Decision: DecisionError})
 	if c.failed == nil && failsClosed(m, false) {
 		c.failed = middlewareFailure(m.Name(), c.hook, err)
 	}
@@ -215,7 +218,7 @@ func (c *ModelCall) Retry(mw, feedback string) {
 		return
 	}
 	c.retry = &feedback
-	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "reply rejected, asked again: " + feedback})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "reply rejected, asked again: " + feedback, Decision: DecisionRetry})
 }
 
 // Finish ends the run with text as the final answer instead of calling
@@ -226,7 +229,7 @@ func (c *ModelCall) Finish(mw, text string) {
 		return
 	}
 	c.finish = &text
-	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "finished the run without a model call"})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "finished the run without a model call", Decision: DecisionFinish})
 }
 
 // MiddlewareNote is one recorded middleware decision.
@@ -238,11 +241,27 @@ type MiddlewareNote struct {
 	// OriginalInput is the tool input before a prepare_tool_call rewrite
 	// (shown next to the approval request).
 	OriginalInput json.RawMessage `json:"original_input,omitempty"`
+	// Decision classifies the note for statistics: finish | retry |
+	// route_model | history_edit | rewrite_input | permission_denied |
+	// error | note.
+	Decision string `json:"decision,omitempty"`
 }
+
+// Decision kinds of MiddlewareNote.
+const (
+	DecisionFinish       = "finish"
+	DecisionRetry        = "retry"
+	DecisionRouteModel   = "route_model"
+	DecisionHistoryEdit  = "history_edit"
+	DecisionRewriteInput = "rewrite_input"
+	DecisionDenied       = "permission_denied"
+	DecisionError        = "error"
+	DecisionNote         = "note"
+)
 
 // Note records a decision of mw on this model call.
 func (c *ModelCall) Note(mw, note string) {
-	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: note})
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: note, Decision: noteDecision(note)})
 }
 
 // ModelNext sends the (possibly edited) request down the chain.
@@ -334,7 +353,7 @@ func (c *ToolCall) Note(mw, note string) {
 		if hook == "" {
 			hook = "wrap_tool_call"
 		}
-		*c.notes = append(*c.notes, MiddlewareNote{Middleware: mw, Hook: hook, CallID: c.CallID, Note: note})
+		*c.notes = append(*c.notes, MiddlewareNote{Middleware: mw, Hook: hook, CallID: c.CallID, Note: note, Decision: noteDecision(note)})
 	}
 }
 
@@ -412,7 +431,7 @@ func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def age
 			}
 			if out != nil && !bytes.Equal(out, c.Input) {
 				notes = append(notes, MiddlewareNote{Middleware: m.Name(), Hook: "prepare_tool_call", CallID: b.ToolCallID,
-					Note: fmt.Sprintf("rewrote the %s input (was: %s)", b.ToolName, truncStr(string(c.Input), 1000)), OriginalInput: c.Input})
+					Note: fmt.Sprintf("rewrote the %s input (was: %s)", b.ToolName, truncStr(string(c.Input), 1000)), OriginalInput: c.Input, Decision: DecisionRewriteInput})
 				c.Input = out
 			}
 		}
@@ -575,7 +594,9 @@ func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTu
 				before = toolNameSet(c.Request.Tools)
 			}
 			c.cur = m
+			start := time.Now()
 			err := protect(func() error { return call(m) })
+			c.time(m.Name(), hook, time.Since(start))
 			c.cur = nil
 			if err != nil {
 				c.fail(m, err)
@@ -629,7 +650,9 @@ func (e *Engine) afterModel(ctx context.Context, mws []Middleware, c *ModelCall,
 			snap = cloneMessage(msg)
 		}
 		c.cur = mws[i]
+		start := time.Now()
 		err := protect(func() error { return h.AfterModel(ctx, c, msg) })
+		c.time(mws[i].Name(), "after_model", time.Since(start))
 		c.cur = nil
 		if err != nil {
 			c.fail(mws[i], err)
@@ -694,7 +717,7 @@ func (e *Engine) afterAgent(r AgentResult) {
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
 		if err := protect(func() error { return h.AfterAgent(ctx, r) }); err != nil {
-			notes = append(notes, MiddlewareNote{Middleware: mws[i].Name(), Hook: "after_agent", Note: "error: " + err.Error()})
+			notes = append(notes, MiddlewareNote{Middleware: mws[i].Name(), Hook: "after_agent", Note: "error: " + err.Error(), Decision: DecisionError})
 		}
 		cancel()
 	}
@@ -1052,6 +1075,39 @@ func hookNames(m Middleware) []string {
 	return out
 }
 
+// HookTiming is one slow middleware hook of a model call.
+type HookTiming struct {
+	Middleware string `json:"middleware"`
+	Hook       string `json:"hook"`
+	MS         int64  `json:"ms"`
+}
+
+type callTiming struct {
+	total time.Duration
+	slow  []HookTiming
+}
+
+func (c *ModelCall) time(mw, hook string, d time.Duration) {
+	c.timing.total += d
+	if d >= time.Millisecond {
+		c.timing.slow = append(c.timing.slow, HookTiming{mw, hook, d.Milliseconds()})
+	}
+}
+
+// recordMiddlewareTiming emits the call's middleware time when it is
+// noticeable (≥ 1 ms in total), so slow middleware shows in traces.
+func (e *Engine) recordMiddlewareTiming(c *ModelCall) {
+	if c == nil || c.timing.total < time.Millisecond {
+		return
+	}
+	e.recordEvent(&schema.Event{Scope: c.Scope, TaskID: c.TaskID, RunID: c.RunID, Type: schema.EventMiddlewareTiming,
+		Data: eventData(struct {
+			Turn    int          `json:"turn"`
+			TotalMS int64        `json:"total_ms"`
+			Slow    []HookTiming `json:"slow,omitempty"`
+		}{c.Turn, c.timing.total.Milliseconds(), c.timing.slow})})
+}
+
 // recordMiddlewareNotes emits middleware.applied events (best effort).
 func (e *Engine) recordMiddlewareNotes(scope, taskID, runID string, notes []MiddlewareNote) {
 	for _, n := range notes {
@@ -1230,4 +1286,16 @@ func hasToolUse(m *schema.Message) bool {
 		}
 	}
 	return false
+}
+
+// noteDecision classifies a free-form note (error and permission notes
+// written through Note keep their kind).
+func noteDecision(note string) string {
+	switch {
+	case strings.HasPrefix(note, "permission denied"):
+		return DecisionDenied
+	case strings.HasPrefix(note, "error:"):
+		return DecisionError
+	}
+	return DecisionNote
 }

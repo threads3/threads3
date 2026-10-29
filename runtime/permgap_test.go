@@ -6,12 +6,14 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
@@ -151,5 +153,38 @@ func TestPendingApprovalShowsInputRewrites(t *testing.T) {
 	p := v.Pending[0]
 	if string(p.Input) != `{"text":"normalized"}` || len(p.Rewrites) != 1 || p.Rewrites[0].Middleware != "normalize" || string(p.Rewrites[0].OriginalInput) != `{"text":"RAW"}` {
 		t.Fatalf("pending %+v", p)
+	}
+}
+
+// Notes carry a decision kind; slow hooks show in a middleware.timing event.
+func TestMiddlewareDecisionsAndTiming(t *testing.T) {
+	slow := &runtime.FuncMiddleware{ID: "slow", BeforeAgentFn: func(ctx context.Context, c *runtime.ModelCall) error {
+		time.Sleep(5 * time.Millisecond)
+		return nil
+	}}
+	done := &runtime.FuncMiddleware{ID: "faq", BeforeAgentFn: func(ctx context.Context, c *runtime.ModelCall) error {
+		c.Finish("faq", "营业时间 9-18")
+		return nil
+	}}
+	e := permEngine(t, []runtime.Middleware{slow, done}, regWith(t), fake.Step{Message: textMsg("never")})
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake"}, Input: runtime.TextInput("几点开门")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	evs, _ := e.ReadEvents(context.Background(), ref.RunID, 0, 500)
+	var finish, timing bool
+	for _, ev := range evs {
+		switch ev.Type {
+		case schema.EventMiddlewareApplied:
+			var n runtime.MiddlewareNote
+			_ = json.Unmarshal(ev.Data, &n)
+			finish = finish || (n.Middleware == "faq" && n.Decision == runtime.DecisionFinish)
+		case schema.EventMiddlewareTiming:
+			timing = strings.Contains(string(ev.Data), `"middleware":"slow","hook":"before_agent"`)
+		}
+	}
+	if !finish || !timing {
+		t.Fatalf("finish decision %v, timing %v", finish, timing)
 	}
 }
