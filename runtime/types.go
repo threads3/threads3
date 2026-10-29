@@ -81,6 +81,12 @@ type Config struct {
 	// DefinitionMiddleware adds per-definition middleware after them.
 	Middleware           []Middleware
 	DefinitionMiddleware func(def agent.Definition) []Middleware
+	// InheritDefinition, when set, adjusts a sub-agent's definition from
+	// its parent's after the engine tightened it (task tool and graph
+	// agent nodes) — e.g. to carry the parent's guard middleware config
+	// into the child. The result is persisted with the child run, so the
+	// inheritance survives recovery. It must not loosen the child.
+	InheritDefinition func(parent, child agent.Definition) agent.Definition
 	// ModelIO keeps the raw provider exchange of every recorded model
 	// call (nil: off); RecordModelIO selects the runs (nil: all).
 	ModelIO       *modelio.Store

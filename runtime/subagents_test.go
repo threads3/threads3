@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -349,5 +350,56 @@ func TestProgressiveToolDisclosureAndSubagentStructuredOutput(t *testing.T) {
 	v2, err := e2.WaitTerminal(context.Background(), ref2.RunID)
 	if err != nil || callText(v2, 0) != `{"score":95}` {
 		t.Fatalf("structured subagent output: %q err=%v", callText(v2, 0), err)
+	}
+}
+
+// TestInheritDefinitionReachesTheChildRun: the host's InheritDefinition
+// result is the definition the sub-agent runs with (its middleware is
+// resolved from it) and is persisted on the child run.
+func TestInheritDefinitionReachesTheChildRun(t *testing.T) {
+	rm := &routingModel{fn: func(req *model.Request) model.Stream {
+		switch lastUserText(req) {
+		case "go":
+			return &oneShot{msg: toolMsg("t1", "task", json.RawMessage(`{"description":"ask the helper agent","prompt":"kid","agent":"helper"}`))}
+		case "kid":
+			return text("child done")
+		}
+		return text("parent done")
+	}}
+	var mu sync.Mutex
+	seen := map[string]string{}
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": rm},
+		Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
+		SubAgentSource: func(scope, name string) (agent.Definition, bool) {
+			return agent.Definition{Name: "helper", Instructions: "h", Policy: policy.Config{Mode: policy.ModeFullAuto}}, name == "helper"
+		},
+		InheritDefinition: func(parent, child agent.Definition) agent.Definition {
+			ext := map[string]json.RawMessage{"guard": parent.Extensions["guard"]}
+			child.Extensions = ext
+			return child
+		},
+		DefinitionMiddleware: func(def agent.Definition) []runtime.Middleware {
+			mu.Lock()
+			seen[def.Name] = string(def.Extensions["guard"])
+			mu.Unlock()
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	parent := agent.Definition{Name: "boss", Instructions: "b", Tools: []string{"task"}, Model: "fake", SubAgents: []string{"helper"},
+		Policy: policy.Config{Mode: policy.ModeFullAuto}, Extensions: map[string]json.RawMessage{"guard": json.RawMessage(`"redact"`)}}
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: parent, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	mu.Lock()
+	defer mu.Unlock()
+	if seen["helper"] != `"redact"` {
+		t.Fatalf("child middleware resolved from %q (seen %v)", seen["helper"], seen)
 	}
 }
