@@ -171,7 +171,7 @@ func TestSpecValidate(t *testing.T) {
 	for _, bad := range []remote.Spec{
 		{Hooks: []string{remote.HookAfterAgent}},
 		{ID: "x"},
-		{ID: "x", Hooks: []string{"before_model"}}, // not in this version
+		{ID: "x", Hooks: []string{"wrap_model_call"}}, // never remote
 		{ID: "x", Hooks: []string{remote.HookAfterAgent}, Timeout: time.Minute},
 		{ID: "x", Hooks: []string{remote.HookAfterAgent}, Scope: remote.DataScope{MaxChars: 10}},
 	} {
