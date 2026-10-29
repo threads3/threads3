@@ -57,6 +57,16 @@ var timeType = reflect.TypeOf(time.Time{})
 var rawType = reflect.TypeOf(json.RawMessage{})
 var anyType = reflect.TypeOf((*any)(nil)).Elem()
 
+// SchemaOf derives the JSON schema of a struct value's type (pointers are
+// followed) with the same rules as Typed.
+func SchemaOf(v any) json.RawMessage {
+	t := reflect.TypeOf(v)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return deriveSchema(t, map[reflect.Type]bool{})
+}
+
 // deriveSchema builds a JSON object schema for a struct type; cycles panic.
 func deriveSchema(t reflect.Type, in map[reflect.Type]bool) json.RawMessage {
 	if in[t] {
