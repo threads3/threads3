@@ -262,6 +262,10 @@ type Middleware struct {
 	// was refused by the open breaker (err = ErrBreakerOpen); reused
 	// responses are not reported.
 	Observe func(hook string, took time.Duration, err error)
+	// Deferred, when set, receives a failed after_agent request (a
+	// notification: nothing waits for it) so the host can retry it later
+	// under the same delivery id.
+	Deferred func(req *Request, err error)
 }
 
 func (m *Middleware) Name() string                 { return m.Spec.ID }
@@ -311,17 +315,18 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 		err := decode(body, dec)
 		return noteOf(body, err), 0, err
 	}
+	req := &Request{Protocol: Protocol, Hook: hook, Delivery: delivery,
+		Middleware: MiddlewareRef{m.Spec.ID, m.Spec.Revision}, Agent: AgentRef{m.Agent, m.AgentVersion}, Run: run,
+		Config: m.Config, Data: data, Simulation: m.Simulation}
 	if m.Breaker != nil && !m.Breaker.Allow() {
 		m.observe(hook, 0, ErrBreakerOpen)
+		m.deferFailed(req, ErrBreakerOpen)
 		return "", 0, ErrBreakerOpen
 	}
 	timeout := m.Spec.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	req := &Request{Protocol: Protocol, Hook: hook, Delivery: delivery,
-		Middleware: MiddlewareRef{m.Spec.ID, m.Spec.Revision}, Agent: AgentRef{m.Agent, m.AgentVersion}, Run: run,
-		Config: m.Config, Data: data, Simulation: m.Simulation}
 	if raw, _ := json.Marshal(req); len(raw) > MaxRequest {
 		return "", 0, errors.New("请求超过 256 KiB，请收窄数据范围（消息窗口或截断上限）")
 	}
@@ -339,8 +344,16 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 	m.observe(hook, took, err)
 	if err == nil {
 		record(st, m.Spec.ID, delivery, body)
+	} else {
+		m.deferFailed(req, err)
 	}
 	return noteOf(body, err), took, err
+}
+
+func (m *Middleware) deferFailed(req *Request, err error) {
+	if m.Deferred != nil && !m.Simulation && req.Hook == HookAfterAgent {
+		m.Deferred(req, err)
+	}
 }
 
 func (m *Middleware) observe(hook string, took time.Duration, err error) {
