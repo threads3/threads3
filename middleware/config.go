@@ -46,6 +46,10 @@ type Config struct {
 	// "custom:<name>", "external:<id>", "external:*". nil inherits the
 	// guards (DefaultInherit); an empty list inherits nothing.
 	SubagentInherit *[]string `json:"subagent_inherit,omitempty"`
+	// Places moves built-in entries in the chain (key → placement; unset
+	// fields keep the built-in's own phase and constraints); the default is
+	// the documented fixed order above.
+	Places map[string]runtime.Placement `json:"places,omitempty"`
 }
 
 // DefaultInherit is what sub-agents inherit when SubagentInherit is unset:
@@ -79,7 +83,7 @@ func Inherit(parent, child Config) Config {
 	}
 	for k, v := range pm {
 		switch k {
-		case "custom", "external", "subagent_inherit":
+		case "custom", "external", "subagent_inherit", "places":
 			continue
 		}
 		if _, own := cm[k]; !own && parent.inherits(k) {
@@ -109,7 +113,7 @@ func builtinKeys() map[string]bool {
 	for i := 0; i < t.NumField(); i++ {
 		k, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
 		switch k {
-		case "custom", "external", "subagent_inherit", "", "-":
+		case "custom", "external", "subagent_inherit", "places", "", "-":
 			continue
 		}
 		out[k] = true
@@ -357,6 +361,17 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
+	if len(c.Places) > 0 {
+		keys := builtinKeys()
+		for k, p := range c.Places {
+			if !keys[k] {
+				return fmt.Errorf("places：%q 不是内置中间件", k)
+			}
+			if err := checkPlacement(k, &p); err != nil {
+				return err
+			}
+		}
+	}
 	if c.SubagentInherit != nil {
 		keys := builtinKeys()
 		for _, n := range *c.SubagentInherit {
@@ -395,7 +410,7 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	if len(c.Custom) > 0 {
+	if len(c.Custom) > 0 || len(c.Places) > 0 {
 		if _, err := c.BuildChecked(BuildEnv{}); err != nil {
 			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
 		}
@@ -419,7 +434,7 @@ func (c Config) Empty() bool {
 	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
 		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.Rubric == nil &&
 		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0 &&
-		len(c.External) == 0 && c.SubagentInherit == nil
+		len(c.External) == 0 && c.SubagentInherit == nil && len(c.Places) == 0
 }
 
 // Build returns the middleware chain, ordered by Stack (the built-ins'
@@ -492,7 +507,27 @@ func (c Config) Stack(env BuildEnv) *Stack {
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
 		out = append(out, RunNotify{URL: n.URL, Send: env.Notify})
 	}
-	s := NewStack(runtime.Grant(env.Permissions, out...)...)
+	s := NewStack()
+	for _, mw := range runtime.Grant(env.Permissions, out...) {
+		if p, ok := c.Places[mw.Name()]; ok {
+			// unset fields keep the built-in's own placement
+			if pl, ok := runtime.Unwrap(mw).(runtime.Placer); ok {
+				base := pl.Placement()
+				if p.Phase == 0 {
+					p.Phase = base.Phase
+				}
+				if p.After == nil {
+					p.After = base.After
+				}
+				if p.Before == nil {
+					p.Before = base.Before
+				}
+			}
+			s.AddAt(p, mw)
+		} else {
+			s.Add(mw)
+		}
+	}
 	for _, cc := range c.Custom {
 		if entry, ok := Lookup(cc.Name); ok {
 			if mw, err := entry.Build(cc.Config, env); err == nil && mw != nil {
