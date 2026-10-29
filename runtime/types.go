@@ -304,6 +304,15 @@ type PendingApproval struct {
 	// Reason explains policy classes (e.g. "discards uncommitted
 	// changes"); empty for ordinary approvals.
 	Reason string `json:"reason,omitempty"`
+	// Rewrites are the prepare_tool_call rewrites of the input, in order:
+	// the reviewer sees what the model proposed and who changed it.
+	Rewrites []InputRewrite `json:"rewrites,omitempty"`
+}
+
+// InputRewrite is one middleware's rewrite of a tool call's input.
+type InputRewrite struct {
+	Middleware    string          `json:"middleware"`
+	OriginalInput json.RawMessage `json:"original_input"`
 }
 
 // ChildRef summarizes a sub-agent run spawned by a `task` call.

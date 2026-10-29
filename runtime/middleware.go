@@ -235,6 +235,9 @@ type MiddlewareNote struct {
 	Hook       string `json:"hook"` // before_agent | before_model | after_model | wrap_model_call | wrap_tool_call | after_agent
 	CallID     string `json:"call_id,omitempty"`
 	Note       string `json:"note"`
+	// OriginalInput is the tool input before a prepare_tool_call rewrite
+	// (shown next to the approval request).
+	OriginalInput json.RawMessage `json:"original_input,omitempty"`
 }
 
 // Note records a decision of mw on this model call.
@@ -408,7 +411,8 @@ func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def age
 				continue
 			}
 			if out != nil && !bytes.Equal(out, c.Input) {
-				c.Note(m.Name(), fmt.Sprintf("rewrote the %s input (was: %s)", b.ToolName, truncStr(string(c.Input), 1000)))
+				notes = append(notes, MiddlewareNote{Middleware: m.Name(), Hook: "prepare_tool_call", CallID: b.ToolCallID,
+					Note: fmt.Sprintf("rewrote the %s input (was: %s)", b.ToolName, truncStr(string(c.Input), 1000)), OriginalInput: c.Input})
 				c.Input = out
 			}
 		}

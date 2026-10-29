@@ -194,6 +194,9 @@ func (e *Engine) Get(ctx context.Context, runID string) (RunView, error) {
 			}
 			v.Pending = append(v.Pending, pa)
 		}
+		if len(v.Pending) > 0 {
+			e.attachRewrites(ctx, scope, runID, v.Pending)
+		}
 		children, err := tx.Runs().ListChildren(ctx, scope, runID)
 		if err != nil {
 			return err
@@ -300,4 +303,36 @@ func (e *Engine) LatestRunOfTask(ctx context.Context, taskID string) (run store.
 		return err
 	})
 	return run, ok, err
+}
+
+// attachRewrites joins the prepare_tool_call rewrites recorded for the
+// pending calls (middleware.applied events with original_input).
+func (e *Engine) attachRewrites(ctx context.Context, scope, runID string, pending []PendingApproval) {
+	idx := map[string]int{}
+	for i, p := range pending {
+		idx[p.CallID] = i
+	}
+	var after int64
+	for {
+		evs, err := e.store.ReadEvents(ctx, store.EventQuery{Scope: scope, RunID: runID, AfterSeq: after, Limit: 500})
+		if err != nil {
+			return
+		}
+		for _, ev := range evs {
+			after = ev.Seq
+			if ev.Type != schema.EventMiddlewareApplied {
+				continue
+			}
+			var n MiddlewareNote
+			if json.Unmarshal(ev.Data, &n) != nil || len(n.OriginalInput) == 0 {
+				continue
+			}
+			if i, ok := idx[n.CallID]; ok {
+				pending[i].Rewrites = append(pending[i].Rewrites, InputRewrite{Middleware: n.Middleware, OriginalInput: n.OriginalInput})
+			}
+		}
+		if len(evs) < 500 {
+			return
+		}
+	}
 }
