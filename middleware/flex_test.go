@@ -335,3 +335,28 @@ func TestHistoryEditValidationAndLoopGuard(t *testing.T) {
 		t.Fatalf("status=%s edits=%d reqs=%d", rv.Record.Status, edits, len(g.fm.Requests()))
 	}
 }
+
+func TestOnlyOfferedToolsRun(t *testing.T) {
+	var searched, secret atomic.Int32
+	// tool_selector-style narrowing: the middleware hides "search" this turn
+	hide := runtime.BeforeModel("hide", func(ctx context.Context, c *runtime.ModelCall) error {
+		var keep []model.ToolDef
+		for _, d := range c.Request.Tools {
+			if d.Name != "search" {
+				keep = append(keep, d)
+			}
+		}
+		c.Request.Tools = keep
+		return nil
+	})
+	v := newEnv(t, []runtime.Middleware{hide},
+		[]tool.Tool{counter("search", tool.EffectReadOnly, &searched, nil), counter("secret", tool.EffectReadOnly, &secret, nil), counter("ok", tool.EffectReadOnly, &searched, nil)},
+		toolUse("c1", "secret", `{}`), toolUse("c2", "search", `{}`), text("done"))
+	rv := v.run(t, "search", "ok")
+	// "secret" was never granted: denied; "search" is granted but hidden
+	// this turn: tool selection is about relevance, the grant still holds
+	if secret.Load() != 0 || searched.Load() != 1 || len(rv.Calls) != 2 || rv.Calls[0].Status != store.CallDenied ||
+		!strings.Contains(callText(rv.Calls[0]), "not available") || rv.Calls[1].Status != store.CallSucceeded {
+		t.Fatalf("secret=%d searched=%d calls=%+v", secret.Load(), searched.Load(), rv.Calls)
+	}
+}

@@ -120,13 +120,15 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		if cfg.Blobs != nil {
 			reg.Register(e.readBlobTool())
 		}
+		// the kernel capabilities' tools stay registered so tool
+		// listings and lookups see them (see capability.go)
 		if cfg.Skills != nil {
-			reg.Register(e.skillTool())
+			reg.Register(newSkillTool(cfg.Skills))
 		}
 		if cfg.Memory != nil {
-			reg.Register(e.memoryWriteTool())
-			reg.Register(e.memorySearchTool())
-			reg.Register(e.memoryDeleteTool())
+			for _, t := range (MemoryCapability{Store: cfg.Memory}).Tools() {
+				reg.Register(t)
+			}
 		}
 		if e.procs != nil {
 			reg.Register(e.bashOutputTool())

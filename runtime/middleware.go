@@ -175,6 +175,8 @@ type ModelCall struct {
 	history []HistoryMessage
 	edit    *HistoryEdit
 	editBy  string
+	// registry lists the engine's registered tools (RegisteredTools).
+	registry func() []tool.Spec
 }
 
 // UseModel, from before_agent / before_model, sends this model call to
@@ -471,13 +473,20 @@ func middlewareToolDefs(mws []Middleware, planOnly bool, have map[string]bool) [
 }
 
 func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
+	chain, _ := e.chainFor(def)
+	return chain
+}
+
+// chainFor is def's chain — kernel capabilities, engine-wide and
+// definition middleware — plus the kernel tools a Without suppressed.
+func (e *Engine) chainFor(def agent.Definition) ([]Middleware, map[string]bool) {
 	e.mwMu.RLock()
 	out := append([]Middleware(nil), e.cfg.Middleware...)
 	e.mwMu.RUnlock()
 	if e.cfg.DefinitionMiddleware != nil {
 		out = append(out, e.cfg.DefinitionMiddleware(def)...)
 	}
-	return out
+	return e.assembleChain(def, out)
 }
 
 // beforeModel runs before_agent (first turn only) then before_model hooks

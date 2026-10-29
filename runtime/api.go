@@ -156,15 +156,10 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 		prefix = append(prefix, schema.Block{
 			Type: schema.BlockText, Text: instructions.Wrap(f)})
 	}
-	// Long-term memory follows the instruction blocks on a task's first
-	// run only, and only for definitions that carry a memory tool.
-	if firstRun && e.cfg.Memory != nil && hasMemoryTool(run.Definition.Tools) {
-		if block, merr := e.memoryInjection(ctx); merr != nil {
-			e.log.Warn("memory injection failed", "err", merr)
-		} else if block != "" {
-			prefix = append(prefix, schema.Block{
-				Type: schema.BlockText, Text: block})
-		}
+	// Middleware seeds (the memory capability's <memories> snapshot, ...)
+	// follow the instruction blocks on a task's first run only.
+	if firstRun {
+		prefix = append(prefix, e.seedContext(ctx, run.Definition)...)
 	}
 	if len(prefix) > 0 {
 		input = append(prefix, input...)
