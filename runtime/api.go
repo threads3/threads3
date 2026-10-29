@@ -1281,7 +1281,7 @@ func (e *Engine) checkEditedInput(ctx context.Context, scope, callID string, inp
 		return nil, schema.Errorf(schema.CodePolicyDenied, "the edited arguments are denied by the agent's policy")
 	}
 	if hr := e.hooksFor(run.Definition); hr != nil {
-		if out := hr.Pre(ctx, call.Name, canon, run.ID, run.TaskID, e.cfg.Workdir); out.Decision == hooks.DecDeny {
+		if out := hr.Pre(withCallID(ctx, call.CallID), call.Name, canon, run.ID, run.TaskID, e.cfg.Workdir); out.Decision == hooks.DecDeny {
 			return nil, schema.Errorf(schema.CodePolicyDenied, "the edited arguments are blocked by a hook: %s", truncStr(out.Reason, 512))
 		}
 	}

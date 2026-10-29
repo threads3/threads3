@@ -551,7 +551,7 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 		if def.Workdir != "" {
 			wd = def.Workdir
 		}
-		po := hr.Post(ctx, call.Name, call.Input, runID, taskID,
+		po := hr.Post(withCallID(ctx, call.CallID), call.Name, call.Input, runID, taskID,
 			wd, resText, res.IsError)
 		if po.Text != nil {
 			replaceText(res, *po.Text)
@@ -1184,7 +1184,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			if b.Type != schema.BlockToolUse {
 				continue
 			}
-			o := hr.Pre(ctx, b.ToolName, b.Input, runID, run.TaskID, wd)
+			o := hr.Pre(withCallID(ctx, b.ToolCallID), b.ToolName, b.Input, runID, run.TaskID, wd)
 			hookVerdicts = append(hookVerdicts, o)
 			_ = i
 			for _, tr := range o.Traces {

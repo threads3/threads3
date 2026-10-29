@@ -34,7 +34,28 @@ type Config struct {
 	UnsupportedContent *UnsupportedContent `json:"unsupported_content,omitempty"`
 	RunNotify          *NotifyConfig       `json:"run_notify,omitempty"`
 	Custom             []CustomConfig      `json:"custom,omitempty"`
+	// External selects registered external middleware (HTTP services
+	// speaking the middleware protocol; see package remote). The host
+	// resolves them through BuildEnv.External.
+	External []ExternalConfig `json:"external,omitempty"`
 }
+
+// ExternalConfig is one external middleware an agent uses.
+type ExternalConfig struct {
+	ID string `json:"id"`
+	// Config is sent to the service with every request.
+	Config json.RawMessage `json:"config,omitempty"`
+	// Place overrides the registration's chain position.
+	Place *runtime.Placement `json:"place,omitempty"`
+	// Revision pins the registration revision the agent was compiled
+	// against (0 = the current one).
+	Revision int `json:"revision,omitempty"`
+}
+
+// MaxExternal bounds the external middleware of one agent.
+const MaxExternal = 4
+
+var externalIDRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 // NotifyConfig configures RunNotify (delivery comes from BuildEnv.Notify).
 type NotifyConfig struct {
@@ -48,6 +69,11 @@ type BuildEnv struct {
 	ResolveModel func(name string) (model.Model, error)
 	// Notify delivers run_notify callouts; nil disables run_notify.
 	Notify func(ctx context.Context, url string, r runtime.AgentResult) error
+	// External resolves an external middleware (already granted the
+	// permissions its registration was approved for); nil skips them. A
+	// registration that cannot be resolved should come back as a
+	// middleware that fails per its fail mode, so the gap shows in traces.
+	External func(ExternalConfig) (runtime.Middleware, error)
 	// Permissions restricts every built middleware with runtime.Grant
 	// (nil = unrestricted). Use the trust tier of the config's source:
 	// runtime.PermsProject for a repository file, runtime.PermsTenant for
@@ -251,6 +277,31 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
+	if len(c.External) > MaxExternal {
+		return fmt.Errorf("外部中间件：每个 Agent 最多 %d 个", MaxExternal)
+	}
+	seenExt := map[string]bool{}
+	for _, ec := range c.External {
+		if !externalIDRe.MatchString(ec.ID) {
+			return fmt.Errorf("外部中间件：id %q 不合法", ec.ID)
+		}
+		if seenExt[ec.ID] {
+			return fmt.Errorf("外部中间件：%q 重复添加", ec.ID)
+		}
+		seenExt[ec.ID] = true
+		if len(ec.Config) > 16<<10 {
+			return fmt.Errorf("外部中间件 %q：配置不超过 16 KiB", ec.ID)
+		}
+		if t := bytes.TrimSpace(ec.Config); len(t) > 0 && t[0] != '{' {
+			return fmt.Errorf("外部中间件 %q：配置必须是 JSON 对象", ec.ID)
+		}
+		if err := checkPlacement(ec.ID, ec.Place); err != nil {
+			return err
+		}
+		if ec.Revision < 0 {
+			return fmt.Errorf("外部中间件 %q：修订号不合法", ec.ID)
+		}
+	}
 	if len(c.Custom) > 0 {
 		if _, err := c.BuildChecked(BuildEnv{}); err != nil {
 			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
@@ -274,7 +325,8 @@ func (c Config) Validate() error {
 func (c Config) Empty() bool {
 	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
 		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.Rubric == nil &&
-		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0
+		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0 &&
+		len(c.External) == 0
 }
 
 // Build returns the middleware chain, ordered by Stack (the built-ins'
@@ -357,6 +409,19 @@ func (c Config) Stack(env BuildEnv) *Stack {
 				} else {
 					s.Add(mw)
 				}
+			}
+		}
+	}
+	if env.External != nil {
+		for _, ec := range c.External {
+			mw, err := env.External(ec)
+			if err != nil || mw == nil {
+				continue
+			}
+			if ec.Place != nil {
+				s.AddAt(*ec.Place, mw)
+			} else {
+				s.Add(mw)
 			}
 		}
 	}

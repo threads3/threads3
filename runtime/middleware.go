@@ -719,17 +719,26 @@ type guardRunner struct {
 	mws []Middleware
 }
 
-func (g guardRunner) call(toolName string, input json.RawMessage, runID, taskID string) *ToolCall {
+func (g guardRunner) call(ctx context.Context, toolName string, input json.RawMessage, runID, taskID string) *ToolCall {
 	spec := tool.Spec{Name: toolName}
 	if t, ok := g.e.tools.Get(toolName); ok {
 		spec = t.Spec()
 	}
-	return &ToolCall{RunID: runID, TaskID: taskID, Spec: spec, Input: input}
+	id, _ := ctx.Value(callIDKey{}).(string)
+	return &ToolCall{RunID: runID, TaskID: taskID, CallID: id, Spec: spec, Input: input}
+}
+
+// callIDKey carries the tool call id to the guard hooks (the HookRunner
+// interface predates it).
+type callIDKey struct{}
+
+func withCallID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, callIDKey{}, id)
 }
 
 func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir string) hooks.PreOutcome {
 	var out hooks.PreOutcome
-	c := g.call(toolName, input, runID, taskID)
+	c := g.call(ctx, toolName, input, runID, taskID)
 	for _, m := range g.mws {
 		h, ok := Unwrap(m).(BeforeToolCallHook)
 		if !ok {
@@ -761,7 +770,7 @@ func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMes
 
 func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir, resText string, isErr bool) hooks.PostOutcome {
 	var out hooks.PostOutcome
-	c := g.call(toolName, input, runID, taskID)
+	c := g.call(ctx, toolName, input, runID, taskID)
 	text, changed := resText, false
 	for i := len(g.mws) - 1; i >= 0; i-- {
 		h, ok := Unwrap(g.mws[i]).(AfterToolCallHook)
