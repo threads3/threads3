@@ -37,7 +37,7 @@ func NewStack(mws ...runtime.Middleware) *Stack {
 }
 
 func placementOf(m runtime.Middleware) runtime.Placement {
-	if p, ok := m.(runtime.Placer); ok {
+	if p, ok := runtime.Unwrap(m).(runtime.Placer); ok {
 		return p.Placement()
 	}
 	return runtime.Placement{}

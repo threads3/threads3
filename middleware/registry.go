@@ -14,12 +14,15 @@ import (
 // be configured declaratively in middleware.Config (JSON / platform UI /
 // general-agent settings) alongside the built-ins.
 type CustomEntry struct {
-	Name        string                                                              `json:"name"`
-	Title       string                                                              `json:"title"`
-	Hook        string                                                              `json:"hook"` // before_agent | before_model | after_model | before_tool_call | wrap_tool_call | after_tool_call | after_agent
-	Description string                                                              `json:"description,omitempty"`
-	Caps        []string                                                            `json:"caps,omitempty"`
-	Default     json.RawMessage                                                     `json:"default,omitempty"`
+	Name        string          `json:"name"`
+	Title       string          `json:"title"`
+	Hook        string          `json:"hook"` // before_agent | before_model | after_model | before_tool_call | wrap_tool_call | after_tool_call | after_agent
+	Description string          `json:"description,omitempty"`
+	Caps        []string        `json:"caps,omitempty"`
+	Default     json.RawMessage `json:"default,omitempty"`
+	// Permissions the middleware exercises through the engine (checked
+	// against a config's grant, see Config.CheckPermissions).
+	Permissions []runtime.Permission                                                `json:"permissions,omitempty"`
 	Build       func(raw json.RawMessage, env BuildEnv) (runtime.Middleware, error) `json:"-"`
 }
 
