@@ -258,6 +258,10 @@ type Middleware struct {
 	Breaker *Breaker
 	// Simulation marks requests from debugging and conformance checks.
 	Simulation bool
+	// Observe, when set, is told about every exchange that called out or
+	// was refused by the open breaker (err = ErrBreakerOpen); reused
+	// responses are not reported.
+	Observe func(hook string, took time.Duration, err error)
 }
 
 func (m *Middleware) Name() string                 { return m.Spec.ID }
@@ -308,6 +312,7 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 		return noteOf(body, err), 0, err
 	}
 	if m.Breaker != nil && !m.Breaker.Allow() {
+		m.observe(hook, 0, ErrBreakerOpen)
 		return "", 0, ErrBreakerOpen
 	}
 	timeout := m.Spec.Timeout
@@ -331,10 +336,17 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 	if m.Breaker != nil {
 		m.Breaker.Record(err == nil)
 	}
+	m.observe(hook, took, err)
 	if err == nil {
 		record(st, m.Spec.ID, delivery, body)
 	}
 	return noteOf(body, err), took, err
+}
+
+func (m *Middleware) observe(hook string, took time.Duration, err error) {
+	if m.Observe != nil && !m.Simulation {
+		m.Observe(hook, took, err)
+	}
 }
 
 func noteOf(body []byte, err error) string {
@@ -584,6 +596,8 @@ type Breaker struct {
 	Threshold int
 	Cooldown  time.Duration
 	Now       func() time.Time
+	// OnTrip, when set, is called each time the breaker opens.
+	OnTrip func()
 
 	mu        sync.Mutex
 	fails     int
@@ -611,14 +625,19 @@ func (b *Breaker) Allow() bool {
 // Record notes a call's outcome.
 func (b *Breaker) Record(ok bool) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
+	trip := false
 	if ok {
 		b.fails, b.tripped = 0, false
-		return
+	} else {
+		b.fails++
+		if b.tripped || b.fails >= b.Threshold {
+			b.openUntil, b.fails, b.tripped, trip = b.now().Add(b.Cooldown), 0, true, true
+		}
 	}
-	b.fails++
-	if b.tripped || b.fails >= b.Threshold {
-		b.openUntil, b.fails, b.tripped = b.now().Add(b.Cooldown), 0, true
+	onTrip := b.OnTrip
+	b.mu.Unlock()
+	if trip && onTrip != nil {
+		onTrip()
 	}
 }
 
