@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
@@ -247,13 +248,11 @@ func (m *Middleware) prepare(ctx context.Context, hook string, c *runtime.ModelC
 		return nil
 	}
 	var dec modelDecision
-	note, _, err := m.exchange(ctx, hook, RunRef{c.RunID, c.TaskID}, fmt.Sprint(c.Turn), m.modelData(c), &dec, c.State)
+	note, took, err := m.exchange(ctx, hook, RunRef{c.RunID, c.TaskID}, fmt.Sprint(c.Turn), m.modelData(c), &dec, c.State)
 	if err != nil {
 		return err
 	}
-	if note != "" {
-		c.Note(m.Spec.ID, note)
-	}
+	c.Note(m.Spec.ID, callNote(took, note))
 	if n := len([]rune(dec.AppendSystem)); n > maxAppendSystem {
 		return fmt.Errorf("append_system 超过 %d 字", maxAppendSystem)
 	}
@@ -291,6 +290,18 @@ func (m *Middleware) prepare(ctx context.Context, hook string, c *runtime.ModelC
 		c.Finish(m.Spec.ID, *dec.Finish)
 	}
 	return nil
+}
+
+// callNote is the trace note of one model-hook exchange.
+func callNote(took time.Duration, note string) string {
+	s := fmt.Sprintf("外部调用 %d ms", took.Milliseconds())
+	if took == 0 {
+		s = "复用已记录的响应"
+	}
+	if note != "" {
+		s += "：" + note
+	}
+	return s
 }
 
 // ——— after_model ———
@@ -331,13 +342,11 @@ func (m *Middleware) AfterModel(ctx context.Context, c *runtime.ModelCall, msg *
 		data["truncated"] = true
 	}
 	var dec replyDecision
-	note, _, err := m.exchange(ctx, HookAfterModel, RunRef{c.RunID, c.TaskID}, fmt.Sprint(c.Turn), data, &dec, nil)
+	note, took, err := m.exchange(ctx, HookAfterModel, RunRef{c.RunID, c.TaskID}, fmt.Sprint(c.Turn), data, &dec, nil)
 	if err != nil {
 		return err
 	}
-	if note != "" {
-		c.Note(m.Spec.ID, note)
-	}
+	c.Note(m.Spec.ID, callNote(took, note))
 	switch dec.Verdict {
 	case "", "accept":
 	case "retry":
