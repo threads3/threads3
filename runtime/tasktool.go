@@ -220,6 +220,14 @@ func (e *Engine) runDefinition(scope, runID string) (agent.Definition, error) {
 // tool set is the intersection, and the child inherits the parent's
 // budget.
 func (e *Engine) childDefinition(scope, name string, parent agent.Definition) (agent.Definition, error) {
+	child, err := e.resolveChild(scope, name, parent)
+	if err == nil && e.cfg.InheritDefinition != nil {
+		child = e.cfg.InheritDefinition(parent, child)
+	}
+	return child, err
+}
+
+func (e *Engine) resolveChild(scope, name string, parent agent.Definition) (agent.Definition, error) {
 	var child agent.Definition
 	if len(parent.SubAgents) > 0 {
 		return e.allowlistedChild(scope, name, parent)

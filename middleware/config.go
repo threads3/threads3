@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -39,6 +41,80 @@ type Config struct {
 	// speaking the middleware protocol; see package remote). The host
 	// resolves them through BuildEnv.External.
 	External []ExternalConfig `json:"external,omitempty"`
+	// SubagentInherit names the entries sub-agents inherit when the child
+	// does not configure them itself: built-in keys ("reply_redact"),
+	// "custom:<name>", "external:<id>", "external:*". nil inherits the
+	// guards (DefaultInherit); an empty list inherits nothing.
+	SubagentInherit *[]string `json:"subagent_inherit,omitempty"`
+}
+
+// DefaultInherit is what sub-agents inherit when SubagentInherit is unset:
+// the output guards and every external middleware (organisational risk,
+// compliance and audit services must not stop at a delegation).
+var DefaultInherit = []string{"reply_redact", "reply_check", "external:*"}
+
+func (c Config) inherits(name string) bool {
+	list := DefaultInherit
+	if c.SubagentInherit != nil {
+		list = *c.SubagentInherit
+	}
+	for _, n := range list {
+		if n == name || (n == "external:*" && strings.HasPrefix(name, "external:")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Inherit returns child with the parent's inheritable entries added where
+// the child has none of its own (the child's own config wins by name).
+func Inherit(parent, child Config) Config {
+	var pm, cm map[string]json.RawMessage
+	pb, _ := json.Marshal(parent)
+	cb, _ := json.Marshal(child)
+	_ = json.Unmarshal(pb, &pm)
+	_ = json.Unmarshal(cb, &cm)
+	if cm == nil {
+		cm = map[string]json.RawMessage{}
+	}
+	for k, v := range pm {
+		switch k {
+		case "custom", "external", "subagent_inherit":
+			continue
+		}
+		if _, own := cm[k]; !own && parent.inherits(k) {
+			cm[k] = v
+		}
+	}
+	out := Config{}
+	b, _ := json.Marshal(cm)
+	_ = json.Unmarshal(b, &out)
+	for _, cc := range parent.Custom {
+		if parent.inherits("custom:"+cc.Name) && !slices.ContainsFunc(out.Custom, func(x CustomConfig) bool { return x.Name == cc.Name }) {
+			out.Custom = append(out.Custom, cc)
+		}
+	}
+	for _, ec := range parent.External {
+		if parent.inherits("external:"+ec.ID) && !slices.ContainsFunc(out.External, func(x ExternalConfig) bool { return x.ID == ec.ID }) && len(out.External) < MaxExternal {
+			out.External = append(out.External, ec)
+		}
+	}
+	return out
+}
+
+// builtinKeys are the JSON keys of the built-in entries.
+func builtinKeys() map[string]bool {
+	out := map[string]bool{}
+	t := reflect.TypeOf(Config{})
+	for i := 0; i < t.NumField(); i++ {
+		k, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
+		switch k {
+		case "custom", "external", "subagent_inherit", "", "-":
+			continue
+		}
+		out[k] = true
+	}
+	return out
 }
 
 // ExternalConfig is one external middleware an agent uses.
@@ -281,6 +357,14 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
+	if c.SubagentInherit != nil {
+		keys := builtinKeys()
+		for _, n := range *c.SubagentInherit {
+			if !keys[n] && !strings.HasPrefix(n, "custom:") && !strings.HasPrefix(n, "external:") {
+				return fmt.Errorf("subagent_inherit：%q 不是内置中间件、custom:<名称> 或 external:<id>", n)
+			}
+		}
+	}
 	if len(c.External) > MaxExternal {
 		return fmt.Errorf("外部中间件：每个 Agent 最多 %d 个", MaxExternal)
 	}
@@ -335,7 +419,7 @@ func (c Config) Empty() bool {
 	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
 		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.Rubric == nil &&
 		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0 &&
-		len(c.External) == 0
+		len(c.External) == 0 && c.SubagentInherit == nil
 }
 
 // Build returns the middleware chain, ordered by Stack (the built-ins'
