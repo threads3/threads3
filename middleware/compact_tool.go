@@ -49,7 +49,26 @@ func (CompactTool) Tools() []tool.Tool {
 	}
 }
 
+// BeforeModel folds the history through the last compact_conversation
+// result. In the engine it proposes a durable runtime.HistoryEdit (the
+// summary becomes the start of the stored context, the original turns
+// stay in the store and are archived for read_blob); the fold is then in
+// place, so the marker is gone and nothing is proposed again. Without a
+// history (outside the engine) it folds the request only.
 func (ct CompactTool) BeforeModel(ctx context.Context, c *runtime.ModelCall) error {
+	if h := c.History(); len(h) > 0 {
+		lastIdx, summary := -1, ""
+		for i, hm := range h {
+			if s, ok := compactSummary(hm.Message); ok {
+				lastIdx, summary = i, s
+			}
+		}
+		if lastIdx > 0 && summary != "" {
+			c.ProposeHistoryEdit(ct.Name(), runtime.HistoryEdit{ThroughSeq: h[lastIdx].Seq, Summary: compactSummaryText(summary),
+				Archive: true, Reason: "compact_conversation"})
+		}
+		return nil
+	}
 	msgs := c.Request.Messages
 	lastIdx := -1
 	var summary string
@@ -66,11 +85,8 @@ func (ct CompactTool) BeforeModel(ctx context.Context, c *runtime.ModelCall) err
 	}
 	before := estTokens(c.Request)
 	summaryMsg := schema.Message{
-		Role: schema.RoleUser,
-		Content: []schema.Block{{
-			Type: schema.BlockText,
-			Text: "<conversation_summary>\n" + summary + "\n</conversation_summary>",
-		}},
+		Role:    schema.RoleUser,
+		Content: []schema.Block{{Type: schema.BlockText, Text: compactSummaryText(summary)}},
 	}
 	out := make([]schema.Message, 0, 1+len(msgs)-lastIdx-1)
 	out = append(out, summaryMsg)
@@ -78,4 +94,18 @@ func (ct CompactTool) BeforeModel(ctx context.Context, c *runtime.ModelCall) err
 	c.Request.Messages = out
 	c.Note(ct.Name(), fmt.Sprintf("folded %d earlier message(s) into compact_conversation summary: ~%d → ~%d tokens", lastIdx+1, before, estTokens(c.Request)))
 	return nil
+}
+
+func compactSummaryText(s string) string {
+	return "<conversation_summary>\n" + s + "\n</conversation_summary>"
+}
+
+// compactSummary returns the summary of a compact_conversation result in m.
+func compactSummary(m schema.Message) (string, bool) {
+	for _, bl := range m.Content {
+		if bl.Type == schema.BlockToolResult && len(bl.Content) > 0 && strings.HasPrefix(bl.Content[0].Text, compactMarkerPrefix) {
+			return strings.TrimPrefix(bl.Content[0].Text, compactMarkerPrefix), true
+		}
+	}
+	return "", false
 }

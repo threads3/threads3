@@ -464,8 +464,7 @@ func (l ModelLimit) BeforeModel(ctx context.Context, c *runtime.ModelCall) error
 	if l.PerTask <= 0 {
 		return nil
 	}
-	var n int
-	c.State.Get(l.Name(), "calls", &n)
+	n, _ := modelCalls.Get(c.State)
 	if n >= l.PerTask {
 		msg := l.Message
 		if msg == "" {
@@ -474,5 +473,9 @@ func (l ModelLimit) BeforeModel(ctx context.Context, c *runtime.ModelCall) error
 		c.Finish(l.Name(), msg)
 		return nil
 	}
-	return c.State.Set(l.Name(), "calls", n+1)
+	return modelCalls.Update(c.State, 1)
 }
+
+// modelCalls counts a task's model calls (deltas; older conversations
+// stored the running total with Set, which the fold starts from).
+var modelCalls = runtime.NewReducedKey("model_limit", "calls", runtime.ReduceSum[int]())

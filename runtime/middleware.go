@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/threads3/framework/agent"
@@ -23,6 +25,7 @@ import (
 //	  before_model      BeforeModelHook     before each model call (edit the request)
 //	  after_model       AfterModelHook      after each model response (inspect/edit it)
 //	  after_agent       AfterAgentHook      once, after the run finished
+//	  prepare_tool_call PrepareToolCallHook rewrite a proposed call's input (before guards/policy/approval)
 //	  before_tool_call  BeforeToolCallHook  guard: allow / ask / deny a proposed call
 //	  after_tool_call   AfterToolCallHook   guard: rewrite / annotate a result
 //	wrap-style (nest around the call):
@@ -46,9 +49,104 @@ import (
 //     is reused on transaction retries and never re-run on recovery. It can
 //     only tighten (ask/deny), and an approval cannot override its deny.
 //   - Tool input is never changed after policy and approval decided on it:
-//     wrap_tool_call sees the input, it cannot swap it.
+//     prepare_tool_call rewrites it before the reply is persisted (and
+//     before guards, policy and approval); wrap_tool_call sees the input,
+//     it cannot swap it.
+//   - A failing hook (error or panic) follows the middleware's FailMode:
+//     fail-open hooks are noted and skipped, fail-closed ones fail the run
+//     (model hooks, prepare_tool_call), deny the call (before_tool_call)
+//     or withhold the result (after_tool_call). Tool guards fail closed
+//     by default, everything else fails open.
 type Middleware interface {
 	Name() string
+}
+
+// FailMode decides what a failing hook — a returned error or a panic —
+// does to the run.
+type FailMode int
+
+const (
+	// FailDefault is FailClosed for the tool guards (before_tool_call /
+	// after_tool_call) and FailOpen for every other hook.
+	FailDefault FailMode = iota
+	// FailOpen records the failure as a note and continues as if the
+	// hook had not run.
+	FailOpen
+	// FailClosed stops: before_agent / before_model / after_model /
+	// prepare_tool_call fail the run, before_tool_call denies the call,
+	// after_tool_call withholds the result.
+	FailClosed
+)
+
+// FailModer lets a middleware pick its FailMode (guards, budgets and
+// redaction usually want FailClosed).
+type FailModer interface {
+	FailMode() FailMode
+}
+
+// Phase is a middleware's slot in a stack built by middleware.Stack:
+// lower phases come first (their before_* hooks run earlier, their
+// wrappers sit outside, their after_* hooks run later). The engine itself
+// runs a chain in the order it is given; phases only order stacks.
+type Phase int
+
+const (
+	// PhaseDefault (unplaced) sorts after every phase, in insertion order.
+	PhaseDefault Phase = 0
+	// PhaseGuard: early refusals and fast paths (keyword replies).
+	PhaseGuard Phase = 10
+	// PhaseBudget: budgets that must stop everything else.
+	PhaseBudget Phase = 20
+	// PhaseCapability: capability units (tools + prompts).
+	PhaseCapability Phase = 30
+	// PhaseContext: request shaping (tool selection, context editing).
+	PhaseContext Phase = 40
+	// PhaseTool: tool wrappers (limit before retry).
+	PhaseTool Phase = 50
+	// PhaseShape: reply shaping in after_model (grading, checks, redaction).
+	PhaseShape Phase = 60
+	// PhaseObserve: after_agent observers.
+	PhaseObserve Phase = 70
+)
+
+// Placement is where a middleware asks to sit in a stack: its phase plus
+// ordering constraints on other middleware names in the same stack.
+type Placement struct {
+	Phase  Phase    `json:"phase,omitempty"`
+	After  []string `json:"after,omitempty"`
+	Before []string `json:"before,omitempty"`
+}
+
+// Placer lets a middleware declare its Placement.
+type Placer interface {
+	Placement() Placement
+}
+
+// failsClosed resolves m's FailMode for a hook (guard = tool guard hook).
+func failsClosed(m Middleware, guard bool) bool {
+	mode := FailDefault
+	if fm, ok := m.(FailModer); ok {
+		mode = fm.FailMode()
+	}
+	if mode == FailDefault {
+		return guard
+	}
+	return mode == FailClosed
+}
+
+// protect runs fn, turning a panic into an error.
+func protect(fn func() error) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v", p)
+		}
+	}()
+	return fn()
+}
+
+// middlewareFailure is the run error of a fail-closed hook.
+func middlewareFailure(mw, hook string, err error) error {
+	return schema.Wrap(err, schema.CodeInternal, "middleware %s failed in %s", mw, hook)
 }
 
 // ModelCall is one model call as middleware sees it.
@@ -68,7 +166,35 @@ type ModelCall struct {
 	finish *string
 	// retry, set by after_model, rejects the reply and asks the model again.
 	retry *string
-	hook  string // the hook running (for notes)
+	// useModel, set before the model call, routes it to another model.
+	useModel string
+	// failed is the run error of a fail-closed hook.
+	failed error
+	hook   string // the hook running (for notes)
+	// history is the stored active context; edit a proposed fold of it.
+	history []HistoryMessage
+	edit    *HistoryEdit
+	editBy  string
+}
+
+// UseModel, from before_agent / before_model, sends this model call to
+// the engine model name instead of the definition's primary (LangChain's
+// request.override(model=...)). The definition's model and fallbacks stay
+// the fallback chain behind it. The engine records the model that served
+// the call on message.completed, so a replay needs no extra state; an
+// unknown name is noted and ignored.
+func (c *ModelCall) UseModel(mw, name string) {
+	c.useModel = name
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "routed the call to model " + name})
+}
+
+// fail records err as a hook failure of mw: a note, plus the run error
+// when mw fails closed.
+func (c *ModelCall) fail(m Middleware, err error) {
+	c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: c.hook, Note: "error: " + err.Error()})
+	if c.failed == nil && failsClosed(m, false) {
+		c.failed = middlewareFailure(m.Name(), c.hook, err)
+	}
 }
 
 // maxModelRetries bounds Retry per model call.
@@ -182,13 +308,104 @@ type ToolCall struct {
 	// State is the run's middleware state (see State).
 	State *State
 	notes *[]MiddlewareNote
+	hook  string // "" = wrap_tool_call
 }
 
 // Note records a decision of mw on this tool call.
 func (c *ToolCall) Note(mw, note string) {
 	if c.notes != nil {
-		*c.notes = append(*c.notes, MiddlewareNote{Middleware: mw, Hook: "wrap_tool_call", CallID: c.CallID, Note: note})
+		hook := c.hook
+		if hook == "" {
+			hook = "wrap_tool_call"
+		}
+		*c.notes = append(*c.notes, MiddlewareNote{Middleware: mw, Hook: hook, CallID: c.CallID, Note: note})
 	}
+}
+
+// PrepareToolCallHook (prepare_tool_call) may rewrite a proposed call's
+// input — normalize paths, fill defaults, mask values — before the tool
+// guards, policy and approval see it. It runs first to last on the final
+// model reply, before that reply is persisted: the stored tool_use, the
+// call record and the approval all carry the rewritten input, and every
+// rewrite is noted with the original. Return nil to keep the input. After
+// this point the input is frozen (wrap_tool_call cannot swap it).
+// CallID is the provider's id (the engine may still normalize it).
+type PrepareToolCallHook interface {
+	PrepareToolCall(ctx context.Context, c *ToolCall) (json.RawMessage, error)
+}
+
+func hasPrepare(mws []Middleware) bool {
+	for _, m := range mws {
+		if fm, ok := m.(*FuncMiddleware); ok {
+			if fm.PrepareToolCallFn != nil {
+				return true
+			}
+			continue
+		}
+		if _, ok := m.(PrepareToolCallHook); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// prepareToolCalls runs the prepare_tool_call hooks over msg's tool_use
+// blocks, rewriting their inputs in place. It returns the run error of a
+// fail-closed hook.
+func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def agent.Definition, scope, taskID, runID string, msg *schema.Message) error {
+	var notes []MiddlewareNote
+	var st *State
+	if usesState(mws) {
+		st = e.loadState(ctx, scope, taskID, runID)
+	}
+	defer func() {
+		e.flushState(scope, taskID, runID, st)
+		e.recordMiddlewareNotes(scope, taskID, runID, notes)
+	}()
+	for i, b := range msg.Content {
+		if b.Type != schema.BlockToolUse {
+			continue
+		}
+		spec := tool.Spec{Name: b.ToolName}
+		if t, ok := e.toolFor(def, b.ToolName); ok {
+			spec = t.Spec()
+		}
+		c := &ToolCall{Scope: scope, TaskID: taskID, RunID: runID, CallID: b.ToolCallID, Spec: spec, Input: b.Input,
+			State: st, notes: &notes, hook: "prepare_tool_call"}
+		for _, m := range mws {
+			h, ok := m.(PrepareToolCallHook)
+			if !ok {
+				continue
+			}
+			var out json.RawMessage
+			err := protect(func() error {
+				var err error
+				out, err = h.PrepareToolCall(ctx, c)
+				return err
+			})
+			if err == nil && out != nil && !isJSONObject(out) {
+				err = fmt.Errorf("rewritten input is not a JSON object")
+			}
+			if err != nil {
+				c.Note(m.Name(), "error: "+err.Error())
+				if failsClosed(m, false) {
+					return middlewareFailure(m.Name(), "prepare_tool_call", err)
+				}
+				continue
+			}
+			if out != nil && !bytes.Equal(out, c.Input) {
+				c.Note(m.Name(), fmt.Sprintf("rewrote the %s input (was: %s)", b.ToolName, truncStr(string(c.Input), 1000)))
+				c.Input = out
+			}
+		}
+		msg.Content[i].Input = c.Input
+	}
+	return nil
+}
+
+func isJSONObject(raw json.RawMessage) bool {
+	var v map[string]json.RawMessage
+	return json.Unmarshal(raw, &v) == nil && v != nil
 }
 
 // CallCounts counts earlier tool calls by name.
@@ -264,54 +481,98 @@ func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
 }
 
 // beforeModel runs before_agent (first turn only) then before_model hooks
-// in order, stopping once one finished the run; a failing hook is
-// recorded and skipped (it never fails the run).
+// in order, stopping once one finished the run or failed closed; a
+// fail-open failure is recorded and skipped.
 func (e *Engine) beforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTurn bool) {
-	for _, m := range mws {
-		if mp, ok := m.(MiddlewarePrompt); ok && c.Request != nil {
-			if add := mp.SystemPrompt(c); add != "" {
-				if c.Request.System == "" {
-					c.Request.System = add
-				} else {
-					c.Request.System += "\n\n" + add
-				}
-			}
-		}
+	runBeforeModel(ctx, mws, c, firstTurn)
+}
+
+// PrepareOutcome is what the before_* hooks decided for one model call.
+type PrepareOutcome struct {
+	// Finish is the answer of a hook that ended the run (nil = none).
+	Finish *string
+	// UseModel is the model a hook routed the call to ("" = none).
+	UseModel string
+	// Err is the run error of a fail-closed hook.
+	Err   error
+	Notes []MiddlewareNote
+	// HistoryEdit is the fold a hook proposed (nil = none).
+	HistoryEdit *HistoryEdit
+}
+
+// RunBeforeModel runs the system-prompt, before_agent (firstTurn) and
+// before_model hooks of mws on c exactly as the engine does before a model
+// call — without an engine, for tests and contract checks (middleware/mwtest).
+// c.Request is edited in place; c.State (may be nil) collects the writes.
+func RunBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTurn bool) PrepareOutcome {
+	runBeforeModel(ctx, mws, c, firstTurn)
+	out := PrepareOutcome{Finish: c.finish, UseModel: c.useModel, Err: c.failed, Notes: append([]MiddlewareNote(nil), c.notes...)}
+	if c.edit != nil {
+		ed := *c.edit
+		out.HistoryEdit = &ed
 	}
-	run := func(hook string, call func(Middleware) (bool, error)) {
-		c.hook = hook
-		for _, m := range mws {
-			if c.finish != nil {
+	return out
+}
+
+func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTurn bool) {
+	c.hook = "system_prompt"
+	for _, m := range mws {
+		mp, ok := m.(MiddlewarePrompt)
+		if !ok || c.Request == nil {
+			continue
+		}
+		var add string
+		if err := protect(func() error { add = mp.SystemPrompt(c); return nil }); err != nil {
+			c.fail(m, err)
+			if c.failed != nil {
 				return
 			}
-			if ok, err := call(m); ok && err != nil {
-				c.notes = append(c.notes, MiddlewareNote{Middleware: m.Name(), Hook: hook, Note: "error: " + err.Error()})
+			continue
+		}
+		if add == "" {
+			continue
+		}
+		if c.Request.System == "" {
+			c.Request.System = add
+		} else {
+			c.Request.System += "\n\n" + add
+		}
+	}
+	run := func(hook string, call func(Middleware) error) {
+		c.hook = hook
+		for _, m := range mws {
+			if c.finish != nil || c.failed != nil {
+				return
+			}
+			if err := protect(func() error { return call(m) }); err != nil {
+				c.fail(m, err)
 			}
 		}
 	}
 	if firstTurn {
-		run("before_agent", func(m Middleware) (bool, error) {
+		run("before_agent", func(m Middleware) error {
 			if h, ok := m.(BeforeAgentHook); ok {
-				return true, h.BeforeAgent(ctx, c)
+				return h.BeforeAgent(ctx, c)
 			}
-			return false, nil
+			return nil
 		})
 	}
-	run("before_model", func(m Middleware) (bool, error) {
+	run("before_model", func(m Middleware) error {
 		if h, ok := m.(BeforeModelHook); ok {
-			return true, h.BeforeModel(ctx, c)
+			return h.BeforeModel(ctx, c)
 		}
-		return false, nil
+		return nil
 	})
 }
 
-// afterModel runs after_model hooks last to first on the response.
+// afterModel runs after_model hooks last to first on the response,
+// stopping at the first fail-closed failure.
 func (e *Engine) afterModel(ctx context.Context, mws []Middleware, c *ModelCall, msg *schema.Message) {
 	c.hook = "after_model"
-	for i := len(mws) - 1; i >= 0; i-- {
+	for i := len(mws) - 1; i >= 0 && c.failed == nil; i-- {
 		if h, ok := mws[i].(AfterModelHook); ok {
-			if err := h.AfterModel(ctx, c, msg); err != nil {
-				c.notes = append(c.notes, MiddlewareNote{Middleware: mws[i].Name(), Hook: "after_model", Note: "error: " + err.Error()})
+			if err := protect(func() error { return h.AfterModel(ctx, c, msg) }); err != nil {
+				c.fail(mws[i], err)
 			}
 		}
 	}
@@ -327,7 +588,7 @@ func (e *Engine) afterAgent(r AgentResult) {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
-		if err := h.AfterAgent(ctx, r); err != nil {
+		if err := protect(func() error { return h.AfterAgent(ctx, r) }); err != nil {
 			notes = append(notes, MiddlewareNote{Middleware: mws[i].Name(), Hook: "after_agent", Note: "error: " + err.Error()})
 		}
 		cancel()
@@ -373,7 +634,14 @@ func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMes
 		if !ok {
 			continue
 		}
-		o := h.BeforeToolCall(ctx, c)
+		var o hooks.PreOutcome
+		if err := protect(func() error { o = h.BeforeToolCall(ctx, c); return nil }); err != nil {
+			o = hooks.PreOutcome{Traces: []hooks.Trace{{Event: hooks.EventPreToolUse, Matcher: m.Name(), Err: err.Error()}}}
+			if failsClosed(m, true) {
+				o.Decision, o.Reason = hooks.DecDeny, "middleware "+m.Name()+" failed: "+err.Error()
+				o.Traces[0].Decision = "deny"
+			}
+		}
 		for i := range o.Traces {
 			if o.Traces[i].Matcher == "" {
 				o.Traces[i].Matcher = m.Name()
@@ -399,7 +667,14 @@ func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMe
 		if !ok {
 			continue
 		}
-		o := h.AfterToolCall(ctx, c, text, isErr || out.IsError)
+		var o hooks.PostOutcome
+		if err := protect(func() error { o = h.AfterToolCall(ctx, c, text, isErr || out.IsError); return nil }); err != nil {
+			o = hooks.PostOutcome{Traces: []hooks.Trace{{Event: hooks.EventPostToolUse, Matcher: g.mws[i].Name(), Err: err.Error()}}}
+			if failsClosed(g.mws[i], true) {
+				withheld := "[result withheld: middleware " + g.mws[i].Name() + " failed: " + err.Error() + "]"
+				o.Text, o.IsError = &withheld, true
+			}
+		}
 		if o.Text != nil {
 			text, changed = *o.Text, true
 		}
@@ -431,7 +706,9 @@ func hasGuard(mws []Middleware) bool {
 	return false
 }
 
-// wrapModel nests the wrap_model_call hooks around call.
+// wrapModel nests the wrap_model_call hooks around call. A panicking
+// wrapper fails the call whatever its FailMode (it may already have
+// called next, so skipping it is not an option).
 func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 	next := call
 	for i := len(mws) - 1; i >= 0; i-- {
@@ -439,10 +716,13 @@ func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 		if !ok {
 			continue
 		}
-		inner := next
-		next = func(ctx context.Context, req *model.Request) (*schema.Message, error) {
+		inner, name := next, mws[i].Name()
+		next = func(ctx context.Context, req *model.Request) (msg *schema.Message, err error) {
 			c.Request, c.hook = req, "wrap_model_call"
-			return w.WrapModelCall(ctx, c, inner)
+			if perr := protect(func() error { msg, err = w.WrapModelCall(ctx, c, inner); return nil }); perr != nil {
+				return nil, middlewareFailure(name, "wrap_model_call", perr)
+			}
+			return msg, err
 		}
 	}
 	return next
@@ -510,112 +790,112 @@ func (e *Engine) callCounts(ctx context.Context, scope, taskID, runID, callID st
 	return cc
 }
 
+// ChainEntry describes one middleware of a chain.
+type ChainEntry struct {
+	Name  string   `json:"name"`
+	Type  string   `json:"type"`
+	Hooks []string `json:"hooks,omitempty"`
+	Phase Phase    `json:"phase,omitempty"`
+	Fail  string   `json:"fail,omitempty"` // open | closed (explicit modes only)
+	Tools []string `json:"tools,omitempty"`
+	// ConfigDigest hashes the value's JSON form, when it has one (the
+	// config itself is never recorded: it may hold secrets).
+	ConfigDigest string `json:"config_digest,omitempty"`
+}
+
+// ChainInfo describes a middleware chain; Digest (sha256 over Entries)
+// identifies it, so audits can tell which chain a run used.
+type ChainInfo struct {
+	Digest  string       `json:"digest"`
+	Entries []ChainEntry `json:"middleware"`
+}
+
+// DescribeChain returns the ChainInfo of mws.
+func DescribeChain(mws []Middleware) ChainInfo {
+	info := ChainInfo{Entries: make([]ChainEntry, 0, len(mws))}
+	for _, m := range mws {
+		ce := ChainEntry{Name: m.Name(), Type: fmt.Sprintf("%T", m), Hooks: hookNames(m)}
+		if p, ok := m.(Placer); ok {
+			ce.Phase = p.Placement().Phase
+		}
+		if fm, ok := m.(FailModer); ok {
+			switch fm.FailMode() {
+			case FailOpen:
+				ce.Fail = "open"
+			case FailClosed:
+				ce.Fail = "closed"
+			}
+		}
+		if mt, ok := m.(MiddlewareTools); ok {
+			for _, t := range mt.Tools() {
+				ce.Tools = append(ce.Tools, t.Spec().Name)
+			}
+		}
+		if _, isFunc := m.(*FuncMiddleware); !isFunc {
+			if raw, err := json.Marshal(m); err == nil && string(raw) != "{}" && string(raw) != "null" {
+				sum := sha256.Sum256(raw)
+				ce.ConfigDigest = hex.EncodeToString(sum[:8])
+			}
+		}
+		info.Entries = append(info.Entries, ce)
+	}
+	raw, _ := json.Marshal(info.Entries)
+	sum := sha256.Sum256(raw)
+	info.Digest = "sha256:" + hex.EncodeToString(sum[:])
+	return info
+}
+
+// hookNames lists the hooks m takes part in (FuncMiddleware: the set fields).
+func hookNames(m Middleware) []string {
+	if f, ok := m.(*FuncMiddleware); ok {
+		var out []string
+		for _, h := range []struct {
+			name string
+			set  bool
+		}{{"system_prompt", f.Prompt != "" || f.PromptFn != nil}, {"before_agent", f.BeforeAgentFn != nil},
+			{"before_model", f.BeforeModelFn != nil}, {"wrap_model_call", f.WrapModelCallFn != nil},
+			{"after_model", f.AfterModelFn != nil}, {"prepare_tool_call", f.PrepareToolCallFn != nil},
+			{"before_tool_call", f.BeforeToolCallFn != nil}, {"wrap_tool_call", f.WrapToolCallFn != nil},
+			{"after_tool_call", f.AfterToolCallFn != nil}, {"after_agent", f.AfterAgentFn != nil}} {
+			if h.set {
+				out = append(out, h.name)
+			}
+		}
+		return out
+	}
+	var out []string
+	add := func(ok bool, name string) {
+		if ok {
+			out = append(out, name)
+		}
+	}
+	_, ok := m.(MiddlewarePrompt)
+	add(ok, "system_prompt")
+	_, ok = m.(BeforeAgentHook)
+	add(ok, "before_agent")
+	_, ok = m.(BeforeModelHook)
+	add(ok, "before_model")
+	_, ok = m.(WrapModelCallHook)
+	add(ok, "wrap_model_call")
+	_, ok = m.(AfterModelHook)
+	add(ok, "after_model")
+	_, ok = m.(PrepareToolCallHook)
+	add(ok, "prepare_tool_call")
+	_, ok = m.(BeforeToolCallHook)
+	add(ok, "before_tool_call")
+	_, ok = m.(WrapToolCallHook)
+	add(ok, "wrap_tool_call")
+	_, ok = m.(AfterToolCallHook)
+	add(ok, "after_tool_call")
+	_, ok = m.(AfterAgentHook)
+	add(ok, "after_agent")
+	return out
+}
+
 // recordMiddlewareNotes emits middleware.applied events (best effort).
 func (e *Engine) recordMiddlewareNotes(scope, taskID, runID string, notes []MiddlewareNote) {
 	for _, n := range notes {
 		e.recordEvent(&schema.Event{Scope: scope, TaskID: taskID, RunID: runID, Type: schema.EventMiddlewareApplied, Data: eventData(n)})
-	}
-}
-
-// State is durable key/value state shared by a task's middleware
-// (LangChain's state_schema): every Set is persisted as a
-// middleware.state event, so it survives restarts and spans the runs of
-// one conversation. Values are JSON; keys are namespaced by middleware.
-type State struct {
-	mu      sync.Mutex
-	vals    map[string]json.RawMessage
-	pending []stateWrite
-}
-
-type stateWrite struct {
-	Middleware string          `json:"middleware"`
-	Key        string          `json:"key"`
-	Value      json.RawMessage `json:"value"`
-}
-
-func stateKey(mw, key string) string { return mw + "/" + key }
-
-// Get decodes the value of mw's key into v; false when unset.
-func (s *State) Get(mw, key string, v any) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	raw, ok := s.vals[stateKey(mw, key)]
-	s.mu.Unlock()
-	return ok && json.Unmarshal(raw, v) == nil
-}
-
-// Set stores v (JSON, ≤64 KiB) under mw's key; it is persisted when the
-// hook returns.
-func (s *State) Set(mw, key string, v any) error {
-	if s == nil {
-		return nil
-	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	if len(raw) > 64<<10 {
-		return fmt.Errorf("middleware state %s/%s exceeds 64 KiB", mw, key)
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.vals[stateKey(mw, key)] = raw
-	s.pending = append(s.pending, stateWrite{Middleware: mw, Key: key, Value: raw})
-	return nil
-}
-
-// loadState rebuilds a task's middleware state from its runs' events.
-func (e *Engine) loadState(ctx context.Context, scope, taskID, runID string) *State {
-	st := &State{vals: map[string]json.RawMessage{}}
-	runs := []string{runID}
-	if taskID != "" {
-		_ = e.readTx(ctx, func(tx store.Tx) error {
-			if rs, err := tx.Runs().ListByTask(ctx, scope, taskID); err == nil && len(rs) > 0 {
-				runs = runs[:0]
-				for _, r := range rs {
-					runs = append(runs, r.ID)
-				}
-			}
-			return nil
-		})
-	}
-	for _, id := range runs {
-		var after int64
-		for {
-			evs, err := e.store.ReadEvents(ctx, store.EventQuery{Scope: scope, RunID: id, AfterSeq: after, Limit: 500})
-			if err != nil {
-				break
-			}
-			for _, ev := range evs {
-				after = ev.Seq
-				if ev.Type == schema.EventMiddlewareState {
-					var w stateWrite
-					if json.Unmarshal(ev.Data, &w) == nil {
-						st.vals[stateKey(w.Middleware, w.Key)] = w.Value
-					}
-				}
-			}
-			if len(evs) < 500 {
-				break
-			}
-		}
-	}
-	return st
-}
-
-// flushState persists the pending writes as middleware.state events.
-func (e *Engine) flushState(scope, taskID, runID string, st *State) {
-	if st == nil {
-		return
-	}
-	st.mu.Lock()
-	ws := st.pending
-	st.pending = nil
-	st.mu.Unlock()
-	for _, w := range ws {
-		e.recordEvent(&schema.Event{Scope: scope, TaskID: taskID, RunID: runID, Type: schema.EventMiddlewareState, Data: eventData(w)})
 	}
 }
 
@@ -638,19 +918,22 @@ func usesState(mws []Middleware) bool {
 // middleware in Go without defining a new struct type per middleware.
 // Set any combination of fields: ToolsList + Prompt + hook functions.
 type FuncMiddleware struct {
-	ID               string
-	ToolsList        []tool.Tool
-	Prompt           string
-	PromptFn         func(c *ModelCall) string
-	Stateful         bool
-	BeforeAgentFn    func(ctx context.Context, c *ModelCall) error
-	BeforeModelFn    func(ctx context.Context, c *ModelCall) error
-	AfterModelFn     func(ctx context.Context, c *ModelCall, msg *schema.Message) error
-	WrapModelCallFn  func(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)
-	BeforeToolCallFn func(ctx context.Context, c *ToolCall) hooks.PreOutcome
-	WrapToolCallFn   func(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)
-	AfterToolCallFn  func(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome
-	AfterAgentFn     func(ctx context.Context, r AgentResult) error
+	ID                string
+	ToolsList         []tool.Tool
+	Prompt            string
+	PromptFn          func(c *ModelCall) string
+	Stateful          bool
+	Fail              FailMode
+	Place             Placement
+	BeforeAgentFn     func(ctx context.Context, c *ModelCall) error
+	BeforeModelFn     func(ctx context.Context, c *ModelCall) error
+	AfterModelFn      func(ctx context.Context, c *ModelCall, msg *schema.Message) error
+	WrapModelCallFn   func(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)
+	PrepareToolCallFn func(ctx context.Context, c *ToolCall) (json.RawMessage, error)
+	BeforeToolCallFn  func(ctx context.Context, c *ToolCall) hooks.PreOutcome
+	WrapToolCallFn    func(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)
+	AfterToolCallFn   func(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome
+	AfterAgentFn      func(ctx context.Context, r AgentResult) error
 }
 
 func (f *FuncMiddleware) Name() string {
@@ -661,6 +944,17 @@ func (f *FuncMiddleware) Name() string {
 }
 
 func (f *FuncMiddleware) Tools() []tool.Tool { return f.ToolsList }
+
+func (f *FuncMiddleware) FailMode() FailMode { return f.Fail }
+
+func (f *FuncMiddleware) Placement() Placement { return f.Place }
+
+func (f *FuncMiddleware) PrepareToolCall(ctx context.Context, c *ToolCall) (json.RawMessage, error) {
+	if f.PrepareToolCallFn != nil {
+		return f.PrepareToolCallFn(ctx, c)
+	}
+	return nil, nil
+}
 
 func (f *FuncMiddleware) SystemPrompt(c *ModelCall) string {
 	if f.PromptFn != nil {
@@ -741,6 +1035,10 @@ func AfterModel(name string, fn func(ctx context.Context, c *ModelCall, msg *sch
 
 func WrapModelCall(name string, fn func(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)) Middleware {
 	return &FuncMiddleware{ID: name, WrapModelCallFn: fn}
+}
+
+func PrepareToolCall(name string, fn func(ctx context.Context, c *ToolCall) (json.RawMessage, error)) Middleware {
+	return &FuncMiddleware{ID: name, PrepareToolCallFn: fn}
 }
 
 func BeforeToolCall(name string, fn func(ctx context.Context, c *ToolCall) hooks.PreOutcome) Middleware {

@@ -241,6 +241,14 @@ func (c Config) Validate() error {
 		if _, err := entry.Build(cc.Config, BuildEnv{}); err != nil {
 			return err
 		}
+		if err := checkPlacement(cc.Name, cc.Place); err != nil {
+			return err
+		}
+	}
+	if len(c.Custom) > 0 {
+		if _, err := c.BuildChecked(BuildEnv{}); err != nil {
+			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
+		}
 	}
 	if s := c.ToolSelector; s != nil {
 		if s.Threshold < 0 || s.Threshold > 500 || s.Max < 0 || s.Max > 100 {
@@ -263,8 +271,27 @@ func (c Config) Empty() bool {
 		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0
 }
 
-// Build returns the middleware chain in its fixed order.
+// Build returns the middleware chain, ordered by Stack (the built-ins'
+// placements reproduce the documented fixed order; custom entries follow
+// their own or their configured placement, else go last). If the custom
+// placements contradict each other (Validate rejects that), the chain
+// falls back to the listing order.
 func (c Config) Build(env BuildEnv) []runtime.Middleware {
+	out, err := c.BuildChecked(env)
+	if err != nil {
+		return c.Stack(env).flat()
+	}
+	return out
+}
+
+// BuildChecked is Build that reports a contradictory order.
+func (c Config) BuildChecked(env BuildEnv) ([]runtime.Middleware, error) {
+	return c.Stack(env).Build()
+}
+
+// Stack returns the configured middleware as an editable Stack, so hosts
+// can Replace / Insert / Remove entries before building.
+func (c Config) Stack(env BuildEnv) *Stack {
 	resolveModel := env.ResolveModel
 	var out []runtime.Middleware
 	if k := c.KeywordReply; k != nil && len(k.Rules) > 0 {
@@ -314,14 +341,40 @@ func (c Config) Build(env BuildEnv) []runtime.Middleware {
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
 		out = append(out, RunNotify{URL: n.URL, Send: env.Notify})
 	}
+	s := NewStack(out...)
 	for _, cc := range c.Custom {
 		if entry, ok := Lookup(cc.Name); ok {
 			if mw, err := entry.Build(cc.Config, env); err == nil && mw != nil {
-				out = append(out, mw)
+				if cc.Place != nil {
+					s.AddAt(*cc.Place, mw)
+				} else {
+					s.Add(mw)
+				}
 			}
 		}
 	}
-	return out
+	return s
+}
+
+var validPhases = map[runtime.Phase]bool{runtime.PhaseDefault: true, runtime.PhaseGuard: true, runtime.PhaseBudget: true,
+	runtime.PhaseCapability: true, runtime.PhaseContext: true, runtime.PhaseTool: true, runtime.PhaseShape: true, runtime.PhaseObserve: true}
+
+func checkPlacement(name string, p *runtime.Placement) error {
+	if p == nil {
+		return nil
+	}
+	if !validPhases[p.Phase] {
+		return fmt.Errorf("自定义中间件 %q：阶段 %d 不合法（可选 0/10/20/30/40/50/60/70）", name, p.Phase)
+	}
+	if len(p.After)+len(p.Before) > 16 {
+		return fmt.Errorf("自定义中间件 %q：顺序约束最多 16 条", name)
+	}
+	for _, n := range append(append([]string(nil), p.After...), p.Before...) {
+		if n == "" || len(n) > 128 {
+			return fmt.Errorf("自定义中间件 %q：顺序约束的中间件名不合法", name)
+		}
+	}
+	return nil
 }
 
 func checkPattern(what, p string) error {

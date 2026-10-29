@@ -27,6 +27,9 @@ type CustomEntry struct {
 type CustomConfig struct {
 	Name   string          `json:"name"`
 	Config json.RawMessage `json:"config,omitempty"`
+	// Place overrides the middleware's own placement in the chain
+	// (phase + after/before names); nil keeps it (unplaced = last).
+	Place *runtime.Placement `json:"place,omitempty"`
 }
 
 var (

@@ -44,6 +44,7 @@ func (e *Engine) worker(scope, runID string) {
 	e.registerWork(runID, cancel)
 	defer func() {
 		e.unregisterWork(runID)
+		historyEdits.Delete(runID)
 		cancel()
 	}()
 
@@ -329,20 +330,23 @@ func (e *Engine) applySteerTx(ctx context.Context, tx store.Tx, run *store.RunRe
 }
 
 // batchResultApplied reports whether the tool_result user message for the
-// batch was already appended.
+// batch was already appended. It looks at every stored message, not just
+// the last: a middleware HistoryEdit may have folded the result message
+// into a summary that now ends the context (call ids are unique).
 func (e *Engine) batchResultApplied(ctx context.Context, tx store.Tx, scope, runID string, batch []store.CallRecord) bool {
 	msgs, err := tx.Messages().List(ctx, scope, runID)
 	if err != nil || len(msgs) == 0 {
 		return false
 	}
-	last := msgs[len(msgs)-1].Message
-	if last.Role != schema.RoleUser {
-		return false
-	}
 	got := map[string]bool{}
-	for _, b := range last.Content {
-		if b.Type == schema.BlockToolResult {
-			got[b.ToolCallID] = true
+	for _, mr := range msgs {
+		if mr.Message.Role != schema.RoleUser {
+			continue
+		}
+		for _, b := range mr.Message.Content {
+			if b.Type == schema.BlockToolResult {
+				got[b.ToolCallID] = true
+			}
 		}
 	}
 	for _, c := range batch {
@@ -863,6 +867,10 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		defs = append(defs, d)
 	}
 	mws := e.middlewareFor(run.Definition)
+	var chainInfo ChainInfo
+	if run.Turn == 0 && len(mws) > 0 {
+		chainInfo = DescribeChain(mws)
+	}
 	defs = append(defs, middlewareToolDefs(mws, run.Definition.Policy.Mode == policy.ModePlan, toolNames)...)
 	// Structured output: offer the synthetic final-answer tool whose
 	// input schema is the declared output schema.
@@ -927,8 +935,19 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		if usesState(mws) {
 			mcall.State = e.loadState(ctx, scope, run.TaskID, runID)
 		}
+		mcall.history = make([]HistoryMessage, len(active))
+		for i, mr := range active {
+			mcall.history[i] = HistoryMessage{Seq: mr.Seq, Message: mr.Message}
+		}
 		e.beforeModel(ctx, mws, mcall, run.Turn == 0)
 		req = mcall.Request
+		// A proposed history edit commits now; the turn is then prepared
+		// again on the new context.
+		if mcall.edit != nil && mcall.failed == nil && mcall.finish == nil {
+			if exit, applied := e.applyHistoryEdit(ctx, scope, runID, version, run, active, mws, mcall, activity); exit || applied {
+				return exit
+			}
+		}
 	}
 
 	// The primary plus its fallback chain, in order. A candidate is tried
@@ -942,14 +961,30 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		skip string
 	}
 	names := append([]string{run.Definition.Model}, run.Definition.FallbackModels...)
+	// A middleware routed the call (ModelCall.UseModel): the routed model
+	// leads, the definition's chain stays behind it as fallbacks.
+	if u := mcall.useModel; u != "" && u != run.Definition.Model && mcall.failed == nil && mcall.finish == nil {
+		if rm, rerr := e.resolveModel(u); rerr != nil {
+			mcall.notes = append(mcall.notes, MiddlewareNote{Middleware: "engine", Hook: "before_model", Note: "UseModel ignored: " + rerr.Error()})
+		} else {
+			mcall.Model, mcall.Capabilities = rm, rm.Capabilities()
+			routed := []string{u}
+			for _, n := range names {
+				if n != u {
+					routed = append(routed, n)
+				}
+			}
+			names = routed
+		}
+	}
 	var cands []candidate
-	for i, n := range names {
+	for _, n := range names {
 		// the primary was already resolved above (m); re-resolving would
 		// race concurrent SetModel/RemoveModel and could spuriously mark
 		// the only candidate skipped.
 		cm := m
 		var rerr error
-		if i > 0 {
+		if n != run.Definition.Model {
 			cm, rerr = e.resolveModel(n)
 		}
 		if rerr != nil {
@@ -957,9 +992,9 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			continue
 		}
 		var skip string
-		if i > 0 {
-			// capability gaps only rule out fallback candidates; the
-			// primary is offered the request as before.
+		if n != run.Definition.Model {
+			// capability gaps only rule out other candidates; the
+			// definition's primary is offered the request as before.
 			skip = capabilityGap(cm, req, est)
 		}
 		cands = append(cands, candidate{name: n, m: cm, skip: skip})
@@ -1028,7 +1063,12 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 		return msg, streamErr
 	}
-	if mcall.finish != nil {
+	if mcall.failed != nil {
+		// a fail-closed before_* hook failed: the run fails without a call
+		streamErr = mcall.failed
+		e.flushState(scope, run.TaskID, runID, mcall.State)
+		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
+	} else if mcall.finish != nil {
 		// a middleware ended the run: its answer stands in for the model's
 		msg = &schema.Message{ID: id.New("msg"), Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
 			Content: []schema.Block{{Type: schema.BlockText, Text: *mcall.finish}}, CreatedAt: e.now(), Usage: &schema.Usage{Known: true}}
@@ -1051,6 +1091,10 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			}
 			mcall.retry = nil
 			e.afterModel(ctx, mws, mcall, msg)
+			if mcall.failed != nil {
+				msg, streamErr = nil, mcall.failed // never persisted
+				break
+			}
 			if mcall.retry == nil || attempt >= maxModelRetries || hasToolUse(msg) {
 				break // a reply proposing tool calls is never re-asked (its calls need results)
 			}
@@ -1088,6 +1132,14 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		e.failRun(scope, runID,
 			schema.Errorf(schema.CodeInvalidOutput, "model returned no message"))
 		return true
+	}
+	// prepare_tool_call rewrites proposed inputs before the reply is
+	// persisted and before hooks, policy and approval decide on them.
+	if hasPrepare(mws) && hasToolUse(msg) {
+		if err := e.prepareToolCalls(ctx, mws, run.Definition, scope, run.TaskID, runID, msg); err != nil {
+			e.failRun(scope, runID, err)
+			return true
+		}
 	}
 
 	// Pre-hooks run OUTSIDE the decision tx — their verdicts are captured
@@ -1200,6 +1252,11 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 		cur.Turn++
 		turn := cur.Turn
+		if turn == 1 && len(mws) > 0 {
+			// committed with the first turn: exactly once per run
+			e.appendEventTx(tx, &schema.Event{Scope: scope, TaskID: cur.TaskID, RunID: runID,
+				Type: schema.EventMiddlewareChain, Data: eventData(chainInfo)})
+		}
 
 		// Record the context manifest for this model call.
 		info := m.Info()
