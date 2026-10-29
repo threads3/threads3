@@ -308,6 +308,9 @@ func lookupReducer(mw, key string) (rawReducer, bool) {
 // ——— persistence ———
 
 // loadState rebuilds a task's middleware state from its runs' events.
+// Each run's writes are cached with the last event seq read (events are
+// append-only), so a call reads only the events added since — not the
+// task's whole history every time.
 func (e *Engine) loadState(ctx context.Context, scope, taskID, runID string) *State {
 	st := NewState()
 	runs := []string{runID}
@@ -323,27 +326,80 @@ func (e *Engine) loadState(ctx context.Context, scope, taskID, runID string) *St
 		})
 	}
 	for _, id := range runs {
-		var after int64
-		for {
-			evs, err := e.store.ReadEvents(ctx, store.EventQuery{Scope: scope, RunID: id, AfterSeq: after, Limit: 500})
-			if err != nil {
-				break
-			}
-			for _, ev := range evs {
-				after = ev.Seq
-				if ev.Type == schema.EventMiddlewareState {
-					var w StateWrite
-					if json.Unmarshal(ev.Data, &w) == nil {
-						st.apply(w)
-					}
-				}
-			}
-			if len(evs) < 500 {
-				break
-			}
+		for _, w := range e.stateCache.writes(ctx, e.store, scope, id) {
+			st.apply(w)
 		}
 	}
 	return st
+}
+
+// stateCache keeps each run's middleware.state writes and the last event
+// seq read, bounded by run count (least recently used out).
+type stateCache struct {
+	mu   sync.Mutex
+	runs map[string]*runWrites
+	tick uint64
+}
+
+type runWrites struct {
+	mu     sync.Mutex
+	after  int64
+	writes []StateWrite
+	used   uint64
+}
+
+const maxCachedRuns = 4096
+
+func (c *stateCache) entry(key string) *runWrites {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.runs == nil {
+		c.runs = map[string]*runWrites{}
+	}
+	c.tick++
+	r, ok := c.runs[key]
+	if !ok {
+		if len(c.runs) >= maxCachedRuns {
+			var oldK string
+			var old uint64 = ^uint64(0)
+			for k, v := range c.runs {
+				if v.used < old {
+					oldK, old = k, v.used
+				}
+			}
+			delete(c.runs, oldK)
+		}
+		r = &runWrites{}
+		c.runs[key] = r
+	}
+	r.used = c.tick
+	return r
+}
+
+// writes returns the run's state writes, reading only new events.
+func (c *stateCache) writes(ctx context.Context, s store.Store, scope, runID string) []StateWrite {
+	r := c.entry(scope + "\x00" + runID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for {
+		evs, err := s.ReadEvents(ctx, store.EventQuery{Scope: scope, RunID: runID, AfterSeq: r.after, Limit: 500})
+		if err != nil {
+			break
+		}
+		for _, ev := range evs {
+			r.after = ev.Seq
+			if ev.Type == schema.EventMiddlewareState {
+				var w StateWrite
+				if json.Unmarshal(ev.Data, &w) == nil {
+					r.writes = append(r.writes, w)
+				}
+			}
+		}
+		if len(evs) < 500 {
+			break
+		}
+	}
+	return append([]StateWrite(nil), r.writes...)
 }
 
 // takePending removes and returns the writes not yet persisted.

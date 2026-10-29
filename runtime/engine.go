@@ -23,6 +23,8 @@ type Engine struct {
 	mwMu     sync.RWMutex // guards cfg.Middleware (SetMiddleware)
 	hookMu   sync.RWMutex
 	sinkPend sync.Map // store.Tx → *[]schema.Event awaiting commit (EventSink)
+	// stateCache: per-run middleware.state writes read so far (loadState)
+	stateCache stateCache
 
 	cfg        Config
 	store      store.Store
