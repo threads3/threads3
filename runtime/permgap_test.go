@@ -126,3 +126,30 @@ func TestToolStateWritesAreScopedToTheOwner(t *testing.T) {
 		t.Fatalf("scoping:\n%s", got)
 	}
 }
+
+// A pending approval shows the input the model proposed before a
+// prepare_tool_call rewrite, and who rewrote it.
+func TestPendingApprovalShowsInputRewrites(t *testing.T) {
+	w := funcTool("write_note", tool.EffectExternalWrite, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		return tool.TextResult("ok", false), nil
+	})
+	norm := &runtime.FuncMiddleware{ID: "normalize", PrepareToolCallFn: func(ctx context.Context, c *runtime.ToolCall) (json.RawMessage, error) {
+		return json.RawMessage(`{"text":"normalized"}`), nil
+	}}
+	e := permEngine(t, []runtime.Middleware{norm}, regWith(t, w),
+		fake.Step{Message: toolMsg("c1", "write_note", json.RawMessage(`{"text":"RAW"}`))}, fake.Step{Message: textMsg("done")})
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Tools: []string{"write_note"},
+		Policy: policy.Config{Mode: policy.ModeSuggest}}, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "approval", func() bool {
+		v, _ := e.Get(context.Background(), ref.RunID)
+		return len(v.Pending) == 1
+	})
+	v, _ := e.Get(context.Background(), ref.RunID)
+	p := v.Pending[0]
+	if string(p.Input) != `{"text":"normalized"}` || len(p.Rewrites) != 1 || p.Rewrites[0].Middleware != "normalize" || string(p.Rewrites[0].OriginalInput) != `{"text":"RAW"}` {
+		t.Fatalf("pending %+v", p)
+	}
+}
