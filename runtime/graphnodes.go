@@ -247,38 +247,37 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			ToolChoice:      "none", // graph model nodes never use tools
 			MaxOutputTokens: run.Definition.MaxOutputTokens,
 		}
-		var st model.Stream
-		var err error
-		var streamed bool
-		streamed = false
-		var got *schema.Message
 		ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
 		defer func() {
 			info := m.Info()
 			e.saveModelIO(scope, run.TaskID, runID, "graph", step.Node, info.Provider+"/"+info.Model, capt)
 		}()
-		for ci, cm := range candModels {
-			if cm == nil {
-				continue
-			}
-			got, err = nil, nil
-			st, err = cm.Stream(ioCtx, req)
-			if err != nil {
-				if !fallbackable(err) || ci == len(candModels)-1 {
-					return nil, err
+		cands := candModels
+		stream := func(cctx context.Context, rq *model.Request) (*schema.Message, error) {
+			var got *schema.Message
+			var err error
+			streamed := false
+			for ci, cm := range cands {
+				if cm == nil {
+					continue
 				}
-				continue
+				var st model.Stream
+				got, err = nil, nil
+				st, err = cm.Stream(cctx, rq)
+				if err != nil {
+					if !fallbackable(err) || ci == len(cands)-1 {
+						return nil, err
+					}
+					continue
+				}
+				got, err = model.Collect(st, func(model.StreamEvent) { streamed = true })
+				if err == nil || streamed || !fallbackable(err) {
+					break
+				}
 			}
-			got, err = model.Collect(st, func(model.StreamEvent) { streamed = true })
-			if err == nil || streamed || !fallbackable(err) {
-				break
-			}
+			return got, err
 		}
-		if err != nil && streamed {
-			// deltas already published to the caller — surface the error
-			return nil, err
-		}
-		msg := got
+		msg, err := e.graphModelMiddleware(ioCtx, run, step, req, m, &cands, stream)
 		if err == nil && msg != nil && msg.Usage != nil {
 			if usage == nil {
 				usage = &schema.Usage{Known: true}
@@ -723,4 +722,70 @@ func (e *Engine) foldGraphUsage(scope, runID string, stepSeq int64, modelName st
 			CreatedAt:       e.now(),
 		})
 	})
+}
+
+// graphModelMiddleware runs a graph model node's call through the agent's
+// middleware like an agent turn: before_model (request edits, finish,
+// model routing — permission-checked), wrap_model_call around the call and
+// after_model (edits, send-back ≤ maxModelRetries, fail-closed failures
+// fail the node). before_agent does not run (a node is not an agent run),
+// there is no history to fold, and state writes are not committed (graph
+// steps commit their own outputs).
+func (e *Engine) graphModelMiddleware(ctx context.Context, run store.RunRecord, step *store.GraphStepRecord, req *model.Request, m model.Model,
+	cands *[]model.Model, stream func(context.Context, *model.Request) (*schema.Message, error)) (*schema.Message, error) {
+	mws := e.middlewareFor(run.Definition)
+	if len(mws) == 0 {
+		return stream(ctx, req)
+	}
+	mc := &ModelCall{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Turn: run.Turn + 1, Definition: run.Definition,
+		Model: m, Capabilities: m.Capabilities(), Request: req}
+	if usesState(mws) {
+		mc.State = e.loadState(ctx, run.Scope, run.TaskID, run.ID)
+	}
+	defer func() {
+		for i := range mc.notes {
+			if mc.notes[i].CallID == "" {
+				mc.notes[i].CallID = "node:" + step.Node
+			}
+		}
+		e.recordMiddlewareNotes(run.Scope, run.TaskID, run.ID, mc.notes)
+	}()
+	e.beforeModel(ctx, mws, mc, false)
+	switch {
+	case mc.failed != nil:
+		return nil, mc.failed
+	case mc.finish != nil:
+		return &schema.Message{ID: "graph-" + step.StepKey, Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+			Content: []schema.Block{{Type: schema.BlockText, Text: *mc.finish}}, CreatedAt: e.now(), Usage: &schema.Usage{Known: true}}, nil
+	}
+	if mc.useModel != "" {
+		if rm, err := e.resolveModel(mc.useModel); err == nil {
+			*cands = []model.Model{rm}
+			mc.Model, mc.Capabilities = rm, rm.Capabilities()
+		}
+	}
+	req = mc.Request
+	for attempt := 0; ; attempt++ {
+		msg, err := wrapModel(mws, mc, stream)(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if msg == nil {
+			return nil, schema.Errorf(schema.CodeInvalidOutput, "model returned no message")
+		}
+		mc.retry = nil
+		e.afterModel(ctx, mws, mc, msg)
+		if mc.failed != nil {
+			return nil, mc.failed
+		}
+		if mc.retry == nil || attempt >= maxModelRetries {
+			return msg, nil
+		}
+		req = mc.Request
+		req.Messages = append(append([]schema.Message(nil), req.Messages...), *msg, schema.Message{
+			Role: schema.RoleUser, CreatedAt: e.now(),
+			Content: []schema.Block{{Type: schema.BlockText, Text: "[threads3] Your previous reply was rejected: " + *mc.retry + " Write the reply again."}},
+		})
+		mc.Request = req
+	}
 }
