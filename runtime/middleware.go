@@ -125,7 +125,7 @@ type Placer interface {
 // failsClosed resolves m's FailMode for a hook (guard = tool guard hook).
 func failsClosed(m Middleware, guard bool) bool {
 	mode := FailDefault
-	if fm, ok := m.(FailModer); ok {
+	if fm, ok := Unwrap(m).(FailModer); ok {
 		mode = fm.FailMode()
 	}
 	if mode == FailDefault {
@@ -177,6 +177,8 @@ type ModelCall struct {
 	editBy  string
 	// registry lists the engine's registered tools (RegisteredTools).
 	registry func() []tool.Spec
+	// cur is the middleware whose hook is running (permission checks).
+	cur Middleware
 }
 
 // UseModel, from before_agent / before_model, sends this model call to
@@ -186,6 +188,9 @@ type ModelCall struct {
 // the call on message.completed, so a replay needs no extra state; an
 // unknown name is noted and ignored.
 func (c *ModelCall) UseModel(mw, name string) {
+	if !c.permit(PermRouteModel) {
+		return
+	}
 	c.useModel = name
 	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "routed the call to model " + name})
 }
@@ -206,6 +211,9 @@ const maxModelRetries = 2
 // the model again with feedback — LangChain's jump_to "model". At most
 // two retries per call; the last reply then stands.
 func (c *ModelCall) Retry(mw, feedback string) {
+	if !c.permit(PermRejectReply) {
+		return
+	}
 	c.retry = &feedback
 	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "reply rejected, asked again: " + feedback})
 }
@@ -214,6 +222,9 @@ func (c *ModelCall) Retry(mw, feedback string) {
 // the model (LangChain's jump_to "end" from before_model): a cache hit, a
 // guard, a budget stop. The answer is persisted like a model reply.
 func (c *ModelCall) Finish(mw, text string) {
+	if !c.permit(PermFinishRun) {
+		return
+	}
 	c.finish = &text
 	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "finished the run without a model call"})
 }
@@ -338,13 +349,13 @@ type PrepareToolCallHook interface {
 
 func hasPrepare(mws []Middleware) bool {
 	for _, m := range mws {
-		if fm, ok := m.(*FuncMiddleware); ok {
+		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
 			if fm.PrepareToolCallFn != nil {
 				return true
 			}
 			continue
 		}
-		if _, ok := m.(PrepareToolCallHook); ok {
+		if _, ok := Unwrap(m).(PrepareToolCallHook); ok {
 			return true
 		}
 	}
@@ -375,7 +386,7 @@ func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def age
 		c := &ToolCall{Scope: scope, TaskID: taskID, RunID: runID, CallID: b.ToolCallID, Spec: spec, Input: b.Input,
 			State: st, notes: &notes, hook: "prepare_tool_call"}
 		for _, m := range mws {
-			h, ok := m.(PrepareToolCallHook)
+			h, ok := Unwrap(m).(PrepareToolCallHook)
 			if !ok {
 				continue
 			}
@@ -392,6 +403,13 @@ func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def age
 				c.Note(m.Name(), "error: "+err.Error())
 				if failsClosed(m, false) {
 					return middlewareFailure(m.Name(), "prepare_tool_call", err)
+				}
+				continue
+			}
+			if out != nil && !bytes.Equal(out, c.Input) && !PermissionsOf(m).Has(PermPrepareInput) {
+				c.Note(m.Name(), "permission denied: "+string(PermPrepareInput)+" is not granted")
+				if failsClosed(m, false) {
+					return middlewareFailure(m.Name(), "prepare_tool_call", errPermission(PermPrepareInput))
 				}
 				continue
 			}
@@ -441,7 +459,7 @@ func (e *Engine) toolFor(def agent.Definition, name string) (tool.Tool, bool) {
 		return t, true
 	}
 	for _, m := range e.middlewareFor(def) {
-		if mt, ok := m.(MiddlewareTools); ok {
+		if mt, ok := Unwrap(m).(MiddlewareTools); ok {
 			for _, t := range mt.Tools() {
 				if t.Spec().Name == name {
 					return t, true
@@ -456,7 +474,7 @@ func (e *Engine) toolFor(def agent.Definition, name string) (tool.Tool, bool) {
 func middlewareToolDefs(mws []Middleware, planOnly bool, have map[string]bool) []model.ToolDef {
 	var out []model.ToolDef
 	for _, m := range mws {
-		mt, ok := m.(MiddlewareTools)
+		mt, ok := Unwrap(m).(MiddlewareTools)
 		if !ok {
 			continue
 		}
@@ -526,7 +544,7 @@ func RunBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTu
 func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTurn bool) {
 	c.hook = "system_prompt"
 	for _, m := range mws {
-		mp, ok := m.(MiddlewarePrompt)
+		mp, ok := Unwrap(m).(MiddlewarePrompt)
 		if !ok || c.Request == nil {
 			continue
 		}
@@ -553,21 +571,45 @@ func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTu
 			if c.finish != nil || c.failed != nil {
 				return
 			}
-			if err := protect(func() error { return call(m) }); err != nil {
+			restricted := !PermissionsOf(m).Has(PermGrantTools)
+			var before map[string]bool
+			if restricted && c.Request != nil {
+				before = toolNameSet(c.Request.Tools)
+			}
+			c.cur = m
+			err := protect(func() error { return call(m) })
+			c.cur = nil
+			if err != nil {
 				c.fail(m, err)
+			}
+			// offering a tool the request did not offer needs grant_tools
+			if restricted && c.Request != nil {
+				kept, added := c.Request.Tools[:0:0], false
+				for _, d := range c.Request.Tools {
+					if before[d.Name] {
+						kept = append(kept, d)
+					} else {
+						added = true
+					}
+				}
+				if added {
+					c.Request.Tools = kept
+					c.hook = hook
+					c.deny(m, PermGrantTools)
+				}
 			}
 		}
 	}
 	if firstTurn {
 		run("before_agent", func(m Middleware) error {
-			if h, ok := m.(BeforeAgentHook); ok {
+			if h, ok := Unwrap(m).(BeforeAgentHook); ok {
 				return h.BeforeAgent(ctx, c)
 			}
 			return nil
 		})
 	}
 	run("before_model", func(m Middleware) error {
-		if h, ok := m.(BeforeModelHook); ok {
+		if h, ok := Unwrap(m).(BeforeModelHook); ok {
 			return h.BeforeModel(ctx, c)
 		}
 		return nil
@@ -579,12 +621,68 @@ func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTu
 func (e *Engine) afterModel(ctx context.Context, mws []Middleware, c *ModelCall, msg *schema.Message) {
 	c.hook = "after_model"
 	for i := len(mws) - 1; i >= 0 && c.failed == nil; i-- {
-		if h, ok := mws[i].(AfterModelHook); ok {
-			if err := protect(func() error { return h.AfterModel(ctx, c, msg) }); err != nil {
-				c.fail(mws[i], err)
+		h, ok := Unwrap(mws[i]).(AfterModelHook)
+		if !ok {
+			continue
+		}
+		perms := PermissionsOf(mws[i])
+		var snap *schema.Message
+		if perms != nil {
+			snap = cloneMessage(msg)
+		}
+		c.cur = mws[i]
+		err := protect(func() error { return h.AfterModel(ctx, c, msg) })
+		c.cur = nil
+		if err != nil {
+			c.fail(mws[i], err)
+		}
+		if snap != nil {
+			// a restricted middleware's edits are checked part by part:
+			// reply text needs edit_reply, tool_use blocks
+			// prepare_tool_input; a refused edit is undone
+			textChanged, toolsChanged := diffReply(snap, msg)
+			if (textChanged && !perms.Has(PermEditReply)) || (toolsChanged && !perms.Has(PermPrepareInput)) {
+				*msg = *snap
+				c.hook = "after_model"
+				if toolsChanged && !perms.Has(PermPrepareInput) {
+					c.deny(mws[i], PermPrepareInput)
+				} else {
+					c.deny(mws[i], PermEditReply)
+				}
 			}
 		}
 	}
+}
+
+func toolNameSet(defs []model.ToolDef) map[string]bool {
+	out := make(map[string]bool, len(defs))
+	for _, d := range defs {
+		out[d.Name] = true
+	}
+	return out
+}
+
+func cloneMessage(m *schema.Message) *schema.Message {
+	raw, _ := json.Marshal(m)
+	var out schema.Message
+	_ = json.Unmarshal(raw, &out)
+	return &out
+}
+
+// diffReply reports whether the text or the tool_use blocks of a reply
+// changed.
+func diffReply(before, after *schema.Message) (text, tools bool) {
+	part := func(m *schema.Message, want bool) string {
+		var parts []schema.Block
+		for _, b := range m.Content {
+			if (b.Type == schema.BlockToolUse) == want {
+				parts = append(parts, b)
+			}
+		}
+		raw, _ := json.Marshal(parts)
+		return string(raw)
+	}
+	return part(before, false) != part(after, false), part(before, true) != part(after, true)
 }
 
 // afterAgent runs after_agent hooks last to first (post-commit, best effort).
@@ -592,7 +690,7 @@ func (e *Engine) afterAgent(r AgentResult) {
 	mws := e.middlewareFor(r.Definition)
 	var notes []MiddlewareNote
 	for i := len(mws) - 1; i >= 0; i-- {
-		h, ok := mws[i].(AfterAgentHook)
+		h, ok := Unwrap(mws[i]).(AfterAgentHook)
 		if !ok {
 			continue
 		}
@@ -607,13 +705,13 @@ func (e *Engine) afterAgent(r AgentResult) {
 
 func hasAfterAgent(mws []Middleware) bool {
 	for _, m := range mws {
-		if fm, ok := m.(*FuncMiddleware); ok {
+		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
 			if fm.AfterAgentFn != nil {
 				return true
 			}
 			continue
 		}
-		if _, ok := m.(AfterAgentHook); ok {
+		if _, ok := Unwrap(m).(AfterAgentHook); ok {
 			return true
 		}
 	}
@@ -639,7 +737,7 @@ func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMes
 	var out hooks.PreOutcome
 	c := g.call(toolName, input, runID, taskID)
 	for _, m := range g.mws {
-		h, ok := m.(BeforeToolCallHook)
+		h, ok := Unwrap(m).(BeforeToolCallHook)
 		if !ok {
 			continue
 		}
@@ -672,7 +770,7 @@ func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMe
 	c := g.call(toolName, input, runID, taskID)
 	text, changed := resText, false
 	for i := len(g.mws) - 1; i >= 0; i-- {
-		h, ok := g.mws[i].(AfterToolCallHook)
+		h, ok := Unwrap(g.mws[i]).(AfterToolCallHook)
 		if !ok {
 			continue
 		}
@@ -699,16 +797,16 @@ func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMe
 
 func hasGuard(mws []Middleware) bool {
 	for _, m := range mws {
-		if fm, ok := m.(*FuncMiddleware); ok {
+		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
 			if fm.BeforeToolCallFn != nil || fm.AfterToolCallFn != nil {
 				return true
 			}
 			continue
 		}
-		if _, ok := m.(BeforeToolCallHook); ok {
+		if _, ok := Unwrap(m).(BeforeToolCallHook); ok {
 			return true
 		}
-		if _, ok := m.(AfterToolCallHook); ok {
+		if _, ok := Unwrap(m).(AfterToolCallHook); ok {
 			return true
 		}
 	}
@@ -721,13 +819,17 @@ func hasGuard(mws []Middleware) bool {
 func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 	next := call
 	for i := len(mws) - 1; i >= 0; i-- {
-		w, ok := mws[i].(WrapModelCallHook)
+		w, ok := Unwrap(mws[i]).(WrapModelCallHook)
 		if !ok {
 			continue
 		}
 		inner, name := next, mws[i].Name()
+		mw := mws[i]
 		next = func(ctx context.Context, req *model.Request) (msg *schema.Message, err error) {
 			c.Request, c.hook = req, "wrap_model_call"
+			prev := c.cur
+			c.cur = mw
+			defer func() { c.cur = prev }()
 			if perr := protect(func() error { msg, err = w.WrapModelCall(ctx, c, inner); return nil }); perr != nil {
 				return nil, middlewareFailure(name, "wrap_model_call", perr)
 			}
@@ -741,7 +843,7 @@ func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 	next := exec
 	for i := len(mws) - 1; i >= 0; i-- {
-		w, ok := mws[i].(WrapToolCallHook)
+		w, ok := Unwrap(mws[i]).(WrapToolCallHook)
 		if !ok {
 			continue
 		}
@@ -753,13 +855,13 @@ func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 
 func hasToolWrapper(mws []Middleware) bool {
 	for _, m := range mws {
-		if fm, ok := m.(*FuncMiddleware); ok {
+		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
 			if fm.WrapToolCallFn != nil {
 				return true
 			}
 			continue
 		}
-		if _, ok := m.(WrapToolCallHook); ok {
+		if _, ok := Unwrap(m).(WrapToolCallHook); ok {
 			return true
 		}
 	}
@@ -810,6 +912,10 @@ type ChainEntry struct {
 	// ConfigDigest hashes the value's JSON form, when it has one (the
 	// config itself is never recorded: it may hold secrets).
 	ConfigDigest string `json:"config_digest,omitempty"`
+	// Restricted marks a middleware under a Grant; Permissions is that
+	// grant (possibly empty).
+	Restricted  bool         `json:"restricted,omitempty"`
+	Permissions []Permission `json:"permissions,omitempty"`
 }
 
 // ChainInfo describes a middleware chain; Digest (sha256 over Entries)
@@ -823,11 +929,14 @@ type ChainInfo struct {
 func DescribeChain(mws []Middleware) ChainInfo {
 	info := ChainInfo{Entries: make([]ChainEntry, 0, len(mws))}
 	for _, m := range mws {
-		ce := ChainEntry{Name: m.Name(), Type: fmt.Sprintf("%T", m), Hooks: hookNames(m)}
-		if p, ok := m.(Placer); ok {
+		ce := ChainEntry{Name: m.Name(), Type: fmt.Sprintf("%T", Unwrap(m)), Hooks: hookNames(m)}
+		if ps := PermissionsOf(m); ps != nil {
+			ce.Restricted, ce.Permissions = true, append([]Permission{}, ps...)
+		}
+		if p, ok := Unwrap(m).(Placer); ok {
 			ce.Phase = p.Placement().Phase
 		}
-		if fm, ok := m.(FailModer); ok {
+		if fm, ok := Unwrap(m).(FailModer); ok {
 			switch fm.FailMode() {
 			case FailOpen:
 				ce.Fail = "open"
@@ -835,12 +944,12 @@ func DescribeChain(mws []Middleware) ChainInfo {
 				ce.Fail = "closed"
 			}
 		}
-		if mt, ok := m.(MiddlewareTools); ok {
+		if mt, ok := Unwrap(m).(MiddlewareTools); ok {
 			for _, t := range mt.Tools() {
 				ce.Tools = append(ce.Tools, t.Spec().Name)
 			}
 		}
-		if _, isFunc := m.(*FuncMiddleware); !isFunc {
+		if _, isFunc := Unwrap(m).(*FuncMiddleware); !isFunc {
 			if raw, err := json.Marshal(m); err == nil && string(raw) != "{}" && string(raw) != "null" {
 				sum := sha256.Sum256(raw)
 				ce.ConfigDigest = hex.EncodeToString(sum[:8])
@@ -856,7 +965,7 @@ func DescribeChain(mws []Middleware) ChainInfo {
 
 // hookNames lists the hooks m takes part in (FuncMiddleware: the set fields).
 func hookNames(m Middleware) []string {
-	if f, ok := m.(*FuncMiddleware); ok {
+	if f, ok := Unwrap(m).(*FuncMiddleware); ok {
 		var out []string
 		for _, h := range []struct {
 			name string
@@ -878,25 +987,25 @@ func hookNames(m Middleware) []string {
 			out = append(out, name)
 		}
 	}
-	_, ok := m.(MiddlewarePrompt)
+	_, ok := Unwrap(m).(MiddlewarePrompt)
 	add(ok, "system_prompt")
-	_, ok = m.(BeforeAgentHook)
+	_, ok = Unwrap(m).(BeforeAgentHook)
 	add(ok, "before_agent")
-	_, ok = m.(BeforeModelHook)
+	_, ok = Unwrap(m).(BeforeModelHook)
 	add(ok, "before_model")
-	_, ok = m.(WrapModelCallHook)
+	_, ok = Unwrap(m).(WrapModelCallHook)
 	add(ok, "wrap_model_call")
-	_, ok = m.(AfterModelHook)
+	_, ok = Unwrap(m).(AfterModelHook)
 	add(ok, "after_model")
-	_, ok = m.(PrepareToolCallHook)
+	_, ok = Unwrap(m).(PrepareToolCallHook)
 	add(ok, "prepare_tool_call")
-	_, ok = m.(BeforeToolCallHook)
+	_, ok = Unwrap(m).(BeforeToolCallHook)
 	add(ok, "before_tool_call")
-	_, ok = m.(WrapToolCallHook)
+	_, ok = Unwrap(m).(WrapToolCallHook)
 	add(ok, "wrap_tool_call")
-	_, ok = m.(AfterToolCallHook)
+	_, ok = Unwrap(m).(AfterToolCallHook)
 	add(ok, "after_tool_call")
-	_, ok = m.(AfterAgentHook)
+	_, ok = Unwrap(m).(AfterAgentHook)
 	add(ok, "after_agent")
 	return out
 }
@@ -910,13 +1019,13 @@ func (e *Engine) recordMiddlewareNotes(scope, taskID, runID string, notes []Midd
 
 func usesState(mws []Middleware) bool {
 	for _, m := range mws {
-		if fm, ok := m.(*FuncMiddleware); ok {
+		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
 			if fm.Stateful {
 				return true
 			}
 			continue
 		}
-		if _, ok := m.(StatefulMiddleware); ok {
+		if _, ok := Unwrap(m).(StatefulMiddleware); ok {
 			return true
 		}
 	}

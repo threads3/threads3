@@ -60,6 +60,9 @@ func (c *ModelCall) SetHistory(h []HistoryMessage) { c.history = h }
 // closed. Pending state writes of a preparation that ends in an edit are
 // discarded: the turn is prepared again.
 func (c *ModelCall) ProposeHistoryEdit(mw string, e HistoryEdit) {
+	if !c.permit(PermHistoryEdit) {
+		return
+	}
 	if c.edit != nil {
 		c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "history edit ignored: " + c.editBy + " already proposed one"})
 		return

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/threads3/framework/model"
@@ -47,6 +48,11 @@ type BuildEnv struct {
 	ResolveModel func(name string) (model.Model, error)
 	// Notify delivers run_notify callouts; nil disables run_notify.
 	Notify func(ctx context.Context, url string, r runtime.AgentResult) error
+	// Permissions restricts every built middleware with runtime.Grant
+	// (nil = unrestricted). Use the trust tier of the config's source:
+	// runtime.PermsProject for a repository file, runtime.PermsTenant for
+	// a platform member's agent config.
+	Permissions runtime.Permissions
 }
 
 // SelectorConfig configures ToolSelector; Model names an engine model
@@ -341,10 +347,11 @@ func (c Config) Stack(env BuildEnv) *Stack {
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
 		out = append(out, RunNotify{URL: n.URL, Send: env.Notify})
 	}
-	s := NewStack(out...)
+	s := NewStack(runtime.Grant(env.Permissions, out...)...)
 	for _, cc := range c.Custom {
 		if entry, ok := Lookup(cc.Name); ok {
 			if mw, err := entry.Build(cc.Config, env); err == nil && mw != nil {
+				mw = runtime.Grant(env.Permissions, mw)[0]
 				if cc.Place != nil {
 					s.AddAt(*cc.Place, mw)
 				} else {
@@ -354,6 +361,55 @@ func (c Config) Stack(env BuildEnv) *Stack {
 		}
 	}
 	return s
+}
+
+// Requirements lists what each configured middleware exercises through
+// the engine, by name (only middleware that needs something).
+func (c Config) Requirements() map[string][]runtime.Permission {
+	out := map[string][]runtime.Permission{}
+	add := func(set bool, name string, ps ...runtime.Permission) {
+		if set && len(ps) > 0 {
+			out[name] = append(out[name], ps...)
+		}
+	}
+	add(c.KeywordReply != nil && len(c.KeywordReply.Rules) > 0, "keyword_reply", KeywordReply{}.Requires()...)
+	add(c.ModelLimit != nil && c.ModelLimit.PerTask > 0, "model_limit", ModelLimit{}.Requires()...)
+	add(c.ReplyCheck != nil && len(c.ReplyCheck.Rules) > 0, "reply_check", ReplyCheck{}.Requires()...)
+	add(c.Rubric != nil && len(c.Rubric.Criteria) > 0, "rubric", (&Rubric{}).Requires()...)
+	add(c.ReplyRedact != nil && len(c.ReplyRedact.Rules) > 0, "reply_redact", ReplyRedact{}.Requires()...)
+	add(c.CompactTool != nil, "compact_tool", CompactTool{}.Requires()...)
+	add(c.RunNotify != nil && c.RunNotify.URL != "", "run_notify", RunNotify{}.Requires()...)
+	for _, cc := range c.Custom {
+		if entry, ok := Lookup(cc.Name); ok {
+			add(true, cc.Name, entry.Permissions...)
+		}
+	}
+	return out
+}
+
+// CheckPermissions reports configured middleware that would need more
+// than perms grants (nil perms = unrestricted: always nil). Hosts call it
+// when a config from a restricted source is saved, so the refusal is an
+// error message instead of a silent "permission denied" at run time.
+func (c Config) CheckPermissions(perms runtime.Permissions) error {
+	if perms == nil {
+		return nil
+	}
+	var bad []string
+	for name, need := range c.Requirements() {
+		if miss := perms.Missing(need); len(miss) > 0 {
+			var ms []string
+			for _, p := range miss {
+				ms = append(ms, string(p))
+			}
+			bad = append(bad, fmt.Sprintf("%s 需要 %s", name, strings.Join(ms, "、")))
+		}
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	sort.Strings(bad)
+	return fmt.Errorf("中间件权限不足（此配置来源未授予）：%s", strings.Join(bad, "；"))
 }
 
 var validPhases = map[runtime.Phase]bool{runtime.PhaseDefault: true, runtime.PhaseGuard: true, runtime.PhaseBudget: true,

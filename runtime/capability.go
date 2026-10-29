@@ -242,7 +242,7 @@ func (e *Engine) assembleChain(def agent.Definition, host []Middleware) (chain [
 func (e *Engine) seedContext(ctx context.Context, def agent.Definition) []schema.Block {
 	var out []schema.Block
 	for _, m := range e.middlewareFor(def) {
-		sd, ok := m.(MiddlewareSeed)
+		sd, ok := Unwrap(m).(MiddlewareSeed)
 		if !ok {
 			continue
 		}
