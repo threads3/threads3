@@ -463,8 +463,13 @@ func TestNaming(t *testing.T) {
 	if len(long) != maxToolNameLen {
 		t.Fatalf("len=%d", len(long))
 	}
-	if ToolName("srv", strings.Repeat("x", 100)) != ToolName("srv", strings.Repeat("x", 100)) {
+	again := ToolName("srv", strings.Repeat("x", 100))
+	if long != again {
 		t.Fatal("hash suffix not deterministic")
+	}
+	// names sharing the kept prefix stay distinct through the suffix
+	if other := ToolName("srv", strings.Repeat("x", 99)+"y"); other == long || len(other) != maxToolNameLen {
+		t.Fatalf("truncated names collide: %s", other)
 	}
 }
 

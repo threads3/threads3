@@ -383,6 +383,9 @@ func TestEventsJSONPaging(t *testing.T) {
 	resp, b = f.req(http.MethodGet,
 		fmt.Sprintf("/v1/runs/%s/events?after_seq=%d", ref.RunID, page.NextSeq),
 		nil, f.auth())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("after_seq page: %d %s", resp.StatusCode, b)
+	}
 	json.Unmarshal(b, &page)
 	if len(page.Events) != 0 {
 		t.Fatalf("expected empty tail page, got %d", len(page.Events))
@@ -505,6 +508,9 @@ func TestContinueTask(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		resp, b = f.req(http.MethodGet, "/v1/runs?limit=10", nil, f.auth())
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list runs: %d %s", resp.StatusCode, b)
+		}
 		var list struct {
 			Runs []store.RunRecord `json:"runs"`
 		}
@@ -1084,6 +1090,9 @@ func TestGraphInputOverHTTP(t *testing.T) {
 	}
 	for {
 		resp, b = fx.req(http.MethodGet, "/v1/runs/"+ref.RunID, nil, fx.auth())
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("get run: %d %s", resp.StatusCode, b)
+		}
 		var v struct {
 			Record struct {
 				Status string `json:"status"`

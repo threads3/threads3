@@ -6,6 +6,7 @@ import (
 	"io"
 	"testing"
 
+	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
@@ -138,6 +139,38 @@ func TestNoFallbackOnAuth(t *testing.T) {
 	v := mustTerminal(t, e, ref.RunID, store.RunFailed)
 	if v.Error == nil || v.Error.Code != schema.CodeInvalidInput {
 		t.Fatalf("expected auth failure: %+v", v.Error)
+	}
+}
+
+// A graph model node falls back like an agent turn: a candidate whose
+// context is too small is skipped, and usage is attributed to the model
+// that actually answered.
+func TestGraphModelNodeFallback(t *testing.T) {
+	g := graph.New("m", "1").State("input", "").State("out", "").
+		Model("ask", "answer {{input}}", "out", nil).StartFrom("ask").OutputKey("out").Build()
+	e := graphEngine(t, testStore(t),
+		&failModel{info: model.Info{Provider: "x", Model: "bad"}, err: schema.Errorf(schema.CodeRateLimited, "429"), caps: model.Capabilities{MaxContext: 1 << 20}},
+		regWith(t), map[string]graph.Graph{"m": g}, nil, nil)
+	tiny := fake.New(fake.Config{Info: model.Info{Provider: "x", Model: "tiny"}, Capabilities: model.Capabilities{MaxContext: 1},
+		Steps: []fake.Step{{Message: textMsg("should-not-answer")}}})
+	e.SetModel("tiny", tiny)
+	e.SetModel("good", fake.New(fake.Config{Info: model.Info{Provider: "x", Model: "good"}, Steps: []fake.Step{{Message: textMsg("from-good")}}}))
+	def := graphDef("m")
+	def.FallbackModels = []string{"tiny", "good"}
+	ref := submitGraph(t, e, def, "hi")
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if out := string(stateVal(t, v, "out")); out != `"from-good"` || len(tiny.Requests()) != 0 {
+		t.Fatalf("out=%s tiny calls=%d", out, len(tiny.Requests()))
+	}
+	mans, err := e.Manifests(context.Background(), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range mans {
+		if m.Kind == "graph" && m.Model != "x/good" {
+			t.Fatalf("graph usage attributed to %q", m.Model)
+		}
 	}
 }
 
