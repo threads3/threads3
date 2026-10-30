@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/middleware"
@@ -64,11 +65,11 @@ func TestBuiltinsHonorTheDurabilityContract(t *testing.T) {
 
 func mustBuild(t *testing.T, raw string) []runtime.Middleware {
 	t.Helper()
-	c, err := middleware.Parse([]byte(raw))
+	c, err := govern.Parse([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return c.Build(middleware.BuildEnv{ResolveModel: func(string) (model.Model, error) { return nil, nil }})
+	return c.Build(govern.BuildEnv{ResolveModel: func(string) (model.Model, error) { return nil, nil }})
 }
 
 // The contract catches the two classic mistakes.

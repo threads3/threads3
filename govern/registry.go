@@ -1,4 +1,4 @@
-package middleware
+package govern
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 )
 
 // CustomEntry registers a user-defined Go middleware factory so it can
-// be configured declaratively in middleware.Config (JSON / platform UI /
+// be configured declaratively in govern.Config (JSON / platform UI /
 // general-agent settings) alongside the built-ins.
 type CustomEntry struct {
 	Name        string          `json:"name"`
@@ -43,7 +43,7 @@ var (
 // Register adds or replaces a custom middleware factory in the process-wide registry.
 func Register(e CustomEntry) {
 	if e.Name == "" || e.Build == nil {
-		panic("middleware.Register: Name and Build are required")
+		panic("govern.Register: Name and Build are required")
 	}
 	if e.Title == "" {
 		e.Title = e.Name

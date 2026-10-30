@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/govern"
+	"github.com/threads3/framework/govern/remote"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/middleware"
-	"github.com/threads3/framework/middleware/remote"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
@@ -225,7 +225,7 @@ func TestRemoteMiddlewareInTheEngine(t *testing.T) {
 	fm := fake.New(fake.Config{Steps: []fake.Step{toolUse("c1", `{"q":"blocked"}`), toolUse("c2", `{"q":"ada"}`),
 		{Message: &schema.Message{ID: "m-done", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}}}})
 	e, err := runtime.New(context.Background(), runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
-		Tools: reg, Workdir: t.TempDir(), Middleware: runtime.Grant(runtime.PermsTenant, m), Retry: model.RetryConfig{MaxAttempts: 1}})
+		Tools: reg, Workdir: t.TempDir(), Middleware: runtime.Grant(govern.PermsTenant, m), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,16 +290,16 @@ func TestConfigExternalValidationAndBuild(t *testing.T) {
 		`{"external":[{"id":"a","place":{"phase":15}}]}`,
 	}
 	for _, raw := range bad {
-		if _, err := middleware.Parse([]byte(raw)); err == nil {
+		if _, err := govern.Parse([]byte(raw)); err == nil {
 			t.Fatalf("accepted %s", raw)
 		}
 	}
-	c, err := middleware.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"external":[{"id":"risk","config":{"k":1},"place":{"phase":10},"revision":2}]}`))
+	c, err := govern.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"external":[{"id":"risk","config":{"k":1},"place":{"phase":10},"revision":2}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got middleware.ExternalConfig
-	chain := c.Build(middleware.BuildEnv{External: func(ec middleware.ExternalConfig) (runtime.Middleware, error) {
+	var got govern.ExternalConfig
+	chain := c.Build(govern.BuildEnv{External: func(ec govern.ExternalConfig) (runtime.Middleware, error) {
 		got = ec
 		return &remote.Middleware{Spec: remote.Spec{ID: ec.ID, Revision: ec.Revision, Hooks: []string{remote.HookAfterAgent}}}, nil
 	}})
@@ -307,7 +307,7 @@ func TestConfigExternalValidationAndBuild(t *testing.T) {
 		t.Fatalf("chain=%v ext=%+v", chain, got)
 	}
 	// without a resolver the externals are skipped
-	if chain := c.Build(middleware.BuildEnv{}); len(chain) != 1 {
+	if chain := c.Build(govern.BuildEnv{}); len(chain) != 1 {
 		t.Fatalf("no resolver: %v", chain)
 	}
 }

@@ -1,10 +1,11 @@
-package middleware
+package govern
 
 import (
 	"encoding/json"
 	"reflect"
 	"strings"
 
+	"github.com/threads3/framework/middleware"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/tool"
 )
@@ -40,9 +41,9 @@ var catalogText = map[string][3]string{ // key → title, hook, description
 // Catalog lists the built-in middleware in Config field order.
 func Catalog() []CatalogEntry {
 	req := map[string][]runtime.Permission{
-		"keyword_reply": KeywordReply{}.Requires(), "model_limit": ModelLimit{}.Requires(), "reply_check": ReplyCheck{}.Requires(),
-		"rubric": (&Rubric{}).Requires(), "reply_redact": ReplyRedact{}.Requires(), "compact_tool": CompactTool{}.Requires(),
-		"run_notify": RunNotify{}.Requires(),
+		"keyword_reply": middleware.KeywordReply{}.Requires(), "model_limit": middleware.ModelLimit{}.Requires(), "reply_check": middleware.ReplyCheck{}.Requires(),
+		"rubric": (&middleware.Rubric{}).Requires(), "reply_redact": middleware.ReplyRedact{}.Requires(), "compact_tool": middleware.CompactTool{}.Requires(),
+		"run_notify": middleware.RunNotify{}.Requires(),
 	}
 	var out []CatalogEntry
 	t := reflect.TypeOf(Config{})

@@ -32,13 +32,6 @@ Reply with a single JSON object (no markdown fences, no extra prose):
 }
 Evaluate every criterion in <rubric> in order. Mark a criterion passed:false with a specific gap whenever it is not clearly satisfied.`
 
-// RubricConfig configures the self-evaluation rubric middleware.
-type RubricConfig struct {
-	Criteria      []string `json:"criteria"`
-	Model         string   `json:"model,omitempty"`
-	MaxIterations int      `json:"max_iterations,omitempty"`
-}
-
 // Rubric evaluates the assistant's final reply against Criteria using a
 // grader model (or the active model when Grader is nil) and sends failing
 // replies back for revision with the grader's per-criterion gaps.
