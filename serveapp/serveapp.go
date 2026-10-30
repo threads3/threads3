@@ -155,6 +155,11 @@ type Options struct {
 	// Stop, when closed, shuts the server down like SIGTERM does (for
 	// embedders that run several servers in one process).
 	Stop <-chan struct{}
+	// OptionalDefaultModel lets the server start when the default
+	// provider cannot be resolved (no API key): the default model then
+	// refuses every call with capability_missing, and models registered
+	// by the host (catalog, run-time providers) work as usual.
+	OptionalDefaultModel bool
 }
 
 // PreEnv is what PreOpen may inspect and mutate.
@@ -276,9 +281,13 @@ func MainWith(args []string, opts Options) error {
 	if err := ValidateListenAddr(*addr, *allowRemote); err != nil {
 		return err
 	}
-	spec, err := presets.ResolveProvider(os.Getenv, *provider, *modelName, *baseURL, *openaiAPI)
+	spec, resolveErr := presets.ResolveProvider(os.Getenv, *provider, *modelName, *baseURL, *openaiAPI)
+	mdl, defaultInfo, modelLabel, err := resolveDefault(spec, resolveErr, opts.OptionalDefaultModel)
 	if err != nil {
 		return err
+	}
+	if resolveErr != nil {
+		fmt.Println(unconfiguredWarning(resolveErr))
 	}
 	ws, err := filepath.Abs(*workspace)
 	if err != nil {
@@ -295,8 +304,7 @@ func MainWith(args []string, opts Options) error {
 		return err
 	}
 	hub := remote.NewHub(devReg)
-	mdl := presets.BuildModel(spec)
-	catalog := []ModelInfo{{Name: "default", Label: spec.Describe(), Provider: spec.ProviderName, Model: spec.Model, Default: true}}
+	catalog := []ModelInfo{defaultInfo}
 	var extraModels map[string]model.Model
 	if *catalogPath != "" {
 		ms, infos, warns, err := LoadModelCatalog(*catalogPath, os.Getenv)
@@ -404,7 +412,7 @@ func MainWith(args []string, opts Options) error {
 	}
 	env := &Env{
 		Workspace: ws, StateDir: sd, Addr: *addr,
-		ModelLabel: spec.Describe(), Store: storeDesc, DSNEnv: *dsnEnv,
+		ModelLabel: modelLabel, Store: storeDesc, DSNEnv: *dsnEnv,
 		Model: mdl, Models: catalog, Client: cli, Triggers: trig,
 		Log: slog.Default(), A2A: *a2aOn, PublicURL: *publicURL,
 		Server: &server.Config{
@@ -440,7 +448,7 @@ func MainWith(args []string, opts Options) error {
 	}
 
 	fmt.Printf("threads3 serve | addr=%s | workspace=%s | store=%s | %s\n",
-		*addr, ws, storeDesc, spec.Describe())
+		*addr, ws, storeDesc, modelLabel)
 	fmt.Printf("sandbox: %s\n", sandbox.Describe(sandbox.Default(), sbMode, false))
 	for _, line := range cli.MCPLines() {
 		fmt.Println(line)
