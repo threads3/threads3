@@ -411,6 +411,8 @@ type ChainEntry struct {
 type ChainInfo struct {
 	Digest  string       `json:"digest"`
 	Entries []ChainEntry `json:"middleware"`
+	// Warnings are LintChain's findings (not part of Digest).
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // DescribeChain returns the ChainInfo of mws.
@@ -448,6 +450,7 @@ func DescribeChain(mws []Middleware) ChainInfo {
 	raw, _ := json.Marshal(info.Entries)
 	sum := sha256.Sum256(raw)
 	info.Digest = "sha256:" + hex.EncodeToString(sum[:])
+	info.Warnings = LintChain(mws)
 	return info
 }
 
@@ -502,7 +505,8 @@ func hookNames(m Middleware) []string {
 //   - a name used by more than one middleware — state namespaces, tool
 //     ownership, notes and Stack edits all go by name.
 //
-// The engine logs each warning once (Config.Logger) when a run starts.
+// DescribeChain carries them, so they reach the run's middleware.chain
+// event; the engine also logs each one once (Config.Logger).
 func LintChain(mws []Middleware) []string {
 	var out []string
 	seen := map[string]int{}

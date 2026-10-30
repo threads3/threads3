@@ -51,6 +51,10 @@ func TestLintChain(t *testing.T) {
 	if runtime.LintChain([]runtime.Middleware{ok, toolsOnly, adapter{}}) != nil {
 		t.Fatal("a sound chain has warnings")
 	}
+	// the chain description (middleware.chain event) carries them
+	if info := runtime.DescribeChain([]runtime.Middleware{ok, empty}); len(info.Warnings) != 1 || !strings.Contains(info.Warnings[0], `"empty"`) {
+		t.Fatalf("chain warnings %q", info.Warnings)
+	}
 }
 
 func TestHookListerDecidesReportedHooks(t *testing.T) {

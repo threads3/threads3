@@ -527,9 +527,9 @@ func hasHook(mws []Middleware, hooks ...string) bool {
 	return false
 }
 
-// lintChain logs LintChain's warnings for mws, each once per engine.
-func (e *Engine) lintChain(mws []Middleware) {
-	for _, w := range LintChain(mws) {
+// logLint logs a chain's LintChain warnings, each once per engine.
+func (e *Engine) logLint(warnings []string) {
+	for _, w := range warnings {
 		if _, dup := e.linted.LoadOrStore(w, true); !dup {
 			e.log.Warn(w)
 		}
