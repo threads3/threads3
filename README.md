@@ -4,12 +4,9 @@
 子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
 `08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
 
-## 
-## Model fallback & OpenTelemetry
-
 ## Structured output
 
-`Definition.Output` enforces a JSON-schema final answer: the engine injects a synthetic `final_answer` tool; a schema-valid call ends the run with `record.output` (canonical JSON), invalid input feeds the validation error back for a retry, a text-only turn is nudged once then `output_invalid`, and the wrap-up is restricted to that tool. `RunRecord.Output` persists in all stores; `run.finished` events and the API projection carry it. See `cookbook/09-structured-output` for a runnable example.
+`Definition.Output` enforces a JSON-schema final answer: the engine injects a synthetic `final_answer` tool; a schema-valid call ends the run with `record.output` (canonical JSON), invalid input feeds the validation error back for a retry, a text-only turn is nudged once then `output_invalid`, and the wrap-up is restricted to that tool. `RunRecord.Output` persists in all stores; `run.finished` events and the API projection carry it. Behaviour is pinned by `runtime/structured_test.go`.
 
 ## Model fallback & OpenTelemetry
 
