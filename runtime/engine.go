@@ -26,18 +26,17 @@ type Engine struct {
 	// stateCache: per-run middleware.state writes read so far (loadState)
 	stateCache stateCache
 
-	cfg        Config
-	store      store.Store
-	modelMu    sync.RWMutex
-	models     map[string]model.Model // guarded by modelMu (SetModel/RemoveModel change it at run time)
-	tools      *tool.Registry
-	workdir    string
-	clock      func() time.Time
-	log        *slog.Logger
-	sem        chan struct{}
-	epoch      int64
-	retryCfg   model.RetryConfig
-	maxTurnsOr int
+	cfg      Config
+	store    store.Store
+	modelMu  sync.RWMutex
+	models   map[string]model.Model // guarded by modelMu (SetModel/RemoveModel change it at run time)
+	tools    *tool.Registry
+	workdir  string
+	clock    func() time.Time
+	log      *slog.Logger
+	sem      chan struct{}
+	epoch    int64
+	retryCfg model.RetryConfig
 
 	ctx    context.Context
 	cancel context.CancelFunc

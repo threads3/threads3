@@ -489,19 +489,6 @@ func TestGraphCancelPropagatesToChild(t *testing.T) {
 
 // --- recovery -----------------------------------------------------------------
 
-// reopen simulates a crash: close the engine and re-New on the same
-// store — recovery inside New re-queues the run.
-func reopen(t *testing.T, e *runtime.Engine, cfg runtime.Config) *runtime.Engine {
-	t.Helper()
-	e.Close()
-	e2, err := runtime.New(context.Background(), cfg)
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	t.Cleanup(func() { e2.Close() })
-	return e2
-}
-
 func TestGraphRecoverCompute(t *testing.T) {
 	// compute blocks; close the engine mid-execution; on reopen the
 	// (deterministic) node re-executes and the run completes.

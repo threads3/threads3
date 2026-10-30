@@ -89,14 +89,6 @@ var DefaultTools = []Tool{
 		InputSchema: map[string]any{"type": "object"}},
 }
 
-func objectSchema(props ...string) map[string]any {
-	p := map[string]any{}
-	for _, k := range props {
-		p[k] = map[string]any{"type": "string"}
-	}
-	return map[string]any{"type": "object", "properties": p}
-}
-
 func (s *Server) tools() []Tool {
 	if s.Tools != nil {
 		return s.Tools
