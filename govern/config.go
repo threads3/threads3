@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"reflect"
@@ -435,6 +436,49 @@ func (c Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// CheckNames reports middleware of c that would share a name in the
+// built chain — a custom named like a built-in or another custom, an
+// external id equal to either — since state namespaces, tool ownership,
+// notes and placement constraints all go by name (runtime.LintChain).
+// Hosts call it when a config is saved. Parse does not: a stored config
+// that fails it keeps building exactly as before.
+func (c Config) CheckNames() error {
+	owner := map[string]string{}
+	var bad []string
+	add := func(name, what string) {
+		if prev, dup := owner[name]; dup {
+			bad = append(bad, fmt.Sprintf("%q 同时是%s和%s", name, prev, what))
+			return
+		}
+		owner[name] = what
+	}
+	var set map[string]json.RawMessage
+	raw, _ := json.Marshal(c)
+	_ = json.Unmarshal(raw, &set)
+	keys := builtinKeys()
+	for _, k := range slices.Sorted(maps.Keys(set)) {
+		if keys[k] {
+			add(k, "内置中间件")
+		}
+	}
+	for _, cc := range c.Custom {
+		name := cc.Name
+		if entry, ok := Lookup(cc.Name); ok {
+			if mw, err := entry.Build(cc.Config, BuildEnv{}); err == nil && mw != nil {
+				name = mw.Name()
+			}
+		}
+		add(name, "自定义中间件 "+cc.Name)
+	}
+	for _, ec := range c.External {
+		add(ec.ID, "外部中间件")
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return fmt.Errorf("中间件重名（重名的中间件会共用状态与工具归属，请改名或去掉其一）：%s", strings.Join(bad, "；"))
 }
 
 // Empty reports a config that builds nothing.
