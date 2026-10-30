@@ -45,9 +45,20 @@ func TestDigestChangesOnContent(t *testing.T) {
 }
 
 func TestDigestDeterministic(t *testing.T) {
-	d := Definition{Name: "x", Tools: []string{"t"}, Model: "m"}
-	if d.Digest() != d.Digest() {
+	// two independently built values, map keys inserted in different orders
+	build := func(keys ...string) Definition {
+		d := Definition{Name: "x", Tools: []string{"t"}, Model: "m", Extensions: map[string]json.RawMessage{}}
+		for _, k := range keys {
+			d.Extensions[k] = json.RawMessage(`{"k":"` + k + `"}`)
+		}
+		return d
+	}
+	d := build("a", "b", "c", "d", "e")
+	if d.Digest() != build("e", "d", "c", "b", "a").Digest() {
 		t.Fatal("digest not deterministic")
+	}
+	if d.Digest() == build("a", "b", "c", "d").Digest() {
+		t.Fatal("digest ignores extensions")
 	}
 	if len(d.Digest()) != 64 {
 		t.Fatalf("digest len = %d", len(d.Digest()))

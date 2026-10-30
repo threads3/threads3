@@ -13,6 +13,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/internal/tokens"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -200,19 +201,9 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 	// the node's own model plus the agent's fallback chain — each
 	// candidate gets its own retry; capability gaps skip a fallback.
 	var candModels []model.Model
-	var candNames []string
-	for i, name := range append([]string{modelName}, run.Definition.FallbackModels...) {
-		cm, rerr := e.resolveModel(name)
-		if rerr != nil {
-			candNames = append(candNames, name)
-			candModels = append(candModels, nil)
-			continue
-		}
+	for _, name := range append([]string{modelName}, run.Definition.FallbackModels...) {
+		cm, _ := e.resolveModel(name) // unresolved: nil, skipped
 		candModels = append(candModels, cm)
-		candNames = append(candNames, name)
-		if i == 0 {
-			_ = i // primary: no capability gate (same as agent turns)
-		}
 	}
 	m := candModels[0]
 	if m == nil {
@@ -235,6 +226,7 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			string(n.Schema)
 	}
 	var usage *schema.Usage
+	served := m // the model that answered the last call
 	callModel := func(userText string) (*schema.Message, error) {
 		req := &model.Request{
 			Messages: []schema.Message{{
@@ -249,7 +241,7 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 		}
 		ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
 		defer func() {
-			info := m.Info()
+			info := served.Info()
 			e.saveModelIO(scope, run.TaskID, runID, "graph", step.Node, info.Provider+"/"+info.Model, capt)
 		}()
 		cands := candModels
@@ -258,7 +250,9 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			var err error
 			streamed := false
 			for ci, cm := range cands {
-				if cm == nil {
+				// capability gaps rule out candidates other than the
+				// node's primary (as in agent turns)
+				if cm == nil || (cm.Info() != m.Info() && capabilityGap(cm, rq, tokens.Messages(rq.Messages)) != "") {
 					continue
 				}
 				var st model.Stream
@@ -271,6 +265,9 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 					continue
 				}
 				got, err = model.Collect(st, func(model.StreamEvent) { streamed = true })
+				if err == nil {
+					served = cm
+				}
 				if err == nil || streamed || !fallbackable(err) {
 					break
 				}
@@ -291,12 +288,12 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 		}
 		return msg, err
 	}
-	info := m.Info()
-	oc := nodeOutcome{model: info.Provider + "/" + info.Model}
+	servedName := func() string { info := served.Info(); return info.Provider + "/" + info.Model }
 	msg, err := callModel(prompt)
 	if err != nil {
 		return nodeOutcome{err: errInfo(schema.CodeProviderUnavailable, err.Error())}
 	}
+	oc := nodeOutcome{model: servedName()}
 	oc.usage = usage
 	text := messageText(msg)
 	if sch == nil {
@@ -326,6 +323,7 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			usage.InputTokens += msg.Usage.InputTokens
 			usage.OutputTokens += msg.Usage.OutputTokens
 		}
+		oc.model = servedName()
 		text = messageText(msg)
 	}
 }
@@ -760,7 +758,8 @@ func (e *Engine) graphModelMiddleware(ctx context.Context, run store.RunRecord, 
 	}
 	if mc.useModel != "" {
 		if rm, err := e.resolveModel(mc.useModel); err == nil {
-			*cands = []model.Model{rm}
+			// routed model first, the node's primary and fallbacks behind
+			*cands = append([]model.Model{rm}, *cands...)
 			mc.Model, mc.Capabilities = rm, rm.Capabilities()
 		}
 	}
