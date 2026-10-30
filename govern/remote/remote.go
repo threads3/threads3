@@ -273,6 +273,10 @@ func (m *Middleware) FailMode() runtime.FailMode   { return m.Spec.Fail }
 func (m *Middleware) Placement() runtime.Placement { return m.Spec.Place }
 func (m *Middleware) MarshalJSON() ([]byte, error) { return json.Marshal(m.Spec) }
 func (m *Middleware) hooked(hook string) bool      { return slices.Contains(m.Spec.Hooks, hook) }
+
+// Hooks lists the declared hooks (runtime.HookLister): the other hook
+// methods are no-ops, so the engine neither reports nor gates on them.
+func (m *Middleware) Hooks() []string { return slices.Clone(m.Spec.Hooks) }
 func (m *Middleware) closed(guard bool) bool {
 	if m.Spec.Fail == runtime.FailDefault {
 		return guard

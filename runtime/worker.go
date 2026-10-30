@@ -879,7 +879,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	var chainInfo ChainInfo
 	if run.Turn == 0 && len(mws) > 0 {
 		chainInfo = DescribeChain(mws)
-		e.lintChain(mws)
+		e.logLint(chainInfo.Warnings)
 	}
 	defs = append(defs, middlewareToolDefs(mws, run.Definition.Policy.Mode == policy.ModePlan, toolNames)...)
 	// Structured output: offer the synthetic final-answer tool whose
