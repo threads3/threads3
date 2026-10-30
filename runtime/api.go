@@ -1025,7 +1025,7 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 		}
 	}
 
-	if fx != nil && hasAfterAgent(e.middlewareFor(run.Definition)) {
+	if fx != nil && hasHook(e.middlewareFor(run.Definition), "after_agent") {
 		if fx.finished == nil {
 			fx.finished = map[string]AgentResult{}
 		}

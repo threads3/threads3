@@ -55,6 +55,8 @@ type Engine struct {
 	usageNoted map[string]bool // runID -> budget.updated(usage_unknown) emitted
 
 	procs *procManager // background process leases; nil without StateDir
+
+	linted sync.Map // LintChain warnings already logged
 }
 
 // New opens the engine: it performs crash recovery (epoch bump, re-queue of

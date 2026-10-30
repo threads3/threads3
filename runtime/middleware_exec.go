@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,21 +51,6 @@ func (c *ModelCall) fail(m Middleware, err error) {
 	if c.failed == nil && failsClosed(m, false) {
 		c.failed = middlewareFailure(m.Name(), c.hook, err)
 	}
-}
-
-func hasPrepare(mws []Middleware) bool {
-	for _, m := range mws {
-		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
-			if fm.PrepareToolCallFn != nil {
-				return true
-			}
-			continue
-		}
-		if _, ok := Unwrap(m).(PrepareToolCallHook); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // prepareToolCalls runs the prepare_tool_call hooks over msg's tool_use
@@ -368,21 +354,6 @@ func (e *Engine) afterAgent(r AgentResult) {
 	e.recordMiddlewareNotes(r.Scope, r.TaskID, r.RunID, notes)
 }
 
-func hasAfterAgent(mws []Middleware) bool {
-	for _, m := range mws {
-		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
-			if fm.AfterAgentFn != nil {
-				return true
-			}
-			continue
-		}
-		if _, ok := Unwrap(m).(AfterAgentHook); ok {
-			return true
-		}
-	}
-	return false
-}
-
 // guardRunner adapts the before/after_tool_call hooks of a chain into the
 // engine's tool-guard pipeline (merged with Config.Hooks / DefinitionHooks).
 type guardRunner struct {
@@ -469,24 +440,6 @@ func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMe
 	return out
 }
 
-func hasGuard(mws []Middleware) bool {
-	for _, m := range mws {
-		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
-			if fm.BeforeToolCallFn != nil || fm.AfterToolCallFn != nil {
-				return true
-			}
-			continue
-		}
-		if _, ok := Unwrap(m).(BeforeToolCallHook); ok {
-			return true
-		}
-		if _, ok := Unwrap(m).(AfterToolCallHook); ok {
-			return true
-		}
-	}
-	return false
-}
-
 // wrapModel nests the wrap_model_call hooks around call. A panicking
 // wrapper fails the call whatever its FailMode (it may already have
 // called next, so skipping it is not an option).
@@ -562,19 +515,25 @@ func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 	return next
 }
 
-func hasToolWrapper(mws []Middleware) bool {
+// hasHook reports whether a middleware of mws takes part in one of hooks.
+func hasHook(mws []Middleware, hooks ...string) bool {
 	for _, m := range mws {
-		if fm, ok := Unwrap(m).(*FuncMiddleware); ok {
-			if fm.WrapToolCallFn != nil {
+		for _, h := range hookNames(m) {
+			if slices.Contains(hooks, h) {
 				return true
 			}
-			continue
-		}
-		if _, ok := Unwrap(m).(WrapToolCallHook); ok {
-			return true
 		}
 	}
 	return false
+}
+
+// lintChain logs LintChain's warnings for mws, each once per engine.
+func (e *Engine) lintChain(mws []Middleware) {
+	for _, w := range LintChain(mws) {
+		if _, dup := e.linted.LoadOrStore(w, true); !dup {
+			e.log.Warn(w)
+		}
+	}
 }
 
 // callCounts counts the earlier calls of a run and of its task.
