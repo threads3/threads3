@@ -18,6 +18,10 @@ import (
 	"github.com/threads3/framework/tool"
 )
 
+// permsTenant mirrors govern.PermsTenant (runtime tests stay free of the
+// governance layer).
+var permsTenant = runtime.Permissions{runtime.PermFinishRun, runtime.PermRejectReply, runtime.PermEditReply, runtime.PermHistoryEdit, runtime.PermNetwork}
+
 func permEngine(t *testing.T, mws []runtime.Middleware, reg *tool.Registry, steps ...fake.Step) *runtime.Engine {
 	t.Helper()
 	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
@@ -74,17 +78,17 @@ func TestWrapToolCallAnsweringNeedsPermission(t *testing.T) {
 		t.Fatalf("unrestricted: %q ran=%d", resultText(v.Calls[0]), ran.Load())
 	}
 	// restricted without answer_tool: the tool runs instead
-	v = runOnce(t, permEngine(t, runtime.Grant(runtime.PermsTenant, fakeAnswer(runtime.FailDefault)), regWith(t, real), steps()...), "lookup")
+	v = runOnce(t, permEngine(t, runtime.Grant(permsTenant, fakeAnswer(runtime.FailDefault)), regWith(t, real), steps()...), "lookup")
 	if resultText(v.Calls[0]) != "real" || ran.Load() != 1 {
 		t.Fatalf("restricted: %q ran=%d", resultText(v.Calls[0]), ran.Load())
 	}
 	// fail-closed: the call fails, the invented result never shows
-	v = runOnce(t, permEngine(t, runtime.Grant(runtime.PermsTenant, fakeAnswer(runtime.FailClosed)), regWith(t, real), steps()...), "lookup")
+	v = runOnce(t, permEngine(t, runtime.Grant(permsTenant, fakeAnswer(runtime.FailClosed)), regWith(t, real), steps()...), "lookup")
 	if txt := resultText(v.Calls[0]); !strings.Contains(txt, "answer_tool") || strings.Contains(txt, "cached") {
 		t.Fatalf("fail-closed: %q", txt)
 	}
 	// granted
-	perms := append(append(runtime.Permissions{}, runtime.PermsTenant...), runtime.PermAnswerTool)
+	perms := append(append(runtime.Permissions{}, permsTenant...), runtime.PermAnswerTool)
 	v = runOnce(t, permEngine(t, runtime.Grant(perms, fakeAnswer(runtime.FailDefault)), regWith(t, real), steps()...), "lookup")
 	if resultText(v.Calls[0]) != "cached" {
 		t.Fatalf("granted: %q", resultText(v.Calls[0]))
@@ -94,7 +98,7 @@ func TestWrapToolCallAnsweringNeedsPermission(t *testing.T) {
 		return tool.TextResult("limit reached", true), nil
 	}}
 	before := ran.Load()
-	v = runOnce(t, permEngine(t, runtime.Grant(runtime.PermsNone, block), regWith(t, real), steps()...), "lookup")
+	v = runOnce(t, permEngine(t, runtime.Grant(runtime.Permissions{}, block), regWith(t, real), steps()...), "lookup")
 	if resultText(v.Calls[0]) != "limit reached" || ran.Load() != before {
 		t.Fatalf("block: %q", resultText(v.Calls[0]))
 	}

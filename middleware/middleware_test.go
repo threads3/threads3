@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
@@ -252,12 +253,12 @@ func TestToolSelectorKeepsRelevantTools(t *testing.T) {
 }
 
 func TestConfigParseValidateBuild(t *testing.T) {
-	c, err := middleware.Parse([]byte(`{"tool_limit":{"per_run":{"web_fetch":5}},"tool_retry":{"max_retries":2},"clear_tool_results":{"trigger":50000,"keep":3}}`))
-	if err != nil || len(c.Build(middleware.BuildEnv{})) != 3 {
-		t.Fatalf("%v %d", err, len(c.Build(middleware.BuildEnv{})))
+	c, err := govern.Parse([]byte(`{"tool_limit":{"per_run":{"web_fetch":5}},"tool_retry":{"max_retries":2},"clear_tool_results":{"trigger":50000,"keep":3}}`))
+	if err != nil || len(c.Build(govern.BuildEnv{})) != 3 {
+		t.Fatalf("%v %d", err, len(c.Build(govern.BuildEnv{})))
 	}
 	for _, bad := range []string{`{"x":1}`, `{"tool_limit":{"per_run":{"a":0}}}`, `{"tool_retry":{"max_retries":9}}`, `{"clear_tool_results":{"trigger":10}}`, `{"tool_limit":{"per_run":{"[":1}}}`} {
-		if _, err := middleware.Parse([]byte(bad)); err == nil {
+		if _, err := govern.Parse([]byte(bad)); err == nil {
 			t.Fatalf("%s accepted", bad)
 		}
 	}
@@ -307,11 +308,11 @@ func TestStateSpansRunsAndFinishEndsTheRun(t *testing.T) {
 }
 
 func TestModelLimitFromConfig(t *testing.T) {
-	c, err := middleware.Parse([]byte(`{"model_limit":{"per_task":1,"message":"额度用完"}}`))
+	c, err := govern.Parse([]byte(`{"model_limit":{"per_task":1,"message":"额度用完"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := newEnv(t, c.Build(middleware.BuildEnv{}), nil, text("one"), text("never"))
+	v := newEnv(t, c.Build(govern.BuildEnv{}), nil, text("one"), text("never"))
 	def := agent.Definition{Name: "a", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}}
 	ref, _ := v.e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("hi")})
 	_, _ = v.e.WaitTerminal(context.Background(), ref.RunID)
@@ -320,7 +321,7 @@ func TestModelLimitFromConfig(t *testing.T) {
 	if got := rv.Messages[len(rv.Messages)-1].Message.Content[0].Text; got != "额度用完" || len(v.fm.Requests()) != 1 {
 		t.Fatalf("got %q calls=%d", got, len(v.fm.Requests()))
 	}
-	if _, err := middleware.Parse([]byte(`{"model_limit":{"per_task":0}}`)); err == nil {
+	if _, err := govern.Parse([]byte(`{"model_limit":{"per_task":0}}`)); err == nil {
 		t.Fatal("per_task 0 accepted")
 	}
 }
@@ -409,12 +410,12 @@ func TestGuardFromDeclarativePolicy(t *testing.T) {
 
 func TestNodeStrategies(t *testing.T) {
 	var notified []runtime.AgentResult
-	cfg, err := middleware.Parse([]byte(`{"keyword_reply":{"rules":[{"pattern":"营业时间","reply":"每天 9:00–18:00"}]},
+	cfg, err := govern.Parse([]byte(`{"keyword_reply":{"rules":[{"pattern":"营业时间","reply":"每天 9:00–18:00"}]},
 		"reply_redact":{"rules":[{"pattern":"1[3-9]\\d{9}"}]},"run_notify":{"url":"https://hooks.example/done"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	mws := cfg.Build(middleware.BuildEnv{Notify: func(ctx context.Context, url string, r runtime.AgentResult) error {
+	mws := cfg.Build(govern.BuildEnv{Notify: func(ctx context.Context, url string, r runtime.AgentResult) error {
 		notified = append(notified, r)
 		return nil
 	}})
@@ -436,18 +437,18 @@ func TestNodeStrategies(t *testing.T) {
 		t.Fatalf("notified %+v", notified)
 	}
 	for _, bad := range []string{`{"keyword_reply":{"rules":[]}}`, `{"reply_redact":{"rules":[{"pattern":"("}]}}`, `{"run_notify":{"url":"ftp://x"}}`} {
-		if _, err := middleware.Parse([]byte(bad)); err == nil {
+		if _, err := govern.Parse([]byte(bad)); err == nil {
 			t.Fatalf("%s accepted", bad)
 		}
 	}
 }
 
 func TestReplyCheckSendsTheReplyBack(t *testing.T) {
-	cfg, err := middleware.Parse([]byte(`{"reply_check":{"rules":[{"pattern":"抱歉","must":"not_match","feedback":"不要道歉，直接回答。"}]}}`))
+	cfg, err := govern.Parse([]byte(`{"reply_check":{"rules":[{"pattern":"抱歉","must":"not_match","feedback":"不要道歉，直接回答。"}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := newEnv(t, cfg.Build(middleware.BuildEnv{}), nil, text("抱歉，我不能"), text("答案是 42"))
+	v := newEnv(t, cfg.Build(govern.BuildEnv{}), nil, text("抱歉，我不能"), text("答案是 42"))
 	rv := v.run(t)
 	if rv.Record.Result != "答案是 42" || len(v.fm.Requests()) != 2 {
 		t.Fatalf("result %q calls %d", rv.Record.Result, len(v.fm.Requests()))
@@ -462,7 +463,7 @@ func TestReplyCheckSendsTheReplyBack(t *testing.T) {
 		}
 	}
 	// bounded: a model that never complies stops after two retries
-	v2 := newEnv(t, cfg.Build(middleware.BuildEnv{}), nil, text("抱歉1"), text("抱歉2"), text("抱歉3"), text("never"))
+	v2 := newEnv(t, cfg.Build(govern.BuildEnv{}), nil, text("抱歉1"), text("抱歉2"), text("抱歉3"), text("never"))
 	rv2 := v2.run(t)
 	if rv2.Record.Result != "抱歉3" || len(v2.fm.Requests()) != 3 {
 		t.Fatalf("result %q calls %d", rv2.Record.Result, len(v2.fm.Requests()))
@@ -596,8 +597,8 @@ func TestFuncMiddlewareAndRegisteredCustomConfig(t *testing.T) {
 	type tagCfg struct {
 		Suffix string `json:"suffix"`
 	}
-	middleware.RegisterTyped("reply_tag", "回复尾注", "after_model", "在最终回复末尾追加固定尾注", tagCfg{Suffix: " [verified]"}, []string{"自定义扩展"},
-		func(cfg tagCfg, _ middleware.BuildEnv) (runtime.Middleware, error) {
+	govern.RegisterTyped("reply_tag", "回复尾注", "after_model", "在最终回复末尾追加固定尾注", tagCfg{Suffix: " [verified]"}, []string{"自定义扩展"},
+		func(cfg tagCfg, _ govern.BuildEnv) (runtime.Middleware, error) {
 			return runtime.AfterModel("reply_tag", func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
 				for i, b := range msg.Content {
 					if b.Type == schema.BlockText {
@@ -608,19 +609,19 @@ func TestFuncMiddlewareAndRegisteredCustomConfig(t *testing.T) {
 				return nil
 			}), nil
 		})
-	defer middleware.Unregister("reply_tag")
+	defer govern.Unregister("reply_tag")
 
-	if len(middleware.Registered()) == 0 {
+	if len(govern.Registered()) == 0 {
 		t.Fatal("expected registered custom middleware")
 	}
-	cfg, err := middleware.Parse([]byte(`{"custom":[{"name":"reply_tag","config":{"suffix":" [custom-ok]"}}]}`))
+	cfg, err := govern.Parse([]byte(`{"custom":[{"name":"reply_tag","config":{"suffix":" [custom-ok]"}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := middleware.Parse([]byte(`{"custom":[{"name":"unknown_mw"}]}`)); err == nil {
+	if _, err := govern.Parse([]byte(`{"custom":[{"name":"unknown_mw"}]}`)); err == nil {
 		t.Fatal("expected error for unregistered custom middleware")
 	}
-	if _, err := middleware.Parse([]byte(`{"custom":[{"name":"reply_tag","config":{"bad_field":1}}]}`)); err == nil {
+	if _, err := govern.Parse([]byte(`{"custom":[{"name":"reply_tag","config":{"bad_field":1}}]}`)); err == nil {
 		t.Fatal("expected error for invalid custom middleware config")
 	}
 
@@ -630,7 +631,7 @@ func TestFuncMiddlewareAndRegisteredCustomConfig(t *testing.T) {
 			beforeRan = true
 			return nil
 		}),
-	}, cfg.Build(middleware.BuildEnv{})...)
+	}, cfg.Build(govern.BuildEnv{})...)
 	v := newEnv(t, mws, nil, text("hello"))
 	rv := v.run(t)
 	if !beforeRan || rv.Record.Result != "hello [custom-ok]" {

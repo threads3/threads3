@@ -1,8 +1,7 @@
 // Package middleware holds the built-in runtime middleware (see
-// runtime.Middleware for the hook contract) and a declarative,
-// JSON-serializable Config that builds them — so hosts (the platform
-// builder, settings files) can version, diff and audit an agent's
-// middleware like any other configuration.
+// runtime.Middleware for the hook contract) and Stack, which assembles a
+// chain. The declarative JSON form that builds them for hosts (platform
+// builder, settings files) lives in package govern.
 //
 // Built-ins:
 //   - ToolLimit      — per-tool call limits per run / per task, with a

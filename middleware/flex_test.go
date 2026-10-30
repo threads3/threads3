@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
@@ -85,22 +86,22 @@ func TestStackReportsMistakes(t *testing.T) {
 }
 
 func TestConfigCustomPlacement(t *testing.T) {
-	middleware.Register(middleware.CustomEntry{Name: "early_custom", Build: func(json.RawMessage, middleware.BuildEnv) (runtime.Middleware, error) {
+	govern.Register(govern.CustomEntry{Name: "early_custom", Build: func(json.RawMessage, govern.BuildEnv) (runtime.Middleware, error) {
 		return &runtime.FuncMiddleware{ID: "early_custom"}, nil
 	}})
-	t.Cleanup(func() { middleware.Unregister("early_custom") })
-	c, err := middleware.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"keyword_reply":{"rules":[{"pattern":"hi","reply":"yo"}]},
+	t.Cleanup(func() { govern.Unregister("early_custom") })
+	c, err := govern.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"keyword_reply":{"rules":[{"pattern":"hi","reply":"yo"}]},
 		"custom":[{"name":"early_custom","place":{"phase":10,"before":["keyword_reply"]}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := names(c.Build(middleware.BuildEnv{})); got != "early_custom,keyword_reply,tool_limit" {
+	if got := names(c.Build(govern.BuildEnv{})); got != "early_custom,keyword_reply,tool_limit" {
 		t.Fatalf("order %s", got)
 	}
-	if _, err := middleware.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"custom":[{"name":"early_custom","place":{"phase":10,"after":["tool_limit"]}}]}`)); err == nil {
+	if _, err := govern.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"custom":[{"name":"early_custom","place":{"phase":10,"after":["tool_limit"]}}]}`)); err == nil {
 		t.Fatal("contradictory placement must be rejected")
 	}
-	if _, err := middleware.Parse([]byte(`{"custom":[{"name":"early_custom","place":{"phase":15}}]}`)); err == nil {
+	if _, err := govern.Parse([]byte(`{"custom":[{"name":"early_custom","place":{"phase":15}}]}`)); err == nil {
 		t.Fatal("unknown phase must be rejected")
 	}
 }

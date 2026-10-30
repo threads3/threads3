@@ -133,8 +133,8 @@ func (s *Stack) Remove(name string) *Stack {
 	return s
 }
 
-// flat returns the entries in stack order, unsorted.
-func (s *Stack) flat() []runtime.Middleware {
+// Entries returns the middleware in stack (not built) order, unsorted.
+func (s *Stack) Entries() []runtime.Middleware {
 	out := make([]runtime.Middleware, len(s.entries))
 	for i, e := range s.entries {
 		out[i] = e.mw

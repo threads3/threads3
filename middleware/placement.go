@@ -2,8 +2,8 @@ package middleware
 
 import "github.com/threads3/framework/runtime"
 
-// Built-in placements: Config.Build and Stack order the built-ins by
-// these (the same order Config.Build always had).
+// Built-in placements: Stack (and govern.Config.Build) order the
+// built-ins by these.
 
 func (KeywordReply) Placement() runtime.Placement {
 	return runtime.Placement{Phase: runtime.PhaseGuard}
@@ -52,7 +52,7 @@ func (ModelLimit) FailMode() runtime.FailMode  { return runtime.FailClosed }
 func (ReplyRedact) FailMode() runtime.FailMode { return runtime.FailClosed }
 
 // Permissions the built-ins exercise through the engine (see
-// runtime.Permission); Config.CheckPermissions checks them against a grant.
+// runtime.Permission); govern.Config.CheckPermissions checks them against a grant.
 
 func (KeywordReply) Requires() []runtime.Permission {
 	return []runtime.Permission{runtime.PermFinishRun}

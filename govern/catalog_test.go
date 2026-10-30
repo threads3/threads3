@@ -1,4 +1,4 @@
-package middleware
+package govern
 
 import (
 	"encoding/json"
@@ -8,7 +8,7 @@ import (
 
 // Every built-in Config entry is in the catalog, and catalog.json (read by
 // the platform and app web UIs' tests) matches it: regenerate with
-// THREADS3_UPDATE_CATALOG=1 go test ./middleware -run Catalog.
+// THREADS3_UPDATE_CATALOG=1 go test ./govern -run Catalog.
 func TestCatalogCoversConfigAndMatchesGolden(t *testing.T) {
 	cat := Catalog()
 	keys := builtinKeys()
@@ -29,6 +29,6 @@ func TestCatalogCoversConfigAndMatchesGolden(t *testing.T) {
 	}
 	golden, err := os.ReadFile("catalog.json")
 	if err != nil || string(golden) != string(b) {
-		t.Fatal("catalog.json is stale: THREADS3_UPDATE_CATALOG=1 go test ./middleware -run Catalog")
+		t.Fatal("catalog.json is stale: THREADS3_UPDATE_CATALOG=1 go test ./govern -run Catalog")
 	}
 }

@@ -29,7 +29,7 @@ import (
 //	                    needs nothing)
 //	network             declared only: the middleware talks to the
 //	                    network itself (checked when a config is built,
-//	                    see middleware.Config.CheckPermissions)
+//	                    see govern.Config.CheckPermissions)
 type Permission string
 
 const (
@@ -63,20 +63,6 @@ func (ps Permissions) Missing(need []Permission) []Permission {
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
 }
-
-// Permission presets for the usual trust tiers.
-var (
-	// PermsNone: request shaping, guards, state and notes only.
-	PermsNone = Permissions{}
-	// PermsProject: what the declarative built-ins need, for a
-	// repository's (trust-pinned) config file — no routing, no input
-	// rewriting, no tool grants, no network.
-	PermsProject = Permissions{PermFinishRun, PermRejectReply, PermEditReply, PermHistoryEdit}
-	// PermsTenant: PermsProject plus network, for agent configs edited by
-	// a platform's members (deliveries go through the host's guarded
-	// notifier).
-	PermsTenant = Permissions{PermFinishRun, PermRejectReply, PermEditReply, PermHistoryEdit, PermNetwork}
-)
 
 // Requirer lets a middleware declare the permissions it uses (configs are
 // checked against a grant before they are built; see CheckPermissions in

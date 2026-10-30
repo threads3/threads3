@@ -1,4 +1,4 @@
-package middleware
+package govern
 
 import (
 	"bytes"
@@ -13,7 +13,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/threads3/framework/middleware/remote"
+	"github.com/threads3/framework/govern/remote"
+	"github.com/threads3/framework/middleware"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 )
@@ -23,20 +24,20 @@ import (
 // selection → context editing (preparers), then limit → retry (tool
 // wrappers: a blocked call is never retried).
 type Config struct {
-	ToolLimit          *ToolLimit          `json:"tool_limit,omitempty"`
-	ToolRetry          *ToolRetry          `json:"tool_retry,omitempty"`
-	ClearToolResults   *ClearToolResults   `json:"clear_tool_results,omitempty"`
-	ToolSelector       *SelectorConfig     `json:"tool_selector,omitempty"`
-	ModelLimit         *ModelLimit         `json:"model_limit,omitempty"`
-	KeywordReply       *KeywordReply       `json:"keyword_reply,omitempty"`
-	ReplyRedact        *ReplyRedact        `json:"reply_redact,omitempty"`
-	ReplyCheck         *ReplyCheck         `json:"reply_check,omitempty"`
-	Rubric             *RubricConfig       `json:"rubric,omitempty"`
-	TruncateArgs       *TruncateArgs       `json:"truncate_args,omitempty"`
-	CompactTool        *CompactTool        `json:"compact_tool,omitempty"`
-	UnsupportedContent *UnsupportedContent `json:"unsupported_content,omitempty"`
-	RunNotify          *NotifyConfig       `json:"run_notify,omitempty"`
-	Custom             []CustomConfig      `json:"custom,omitempty"`
+	ToolLimit          *middleware.ToolLimit          `json:"tool_limit,omitempty"`
+	ToolRetry          *middleware.ToolRetry          `json:"tool_retry,omitempty"`
+	ClearToolResults   *middleware.ClearToolResults   `json:"clear_tool_results,omitempty"`
+	ToolSelector       *SelectorConfig                `json:"tool_selector,omitempty"`
+	ModelLimit         *middleware.ModelLimit         `json:"model_limit,omitempty"`
+	KeywordReply       *middleware.KeywordReply       `json:"keyword_reply,omitempty"`
+	ReplyRedact        *middleware.ReplyRedact        `json:"reply_redact,omitempty"`
+	ReplyCheck         *middleware.ReplyCheck         `json:"reply_check,omitempty"`
+	Rubric             *RubricConfig                  `json:"rubric,omitempty"`
+	TruncateArgs       *middleware.TruncateArgs       `json:"truncate_args,omitempty"`
+	CompactTool        *middleware.CompactTool        `json:"compact_tool,omitempty"`
+	UnsupportedContent *middleware.UnsupportedContent `json:"unsupported_content,omitempty"`
+	RunNotify          *NotifyConfig                  `json:"run_notify,omitempty"`
+	Custom             []CustomConfig                 `json:"custom,omitempty"`
 	// External selects registered external middleware (HTTP services
 	// speaking the middleware protocol; see package remote). The host
 	// resolves them through BuildEnv.External.
@@ -160,9 +161,16 @@ type BuildEnv struct {
 	External func(ExternalConfig) (runtime.Middleware, error)
 	// Permissions restricts every built middleware with runtime.Grant
 	// (nil = unrestricted). Use the trust tier of the config's source:
-	// runtime.PermsProject for a repository file, runtime.PermsTenant for
+	// PermsProject for a repository file, PermsTenant for
 	// a platform member's agent config.
 	Permissions runtime.Permissions
+}
+
+// RubricConfig configures the self-evaluation rubric middleware.
+type RubricConfig struct {
+	Criteria      []string `json:"criteria"`
+	Model         string   `json:"model,omitempty"`
+	MaxIterations int      `json:"max_iterations,omitempty"`
 }
 
 // SelectorConfig configures ToolSelector; Model names an engine model
@@ -445,7 +453,7 @@ func (c Config) Empty() bool {
 func (c Config) Build(env BuildEnv) []runtime.Middleware {
 	out, err := c.BuildChecked(env)
 	if err != nil {
-		return c.Stack(env).flat()
+		return c.Stack(env).Entries()
 	}
 	return out
 }
@@ -457,7 +465,7 @@ func (c Config) BuildChecked(env BuildEnv) ([]runtime.Middleware, error) {
 
 // Stack returns the configured middleware as an editable Stack, so hosts
 // can Replace / Insert / Remove entries before building.
-func (c Config) Stack(env BuildEnv) *Stack {
+func (c Config) Stack(env BuildEnv) *middleware.Stack {
 	resolveModel := env.ResolveModel
 	var out []runtime.Middleware
 	if k := c.KeywordReply; k != nil && len(k.Rules) > 0 {
@@ -471,7 +479,7 @@ func (c Config) Stack(env BuildEnv) *Stack {
 	}
 	if s := c.ToolSelector; s != nil && resolveModel != nil {
 		if m, err := resolveModel(s.Model); err == nil && m != nil {
-			out = append(out, NewToolSelector(m, s.Threshold, s.Max, s.Always))
+			out = append(out, middleware.NewToolSelector(m, s.Threshold, s.Max, s.Always))
 		}
 	}
 	if ta := c.TruncateArgs; ta != nil {
@@ -496,7 +504,7 @@ func (c Config) Stack(env BuildEnv) *Stack {
 		if resolveModel != nil && rb.Model != "" {
 			gm, _ = resolveModel(rb.Model)
 		}
-		out = append(out, &Rubric{Criteria: rb.Criteria, Grader: gm, MaxIterations: rb.MaxIterations})
+		out = append(out, &middleware.Rubric{Criteria: rb.Criteria, Grader: gm, MaxIterations: rb.MaxIterations})
 	}
 	if r := c.ReplyCheck; r != nil && len(r.Rules) > 0 {
 		out = append(out, *r)
@@ -505,9 +513,9 @@ func (c Config) Stack(env BuildEnv) *Stack {
 		out = append(out, *r)
 	}
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
-		out = append(out, RunNotify{URL: n.URL, Send: env.Notify})
+		out = append(out, middleware.RunNotify{URL: n.URL, Send: env.Notify})
 	}
-	s := NewStack()
+	s := middleware.NewStack()
 	for _, mw := range runtime.Grant(env.Permissions, out...) {
 		if p, ok := c.Places[mw.Name()]; ok {
 			// unset fields keep the built-in's own placement
@@ -565,13 +573,13 @@ func (c Config) Requirements() map[string][]runtime.Permission {
 			out[name] = append(out[name], ps...)
 		}
 	}
-	add(c.KeywordReply != nil && len(c.KeywordReply.Rules) > 0, "keyword_reply", KeywordReply{}.Requires()...)
-	add(c.ModelLimit != nil && c.ModelLimit.PerTask > 0, "model_limit", ModelLimit{}.Requires()...)
-	add(c.ReplyCheck != nil && len(c.ReplyCheck.Rules) > 0, "reply_check", ReplyCheck{}.Requires()...)
-	add(c.Rubric != nil && len(c.Rubric.Criteria) > 0, "rubric", (&Rubric{}).Requires()...)
-	add(c.ReplyRedact != nil && len(c.ReplyRedact.Rules) > 0, "reply_redact", ReplyRedact{}.Requires()...)
-	add(c.CompactTool != nil, "compact_tool", CompactTool{}.Requires()...)
-	add(c.RunNotify != nil && c.RunNotify.URL != "", "run_notify", RunNotify{}.Requires()...)
+	add(c.KeywordReply != nil && len(c.KeywordReply.Rules) > 0, "keyword_reply", middleware.KeywordReply{}.Requires()...)
+	add(c.ModelLimit != nil && c.ModelLimit.PerTask > 0, "model_limit", middleware.ModelLimit{}.Requires()...)
+	add(c.ReplyCheck != nil && len(c.ReplyCheck.Rules) > 0, "reply_check", middleware.ReplyCheck{}.Requires()...)
+	add(c.Rubric != nil && len(c.Rubric.Criteria) > 0, "rubric", (&middleware.Rubric{}).Requires()...)
+	add(c.ReplyRedact != nil && len(c.ReplyRedact.Rules) > 0, "reply_redact", middleware.ReplyRedact{}.Requires()...)
+	add(c.CompactTool != nil, "compact_tool", middleware.CompactTool{}.Requires()...)
+	add(c.RunNotify != nil && c.RunNotify.URL != "", "run_notify", middleware.RunNotify{}.Requires()...)
 	for _, cc := range c.Custom {
 		if entry, ok := Lookup(cc.Name); ok {
 			add(true, cc.Name, entry.Permissions...)

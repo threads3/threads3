@@ -11,10 +11,11 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/govern"
+	"github.com/threads3/framework/govern/remote"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/middleware/mwtest"
-	"github.com/threads3/framework/middleware/remote"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
@@ -147,7 +148,7 @@ func TestBeforeModelShapesTheRequestWithScopedDataAndFrequency(t *testing.T) {
 	spec := remote.Spec{Hooks: []string{remote.HookBeforeModel}, Frequency: remote.Frequency{Mode: "every_n", N: 2},
 		Scope: remote.DataScope{Messages: "window:2", Tools: "names"}}
 	// the model calls "ping" even though turn 1 hid it (granted tool: still runs)
-	h := newHarness(t, remoteMW(s, spec, runtime.PermsTenant), []tool.Tool{pingTool(&runs)},
+	h := newHarness(t, remoteMW(s, spec, govern.PermsTenant), []tool.Tool{pingTool(&runs)},
 		useStep("c1", "ping", `{}`), useStep("c2", "ping", `{}`), textStep("done"))
 	h.run(t, "ping")
 	reqs := h.models["fake"].Requests()
@@ -170,20 +171,20 @@ func TestBeforeModelShapesTheRequestWithScopedDataAndFrequency(t *testing.T) {
 
 func TestFinishRouteAndFoldFollowPermissions(t *testing.T) {
 	finish := &svc{byHook: func(r *remote.Request) string { return `{"finish":"系统维护中，请稍后再试"}` }}
-	h := newHarness(t, remoteMW(finish, remote.Spec{Hooks: []string{remote.HookBeforeAgent}}, runtime.PermsTenant), nil, textStep("never"))
+	h := newHarness(t, remoteMW(finish, remote.Spec{Hooks: []string{remote.HookBeforeAgent}}, govern.PermsTenant), nil, textStep("never"))
 	if rv := h.run(t); rv.Record.Result != "系统维护中，请稍后再试" || len(h.models["fake"].Requests()) != 0 {
 		t.Fatalf("finish: %q", rv.Record.Result)
 	}
 
 	route := &svc{byHook: func(r *remote.Request) string { return `{"route_model":"small"}` }}
 	// tenant tier: routing refused, the definition's model answers
-	h = newHarness(t, remoteMW(route, remote.Spec{Hooks: []string{remote.HookBeforeModel}}, runtime.PermsTenant), nil, textStep("from fake"))
+	h = newHarness(t, remoteMW(route, remote.Spec{Hooks: []string{remote.HookBeforeModel}}, govern.PermsTenant), nil, textStep("from fake"))
 	rv := h.run(t)
 	if rv.Record.Result != "from fake" || !strings.Contains(h.notes(t, rv.Record.ID), "permission denied: route_model") {
 		t.Fatalf("unapproved routing: %q", rv.Record.Result)
 	}
 	// approved per registration
-	perms := append(append(runtime.Permissions{}, runtime.PermsTenant...), runtime.PermRouteModel)
+	perms := append(append(runtime.Permissions{}, govern.PermsTenant...), runtime.PermRouteModel)
 	h = newHarness(t, remoteMW(route, remote.Spec{Hooks: []string{remote.HookBeforeModel}}, perms), nil, textStep("from fake"))
 	if rv := h.run(t); rv.Record.Result != "from small" {
 		t.Fatalf("approved routing: %q", rv.Record.Result)
@@ -199,7 +200,7 @@ func TestFinishRouteAndFoldFollowPermissions(t *testing.T) {
 		}
 		return ""
 	}}
-	h = newHarness(t, remoteMW(fold, remote.Spec{Hooks: []string{remote.HookBeforeModel}, Scope: remote.DataScope{Messages: "all"}}, runtime.PermsTenant),
+	h = newHarness(t, remoteMW(fold, remote.Spec{Hooks: []string{remote.HookBeforeModel}, Scope: remote.DataScope{Messages: "all"}}, govern.PermsTenant),
 		[]tool.Tool{pingTool(&runs)}, useStep("c1", "ping", `{}`), textStep("done"))
 	rv = h.run(t, "ping")
 	evs, _ := h.e.ReadEvents(context.Background(), rv.Record.ID, 0, 500)
@@ -227,7 +228,7 @@ func TestAfterModelAndPrepareToolCall(t *testing.T) {
 		}
 		return `{"replace_text":"【已审核】` + r.Data["reply"].(string) + `"}`
 	}}
-	h := newHarness(t, remoteMW(retry, remote.Spec{Hooks: []string{remote.HookAfterModel}}, runtime.PermsTenant), nil,
+	h := newHarness(t, remoteMW(retry, remote.Spec{Hooks: []string{remote.HookAfterModel}}, govern.PermsTenant), nil,
 		textStep("内部代号是 X1"), textStep("可以公开的答案"))
 	rv := h.run(t)
 	reqs := h.models["fake"].Requests()
@@ -245,13 +246,13 @@ func TestAfterModelAndPrepareToolCall(t *testing.T) {
 	var runs atomic.Int32
 	prep := &svc{byHook: func(r *remote.Request) string { return `{"input":{"normalized":true}}` }}
 	spec := remote.Spec{Hooks: []string{remote.HookPrepareToolCall}, Scope: remote.DataScope{ToolInput: true}}
-	perms := append(append(runtime.Permissions{}, runtime.PermsTenant...), runtime.PermPrepareInput)
+	perms := append(append(runtime.Permissions{}, govern.PermsTenant...), runtime.PermPrepareInput)
 	h = newHarness(t, remoteMW(prep, spec, perms), []tool.Tool{pingTool(&runs)}, useStep("c1", "ping", `{"raw":1}`), textStep("done"))
 	rv = h.run(t, "ping")
 	if string(rv.Calls[0].Input) != `{"normalized":true}` {
 		t.Fatalf("approved rewrite: %s", rv.Calls[0].Input)
 	}
-	h = newHarness(t, remoteMW(prep, spec, runtime.PermsTenant), []tool.Tool{pingTool(&runs)}, useStep("c1", "ping", `{"raw":1}`), textStep("done"))
+	h = newHarness(t, remoteMW(prep, spec, govern.PermsTenant), []tool.Tool{pingTool(&runs)}, useStep("c1", "ping", `{"raw":1}`), textStep("done"))
 	rv = h.run(t, "ping")
 	if string(rv.Calls[0].Input) != `{"raw":1}` || rv.Calls[0].Status != store.CallSucceeded {
 		t.Fatalf("unapproved rewrite must keep the input: %s", rv.Calls[0].Input)

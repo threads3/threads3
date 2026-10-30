@@ -12,9 +12,9 @@ import (
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/cookbook/internal/demo"
+	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/middleware"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
@@ -51,9 +51,9 @@ type watermarkCfg struct {
 }
 
 func init() {
-	middleware.RegisterTyped("watermark", "回复水印", "after_model", "在最终回复末尾附加水印标签",
+	govern.RegisterTyped("watermark", "回复水印", "after_model", "在最终回复末尾附加水印标签",
 		watermarkCfg{Tag: "[内部工单助手]"}, []string{"自定义扩展"},
-		func(cfg watermarkCfg, _ middleware.BuildEnv) (runtime.Middleware, error) {
+		func(cfg watermarkCfg, _ govern.BuildEnv) (runtime.Middleware, error) {
 			return runtime.AfterModel("watermark", func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
 				for _, b := range msg.Content {
 					if b.Type == schema.BlockToolUse {
@@ -78,7 +78,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	}
 	defer os.RemoveAll(ws)
 
-	declCfg, err := middleware.Parse([]byte(`{
+	declCfg, err := govern.Parse([]byte(`{
 		"tool_limit": {"per_run": {"get_ticket": 3}},
 		"custom": [{"name": "watermark", "config": {"tag": "[已核验]"}}]
 	}`))
@@ -86,7 +86,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		return err
 	}
 
-	mws := append([]runtime.Middleware{ticketCapability}, declCfg.Build(middleware.BuildEnv{})...)
+	mws := append([]runtime.Middleware{ticketCapability}, declCfg.Build(govern.BuildEnv{})...)
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws,
 		Model: demo.Model(live,
