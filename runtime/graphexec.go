@@ -573,18 +573,6 @@ func stepKey(branch, node string) string {
 	return branch + "/" + node
 }
 
-// stepCount counts recorded steps matching a key prefix
-// ("<branch>/<node>#"), which is the node's visit count.
-func stepCount(steps map[string]*store.GraphStepRecord, prefix string) int {
-	n := 0
-	for k := range steps {
-		if strings.HasPrefix(k, prefix) {
-			n++
-		}
-	}
-	return n
-}
-
 // execGraphSeq runs graph g's node chain inside a branch (parallel
 // branch or subgraph) against state. Completed steps replay their
 // recorded outputs; running/waiting steps resume. It returns the wait

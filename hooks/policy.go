@@ -432,6 +432,7 @@ func (p Policy) Validate() error {
 		}
 		if r.Action == "webhook" {
 			if webhooks++; webhooks > maxWebhookRules {
+				//lint:ignore ST1005 "Webhook" is a proper noun in a user-facing message
 				return fmt.Errorf("Webhook 规则过多：最多 %d 条", maxWebhookRules)
 			}
 		}

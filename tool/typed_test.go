@@ -19,7 +19,8 @@ type nestedIn struct {
 	Inner innerIn        `json:"inner"`
 	Extra any            `json:"extra,omitempty"`
 	Skip  string         `json:"-"`
-	priv  int
+	//lint:ignore U1000 unexported fields must stay out of the schema
+	priv int
 }
 
 type innerIn struct {

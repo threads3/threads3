@@ -23,7 +23,6 @@ type Reader struct {
 	event   strings.Builder
 	data    strings.Builder
 	hasData bool
-	eof     bool
 }
 
 // NewReader returns a Reader over r.

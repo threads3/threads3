@@ -144,10 +144,7 @@ func fieldSchema(t reflect.Type, in map[reflect.Type]bool, f reflect.StructField
 		m["description"] = d
 	}
 	if e := f.Tag.Get("enum"); e != "" {
-		var vals []string
-		for _, v := range strings.Split(e, ",") {
-			vals = append(vals, v)
-		}
+		vals := strings.Split(e, ",")
 		m["type"] = "string"
 		m["enum"] = vals
 	}

@@ -735,7 +735,7 @@ func (e *Engine) ResolveOperation(ctx context.Context, res Resolution) (store.Re
 				schema.CodeCapabilityMissing,
 				"tool %s cannot requery its outcome", call.Name)
 		}
-		wd := e.workdir
+		var wd string
 		var runDef agent.Definition
 		if rerr := e.readTx(ctx, func(tx store.Tx) error {
 			run, err := tx.Runs().Get(ctx, scope, call.RunID)

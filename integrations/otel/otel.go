@@ -53,8 +53,7 @@ type trace struct {
 }
 
 type openSpan struct {
-	s     span
-	start time.Time
+	s span
 }
 
 // Config comes from env:
