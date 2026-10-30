@@ -701,7 +701,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 				return e.cfg.Remote.Execute(ctx, scope, def.Environment, spec, tc)
 			}
 		}
-		if hasToolWrapper(mws) {
+		if hasHook(mws, "wrap_tool_call") {
 			var notes []MiddlewareNote
 			mc := &ToolCall{Scope: scope, TaskID: taskID, RunID: call.RunID, CallID: call.CallID, Spec: spec,
 				Input: call.Input, Attempt: attempt, Prior: e.callCounts(ctx, scope, taskID, call.RunID, call.CallID), notes: &notes, State: st}
@@ -879,6 +879,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	var chainInfo ChainInfo
 	if run.Turn == 0 && len(mws) > 0 {
 		chainInfo = DescribeChain(mws)
+		e.lintChain(mws)
 	}
 	defs = append(defs, middlewareToolDefs(mws, run.Definition.Policy.Mode == policy.ModePlan, toolNames)...)
 	// Structured output: offer the synthetic final-answer tool whose
@@ -1152,7 +1153,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	}
 	// prepare_tool_call rewrites proposed inputs before the reply is
 	// persisted and before hooks, policy and approval decide on them.
-	if hasPrepare(mws) && hasToolUse(msg) {
+	if hasHook(mws, "prepare_tool_call") && hasToolUse(msg) {
 		if err := e.prepareToolCalls(ctx, mws, run.Definition, scope, run.TaskID, runID, msg, mcall.State); err != nil {
 			e.failRun(scope, runID, err)
 			return true
@@ -1557,7 +1558,7 @@ func (e *Engine) hooksFor(def agent.Definition) HookRunner {
 	if e.cfg.DefinitionHooks != nil {
 		dh = e.cfg.DefinitionHooks(def, e.effectOf)
 	}
-	if mws := e.middlewareFor(def); hasGuard(mws) {
+	if mws := e.middlewareFor(def); hasHook(mws, "before_tool_call", "after_tool_call") {
 		g := HookRunner(guardRunner{e: e, mws: mws})
 		if dh == nil {
 			dh = g

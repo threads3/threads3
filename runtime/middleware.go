@@ -451,23 +451,20 @@ func DescribeChain(mws []Middleware) ChainInfo {
 	return info
 }
 
-// hookNames lists the hooks m takes part in (FuncMiddleware: the set fields).
+// HookLister lets a middleware that has every hook method (FuncMiddleware,
+// adapters) say which hooks it actually takes part in. The engine reports
+// (DescribeChain) and gates on this list instead of the methods it finds;
+// hooks that are not listed must be no-ops. A type embedding
+// FuncMiddleware inherits its Hooks: override Hooks when it adds hook
+// methods of its own.
+type HookLister interface {
+	Hooks() []string
+}
+
+// hookNames lists the hooks m takes part in (a HookLister's own list).
 func hookNames(m Middleware) []string {
-	if f, ok := Unwrap(m).(*FuncMiddleware); ok {
-		var out []string
-		for _, h := range []struct {
-			name string
-			set  bool
-		}{{"system_prompt", f.Prompt != "" || f.PromptFn != nil}, {"before_agent", f.BeforeAgentFn != nil},
-			{"before_model", f.BeforeModelFn != nil}, {"wrap_model_call", f.WrapModelCallFn != nil},
-			{"after_model", f.AfterModelFn != nil}, {"prepare_tool_call", f.PrepareToolCallFn != nil},
-			{"before_tool_call", f.BeforeToolCallFn != nil}, {"wrap_tool_call", f.WrapToolCallFn != nil},
-			{"after_tool_call", f.AfterToolCallFn != nil}, {"after_agent", f.AfterAgentFn != nil}} {
-			if h.set {
-				out = append(out, h.name)
-			}
-		}
-		return out
+	if hl, ok := Unwrap(m).(HookLister); ok {
+		return hl.Hooks()
 	}
 	var out []string
 	add := func(ok bool, name string) {
@@ -495,6 +492,35 @@ func hookNames(m Middleware) []string {
 	add(ok, "after_tool_call")
 	_, ok = Unwrap(m).(AfterAgentHook)
 	add(ok, "after_agent")
+	return out
+}
+
+// LintChain reports likely mistakes in a chain without rejecting it:
+//   - a middleware that takes part in no hook and contributes no tool or
+//     seed — usually a hook method whose signature does not match the
+//     interface, so Go never sees it and the hook silently never runs;
+//   - a name used by more than one middleware — state namespaces, tool
+//     ownership, notes and Stack edits all go by name.
+//
+// The engine logs each warning once (Config.Logger) when a run starts.
+func LintChain(mws []Middleware) []string {
+	var out []string
+	seen := map[string]int{}
+	for _, m := range mws {
+		seen[m.Name()]++
+		if seen[m.Name()] == 2 {
+			out = append(out, fmt.Sprintf("middleware %q: the name is used more than once in the chain", m.Name()))
+		}
+		u := Unwrap(m)
+		_, tools := u.(MiddlewareTools)
+		if fm, ok := u.(*FuncMiddleware); ok {
+			tools = len(fm.ToolsList) > 0
+		}
+		_, seed := u.(MiddlewareSeed)
+		if len(hookNames(m)) == 0 && !tools && !seed {
+			out = append(out, fmt.Sprintf("middleware %q (%T) takes part in no hook and adds no tools: check the hook method signatures", m.Name(), u))
+		}
+	}
 	return out
 }
 
@@ -532,6 +558,24 @@ func (f *FuncMiddleware) Name() string {
 		return f.ID
 	}
 	return "custom"
+}
+
+// Hooks lists the hooks whose fields are set (HookLister).
+func (f *FuncMiddleware) Hooks() []string {
+	var out []string
+	for _, h := range []struct {
+		name string
+		set  bool
+	}{{"system_prompt", f.Prompt != "" || f.PromptFn != nil}, {"before_agent", f.BeforeAgentFn != nil},
+		{"before_model", f.BeforeModelFn != nil}, {"wrap_model_call", f.WrapModelCallFn != nil},
+		{"after_model", f.AfterModelFn != nil}, {"prepare_tool_call", f.PrepareToolCallFn != nil},
+		{"before_tool_call", f.BeforeToolCallFn != nil}, {"wrap_tool_call", f.WrapToolCallFn != nil},
+		{"after_tool_call", f.AfterToolCallFn != nil}, {"after_agent", f.AfterAgentFn != nil}} {
+		if h.set {
+			out = append(out, h.name)
+		}
+	}
+	return out
 }
 
 func (f *FuncMiddleware) Tools() []tool.Tool { return f.ToolsList }

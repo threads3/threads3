@@ -34,6 +34,54 @@ Settings → 联网或审批卡的"始终允许"会写入该文件。
 exit 2 或 stdout `{"decision":"deny"|"ask"}` 可拒绝/要求审批（只会更严，不会放宽策略）；
 PostToolUse 的 stdout 会以 `[hook] …` 附加到工具结果。`threads3 hooks ls` 列表、`hooks trust` 信任项目文件。
 
+## 中间件
+
+用 Go 扩展 Agent 循环。钩子名与执行顺序同 LangChain / Deep Agents；区别在于引擎是持久化的，所以多了几条契约（第 3 层）。按需读到哪层即可。
+
+**1. 钩子与顺序**（`runtime` 包）
+
+| 钩子 | 时机 |
+|---|---|
+| `before_agent` / `after_agent` | 每个 run 一次：首次模型调用前 / 结束提交后（只观察）|
+| `before_model` / `after_model` | 每次模型调用前（改请求）/ 回复落盘前（改回复）|
+| `wrap_model_call` / `wrap_tool_call` | 包住模型调用（含 fallback/重试链）/ 工具执行 |
+| `prepare_tool_call` / `before_tool_call` / `after_tool_call` | 工具守卫：改写入参 / allow·ask·deny（只能收紧）/ 改写结果 |
+
+`before_*` 从前往后，`after_*` 从后往前，`wrap_*` 嵌套（第一个在最外层）。
+
+**2. 写法**
+
+```go
+// 一行函数（≈ LangChain 的 @before_model）
+logger := runtime.BeforeModel("log", func(ctx context.Context, c *runtime.ModelCall) error {
+	slog.Info("model call", "turn", c.Turn, "messages", len(c.History()))
+	return nil
+})
+// 能力单元（≈ Deep Agents）：工具 + 提示词 + 钩子打包，定义里不必列出工具名
+ticket := &runtime.FuncMiddleware{ID: "ticket", ToolsList: []tool.Tool{getTicket},
+	Prompt: "问到工单时调用 get_ticket。", WrapToolCallFn: audit}
+cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, Middleware: []runtime.Middleware{logger, ticket}})
+```
+
+也可以自定义 struct，实现 `Name()` 加任意钩子接口（`runtime.BeforeModelHook` 等）。内置中间件在 `middleware` 包：`ToolLimit`、`ToolRetry`、`ClearToolResults`、`ToolSelector`、`ModelLimit`、`Rubric`、`CompactTool`、`ReplyRedact`…，用 `middleware.NewStack(...).Replace/InsertAfter/Remove(...).Build()` 按名字编辑默认栈。
+
+**3. 控制流与持久化契约**
+
+- `c.Finish(mw, text)` 不调模型直接结束（jump_to end）；`after_model` 里 `c.Retry(mw, feedback)` 退回重答（jump_to model，≤2 次）；`c.UseModel(mw, name)` 切换本次模型。
+- 状态：`var calls = runtime.NewReducedKey("mymw", "calls", runtime.ReduceSum[int]())`，在钩子里 `calls.Update(c.State, 1)`，同时让中间件实现 `runtime.StatefulMiddleware`（`FuncMiddleware` 设 `Stateful: true`）。状态按会话持久化、恰好一次提交，并行工具调用也不会丢更新。
+- **必须遵守**：`before_model` 只改本次请求、不落盘，结果要能由历史推导出来（崩溃恢复会重放）；要改历史用 `c.ProposeHistoryEdit`，由引擎校验后按事务提交；工具入参只能在 `prepare_tool_call` 改，过了策略和审批就冻结。`middleware/mwtest.Check(t, mws)` 会检查这些约束。
+- 自检：方法签名写错时 Go 不报错、钩子只是静默不生效。`runtime.LintChain(mws)` 会列出不参与任何钩子的中间件和重名的中间件；配置了 `Config.Logger` 时，引擎在每个 run 开始时记一次警告。
+
+**4. 进阶（按需）**
+
+- 失败策略：实现 `FailMode()`。默认工具守卫失败即拒绝（fail-closed），其余钩子失败则跳过并记录（fail-open）。
+- 位置：实现 `Placement()`（`Phase` + `After/Before`），由 `middleware.Stack` 排序，约束冲突时报错。
+- 权限：`runtime.Grant(perms, mws...)` 限制来自不可信来源的中间件能做什么（结束 run、改回复、路由模型等）。不调用 `Grant` 即不受限。
+
+**5. 治理层**（`govern` 包，只有宿主需要）
+
+面向非开发者的声明式配置：`govern.Parse` / `Config.Build` 解析和构建 JSON 配置，`Catalog` 提供 UI 用的内置目录，`RegisterTyped` 注册自定义工厂，`PermsProject` / `PermsTenant` 是信任分级预设，`govern/remote` 是外部中间件协议。平台和通用 Agent 用它；直接用 Go 组装中间件链时不需要，`runtime` 和 `middleware` 也不依赖它。示例见 `cookbook/15-middleware`。
+
 
 ## 作为库使用
 
@@ -115,6 +163,7 @@ export ANTHROPIC_API_KEY=...   # 或 OPENAI_API_KEY
 | `10-embed-server` | 进程内 `server` + `client` SDK |
 | `12-memory` | `memory_write`/`memory_search` 内置工具 |
 | `13-skills` | `.threads3/skills` SKILL.md 按需加载 |
+| `15-middleware` | 能力单元中间件（工具+提示词+钩子）+ `govern` 声明式配置与自定义注册 |
 | `26-hybrid-workflow` | Graph 混合工作流（compute→agent→model+条件循环）|
 | `27-graph-loop` | Graph 并行分支 + interrupt 人工确认 |
 | `28-graph-map` | Graph `map` 节点并发子图、有序结果 |
