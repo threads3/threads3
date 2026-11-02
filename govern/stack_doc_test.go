@@ -1,0 +1,92 @@
+package govern_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/threads3/framework/govern"
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/runtime"
+)
+
+// allBuiltins enables every built-in of Config.
+const allBuiltins = `{
+	"keyword_reply":{"rules":[{"pattern":"hi","reply":"yo"}]},
+	"model_limit":{"per_task":10},
+	"compact_tool":{},
+	"tool_selector":{},
+	"truncate_args":{},
+	"clear_tool_results":{},
+	"unsupported_content":{"enabled":true},
+	"tool_limit":{"per_run":{"bash":5}},
+	"tool_retry":{},
+	"rubric":{"criteria":["cites sources"]},
+	"reply_check":{"rules":[{"pattern":".","must":"match"}]},
+	"reply_redact":{"rules":[{"pattern":"secret"}]},
+	"run_notify":{"url":"https://example.invalid/hook"}
+}`
+
+// TestReadmeDocumentsTheBuiltinStack pins the default-stack table of the
+// README (## 中间件) to the order, phases, hooks, fail modes and
+// permissions the built-ins actually declare.
+func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
+	c, err := govern.Parse([]byte(allBuiltins))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fm := fake.New(fake.Config{})
+	chain, err := c.BuildChecked(govern.BuildEnv{
+		ResolveModel: func(string) (model.Model, error) { return fm, nil },
+		Notify:       func(context.Context, string, runtime.AgentResult) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chain) != len(govern.Catalog()) {
+		t.Fatalf("allBuiltins enables %d of %d built-ins: add the new one", len(chain), len(govern.Catalog()))
+	}
+	reqs := c.Requirements()
+	info := runtime.DescribeChain(chain)
+	var want []string
+	for _, e := range info.Entries {
+		fail := "open"
+		if e.Fail == "closed" {
+			fail = "closed"
+		}
+		var perms []string
+		for _, p := range reqs[e.Name] {
+			perms = append(perms, string(p))
+		}
+		want = append(want, fmt.Sprintf("| %d | `%s` | %s | %s | %s |", e.Phase, e.Name, strings.Join(e.Hooks, ", "), fail, orDash(strings.Join(perms, ", "))))
+	}
+
+	raw, err := os.ReadFile("../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := strings.Cut(string(raw), "<!-- builtin-stack:start -->")
+	block, _, ok2 := strings.Cut(rest, "<!-- builtin-stack:end -->")
+	if !ok || !ok2 {
+		t.Fatal("README.md: builtin-stack markers missing")
+	}
+	var got []string
+	for _, line := range strings.Split(block, "\n") {
+		if strings.HasPrefix(line, "| ") && strings.Contains(line, "`") && !strings.Contains(line, "（内核）") {
+			got = append(got, strings.TrimSpace(line))
+		}
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("README.md default-stack table is out of date; want rows:\n%s\n\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+	}
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}

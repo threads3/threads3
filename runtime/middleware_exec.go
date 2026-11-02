@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/hooks"
+	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -57,22 +57,18 @@ func (c *ModelCall) fail(m Middleware, err error) {
 // blocks, rewriting their inputs in place. st is the turn's state (its
 // writes commit with the turn). It returns the run error of a fail-closed
 // hook.
-func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, def agent.Definition, scope, taskID, runID string, msg *schema.Message, st *State) error {
+func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, scope, taskID, runID string, msg *schema.Message, st *State) error {
 	var notes []MiddlewareNote
 	defer func() { e.recordMiddlewareNotes(scope, taskID, runID, notes) }()
 	for i, b := range msg.Content {
 		if b.Type != schema.BlockToolUse {
 			continue
 		}
-		spec := tool.Spec{Name: b.ToolName}
-		if t, ok := e.toolFor(def, b.ToolName); ok {
-			spec = t.Spec()
-		}
-		c := &ToolCall{Scope: scope, TaskID: taskID, RunID: runID, CallID: b.ToolCallID, Spec: spec, Input: b.Input,
+		c := &ToolCall{Scope: scope, TaskID: taskID, RunID: runID, CallID: b.ToolCallID, Spec: e.specIn(mws, b.ToolName), Input: b.Input,
 			State: st, notes: &notes, hook: "prepare_tool_call"}
 		for _, m := range mws {
 			h, ok := Unwrap(m).(PrepareToolCallHook)
-			if !ok {
+			if !ok || !takesPart(m, "prepare_tool_call") {
 				continue
 			}
 			var out json.RawMessage
@@ -128,16 +124,39 @@ func (e *Engine) toolFor(def agent.Definition, name string) (tool.Tool, bool) {
 	if t, ok := e.tools.Get(name); ok {
 		return t, true
 	}
-	for _, m := range e.middlewareFor(def) {
-		if mt, ok := Unwrap(m).(MiddlewareTools); ok {
-			for _, t := range mt.Tools() {
-				if t.Spec().Name == name {
-					return t, true
-				}
+	t, owner := bundledTool(e.middlewareFor(def), name)
+	return t, owner != nil
+}
+
+// specIn is the spec of tool name for hooks of the chain mws: the
+// registry's, else the one a middleware of mws bundles, else just the name
+// (an unknown tool). Resolving against the chain at hand avoids rebuilding
+// it per call.
+func (e *Engine) specIn(mws []Middleware, name string) tool.Spec {
+	if t, ok := e.tools.Get(name); ok {
+		return t.Spec()
+	}
+	if t, owner := bundledTool(mws, name); owner != nil {
+		return t.Spec()
+	}
+	return tool.Spec{Name: name}
+}
+
+// bundledTool is the tool name a middleware of mws bundles, and that
+// middleware (nil = none).
+func bundledTool(mws []Middleware, name string) (tool.Tool, Middleware) {
+	for _, m := range mws {
+		mt, ok := Unwrap(m).(MiddlewareTools)
+		if !ok {
+			continue
+		}
+		for _, t := range mt.Tools() {
+			if t.Spec().Name == name {
+				return t, m
 			}
 		}
 	}
-	return nil, false
+	return nil, nil
 }
 
 // middlewareToolDefs returns the ToolDefs contributed by mws.
@@ -188,7 +207,7 @@ func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTu
 	c.hook = "system_prompt"
 	for _, m := range mws {
 		mp, ok := Unwrap(m).(MiddlewarePrompt)
-		if !ok || c.Request == nil {
+		if !ok || c.Request == nil || !takesPart(m, "system_prompt") {
 			continue
 		}
 		var add string
@@ -211,8 +230,11 @@ func runBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTu
 	run := func(hook string, call func(Middleware) error) {
 		c.hook = hook
 		for _, m := range mws {
-			if c.finish != nil || c.failed != nil {
+			if c.finish != nil || c.calls != nil || c.failed != nil {
 				return
+			}
+			if !takesPart(m, hook) {
+				continue
 			}
 			restricted := !PermissionsOf(m).Has(PermGrantTools)
 			var before map[string]bool
@@ -271,7 +293,7 @@ func runAfterModel(ctx context.Context, mws []Middleware, c *ModelCall, msg *sch
 	c.hook = "after_model"
 	for i := len(mws) - 1; i >= 0 && c.failed == nil; i-- {
 		h, ok := Unwrap(mws[i]).(AfterModelHook)
-		if !ok {
+		if !ok || !takesPart(mws[i], "after_model") {
 			continue
 		}
 		perms := PermissionsOf(mws[i])
@@ -342,7 +364,7 @@ func (e *Engine) afterAgent(r AgentResult) {
 	var notes []MiddlewareNote
 	for i := len(mws) - 1; i >= 0; i-- {
 		h, ok := Unwrap(mws[i]).(AfterAgentHook)
-		if !ok {
+		if !ok || !takesPart(mws[i], "after_agent") {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
@@ -362,12 +384,8 @@ type guardRunner struct {
 }
 
 func (g guardRunner) call(ctx context.Context, toolName string, input json.RawMessage, runID, taskID string) *ToolCall {
-	spec := tool.Spec{Name: toolName}
-	if t, ok := g.e.tools.Get(toolName); ok {
-		spec = t.Spec()
-	}
 	id, _ := ctx.Value(callIDKey{}).(string)
-	return &ToolCall{RunID: runID, TaskID: taskID, CallID: id, Spec: spec, Input: input}
+	return &ToolCall{RunID: runID, TaskID: taskID, CallID: id, Spec: g.e.specIn(g.mws, toolName), Input: input}
 }
 
 // callIDKey carries the tool call id to the guard hooks (the HookRunner
@@ -383,7 +401,7 @@ func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMes
 	c := g.call(ctx, toolName, input, runID, taskID)
 	for _, m := range g.mws {
 		h, ok := Unwrap(m).(BeforeToolCallHook)
-		if !ok {
+		if !ok || !takesPart(m, "before_tool_call") {
 			continue
 		}
 		var o hooks.PreOutcome
@@ -416,7 +434,7 @@ func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMe
 	text, changed := resText, false
 	for i := len(g.mws) - 1; i >= 0; i-- {
 		h, ok := Unwrap(g.mws[i]).(AfterToolCallHook)
-		if !ok {
+		if !ok || !takesPart(g.mws[i], "after_tool_call") {
 			continue
 		}
 		var o hooks.PostOutcome
@@ -447,7 +465,7 @@ func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 	next := call
 	for i := len(mws) - 1; i >= 0; i-- {
 		w, ok := Unwrap(mws[i]).(WrapModelCallHook)
-		if !ok {
+		if !ok || !takesPart(mws[i], "wrap_model_call") {
 			continue
 		}
 		inner, name := next, mws[i].Name()
@@ -468,16 +486,8 @@ func wrapModel(mws []Middleware, c *ModelCall, call ModelNext) ModelNext {
 
 // toolOwner is the middleware that bundles tool name ("" = none).
 func toolOwner(mws []Middleware, name string) string {
-	for _, m := range mws {
-		mt, ok := Unwrap(m).(MiddlewareTools)
-		if !ok {
-			continue
-		}
-		for _, t := range mt.Tools() {
-			if t.Spec().Name == name {
-				return m.Name()
-			}
-		}
+	if _, m := bundledTool(mws, name); m != nil {
+		return m.Name()
 	}
 	return ""
 }
@@ -491,7 +501,7 @@ func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 	next := exec
 	for i := len(mws) - 1; i >= 0; i-- {
 		w, ok := Unwrap(mws[i]).(WrapToolCallHook)
-		if !ok {
+		if !ok || !takesPart(mws[i], "wrap_tool_call") {
 			continue
 		}
 		inner, mw := next, mws[i]
@@ -518,8 +528,8 @@ func wrapTool(mws []Middleware, c *ToolCall, exec ToolNext) ToolNext {
 // hasHook reports whether a middleware of mws takes part in one of hooks.
 func hasHook(mws []Middleware, hooks ...string) bool {
 	for _, m := range mws {
-		for _, h := range hookNames(m) {
-			if slices.Contains(hooks, h) {
+		for _, h := range hooks {
+			if takesPart(m, h) {
 				return true
 			}
 		}
@@ -615,6 +625,16 @@ func usesState(mws []Middleware) bool {
 		}
 	}
 	return false
+}
+
+// plannedReply is the assistant reply standing in for a model call whose
+// tool calls a middleware proposed (ModelCall.CallTools).
+func plannedReply(calls []PlannedCall, now time.Time) *schema.Message {
+	msg := &schema.Message{ID: id.New("msg"), Role: schema.RoleAssistant, StopReason: schema.StopToolUse, CreatedAt: now, Usage: &schema.Usage{Known: true}}
+	for _, pc := range calls {
+		msg.Content = append(msg.Content, schema.Block{Type: schema.BlockToolUse, ToolCallID: id.New("call"), ToolName: pc.Name, Input: pc.Input})
+	}
+	return msg
 }
 
 func hasToolUse(m *schema.Message) bool {
