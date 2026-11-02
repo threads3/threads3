@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/hooks"
@@ -134,6 +136,8 @@ type ModelCall struct {
 	notes []MiddlewareNote
 	// finish, when set before the model call, ends the run without one.
 	finish *string
+	// calls, when set before the model call, are proposed instead of it.
+	calls []PlannedCall
 	// retry, set by after_model, rejects the reply and asks the model again.
 	retry *string
 	// useModel, set before the model call, routes it to another model.
@@ -192,6 +196,50 @@ func (c *ModelCall) Finish(mw, text string) {
 	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "finished the run without a model call", Decision: DecisionFinish})
 }
 
+// PlannedCall is one tool call a middleware proposes instead of the model
+// (CallTools). Input must be a JSON object (nil = {}).
+type PlannedCall struct {
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input,omitempty"`
+}
+
+// CallTools, from before_agent / before_model, skips this model call and
+// proposes calls as if the model had (LangChain's jump_to "tools"): a
+// deterministic first step, a cached plan, a forced lookup. The engine
+// persists them as an assistant reply with tool_use blocks, so they then
+// take the normal path — prepare_tool_call, guards, policy, approval,
+// the tool grant (only offered or granted tools run) — and the model is
+// called on the next turn with their results. after_model does not run
+// (there is no model reply). Decide from the request, history and state
+// only — the recovery contract of before_model applies — and stop once
+// the results are in the history, or every turn repeats the calls until
+// the turn budget runs out. Invalid calls are noted and ignored.
+func (c *ModelCall) CallTools(mw string, calls ...PlannedCall) {
+	if !c.permit(PermCallTools) {
+		return
+	}
+	if len(calls) == 0 {
+		c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "error: CallTools without calls ignored", Decision: DecisionError})
+		return
+	}
+	out := make([]PlannedCall, len(calls))
+	names := make([]string, len(calls))
+	for i, pc := range calls {
+		if pc.Input == nil {
+			pc.Input = json.RawMessage(`{}`)
+		}
+		if pc.Name == "" || !isJSONObject(pc.Input) {
+			c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook,
+				Note: fmt.Sprintf("error: CallTools ignored: call %d needs a tool name and a JSON object input", i+1), Decision: DecisionError})
+			return
+		}
+		out[i] = PlannedCall{Name: pc.Name, Input: append(json.RawMessage(nil), pc.Input...)}
+		names[i] = pc.Name
+	}
+	c.calls = out
+	c.notes = append(c.notes, MiddlewareNote{Middleware: mw, Hook: c.hook, Note: "called tools without a model call: " + strings.Join(names, ", "), Decision: DecisionCallTools})
+}
+
 // MiddlewareNote is one recorded middleware decision.
 type MiddlewareNote struct {
 	Middleware string `json:"middleware"`
@@ -201,15 +249,16 @@ type MiddlewareNote struct {
 	// OriginalInput is the tool input before a prepare_tool_call rewrite
 	// (shown next to the approval request).
 	OriginalInput json.RawMessage `json:"original_input,omitempty"`
-	// Decision classifies the note for statistics: finish | retry |
-	// route_model | history_edit | rewrite_input | permission_denied |
-	// error | note.
+	// Decision classifies the note for statistics: finish | call_tools |
+	// retry | route_model | history_edit | rewrite_input |
+	// permission_denied | error | note.
 	Decision string `json:"decision,omitempty"`
 }
 
 // Decision kinds of MiddlewareNote.
 const (
 	DecisionFinish       = "finish"
+	DecisionCallTools    = "call_tools"
 	DecisionRetry        = "retry"
 	DecisionRouteModel   = "route_model"
 	DecisionHistoryEdit  = "history_edit"
@@ -349,6 +398,9 @@ type WrapToolCallHook interface {
 type PrepareOutcome struct {
 	// Finish is the answer of a hook that ended the run (nil = none).
 	Finish *string
+	// Calls are the tool calls a hook proposed instead of the model call
+	// (nil = none).
+	Calls []PlannedCall
 	// UseModel is the model a hook routed the call to ("" = none).
 	UseModel string
 	// Err is the run error of a fail-closed hook.
@@ -364,7 +416,7 @@ type PrepareOutcome struct {
 // c.Request is edited in place; c.State (may be nil) collects the writes.
 func RunBeforeModel(ctx context.Context, mws []Middleware, c *ModelCall, firstTurn bool) PrepareOutcome {
 	runBeforeModel(ctx, mws, c, firstTurn)
-	out := PrepareOutcome{Finish: c.finish, UseModel: c.useModel, Err: c.failed, Notes: append([]MiddlewareNote(nil), c.notes...)}
+	out := PrepareOutcome{Finish: c.finish, Calls: c.calls, UseModel: c.useModel, Err: c.failed, Notes: append([]MiddlewareNote(nil), c.notes...)}
 	if c.edit != nil {
 		ed := *c.edit
 		out.HistoryEdit = &ed
@@ -464,37 +516,65 @@ type HookLister interface {
 	Hooks() []string
 }
 
+// hookOrder is every hook name, in the order DescribeChain reports them.
+var hookOrder = [...]string{"system_prompt", "before_agent", "before_model", "wrap_model_call", "after_model",
+	"prepare_tool_call", "before_tool_call", "wrap_tool_call", "after_tool_call", "after_agent"}
+
+// implements reports whether u has the method of hook.
+func implements(u Middleware, hook string) bool {
+	var ok bool
+	switch hook {
+	case "system_prompt":
+		_, ok = u.(MiddlewarePrompt)
+	case "before_agent":
+		_, ok = u.(BeforeAgentHook)
+	case "before_model":
+		_, ok = u.(BeforeModelHook)
+	case "wrap_model_call":
+		_, ok = u.(WrapModelCallHook)
+	case "after_model":
+		_, ok = u.(AfterModelHook)
+	case "prepare_tool_call":
+		_, ok = u.(PrepareToolCallHook)
+	case "before_tool_call":
+		_, ok = u.(BeforeToolCallHook)
+	case "wrap_tool_call":
+		_, ok = u.(WrapToolCallHook)
+	case "after_tool_call":
+		_, ok = u.(AfterToolCallHook)
+	case "after_agent":
+		_, ok = u.(AfterAgentHook)
+	}
+	return ok
+}
+
+// takesPart reports whether m takes part in hook: a FuncMiddleware when
+// that field is set, a HookLister when it lists hook, any other value when
+// it has the method. The engine skips the hook methods of the others (they
+// are no-ops by the HookLister contract), so unset FuncMiddleware hooks
+// cost nothing — no wrapper layer, reply snapshot or timing entry.
+func takesPart(m Middleware, hook string) bool {
+	switch u := Unwrap(m).(type) {
+	case *FuncMiddleware:
+		return u.has(hook)
+	case HookLister:
+		return slices.Contains(u.Hooks(), hook)
+	default:
+		return implements(u, hook)
+	}
+}
+
 // hookNames lists the hooks m takes part in (a HookLister's own list).
 func hookNames(m Middleware) []string {
 	if hl, ok := Unwrap(m).(HookLister); ok {
 		return hl.Hooks()
 	}
 	var out []string
-	add := func(ok bool, name string) {
-		if ok {
-			out = append(out, name)
+	for _, h := range hookOrder {
+		if implements(Unwrap(m), h) {
+			out = append(out, h)
 		}
 	}
-	_, ok := Unwrap(m).(MiddlewarePrompt)
-	add(ok, "system_prompt")
-	_, ok = Unwrap(m).(BeforeAgentHook)
-	add(ok, "before_agent")
-	_, ok = Unwrap(m).(BeforeModelHook)
-	add(ok, "before_model")
-	_, ok = Unwrap(m).(WrapModelCallHook)
-	add(ok, "wrap_model_call")
-	_, ok = Unwrap(m).(AfterModelHook)
-	add(ok, "after_model")
-	_, ok = Unwrap(m).(PrepareToolCallHook)
-	add(ok, "prepare_tool_call")
-	_, ok = Unwrap(m).(BeforeToolCallHook)
-	add(ok, "before_tool_call")
-	_, ok = Unwrap(m).(WrapToolCallHook)
-	add(ok, "wrap_tool_call")
-	_, ok = Unwrap(m).(AfterToolCallHook)
-	add(ok, "after_tool_call")
-	_, ok = Unwrap(m).(AfterAgentHook)
-	add(ok, "after_agent")
 	return out
 }
 
@@ -567,19 +647,39 @@ func (f *FuncMiddleware) Name() string {
 // Hooks lists the hooks whose fields are set (HookLister).
 func (f *FuncMiddleware) Hooks() []string {
 	var out []string
-	for _, h := range []struct {
-		name string
-		set  bool
-	}{{"system_prompt", f.Prompt != "" || f.PromptFn != nil}, {"before_agent", f.BeforeAgentFn != nil},
-		{"before_model", f.BeforeModelFn != nil}, {"wrap_model_call", f.WrapModelCallFn != nil},
-		{"after_model", f.AfterModelFn != nil}, {"prepare_tool_call", f.PrepareToolCallFn != nil},
-		{"before_tool_call", f.BeforeToolCallFn != nil}, {"wrap_tool_call", f.WrapToolCallFn != nil},
-		{"after_tool_call", f.AfterToolCallFn != nil}, {"after_agent", f.AfterAgentFn != nil}} {
-		if h.set {
-			out = append(out, h.name)
+	for _, h := range hookOrder {
+		if f.has(h) {
+			out = append(out, h)
 		}
 	}
 	return out
+}
+
+// has reports whether the field of hook is set.
+func (f *FuncMiddleware) has(hook string) bool {
+	switch hook {
+	case "system_prompt":
+		return f.Prompt != "" || f.PromptFn != nil
+	case "before_agent":
+		return f.BeforeAgentFn != nil
+	case "before_model":
+		return f.BeforeModelFn != nil
+	case "wrap_model_call":
+		return f.WrapModelCallFn != nil
+	case "after_model":
+		return f.AfterModelFn != nil
+	case "prepare_tool_call":
+		return f.PrepareToolCallFn != nil
+	case "before_tool_call":
+		return f.BeforeToolCallFn != nil
+	case "wrap_tool_call":
+		return f.WrapToolCallFn != nil
+	case "after_tool_call":
+		return f.AfterToolCallFn != nil
+	case "after_agent":
+		return f.AfterAgentFn != nil
+	}
+	return false
 }
 
 func (f *FuncMiddleware) Tools() []tool.Tool { return f.ToolsList }
@@ -659,41 +759,80 @@ func (f *FuncMiddleware) AfterAgent(ctx context.Context, r AgentResult) error {
 }
 
 // One-line decorator-style constructors (LangChain @before_model, @wrap_tool_call, etc.).
+// Options cover what the decorator arguments do there:
+//
+//	runtime.BeforeModel("budget", fn, runtime.WithFailMode(runtime.FailClosed), runtime.WithState())
 
-func BeforeAgent(name string, fn func(ctx context.Context, c *ModelCall) error) Middleware {
-	return &FuncMiddleware{ID: name, BeforeAgentFn: fn}
+// Option configures a middleware built by a one-line constructor.
+type Option func(*FuncMiddleware)
+
+// WithFailMode sets the FailMode.
+func WithFailMode(m FailMode) Option { return func(f *FuncMiddleware) { f.Fail = m } }
+
+// WithPlacement sets the Placement (used by middleware.Stack).
+func WithPlacement(p Placement) Option { return func(f *FuncMiddleware) { f.Place = p } }
+
+// WithState marks the middleware stateful (it reads or writes c.State).
+func WithState() Option { return func(f *FuncMiddleware) { f.Stateful = true } }
+
+// WithTools bundles tools (offered and callable without listing them on
+// the definition).
+func WithTools(ts ...tool.Tool) Option {
+	return func(f *FuncMiddleware) { f.ToolsList = append(f.ToolsList, ts...) }
 }
 
-func BeforeModel(name string, fn func(ctx context.Context, c *ModelCall) error) Middleware {
-	return &FuncMiddleware{ID: name, BeforeModelFn: fn}
+// WithPrompt appends guidance to the system prompt on every model call.
+func WithPrompt(text string) Option { return func(f *FuncMiddleware) { f.Prompt = text } }
+
+func newFunc(f *FuncMiddleware, opts []Option) Middleware {
+	for _, o := range opts {
+		o(f)
+	}
+	return f
 }
 
-func AfterModel(name string, fn func(ctx context.Context, c *ModelCall, msg *schema.Message) error) Middleware {
-	return &FuncMiddleware{ID: name, AfterModelFn: fn}
+func BeforeAgent(name string, fn func(ctx context.Context, c *ModelCall) error, opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, BeforeAgentFn: fn}, opts)
 }
 
-func WrapModelCall(name string, fn func(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error)) Middleware {
-	return &FuncMiddleware{ID: name, WrapModelCallFn: fn}
+func BeforeModel(name string, fn func(ctx context.Context, c *ModelCall) error, opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, BeforeModelFn: fn}, opts)
 }
 
-func PrepareToolCall(name string, fn func(ctx context.Context, c *ToolCall) (json.RawMessage, error)) Middleware {
-	return &FuncMiddleware{ID: name, PrepareToolCallFn: fn}
+func AfterModel(name string, fn func(ctx context.Context, c *ModelCall, msg *schema.Message) error, opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, AfterModelFn: fn}, opts)
 }
 
-func BeforeToolCall(name string, fn func(ctx context.Context, c *ToolCall) hooks.PreOutcome) Middleware {
-	return &FuncMiddleware{ID: name, BeforeToolCallFn: fn}
+func WrapModelCall(name string, fn func(ctx context.Context, c *ModelCall, next ModelNext) (*schema.Message, error), opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, WrapModelCallFn: fn}, opts)
 }
 
-func WrapToolCall(name string, fn func(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error)) Middleware {
-	return &FuncMiddleware{ID: name, WrapToolCallFn: fn}
+func PrepareToolCall(name string, fn func(ctx context.Context, c *ToolCall) (json.RawMessage, error), opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, PrepareToolCallFn: fn}, opts)
 }
 
-func AfterToolCall(name string, fn func(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome) Middleware {
-	return &FuncMiddleware{ID: name, AfterToolCallFn: fn}
+func BeforeToolCall(name string, fn func(ctx context.Context, c *ToolCall) hooks.PreOutcome, opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, BeforeToolCallFn: fn}, opts)
 }
 
-func AfterAgent(name string, fn func(ctx context.Context, r AgentResult) error) Middleware {
-	return &FuncMiddleware{ID: name, AfterAgentFn: fn}
+func WrapToolCall(name string, fn func(ctx context.Context, c *ToolCall, next ToolNext) (tool.Result, error), opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, WrapToolCallFn: fn}, opts)
+}
+
+func AfterToolCall(name string, fn func(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome, opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, AfterToolCallFn: fn}, opts)
+}
+
+func AfterAgent(name string, fn func(ctx context.Context, r AgentResult) error, opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name, AfterAgentFn: fn}, opts)
+}
+
+// Bundle is a capability unit without hooks of its own (Deep Agents
+// style): tools plus system-prompt guidance, configured with options.
+//
+//	runtime.Bundle("ticket", runtime.WithTools(getTicket), runtime.WithPrompt("问到工单时调用 get_ticket。"))
+func Bundle(name string, opts ...Option) Middleware {
+	return newFunc(&FuncMiddleware{ID: name}, opts)
 }
 
 // StatefulMiddleware marks middleware that reads or writes State (the

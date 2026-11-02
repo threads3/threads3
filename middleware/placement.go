@@ -2,6 +2,34 @@ package middleware
 
 import "github.com/threads3/framework/runtime"
 
+// The hooks each built-in implements, checked at compile time: a hook
+// method whose signature drifts from its interface fails the build here
+// instead of silently never running.
+var (
+	_ runtime.BeforeAgentHook    = KeywordReply{}
+	_ runtime.BeforeModelHook    = ModelLimit{}
+	_ runtime.BeforeModelHook    = (*ToolSelector)(nil)
+	_ runtime.BeforeModelHook    = TruncateArgs{}
+	_ runtime.BeforeModelHook    = ClearToolResults{}
+	_ runtime.BeforeModelHook    = UnsupportedContent{}
+	_ runtime.BeforeModelHook    = DynamicPrompt{}
+	_ runtime.BeforeModelHook    = CompactTool{}
+	_ runtime.MiddlewarePrompt   = CompactTool{}
+	_ runtime.MiddlewareTools    = CompactTool{}
+	_ runtime.WrapToolCallHook   = ToolLimit{}
+	_ runtime.WrapToolCallHook   = ToolRetry{}
+	_ runtime.AfterModelHook     = (*Rubric)(nil)
+	_ runtime.AfterModelHook     = ReplyCheck{}
+	_ runtime.AfterModelHook     = ReplyRedact{}
+	_ runtime.AfterAgentHook     = RunNotify{}
+	_ runtime.BeforeToolCallHook = (*Guard)(nil)
+	_ runtime.AfterToolCallHook  = (*Guard)(nil)
+	_ runtime.StatefulMiddleware = ModelLimit{}
+	_ runtime.FailModer          = ReplyRedact{}
+	_ runtime.Placer             = ToolRetry{}
+	_ runtime.Requirer           = CompactTool{}
+)
+
 // Built-in placements: Stack (and govern.Config.Build) order the
 // built-ins by these.
 

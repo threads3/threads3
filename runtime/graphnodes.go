@@ -755,6 +755,10 @@ func (e *Engine) graphModelMiddleware(ctx context.Context, run store.RunRecord, 
 	case mc.finish != nil:
 		return &schema.Message{ID: "graph-" + step.StepKey, Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
 			Content: []schema.Block{{Type: schema.BlockText, Text: *mc.finish}}, CreatedAt: e.now(), Usage: &schema.Usage{Known: true}}, nil
+	case mc.calls != nil:
+		// a model node runs no tools: the node calls its model as usual
+		mc.calls = nil
+		mc.notes = append(mc.notes, MiddlewareNote{Middleware: "engine", Hook: "before_model", Note: "CallTools ignored: a graph model node runs no tools", Decision: DecisionNote})
 	}
 	if mc.useModel != "" {
 		if rm, err := e.resolveModel(mc.useModel); err == nil {

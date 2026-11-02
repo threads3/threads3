@@ -961,7 +961,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		req = mcall.Request
 		// A proposed history edit commits now; the turn is then prepared
 		// again on the new context.
-		if mcall.edit != nil && mcall.failed == nil && mcall.finish == nil {
+		if mcall.edit != nil && mcall.failed == nil && mcall.finish == nil && mcall.calls == nil {
 			if exit, applied := e.applyHistoryEdit(ctx, scope, runID, version, run, active, mws, mcall, activity); exit || applied {
 				return exit
 			}
@@ -981,7 +981,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	names := append([]string{run.Definition.Model}, run.Definition.FallbackModels...)
 	// A middleware routed the call (ModelCall.UseModel): the routed model
 	// leads, the definition's chain stays behind it as fallbacks.
-	if u := mcall.useModel; u != "" && u != run.Definition.Model && mcall.failed == nil && mcall.finish == nil {
+	if u := mcall.useModel; u != "" && u != run.Definition.Model && mcall.failed == nil && mcall.finish == nil && mcall.calls == nil {
 		if rm, rerr := e.resolveModel(u); rerr != nil {
 			mcall.notes = append(mcall.notes, MiddlewareNote{Middleware: "engine", Hook: "before_model", Note: "UseModel ignored: " + rerr.Error(), Decision: DecisionError})
 		} else {
@@ -1092,6 +1092,13 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			Content: []schema.Block{{Type: schema.BlockText, Text: *mcall.finish}}, CreatedAt: e.now(), Usage: &schema.Usage{Known: true}}
 		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
 		e.recordMiddlewareTiming(mcall)
+	} else if mcall.calls != nil {
+		// a middleware proposed tool calls instead of the model call
+		// (jump_to "tools"): persisted like a model reply proposing them,
+		// so prepare_tool_call, guards, policy and approval all apply
+		msg = plannedReply(mcall.calls, e.now())
+		e.recordMiddlewareNotes(scope, run.TaskID, runID, mcall.notes)
+		e.recordMiddlewareTiming(mcall)
 	} else if len(mws) > 0 {
 		// after_model may send the reply back (jump_to "model"): the
 		// rejected reply is dropped (never persisted) and the model is asked
@@ -1154,7 +1161,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	// prepare_tool_call rewrites proposed inputs before the reply is
 	// persisted and before hooks, policy and approval decide on them.
 	if hasHook(mws, "prepare_tool_call") && hasToolUse(msg) {
-		if err := e.prepareToolCalls(ctx, mws, run.Definition, scope, run.TaskID, runID, msg, mcall.State); err != nil {
+		if err := e.prepareToolCalls(ctx, mws, scope, run.TaskID, runID, msg, mcall.State); err != nil {
 			e.failRun(scope, runID, err)
 			return true
 		}

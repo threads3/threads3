@@ -16,6 +16,9 @@ import (
 // for fail-closed middleware — fails on any other use:
 //
 //	finish_run          ModelCall.Finish: end the run with its own answer
+//	call_tools          ModelCall.CallTools: propose tool calls instead of
+//	                    a model call (they still pass guards, policy and
+//	                    approval)
 //	reject_reply        ModelCall.Retry: drop a reply and ask again
 //	edit_reply          after_model: change the reply's text
 //	history_edit        ModelCall.ProposeHistoryEdit
@@ -34,6 +37,7 @@ type Permission string
 
 const (
 	PermFinishRun    Permission = "finish_run"
+	PermCallTools    Permission = "call_tools"
 	PermRejectReply  Permission = "reject_reply"
 	PermEditReply    Permission = "edit_reply"
 	PermHistoryEdit  Permission = "history_edit"

@@ -4,7 +4,7 @@
 //
 //   - Deterministic preparation: the system-prompt, before_agent and
 //     before_model hooks, run twice on the same history and state, must
-//     prepare the same request, end or route the call the same way, record
+//     prepare the same request, end, replace (CallTools) or route the call the same way, record
 //     the same notes and make the same state writes. A recovered turn
 //     re-runs them; only the result of the second run is ever sent.
 //   - Converging history edits: a proposed runtime.HistoryEdit, once
@@ -91,6 +91,7 @@ func DefaultToolCalls() []ToolCase {
 type result struct {
 	Request  json.RawMessage
 	Finish   *string
+	Calls    []runtime.PlannedCall
 	UseModel string
 	Failed   bool
 	Notes    []runtime.MiddlewareNote
@@ -112,7 +113,7 @@ func prepare(mws []runtime.Middleware, c Case, req *model.Request) result {
 	mc.SetHistory(historyOf(req.Messages))
 	out := runtime.RunBeforeModel(context.Background(), mws, mc, turn == 1)
 	raw, _ := json.Marshal(mc.Request)
-	return result{Request: raw, Finish: out.Finish, UseModel: out.UseModel, Failed: out.Err != nil, Notes: out.Notes,
+	return result{Request: raw, Finish: out.Finish, Calls: out.Calls, UseModel: out.UseModel, Failed: out.Err != nil, Notes: out.Notes,
 		Writes: mc.State.PendingWrites(), Edit: out.HistoryEdit}
 }
 
@@ -201,13 +202,14 @@ func CheckCase(t testing.TB, mws []runtime.Middleware, c Case) error {
 	}
 	type decision struct {
 		F *string
+		C []runtime.PlannedCall
 		U string
 		X bool
 		E *runtime.HistoryEdit
 	}
-	a, b := mustJSON(decision{first.Finish, first.UseModel, first.Failed, first.Edit}), mustJSON(decision{second.Finish, second.UseModel, second.Failed, second.Edit})
+	a, b := mustJSON(decision{first.Finish, first.Calls, first.UseModel, first.Failed, first.Edit}), mustJSON(decision{second.Finish, second.Calls, second.UseModel, second.Failed, second.Edit})
 	if !bytes.Equal(a, b) {
-		return fmt.Errorf("mwtest: finish / routing / failure / history edit differ between two preparations: %s vs %s", a, b)
+		return fmt.Errorf("mwtest: finish / tool calls / routing / failure / history edit differ between two preparations: %s vs %s", a, b)
 	}
 	if na, nb := mustJSON(first.Notes), mustJSON(second.Notes); !bytes.Equal(na, nb) {
 		return fmt.Errorf("mwtest: notes differ between two preparations:\n%s", diff(na, nb))

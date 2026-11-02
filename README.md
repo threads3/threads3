@@ -62,9 +62,37 @@ cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, Middleware: []ru
 
 也可以自定义 struct，实现 `Name()` 加任意钩子接口（`runtime.BeforeModelHook` 等）。内置中间件在 `middleware` 包：`ToolLimit`、`ToolRetry`、`ClearToolResults`、`ToolSelector`、`ModelLimit`、`Rubric`、`CompactTool`、`ReplyRedact`…，用 `middleware.NewStack(...).Replace/InsertAfter/Remove(...).Build()` 按名字编辑默认栈。
 
+一行构造函数都接受选项（≈ 装饰器参数）：`runtime.BeforeModel("budget", fn, runtime.WithFailMode(runtime.FailClosed), runtime.WithState())`；`WithTools` / `WithPrompt` / `WithPlacement` 同理，没有钩子的能力单元用 `runtime.Bundle("ticket", runtime.WithTools(getTicket), runtime.WithPrompt("…"))`。只设置了的钩子才参与执行（`HookLister` 同理），未设置的钩子零开销。
+
+**默认栈**（`govern.Config.Build` 全部启用时的顺序；`before_*` 自上而下，`after_*` 自下而上，`wrap_*` 上层在外）
+
+<!-- builtin-stack:start -->
+| Phase | 中间件 | 钩子 | 失败策略 | 需要的权限 |
+|---|---|---|---|---|
+| — | `skills`（内核） | system_prompt, before_model | open | — |
+| — | `memory`（内核） | seed（任务首条消息） | open | — |
+| 10 | `keyword_reply` | before_agent | open | finish_run |
+| 20 | `model_limit` | before_model | closed | finish_run |
+| 30 | `compact_tool` | system_prompt, before_model | open | history_edit |
+| 40 | `tool_selector` | before_model | open | — |
+| 40 | `truncate_args` | before_model | open | — |
+| 40 | `clear_tool_results` | before_model | open | — |
+| 40 | `unsupported_content` | before_model | open | — |
+| 50 | `tool_limit` | wrap_tool_call | open | — |
+| 50 | `tool_retry` | wrap_tool_call | open | — |
+| 60 | `rubric` | after_model | open | reject_reply |
+| 60 | `reply_check` | after_model | open | reject_reply |
+| 60 | `reply_redact` | after_model | closed | edit_reply |
+| 70 | `run_notify` | after_agent | open | network |
+<!-- builtin-stack:end -->
+
+- 内核能力（`skills` / `memory`）在定义列出 `skill` / `memory_*` 工具时由引擎放在最前；同名中间件替换它，`runtime.Without(name)` 移除它。声明式工具守卫（`middleware.Guard`，before/after_tool_call）在 Phase 10。
+- 由此得到的关键顺序：预算（`model_limit`）先于一切请求整形；`tool_limit` 包在 `tool_retry` 外，所以被拦下的调用不会被重试；回复整形按 `reply_redact` → `reply_check` → `rubric` 执行，校验和评分看到的是已遮盖的回复。
+- 自定义中间件未声明位置时排在最后（Phase 0），即 `before_*` 最晚、`after_*` 最早、`wrap_*` 最内层；用 `WithPlacement` / `Placement()` 或 `middleware.Stack` 的 `InsertAfter/InsertBefore/Replace/Remove` 调整。本表由 `govern/stack_doc_test.go` 钉住。
+
 **3. 控制流与持久化契约**
 
-- `c.Finish(mw, text)` 不调模型直接结束（jump_to end）；`after_model` 里 `c.Retry(mw, feedback)` 退回重答（jump_to model，≤2 次）；`c.UseModel(mw, name)` 切换本次模型。
+- `c.Finish(mw, text)` 不调模型直接结束（jump_to end）；`c.CallTools(mw, runtime.PlannedCall{Name, Input}…)` 跳过本次模型调用、直接发起工具调用（jump_to tools），这些调用照常经过 `prepare_tool_call`、守卫、策略、审批和工具授权，下一轮模型拿到结果；`after_model` 里 `c.Retry(mw, feedback)` 退回重答（jump_to model，≤2 次）；`c.UseModel(mw, name)` 切换本次模型。
 - 状态：`var calls = runtime.NewReducedKey("mymw", "calls", runtime.ReduceSum[int]())`，在钩子里 `calls.Update(c.State, 1)`，同时让中间件实现 `runtime.StatefulMiddleware`（`FuncMiddleware` 设 `Stateful: true`）。状态按会话持久化、恰好一次提交，并行工具调用也不会丢更新。
 - **必须遵守**：`before_model` 只改本次请求、不落盘，结果要能由历史推导出来（崩溃恢复会重放）；要改历史用 `c.ProposeHistoryEdit`，由引擎校验后按事务提交；工具入参只能在 `prepare_tool_call` 改，过了策略和审批就冻结。`middleware/mwtest.Check(t, mws)` 会检查这些约束。
 - 自检：方法签名写错时 Go 不报错、钩子只是静默不生效。`runtime.LintChain(mws)` 会列出不参与任何钩子的中间件和重名的中间件；配置了 `Config.Logger` 时，引擎在每个 run 开始时记一次警告。
