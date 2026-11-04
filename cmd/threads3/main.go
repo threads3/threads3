@@ -174,6 +174,10 @@ func main() {
 		researchCmd(args[1:])
 		return
 	}
+	if len(args) > 0 && args[0] == "acp" {
+		acpCmd(args[1:])
+		return
+	}
 	// Store-level subcommands don't need a provider or an engine.
 	if len(args) > 0 && (args[0] == "memory" || args[0] == "mcp" || args[0] == "hooks") {
 		ws, err := filepath.Abs(*workspace)

@@ -149,6 +149,8 @@ const (
 	EventGraphInterrupted   = "graph.interrupted"
 	// EventProcessKilled is emitted when a user (not the agent) stops a background process.
 	EventProcessKilled = "process.killed"
+	// EventCustom is a live-only progress event from a tool (tool.Call.Custom).
+	EventCustom = "custom"
 )
 
 // EventSchemaVersion is the current event envelope version.

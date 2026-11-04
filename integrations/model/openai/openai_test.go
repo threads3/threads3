@@ -516,3 +516,22 @@ func TestMixedToolResultText(t *testing.T) {
 		t.Fatalf("wire shape: %+v", body.Messages)
 	}
 }
+
+// response_format json_schema is sent only when the client enables it.
+func TestResponseFormat(t *testing.T) {
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}},
+		ResponseFormat: &model.ResponseFormat{Name: "final_answer", Schema: json.RawMessage(`{"type":"object"}`)}}
+	off := &Client{cfg: Config{Model: "m"}}
+	b, err := off.buildRequest(req)
+	if err != nil || strings.Contains(string(b), "response_format") {
+		t.Fatalf("disabled: %s %v", b, err)
+	}
+	on := &Client{cfg: Config{Model: "m", StructuredOutput: true}}
+	b, err = on.buildRequest(req)
+	if err != nil || !strings.Contains(string(b), `"response_format":{"json_schema":{"name":"final_answer","schema":{"type":"object"}},"type":"json_schema"}`) {
+		t.Fatalf("enabled: %s %v", b, err)
+	}
+	if !on.Capabilities().StructuredOutput || off.Capabilities().StructuredOutput {
+		t.Fatal("capability")
+	}
+}

@@ -175,8 +175,8 @@ func (m MemoryCapability) Tools() []tool.Tool {
 }
 
 // SeedContext snapshots the memories into the task's first run.
-func (m MemoryCapability) SeedContext(ctx context.Context, _ agent.Definition) ([]schema.Block, error) {
-	block, err := memoryBlock(ctx, m.Store)
+func (m MemoryCapability) SeedContext(ctx context.Context, def agent.Definition) ([]schema.Block, error) {
+	block, err := memoryBlock(ctx, m.Store, def.Name)
 	if err != nil || block == "" {
 		return nil, err
 	}

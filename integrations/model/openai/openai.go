@@ -32,6 +32,9 @@ type Config struct {
 	// ProviderName labels Info().Provider; defaults to "openai". Set it to
 	// e.g. "deepseek" when pointing BaseURL at a compatible service.
 	ProviderName string
+	// StructuredOutput: the endpoint accepts response_format json_schema
+	// (OpenAI; many compatible providers do not — off by default).
+	StructuredOutput bool
 	// API selects the wire protocol: "chat" (default) is Chat
 	// Completions; "responses" is the Responses API.
 	API string
@@ -83,6 +86,8 @@ func (c *Client) Capabilities() model.Capabilities {
 		Thinking:      true, // reasoning_effort / reasoning_content
 		Images:        true,
 		MaxContext:    c.cfg.MaxContext,
+
+		StructuredOutput: c.cfg.StructuredOutput,
 	}
 }
 
@@ -141,6 +146,7 @@ type chatRequest struct {
 	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
 	Stream          bool             `json:"stream"`
 	StreamOptions   *streamOptions   `json:"stream_options,omitempty"`
+	ResponseFormat  map[string]any   `json:"response_format,omitempty"`
 }
 
 type streamOptions struct {
@@ -177,6 +183,10 @@ func (c *Client) buildRequest(req *model.Request) ([]byte, error) {
 				"parameters":  params,
 			},
 		})
+	}
+	if rf := req.ResponseFormat; rf != nil && c.cfg.StructuredOutput {
+		cr.ResponseFormat = map[string]any{"type": "json_schema",
+			"json_schema": map[string]any{"name": rf.Name, "schema": rf.Schema}}
 	}
 	switch req.ToolChoice {
 	case "":

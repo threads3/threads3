@@ -34,4 +34,4 @@ trap cleanup EXIT
     -o "-p $PORT -k $PGDATA -c listen_addresses=''" start >/dev/null
 
 cd "$(dirname "$0")/.."
-go test -race -count=1 ./integrations/store/postgres/ ./runtime/
+go test -race -count=1 ./integrations/store/postgres/ ./runtime/ "$@"

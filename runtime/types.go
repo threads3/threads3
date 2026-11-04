@@ -105,6 +105,21 @@ type Config struct {
 	// lock via postgres.Store.AcquireGuard): when it closes, the engine
 	// stops claiming/dispatching and shuts down gracefully. Nil disables.
 	Guard <-chan struct{}
+	// ModelProfiles adapt each turn's request to the model it uses
+	// (system-prompt additions, tool descriptions); see ModelProfile.
+	ModelProfiles []ModelProfile
+	// Interpreter enables the js_eval tool (JavaScript in QuickJS/WASM with
+	// checked programmatic tool calling; see InterpreterConfig). Nil disables.
+	Interpreter *InterpreterConfig
+	// MultiInstance lets several engines share one store (design 20; the
+	// store must implement store.Liveness — PostgreSQL). Each engine
+	// heartbeats its epoch; recovery only takes runs whose owner's
+	// heartbeat expired, and an engine that cannot heartbeat for LeaseTTL
+	// closes itself (its runs move to a live engine). Use instead of Guard.
+	MultiInstance bool
+	// LeaseTTL is how long an epoch stays alive without a heartbeat
+	// (default 30s; heartbeats every third of it).
+	LeaseTTL time.Duration
 	// Instructions loads project instruction files (AGENTS.md) injected
 	// into a new task's first user message; nil disables.
 	Instructions func() ([]instructions.File, error)
@@ -191,13 +206,52 @@ type SubmitRequest struct {
 	// terminal run's messages before BeforeSeq, then Input. TaskID must be
 	// empty.
 	Fork *ForkFrom
+	// Multitask is what happens when TaskID already has an active run
+	// (LangGraph "double texting"): "" / MultitaskReject fails with
+	// task_busy; MultitaskEnqueue queues the input as the next run;
+	// MultitaskSteer delivers it into the active run; MultitaskInterrupt
+	// cancels the active run and starts the new one from its context
+	// (partial progress kept); MultitaskRollback cancels it and starts the
+	// new one from the context before it (its contribution dropped; its
+	// record stays for audit).
+	Multitask string
+
+	// continueFrom (rollback): copy context from this terminal run rather
+	// than the task's latest; "-" = start fresh.
+	continueFrom string
 }
+
+// Multitask strategies (SubmitRequest.Multitask).
+const (
+	MultitaskReject    = "reject"
+	MultitaskEnqueue   = "enqueue"
+	MultitaskSteer     = "steer"
+	MultitaskInterrupt = "interrupt"
+	MultitaskRollback  = "rollback"
+)
 
 // ForkFrom names where a forked task branches off: the source run and the
 // seq of the user message that is replaced by the fork's input.
 type ForkFrom struct {
-	RunID     string
-	BeforeSeq int64
+	RunID     string `json:"run_id"`
+	BeforeSeq int64  `json:"before_seq"`
+	// Edits change the copied history before the fork continues (design 21
+	// T1, "fork with modified state"): a message's text, or one tool
+	// result's content. The source run is never modified.
+	Edits []ForkEdit `json:"edits,omitempty"`
+	// Interrupt cancels the source run first when it is still active
+	// (otherwise an active source is a state_conflict).
+	Interrupt bool `json:"interrupt,omitempty"`
+}
+
+// ForkEdit replaces part of one copied message (by seq): with CallID, the
+// content of that tool_result block (marked as edited by a person);
+// without, the message's text (its first text block; images and tool
+// calls are kept).
+type ForkEdit struct {
+	Seq    int64  `json:"seq"`
+	CallID string `json:"call_id,omitempty"`
+	Text   string `json:"text"`
 }
 
 // TextInput builds a text-only input for Submit/Steer/Enqueue.

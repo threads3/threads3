@@ -71,6 +71,16 @@ type Config struct {
 	Guard <-chan struct{}
 	// ReleaseGuard is invoked by Close (e.g. dropping an advisory lock).
 	ReleaseGuard func()
+	// MultiInstance is forwarded to runtime.Config.MultiInstance (several
+	// engines on one PostgreSQL store; no Guard then).
+	MultiInstance bool
+	// Interpreter is forwarded to runtime.Config.Interpreter (the js_eval tool).
+	Interpreter *runtime.InterpreterConfig
+	// MemoryEmbed, when set, makes memory search semantic (keyword +
+	// embedding similarity, memory.Semantic).
+	MemoryEmbed memory.EmbedFunc
+	// ModelProfiles is forwarded to runtime.Config.ModelProfiles.
+	ModelProfiles []runtime.ModelProfile
 	// NoInstructions disables project-instruction (AGENTS.md) loading.
 	NoInstructions bool
 	// Skills overrides the skill catalog; nil loads
@@ -285,6 +295,9 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Blobs:    blob.Open(filepath.Join(stateDir, "blobs")),
 		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots, WorkdirRoots: cfg.WorkdirRoots,
 		Guard:                cfg.Guard,
+		MultiInstance:        cfg.MultiInstance,
+		Interpreter:          cfg.Interpreter,
+		ModelProfiles:        cfg.ModelProfiles,
 		SubAgents:            cfg.SubAgents,
 		SubAgentSource:       cfg.SubAgentSource,
 		Graphs:               cfg.Graphs,
@@ -331,6 +344,9 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			Project: memory.NewProjectStore(st, ""),
 			User:    userStore,
 		}
+	}
+	if cfg.MemoryEmbed != nil {
+		mem = &memory.Semantic{Store: mem, Embed: cfg.MemoryEmbed}
 	}
 	rcfg.Memory = mem
 	e, err := runtime.New(ctx, rcfg)

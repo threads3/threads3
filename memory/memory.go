@@ -7,6 +7,9 @@ package memory
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -58,9 +61,9 @@ var secretPatterns = []string{"sk-", "AKIA", "-----BEGIN", "ghp_", "xoxb-"}
 
 // Validate checks kind and content bounds and rejects obvious secrets.
 func Validate(e Entry) error {
-	if e.Kind != KindProject && e.Kind != KindUser {
+	if e.Kind != KindProject && e.Kind != KindUser && !IsAgentKind(e.Kind) {
 		return schema.Errorf(schema.CodeInvalidInput,
-			"memory kind %q must be project or user", e.Kind)
+			"memory kind %q must be project, user or agent:<name>", e.Kind)
 	}
 	if strings.TrimSpace(e.Content) == "" {
 		return schema.Errorf(schema.CodeInvalidInput, "memory content empty")
@@ -78,11 +81,73 @@ func Validate(e Entry) error {
 	return nil
 }
 
-// tokenize splits on non-letters/digits and lowercases.
+// KindAgentPrefix namespaces a memory to one agent ("agent:<name>"):
+// only runs of that agent read or write it (design 21 T3).
+const KindAgentPrefix = "agent:"
+
+// fits every store's kind column (MySQL VARCHAR(32)): "agent:" + ≤26
+var agentKindRe = regexp.MustCompile(`^agent:[A-Za-z0-9_.~-]{1,26}$`)
+
+// IsAgentKind reports whether kind is a well-formed agent namespace.
+func IsAgentKind(kind string) bool { return agentKindRe.MatchString(kind) }
+
+// AgentKind is the kind of agent name's memories; names longer than 26
+// characters (or with other characters) become a prefix + "~" + hash.
+func AgentKind(name string) string {
+	if k := KindAgentPrefix + name; agentKindRe.MatchString(k) {
+		return k
+	}
+	sum := sha256.Sum256([]byte(name))
+	short := strings.Map(func(r rune) rune {
+		if r < 128 && (unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.') {
+			return r
+		}
+		return -1
+	}, name)
+	if len(short) > 17 {
+		short = short[:17]
+	}
+	return KindAgentPrefix + short + "~" + hex.EncodeToString(sum[:4])
+}
+
+// tokenize splits on non-letters/digits; runs of CJK characters also
+// yield their bigrams so Chinese/Japanese queries match without spaces.
 func tokenize(s string) []string {
-	return strings.FieldsFunc(s, func(r rune) bool {
+	words := strings.FieldsFunc(s, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
+	var out []string
+	for _, w := range words {
+		rs := []rune(w)
+		var cjk []rune
+		flush := func() {
+			if len(cjk) == 1 {
+				out = append(out, string(cjk))
+			}
+			for i := 0; i+1 < len(cjk); i++ {
+				out = append(out, string(cjk[i:i+2]))
+			}
+			cjk = cjk[:0]
+		}
+		latin := []rune{}
+		for _, r := range rs {
+			if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+				if len(latin) > 0 {
+					out = append(out, string(latin))
+					latin = latin[:0]
+				}
+				cjk = append(cjk, r)
+				continue
+			}
+			flush()
+			latin = append(latin, r)
+		}
+		flush()
+		if len(latin) > 0 {
+			out = append(out, string(latin))
+		}
+	}
+	return out
 }
 
 type scored struct {

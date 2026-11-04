@@ -65,7 +65,7 @@ never write them into files.
 
 ## Conventions
 
-- No vendor SDKs; only third-party deps: `modernc.org/sqlite`, `santhosh-tekuri/jsonschema/v6`, `github.com/jackc/pgx/v5` (Postgres only), `github.com/go-sql-driver/mysql` (MySQL prototype only). MCP is implemented from the spec on stdlib (`mcp/`), no MCP SDK.
+- No vendor SDKs; only third-party deps: `modernc.org/sqlite`, `santhosh-tekuri/jsonschema/v6`, `github.com/jackc/pgx/v5` (Postgres only), `github.com/go-sql-driver/mysql` (MySQL prototype only), `github.com/fastschema/qjs` (+ `tetratelabs/wazero`; the js_eval interpreter only, design 21 T2). MCP is implemented from the spec on stdlib (`mcp/`), no MCP SDK.
 - Tests never touch the real home: set `THREADS3_CONFIG_DIR` (see `internal/configdir`).
 - All side effects go through runtime tool calls — never bypass the engine.
 - The authoritative design docs live in `../agent-design-v0.3/` (07-m1-design.md for M1, 06-review-v0.4.md for M0).

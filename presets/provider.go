@@ -2,6 +2,7 @@ package presets
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/threads3/framework/integrations/model/anthropic"
 	"github.com/threads3/framework/integrations/model/openai"
@@ -144,6 +145,10 @@ func BuildModel(spec ProviderSpec) model.Model {
 			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model,
 			ProviderName: spec.ProviderName, API: spec.OpenAIAPI,
 			Headers: spec.Headers,
+			// native JSON-schema replies: the official chat endpoint only
+			// (compatible providers often reject response_format)
+			StructuredOutput: spec.Kind == "openai" && spec.OpenAIAPI == "chat" &&
+				(spec.BaseURL == "" || strings.Contains(spec.BaseURL, "api.openai.com")),
 		})
 	}
 }

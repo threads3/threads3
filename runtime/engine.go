@@ -46,9 +46,14 @@ type Engine struct {
 	subsMu sync.Mutex
 	subs   map[string][]*subscription // runID -> watchers
 	pubSeq map[string]int64           // runID -> highest persisted seq fanned out
+	// subScope: runID -> scope of its watchers (multi-instance: watched runs
+	// executing on other engines are polled for new events)
+	subScope map[string]string
 
 	workMu  sync.Mutex
 	workCtx map[string]context.CancelFunc // runID -> cancel of in-flight work
+	// workScope: runID -> scope of runs executing here (multi-instance checks)
+	workScope map[string]string
 
 	usageMu    sync.Mutex
 	usageNoted map[string]bool // runID -> budget.updated(usage_unknown) emitted
@@ -119,6 +124,9 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			reg.Register(t)
 		}
 		reg.Register(e.taskTool())
+		if cfg.Interpreter != nil {
+			reg.Register(e.interpTool())
+		}
 		reg.Register(e.taskOutputTool())
 		if cfg.Blobs != nil {
 			reg.Register(e.readBlobTool())
@@ -151,6 +159,12 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	}
 	e.wg.Add(1)
 	go e.scheduler()
+	if cfg.MultiInstance {
+		lv, _ := e.liveness() // checked by recover
+		go e.liveLoop(lv)
+		e.wg.Add(1)
+		go e.crossLoop()
+	}
 	if cfg.Guard != nil {
 		// Not part of wg: losing the guard closes the engine, and Close
 		// waits on wg — counting this goroutine would self-deadlock.
@@ -352,6 +366,20 @@ func (e *Engine) recover(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if e.cfg.MultiInstance {
+		// alive before looking at others' runs, so no peer recovers ours
+		lv, err := e.liveness()
+		if err != nil {
+			return err
+		}
+		if err := lv.Heartbeat(ctx, e.epoch, e.now().Add(e.leaseTTL())); err != nil {
+			return err
+		}
+	}
+	live, err := e.liveOthers(ctx)
+	if err != nil {
+		return err
+	}
 
 	var runs []store.RunRecord
 	if err := e.readTx(ctx, func(tx store.Tx) error {
@@ -364,6 +392,9 @@ func (e *Engine) recover(ctx context.Context) error {
 	}
 
 	for _, run := range runs {
+		if ownedByLive(run, live) {
+			continue // another live engine is executing it
+		}
 		if err := e.recoverRun(ctx, run); err != nil {
 			return err
 		}
@@ -371,7 +402,7 @@ func (e *Engine) recover(ctx context.Context) error {
 	// Reconcile background-process leases the previous incarnation left
 	// running (their owner epoch died with it).
 	if e.procs != nil {
-		e.procs.recoverLeases(ctx)
+		e.procs.recoverLeasesExcept(ctx, live)
 	}
 	e.notify()
 	return nil
@@ -438,6 +469,12 @@ func (e *Engine) recoverRun(ctx context.Context, run store.RunRecord) error {
 	}
 
 	return e.transact(ctx, func(tx store.Tx) error {
+		// another engine may have recovered (or resumed) it meanwhile
+		if cur, err := tx.Runs().Get(ctx, run.Scope, run.ID); err != nil {
+			return err
+		} else if cur.OwnerEpoch != run.OwnerEpoch || cur.Status != run.Status {
+			return nil
+		}
 		needsReconcile := false
 		for _, rc := range recons {
 			c := rc.call
