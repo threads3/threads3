@@ -22,7 +22,7 @@ import (
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 // migrations[v-1] upgrades a database from version v-1 to v. PostgreSQL
 // has no legacy databases: v1 is the full schema (equivalent to the
@@ -111,6 +111,9 @@ var migrations = [][]string{
 	},
 	{
 		`ALTER TABLE runs ADD COLUMN output_json JSONB`,
+	},
+	{
+		`ALTER TABLE graph_steps ADD COLUMN state_json JSONB`,
 	},
 }
 
@@ -679,11 +682,11 @@ func (t graphTx) InsertStep(ctx context.Context, rec *store.GraphStepRecord) err
 func (t graphTx) UpdateStep(ctx context.Context, rec *store.GraphStepRecord) error {
 	tag, err := t.q.Exec(ctx,
 		`UPDATE graph_steps SET status=$1, call_id=$2, child_run_id=$3, output_json=$4,
-		 error=$5, finished_at=$6
+		 error=$5, finished_at=$6, state_json=$10
 		 WHERE scope=$7 AND run_id=$8 AND step_key=$9`,
 		rec.Status, rec.CallID, rec.ChildRunID, jstrOrNil(rec.Output),
 		rec.Error, rec.FinishedAt,
-		rec.Scope, rec.RunID, rec.StepKey)
+		rec.Scope, rec.RunID, rec.StepKey, jstrOrNil(rec.State))
 	if err != nil {
 		return err
 	}
@@ -695,26 +698,26 @@ func (t graphTx) UpdateStep(ctx context.Context, rec *store.GraphStepRecord) err
 
 func (t graphTx) GetStep(ctx context.Context, scope, runID, stepKey string) (store.GraphStepRecord, error) {
 	var r store.GraphStepRecord
-	var input, output *[]byte
+	var input, output, state *[]byte
 	err := t.q.QueryRow(ctx,
 		`SELECT node, iteration, branch, seq, status, call_id, child_run_id,
-		 input_json, output_json, error, started_at, finished_at
+		 input_json, output_json, error, started_at, finished_at, state_json
 		 FROM graph_steps WHERE scope=$1 AND run_id=$2 AND step_key=$3`,
 		scope, runID, stepKey).
 		Scan(&r.Node, &r.Iteration, &r.Branch, &r.Seq, &r.Status, &r.CallID,
-			&r.ChildRunID, &input, &output, &r.Error, &r.StartedAt, &r.FinishedAt)
+			&r.ChildRunID, &input, &output, &r.Error, &r.StartedAt, &r.FinishedAt, &state)
 	if err != nil {
 		return r, mapErr(err, "graph step")
 	}
 	r.Scope, r.RunID, r.StepKey = scope, runID, stepKey
-	r.Input, r.Output = ptrJSON(input), ptrJSON(output)
+	r.Input, r.Output, r.State = ptrJSON(input), ptrJSON(output), ptrJSON(state)
 	return r, nil
 }
 
 func (t graphTx) ListSteps(ctx context.Context, scope, runID string) ([]store.GraphStepRecord, error) {
 	rows, err := t.q.Query(ctx,
 		`SELECT step_key, node, iteration, branch, seq, status, call_id,
-		 child_run_id, input_json, output_json, error, started_at, finished_at
+		 child_run_id, input_json, output_json, error, started_at, finished_at, state_json
 		 FROM graph_steps WHERE scope=$1 AND run_id=$2 ORDER BY seq`,
 		scope, runID)
 	if err != nil {
@@ -724,14 +727,14 @@ func (t graphTx) ListSteps(ctx context.Context, scope, runID string) ([]store.Gr
 	var out []store.GraphStepRecord
 	for rows.Next() {
 		var r store.GraphStepRecord
-		var input, output *[]byte
+		var input, output, state *[]byte
 		if err := rows.Scan(&r.StepKey, &r.Node, &r.Iteration, &r.Branch,
 			&r.Seq, &r.Status, &r.CallID, &r.ChildRunID, &input, &output,
-			&r.Error, &r.StartedAt, &r.FinishedAt); err != nil {
+			&r.Error, &r.StartedAt, &r.FinishedAt, &state); err != nil {
 			return nil, err
 		}
 		r.Scope, r.RunID = scope, runID
-		r.Input, r.Output = ptrJSON(input), ptrJSON(output)
+		r.Input, r.Output, r.State = ptrJSON(input), ptrJSON(output), ptrJSON(state)
 		out = append(out, r)
 	}
 	return out, rows.Err()

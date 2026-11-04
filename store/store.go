@@ -611,6 +611,9 @@ type GraphStepRecord struct {
 	ChildRunID string          `json:"child_run_id"`
 	Input      json.RawMessage `json:"input"`
 	Output     json.RawMessage `json:"output"`
+	// State is the graph state after the step committed (time travel,
+	// design 21 T1); nil when not recorded (older runs, oversized states).
+	State      json.RawMessage `json:"state,omitempty"`
 	Error      string          `json:"error"`
 	StartedAt  time.Time       `json:"started_at"`
 	FinishedAt *time.Time      `json:"finished_at,omitempty"`

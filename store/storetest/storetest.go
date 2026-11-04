@@ -726,6 +726,7 @@ func testGraph(t *testing.T, s store.Store) {
 		}
 		step.Status = store.GraphStepSucceeded
 		step.Output = json.RawMessage(`"done"`)
+		step.State = json.RawMessage(`{"answer":"done","n":2}`)
 		fin := now
 		step.FinishedAt = &fin
 		return tx.Graph().UpdateStep(ctx, &step)
@@ -746,6 +747,17 @@ func testGraph(t *testing.T, s store.Store) {
 		}
 		if string(steps[0].Output) != `"done"` {
 			return fmt.Errorf("output not persisted: %s", steps[0].Output)
+		}
+		// state snapshot (time travel): round-trips, absent until set
+		var st map[string]any
+		if json.Unmarshal(steps[0].State, &st) != nil || st["answer"] != "done" || st["n"] != float64(2) {
+			return fmt.Errorf("state not persisted: %s", steps[0].State)
+		}
+		if steps[1].State != nil {
+			return fmt.Errorf("unset state read back as %s", steps[1].State)
+		}
+		if one, gerr := tx.Graph().GetStep(ctx, "s", "r1", "a#1"); gerr != nil || len(one.State) == 0 {
+			return fmt.Errorf("GetStep state: %s %v", one.State, gerr)
 		}
 		_, gerr = tx.Graph().GetStep(ctx, "s", "r1", "nope")
 		if schema.CodeOf(gerr) != schema.CodeNotFound {

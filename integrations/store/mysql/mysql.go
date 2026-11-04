@@ -34,7 +34,7 @@ import (
 
 // SchemaVersion is the current store schema version (equivalent to the
 // SQLite adapter's v6 / Postgres v4).
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 const tableOpts = ` ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`
 
@@ -320,6 +320,21 @@ func (s *Store) migrate(ctx context.Context) error {
 	for _, stmt := range schemaDDL {
 		if _, err := s.write.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("mysql schema: %w", err)
+		}
+	}
+	if version < 3 { // v3: graph_steps.state_json (time travel)
+		var n int
+		if err := s.write.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM information_schema.columns
+			 WHERE table_schema = DATABASE() AND table_name = 'graph_steps'
+			   AND column_name = 'state_json'`).Scan(&n); err != nil {
+			return fmt.Errorf("mysql schema: %w", err)
+		}
+		if n == 0 {
+			if _, err := s.write.ExecContext(ctx,
+				`ALTER TABLE graph_steps ADD COLUMN state_json LONGTEXT`); err != nil {
+				return fmt.Errorf("mysql schema: %w", err)
+			}
 		}
 	}
 	if version < 2 { // v2: runs.output_json
@@ -1013,10 +1028,10 @@ func (t graphTx) InsertStep(ctx context.Context, rec *store.GraphStepRecord) err
 func (t graphTx) UpdateStep(ctx context.Context, rec *store.GraphStepRecord) error {
 	res, err := t.q.ExecContext(ctx,
 		`UPDATE graph_steps SET status=?, call_id=?, child_run_id=?, output_json=?,
-		 error=?, finished_at=?
+		 error=?, finished_at=?, state_json=?
 		 WHERE scope=? AND run_id=? AND step_key=?`,
 		rec.Status, rec.CallID, rec.ChildRunID, jstrOrNil(rec.Output),
-		rec.Error, tstrPtr(rec.FinishedAt),
+		rec.Error, tstrPtr(rec.FinishedAt), jstrOrNil(rec.State),
 		rec.Scope, rec.RunID, rec.StepKey)
 	if err != nil {
 		return err
@@ -1029,29 +1044,29 @@ func (t graphTx) UpdateStep(ctx context.Context, rec *store.GraphStepRecord) err
 
 func (t graphTx) GetStep(ctx context.Context, scope, runID, stepKey string) (store.GraphStepRecord, error) {
 	var r store.GraphStepRecord
-	var input, output, finished sql.NullString
+	var input, output, finished, state sql.NullString
 	var started string
 	err := t.q.QueryRowContext(ctx,
 		`SELECT node, iteration, branch, seq, status, call_id, child_run_id,
-		 input_json, output_json, error, started_at, finished_at
+		 input_json, output_json, error, started_at, finished_at, state_json
 		 FROM graph_steps WHERE scope=? AND run_id=? AND step_key=?`,
 		scope, runID, stepKey).
 		Scan(&r.Node, &r.Iteration, &r.Branch, &r.Seq, &r.Status, &r.CallID,
-			&r.ChildRunID, &input, &output, &r.Error, &started, &finished)
+			&r.ChildRunID, &input, &output, &r.Error, &started, &finished, &state)
 	if err != nil {
 		return r, mapErr(err, "graph step")
 	}
 	r.Scope, r.RunID, r.StepKey = scope, runID, stepKey
 	r.StartedAt = ptime(started)
 	r.FinishedAt = ptimePtr(finished)
-	r.Input, r.Output = nullJSON(input), nullJSON(output)
+	r.Input, r.Output, r.State = nullJSON(input), nullJSON(output), nullJSON(state)
 	return r, nil
 }
 
 func (t graphTx) ListSteps(ctx context.Context, scope, runID string) ([]store.GraphStepRecord, error) {
 	rows, err := t.q.QueryContext(ctx,
 		`SELECT step_key, node, iteration, branch, seq, status, call_id,
-		 child_run_id, input_json, output_json, error, started_at, finished_at
+		 child_run_id, input_json, output_json, error, started_at, finished_at, state_json
 		 FROM graph_steps WHERE scope=? AND run_id=? ORDER BY seq`,
 		scope, runID)
 	if err != nil {
@@ -1061,17 +1076,17 @@ func (t graphTx) ListSteps(ctx context.Context, scope, runID string) ([]store.Gr
 	var out []store.GraphStepRecord
 	for rows.Next() {
 		var r store.GraphStepRecord
-		var input, output, finished sql.NullString
+		var input, output, finished, state sql.NullString
 		var started string
 		if err := rows.Scan(&r.StepKey, &r.Node, &r.Iteration, &r.Branch,
 			&r.Seq, &r.Status, &r.CallID, &r.ChildRunID, &input, &output,
-			&r.Error, &started, &finished); err != nil {
+			&r.Error, &started, &finished, &state); err != nil {
 			return nil, err
 		}
 		r.Scope, r.RunID = scope, runID
 		r.StartedAt = ptime(started)
 		r.FinishedAt = ptimePtr(finished)
-		r.Input, r.Output = nullJSON(input), nullJSON(output)
+		r.Input, r.Output, r.State = nullJSON(input), nullJSON(output), nullJSON(state)
 		out = append(out, r)
 	}
 	return out, rows.Err()
