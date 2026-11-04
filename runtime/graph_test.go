@@ -757,3 +757,111 @@ func TestGraphParallelMergeReducer(t *testing.T) {
 		t.Fatalf("merged facts = %v", facts)
 	}
 }
+
+func TestGraphForkFromStep(t *testing.T) {
+	// n1 sets a, then a conditional edge picks n2 or n3 which echo a.
+	echo := func(ctx context.Context, in map[string]json.RawMessage) (json.RawMessage, error) {
+		return in["a"], nil
+	}
+	g := graph.New("tt", "1").State("input", "").State("a", "").
+		State("out", "").
+		Compute("n1", "one", "a").
+		Compute("n2", "echo", "out").
+		Compute("n3", "echo", "out").
+		StartFrom("n1").OutputKey("out").Build()
+	n1 := g.Nodes["n1"]
+	n1.Next = []graph.Edge{
+		{To: "n2", When: &graph.Cond{Key: "a", Op: "eq", Value: jraw("1")}},
+		{To: "n3"},
+	}
+	g.Nodes["n1"] = n1
+
+	e := graphEngine(t, testStore(t), fake.New(fake.Config{}), regWith(t),
+		map[string]graph.Graph{"tt": g},
+		map[string]graph.Func{"one": setFn("1"), "echo": echo}, nil)
+	src := submitGraph(t, e, graphDef("tt"), "hi")
+	mustTerminal(t, e, src.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), src.RunID)
+	if v.Record.Result != "1" {
+		t.Fatalf("source result = %q", v.Record.Result)
+	}
+	if len(v.Graph.Steps) != 2 {
+		t.Fatalf("source steps: %+v", v.Graph.Steps)
+	}
+	if len(v.Graph.Steps[0].State) == 0 {
+		t.Fatal("step snapshot missing")
+	}
+
+	// Fork after n1 with a patched so the edge routes to n3.
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: graphDef("tt"), Input: runtime.TextInput("forked"),
+		Fork: &runtime.ForkFrom{RunID: src.RunID, GraphStep: "n1#1",
+			StatePatch: map[string]json.RawMessage{"a": jraw("patched")}}})
+	if err != nil {
+		t.Fatalf("fork submit: %v", err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	fv, _ := e.Get(context.Background(), ref.RunID)
+	if fv.Record.Result != "patched" {
+		t.Fatalf("fork result = %q", fv.Record.Result)
+	}
+	// n3 ran exactly once; n1 did not re-run.
+	if len(fv.Graph.Steps) != 1 || fv.Graph.Steps[0].Node != "n3" {
+		t.Fatalf("fork steps: %+v", fv.Graph.Steps)
+	}
+	if string(stateVal(t, fv, "a")) != `"patched"` {
+		t.Fatalf("fork state a = %s", stateVal(t, fv, "a"))
+	}
+	// history.edited lists the patched keys and the source step.
+	evs, _ := e.ReadEvents(context.Background(), ref.RunID, 0, 100)
+	var edited map[string]any
+	for _, ev := range evs {
+		if ev.Type == schema.EventHistoryEdited {
+			json.Unmarshal(ev.Data, &edited)
+		}
+	}
+	if edited["step_key"] != "n1#1" || edited["source_run_id"] != src.RunID {
+		t.Fatalf("history.edited = %v", edited)
+	}
+	// The source run is unchanged.
+	sv, _ := e.Get(context.Background(), src.RunID)
+	if sv.Record.Result != "1" || len(sv.Graph.Steps) != 2 {
+		t.Fatalf("source mutated: %+v", sv.Graph.Steps)
+	}
+}
+
+func TestGraphForkFromStepRejects(t *testing.T) {
+	g := graph.New("tt2", "1").State("input", "").State("a", "").
+		Compute("n1", "one", "a").StartFrom("n1").OutputKey("a").Build()
+	g2 := graph.New("other", "1").State("input", "").
+		Compute("x", "one", "input").StartFrom("x").OutputKey("input").Build()
+	e := graphEngine(t, testStore(t), fake.New(fake.Config{
+		Steps: []fake.Step{{Message: textMsg("agent-answer")}}}), regWith(t),
+		map[string]graph.Graph{"tt2": g, "other": g2},
+		map[string]graph.Func{"one": setFn("1")}, nil)
+	src := submitGraph(t, e, graphDef("tt2"), "hi")
+	mustTerminal(t, e, src.RunID, store.RunSucceeded)
+
+	// Unknown step.
+	if _, err := e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: graphDef("tt2"), Input: runtime.TextInput("x"),
+		Fork: &runtime.ForkFrom{RunID: src.RunID, GraphStep: "nope#1"}}); schema.CodeOf(err) != schema.CodeInvalidInput {
+		t.Fatalf("unknown step err = %v", err)
+	}
+	// A non-graph source run.
+	ag := submitGraph(t, e, autoDef(), "hi")
+	mustTerminal(t, e, ag.RunID, store.RunSucceeded)
+	if _, err := e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: graphDef("tt2"), Input: runtime.TextInput("x"),
+		Fork: &runtime.ForkFrom{RunID: ag.RunID, GraphStep: "n1#1"}}); schema.CodeOf(err) != schema.CodeInvalidInput {
+		t.Fatalf("non-graph source err = %v", err)
+	}
+	// A different graph on the fork.
+	def := graphDef("tt2")
+	def.Graph = "other"
+	if _, err := e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: def, Input: runtime.TextInput("x"),
+		Fork: &runtime.ForkFrom{RunID: src.RunID, GraphStep: "n1#1"}}); schema.CodeOf(err) != schema.CodeInvalidInput {
+		t.Fatalf("mismatched graph err = %v", err)
+	}
+}
