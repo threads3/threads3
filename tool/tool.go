@@ -86,9 +86,11 @@ type StartWaiter interface {
 type Call struct {
 	// Scope is the tenant partition the call's run belongs to; used by
 	// tools that must authorize against scope-scoped state.
-	Scope          string
-	RunID          string
-	TaskID         string
+	Scope  string
+	RunID  string
+	TaskID string
+	// Agent is the run's definition name (namespacing per-agent data).
+	Agent          string `json:"agent,omitempty"`
 	CallID         string
 	AttemptID      string
 	IdempotencyKey string
@@ -109,6 +111,11 @@ type Call struct {
 	// The runtime persists each emitted event in its own transaction; may
 	// be nil.
 	Emit func(eventType string, data any)
+	// Custom optionally streams a live progress event to watchers (design
+	// 21 T5): event "custom" {call_id, name, value}, never persisted and not
+	// part of the model context; the engine drops events above 20/s or
+	// 16 KiB. May be nil.
+	Custom func(name string, value any) `json:"-"`
 	// Procs launches background processes (bash run_in_background); nil
 	// when the engine has no process manager.
 	Procs ProcessStarter `json:"-"`

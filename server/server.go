@@ -148,6 +148,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/agents", s.listAgents)
 	mux.HandleFunc("GET /v1/usage", s.getUsage)
 	mux.HandleFunc("GET /v1/runs/{id}/events", s.getEvents)
+	mux.HandleFunc("GET /v1/runs/{id}/agui", s.getAGUI)
+	mux.HandleFunc("POST /v1/agui/{agent}", s.postAGUI)
 	mux.HandleFunc("GET /v1/runs/{id}/model-io", s.listModelIO)
 	mux.HandleFunc("GET /v1/runs/{id}/model-io/{xid}", s.getModelIO)
 	mux.HandleFunc("POST /v1/runs/{id}/inputs", s.postRunInput)
@@ -392,6 +394,11 @@ func (s *srv) postRun(w http.ResponseWriter, r *http.Request) {
 		Input       blocks            `json:"input"`
 		Environment string            `json:"environment,omitempty"`
 		Inputs      map[string]string `json:"inputs"`
+		// MultitaskStrategy: reject (default) | enqueue | steer | interrupt | rollback
+		MultitaskStrategy string `json:"multitask_strategy,omitempty"`
+		// Fork starts a new task from a run's history before a user message
+		// (optionally with edits, interrupting an active source); no task_id.
+		Fork *runtime.ForkFrom `json:"fork,omitempty"`
 	}
 	if !s.decode(w, r, &body) {
 		return
@@ -437,6 +444,8 @@ func (s *srv) postRun(w http.ResponseWriter, r *http.Request) {
 		TaskID:     body.TaskID,
 		Definition: def,
 		Input:      body.Input,
+		Multitask:  body.MultitaskStrategy,
+		Fork:       body.Fork,
 	})
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -519,6 +528,25 @@ func (s *srv) serveSSE(w http.ResponseWriter, r *http.Request, after int64) {
 	rc.Flush()
 	ping := time.NewTicker(s.cfg.PingInterval)
 	defer ping.Stop()
+	// ?types=message,tool,custom keeps events whose type equals or starts
+	// with one of the prefixes (run.finished always passes: it ends the stream)
+	var types []string
+	for _, t := range strings.Split(r.URL.Query().Get("types"), ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			types = append(types, t)
+		}
+	}
+	keep := func(typ string) bool {
+		if len(types) == 0 || typ == schema.EventRunFinished {
+			return true
+		}
+		for _, t := range types {
+			if typ == t || strings.HasPrefix(typ, t+".") {
+				return true
+			}
+		}
+		return false
+	}
 	for {
 		select {
 		case <-r.Context().Done():
@@ -529,6 +557,9 @@ func (s *srv) serveSSE(w http.ResponseWriter, r *http.Request, after int64) {
 		case ev, ok := <-ch:
 			if !ok {
 				return
+			}
+			if !keep(ev.Type) {
+				continue
 			}
 			if !ev.Provisional && ev.Seq > 0 {
 				fmt.Fprintf(w, "id: %d\n", ev.Seq)

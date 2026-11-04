@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/hooks"
@@ -28,6 +30,31 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 	}
 	if req.Fork != nil && req.TaskID != "" {
 		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "submit: a fork starts a new task")
+	}
+	if f := req.Fork; f != nil && f.Interrupt {
+		// fork from a run still working: stop it first
+		var active bool
+		_ = e.readTx(ctx, func(tx store.Tx) error {
+			r, err := tx.Runs().Get(ctx, scope, f.RunID)
+			active = err == nil && !store.TerminalRun(r.Status)
+			return err
+		})
+		if active {
+			if err := e.Cancel(ctx, f.RunID); err != nil {
+				return RunRef{}, err
+			}
+			wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			_, err := e.WaitTerminal(wctx, f.RunID)
+			cancel()
+			if err != nil {
+				return RunRef{}, schema.Errorf(schema.CodeStateConflict, "fork: the source run did not stop in time")
+			}
+		}
+	}
+	if req.Multitask != "" && req.Multitask != MultitaskReject {
+		if ref, handled, err := e.submitMultitask(ctx, req); handled || err != nil {
+			return ref, err
+		}
 	}
 	requestID := req.RequestID
 	if requestID == "" {
@@ -58,8 +85,8 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 		if _, err := tx.Tasks().Ensure(ctx, scope, taskID); err != nil {
 			return err
 		}
-		run, err := e.createRunTx(ctx, tx, scope, taskID, req.Definition, req.Input,
-			req.ParentRunID, req.ParentCallID, req.Fork)
+		run, err := e.createRunTxFrom(ctx, tx, scope, taskID, req.Definition, req.Input,
+			req.ParentRunID, req.ParentCallID, req.Fork, req.continueFrom)
 		if err != nil {
 			return err
 		}
@@ -88,6 +115,12 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 // text blocks so they persist with the messages and reproduce on every
 // subsequent model call.
 func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID string, def agent.Definition, input []schema.Block, parentRunID, parentCallID string, fork *ForkFrom) (store.RunRecord, error) {
+	return e.createRunTxFrom(ctx, tx, scope, taskID, def, input, parentRunID, parentCallID, fork, "")
+}
+
+// createRunTxFrom is createRunTx continuing from a chosen terminal run of
+// the task (rollback) instead of its latest; "-" starts without context.
+func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID string, def agent.Definition, input []schema.Block, parentRunID, parentCallID string, fork *ForkFrom, continueFrom string) (store.RunRecord, error) {
 	if _, err := e.checkWorkdir(def.Workdir); err != nil {
 		return store.RunRecord{}, err
 	}
@@ -131,6 +164,25 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 		var err error
 		if carry, err = e.forkPrefix(ctx, tx, scope, *fork); err != nil {
 			return run, err
+		}
+	} else if continueFrom != "" {
+		// rollback: the latest run must be terminal (no active run), the
+		// context comes from the chosen earlier run (or none)
+		if latest, ok, err := tx.Runs().LatestByTask(ctx, scope, taskID); err != nil {
+			return run, err
+		} else if ok && !store.TerminalRun(latest.Status) {
+			return run, schema.Errorf(schema.CodeTaskBusy, "task %s has an active run", taskID)
+		}
+		if continueFrom != "-" {
+			prev, err := tx.Runs().Get(ctx, scope, continueFrom)
+			if err != nil {
+				return run, err
+			}
+			if prev.TaskID != taskID || !store.TerminalRun(prev.Status) {
+				return run, schema.Errorf(schema.CodeInvalidInput, "rollback target is not a finished run of the task")
+			}
+			run.PreviousRunID = prev.ID
+			prevStart = prev.ContextStartSeq
 		}
 	} else if prev, ok, err := tx.Runs().LatestByTask(ctx, scope, taskID); err != nil {
 		return run, err
@@ -1184,7 +1236,54 @@ func (e *Engine) forkPrefix(ctx context.Context, tx store.Tx, scope string, f Fo
 	if !hasContent {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "fork: the message at seq %d is not a user message with text or an image", f.BeforeSeq)
 	}
+	if err := applyForkEdits(out, f.Edits); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+// applyForkEdits rewrites copied messages in place (they are fresh copies;
+// the source run's records are untouched).
+func applyForkEdits(msgs []store.MessageRecord, edits []ForkEdit) error {
+	if len(edits) > 50 {
+		return schema.Errorf(schema.CodeInvalidInput, "fork: at most 50 edits")
+	}
+	for _, ed := range edits {
+		if len(ed.Text) > 256<<10 {
+			return schema.Errorf(schema.CodeInvalidInput, "fork: edit text too long")
+		}
+		i := slices.IndexFunc(msgs, func(m store.MessageRecord) bool { return m.Seq == ed.Seq })
+		if i < 0 {
+			return schema.Errorf(schema.CodeInvalidInput, "fork: no copied message at seq %d", ed.Seq)
+		}
+		content := slices.Clone(msgs[i].Message.Content)
+		done := false
+		for j, b := range content {
+			switch {
+			case ed.CallID != "" && b.Type == schema.BlockToolResult && b.ToolCallID == ed.CallID:
+				b.Content = []schema.Block{{Type: schema.BlockText, Text: ed.Text}}
+				b.IsError = false
+				content[j], done = b, true
+			case ed.CallID == "" && b.Type == schema.BlockText && !done:
+				b.Text = ed.Text
+				content[j], done = b, true
+			}
+			if done {
+				break
+			}
+		}
+		if !done {
+			if ed.CallID != "" {
+				return schema.Errorf(schema.CodeInvalidInput, "fork: no tool result %s at seq %d", ed.CallID, ed.Seq)
+			}
+			if msgs[i].Message.Role == schema.RoleUser && slices.ContainsFunc(content, func(b schema.Block) bool { return b.Type == schema.BlockToolResult }) {
+				return schema.Errorf(schema.CodeInvalidInput, "fork: seq %d holds tool results — edit one by call_id", ed.Seq)
+			}
+			content = append(content, schema.Block{Type: schema.BlockText, Text: ed.Text})
+		}
+		msgs[i].Message.Content = content
+	}
+	return nil
 }
 
 // AppendExchange records a user input and a fixed assistant reply as a

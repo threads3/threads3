@@ -71,6 +71,51 @@ type Manager struct {
 
 	mu    sync.Mutex
 	trigs map[string]Trigger
+	// load/save replace the file at path (SetStorage: e.g. a platform's
+	// shared document store, so several instances see one registry).
+	load func() ([]byte, error)
+	save func([]byte) error
+}
+
+// SetStorage moves the registry to load/save (instead of the file at path)
+// and loads it from there.
+func (m *Manager) SetStorage(load func() ([]byte, error), save func([]byte) error) error {
+	m.mu.Lock()
+	m.load, m.save = load, save
+	m.mu.Unlock()
+	return m.Reload()
+}
+
+// Reload re-reads the registry (another instance changed it). Schedule
+// state recorded only here since the last save is replaced by the stored one.
+func (m *Manager) Reload() error {
+	m.mu.Lock()
+	load := m.load
+	m.mu.Unlock()
+	var b []byte
+	var err error
+	if load != nil {
+		b, err = load()
+	} else if b, err = os.ReadFile(m.path); os.IsNotExist(err) {
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	trigs := map[string]Trigger{}
+	if len(b) > 0 {
+		var list []Trigger
+		if err := json.Unmarshal(b, &list); err != nil {
+			return fmt.Errorf("triggers registry: %w", err)
+		}
+		for _, t := range list {
+			trigs[t.ID] = t
+		}
+	}
+	m.mu.Lock()
+	m.trigs = trigs
+	m.mu.Unlock()
+	return nil
 }
 
 // Open loads the registry at path. agents are the definitions triggers
@@ -118,6 +163,9 @@ func (m *Manager) saveLocked() error {
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 	b, _ := json.MarshalIndent(list, "", "  ")
+	if m.save != nil {
+		return m.save(b)
+	}
 	if err := os.MkdirAll(filepath.Dir(m.path), 0o700); err != nil {
 		return err
 	}

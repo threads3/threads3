@@ -272,6 +272,21 @@ type MetaTx interface {
 	NextEpoch(ctx context.Context) (int64, error)
 }
 
+// Liveness is implemented by stores that let several engines share one
+// database (design 20, multi-instance): each engine incarnation (epoch)
+// heartbeats; a run owned by an epoch whose heartbeat expired is recovered
+// by any live engine. Single-coordinator stores (SQLite) do not implement it.
+type Liveness interface {
+	// Heartbeat records that epoch is alive until the given time.
+	Heartbeat(ctx context.Context, epoch int64, until time.Time) error
+	// DeadEpochs lists epochs whose heartbeat expired before now.
+	DeadEpochs(ctx context.Context, now time.Time) ([]int64, error)
+	// LiveEpochs lists epochs whose heartbeat has not expired.
+	LiveEpochs(ctx context.Context, now time.Time) ([]int64, error)
+	// Forget drops an epoch's heartbeat (its runs were recovered, or it closed).
+	Forget(ctx context.Context, epoch int64) error
+}
+
 // TaskTx manages tasks.
 type TaskTx interface {
 	// Get loads a task; absent tasks yield schema.CodeNotFound.

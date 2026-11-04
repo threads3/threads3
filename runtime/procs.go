@@ -438,7 +438,11 @@ func (m *procManager) shutdown() {
 // every lease whose run is non-terminal and owned by an old epoch, prove
 // ownership (kill(pid,0) + matching ps lstart) and kill the group, else
 // mark lost. We never kill a process we cannot prove is ours.
-func (m *procManager) recoverLeases(ctx context.Context) {
+func (m *procManager) recoverLeases(ctx context.Context) { m.recoverLeasesExcept(ctx, nil) }
+
+// recoverLeasesExcept is recoverLeases leaving alone the leases of runs
+// owned by other live engines (multi-instance).
+func (m *procManager) recoverLeasesExcept(ctx context.Context, live []int64) {
 	var stale []store.ResourceRecord
 	_ = m.e.readTx(ctx, func(tx store.Tx) error {
 		recs, err := tx.Resources().ListByStatus(ctx, "",
@@ -449,8 +453,8 @@ func (m *procManager) recoverLeases(ctx context.Context) {
 		for _, rec := range recs {
 			run, err := tx.Runs().Get(ctx, rec.Scope, rec.RunID)
 			if err != nil || store.TerminalRun(run.Status) ||
-				run.OwnerEpoch == m.e.epoch {
-				continue // terminal run, or owned by this live engine
+				run.OwnerEpoch == m.e.epoch || ownedByLive(run, live) {
+				continue // terminal run, or owned by a live engine
 			}
 			stale = append(stale, rec)
 		}

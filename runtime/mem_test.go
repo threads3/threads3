@@ -274,3 +274,65 @@ func TestMemoryCrossTask(t *testing.T) {
 		t.Fatal("memory from another task not injected")
 	}
 }
+
+// Agent-private memories (design 21 T3): kind=agent belongs to the writing
+// agent; other agents neither find, delete nor get them injected.
+func TestAgentPrivateMemory(t *testing.T) {
+	st := testStore(t)
+	write := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("w1", "memory_write", json.RawMessage(`{"content":"客户偏好邮件联系","kind":"agent"}`))},
+		{Message: textMsg("ok")},
+	}})
+	e := memEngine(t, st, write)
+	defA := memDef()
+	defA.Name = "agent-a"
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: defA, Input: runtime.TextInput("remember")})
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	all, _ := memory.NewProjectStore(st, "local").List(context.Background(), "")
+	if len(all) != 1 || all[0].Kind != "agent:agent-a" {
+		t.Fatalf("stored: %+v", all)
+	}
+	id := all[0].ID
+
+	search := func(name string) string {
+		fm := fake.New(fake.Config{Steps: []fake.Step{
+			{Message: toolMsg("s1", "memory_search", json.RawMessage(`{"query":"邮件联系"}`))},
+			{Message: toolMsg("d1", "memory_delete", json.RawMessage(`{"id":"`+id+`"}`))},
+			{Message: textMsg("done")},
+		}})
+		e2 := memEngine(t, st, fm)
+		def := memDef()
+		def.Name = name
+		r, _ := e2.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("q")})
+		mustTerminal(t, e2, r.RunID, store.RunSucceeded)
+		v, _ := e2.Get(context.Background(), r.RunID)
+		var b strings.Builder
+		for _, c := range v.Calls {
+			if c.Result != nil {
+				for _, x := range c.Result.Content {
+					b.WriteString(c.Name + ":" + x.Text + "\n")
+				}
+			}
+		}
+		// the startup <memories> block
+		for _, m := range viewMessages(v) {
+			for _, x := range m.Content {
+				if strings.HasPrefix(x.Text, "<memories>") {
+					b.WriteString("block:" + x.Text + "\n")
+				}
+			}
+		}
+		return b.String()
+	}
+	other := search("agent-b")
+	if strings.Contains(other, "邮件联系") || !strings.Contains(other, "not found") {
+		t.Fatalf("agent-b saw or deleted agent-a's memory:\n%s", other)
+	}
+	if left, _ := memory.NewProjectStore(st, "local").List(context.Background(), ""); len(left) != 1 {
+		t.Fatal("agent-b deleted agent-a's memory")
+	}
+	own := search("agent-a")
+	if !strings.Contains(own, "memory_search:") || !strings.Contains(own, "邮件联系") {
+		t.Fatalf("agent-a lost its memory:\n%s", own)
+	}
+}

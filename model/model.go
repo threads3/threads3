@@ -25,6 +25,9 @@ type Capabilities struct {
 	Images        bool `json:"images"`
 	MaxContext    int  `json:"max_context"`
 	MaxOutput     int  `json:"max_output"`
+	// StructuredOutput: the provider constrains a reply to a JSON Schema
+	// (Request.ResponseFormat) — LangChain's ProviderStrategy.
+	StructuredOutput bool `json:"structured_output,omitempty"`
 }
 
 // Model is a streaming conversational model.
@@ -59,6 +62,15 @@ type Request struct {
 	// Options carries provider-specific settings. Keys are namespaced,
 	// e.g. "anthropic.metadata".
 	Options map[string]json.RawMessage
+	// ResponseFormat asks a StructuredOutput model for a reply that is JSON
+	// matching Schema (nil: free text).
+	ResponseFormat *ResponseFormat
+}
+
+// ResponseFormat is a JSON-schema-constrained reply.
+type ResponseFormat struct {
+	Name   string
+	Schema json.RawMessage
 }
 
 // Stream event types.

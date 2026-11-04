@@ -103,6 +103,10 @@ func (e *Engine) Watch(ctx context.Context, runID string, afterSeq int64) (<-cha
 	// deduplicated by seq through replayTail.
 	e.subsMu.Lock()
 	e.subs[runID] = append(e.subs[runID], s)
+	if e.subScope == nil {
+		e.subScope = map[string]string{}
+	}
+	e.subScope[runID] = scope
 	evs, err := e.store.ReadEvents(ctx, store.EventQuery{Scope: scope, RunID: runID, AfterSeq: afterSeq})
 	if err != nil {
 		e.removeSubLocked(runID, s)
@@ -147,6 +151,7 @@ func (e *Engine) removeSubLocked(runID string, s *subscription) {
 	}
 	if len(e.subs[runID]) == 0 {
 		delete(e.subs, runID)
+		delete(e.subScope, runID)
 	}
 }
 

@@ -248,6 +248,9 @@ CREATE TABLE IF NOT EXISTS blob_refs (
 // Store is a PostgreSQL-backed store.Store.
 type Store struct {
 	pool *pgxpool.Pool
+	// liveMu guards the lazy engine_epochs DDL (liveness.go)
+	liveMu  sync.Mutex
+	liveDDL bool
 }
 
 var _ store.Store = (*Store)(nil)

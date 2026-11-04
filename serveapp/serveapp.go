@@ -51,7 +51,10 @@ type Env struct {
 	// ("" for file backends). Consumers should read the DSN from
 	// os.Getenv(DSNEnv) — the value is never stored on Env itself.
 	DSNEnv string
-	Model  model.Model
+	// MultiInstance: --multi-instance (several instances share the
+	// PostgreSQL store; hosts must not take single-instance locks).
+	MultiInstance bool
+	Model         model.Model
 	// Models is the model catalog (the default model first).
 	Models []ModelInfo
 	// Client holds the engine (Client.Engine) and, through
@@ -265,6 +268,7 @@ func MainWith(args []string, opts Options) error {
 	baseURL := fs.String("base-url", "", "api base url (OPENAI_BASE_URL)")
 	openaiAPI := fs.String("openai-api", "", "openai wire api: chat|responses (THREADS3_OPENAI_API; default responses for api.openai.com, chat for custom base urls)")
 	storeKind := fs.String("store", "sqlite", "state store: sqlite|postgres|mysql (prototype)")
+	multi := fs.Bool("multi-instance", false, "with --store postgres: several instances share the store and execute runs together (design 20)")
 	dsnEnv := fs.String("dsn-env", "THREADS3_DATABASE_URL", "env var holding the Postgres/MySQL DSN (never logged)")
 	a2aOn := fs.Bool("a2a", false, "expose the coding agent over A2A (JSON-RPC at /a2a/v1, card at /.well-known/agent-card.json)")
 	catalogPath := fs.String("model-catalog", "", "JSON file listing extra models [{name,provider,model,label}] (keys come from env)")
@@ -330,6 +334,9 @@ func MainWith(args []string, opts Options) error {
 		SandboxRoots: presets.SandboxRoots(), Remote: hub,
 	}
 	var storeDesc string
+	if *multi && *storeKind != "postgres" {
+		return fmt.Errorf("--multi-instance requires --store postgres")
+	}
 	switch *storeKind {
 	case "postgres":
 		dsn := os.Getenv(*dsnEnv)
@@ -339,6 +346,13 @@ func MainWith(args []string, opts Options) error {
 		pgs, err := postgres.Open(context.Background(), dsn)
 		if err != nil {
 			return err
+		}
+		if *multi {
+			// several engines share the store: per-epoch heartbeats
+			// instead of the single-coordinator lock (design 20)
+			lcfg.Store, lcfg.MultiInstance = pgs, true
+			storeDesc = "postgres" // hosts compare it; multi-instance is Env.MultiInstance
+			break
 		}
 		// The advisory lock is the multi-process coordinator guard: the
 		// engine shuts down when `lost` closes.
@@ -412,7 +426,7 @@ func MainWith(args []string, opts Options) error {
 	}
 	env := &Env{
 		Workspace: ws, StateDir: sd, Addr: *addr,
-		ModelLabel: modelLabel, Store: storeDesc, DSNEnv: *dsnEnv,
+		ModelLabel: modelLabel, Store: storeDesc, DSNEnv: *dsnEnv, MultiInstance: *multi,
 		Model: mdl, Models: catalog, Client: cli, Triggers: trig,
 		Log: slog.Default(), A2A: *a2aOn, PublicURL: *publicURL,
 		Server: &server.Config{

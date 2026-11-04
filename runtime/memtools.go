@@ -19,14 +19,14 @@ func newMemoryWriteTool(st memory.Store) tool.Tool {
 		Name: "memory_write", Version: "1", Effect: tool.EffectWorkspaceWrite,
 		Description: "Save a durable note for later sessions. kind=project " +
 			"is shared by runs in this workspace; kind=user applies across " +
-			"projects. Only write when the user asks to remember something " +
+			"projects; kind=agent is private to this agent. Only write when the user asks to remember something " +
 			"or a stable preference/constraint appears. Never store " +
 			"secrets or sensitive data.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"content":{"type":"string","maxLength":2048},
-				"kind":{"type":"string","enum":["project","user"]}
+				"kind":{"type":"string","enum":["project","user","agent"]}
 			},
 			"required":["content","kind"],
 			"additionalProperties":false
@@ -38,6 +38,12 @@ func newMemoryWriteTool(st memory.Store) tool.Tool {
 		}
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
+		}
+		if a.Kind == "agent" {
+			if c.Agent == "" {
+				return tool.TextResult("memory write: this run has no agent name for kind=agent", true), nil
+			}
+			a.Kind = memory.AgentKind(c.Agent)
 		}
 		entry, err := st.Add(ctx, memory.Entry{
 			Kind: a.Kind, Content: a.Content, Source: c.RunID,
@@ -79,9 +85,14 @@ func newMemorySearchTool(st memory.Store) tool.Tool {
 		if a.Limit <= 0 {
 			a.Limit = 10
 		}
-		entries, err := st.Search(ctx, a.Query, a.Limit)
+		// other agents' namespaces are never visible: over-fetch, then filter
+		entries, err := st.Search(ctx, a.Query, a.Limit*4)
 		if err != nil {
 			return tool.TextResult("memory search: "+err.Error(), true), nil
+		}
+		entries = visibleMemories(entries, c.Agent)
+		if len(entries) > a.Limit {
+			entries = entries[:a.Limit]
 		}
 		if len(entries) == 0 {
 			return tool.TextResult("no memories matched", false), nil
@@ -112,6 +123,15 @@ func newMemoryDeleteTool(st memory.Store) tool.Tool {
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
 		}
+		// another agent's namespace is not this run's to delete (same
+		// answer as an unknown id: no oracle)
+		if all, err := st.List(ctx, ""); err == nil {
+			for _, m := range all {
+				if m.ID == a.ID && memory.IsAgentKind(m.Kind) && m.Kind != memory.AgentKind(c.Agent) {
+					return tool.TextResult("memory delete: memory "+a.ID+" not found", true), nil
+				}
+			}
+		}
 		if err := st.Delete(ctx, a.ID); err != nil {
 			return tool.TextResult("memory delete: "+err.Error(), true), nil
 		}
@@ -122,7 +142,19 @@ func newMemoryDeleteTool(st memory.Store) tool.Tool {
 // memoryBlock renders the <memories> block seeded after instructions on
 // a task's first run: up to 20 recent entries per kind bounded by ~4k
 // estimated tokens.
-func memoryBlock(ctx context.Context, st memory.Store) (string, error) {
+// visibleMemories drops entries of other agents' namespaces.
+func visibleMemories(es []memory.Entry, agentName string) []memory.Entry {
+	out := es[:0:0]
+	for _, m := range es {
+		if memory.IsAgentKind(m.Kind) && m.Kind != memory.AgentKind(agentName) {
+			continue
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func memoryBlock(ctx context.Context, st memory.Store, agentName ...string) (string, error) {
 	if st == nil {
 		return "", nil
 	}
@@ -142,6 +174,14 @@ func memoryBlock(ctx context.Context, st memory.Store) (string, error) {
 		user = user[:20]
 	}
 	entries = append(project, user...)
+	if len(agentName) > 0 && agentName[0] != "" {
+		if own, err := st.List(ctx, memory.AgentKind(agentName[0])); err == nil {
+			if len(own) > 20 {
+				own = own[:20]
+			}
+			entries = append(own, entries...)
+		}
+	}
 	if len(entries) == 0 {
 		return "", nil
 	}

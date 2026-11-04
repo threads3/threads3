@@ -42,7 +42,16 @@ func (e *Engine) worker(scope, runID string) {
 
 	ctx, cancel := context.WithCancel(e.ctx)
 	e.registerWork(runID, cancel)
+	e.workMu.Lock()
+	if e.workScope == nil {
+		e.workScope = map[string]string{}
+	}
+	e.workScope[runID] = scope
+	e.workMu.Unlock()
 	defer func() {
+		e.workMu.Lock()
+		delete(e.workScope, runID)
+		e.workMu.Unlock()
 		e.unregisterWork(runID)
 		historyEdits.Delete(runID)
 		cancel()
@@ -609,6 +618,28 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		// fan out now: live views (tool.output) must not wait for the next state commit
 		e.publishRunEvents(call.Scope, call.RunID)
 	}
+	// live progress (design 21 T5): provisional, rate- and size-limited
+	var customMu sync.Mutex
+	var customWin time.Time
+	customN := 0
+	custom := func(name string, value any) {
+		b, err := json.Marshal(map[string]any{"call_id": call.CallID, "name": name, "value": value})
+		if err != nil || len(b) > 16<<10 || name == "" || len(name) > 64 {
+			return
+		}
+		customMu.Lock()
+		if now := time.Now(); now.Sub(customWin) >= time.Second {
+			customWin, customN = now, 0
+		}
+		customN++
+		over := customN > 20
+		customMu.Unlock()
+		if over {
+			return
+		}
+		e.publishEvent(&schema.Event{Scope: call.Scope, TaskID: taskID, RunID: call.RunID,
+			Type: schema.EventCustom, Provisional: true, Data: b})
+	}
 	workdir, werr := e.runWorkdir(def)
 	if werr != nil && def.Environment == "" {
 		return errResult("workdir unavailable: " + werr.Error()), store.CallFailed
@@ -653,6 +684,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		Scope:          scope,
 		RunID:          call.RunID,
 		TaskID:         taskID,
+		Agent:          def.Name,
 		Sandbox:        sb,
 		CallID:         call.CallID,
 		AttemptID:      call.CallID + "/" + strconv.Itoa(attempt),
@@ -660,6 +692,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		Input:          call.Input,
 		Workdir:        workdir,
 		Emit:           emit,
+		Custom:         custom,
 	}
 	if e.procs != nil {
 		tc.Procs = procStarter{mgr: e.procs, scope: scope, runID: call.RunID,
@@ -884,19 +917,29 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	defs = append(defs, middlewareToolDefs(mws, run.Definition.Policy.Mode == policy.ModePlan, toolNames)...)
 	// Structured output: offer the synthetic final-answer tool whose
 	// input schema is the declared output schema.
+	// (ProviderStrategy instead when the model constrains replies to a
+	// schema natively and the agent offers no other tool: the JSON text
+	// reply is accepted as the answer — see the text-only end below.)
+	var respFmt *model.ResponseFormat
 	if o := run.Definition.Output; o != nil {
-		defs = append(defs, model.ToolDef{
-			Name:        o.Name,
-			Description: firstNonEmpty(o.Description, "Call this exactly once with your final answer when you are done."),
-			InputSchema: o.Schema,
-		})
+		if len(defs) == 0 && m.Capabilities().StructuredOutput {
+			respFmt = &model.ResponseFormat{Name: o.Name, Schema: o.Schema}
+		} else {
+			defs = append(defs, model.ToolDef{
+				Name:        o.Name,
+				Description: firstNonEmpty(o.Description, "Call this exactly once with your final answer when you are done."),
+				InputSchema: o.Schema,
+			})
+		}
 	}
 	req := &model.Request{
 		System:          e.systemPrompt(run),
 		Tools:           defs,
 		MaxOutputTokens: run.Definition.MaxOutputTokens,
 		Thinking:        run.Definition.Thinking,
+		ResponseFormat:  respFmt,
 	}
+	applyProfiles(e.cfg.ModelProfiles, m, req)
 	if len(defs) == 0 {
 		// A definition listing no tools must not offer any; some
 		// models emit tool calls regardless unless told "none".
@@ -1409,6 +1452,15 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		case finalSeen:
 			// A valid final-answer call ends the run with the JSON as
 			// both Result (compact) and Output.
+			run.Output = outFinal
+			cur.Output = outFinal
+			outcome = stepExit
+			return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded,
+				string(outFinal), nil, &fx)
+		case idx == 0 && outName != "" && jsonAnswerValid(run.Definition.Output, lastText.String()) != nil:
+			// the reply itself is a valid JSON answer (ProviderStrategy, or
+			// a model that answered in text): no nudge turn needed
+			outFinal = jsonAnswerValid(run.Definition.Output, lastText.String())
 			run.Output = outFinal
 			cur.Output = outFinal
 			outcome = stepExit
@@ -1968,6 +2020,24 @@ func capabilityGap(m model.Model, req *model.Request, est int64) string {
 		return "context too small"
 	}
 	return ""
+}
+
+// jsonAnswerValid returns the canonical JSON of a text reply that is a
+// valid structured answer (a bare object, optionally in a ```json fence),
+// nil otherwise.
+func jsonAnswerValid(o *agent.OutputSpec, text string) json.RawMessage {
+	t := strings.TrimSpace(text)
+	if strings.HasPrefix(t, "```") {
+		t = strings.TrimPrefix(strings.TrimPrefix(t, "```json"), "```")
+		t = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "```"))
+	}
+	if !strings.HasPrefix(t, "{") || !json.Valid([]byte(t)) {
+		return nil
+	}
+	if validateOutput(o, json.RawMessage(t)) != nil {
+		return nil
+	}
+	return canonJSON(json.RawMessage(t))
 }
 
 // validateOutput checks a final-answer call's input against the
