@@ -239,6 +239,15 @@ type ForkFrom struct {
 	// T1, "fork with modified state"): a message's text, or one tool
 	// result's content. The source run is never modified.
 	Edits []ForkEdit `json:"edits,omitempty"`
+	// GraphStep forks a graph run's state instead of its messages
+	// (LangGraph update_state): the step_key of a succeeded root step
+	// whose state snapshot seeds the new run. The next node is derived
+	// from that step's outgoing edges; earlier nodes do not re-run.
+	// Requires the new definition to name the same graph.
+	GraphStep string `json:"graph_step,omitempty"`
+	// StatePatch merges into the snapshot before the fork continues,
+	// each key through the graph field's reducer (like a node write).
+	StatePatch map[string]json.RawMessage `json:"state_patch,omitempty"`
 	// Interrupt cancels the source run first when it is still active
 	// (otherwise an active source is a state_conflict).
 	Interrupt bool `json:"interrupt,omitempty"`

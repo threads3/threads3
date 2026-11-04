@@ -443,16 +443,19 @@ func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *grap
 		if len(out) == 0 {
 			out = step.Output // resolved externally (ProvideInput)
 		}
+		if err := foldNodeOutput(g, act.node, cp.State, out); err != nil {
+			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
+				errInfo(schema.CodeInternal, err.Error()), &fx)
+		}
 		step.Status = store.GraphStepSucceeded
 		step.Output = out
 		step.Error = ""
 		step.FinishedAt = &fin
+		// Per-step state snapshot for time-travel forks (design 21):
+		// oversized states commit without one and cannot be forked from.
+		step.State = graphStateSnapshot(cp.State)
 		if err := tx.Graph().UpdateStep(ctx, &step); err != nil {
 			return err
-		}
-		if err := foldNodeOutput(g, act.node, cp.State, out); err != nil {
-			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
-				errInfo(schema.CodeInternal, err.Error()), &fx)
 		}
 		// Fold model usage for model nodes into the run + manifest.
 		if oc.usage != nil {
@@ -511,6 +514,22 @@ func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *grap
 		*activity = since
 	}
 	return err
+}
+
+// graphStateSnapshotMax caps a step's stored state snapshot.
+const graphStateSnapshotMax = 256 << 10
+
+// graphStateSnapshot marshals the post-commit state for the step record;
+// nil when the state is empty or over the cap.
+func graphStateSnapshot(state map[string]json.RawMessage) json.RawMessage {
+	if len(state) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(state)
+	if err != nil || len(b) > graphStateSnapshotMax {
+		return nil
+	}
+	return b
 }
 
 // foldNodeOutput merges a node's output into state: regular nodes fold

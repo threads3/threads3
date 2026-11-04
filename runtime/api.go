@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/instructions"
 	"github.com/threads3/framework/internal/id"
@@ -162,8 +163,12 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 	var carry []store.MessageRecord // messages copied into the new run
 	if fork != nil {
 		var err error
-		if carry, err = e.forkPrefix(ctx, tx, scope, *fork); err != nil {
-			return run, err
+		// A graph-step fork seeds state, not messages; messages are
+		// still copied when BeforeSeq is also given.
+		if fork.GraphStep == "" || fork.BeforeSeq != 0 {
+			if carry, err = e.forkPrefix(ctx, tx, scope, *fork); err != nil {
+				return run, err
+			}
 		}
 	} else if continueFrom != "" {
 		// rollback: the latest run must be terminal (no active run), the
@@ -310,6 +315,11 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 	if def.Graph != "" {
 		if g, err := e.graphByName(def.Graph); err == nil {
 			graphDigest = g.Digest()
+		}
+	}
+	if fork != nil && fork.GraphStep != "" {
+		if err := e.forkGraphSeed(ctx, tx, scope, run, *fork); err != nil {
+			return run, err
 		}
 	}
 	e.appendEventTx(tx, &schema.Event{
@@ -1240,6 +1250,94 @@ func (e *Engine) forkPrefix(ctx context.Context, tx store.Tx, scope string, f Fo
 		return nil, err
 	}
 	return out, nil
+}
+
+// forkGraphSeed initializes the new run's checkpoint from a source graph
+// run's step snapshot (LangGraph update_state): the snapshot plus
+// StatePatch (each key folded through its reducer) becomes the state,
+// the step's outgoing edges pick the next node, and the source's visit
+// counts carry over so loop bounds keep working. The source run is never
+// modified; a history.edited event lists the patched keys.
+func (e *Engine) forkGraphSeed(ctx context.Context, tx store.Tx, scope string, run store.RunRecord, f ForkFrom) error {
+	src, err := tx.Runs().Get(ctx, scope, f.RunID)
+	if err != nil {
+		return err // not_found for other scopes
+	}
+	if !store.TerminalRun(src.Status) {
+		return schema.Errorf(schema.CodeStateConflict, "fork: run %s is still active", f.RunID)
+	}
+	if src.Definition.Graph == "" || run.Definition.Graph == "" {
+		return schema.Errorf(schema.CodeInvalidInput, "fork: graph_step needs graph runs on both sides")
+	}
+	g, err := e.graphByName(run.Definition.Graph)
+	if err != nil {
+		return err
+	}
+	if gs, err := e.graphByName(src.Definition.Graph); err != nil || gs.Digest() != g.Digest() {
+		return schema.Errorf(schema.CodeInvalidInput, "fork: the fork must use the source run's graph")
+	}
+	step, err := tx.Graph().GetStep(ctx, scope, src.ID, f.GraphStep)
+	if err != nil {
+		return schema.Errorf(schema.CodeInvalidInput, "fork: no graph step %q in run %s", f.GraphStep, f.RunID)
+	}
+	if step.Branch != "" || step.Status != store.GraphStepSucceeded {
+		return schema.Errorf(schema.CodeInvalidInput, "fork: step %q is not a finished root step", f.GraphStep)
+	}
+	if len(step.State) == 0 {
+		return schema.Errorf(schema.CodeInvalidInput, "fork: step %q has no state snapshot", f.GraphStep)
+	}
+	node, ok := g.Nodes[step.Node]
+	if !ok {
+		return schema.Errorf(schema.CodeInvalidInput, "fork: step %q references unknown node %q", f.GraphStep, step.Node)
+	}
+	state := map[string]json.RawMessage{}
+	if err := json.Unmarshal(step.State, &state); err != nil {
+		return schema.Errorf(schema.CodeInternal, "fork: corrupted state snapshot at %q", f.GraphStep)
+	}
+	keys := make([]string, 0, len(f.StatePatch))
+	for k, v := range f.StatePatch {
+		if err := graph.Apply(state, g.State[k], k, v); err != nil {
+			return schema.Errorf(schema.CodeInvalidInput, "fork: state patch on %q: %s", k, err)
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	next := ""
+	for _, e2 := range node.Next {
+		if e2.When == nil || e2.When.Eval(state) {
+			next = e2.To
+			break
+		}
+	}
+	if next == graph.END {
+		next = ""
+	}
+	visits := map[string]int{}
+	if srcCP, err := tx.Graph().GetCheckpoint(ctx, scope, src.ID); err == nil {
+		for k, v := range srcCP.Visits {
+			visits[k] = v
+		}
+	}
+	cp := store.GraphCheckpointRecord{
+		Scope: scope, RunID: run.ID,
+		State: state, Visits: visits, UpdatedAt: e.now(),
+	}
+	if next != "" {
+		cp.Frontier = []string{next}
+	}
+	if err := tx.Graph().PutCheckpoint(ctx, &cp, 0); err != nil {
+		return err
+	}
+	e.appendEventTx(tx, &schema.Event{
+		Scope: scope, TaskID: run.TaskID, RunID: run.ID,
+		Type: schema.EventHistoryEdited,
+		Data: eventData(struct {
+			SourceRunID string   `json:"source_run_id"`
+			StepKey     string   `json:"step_key"`
+			Keys        []string `json:"keys"`
+		}{src.ID, f.GraphStep, keys}),
+	})
+	return nil
 }
 
 // applyForkEdits rewrites copied messages in place (they are fresh copies;
