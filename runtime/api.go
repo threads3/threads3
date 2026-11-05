@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/graph"
@@ -619,6 +620,9 @@ func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 		if len(d.Input) > 0 && !d.Approve {
 			return schema.Errorf(schema.CodeInvalidInput, "edited arguments only apply to an approval")
 		}
+		if utf8.RuneCountInString(d.Message) > 2000 {
+			return schema.Errorf(schema.CodeInvalidInput, "rejection message too long (max 2000 characters)")
+		}
 		if len(d.Input) > 0 {
 			var err error
 			if d.Input, err = e.checkEditedInput(ctx, scope, d.CallID, d.Input); err != nil {
@@ -661,8 +665,7 @@ func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 			if _, err := tx.Approvals().Decide(ctx, scope, d.CallID, decision, d.Actor, wantVersion, e.now()); err != nil {
 				return err
 			}
-			runID, err := e.settleApprovalTx(ctx, tx, ap, decision, d.Actor,
-				"tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed.", d.Input)
+			runID, err := e.settleApprovalTx(ctx, tx, ap, decision, d.Actor, denyText(d.Message), d.Input)
 			if err != nil {
 				return err
 			}
@@ -682,6 +685,15 @@ func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 		e.notify()
 	}
 	return nil
+}
+
+// denyText is the tool result of a user rejection, with the reviewer's
+// reason when given.
+func denyText(msg string) string {
+	if msg = strings.TrimSpace(msg); msg != "" {
+		return "tool call denied by the user: " + msg + "\nDo not retry the same call; follow the user's note or ask how to proceed."
+	}
+	return "tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed."
 }
 
 // settleApprovalTx applies a resolved approval to its call, emits

@@ -680,12 +680,15 @@ func (s *srv) postDecision(w http.ResponseWriter, r *http.Request) {
 		ExpectedArgsHash string `json:"expected_args_hash,omitempty"`
 		// Input: edited arguments to run instead (approve only).
 		Input json.RawMessage `json:"input,omitempty"`
+		// Message: the reviewer's reason (reject only).
+		Message string `json:"message,omitempty"`
 	}
 	if !s.decode(w, r, &body) {
 		return
 	}
 	err := s.cfg.Engine.Decide(r.Context(), runtime.Decision{
 		Input:            body.Input,
+		Message:          body.Message,
 		CallID:           r.PathValue("call_id"),
 		Approve:          body.Approve,
 		Actor:            actorOf(r),
@@ -1114,6 +1117,7 @@ func (s *srv) postDecisions(w http.ResponseWriter, r *http.Request) {
 			ExpectedVersion  int64           `json:"expected_version,omitempty"`
 			ExpectedArgsHash string          `json:"expected_args_hash,omitempty"`
 			Input            json.RawMessage `json:"input,omitempty"`
+			Message          string          `json:"message,omitempty"`
 		} `json:"decisions"`
 	}
 	if !s.decode(w, r, &body) {
@@ -1122,7 +1126,7 @@ func (s *srv) postDecisions(w http.ResponseWriter, r *http.Request) {
 	ds := make([]runtime.Decision, 0, len(body.Decisions))
 	for _, d := range body.Decisions {
 		ds = append(ds, runtime.Decision{CallID: d.CallID, Approve: d.Approve, Actor: actorOf(r),
-			ExpectedVersion: d.ExpectedVersion, ExpectedArgsHash: d.ExpectedArgsHash, Input: d.Input})
+			ExpectedVersion: d.ExpectedVersion, ExpectedArgsHash: d.ExpectedArgsHash, Input: d.Input, Message: d.Message})
 	}
 	if err := s.cfg.Engine.DecideBatch(r.Context(), ds); err != nil {
 		s.writeErr(w, r, err)
