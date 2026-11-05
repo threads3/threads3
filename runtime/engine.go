@@ -25,6 +25,7 @@ type Engine struct {
 	sinkPend sync.Map // store.Tx → *[]schema.Event awaiting commit (EventSink)
 	// stateCache: per-run middleware.state writes read so far (loadState)
 	stateCache stateCache
+	memCache   *memNodeCache // default NodeCache
 
 	cfg      Config
 	store    store.Store
@@ -101,6 +102,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		log:        cfg.Logger,
 		sem:        make(chan struct{}, cfg.MaxActiveRuns),
 		retryCfg:   cfg.Retry,
+		memCache:   newMemNodeCache(1000, time.Now),
 		wake:       make(chan struct{}, 1),
 		subs:       map[string][]*subscription{},
 		pubSeq:     map[string]int64{},

@@ -219,3 +219,33 @@ func TestRejectWithMessage(t *testing.T) {
 		t.Fatalf("result: %+v ran %v", v.Calls[0].Result, ran)
 	}
 }
+
+// Design 22 F3: a cached node reuses its output for the same inputs.
+func TestGraphNodeCache(t *testing.T) {
+	var calls atomic.Int32
+	count := func(ctx context.Context, in map[string]json.RawMessage) (json.RawMessage, error) {
+		calls.Add(1)
+		return jraw("computed"), nil
+	}
+	g := graph.New("c", "1").State("input", "").State("out", "").
+		Compute("n", "count", "out").StartFrom("n").OutputKey("out").Build()
+	n := g.Nodes["n"]
+	n.Cache = &graph.CachePolicy{TTL: "1h"}
+	g.Nodes["n"] = n
+	e := graphEngine(t, testStore(t), fake.New(fake.Config{}), regWith(t),
+		map[string]graph.Graph{"c": g}, map[string]graph.Func{"count": count}, nil)
+	for _, in := range []string{"same", "same", "other"} {
+		ref := submitGraph(t, e, graphDef("c"), in)
+		mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("computed %d times, want 2 (one cache hit)", calls.Load())
+	}
+	bad := g
+	bn := bad.Nodes["n"]
+	bn.Cache = &graph.CachePolicy{TTL: "1ms"}
+	bad.Nodes = map[string]graph.Node{"n": bn}
+	if err := graph.Validate(bad, graph.Registry{Funcs: map[string]graph.Func{"count": count}}); err == nil {
+		t.Fatal("ttl below 1s accepted")
+	}
+}

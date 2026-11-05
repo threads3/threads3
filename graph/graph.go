@@ -126,6 +126,8 @@ type Node struct {
 	Retry   *RetryPolicy `json:"retry,omitempty"`
 	Timeout string       `json:"timeout,omitempty"`
 	OnError *ErrorRoute  `json:"on_error,omitempty"`
+	// Cache reuses the output for identical inputs (design 22 F3).
+	Cache *CachePolicy `json:"cache,omitempty"`
 }
 
 // Limits of a map node.

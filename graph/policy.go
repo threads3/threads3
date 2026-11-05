@@ -127,3 +127,37 @@ func (g Graph) validatePolicy(ctx string, retry *RetryPolicy, timeout string, on
 	}
 	return nil
 }
+
+// CachePolicy reuses a node's output for the same inputs (design 22 F3,
+// compare LangGraph CachePolicy): model, compute and read-only tool nodes.
+type CachePolicy struct {
+	// TTL is a Go duration (1s–720h).
+	TTL string `json:"ttl"`
+}
+
+// Cacheable reports whether a node kind's output may be cached (tool
+// nodes additionally need a read-only tool, checked at run time).
+func (k Kind) Cacheable() bool { return k == KindModel || k == KindCompute || k == KindTool }
+
+// CacheTTL parses the policy's TTL (0 = no caching).
+func (n Node) CacheTTL() time.Duration {
+	if n.Cache == nil {
+		return 0
+	}
+	d, _ := time.ParseDuration(n.Cache.TTL)
+	return d
+}
+
+func validateCache(ctx string, n Node) error {
+	if n.Cache == nil {
+		return nil
+	}
+	if !n.Kind.Cacheable() {
+		return fmt.Errorf("%s: cache applies to model, compute and tool nodes", ctx)
+	}
+	d, err := time.ParseDuration(n.Cache.TTL)
+	if err != nil || d < time.Second || d > 720*time.Hour {
+		return fmt.Errorf("%s: cache ttl must be a duration between 1s and 720h", ctx)
+	}
+	return nil
+}

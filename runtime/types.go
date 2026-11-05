@@ -115,6 +115,9 @@ type Config struct {
 	// Interpreter enables the js_eval tool (JavaScript in QuickJS/WASM with
 	// checked programmatic tool calling; see InterpreterConfig). Nil disables.
 	Interpreter *InterpreterConfig
+	// NodeCache stores graph node outputs with a Cache policy (design 22
+	// F3); nil uses an in-process LRU (1000 entries).
+	NodeCache NodeCache
 	// MultiInstance lets several engines share one store (design 20; the
 	// store must implement store.Liveness — PostgreSQL). Each engine
 	// heartbeats its epoch; recovery only takes runs whose owner's
