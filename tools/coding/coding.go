@@ -17,12 +17,7 @@ import (
 )
 
 // Tools returns the full built-in coding tool set.
-func Tools() []tool.Tool {
-	return []tool.Tool{
-		readFile{}, writeFile{}, editFile{}, listDir{},
-		globTool{}, grepTool{}, bashTool{}, todoWrite{},
-	}
-}
+func Tools() []tool.Tool { return ToolsWith() }
 
 // resolvePath maps a model-supplied path onto the workspace: it is joined
 // with workdir, cleaned and resolved through symlinks; anything escaping
@@ -99,7 +94,7 @@ const (
 
 // --- read_file --------------------------------------------------------------
 
-type readFile struct{}
+type readFile struct{ m mounts }
 
 type readArgs struct {
 	Path   string `json:"path"`
@@ -107,8 +102,8 @@ type readArgs struct {
 	Limit  int    `json:"limit"`
 }
 
-func (readFile) Spec() tool.Spec {
-	return tool.Spec{
+func (t readFile) Spec() tool.Spec {
+	return t.m.spec(tool.Spec{
 		Name: "read_file", Version: "1", Effect: tool.EffectReadOnly,
 		Description: "Read a file with line numbers (cat -n style).",
 		InputSchema: json.RawMessage(`{
@@ -121,13 +116,16 @@ func (readFile) Spec() tool.Spec {
 			"required":["path"],
 			"additionalProperties":false
 		}`),
-	}
+	})
 }
 
-func (readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+func (t readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	a, err := arg[readArgs](c)
 	if err != nil {
 		return errf("bad input: %v", err), nil
+	}
+	if m, name, ok := t.m.match(a.Path); ok {
+		return vRead(ctx, c, m, a.Path, name, a), nil
 	}
 	p, err := resolveCall(c, a.Path, false)
 	if err != nil {
@@ -195,15 +193,15 @@ func isBinary(data []byte) bool {
 
 // --- write_file -------------------------------------------------------------
 
-type writeFile struct{}
+type writeFile struct{ m mounts }
 
 type writeArgs struct {
 	Path    string `json:"path"`
 	Content string `json:"content"`
 }
 
-func (writeFile) Spec() tool.Spec {
-	return tool.Spec{
+func (t writeFile) Spec() tool.Spec {
+	return t.m.spec(tool.Spec{
 		Name: "write_file", Version: "1", Effect: tool.EffectWorkspaceWrite,
 		Description: "Write a file atomically, creating parent directories.",
 		InputSchema: json.RawMessage(`{
@@ -215,13 +213,16 @@ func (writeFile) Spec() tool.Spec {
 			"required":["path","content"],
 			"additionalProperties":false
 		}`),
-	}
+	})
 }
 
-func (writeFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+func (t writeFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	a, err := arg[writeArgs](c)
 	if err != nil {
 		return errf("bad input: %v", err), nil
+	}
+	if m, name, ok := t.m.match(a.Path); ok {
+		return vWrite(ctx, c, m, a.Path, name, a.Content), nil
 	}
 	p, err := resolveCall(c, a.Path, true)
 	if err != nil {
@@ -251,7 +252,7 @@ func (writeFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) 
 
 // --- edit_file --------------------------------------------------------------
 
-type editFile struct{}
+type editFile struct{ m mounts }
 
 type editArgs struct {
 	Path       string `json:"path"`
@@ -260,8 +261,8 @@ type editArgs struct {
 	ReplaceAll bool   `json:"replace_all"`
 }
 
-func (editFile) Spec() tool.Spec {
-	return tool.Spec{
+func (t editFile) Spec() tool.Spec {
+	return t.m.spec(tool.Spec{
 		Name: "edit_file", Version: "1", Effect: tool.EffectWorkspaceWrite,
 		Description: "Replace old_string with new_string; old_string must occur exactly once unless replace_all.",
 		InputSchema: json.RawMessage(`{
@@ -275,13 +276,16 @@ func (editFile) Spec() tool.Spec {
 			"required":["path","old_string","new_string"],
 			"additionalProperties":false
 		}`),
-	}
+	})
 }
 
-func (editFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+func (t editFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	a, err := arg[editArgs](c)
 	if err != nil {
 		return errf("bad input: %v", err), nil
+	}
+	if m, name, ok := t.m.match(a.Path); ok {
+		return vEdit(ctx, c, m, a.Path, name, a), nil
 	}
 	p, err := resolveCall(c, a.Path, true)
 	if err != nil {
@@ -341,14 +345,14 @@ func ApplyEdit(data []byte, path, old, repl string, all bool) ([]byte, int, *too
 
 // --- list_dir ---------------------------------------------------------------
 
-type listDir struct{}
+type listDir struct{ m mounts }
 
 type listArgs struct {
 	Path string `json:"path"`
 }
 
-func (listDir) Spec() tool.Spec {
-	return tool.Spec{
+func (t listDir) Spec() tool.Spec {
+	return t.m.spec(tool.Spec{
 		Name: "list_dir", Version: "1", Effect: tool.EffectReadOnly,
 		Description: "List a directory's entries (dirs first).",
 		InputSchema: json.RawMessage(`{
@@ -357,16 +361,19 @@ func (listDir) Spec() tool.Spec {
 			"required":["path"],
 			"additionalProperties":false
 		}`),
-	}
+	})
 }
 
-func (listDir) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+func (t listDir) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	a, err := arg[listArgs](c)
 	if err != nil {
 		return errf("bad input: %v", err), nil
 	}
 	if a.Path == "" {
 		a.Path = "."
+	}
+	if m, name, ok := t.m.match(a.Path); ok {
+		return vList(ctx, c, m, a.Path, name), nil
 	}
 	p, err := resolveCall(c, a.Path, false)
 	if err != nil {
@@ -403,15 +410,15 @@ func (listDir) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 
 // --- glob -------------------------------------------------------------------
 
-type globTool struct{}
+type globTool struct{ m mounts }
 
 type globArgs struct {
 	Pattern string `json:"pattern"`
 	Path    string `json:"path"` // base dir, default workdir
 }
 
-func (globTool) Spec() tool.Spec {
-	return tool.Spec{
+func (t globTool) Spec() tool.Spec {
+	return t.m.spec(tool.Spec{
 		Name: "glob", Version: "1", Effect: tool.EffectReadOnly,
 		Description: "Find files matching a glob pattern; supports ** for any depth.",
 		InputSchema: json.RawMessage(`{
@@ -423,13 +430,16 @@ func (globTool) Spec() tool.Spec {
 			"required":["pattern"],
 			"additionalProperties":false
 		}`),
-	}
+	})
 }
 
-func (globTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+func (t globTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	a, err := arg[globArgs](c)
 	if err != nil {
 		return errf("bad input: %v", err), nil
+	}
+	if m, name, ok := t.m.match(a.Path); ok {
+		return vGlob(ctx, c, m, name, a.Pattern), nil
 	}
 	base := c.Workdir
 	if a.Path != "" {
@@ -513,7 +523,7 @@ func pathMatch(pat, name string) (bool, error) {
 
 // --- grep -------------------------------------------------------------------
 
-type grepTool struct{}
+type grepTool struct{ m mounts }
 
 type grepArgs struct {
 	Pattern string `json:"pattern"`
@@ -521,8 +531,8 @@ type grepArgs struct {
 	Glob    string `json:"glob"`
 }
 
-func (grepTool) Spec() tool.Spec {
-	return tool.Spec{
+func (t grepTool) Spec() tool.Spec {
+	return t.m.spec(tool.Spec{
 		Name: "grep", Version: "1", Effect: tool.EffectReadOnly,
 		Description: "Search file contents with a Go regular expression.",
 		InputSchema: json.RawMessage(`{
@@ -535,17 +545,20 @@ func (grepTool) Spec() tool.Spec {
 			"required":["pattern"],
 			"additionalProperties":false
 		}`),
-	}
+	})
 }
 
 const grepMaxResults = 200
 
 var skipDirs = map[string]bool{".git": true, "node_modules": true, ".threads3": true}
 
-func (grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+func (t grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	a, err := arg[grepArgs](c)
 	if err != nil {
 		return errf("bad input: %v", err), nil
+	}
+	if m, name, ok := t.m.match(a.Path); ok {
+		return vGrep(ctx, c, m, name, a), nil
 	}
 	re, err := compileGrep(a.Pattern)
 	if err != nil {

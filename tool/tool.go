@@ -159,6 +159,13 @@ type Tool interface {
 	Execute(ctx context.Context, c Call) (Result, error)
 }
 
+// LocalRouter is an optional Tool extension: RunsLocally reports that a
+// call must execute in the engine even when the run's environment is
+// remote (e.g. a file tool addressing a mounted virtual path).
+type LocalRouter interface {
+	RunsLocally(input json.RawMessage) bool
+}
+
 // RecoverableTool can determine, after a crash, whether a call whose result
 // was never persisted actually took effect.
 type RecoverableTool interface {

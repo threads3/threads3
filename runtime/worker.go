@@ -649,6 +649,9 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		mode = e.cfg.DefaultSandbox
 	}
 	remoteCall := def.Environment != "" && (e.cfg.Remote == nil || e.cfg.Remote.Handles(spec.Name))
+	if lr, ok := t.(tool.LocalRouter); ok && remoteCall && lr.RunsLocally(call.Input) {
+		remoteCall = false
+	}
 	if e.cfg.RequireSandbox && spec.Effect == tool.EffectExec && !remoteCall &&
 		(mode == "" || mode == sandbox.ModeNone) {
 		return errResult("capability_missing: unsandboxed execution is disabled on this server (sandbox " +

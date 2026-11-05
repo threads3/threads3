@@ -74,6 +74,9 @@ type Config struct {
 	// MultiInstance is forwarded to runtime.Config.MultiInstance (several
 	// engines on one PostgreSQL store; no Guard then).
 	MultiInstance bool
+	// FileMounts route absolute path prefixes of the coding file tools to
+	// non-workspace backends (coding.ToolsWith); only with Coding.
+	FileMounts []coding.Mount
 	// Interpreter is forwarded to runtime.Config.Interpreter (the js_eval tool).
 	Interpreter *runtime.InterpreterConfig
 	// MemoryEmbed, when set, makes memory search semantic (keyword +
@@ -207,7 +210,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	reg := tool.NewRegistry()
 	if cfg.Coding {
-		for _, t := range coding.Tools() {
+		for _, t := range coding.ToolsWith(cfg.FileMounts...) {
 			reg.Register(t)
 		}
 		for _, t := range webtools.Tools(webtools.Config{
