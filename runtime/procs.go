@@ -434,14 +434,11 @@ func (m *procManager) shutdown() {
 	}
 }
 
-// recoverLeases reconciles leases left running by a dead owner: for
+// recoverLeasesExcept reconciles leases left running by a dead owner: for
 // every lease whose run is non-terminal and owned by an old epoch, prove
 // ownership (kill(pid,0) + matching ps lstart) and kill the group, else
-// mark lost. We never kill a process we cannot prove is ours.
-func (m *procManager) recoverLeases(ctx context.Context) { m.recoverLeasesExcept(ctx, nil) }
-
-// recoverLeasesExcept is recoverLeases leaving alone the leases of runs
-// owned by other live engines (multi-instance).
+// mark lost — leaving alone the leases of runs owned by other live engines
+// (multi-instance). We never kill a process we cannot prove is ours.
 func (m *procManager) recoverLeasesExcept(ctx context.Context, live []int64) {
 	var stale []store.ResourceRecord
 	_ = m.e.readTx(ctx, func(tx store.Tx) error {

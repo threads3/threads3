@@ -118,7 +118,6 @@ func tokenize(s string) []string {
 	})
 	var out []string
 	for _, w := range words {
-		rs := []rune(w)
 		var cjk []rune
 		flush := func() {
 			if len(cjk) == 1 {
@@ -130,7 +129,7 @@ func tokenize(s string) []string {
 			cjk = cjk[:0]
 		}
 		latin := []rune{}
-		for _, r := range rs {
+		for _, r := range w {
 			if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
 				if len(latin) > 0 {
 					out = append(out, string(latin))
