@@ -209,8 +209,11 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}
 	reg := tool.NewRegistry()
+	blobs := blob.Open(filepath.Join(stateDir, "blobs"))
 	if cfg.Coding {
-		for _, t := range coding.ToolsWith(cfg.FileMounts...) {
+		// offloaded tool output is readable as /results/<sha>.txt
+		mounts := append([]coding.Mount{runtime.ResultsMount(st, blobs)}, cfg.FileMounts...)
+		for _, t := range coding.ToolsWith(mounts...) {
 			reg.Register(t)
 		}
 		for _, t := range webtools.Tools(webtools.Config{
@@ -295,7 +298,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	rcfg := runtime.Config{
 		Store: st, Models: models, DefaultModel: "default",
 		Tools: reg, Workdir: ws, Logger: cfg.Logger,
-		Blobs:    blob.Open(filepath.Join(stateDir, "blobs")),
+		Blobs: blobs, ResultsMount: cfg.Coding,
 		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots, WorkdirRoots: cfg.WorkdirRoots,
 		Guard:                cfg.Guard,
 		MultiInstance:        cfg.MultiInstance,
