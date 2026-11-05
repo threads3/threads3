@@ -32,6 +32,7 @@ type Config struct {
 	ModelLimit         *middleware.ModelLimit         `json:"model_limit,omitempty"`
 	KeywordReply       *middleware.KeywordReply       `json:"keyword_reply,omitempty"`
 	ReplyRedact        *middleware.ReplyRedact        `json:"reply_redact,omitempty"`
+	PII                *middleware.PII                `json:"pii,omitempty"`
 	ReplyCheck         *middleware.ReplyCheck         `json:"reply_check,omitempty"`
 	Rubric             *RubricConfig                  `json:"rubric,omitempty"`
 	TruncateArgs       *middleware.TruncateArgs       `json:"truncate_args,omitempty"`
@@ -57,7 +58,7 @@ type Config struct {
 // DefaultInherit is what sub-agents inherit when SubagentInherit is unset:
 // the output guards and every external middleware (organisational risk,
 // compliance and audit services must not stop at a delegation).
-var DefaultInherit = []string{"reply_redact", "reply_check", "external:*"}
+var DefaultInherit = []string{"reply_redact", "reply_check", "pii", "external:*"}
 
 func (c Config) inherits(name string) bool {
 	list := DefaultInherit
@@ -282,6 +283,29 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if p := c.PII; p != nil {
+		switch p.Strategy {
+		case "", "mask", "hash":
+		default:
+			return fmt.Errorf("个人信息遮盖：遮盖方式需为 mask 或 hash")
+		}
+		for _, t := range p.Types {
+			if !slices.Contains(middleware.PIITypes, t) {
+				return fmt.Errorf("个人信息遮盖：未知类型 %q", t)
+			}
+		}
+		if len(p.Custom) > 20 {
+			return fmt.Errorf("个人信息遮盖：自定义规则最多 20 条")
+		}
+		for _, x := range p.Custom {
+			if x.Name == "" || len(x.Name) > 32 {
+				return fmt.Errorf("个人信息遮盖：自定义规则需要 1–32 字符的名称")
+			}
+			if _, err := regexp.Compile(x.Pattern); err != nil || x.Pattern == "" {
+				return fmt.Errorf("个人信息遮盖：规则 %q 的正则不合法", x.Name)
+			}
+		}
+	}
 	if r := c.ReplyRedact; r != nil {
 		if len(r.Rules) == 0 || len(r.Rules) > 50 {
 			return fmt.Errorf("回复内容遮盖：需要 1–50 条规则")
@@ -484,7 +508,7 @@ func (c Config) CheckNames() error {
 // Empty reports a config that builds nothing.
 func (c Config) Empty() bool {
 	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
-		c.KeywordReply == nil && c.ReplyRedact == nil && c.ReplyCheck == nil && c.Rubric == nil &&
+		c.KeywordReply == nil && c.ReplyRedact == nil && c.PII == nil && c.ReplyCheck == nil && c.Rubric == nil &&
 		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0 &&
 		len(c.External) == 0 && c.SubagentInherit == nil && len(c.Places) == 0
 }
@@ -556,6 +580,9 @@ func (c Config) Stack(env BuildEnv) *middleware.Stack {
 	if r := c.ReplyRedact; r != nil && len(r.Rules) > 0 {
 		out = append(out, *r)
 	}
+	if p := c.PII; p != nil {
+		out = append(out, *p)
+	}
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
 		out = append(out, middleware.RunNotify{URL: n.URL, Send: env.Notify})
 	}
@@ -622,6 +649,7 @@ func (c Config) Requirements() map[string][]runtime.Permission {
 	add(c.ReplyCheck != nil && len(c.ReplyCheck.Rules) > 0, "reply_check", middleware.ReplyCheck{}.Requires()...)
 	add(c.Rubric != nil && len(c.Rubric.Criteria) > 0, "rubric", (&middleware.Rubric{}).Requires()...)
 	add(c.ReplyRedact != nil && len(c.ReplyRedact.Rules) > 0, "reply_redact", middleware.ReplyRedact{}.Requires()...)
+	add(c.PII != nil, "pii", middleware.PII{}.Requires()...)
 	add(c.CompactTool != nil, "compact_tool", middleware.CompactTool{}.Requires()...)
 	add(c.RunNotify != nil && c.RunNotify.URL != "", "run_notify", middleware.RunNotify{}.Requires()...)
 	for _, cc := range c.Custom {

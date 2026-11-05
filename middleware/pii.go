@@ -204,3 +204,6 @@ func (p PII) AfterModel(ctx context.Context, c *runtime.ModelCall, msg *schema.M
 
 // Requires: rewriting the reply needs edit_reply.
 func (PII) Requires() []runtime.Permission { return []runtime.Permission{runtime.PermEditReply} }
+
+// PIITypes are the built-in detector names.
+var PIITypes = piiOrder

@@ -21,6 +21,9 @@ var (
 	_ runtime.AfterModelHook     = (*Rubric)(nil)
 	_ runtime.AfterModelHook     = ReplyCheck{}
 	_ runtime.AfterModelHook     = ReplyRedact{}
+	_ runtime.BeforeModelHook    = PII{}
+	_ runtime.AfterModelHook     = PII{}
+	_ runtime.FailModer          = PII{}
 	_ runtime.AfterAgentHook     = RunNotify{}
 	_ runtime.BeforeToolCallHook = (*Guard)(nil)
 	_ runtime.AfterToolCallHook  = (*Guard)(nil)
@@ -74,10 +77,17 @@ func (ReplyRedact) Placement() runtime.Placement {
 }
 func (RunNotify) Placement() runtime.Placement { return runtime.Placement{Phase: runtime.PhaseObserve} }
 
+// PII masks last among the shapers' after_model (after redaction) and
+// shapes the request like the context middleware.
+func (PII) Placement() runtime.Placement {
+	return runtime.Placement{Phase: runtime.PhaseShape, After: []string{"reply_redact", "reply_check", "rubric"}}
+}
+
 // A failing budget or redaction must not let the call through.
 
 func (ModelLimit) FailMode() runtime.FailMode  { return runtime.FailClosed }
 func (ReplyRedact) FailMode() runtime.FailMode { return runtime.FailClosed }
+func (PII) FailMode() runtime.FailMode         { return runtime.FailClosed }
 
 // Permissions the built-ins exercise through the engine (see
 // runtime.Permission); govern.Config.CheckPermissions checks them against a grant.

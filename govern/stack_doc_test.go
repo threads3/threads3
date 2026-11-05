@@ -27,6 +27,7 @@ const allBuiltins = `{
 	"rubric":{"criteria":["cites sources"]},
 	"reply_check":{"rules":[{"pattern":".","must":"match"}]},
 	"reply_redact":{"rules":[{"pattern":"secret"}]},
+	"pii":{},
 	"run_notify":{"url":"https://example.invalid/hook"}
 }`
 

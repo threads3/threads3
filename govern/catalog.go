@@ -33,6 +33,7 @@ var catalogText = map[string][3]string{ // key → title, hook, description
 	"rubric":              {"AI 评分自检（Rubric）", "after_model", "对照验收标准逐条打分，未通过时退回修订"},
 	"reply_redact":        {"回复内容遮盖", "after_model", "把回复里匹配正则的内容替换掉"},
 	"reply_check":         {"回复校验", "after_model", "回复不符合正则要求时退回重写"},
+	"pii":                 {"个人信息遮盖", "before_model", "发给模型的用户消息、工具结果和模型回复里的邮箱、手机号、身份证号、银行卡号、IP 自动遮盖"},
 	"tool_limit":          {"工具调用上限", "wrap_tool_call", "按工具限制每次运行 / 每个会话的调用次数"},
 	"tool_retry":          {"失败自动重试", "wrap_tool_call", "只读工具遇到超时、限流、5xx 时自动重试"},
 	"run_notify":          {"运行结束通知", "after_agent", "把运行结果（带签名）推送到你的服务"},
@@ -43,7 +44,7 @@ func Catalog() []CatalogEntry {
 	req := map[string][]runtime.Permission{
 		"keyword_reply": middleware.KeywordReply{}.Requires(), "model_limit": middleware.ModelLimit{}.Requires(), "reply_check": middleware.ReplyCheck{}.Requires(),
 		"rubric": (&middleware.Rubric{}).Requires(), "reply_redact": middleware.ReplyRedact{}.Requires(), "compact_tool": middleware.CompactTool{}.Requires(),
-		"run_notify": middleware.RunNotify{}.Requires(),
+		"run_notify": middleware.RunNotify{}.Requires(), "pii": middleware.PII{}.Requires(),
 	}
 	var out []CatalogEntry
 	t := reflect.TypeOf(Config{})
