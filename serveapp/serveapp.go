@@ -163,7 +163,14 @@ type Options struct {
 	// refuses every call with capability_missing, and models registered
 	// by the host (catalog, run-time providers) work as usual.
 	OptionalDefaultModel bool
+	// Ready, when set, is called once the server accepts connections with
+	// its actual address (--addr may use port 0) and bearer token.
+	Ready func(addr, token string)
 }
+
+// AddrFile is written to the state dir while a server runs: its listen
+// address, so local tools (threads3-app acp) can find it.
+const AddrFile = "server.addr"
 
 // PreEnv is what PreOpen may inspect and mutate.
 type PreEnv struct {
@@ -404,6 +411,13 @@ func MainWith(args []string, opts Options) error {
 		return err
 	}
 
+	// listen before the hook so Env.Addr is the real address (port 0 works)
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		cli.Close()
+		return err
+	}
+	*addr = ln.Addr().String()
 	coding := presets.CodingDefinition(policy.Mode(*mode), sbMode, cli.MCPToolNames()...)
 	var a2aSrv *a2a.Server
 	if *a2aOn {
@@ -421,6 +435,7 @@ func MainWith(args []string, opts Options) error {
 	// server's agents without a user present.
 	trig, err := trigger.Open(filepath.Join(sd, "triggers.json"), cli.Engine, agents, nil)
 	if err != nil {
+		ln.Close()
 		cli.Close()
 		return err
 	}
@@ -439,7 +454,12 @@ func MainWith(args []string, opts Options) error {
 			Devices:     hub,
 		},
 	}
+	addrFile := filepath.Join(sd, AddrFile)
 	shutdown := func() {
+		ln.Close()
+		if b, err := os.ReadFile(addrFile); err == nil && string(b) == *addr {
+			os.Remove(addrFile)
+		}
 		for i := len(env.OnClose) - 1; i >= 0; i-- {
 			env.OnClose[i]()
 		}
@@ -485,7 +505,11 @@ func MainWith(args []string, opts Options) error {
 		}()
 	}
 	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
+	go func() { errCh <- srv.Serve(ln) }()
+	_ = os.WriteFile(addrFile, []byte(*addr), 0o600)
+	if opts.Ready != nil {
+		opts.Ready(*addr, token)
+	}
 	go trig.Run(ctx, 15*time.Second)
 	select {
 	case <-ctx.Done():

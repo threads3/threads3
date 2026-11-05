@@ -28,13 +28,16 @@ import (
 // ProtocolVersion is the ACP major version served.
 const ProtocolVersion = 1
 
-// Server bridges one client connection to an engine.
+// Server bridges one client connection to an engine: either Engine +
+// Definition (in process), or any Backend (e.g. an app server over HTTP).
 type Server struct {
 	Engine *runtime.Engine
 	// Definition returns the agent for a new session (cwd = the client's
 	// absolute working directory).
 	Definition func(cwd string) (agent.Definition, error)
-	Name       string // agentInfo.name (default "threads3")
+	// Backend replaces Engine/Definition when set.
+	Backend Backend
+	Name    string // agentInfo.name (default "threads3")
 
 	out    *json.Encoder
 	outMu  sync.Mutex
@@ -47,9 +50,60 @@ type Server struct {
 }
 
 type session struct {
-	id   string
+	id string
+	s  Session
+}
+
+// Backend runs the agent behind the protocol.
+type Backend interface {
+	// OpenSession starts an ACP session for the client's working directory.
+	OpenSession(ctx context.Context, cwd string) (Session, error)
+	Watch(ctx context.Context, runID string, afterSeq int64) (<-chan schema.Event, error)
+	Get(ctx context.Context, runID string) (runtime.RunView, error)
+	Cancel(ctx context.Context, runID string) error
+	Decide(ctx context.Context, d runtime.Decision) error
+}
+
+// Session is one ACP session (one framework task).
+type Session interface {
+	// Prompt starts the run answering input and returns its id.
+	Prompt(ctx context.Context, input []schema.Block) (runID string, err error)
+}
+
+// engineBackend serves Server.Engine with Server.Definition.
+type engineBackend struct {
+	*runtime.Engine
+	def func(cwd string) (agent.Definition, error)
+}
+
+func (b engineBackend) OpenSession(_ context.Context, cwd string) (Session, error) {
+	def, err := b.def(cwd)
+	if err != nil {
+		return nil, err
+	}
+	return &engineSession{e: b.Engine, def: def}, nil
+}
+
+type engineSession struct {
+	e    *runtime.Engine
 	def  agent.Definition
 	task string
+}
+
+func (s *engineSession) Prompt(ctx context.Context, input []schema.Block) (string, error) {
+	ref, err := s.e.Submit(ctx, runtime.SubmitRequest{TaskID: s.task, Definition: s.def, Input: input})
+	if err != nil {
+		return "", err
+	}
+	s.task = ref.TaskID
+	return ref.RunID, nil
+}
+
+func (s *Server) backend() Backend {
+	if s.Backend != nil {
+		return s.Backend
+	}
+	return engineBackend{s.Engine, s.Definition}
 }
 
 type rpcMessage struct {
@@ -188,13 +242,13 @@ func (s *Server) handle(ctx context.Context, m rpcMessage) (any, *rpcError) {
 		if !strings.HasPrefix(p.Cwd, "/") {
 			return nil, invalid("cwd must be an absolute path")
 		}
-		def, err := s.Definition(p.Cwd)
+		sess, err := s.backend().OpenSession(ctx, p.Cwd)
 		if err != nil {
 			return nil, invalid(err.Error())
 		}
 		id := fmt.Sprintf("sess_%d", s.nextID.Add(1))
 		s.mu.Lock()
-		s.sessions[id] = &session{id: id, def: def}
+		s.sessions[id] = &session{id: id, s: sess}
 		s.mu.Unlock()
 		return map[string]any{"sessionId": id}, nil
 	case "session/cancel":
@@ -278,12 +332,13 @@ func (s *Server) prompt(ctx context.Context, raw json.RawMessage) (any, *rpcErro
 		delete(s.cancel, p.SessionID)
 		s.mu.Unlock()
 	}()
-	ref, err := s.Engine.Submit(ctx, runtime.SubmitRequest{TaskID: sess.task, Definition: sess.def, Input: input})
+	b := s.backend()
+	runID, err := sess.s.Prompt(ctx, input)
 	if err != nil {
 		return nil, &rpcError{Code: -32603, Message: err.Error()}
 	}
-	sess.task = ref.TaskID
-	ch, err := s.Engine.Watch(ctx, ref.RunID, 0)
+	ref := runtime.RunRef{RunID: runID}
+	ch, err := b.Watch(ctx, ref.RunID, 0)
 	if err != nil {
 		return nil, &rpcError{Code: -32603, Message: err.Error()}
 	}
@@ -292,7 +347,7 @@ func (s *Server) prompt(ctx context.Context, raw json.RawMessage) (any, *rpcErro
 		select {
 		case <-pctx.Done():
 			// session/cancel: stop the run, then answer "cancelled"
-			_ = s.Engine.Cancel(context.WithoutCancel(ctx), ref.RunID)
+			_ = b.Cancel(context.WithoutCancel(ctx), ref.RunID)
 			if ctx.Err() == nil {
 				for ev := range ch {
 					if ev.Type == schema.EventRunFinished {
@@ -310,7 +365,7 @@ func (s *Server) prompt(ctx context.Context, raw json.RawMessage) (any, *rpcErro
 		}
 	}
 	if stop == "error" {
-		v, _ := s.Engine.Get(ctx, ref.RunID)
+		v, _ := b.Get(ctx, ref.RunID)
 		msg := "run failed"
 		if v.Record.Error != nil {
 			msg = v.Record.Error.Message
@@ -433,11 +488,11 @@ func (s *Server) askPermission(ctx context.Context, sess *session, callID, name 
 		}
 		approve = json.Unmarshal(res, &r) == nil && r.Outcome.Outcome == "selected" && r.Outcome.OptionID == "allow-once"
 	}
-	_ = s.Engine.Decide(context.WithoutCancel(ctx), runtime.Decision{CallID: callID, Approve: approve, Actor: "acp"})
+	_ = s.backend().Decide(context.WithoutCancel(ctx), runtime.Decision{CallID: callID, Approve: approve, Actor: "acp"})
 }
 
 func (s *Server) call(ctx context.Context, runID, callID string) (store.CallRecord, bool) {
-	v, err := s.Engine.Get(ctx, runID)
+	v, err := s.backend().Get(ctx, runID)
 	if err != nil {
 		return store.CallRecord{}, false
 	}
