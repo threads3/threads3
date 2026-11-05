@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,10 +82,16 @@ func TestInterpreterTool(t *testing.T) {
 			t.Fatalf("out: %s", out)
 		}
 	})
-	t.Run("a tool that changes things is refused", func(t *testing.T) {
-		out := run(t, `try { await tools.writeNote({}); return "ran"; } catch (e) { return "refused: " + e.message; }`)
-		if writes != 0 || !strings.Contains(out, "refused") || !strings.Contains(out, "call it directly") {
+	t.Run("a tool that changes things runs as a nested call when the policy allows it", func(t *testing.T) {
+		out := run(t, `return await tools.writeNote({});`)
+		if writes != 1 || !strings.Contains(out, `"written"`) {
 			t.Fatalf("writes %d, out: %s", writes, out)
+		}
+	})
+	t.Run("tools outside the allowlist are refused", func(t *testing.T) {
+		out := run(t, `try { await tools.jsEval({code: "1"}); return "ran"; } catch (e) { return "refused: " + e.message; }`)
+		if !strings.Contains(out, "refused") {
+			t.Fatalf("out: %s", out)
 		}
 	})
 	t.Run("no host files, even through qjs:std", func(t *testing.T) {
@@ -111,4 +118,166 @@ func TestInterpreterTool(t *testing.T) {
 			t.Fatalf("out: %s", out)
 		}
 	})
+}
+
+func jsResult(t *testing.T, v runtime.RunView, callID string) string {
+	t.Helper()
+	for _, c := range v.Calls {
+		if c.CallID == callID && c.Result != nil {
+			var b strings.Builder
+			for _, x := range c.Result.Content {
+				b.WriteString(x.Text)
+			}
+			return b.String()
+		}
+	}
+	t.Fatalf("no result for %s: %+v", callID, v.Calls)
+	return ""
+}
+
+func jsMsg(callID, code string) *schema.Message {
+	in, _ := json.Marshal(map[string]string{"code": code})
+	return toolMsg(callID, "js_eval", in)
+}
+
+// js_eval `state` persists across calls and runs of a task, only when
+// the script succeeds.
+func TestInterpreterState(t *testing.T) {
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: jsMsg("c1", `state.n = (state.n || 0) + 1; return state.n;`)}, {Message: textMsg("a")},
+		{Message: jsMsg("c2", `state.n += 10; throw new Error("boom");`)}, {Message: textMsg("b")},
+		{Message: jsMsg("c3", `state.n += 1; return state;`)}, {Message: textMsg("c")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
+		Interpreter: &runtime.InterpreterConfig{Timeout: 3 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	ctx := context.Background()
+	var task string
+	var outs []string
+	for i, id := range []string{"c1", "c2", "c3"} {
+		ref, err := e.Submit(ctx, runtime.SubmitRequest{TaskID: task, Definition: autoDef("js_eval"), Input: runtime.TextInput("go")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task = ref.TaskID
+		mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+		v, _ := e.Get(ctx, ref.RunID)
+		outs = append(outs, jsResult(t, v, id))
+		_ = i
+	}
+	if !strings.Contains(outs[0], "result:\n1") || !strings.Contains(outs[1], "boom") || !strings.Contains(outs[2], `{"n":2}`) {
+		t.Fatalf("outs: %q", outs)
+	}
+}
+
+// task() in js_eval starts sub-agents concurrently and resolves to their
+// reports; children link to the js_eval call.
+func TestInterpreterTask(t *testing.T) {
+	rm := &routingModel{fn: func(req *model.Request) model.Stream {
+		switch u := lastUserText(req); {
+		case u == "go":
+			return &oneShot{msg: jsMsg("c1", `const [a, b] = await Promise.all([task("alpha"), task({description: "second child agent task", prompt: "beta"})]); return [a, b];`)}
+		case u == "alpha" || u == "beta":
+			return text("report-" + u)
+		}
+		return text("parent done")
+	}}
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": rm},
+		Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
+		Interpreter: &runtime.InterpreterConfig{Tools: []string{"task"}, Timeout: 3 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("js_eval", "task"), Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if out := jsResult(t, v, "c1"); !strings.Contains(out, `["report-alpha","report-beta"]`) {
+		t.Fatalf("out: %s", out)
+	}
+	if len(v.Children) != 2 {
+		t.Fatalf("children: %+v", v.Children)
+	}
+}
+
+// A bridged call that needs approval parks js_eval; approving re-runs the
+// script, earlier nested calls are not repeated and the approved one runs.
+func TestInterpreterApprovalSuspends(t *testing.T) {
+	var mu sync.Mutex
+	writes := map[string]int{}
+	write := tool.Func(tool.Spec{Name: "write_note", Version: "1", Effect: tool.EffectExternalWrite, Description: "w",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`)},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			var in struct{ Text string }
+			_ = json.Unmarshal(c.Input, &in)
+			mu.Lock()
+			writes[in.Text]++
+			mu.Unlock()
+			return tool.TextResult("wrote "+in.Text, false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: jsMsg("c1", `
+			const a = await tools.writeNote({text: "one"});
+			let b;
+			try { b = await tools.writeNote({text: "two"}); } catch (e) { b = "refused: " + e.message; }
+			return [a, b];`)},
+		{Message: textMsg("done")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t, write), Workdir: t.TempDir(), Retry: fastRetry(),
+		Interpreter: &runtime.InterpreterConfig{Tools: []string{"*"}, Timeout: 3 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	ctx := context.Background()
+	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: suggestDef("js_eval", "write_note"), Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingOn := func(id string) {
+		t.Helper()
+		waitFor(t, "approval "+id, func() bool {
+			v, _ := e.Get(ctx, ref.RunID)
+			for _, p := range v.Pending {
+				if p.CallID == id {
+					return v.Record.Status == store.RunWaiting
+				}
+			}
+			return false
+		})
+	}
+	pendingOn("c1-j1")
+	if err := e.Decide(ctx, runtime.Decision{CallID: "c1-j1", Approve: true}); err != nil {
+		t.Fatal(err)
+	}
+	pendingOn("c1-j2")
+	if err := e.Decide(ctx, runtime.Decision{CallID: "c1-j2", Approve: false}); err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(ctx, ref.RunID)
+	out := jsResult(t, v, "c1")
+	if !strings.Contains(out, `"wrote one"`) || !strings.Contains(out, "refused: tool call denied by the user") {
+		t.Fatalf("out: %s", out)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if writes["one"] != 1 || writes["two"] != 0 {
+		t.Fatalf("writes: %v", writes)
+	}
+	assertProtocolValid(t, viewMessages(v))
 }
