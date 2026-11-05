@@ -1026,6 +1026,21 @@ func TestMemoryEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("delete absent: %d", resp.StatusCode)
 	}
+	resp, b = fx.req(http.MethodPost, "/v1/memories", map[string]string{"kind": "project", "content": "ship on Fridays"}, fx.auth())
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(string(b), "ship on Fridays") {
+		t.Fatalf("add: %d %s", resp.StatusCode, b)
+	}
+	resp, _ = fx.req(http.MethodPost, "/v1/memories", map[string]string{"kind": "bogus", "content": "x"}, fx.auth())
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad kind: %d", resp.StatusCode)
+	}
+	if resp, _ = fx.req(http.MethodPost, "/v1/memories/consolidate", map[string]string{}, fx.auth()); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("consolidate without agent or runs: %d", resp.StatusCode)
+	}
+	resp, b = fx.req(http.MethodPost, "/v1/memories/consolidate", map[string]string{"agent": "nobody"}, fx.auth())
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(b), `"run_id":""`) {
+		t.Fatalf("consolidate with nothing new: %d %s", resp.StatusCode, b)
+	}
 }
 
 // TestGraphInputOverHTTP: a graph run parks at an interrupt node in

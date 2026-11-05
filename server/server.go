@@ -15,11 +15,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/threads3/framework/a2a"
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/remote"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
@@ -164,6 +166,8 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/tool-calls/{call_id}/reconciliations", s.getReconciliations)
 	mux.HandleFunc("GET /v1/memories", s.getMemories)
 	mux.HandleFunc("DELETE /v1/memories/{id}", s.deleteMemory)
+	mux.HandleFunc("POST /v1/memories", s.postMemory)
+	mux.HandleFunc("POST /v1/memories/consolidate", s.postConsolidate)
 	if cfg.Devices != nil {
 		mux.HandleFunc("POST /v1/devices", s.postDevice)
 		mux.HandleFunc("GET /v1/devices", s.listDevices)
@@ -188,6 +192,9 @@ type srv struct {
 	cfg           Config
 	mux           *http.ServeMux
 	deviceHandler http.Handler
+	// consolidated: memory consolidation watermark per scope+agent
+	consolidateMu sync.Mutex
+	consolidated  map[string]time.Time
 }
 
 type ctxKey struct{ name string }
@@ -756,6 +763,68 @@ func (s *srv) deleteMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, nil)
+}
+
+// postMemory adds an entry {kind, content}: hosts manage org rules
+// (kind org) agents cannot write themselves.
+func (s *srv) postMemory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Kind    string `json:"kind"`
+		Content string `json:"content"`
+	}
+	if !s.decode(w, r, &body) {
+		return
+	}
+	en, err := s.cfg.Engine.AddMemory(r.Context(), memory.Entry{Kind: body.Kind, Content: body.Content, Source: actorOf(r)})
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusCreated, en)
+}
+
+// postConsolidate starts background memory consolidation (design 22 F6)
+// for {agent, model?} over the sessions finished since the last call
+// (per process; "" agent = the latest run's agent). Nothing new → 200
+// without a run.
+func (s *srv) postConsolidate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Agent string `json:"agent"`
+		Model string `json:"model"`
+	}
+	if !s.decode(w, r, &body) {
+		return
+	}
+	if body.Agent == "" {
+		if runs, err := s.cfg.Engine.ListRuns(r.Context(), 50); err == nil {
+			for _, run := range runs {
+				if run.ParentRunID == "" && run.Definition.Name != "" {
+					body.Agent = run.Definition.Name
+					break
+				}
+			}
+		}
+		if body.Agent == "" {
+			s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput, "agent required"))
+			return
+		}
+	}
+	key := runtime.ScopeOf(r.Context()) + "\x00" + body.Agent
+	s.consolidateMu.Lock()
+	since := s.consolidated[key]
+	s.consolidateMu.Unlock()
+	ref, mark, err := s.cfg.Engine.ConsolidateMemory(r.Context(), runtime.ConsolidatorDefinition(body.Agent, body.Model), body.Agent, since)
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.consolidateMu.Lock()
+	if s.consolidated == nil {
+		s.consolidated = map[string]time.Time{}
+	}
+	s.consolidated[key] = mark
+	s.consolidateMu.Unlock()
+	s.writeJSON(w, r, http.StatusOK, map[string]any{"run_id": ref.RunID, "task_id": ref.TaskID, "agent": body.Agent})
 }
 
 func (s *srv) getLive(w http.ResponseWriter, r *http.Request) {
