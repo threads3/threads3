@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"unicode/utf8"
 
+	"github.com/threads3/framework/blob"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -167,9 +169,12 @@ func (e *Engine) offloadResult(ctx context.Context, res *tool.Result) []string {
 		head := runeHead(b.Text, offloadKeep)
 		tail := runeTail(b.Text, offloadKeep)
 		omitted := len(b.Text) - len(head) - len(tail)
-		b.Text = fmt.Sprintf("%s\n[... %d bytes omitted; full output: %s — "+
-			"use read_blob to page through it]\n%s",
-			head, omitted, ref, tail)
+		how := "use read_blob to page through it"
+		if e.cfg.ResultsMount {
+			how = "page through it with read_blob, or read_file / grep " + ResultsPrefix + strings.TrimPrefix(ref, blob.Prefix) + ".txt"
+		}
+		b.Text = fmt.Sprintf("%s\n[... %d bytes omitted; full output: %s — %s]\n%s",
+			head, omitted, ref, how, tail)
 		res.Content[i] = b
 		refs = append(refs, ref)
 	}

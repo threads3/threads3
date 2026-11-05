@@ -72,6 +72,10 @@ type Config struct {
 	// InlineLimit is the per-text-block byte threshold for blob offload;
 	// zero defaults to 16 KiB.
 	InlineLimit int
+	// ResultsMount: the coding file tools mount ResultsMount(Store, Blobs)
+	// at ResultsPrefix, so offload markers also name the result as a file
+	// (read_file with line paging, grep).
+	ResultsMount bool
 	// StateDir is the engine state directory; sandboxed tool calls get
 	// it as a DenyWrite root.
 	StateDir string
