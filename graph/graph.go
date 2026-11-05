@@ -62,6 +62,8 @@ type Graph struct {
 	// InitState seeds state keys at the start of a run, after `input`
 	// (single-node debugging feeds a node the values it reads this way).
 	InitState map[string]json.RawMessage `json:"init_state,omitempty"`
+	// Defaults fill a node's unset fault-tolerance fields (Effective).
+	Defaults *NodeDefaults `json:"defaults,omitempty"`
 }
 
 // Field declares a state key.
@@ -118,6 +120,12 @@ type Node struct {
 	// MaxVisits bounds how many times this node may execute (loop
 	// upper bound); 0 means 1.
 	MaxVisits int `json:"max_visits,omitempty"`
+	// Retry, Timeout (Go duration, per attempt) and OnError are the
+	// node's fault tolerance (design 22 F1; see policy.go). Retry and
+	// Timeout apply to model, tool, compute and agent nodes.
+	Retry   *RetryPolicy `json:"retry,omitempty"`
+	Timeout string       `json:"timeout,omitempty"`
+	OnError *ErrorRoute  `json:"on_error,omitempty"`
 }
 
 // Limits of a map node.
