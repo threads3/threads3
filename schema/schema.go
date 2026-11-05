@@ -169,4 +169,8 @@ type Event struct {
 	CausationID   string          `json:"causation_id,omitempty"`
 	OccurredAt    time.Time       `json:"occurred_at"`
 	Data          json.RawMessage `json:"data"`
+	// Path, on events forwarded from descendant runs (Engine.WatchTree),
+	// is the chain of call ids from the watched run down to RunID; never
+	// persisted.
+	Path []string `json:"path,omitempty"`
 }
