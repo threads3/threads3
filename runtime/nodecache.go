@@ -40,6 +40,9 @@ type cacheEntry struct {
 	expires time.Time
 }
 
+// NewMemNodeCache is the default in-process LRU NodeCache (max entries).
+func NewMemNodeCache(max int) NodeCache { return newMemNodeCache(max, time.Now) }
+
 func newMemNodeCache(max int, now func() time.Time) *memNodeCache {
 	return &memNodeCache{max: max, order: list.New(), items: map[string]*list.Element{}, now: now}
 }

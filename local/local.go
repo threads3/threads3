@@ -79,6 +79,8 @@ type Config struct {
 	FileMounts []coding.Mount
 	// Interpreter is forwarded to runtime.Config.Interpreter (the js_eval tool).
 	Interpreter *runtime.InterpreterConfig
+	// NodeCache is forwarded to runtime.Config.NodeCache (graph node cache).
+	NodeCache runtime.NodeCache
 	// MemoryEmbed, when set, makes memory search semantic (keyword +
 	// embedding similarity, memory.Semantic).
 	MemoryEmbed memory.EmbedFunc
@@ -303,6 +305,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Guard:                cfg.Guard,
 		MultiInstance:        cfg.MultiInstance,
 		Interpreter:          cfg.Interpreter,
+		NodeCache:            cfg.NodeCache,
 		ModelProfiles:        cfg.ModelProfiles,
 		SubAgents:            cfg.SubAgents,
 		SubAgentSource:       cfg.SubAgentSource,
