@@ -164,6 +164,25 @@ func TestForkWithEdits(t *testing.T) {
 	if q2Seq == 0 || resultSeq == 0 {
 		t.Fatalf("seqs: q1 %d q2 %d result %d", q1Seq, q2Seq, resultSeq)
 	}
+	hist, err := e.History(ctx, r2.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range hist {
+		got = append(got, fmt.Sprintf("%s:%d:%s:%s:%s:%v", p.Kind, p.Seq, p.CallID, p.Tool, p.Summary, p.Forkable))
+	}
+	want := []string{
+		fmt.Sprintf("user:%d:::q1:true", q1Seq),
+		fmt.Sprintf("tool_result:%d:c1:echo:ORIGINAL:true", resultSeq),
+		fmt.Sprintf("user:%d:::q2:true", q2Seq),
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("history:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if _, err := e.History(runtime.WithScope(ctx, "other"), r2.RunID); schema.CodeOf(err) != schema.CodeNotFound {
+		t.Fatalf("foreign scope history: %v", err)
+	}
 	bad := []runtime.ForkEdit{{Seq: resultSeq, Text: "x"}}
 	if _, err := e.Submit(ctx, runtime.SubmitRequest{Definition: autoDef("echo"), Input: runtime.TextInput("q3"),
 		Fork: &runtime.ForkFrom{RunID: r2.RunID, BeforeSeq: q2Seq, Edits: bad}}); schema.CodeOf(err) != schema.CodeInvalidInput {
