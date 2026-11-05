@@ -126,6 +126,9 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			reg.Register(t)
 		}
 		reg.Register(e.taskTool())
+		if _, taken := reg.Get(handoffName); !taken { // hosts may bring their own (platform sessions)
+			reg.Register(e.handoffTool())
+		}
 		if cfg.Interpreter != nil {
 			reg.Register(e.interpTool())
 		}

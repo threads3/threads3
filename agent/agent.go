@@ -64,6 +64,9 @@ type Definition struct {
 	// spawn. When set, names outside it are rejected and named
 	// collaborators keep their own declared tool set.
 	SubAgents []string `json:"sub_agents,omitempty"`
+	// Handoffs lists the agents this one may hand the conversation to
+	// with the `handoff` tool (design 22 F4; resolved like SubAgents).
+	Handoffs []string `json:"handoffs,omitempty"`
 	// Extensions carries opaque, namespaced configuration for layers
 	// above the runtime (e.g. a platform); the runtime never interprets it.
 	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
@@ -149,6 +152,7 @@ func (d Definition) Digest() string {
 		Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
 		Workdir    string                     `json:"workdir,omitempty"`
 		Fallback   []string                   `json:"fallback_models,omitempty"`
+		Handoffs   []string                   `json:"handoffs,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -164,6 +168,7 @@ func (d Definition) Digest() string {
 		Environment:     n.Environment,
 		SubAgents:       sortedCopy(n.SubAgents),
 		Fallback:        n.FallbackModels,
+		Handoffs:        sortedCopy(n.Handoffs),
 		Extensions:      n.Extensions,
 		Workdir:         n.Workdir,
 	}
