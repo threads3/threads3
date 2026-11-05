@@ -288,7 +288,15 @@ func (c *Client) Reconciliations(ctx context.Context, callID string) ([]store.Re
 // backoff). The channel closes after run.finished or ctx cancellation.
 func (c *Client) Watch(ctx context.Context, runID string, afterSeq int64) (<-chan schema.Event, error) {
 	out := make(chan schema.Event, 64)
-	go c.watchLoop(ctx, runID, afterSeq, out)
+	go c.watchLoop(ctx, runID, afterSeq, false, out)
+	return out, nil
+}
+
+// WatchTree is Watch plus the run's descendants' events (with Event.Path),
+// like Engine.WatchTree (SSE ?children=1).
+func (c *Client) WatchTree(ctx context.Context, runID string, afterSeq int64) (<-chan schema.Event, error) {
+	out := make(chan schema.Event, 64)
+	go c.watchLoop(ctx, runID, afterSeq, true, out)
 	return out, nil
 }
 
@@ -299,7 +307,7 @@ func (c *Client) Events(ctx context.Context, runID string, afterSeq int64) (<-ch
 
 const maxReconnects = 5
 
-func (c *Client) watchLoop(ctx context.Context, runID string, after int64, out chan<- schema.Event) {
+func (c *Client) watchLoop(ctx context.Context, runID string, after int64, tree bool, out chan<- schema.Event) {
 	defer close(out)
 	backoff := 50 * time.Millisecond
 	for attempt := 0; attempt <= maxReconnects; attempt++ {
@@ -311,7 +319,7 @@ func (c *Client) watchLoop(ctx context.Context, runID string, after int64, out c
 			}
 			backoff *= 2
 		}
-		last, done, err := c.streamOnce(ctx, runID, after, out)
+		last, done, err := c.streamOnce(ctx, runID, after, tree, out)
 		if last > after {
 			after = last
 		}
@@ -327,9 +335,12 @@ func (c *Client) watchLoop(ctx context.Context, runID string, after int64, out c
 // streamOnce reads one SSE connection. It returns the last seq delivered,
 // whether the stream ended normally (run.finished / server close after
 // finish) and any transport error.
-func (c *Client) streamOnce(ctx context.Context, runID string, after int64, out chan<- schema.Event) (int64, bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		c.base+"/v1/runs/"+runID+"/events", nil)
+func (c *Client) streamOnce(ctx context.Context, runID string, after int64, tree bool, out chan<- schema.Event) (int64, bool, error) {
+	url := c.base + "/v1/runs/" + runID + "/events"
+	if tree {
+		url += "?children=1"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return after, false, err
 	}
@@ -349,9 +360,13 @@ func (c *Client) streamOnce(ctx context.Context, runID string, after int64, out 
 		return after, false, decodeError(resp)
 	}
 	r := sse.NewReader(resp.Body)
+	finished := false
 	for {
 		ev, err := r.Next()
 		if err != nil {
+			if err == io.EOF && finished {
+				return after, true, nil // tree stream: closed after the descendants drained
+			}
 			if err == io.EOF {
 				return after, false, io.ErrUnexpectedEOF // dropped mid-stream: reconnect
 			}
@@ -364,7 +379,7 @@ func (c *Client) streamOnce(ctx context.Context, runID string, after int64, out 
 		if err := json.Unmarshal([]byte(ev.Data), &se); err != nil {
 			continue
 		}
-		if se.Seq > after {
+		if se.Seq > after && len(se.Path) == 0 {
 			after = se.Seq
 		}
 		select {
@@ -372,8 +387,11 @@ func (c *Client) streamOnce(ctx context.Context, runID string, after int64, out 
 		case <-ctx.Done():
 			return after, false, ctx.Err()
 		}
-		if se.Type == schema.EventRunFinished {
-			return after, true, nil
+		if se.Type == schema.EventRunFinished && len(se.Path) == 0 {
+			if !tree {
+				return after, true, nil
+			}
+			finished = true
 		}
 	}
 }

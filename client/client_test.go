@@ -362,3 +362,36 @@ func TestClientUnauthorized(t *testing.T) {
 		t.Fatalf("unauthorized err = %v", err)
 	}
 }
+
+// WatchTree streams a sub-agent's events with their path (design 22 F5).
+func TestClientWatchTree(t *testing.T) {
+	e, h, _ := newFixture(t, []fake.Step{
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"look into the child side","prompt":"kid"}`))},
+		{Message: textMsg("child says hi")},
+		{Message: textMsg("parent done")},
+	})
+	_, c := serve(t, h)
+	def := codingDef("task")
+	def.Policy = policy.Config{Mode: policy.ModeFullAuto}
+	ref, err := e.Submit(ctx(t), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := c.WatchTree(ctx(t), ref.RunID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, root := false, false
+	for ev := range ch {
+		if ev.Type == schema.EventRunFinished {
+			if len(ev.Path) == 1 && ev.Path[0] == "t1" {
+				child = true
+			} else if ev.RunID == ref.RunID {
+				root = true
+			}
+		}
+	}
+	if !child || !root {
+		t.Fatalf("child %v root %v", child, root)
+	}
+}

@@ -4,11 +4,15 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
@@ -172,5 +176,31 @@ func TestSSETypesFilter(t *testing.T) {
 		if !strings.HasPrefix(ty, "tool.") {
 			t.Fatalf("filtered stream carried %s: %v", ty, types)
 		}
+	}
+}
+
+// A sub-agent's progress arrives as CUSTOM subagent.* events (design 22 F5).
+func TestAGUISubagent(t *testing.T) {
+	f := newFixture(t, []fake.Step{
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"look into the child side","prompt":"kid"}`))},
+		{Message: textMsg("child says hi")},
+		{Message: textMsg("parent done")},
+	})
+	ref, err := f.e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "p", Model: "fake", Tools: []string{"task"},
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.waitStatus(ref.RunID, store.RunSucceeded)
+	r, _ := http.NewRequest(http.MethodGet, f.ts.URL+"/v1/runs/"+ref.RunID+"/agui", nil)
+	r.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if !strings.Contains(string(b), `"name":"subagent.finished"`) || !strings.Contains(string(b), `"RUN_FINISHED"`) {
+		t.Fatalf("stream: %s", b)
 	}
 }

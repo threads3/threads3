@@ -64,6 +64,12 @@ type Backend interface {
 	Decide(ctx context.Context, d runtime.Decision) error
 }
 
+// TreeWatcher is an optional Backend method: Watch plus the run's
+// sub-agents' events (Event.Path set), relayed as thoughts and tool calls.
+type TreeWatcher interface {
+	WatchTree(ctx context.Context, runID string, afterSeq int64) (<-chan schema.Event, error)
+}
+
 // Session is one ACP session (one framework task).
 type Session interface {
 	// Prompt starts the run answering input and returns its id.
@@ -338,7 +344,11 @@ func (s *Server) prompt(ctx context.Context, raw json.RawMessage) (any, *rpcErro
 		return nil, &rpcError{Code: -32603, Message: err.Error()}
 	}
 	ref := runtime.RunRef{RunID: runID}
-	ch, err := b.Watch(ctx, ref.RunID, 0)
+	watch := b.Watch
+	if tw, ok := b.(TreeWatcher); ok {
+		watch = tw.WatchTree
+	}
+	ch, err := watch(ctx, ref.RunID, 0)
 	if err != nil {
 		return nil, &rpcError{Code: -32603, Message: err.Error()}
 	}
@@ -350,7 +360,7 @@ func (s *Server) prompt(ctx context.Context, raw json.RawMessage) (any, *rpcErro
 			_ = b.Cancel(context.WithoutCancel(ctx), ref.RunID)
 			if ctx.Err() == nil {
 				for ev := range ch {
-					if ev.Type == schema.EventRunFinished {
+					if ev.Type == schema.EventRunFinished && len(ev.Path) == 0 {
 						break
 					}
 				}
@@ -397,6 +407,18 @@ func toolKind(name string) string {
 func (s *Server) relay(ctx context.Context, sess *session, runID string, ev schema.Event) string {
 	upd := func(u map[string]any) {
 		s.notify("session/update", map[string]any{"sessionId": sess.id, "update": u})
+	}
+	if len(ev.Path) > 0 { // a sub-agent: its text is the parent's thinking
+		switch ev.Type {
+		case schema.EventRunFinished:
+			return ""
+		case schema.EventMessageDelta:
+			var d struct{ Type, Delta string }
+			if json.Unmarshal(ev.Data, &d) == nil && d.Delta != "" {
+				upd(map[string]any{"sessionUpdate": "agent_thought_chunk", "content": map[string]any{"type": "text", "text": d.Delta}})
+			}
+			return ""
+		}
 	}
 	switch ev.Type {
 	case schema.EventMessageDelta:

@@ -5,15 +5,21 @@ import (
 	"encoding/json"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/threads3/framework/schema"
 )
+
+// watchTreeGrace bounds how long WatchTree follows descendants after the
+// watched run ended.
+const watchTreeGrace = 2 * time.Second
 
 // WatchTree is Watch plus the live events of the run's descendants
 // (sub-agents, graph agent nodes, js_eval task()), forwarded with
 // Event.Path set to the call-id chain (design 22 F5). A child is followed
 // from its child.started event (replayed from afterSeq: children started
-// before it are not followed). The stream ends with the watched run;
+// before it are not followed). The stream ends after the watched run (finished
+// descendants drain, live ones get watchTreeGrace);
 // descendants' own run.finished events carry a non-empty Path.
 func (e *Engine) WatchTree(ctx context.Context, runID string, afterSeq int64) (<-chan schema.Event, error) {
 	root, err := e.Watch(ctx, runID, afterSeq)
@@ -47,15 +53,28 @@ func (e *Engine) WatchTree(ctx context.Context, runID string, afterSeq int64) (<
 			}
 		}
 	}
+	rootDone := make(chan struct{})
 	wg.Add(1)
 	go func() {
-		defer wg.Done()
-		defer cancel() // the watched run ended: stop following descendants
-		wg.Add(1)
+		defer close(rootDone)
 		forward(root, nil)
 	}()
+	allDone := make(chan struct{})
 	go func() {
 		wg.Wait()
+		close(allDone)
+	}()
+	go func() {
+		// the watched run ended: finished descendants drain (a replay
+		// reaches their run.finished); live ones are dropped after a grace
+		<-rootDone
+		select {
+		case <-allDone:
+		case <-time.After(watchTreeGrace):
+			cancel()
+			<-allDone
+		}
+		cancel()
 		close(out)
 	}()
 	return out, nil
