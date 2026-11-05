@@ -311,6 +311,9 @@ type Decision struct {
 	// policy deny rules and pre-hooks again; the original arguments stay
 	// recorded in the approval.resolved event.
 	Input json.RawMessage
+	// Message, with a rejection, tells the model why (design 22 F2,
+	// ≤2000 characters); ignored on approval.
+	Message string
 }
 
 // Resolution actions for an unknown-effect call.

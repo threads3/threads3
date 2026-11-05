@@ -245,13 +245,18 @@ func (c *Client) Cancel(ctx context.Context, runID string) error {
 
 // Decide resolves a pending approval.
 func (c *Client) Decide(ctx context.Context, d runtime.Decision) error {
-	return c.do(ctx, http.MethodPost,
-		"/v1/approvals/"+d.CallID+"/decisions",
-		map[string]any{
-			"approve":            d.Approve,
-			"expected_version":   d.ExpectedVersion,
-			"expected_args_hash": d.ExpectedArgsHash,
-		}, nil)
+	body := map[string]any{
+		"approve":            d.Approve,
+		"expected_version":   d.ExpectedVersion,
+		"expected_args_hash": d.ExpectedArgsHash,
+	}
+	if len(d.Input) > 0 {
+		body["input"] = d.Input
+	}
+	if d.Message != "" {
+		body["message"] = d.Message
+	}
+	return c.do(ctx, http.MethodPost, "/v1/approvals/"+d.CallID+"/decisions", body, nil)
 }
 
 // ResolveOperation resolves an unknown-effect call and returns the

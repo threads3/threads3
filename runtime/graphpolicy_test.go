@@ -192,3 +192,30 @@ func TestGraphPolicyValidation(t *testing.T) {
 	}
 	_ = schema.CodeInternal
 }
+
+// Design 22 F2: a rejection can carry the reviewer's reason to the model.
+func TestRejectWithMessage(t *testing.T) {
+	ran := false
+	write := funcTool("write_note", tool.EffectExternalWrite, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		ran = true
+		return tool.TextResult("ok", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("c1", "write_note", json.RawMessage(`{}`))}, {Message: textMsg("done")},
+	}})
+	e := newEngine(t, testStore(t), fm, regWith(t, write))
+	ctx := context.Background()
+	ref, _ := e.Submit(ctx, runtime.SubmitRequest{Definition: suggestDef("write_note"), Input: runtime.TextInput("go")})
+	waitFor(t, "approval", func() bool { v, _ := e.Get(ctx, ref.RunID); return len(v.Pending) == 1 })
+	if err := e.Decide(ctx, runtime.Decision{CallID: "c1", Message: strings.Repeat("x", 2001)}); schema.CodeOf(err) != schema.CodeInvalidInput {
+		t.Fatalf("long message: %v", err)
+	}
+	if err := e.Decide(ctx, runtime.Decision{CallID: "c1", Message: "use the draft folder instead"}); err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(ctx, ref.RunID)
+	if ran || v.Calls[0].Result == nil || !strings.Contains(v.Calls[0].Result.Content[0].Text, "denied by the user: use the draft folder instead") {
+		t.Fatalf("result: %+v ran %v", v.Calls[0].Result, ran)
+	}
+}
