@@ -209,6 +209,59 @@
     }
   },
   {
+    "key": "pii",
+    "title": "个人信息遮盖",
+    "description": "发给模型的用户消息、工具结果和模型回复里的邮箱、手机号、身份证号、银行卡号、IP 自动遮盖",
+    "hook": "before_model",
+    "requires": [
+      "edit_reply"
+    ],
+    "schema": {
+      "type": "object",
+      "properties": {
+        "custom": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "pattern": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "pattern"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "input": {
+          "type": "boolean"
+        },
+        "reply": {
+          "type": "boolean"
+        },
+        "strategy": {
+          "type": "string"
+        },
+        "tool_results": {
+          "type": "boolean"
+        },
+        "types": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
     "key": "reply_check",
     "title": "回复校验",
     "description": "回复不符合正则要求时退回重写",

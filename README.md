@@ -83,6 +83,7 @@ cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, Middleware: []ru
 | 60 | `rubric` | after_model | open | reject_reply |
 | 60 | `reply_check` | after_model | open | reject_reply |
 | 60 | `reply_redact` | after_model | closed | edit_reply |
+| 60 | `pii` | before_model, after_model | closed | edit_reply |
 | 70 | `run_notify` | after_agent | open | network |
 <!-- builtin-stack:end -->
 
