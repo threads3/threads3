@@ -37,3 +37,18 @@ func TestPII(t *testing.T) {
 	}
 	mwtest.Check(t, []runtime.Middleware{middleware.PII{}}, mwtest.DefaultCases()...)
 }
+
+func TestPIIBlock(t *testing.T) {
+	p := middleware.PII{Strategy: "block"}
+	c := &runtime.ModelCall{Request: &model.Request{Messages: []schema.Message{
+		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "我的手机 13812345678"}}},
+	}}}
+	if out := runtime.RunBeforeModel(context.Background(), []runtime.Middleware{p}, c, true); out.Finish == nil {
+		t.Fatal("a message with PII must end the run")
+	}
+	reply := &schema.Message{Content: []schema.Block{{Type: schema.BlockText, Text: "他的邮箱是 x@y.com"}}}
+	_ = p.AfterModel(context.Background(), &runtime.ModelCall{}, reply)
+	if len(reply.Content) != 1 || strings.Contains(reply.Content[0].Text, "x@y.com") || !strings.Contains(reply.Content[0].Text, "已拦截") {
+		t.Fatalf("reply: %+v", reply.Content)
+	}
+}

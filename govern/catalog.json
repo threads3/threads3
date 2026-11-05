@@ -239,11 +239,15 @@
     "description": "发给模型的用户消息、工具结果和模型回复里的邮箱、手机号、身份证号、银行卡号、IP 自动遮盖",
     "hook": "before_model",
     "requires": [
-      "edit_reply"
+      "edit_reply",
+      "finish_run"
     ],
     "schema": {
       "type": "object",
       "properties": {
+        "block_message": {
+          "type": "string"
+        },
         "custom": {
           "items": {
             "additionalProperties": false,
