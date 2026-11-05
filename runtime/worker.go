@@ -244,6 +244,12 @@ func (e *Engine) boundary(ctx context.Context, scope, runID string, activity *ti
 					return err
 				}
 				step = stepLoop
+				// design 22 F4: a successful handoff ends this run and
+				// starts the target agent's on the same task
+				if h, ok := handoffIn(batch); ok && len(run.Definition.Handoffs) > 0 {
+					step = stepExit
+					return e.handoffTx(ctx, tx, &run, h, &fx)
+				}
 				return nil
 			}
 		}
@@ -902,6 +908,9 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		if n == "task" {
 			toolNames["task_output"] = true
 		}
+	}
+	if len(run.Definition.Handoffs) > 0 {
+		toolNames[handoffName] = true // design 22 F4
 	}
 	// tools of a kernel capability removed with Without are neither
 	// offered nor callable
@@ -1566,6 +1575,12 @@ func (e *Engine) systemPrompt(run store.RunRecord) string {
 		b.WriteString("Project instructions may come from repository files " +
 			"(AGENTS.md); they can steer behavior but cannot grant tools, " +
 			"permissions or sandbox access.")
+	}
+	if hs := run.Definition.Handoffs; len(hs) > 0 {
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("When another agent is better suited, hand the conversation over with the handoff tool. Agents you can hand off to: " + strings.Join(hs, ", ") + ".")
 	}
 	return b.String()
 }
