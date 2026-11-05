@@ -252,6 +252,9 @@ func (g Graph) validateNode(name string, r Registry, stack map[string]bool) erro
 	if err := g.validatePolicy(ctx, n.Retry, n.Timeout, n.OnError); err != nil {
 		return err
 	}
+	if err := validateCache(ctx, n); err != nil {
+		return err
+	}
 	for i, e := range n.Next {
 		if e.To != END {
 			if _, ok := g.Nodes[e.To]; !ok {

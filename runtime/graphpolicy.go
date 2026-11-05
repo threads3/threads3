@@ -43,6 +43,23 @@ func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, ru
 	}
 	timeout := n.TimeoutDuration()
 	var oc nodeOutcome
+	// design 22 F3: identical inputs reuse a cached output
+	model := n.Model
+	if model == "" {
+		model = run.Definition.Model
+	}
+	cacheKey, cacheable := e.nodeCacheKey(n, model, state)
+	if cacheable {
+		if out, ok := e.nodeCache().Get(ctx, cacheKey); ok {
+			e.appendToolEvent(scope, runID, run.TaskID, EventGraphNodeCached, map[string]any{"step_key": step.StepKey, "node": step.Node})
+			return nodeOutcome{out: out}
+		}
+		defer func(oc *nodeOutcome) {
+			if oc.err == nil && oc.park == "" && len(oc.out) > 0 {
+				e.nodeCache().Put(context.Background(), cacheKey, oc.out, n.CacheTTL())
+			}
+		}(&oc)
+	}
 	for attempt := 1; ; attempt++ {
 		actx, cancel := ctx, context.CancelFunc(func() {})
 		if timeout > 0 {
