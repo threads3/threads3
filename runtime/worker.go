@@ -1906,7 +1906,8 @@ func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *st
 					Scope: scope, TaskID: run.TaskID, RunID: runID,
 					Type: evType, Data: eventData(tr)})
 			}
-			c, ask, err := e.proposeCallTx(ctx, tx, &run, callID, name, input, turn, 0, hk)
+			// a retried attempt is a new call: idx keeps (turn, idx) unique
+			c, ask, err := e.proposeCallTx(ctx, tx, &run, callID, name, input, turn, graphAttempt(ctx)-1, hk)
 			if err != nil {
 				return err
 			}

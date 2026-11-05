@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -378,7 +379,7 @@ func (e *Engine) execGraphNode(ctx context.Context, scope, runID string, act *gr
 	// The root path delegates to the same implementations nested nodes
 	// use; the only difference is the checkpoint maintained by
 	// graphBoundary/graphCommit.
-	return e.execNestedNode(ctx, scope, runID, act.run, act.g, act.node,
+	return e.execNodeWithPolicy(ctx, scope, runID, act.run, act.g, act.g.Effective(act.name, act.node),
 		act.cp.State, &act.step, 0)
 }
 
@@ -426,6 +427,7 @@ func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *grap
 
 		step := act.step
 		fin := e.now()
+		routed, next := false, ""
 		if oc.err != nil {
 			step.Status = store.GraphStepFailed
 			step.Error = oc.err.Message
@@ -436,25 +438,76 @@ func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *grap
 			e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
 				Node: act.name, StepKey: step.StepKey,
 				Status: store.GraphStepFailed, Error: oc.err.Message})
-			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "", oc.err, &fx)
+			r := g.Effective(act.name, act.node).OnError
+			if r == nil {
+				return e.finalizeTx(ctx, tx, &run, store.RunFailed, "", oc.err, &fx)
+			}
+			// design 22 F1: the failure continues along the error route
+			routed, next = true, routeError(r, act.name, oc.err, cp.State)
 		}
+		if !routed {
+			if err := e.commitNodeOutput(ctx, tx, &run, act, &step, oc, &fin); err != nil {
+				var fe foldError
+				if errors.As(err, &fe) {
+					return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
+						errInfo(schema.CodeInternal, fe.Error()), &fx)
+				}
+				return err
+			}
+			next = nextNode(g, act.node, cp.State)
+		}
+		cp.Frontier = []string{}
+		if next != "" {
+			cp.Frontier = []string{next}
+		}
+		cp.Visits[act.name]++
+		cp.UpdatedAt = e.now()
+		if err := tx.Graph().PutCheckpoint(ctx, &cp, cp.Checkpoint); err != nil {
+			return err
+		}
+		if !routed {
+			e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
+				Node: act.name, StepKey: step.StepKey,
+				Status: store.GraphStepSucceeded})
+		}
+		run.UpdatedAt = e.now()
+		if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
+			return err
+		}
+		if len(cp.Frontier) == 0 {
+			return e.finalizeTx(ctx, tx, &run, store.RunSucceeded,
+				graphResult(g, cp.State), nil, &fx)
+		}
+		return nil
+	})
+	if err == nil {
+		e.applyFinalizeEffects(&fx)
+		*activity = since
+	}
+	return err
+}
 
+// commitNodeOutput folds a succeeded node's output into the checkpoint
+// state, completes its step (with the state snapshot) and folds model
+// usage into the run.
+func (e *Engine) commitNodeOutput(ctx context.Context, tx store.Tx, run *store.RunRecord, act *graphAction, step *store.GraphStepRecord, oc nodeOutcome, fin *time.Time) error {
+	scope, runID, g, cp := run.Scope, run.ID, act.g, act.cp
+	{
 		out := oc.out
 		if len(out) == 0 {
 			out = step.Output // resolved externally (ProvideInput)
 		}
 		if err := foldNodeOutput(g, act.node, cp.State, out); err != nil {
-			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
-				errInfo(schema.CodeInternal, err.Error()), &fx)
+			return foldError{err}
 		}
 		step.Status = store.GraphStepSucceeded
 		step.Output = out
 		step.Error = ""
-		step.FinishedAt = &fin
+		step.FinishedAt = fin
 		// Per-step state snapshot for time-travel forks (design 21):
 		// oversized states commit without one and cannot be forked from.
 		step.State = graphStateSnapshot(cp.State)
-		if err := tx.Graph().UpdateStep(ctx, &step); err != nil {
+		if err := tx.Graph().UpdateStep(ctx, step); err != nil {
 			return err
 		}
 		// Fold model usage for model nodes into the run + manifest.
@@ -476,45 +529,13 @@ func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *grap
 				return err
 			}
 		}
-		// Advance the frontier along the first matching edge.
-		next := ""
-		for _, e2 := range act.node.Next {
-			if e2.When == nil || e2.When.Eval(cp.State) {
-				next = e2.To
-				break
-			}
-		}
-		if next == graph.END {
-			next = ""
-		}
-		cp.Frontier = []string{}
-		if next != "" {
-			cp.Frontier = []string{next}
-		}
-		cp.Visits[act.name]++
-		cp.UpdatedAt = e.now()
-		if err := tx.Graph().PutCheckpoint(ctx, &cp, cp.Checkpoint); err != nil {
-			return err
-		}
-		e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
-			Node: act.name, StepKey: step.StepKey,
-			Status: store.GraphStepSucceeded})
-		run.UpdatedAt = e.now()
-		if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
-			return err
-		}
-		if len(cp.Frontier) == 0 {
-			return e.finalizeTx(ctx, tx, &run, store.RunSucceeded,
-				graphResult(g, cp.State), nil, &fx)
-		}
-		return nil
-	})
-	if err == nil {
-		e.applyFinalizeEffects(&fx)
-		*activity = since
 	}
-	return err
+	return nil
 }
+
+// foldError is a node output that does not fit its state field: the run
+// fails (not a retryable transaction error).
+type foldError struct{ error }
 
 // graphStateSnapshotMax caps a step's stored state snapshot.
 const graphStateSnapshotMax = 256 << 10
@@ -612,7 +633,7 @@ func (e *Engine) execGraphSeq(ctx context.Context, scope, runID string, g graph.
 	cur := g.Start
 	visits := map[string]int{}
 	for cur != "" {
-		n := g.Nodes[cur]
+		n := g.Effective(cur, g.Nodes[cur])
 		pfx := stepKey(branch, cur)
 		// The iteration is this chain's own visit count, so a re-run after a
 		// crash replays recorded steps (succeeded), resumes running/waiting
@@ -639,7 +660,7 @@ func (e *Engine) execGraphSeq(ctx context.Context, scope, runID string, g graph.
 			}
 			step = rec
 			steps[key] = rec
-			oc = e.execNestedNode(ctx, scope, runID, run, g, n, state, step, depth)
+			oc = e.execNodeWithPolicy(ctx, scope, runID, run, g, n, state, step, depth)
 		case step.Status == store.GraphStepSucceeded:
 			if err := foldNodeOutput(g, n, state, step.Output); err != nil {
 				return "", errInfo(schema.CodeInternal, err.Error())
@@ -649,10 +670,14 @@ func (e *Engine) execGraphSeq(ctx context.Context, scope, runID string, g graph.
 		case step.Status == store.GraphStepWaiting:
 			return store.WaitInput, nil
 		case step.Status == store.GraphStepFailed:
+			if n.OnError != nil { // replay: the failure was routed
+				cur = routeError(n.OnError, cur, errInfo(schema.CodeInternal, step.Error), state)
+				continue
+			}
 			return "", errInfo(schema.CodeInternal,
 				"graph step failed: "+step.Error)
 		default: // running: resume
-			oc = e.execNestedNode(ctx, scope, runID, run, g, n, state, step, depth)
+			oc = e.execNodeWithPolicy(ctx, scope, runID, run, g, n, state, step, depth)
 		}
 		if oc.park != "" {
 			return oc.park, nil
@@ -664,6 +689,10 @@ func (e *Engine) execGraphSeq(ctx context.Context, scope, runID string, g graph.
 				return "", oc.err
 			}
 			e.failGraphStep(scope, runID, run, step, oc.err)
+			if n.OnError != nil {
+				cur = routeError(n.OnError, cur, oc.err, state)
+				continue
+			}
 			return "", oc.err
 		}
 		out := oc.out
@@ -707,11 +736,27 @@ func (e *Engine) execNestedNode(ctx context.Context, scope, runID string, run st
 			return nodeOutcome{err: errInfo(schema.CodeInternal,
 				"unregistered compute func "+n.Func)}
 		}
-		out, err := fn(ctx, copyState(state))
-		if err != nil {
-			return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+		// a func that ignores ctx still yields to a node timeout
+		type res struct {
+			out json.RawMessage
+			err error
 		}
-		return nodeOutcome{out: out}
+		done := make(chan res, 1)
+		st := copyState(state)
+		go func() {
+			out, err := fn(ctx, st)
+			done <- res{out, err}
+		}()
+		var r res
+		select {
+		case r = <-done:
+		case <-ctx.Done():
+			r.err = ctx.Err()
+		}
+		if r.err != nil {
+			return nodeOutcome{err: errInfo(schema.CodeInternal, r.err.Error())}
+		}
+		return nodeOutcome{out: r.out}
 	case graph.KindInterrupt:
 		return e.parkInterrupt(scope, runID, run, n, state, step)
 	case graph.KindTool:

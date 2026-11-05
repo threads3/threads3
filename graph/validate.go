@@ -52,6 +52,11 @@ func (g Graph) validate(r Registry, stack map[string]bool) error {
 			return fmt.Errorf("graph: init_state key %q not declared in state", key)
 		}
 	}
+	if d := g.Defaults; d != nil {
+		if err := g.validatePolicy("graph defaults", d.Retry, d.Timeout, d.OnError); err != nil {
+			return err
+		}
+	}
 	for _, name := range sortedNodes(g.Nodes) {
 		if err := g.validateNode(name, r, stack); err != nil {
 			return err
@@ -238,6 +243,15 @@ func (g Graph) validateNode(name string, r Registry, stack map[string]bool) erro
 	if n.Out != "" && !g.declared(n.Out) {
 		return fmt.Errorf("%s: out key %q not declared in state", ctx, n.Out)
 	}
+	if (n.Retry != nil || n.Timeout != "") && !n.Kind.Retryable() {
+		return fmt.Errorf("%s: retry and timeout apply to model, tool, compute and agent nodes", ctx)
+	}
+	if n.OnError != nil && n.Kind == KindInterrupt {
+		return fmt.Errorf("%s: interrupt nodes cannot fail (no on_error)", ctx)
+	}
+	if err := g.validatePolicy(ctx, n.Retry, n.Timeout, n.OnError); err != nil {
+		return err
+	}
 	for i, e := range n.Next {
 		if e.To != END {
 			if _, ok := g.Nodes[e.To]; !ok {
@@ -291,7 +305,11 @@ func (g Graph) validateLoops() error {
 	var dfs func(n string) error
 	dfs = func(n string) error {
 		color[n] = gray
-		for _, e := range g.Nodes[n].Next {
+		next := g.Nodes[n].Next
+		if r := g.Effective(n, g.Nodes[n]).OnError; r != nil {
+			next = append(append([]Edge(nil), next...), Edge{To: r.To})
+		}
+		for _, e := range next {
 			if e.To == END {
 				continue
 			}

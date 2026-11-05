@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,7 +153,11 @@ func (e *Engine) nestedToolCall(ctx context.Context, scope, runID string, run st
 		if call.Result != nil {
 			msg = flattenResultText(call.Result)
 		}
-		return nodeOutcome{err: errInfo(schema.CodeInvalidOutput, msg)}
+		code := schema.CodeInvalidOutput
+		if call.Status == store.CallDenied {
+			code = schema.CodePolicyDenied // a decision: never retried
+		}
+		return nodeOutcome{err: errInfo(code, msg)}
 	}
 	return nodeOutcome{err: errInfo(schema.CodeInternal,
 		"tool call settled with status "+call.Status)}
@@ -422,6 +427,9 @@ func (e *Engine) execGraphAgentAt(ctx context.Context, scope, runID string, run 
 		}
 		child.Graph = "" // graph agent nodes spawn agent runs
 		requestID := "graph:" + runID + ":" + step.StepKey
+		if a := graphAttempt(ctx); a > 1 { // a retry spawns a fresh child
+			requestID += "#a" + strconv.Itoa(a)
+		}
 		sum := sha256.Sum256([]byte(requestID))
 		ref, err := e.Submit(WithScope(context.Background(), scope), SubmitRequest{
 			RequestID:  requestID,
