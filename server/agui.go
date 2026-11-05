@@ -22,7 +22,7 @@ import (
 // `data: <event JSON>`; the stream closes after the run ends.
 func (s *srv) getAGUI(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("id")
-	ch, err := s.cfg.Engine.Watch(r.Context(), runID, 0)
+	ch, err := s.cfg.Engine.WatchTree(r.Context(), runID, 0) // sub-agents as CUSTOM subagent.* (design 22 F5)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -40,6 +40,7 @@ func (s *srv) getAGUI(w http.ResponseWriter, r *http.Request) {
 	m := &aguiMapper{s: s, r: r, runID: runID, send: send}
 	ping := time.NewTicker(s.cfg.PingInterval)
 	defer ping.Stop()
+	var finished *schema.Event
 	for {
 		select {
 		case <-r.Context().Done():
@@ -49,7 +50,15 @@ func (s *srv) getAGUI(w http.ResponseWriter, r *http.Request) {
 			_ = rc.Flush()
 		case ev, ok := <-ch:
 			if !ok {
+				if finished != nil {
+					m.event(*finished)
+				}
 				return
+			}
+			if ev.Type == schema.EventRunFinished && len(ev.Path) == 0 {
+				// RUN_FINISHED comes last: sub-agent events still drain
+				finished = &ev
+				continue
 			}
 			if m.event(ev) {
 				return
@@ -68,11 +77,46 @@ type aguiMapper struct {
 	n       int
 }
 
+// child maps a sub-agent's event to CUSTOM subagent.text / subagent.tool /
+// subagent.finished {path, run_id, …}: AG-UI has no nested runs.
+func (m *aguiMapper) child(ev schema.Event) {
+	val := map[string]any{"path": ev.Path, "run_id": ev.RunID}
+	name := ""
+	switch ev.Type {
+	case schema.EventMessageDelta:
+		var d struct{ Type, Delta string }
+		if json.Unmarshal(ev.Data, &d) != nil || d.Type != "text_delta" || d.Delta == "" {
+			return
+		}
+		name, val["delta"] = "subagent.text", d.Delta
+	case schema.EventToolStarted:
+		var d struct {
+			CallID string `json:"call_id"`
+			Name   string `json:"name"`
+		}
+		_ = json.Unmarshal(ev.Data, &d)
+		name, val["tool"], val["call_id"] = "subagent.tool", d.Name, d.CallID
+	case schema.EventRunFinished:
+		var d struct {
+			Status string `json:"status"`
+		}
+		_ = json.Unmarshal(ev.Data, &d)
+		name, val["status"] = "subagent.finished", d.Status
+	default:
+		return
+	}
+	m.send(map[string]any{"type": "CUSTOM", "name": name, "value": val})
+}
+
 // event maps one engine event; true when the run ended.
 func (m *aguiMapper) event(ev schema.Event) bool {
 	if !m.started {
 		m.started = true
 		m.send(map[string]any{"type": "RUN_STARTED", "threadId": ev.TaskID, "runId": m.runID})
+	}
+	if len(ev.Path) > 0 {
+		m.child(ev)
+		return false
 	}
 	switch ev.Type {
 	case schema.EventMessageDelta:

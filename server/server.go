@@ -527,7 +527,8 @@ func (s *srv) serveSSE(w http.ResponseWriter, r *http.Request, after int64) {
 	// Watch before writing 200 so scope misses surface as a JSON
 	// error envelope (e.g. cross-scope watch → 404).
 	watch := s.cfg.Engine.Watch
-	if r.URL.Query().Get("children") == "1" {
+	tree := r.URL.Query().Get("children") == "1"
+	if tree {
 		watch = s.cfg.Engine.WatchTree // descendants' events too, with path (design 22 F5)
 	}
 	ch, err := watch(r.Context(), r.PathValue("id"), after)
@@ -582,8 +583,8 @@ func (s *srv) serveSSE(w http.ResponseWriter, r *http.Request, after int64) {
 			data, _ := json.Marshal(ev)
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, data)
 			rc.Flush()
-			if ev.Type == schema.EventRunFinished && len(ev.Path) == 0 {
-				return
+			if ev.Type == schema.EventRunFinished && len(ev.Path) == 0 && !tree {
+				return // with children the stream closes once descendants drained
 			}
 		}
 	}
