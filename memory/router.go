@@ -15,6 +15,8 @@ type Router struct {
 	Project Store
 	// User backs KindUser entries.
 	User Store
+	// Org backs KindOrg entries (read-only to agents; nil = none).
+	Org Store
 }
 
 var _ Store = (*Router)(nil)
@@ -25,12 +27,16 @@ func (r *Router) forKind(kind string) (Store, error) {
 		return r.Project, nil
 	case KindUser:
 		return r.User, nil
+	case KindOrg:
+		if r.Org != nil {
+			return r.Org, nil
+		}
 	}
 	if IsAgentKind(kind) {
 		return r.Project, nil // agent namespaces live with the project's memories
 	}
 	return nil, schema.Errorf(schema.CodeInvalidInput,
-		"memory kind %q must be project or user", kind)
+		"memory kind %q must be project, user or org", kind)
 }
 
 // Add stores e in the store for e.Kind.
@@ -55,7 +61,7 @@ func (r *Router) List(ctx context.Context, kind string) ([]Entry, error) {
 		return st.List(ctx, kind)
 	}
 	var out []Entry
-	for _, st := range []Store{r.Project, r.User} {
+	for _, st := range []Store{r.Project, r.User, r.Org} {
 		if st == nil {
 			continue
 		}
@@ -73,7 +79,7 @@ func (r *Router) List(ctx context.Context, kind string) ([]Entry, error) {
 
 // Delete removes an entry by id, trying both stores.
 func (r *Router) Delete(ctx context.Context, id string) error {
-	for _, st := range []Store{r.Project, r.User} {
+	for _, st := range []Store{r.Project, r.User, r.Org} {
 		if st == nil {
 			continue
 		}

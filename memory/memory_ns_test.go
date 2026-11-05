@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -72,5 +73,23 @@ func TestSemanticSearch(t *testing.T) {
 	failing := &Semantic{Store: st, Embed: func(context.Context, []string) ([][]float32, error) { return nil, errors.New("down") }}
 	if got, err := failing.Search(ctx, "tuesdays", 5); err != nil || len(got) != 1 {
 		t.Fatalf("fallback: %+v %v", got, err)
+	}
+}
+
+// Design 22 F6: organization rules come from their own store and list
+// with the rest.
+func TestOrgMemory(t *testing.T) {
+	ctx := context.Background()
+	org := NewFileStore(filepath.Join(t.TempDir(), "org.json"), KindOrg)
+	if _, err := org.Add(ctx, Entry{Kind: KindOrg, Content: "所有回复使用简体中文"}); err != nil {
+		t.Fatal(err)
+	}
+	r := &Router{Project: NewFileStore(filepath.Join(t.TempDir(), "p.json"), KindProject), Org: org}
+	all, err := r.List(ctx, "")
+	if err != nil || len(all) != 1 || all[0].Kind != KindOrg {
+		t.Fatalf("list: %+v %v", all, err)
+	}
+	if got, _ := r.List(ctx, KindOrg); len(got) != 1 {
+		t.Fatalf("org list: %+v", got)
 	}
 }

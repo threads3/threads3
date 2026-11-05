@@ -127,7 +127,7 @@ func newMemoryDeleteTool(st memory.Store) tool.Tool {
 		// answer as an unknown id: no oracle)
 		if all, err := st.List(ctx, ""); err == nil {
 			for _, m := range all {
-				if m.ID == a.ID && memory.IsAgentKind(m.Kind) && m.Kind != memory.AgentKind(c.Agent) {
+				if m.ID == a.ID && (m.Kind == memory.KindOrg || memory.IsAgentKind(m.Kind) && m.Kind != memory.AgentKind(c.Agent)) {
 					return tool.TextResult("memory delete: memory "+a.ID+" not found", true), nil
 				}
 			}
@@ -167,6 +167,11 @@ func memoryBlock(ctx context.Context, st memory.Store, agentName ...string) (str
 		return "", err
 	}
 	var entries []memory.Entry
+	// organization rules first (design 22 F6); a store without them errs
+	org, _ := st.List(ctx, memory.KindOrg)
+	if len(org) > 20 {
+		org = org[:20]
+	}
 	if len(project) > 20 {
 		project = project[:20]
 	}
@@ -182,6 +187,7 @@ func memoryBlock(ctx context.Context, st memory.Store, agentName ...string) (str
 			entries = append(own, entries...)
 		}
 	}
+	entries = append(org, entries...)
 	if len(entries) == 0 {
 		return "", nil
 	}
