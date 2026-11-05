@@ -225,3 +225,12 @@ func (e *Engine) DeleteMemory(ctx context.Context, entryID string) error {
 	}
 	return e.cfg.Memory.Delete(ctx, entryID)
 }
+
+// AddMemory stores a host-written entry (any kind, including org rules
+// agents cannot write).
+func (e *Engine) AddMemory(ctx context.Context, en memory.Entry) (memory.Entry, error) {
+	if e.cfg.Memory == nil {
+		return memory.Entry{}, schema.Errorf(schema.CodeCapabilityMissing, "memory not configured")
+	}
+	return e.cfg.Memory.Add(ctx, en)
+}

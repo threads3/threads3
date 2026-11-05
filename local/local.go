@@ -97,6 +97,9 @@ type Config struct {
 	// default Router (project entries in the runtime store, user
 	// entries in <configDir>/memories.json).
 	Memory memory.Store
+	// OrgMemory backs organization rules (memory.KindOrg) of the default
+	// memory; nil uses <configDir>/org-memories.json.
+	OrgMemory memory.Store
 	// NoMCP disables MCP server loading; default loads
 	// <configDir>/mcp.json plus a trusted <workspace>/.threads3/mcp.json.
 	NoMCP bool
@@ -349,10 +352,12 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			userStore = memory.NewFileStore(
 				filepath.Join(dir, "memories.json"), memory.KindUser)
 		}
-		mem = &memory.Router{
-			Project: memory.NewProjectStore(st, ""),
-			User:    userStore,
+		r := &memory.Router{Project: memory.NewProjectStore(st, ""), User: userStore}
+		// organization rules (design 22 F6): read by every agent, written by the host
+		if r.Org = cfg.OrgMemory; r.Org == nil && cfgDir != "" {
+			r.Org = memory.NewFileStore(filepath.Join(cfgDir, "org-memories.json"), memory.KindOrg)
 		}
+		mem = r
 	}
 	if cfg.MemoryEmbed != nil {
 		mem = &memory.Semantic{Store: mem, Embed: cfg.MemoryEmbed}
@@ -389,7 +394,7 @@ func CodingToolNames() []string {
 		names = append(names, t.Spec().Name)
 	}
 	return append(names, "bash_output", "kill_process", "task", "skill",
-		"memory_write", "memory_search", "memory_delete",
+		"memory_write", "memory_search", "memory_delete", "history_search",
 		"web_fetch", "web_search")
 }
 
