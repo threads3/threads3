@@ -411,7 +411,7 @@ func (e *Engine) executeBatch(ctx context.Context, scope, runID string) error {
 	}
 	var prepared []store.CallRecord
 	for _, c := range batch {
-		if c.Status == store.CallPrepared {
+		if c.Status == store.CallPrepared && c.Turn != nestedTurn {
 			prepared = append(prepared, c)
 		}
 	}
@@ -534,6 +534,12 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 			break
 		}
 		res, status = e.runTool(ctx, taskID, scope, def, t, call, attempt)
+	}
+	// js_eval parked on a nested approval: the call already moved to
+	// awaiting_approval in the transaction that created the approval
+	if _, ok := interpSuspended.LoadAndDelete(callStateKey(call.CallID, attempt)); ok {
+		callState.Delete(callStateKey(call.CallID, attempt))
+		return nil
 	}
 
 	// If the engine is shutting down, leave the call dispatching — the
@@ -705,9 +711,13 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	var err error
 	mws := e.middlewareFor(def)
 	var st *State
-	if usesState(mws) && !remoteCall {
+	if (usesState(mws) || call.Name == interpName) && !remoteCall {
 		st = e.loadState(ctx, scope, taskID, call.RunID)
-		tc.State = st.scopedTo(toolOwner(mws, call.Name))
+		owner := toolOwner(mws, call.Name)
+		if call.Name == interpName {
+			owner = interpName // js_eval's persistent `state`
+		}
+		tc.State = st.scopedTo(owner)
 	}
 	func() {
 		// the state writes of the wrappers and the tool commit with the

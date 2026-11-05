@@ -707,6 +707,11 @@ func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.App
 	if err := tx.Calls().Update(ctx, &call); err != nil {
 		return "", err
 	}
+	if call.Turn == nestedTurn {
+		if err := e.resumeSuspendedTx(ctx, tx, call); err != nil {
+			return "", err
+		}
+	}
 	run, err := tx.Runs().Get(ctx, ap.Scope, ap.RunID)
 	if err != nil {
 		return "", err

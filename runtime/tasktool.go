@@ -58,123 +58,139 @@ func (e *Engine) taskTool() tool.Tool {
 			"additionalProperties":false
 		}`),
 	}, func(ctx context.Context, c tool.Call) (tool.Result, error) {
-		var a struct {
-			Description     string          `json:"description"`
-			Prompt          string          `json:"prompt"`
-			Agent           string          `json:"agent"`
-			Mode            string          `json:"mode"`
-			RunInBackground bool            `json:"run_in_background"`
-			ResponseSchema  json.RawMessage `json:"response_schema"`
-		}
+		var a taskArgs
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
 		}
-		if words := len(strings.Fields(a.Description)); words < 3 || words > 10 {
-			return tool.TextResult(
-				fmt.Sprintf("description must be 3-10 words (got %d)", words),
-				true), nil
+		ref, bad := e.spawnTask(c, a, c.CallID)
+		if bad != nil {
+			return *bad, nil
 		}
-		if strings.TrimSpace(a.Prompt) == "" {
-			return tool.TextResult("prompt required", true), nil
-		}
-		if a.Agent == "" {
-			a.Agent = "general"
-		}
-
-		// Depth check: the parent's chain length is its depth; the
-		// child would sit one level deeper.
-		depth, err := e.runDepth(c.Scope, c.RunID)
-		if err != nil {
-			return tool.TextResult("depth check: "+err.Error(), true), nil
-		}
-		if depth+1 > e.cfg.MaxSubagentDepth {
-			return tool.TextResult(fmt.Sprintf(
-				"sub-agent depth limit %d reached", e.cfg.MaxSubagentDepth),
-				true), nil
-		}
-
-		// Resolve and tighten the child definition.
-		parent, err := e.runDefinition(c.Scope, c.RunID)
-		if err != nil {
-			return tool.TextResult("parent definition: "+err.Error(), true), nil
-		}
-		child, err := e.childDefinition(c.Scope, a.Agent, parent)
-		if err != nil {
-			return tool.TextResult(err.Error(), true), nil
-		}
-		if len(a.ResponseSchema) > 0 {
-			child.Output = &agent.OutputSpec{Schema: a.ResponseSchema}
-		}
-
-		inputBlocks := TextInput(a.Prompt)
-		if a.Mode == "fork" {
-			if ctxSnap := e.forkContextBlock(c.Scope, c.RunID); ctxSnap != "" {
-				inputBlocks = append([]schema.Block{{Type: schema.BlockText, Text: ctxSnap}}, inputBlocks...)
-			}
-		}
-
-		// Deterministic child identity for idempotent re-dispatch.
-		sum := sha256.Sum256([]byte(c.CallID))
-		taskID := "task_" + hex.EncodeToString(sum[:])[:16]
-		ref, err := e.Submit(WithScope(context.Background(), c.Scope),
-			SubmitRequest{
-				RequestID:    "task:" + c.CallID,
-				TaskID:       taskID,
-				Definition:   child,
-				Input:        inputBlocks,
-				ParentRunID:  c.RunID,
-				ParentCallID: c.CallID,
-			})
-		if err != nil {
-			return tool.TextResult("spawn sub-agent: "+err.Error(), true), nil
-		}
-		if c.Emit != nil {
-			c.Emit(schema.EventChildStarted, childStartedData{
-				CallID: c.CallID, ChildRunID: ref.RunID,
-				ChildTaskID: ref.TaskID, Agent: a.Agent,
-				Description: a.Description,
-			})
-		}
-		e.notify()
 		if a.RunInBackground {
 			return tool.TextResult(fmt.Sprintf(
 				"sub-agent started in background (run_id: %s, task_id: %s) — call task_output with run_id %q to check status, wait for completion, or send a follow-up message.",
 				ref.RunID, ref.TaskID, ref.RunID), false), nil
 		}
-
-		view, err := e.WaitTerminal(WithScope(ctx, c.Scope), ref.RunID)
-		if err != nil {
-			return tool.TextResult("waiting for sub-agent: "+err.Error(), true), nil
-		}
-		if c.Emit != nil {
-			c.Emit(schema.EventChildCompleted, childCompletedData{
-				CallID: c.CallID, ChildRunID: ref.RunID,
-				Status: view.Record.Status,
-			})
-		}
-		var res tool.Result
-		res.Usage = &view.Record.Usage
-		if view.Record.Status != store.RunSucceeded {
-			msg := "sub-agent ended with status " + view.Record.Status
-			if view.Record.Error != nil {
-				msg += ": " + view.Record.Error.Message
-			}
-			res.Content = []schema.Block{{Type: schema.BlockText, Text: msg}}
-			res.IsError = true
-			return res, nil
-		}
-		outText := view.Record.Result
-		if len(view.Record.Output) > 0 {
-			// canonical form: stores may re-render JSON (Postgres jsonb)
-			outText = string(canonJSON(view.Record.Output))
-		}
-		if outText == "" {
-			outText = "(sub-agent finished without a final message)"
-		}
-		res.Content = []schema.Block{{Type: schema.BlockText,
-			Text: outText}}
-		return res, nil
+		return e.awaitTask(ctx, c, ref.RunID), nil
 	})
+}
+
+// taskArgs is the task tool's input (also task() in js_eval).
+type taskArgs struct {
+	Description     string          `json:"description"`
+	Prompt          string          `json:"prompt"`
+	Agent           string          `json:"agent"`
+	Mode            string          `json:"mode"`
+	RunInBackground bool            `json:"run_in_background"`
+	ResponseSchema  json.RawMessage `json:"response_schema"`
+}
+
+// spawnTask validates a, resolves and tightens the child definition and
+// submits the child run. key fixes the child's identity (task and request
+// id), so a re-dispatch with the same key attaches to the same child.
+func (e *Engine) spawnTask(c tool.Call, a taskArgs, key string) (RunRef, *tool.Result) {
+	fail := func(msg string) (RunRef, *tool.Result) { r := tool.TextResult(msg, true); return RunRef{}, &r }
+	if words := len(strings.Fields(a.Description)); words < 3 || words > 10 {
+		return fail(fmt.Sprintf("description must be 3-10 words (got %d)", words))
+	}
+	if strings.TrimSpace(a.Prompt) == "" {
+		return fail("prompt required")
+	}
+	if a.Agent == "" {
+		a.Agent = "general"
+	}
+
+	// Depth check: the parent's chain length is its depth; the
+	// child would sit one level deeper.
+	depth, err := e.runDepth(c.Scope, c.RunID)
+	if err != nil {
+		return fail("depth check: " + err.Error())
+	}
+	if depth+1 > e.cfg.MaxSubagentDepth {
+		return fail(fmt.Sprintf("sub-agent depth limit %d reached", e.cfg.MaxSubagentDepth))
+	}
+
+	// Resolve and tighten the child definition.
+	parent, err := e.runDefinition(c.Scope, c.RunID)
+	if err != nil {
+		return fail("parent definition: " + err.Error())
+	}
+	child, err := e.childDefinition(c.Scope, a.Agent, parent)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if len(a.ResponseSchema) > 0 {
+		child.Output = &agent.OutputSpec{Schema: a.ResponseSchema}
+	}
+
+	inputBlocks := TextInput(a.Prompt)
+	if a.Mode == "fork" {
+		if ctxSnap := e.forkContextBlock(c.Scope, c.RunID); ctxSnap != "" {
+			inputBlocks = append([]schema.Block{{Type: schema.BlockText, Text: ctxSnap}}, inputBlocks...)
+		}
+	}
+
+	// Deterministic child identity for idempotent re-dispatch.
+	sum := sha256.Sum256([]byte(key))
+	taskID := "task_" + hex.EncodeToString(sum[:])[:16]
+	ref, err := e.Submit(WithScope(context.Background(), c.Scope),
+		SubmitRequest{
+			RequestID:    "task:" + key,
+			TaskID:       taskID,
+			Definition:   child,
+			Input:        inputBlocks,
+			ParentRunID:  c.RunID,
+			ParentCallID: c.CallID,
+		})
+	if err != nil {
+		return fail("spawn sub-agent: " + err.Error())
+	}
+	if c.Emit != nil {
+		c.Emit(schema.EventChildStarted, childStartedData{
+			CallID: c.CallID, ChildRunID: ref.RunID,
+			ChildTaskID: ref.TaskID, Agent: a.Agent,
+			Description: a.Description,
+		})
+	}
+	e.notify()
+	return ref, nil
+}
+
+// awaitTask waits for a child run and renders its outcome as the task
+// tool's result (usage carried for the parent's budget).
+func (e *Engine) awaitTask(ctx context.Context, c tool.Call, runID string) tool.Result {
+	view, err := e.WaitTerminal(WithScope(ctx, c.Scope), runID)
+	if err != nil {
+		return tool.TextResult("waiting for sub-agent: "+err.Error(), true)
+	}
+	if c.Emit != nil {
+		c.Emit(schema.EventChildCompleted, childCompletedData{
+			CallID: c.CallID, ChildRunID: runID,
+			Status: view.Record.Status,
+		})
+	}
+	var res tool.Result
+	res.Usage = &view.Record.Usage
+	if view.Record.Status != store.RunSucceeded {
+		msg := "sub-agent ended with status " + view.Record.Status
+		if view.Record.Error != nil {
+			msg += ": " + view.Record.Error.Message
+		}
+		res.Content = []schema.Block{{Type: schema.BlockText, Text: msg}}
+		res.IsError = true
+		return res
+	}
+	outText := view.Record.Result
+	if len(view.Record.Output) > 0 {
+		// canonical form: stores may re-render JSON (Postgres jsonb)
+		outText = string(canonJSON(view.Record.Output))
+	}
+	if outText == "" {
+		outText = "(sub-agent finished without a final message)"
+	}
+	res.Content = []schema.Block{{Type: schema.BlockText,
+		Text: outText}}
+	return res
 }
 
 // runDepth counts a run's ancestor chain length (0 for a root run).
