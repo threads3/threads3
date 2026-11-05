@@ -29,6 +29,7 @@ type Config struct {
 	ToolRetry          *middleware.ToolRetry          `json:"tool_retry,omitempty"`
 	ClearToolResults   *middleware.ClearToolResults   `json:"clear_tool_results,omitempty"`
 	ToolSelector       *SelectorConfig                `json:"tool_selector,omitempty"`
+	ToolSearch         *middleware.ToolSearch         `json:"tool_search,omitempty"`
 	ModelLimit         *middleware.ModelLimit         `json:"model_limit,omitempty"`
 	KeywordReply       *middleware.KeywordReply       `json:"keyword_reply,omitempty"`
 	ReplyRedact        *middleware.ReplyRedact        `json:"reply_redact,omitempty"`
@@ -283,6 +284,11 @@ func (c Config) Validate() error {
 			}
 		}
 	}
+	if t := c.ToolSearch; t != nil {
+		if t.Threshold < 0 || t.Threshold > 500 || t.Max < 0 || t.Max > 20 || len(t.Always) > 50 {
+			return fmt.Errorf("按需检索工具：阈值需在 0–500、每次加载 0–20 个、常驻工具最多 50 个")
+		}
+	}
 	if p := c.PII; p != nil {
 		switch p.Strategy {
 		case "", "mask", "hash":
@@ -507,7 +513,7 @@ func (c Config) CheckNames() error {
 
 // Empty reports a config that builds nothing.
 func (c Config) Empty() bool {
-	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ModelLimit == nil &&
+	return c.ToolLimit == nil && c.ToolRetry == nil && c.ClearToolResults == nil && c.ToolSelector == nil && c.ToolSearch == nil && c.ModelLimit == nil &&
 		c.KeywordReply == nil && c.ReplyRedact == nil && c.PII == nil && c.ReplyCheck == nil && c.Rubric == nil &&
 		c.TruncateArgs == nil && c.CompactTool == nil && c.UnsupportedContent == nil && c.RunNotify == nil && len(c.Custom) == 0 &&
 		len(c.External) == 0 && c.SubagentInherit == nil && len(c.Places) == 0
@@ -582,6 +588,9 @@ func (c Config) Stack(env BuildEnv) *middleware.Stack {
 	}
 	if p := c.PII; p != nil {
 		out = append(out, *p)
+	}
+	if t := c.ToolSearch; t != nil {
+		out = append(out, *t)
 	}
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
 		out = append(out, middleware.RunNotify{URL: n.URL, Send: env.Notify})

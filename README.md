@@ -78,6 +78,7 @@ cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, Middleware: []ru
 | 40 | `truncate_args` | before_model | open | — |
 | 40 | `clear_tool_results` | before_model | open | — |
 | 40 | `unsupported_content` | before_model | open | — |
+| 40 | `tool_search` | system_prompt, before_model | open | — |
 | 50 | `tool_limit` | wrap_tool_call | open | — |
 | 50 | `tool_retry` | wrap_tool_call | open | — |
 | 60 | `rubric` | after_model | open | reject_reply |

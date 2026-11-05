@@ -112,6 +112,31 @@
     }
   },
   {
+    "key": "tool_search",
+    "title": "按需检索工具",
+    "description": "工具很多时先隐藏一部分，Agent 用 tool_search 按关键词找到后再加载",
+    "hook": "before_model",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "always": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max": {
+          "type": "integer"
+        },
+        "threshold": {
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
     "key": "model_limit",
     "title": "模型调用上限",
     "description": "一个会话累计调用模型达到上限后直接回复提示语",
