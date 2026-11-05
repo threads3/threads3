@@ -291,14 +291,17 @@ func (c Config) Validate() error {
 	}
 	if p := c.PII; p != nil {
 		switch p.Strategy {
-		case "", "mask", "hash":
+		case "", "mask", "hash", "block":
 		default:
-			return fmt.Errorf("个人信息遮盖：遮盖方式需为 mask 或 hash")
+			return fmt.Errorf("个人信息遮盖：处理方式需为 mask、hash 或 block")
 		}
 		for _, t := range p.Types {
 			if !slices.Contains(middleware.PIITypes, t) {
 				return fmt.Errorf("个人信息遮盖：未知类型 %q", t)
 			}
+		}
+		if len([]rune(p.BlockMessage)) > 500 {
+			return fmt.Errorf("个人信息遮盖：拦截提示最多 500 字")
 		}
 		if len(p.Custom) > 20 {
 			return fmt.Errorf("个人信息遮盖：自定义规则最多 20 条")
