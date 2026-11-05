@@ -182,7 +182,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	// user-authored config and stay unignored.
 	gi := filepath.Join(stateDir, ".gitignore")
 	if _, err := os.Stat(gi); os.IsNotExist(err) {
-		_ = os.WriteFile(gi, []byte("state.db*\nLOCK\nblobs/\nprocs/\nmcp/\nserver.token\n"), 0o644)
+		_ = os.WriteFile(gi, []byte("state.db*\nLOCK\nblobs/\nprocs/\nmcp/\nserver.token\nserver.addr\n"), 0o644)
 	}
 	var lk *flock.Lock
 	st := cfg.Store
