@@ -19,6 +19,7 @@ const allBuiltins = `{
 	"model_limit":{"per_task":10},
 	"compact_tool":{},
 	"tool_selector":{},
+	"tool_search":{},
 	"truncate_args":{},
 	"clear_tool_results":{},
 	"unsupported_content":{"enabled":true},

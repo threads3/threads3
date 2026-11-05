@@ -26,6 +26,7 @@ var catalogText = map[string][3]string{ // key → title, hook, description
 	"keyword_reply":       {"关键词直接回复", "before_agent", "用户的话匹配规则时直接回复设定的内容，不调用模型"},
 	"model_limit":         {"模型调用上限", "before_model", "一个会话累计调用模型达到上限后直接回复提示语"},
 	"tool_selector":       {"智能选工具", "before_model", "工具很多时每轮先挑出最相关的几个再发给模型"},
+	"tool_search":         {"按需检索工具", "before_model", "工具很多时先隐藏一部分，Agent 用 tool_search 按关键词找到后再加载"},
 	"truncate_args":       {"旧工具入参裁剪", "before_model", "把旧轮次工具调用里超长的参数截短"},
 	"clear_tool_results":  {"清理旧工具输出", "before_model", "上下文过长时把较早的工具结果缩减为首尾预览"},
 	"compact_tool":        {"按需压缩工具", "before_model", "提供 compact_conversation 工具，让 Agent 主动归档历史"},
