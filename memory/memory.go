@@ -23,6 +23,9 @@ import (
 const (
 	KindProject = "project"
 	KindUser    = "user"
+	// KindOrg entries are organization rules the host manages (design 22
+	// F6): every agent reads them, no agent writes or deletes them.
+	KindOrg = "org"
 )
 
 // MaxContent bounds a single entry (2 KiB).
@@ -61,9 +64,9 @@ var secretPatterns = []string{"sk-", "AKIA", "-----BEGIN", "ghp_", "xoxb-"}
 
 // Validate checks kind and content bounds and rejects obvious secrets.
 func Validate(e Entry) error {
-	if e.Kind != KindProject && e.Kind != KindUser && !IsAgentKind(e.Kind) {
+	if e.Kind != KindProject && e.Kind != KindUser && e.Kind != KindOrg && !IsAgentKind(e.Kind) {
 		return schema.Errorf(schema.CodeInvalidInput,
-			"memory kind %q must be project, user or agent:<name>", e.Kind)
+			"memory kind %q must be project, user, org or agent:<name>", e.Kind)
 	}
 	if strings.TrimSpace(e.Content) == "" {
 		return schema.Errorf(schema.CodeInvalidInput, "memory content empty")
