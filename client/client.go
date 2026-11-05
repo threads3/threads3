@@ -168,6 +168,16 @@ func (c *Client) Get(ctx context.Context, runID string) (runtime.RunView, error)
 	return v, err
 }
 
+// History lists the run's fork points (user messages, tool results,
+// committed root graph steps).
+func (c *Client) History(ctx context.Context, runID string) ([]runtime.HistoryPoint, error) {
+	var out struct {
+		Points []runtime.HistoryPoint `json:"points"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/runs/"+runID+"/history", nil, &out)
+	return out.Points, err
+}
+
 // ListRuns returns the newest runs.
 func (c *Client) ListRuns(ctx context.Context, limit int) ([]store.RunRecord, error) {
 	var out struct {

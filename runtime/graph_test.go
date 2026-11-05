@@ -791,6 +791,22 @@ func TestGraphForkFromStep(t *testing.T) {
 	if len(v.Graph.Steps[0].State) == 0 {
 		t.Fatal("step snapshot missing")
 	}
+	hist, err := e.History(context.Background(), src.RunID)
+	if err != nil {
+		t.Fatalf("history: %v", err)
+	}
+	var stepKeys []string
+	for _, p := range hist {
+		if p.Kind == runtime.HistoryGraphStep {
+			if !p.Forkable || p.Summary != "1" {
+				t.Fatalf("step point: %+v", p)
+			}
+			stepKeys = append(stepKeys, p.StepKey)
+		}
+	}
+	if strings.Join(stepKeys, ",") != "n1#1,n2#1" {
+		t.Fatalf("history steps = %v (%+v)", stepKeys, hist)
+	}
 
 	// Fork after n1 with a patched so the edge routes to n3.
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{

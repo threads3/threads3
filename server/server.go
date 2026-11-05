@@ -149,6 +149,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/usage", s.getUsage)
 	mux.HandleFunc("GET /v1/runs/{id}/events", s.getEvents)
 	mux.HandleFunc("GET /v1/runs/{id}/agui", s.getAGUI)
+	mux.HandleFunc("GET /v1/runs/{id}/history", s.getHistory)
 	mux.HandleFunc("POST /v1/agui/{agent}", s.postAGUI)
 	mux.HandleFunc("GET /v1/runs/{id}/model-io", s.listModelIO)
 	mux.HandleFunc("GET /v1/runs/{id}/model-io/{xid}", s.getModelIO)
@@ -476,6 +477,16 @@ func (s *srv) getRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeJSON(w, r, http.StatusOK, v)
+}
+
+// getHistory lists a run's fork points (design 21 T1).
+func (s *srv) getHistory(w http.ResponseWriter, r *http.Request) {
+	pts, err := s.cfg.Engine.History(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.writeErr(w, r, err)
+		return
+	}
+	s.writeJSON(w, r, http.StatusOK, map[string]any{"points": pts})
 }
 
 func (s *srv) getEvents(w http.ResponseWriter, r *http.Request) {

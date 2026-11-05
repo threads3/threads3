@@ -361,6 +361,23 @@ func TestSSEStream(t *testing.T) {
 
 type sseRecord struct{ id, event, data string }
 
+func TestRunHistory(t *testing.T) {
+	f := newFixture(t, []fake.Step{{Message: textMsg("done")}})
+	ref := f.submit("go", "")
+	f.waitStatus(ref.RunID, store.RunSucceeded)
+	resp, b := f.req(http.MethodGet, "/v1/runs/"+ref.RunID+"/history", nil, f.auth())
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("history: %d %s", resp.StatusCode, b)
+	}
+	var out struct {
+		Points []runtime.HistoryPoint `json:"points"`
+	}
+	json.Unmarshal(b, &out)
+	if len(out.Points) != 1 || out.Points[0].Kind != runtime.HistoryUser || out.Points[0].Summary != "go" || !out.Points[0].Forkable {
+		t.Fatalf("points = %s", b)
+	}
+}
+
 func TestEventsJSONPaging(t *testing.T) {
 	f := newFixture(t, []fake.Step{{Message: textMsg("done")}})
 	ref := f.submit("go", "")
@@ -782,6 +799,7 @@ func TestCrossScopeIsolation(t *testing.T) {
 	}{
 		{http.MethodGet, "/v1/runs/" + ref.RunID, authB},
 		{http.MethodGet, "/v1/runs/" + ref.RunID + "/events", authB},
+		{http.MethodGet, "/v1/runs/" + ref.RunID + "/history", authB},
 		{http.MethodGet, "/v1/runs/" + ref.RunID + "/events",
 			map[string]string{"Authorization": "Bearer tok-b",
 				"Accept": "text/event-stream"}},
