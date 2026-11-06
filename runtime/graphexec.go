@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -138,7 +139,7 @@ func (e *Engine) graphBoundary(ctx context.Context, scope, runID string, activit
 			cp = store.GraphCheckpointRecord{
 				Scope: scope, RunID: runID,
 				Frontier:  []string{g.Start},
-				State:     initialGraphState(g, input),
+				State:     initialGraphState(g, input, run.Definition),
 				Visits:    map[string]int{},
 				UpdatedAt: e.now(),
 			}
@@ -862,12 +863,26 @@ func iterStr(i int) string {
 	return fmt.Sprintf("%d", i)
 }
 
-// initialGraphState is the state a graph run starts with: the input text
-// plus the graph's InitState values.
-func initialGraphState(g graph.Graph, input json.RawMessage) map[string]json.RawMessage {
+// ExtGraphState is the definition extension carrying host-provided
+// state for a graph run (a JSON object). Only "$"-prefixed keys are taken
+// (e.g. the platform's trusted {{$user.*}}), so a host value can never
+// shadow a key the graph itself writes or seeds.
+const ExtGraphState = "threads3.graph_state"
+
+// initialGraphState is the state a graph run starts with: the input text,
+// the graph's InitState values and the definition's host state.
+func initialGraphState(g graph.Graph, input json.RawMessage, def agent.Definition) map[string]json.RawMessage {
 	st := map[string]json.RawMessage{graph.ImplicitInputKey: input}
 	for k, v := range g.InitState {
 		st[k] = v
+	}
+	var host map[string]json.RawMessage
+	if raw, ok := def.Extensions[ExtGraphState]; ok && json.Unmarshal(raw, &host) == nil {
+		for k, v := range host {
+			if strings.HasPrefix(k, "$") {
+				st[k] = v
+			}
+		}
 	}
 	return st
 }

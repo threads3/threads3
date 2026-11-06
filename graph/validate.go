@@ -72,7 +72,9 @@ func (g Graph) declared(key string) bool {
 		root = key[:i]
 	}
 	_, ok := g.State[root]
-	return ok || root == ImplicitInputKey
+	// "$"-prefixed roots come from the host at run start (runtime
+	// ExtGraphState, e.g. trusted identity); a missing one fails the render
+	return ok || root == ImplicitInputKey || strings.HasPrefix(root, "$")
 }
 
 func (g Graph) checkKeys(ctx string, keys []string) error {
