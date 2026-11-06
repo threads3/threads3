@@ -881,3 +881,20 @@ func TestGraphForkFromStepRejects(t *testing.T) {
 		t.Fatalf("mismatched graph err = %v", err)
 	}
 }
+
+// Host state (ExtGraphState) seeds "$"-prefixed keys only: a host can add
+// e.g. trusted identity, never shadow a key the graph writes.
+func TestGraphHostState(t *testing.T) {
+	g := graph.New("hs", "1").State("input", "").State("a", "").
+		Compute("n1", "one", "a").StartFrom("n1").OutputKey("a").Build()
+	e := graphEngine(t, testStore(t), fake.New(fake.Config{}), regWith(t),
+		map[string]graph.Graph{"hs": g}, map[string]graph.Func{"one": setFn("1")}, nil)
+	def := graphDef("hs")
+	def.Extensions = map[string]json.RawMessage{runtime.ExtGraphState: json.RawMessage(`{"$user":{"id":"u_1"},"a":"forged","input":"forged"}`)}
+	ref := submitGraph(t, e, def, "hi")
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if string(stateVal(t, v, "$user")) != `{"id":"u_1"}` || string(stateVal(t, v, "a")) != `"1"` || string(stateVal(t, v, "input")) != `"hi"` {
+		t.Fatalf("state: $user=%s a=%s input=%s", stateVal(t, v, "$user"), stateVal(t, v, "a"), stateVal(t, v, "input"))
+	}
+}
