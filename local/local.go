@@ -120,6 +120,9 @@ type Config struct {
 	DefinitionMiddleware func(def agent.Definition) []runtime.Middleware
 	// InheritDefinition: see runtime.Config.
 	InheritDefinition func(parent, child agent.Definition) agent.Definition
+	// ConsolidatePrincipal / BindDefinition: see runtime.Config.
+	ConsolidatePrincipal func(principal string) bool
+	BindDefinition       func(scope, principal string, def agent.Definition) agent.Definition
 	// ModelIO / RecordModelIO: see runtime.Config.
 	ModelIO       *modelio.Store
 	RecordModelIO func(def agent.Definition) bool
@@ -322,6 +325,8 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Middleware:           cfg.Middleware,
 		DefinitionMiddleware: cfg.DefinitionMiddleware,
 		InheritDefinition:    cfg.InheritDefinition,
+		ConsolidatePrincipal: cfg.ConsolidatePrincipal,
+		BindDefinition:       cfg.BindDefinition,
 		RecordModelIO:        cfg.RecordModelIO,
 		RequireSandbox:       cfg.RequireSandbox,
 	}

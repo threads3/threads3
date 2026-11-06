@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"time"
 
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -49,4 +50,13 @@ func AppendEventInTx(e *Engine, ev schema.Event, fail error) error {
 		e.appendEventTx(tx, &ev)
 		return fail
 	})
+}
+
+// SetCrossPoll sets the cross-instance poll periods (without / with change
+// notifications) and returns a restore func.
+func SetCrossPoll(plain, listening time.Duration) func() {
+	p, l := crossPoll.Load(), crossPollListening.Load()
+	crossPoll.Store(int64(plain))
+	crossPollListening.Store(int64(listening))
+	return func() { crossPoll.Store(p); crossPollListening.Store(l) }
 }

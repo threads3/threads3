@@ -13,7 +13,9 @@ import (
 )
 
 // historySearchName is the episodic-memory tool (design 22 F6): keyword
-// search over this agent's earlier conversations in the same scope.
+// search over this agent's earlier conversations in the same scope, only
+// those of the same principal (a shared agent never shows one user's
+// sessions to another; consolidation runs are skipped).
 const historySearchName = "history_search"
 
 // historyScanRuns bounds how many recent runs one search reads.
@@ -50,7 +52,9 @@ func (e *Engine) historySearchTool() tool.Tool {
 			}
 			seen := map[string]bool{cur.TaskID: true}
 			for _, r := range runs { // newest first: the latest run holds the conversation
-				if seen[r.TaskID] || r.Definition.Name != cur.Definition.Name || !store.TerminalRun(r.Status) || r.ParentRunID != "" {
+				_, consolidation := markOf(r.Definition)
+				if seen[r.TaskID] || consolidation || r.Definition.Name != cur.Definition.Name || r.Principal != cur.Principal ||
+					!store.TerminalRun(r.Status) || r.ParentRunID != "" {
 					continue
 				}
 				seen[r.TaskID] = true

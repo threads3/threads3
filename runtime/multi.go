@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/threads3/framework/store"
@@ -90,9 +91,22 @@ func (e *Engine) liveLoop(lv store.Liveness) {
 // (publishRunEvents reads after the last fanned-out seq, so polling is
 // idempotent and loses nothing), and runs executing here whose cancel was
 // requested through another engine have their in-flight work aborted.
+// With a store.Notifier (PostgreSQL LISTEN/NOTIFY) changed runs are
+// handled as soon as they commit and the poll slows to a safety net.
 func (e *Engine) crossLoop() {
 	defer e.wg.Done()
-	tick := time.NewTicker(250 * time.Millisecond)
+	var listening atomic.Bool
+	if n, ok := e.store.(store.Notifier); ok {
+		e.wg.Add(1)
+		go e.listenLoop(n, &listening)
+	}
+	every := func() time.Duration {
+		if listening.Load() {
+			return time.Duration(crossPollListening.Load())
+		}
+		return time.Duration(crossPoll.Load())
+	}
+	tick := time.NewTimer(every())
 	defer tick.Stop()
 	for {
 		select {
@@ -115,27 +129,83 @@ func (e *Engine) crossLoop() {
 			working[id] = sc
 		}
 		e.workMu.Unlock()
-		if len(working) == 0 {
-			continue
+		e.stopForeign(working)
+		tick.Reset(every())
+	}
+}
+
+// Cross-instance poll periods (ns) without / with change notifications.
+var crossPoll, crossPollListening atomic.Int64
+
+func init() {
+	crossPoll.Store(int64(250 * time.Millisecond))
+	crossPollListening.Store(int64(2 * time.Second))
+}
+
+// stopForeign aborts in-flight work of runs whose cancel was requested
+// elsewhere, that finished elsewhere, or that another engine owns now.
+func (e *Engine) stopForeign(working map[string]string) {
+	if len(working) == 0 {
+		return
+	}
+	var stop []string
+	_ = e.readTx(e.ctx, func(tx store.Tx) error {
+		for id, sc := range working {
+			r, err := tx.Runs().Get(e.ctx, sc, id)
+			if err != nil {
+				continue
+			}
+			// a cancel from elsewhere re-queues the run (this engine's
+			// worker of a running run with CancelRequested finalizes it at
+			// its next boundary — aborting that one would strand the run)
+			if r.CancelRequested && r.Status == store.RunQueued || store.TerminalRun(r.Status) || r.OwnerEpoch != 0 && r.OwnerEpoch != e.epoch {
+				stop = append(stop, id)
+			}
 		}
-		// a run executing here is aborted when its cancel was requested
-		// elsewhere, it finished elsewhere, or another engine owns it now
-		var stop []string
-		_ = e.readTx(e.ctx, func(tx store.Tx) error {
-			for id, sc := range working {
-				r, err := tx.Runs().Get(e.ctx, sc, id)
-				if err != nil {
-					continue
+		return nil
+	})
+	for _, id := range stop {
+		e.cancelWork(id)
+	}
+	if len(stop) > 0 {
+		e.notify() // the scheduler finalizes cancelled runs it owns
+	}
+}
+
+// listenLoop follows the store's change notifications (reconnecting with
+// backoff) and handles each changed run this engine watches or runs.
+func (e *Engine) listenLoop(n store.Notifier, listening *atomic.Bool) {
+	defer e.wg.Done()
+	backoff := time.Second
+	for e.ctx.Err() == nil {
+		ch, err := n.Listen(e.ctx)
+		if err != nil {
+			e.log.Warn("change notifications unavailable; polling", "err", err)
+		} else {
+			listening.Store(true)
+			backoff = time.Second
+			for c := range ch {
+				e.subsMu.Lock()
+				sc, watched := e.subScope[c.RunID]
+				e.subsMu.Unlock()
+				if watched && sc == c.Scope {
+					e.publishRunEvents(c.Scope, c.RunID)
 				}
-				if r.CancelRequested || store.TerminalRun(r.Status) || r.OwnerEpoch != 0 && r.OwnerEpoch != e.epoch {
-					stop = append(stop, id)
+				e.workMu.Lock()
+				wsc, working := e.workScope[c.RunID]
+				e.workMu.Unlock()
+				if working && wsc == c.Scope {
+					e.stopForeign(map[string]string{c.RunID: c.Scope})
 				}
 			}
-			return nil
-		})
-		for _, id := range stop {
-			e.cancelWork(id)
+			listening.Store(false)
 		}
+		select {
+		case <-e.ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 30*time.Second)
 	}
 }
 

@@ -422,6 +422,7 @@ func testListChildren(t *testing.T, s store.Store) {
 		}
 		c1 := mkRun("child1", "t-c1", store.RunQueued)
 		c1.ParentRunID, c1.ParentCallID = "parent", "call-1"
+		c1.Principal = "user:alice"
 		c2 := mkRun("child2", "t-c2", store.RunSucceeded)
 		c2.ParentRunID, c2.ParentCallID = "parent", "call-2"
 		// Timestamps differing only in trailing fractional zeros: text-
@@ -448,7 +449,7 @@ func testListChildren(t *testing.T, s store.Store) {
 		if kids[0].ID != "child1" || kids[1].ID != "child2" {
 			t.Fatalf("order: %+v", kids)
 		}
-		if kids[0].ParentCallID != "call-1" {
+		if kids[0].ParentCallID != "call-1" || kids[0].Principal != "user:alice" || kids[1].Principal != "" {
 			t.Fatalf("parent_call_id: %+v", kids[0])
 		}
 		// Scope isolation.

@@ -409,6 +409,9 @@ func (s *Server) relay(ctx context.Context, sess *session, runID string, ev sche
 		s.notify("session/update", map[string]any{"sessionId": sess.id, "update": u})
 	}
 	if len(ev.Path) > 0 { // a sub-agent: its text is the parent's thinking
+		if ev.RunID != "" {
+			runID = ev.RunID // its tool calls and approvals belong to the child run
+		}
 		switch ev.Type {
 		case schema.EventRunFinished:
 			return ""

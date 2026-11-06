@@ -30,3 +30,36 @@ func TestHistorySearch(t *testing.T) {
 		t.Fatalf("result: %s", out)
 	}
 }
+
+// history_search only reads sessions of the same principal; runs without
+// one inherit it from the task's previous run (or set it via ctx).
+func TestHistorySearchPerPrincipal(t *testing.T) {
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: textMsg("noted: Alice's codename is Bluefin")},
+		{Message: textMsg("noted: Bob's codename is Marlin")},
+		{Message: toolMsg("h1", "history_search", json.RawMessage(`{"query":"codename"}`))},
+		{Message: textMsg("done")},
+		{Message: textMsg("again")},
+	}})
+	e := newEngine(t, testStore(t), fm, regWith(t))
+	ctx := context.Background()
+	def := autoDef("history_search")
+	a, _ := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Principal: "user:alice", Input: runtime.TextInput("codename Bluefin")})
+	mustTerminal(t, e, a.RunID, store.RunSucceeded)
+	b, _ := e.Submit(runtime.WithPrincipal(ctx, "user:bob"), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("codename Marlin")})
+	mustTerminal(t, e, b.RunID, store.RunSucceeded)
+	q, _ := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Principal: "user:bob", Input: runtime.TextInput("what was my codename?")})
+	mustTerminal(t, e, q.RunID, store.RunSucceeded)
+	v, _ := e.Get(ctx, q.RunID)
+	if out := v.Calls[0].Result.Content[0].Text; !strings.Contains(out, "Marlin") || strings.Contains(out, "Bluefin") {
+		t.Fatalf("bob sees: %s", out)
+	}
+	if v.Record.Principal != "user:bob" {
+		t.Fatalf("principal: %q", v.Record.Principal)
+	}
+	next, _ := e.Submit(ctx, runtime.SubmitRequest{TaskID: a.TaskID, Definition: def, Input: runtime.TextInput("hi")})
+	mustTerminal(t, e, next.RunID, store.RunSucceeded)
+	if v, _ := e.Get(ctx, next.RunID); v.Record.Principal != "user:alice" {
+		t.Fatalf("continuation principal: %q", v.Record.Principal)
+	}
+}

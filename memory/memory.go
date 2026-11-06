@@ -64,9 +64,9 @@ var secretPatterns = []string{"sk-", "AKIA", "-----BEGIN", "ghp_", "xoxb-"}
 
 // Validate checks kind and content bounds and rejects obvious secrets.
 func Validate(e Entry) error {
-	if e.Kind != KindProject && e.Kind != KindUser && e.Kind != KindOrg && !IsAgentKind(e.Kind) {
+	if e.Kind != KindProject && e.Kind != KindUser && e.Kind != KindOrg && !IsAgentKind(e.Kind) && !IsPrincipalKind(e.Kind) {
 		return schema.Errorf(schema.CodeInvalidInput,
-			"memory kind %q must be project, user, org or agent:<name>", e.Kind)
+			"memory kind %q must be project, user, org, agent:<name> or user:<principal>", e.Kind)
 	}
 	if strings.TrimSpace(e.Content) == "" {
 		return schema.Errorf(schema.CodeInvalidInput, "memory content empty")
@@ -111,6 +111,27 @@ func AgentKind(name string) string {
 		short = short[:17]
 	}
 	return KindAgentPrefix + short + "~" + hex.EncodeToString(sum[:4])
+}
+
+// KindPrincipalPrefix namespaces user memory to one principal on
+// multi-user hosts ("user:<hash>", see runtime.SubmitRequest.Principal):
+// kind=user writes of a run acting for a principal land there, and only
+// runs of the same principal read them.
+const KindPrincipalPrefix = "user:"
+
+var principalKindRe = regexp.MustCompile(`^user:[0-9a-f]{16}$`)
+
+// IsPrincipalKind reports whether kind is a principal's user namespace.
+func IsPrincipalKind(kind string) bool { return principalKindRe.MatchString(kind) }
+
+// PrincipalKind is the kind of principal's user memories ("" → KindUser,
+// the host-wide user store of single-user hosts).
+func PrincipalKind(principal string) string {
+	if principal == "" {
+		return KindUser
+	}
+	sum := sha256.Sum256([]byte(principal))
+	return KindPrincipalPrefix + hex.EncodeToString(sum[:8])
 }
 
 // tokenize splits on non-letters/digits; runs of CJK characters also

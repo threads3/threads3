@@ -90,7 +90,10 @@ type Call struct {
 	RunID  string
 	TaskID string
 	// Agent is the run's definition name (namespacing per-agent data).
-	Agent          string `json:"agent,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	// Principal is who the run acts for (namespacing per-user data; ""
+	// on single-user hosts).
+	Principal      string `json:"principal,omitempty"`
 	CallID         string
 	AttemptID      string
 	IdempotencyKey string

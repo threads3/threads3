@@ -52,7 +52,7 @@ type Engine struct {
 	subScope map[string]string
 
 	workMu  sync.Mutex
-	workCtx map[string]context.CancelFunc // runID -> cancel of in-flight work
+	workCtx map[string]*workReg // runID -> cancel of in-flight work
 	// workScope: runID -> scope of runs executing here (multi-instance checks)
 	workScope map[string]string
 
@@ -106,7 +106,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		wake:       make(chan struct{}, 1),
 		subs:       map[string][]*subscription{},
 		pubSeq:     map[string]int64{},
-		workCtx:    map[string]context.CancelFunc{},
+		workCtx:    map[string]*workReg{},
 		usageNoted: map[string]bool{},
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
@@ -636,22 +636,33 @@ func (e *Engine) markUsageUnknown(runID string) bool {
 }
 
 // workCancel registers/cancels per-run in-flight work contexts.
-func (e *Engine) registerWork(runID string, cancel context.CancelFunc) {
+// workReg is one worker's registration: a worker that exits after a new
+// worker took the same run over must not remove the newer registration.
+type workReg struct{ cancel context.CancelFunc }
+
+func (e *Engine) registerWork(runID string, cancel context.CancelFunc) *workReg {
+	r := &workReg{cancel: cancel}
 	e.workMu.Lock()
-	e.workCtx[runID] = cancel
+	e.workCtx[runID] = r
 	e.workMu.Unlock()
+	return r
 }
 
-func (e *Engine) unregisterWork(runID string) {
+// unregisterWork drops reg (and the run's work scope) if it is still the
+// run's current registration.
+func (e *Engine) unregisterWork(runID string, reg *workReg) {
 	e.workMu.Lock()
-	delete(e.workCtx, runID)
+	if e.workCtx[runID] == reg {
+		delete(e.workCtx, runID)
+		delete(e.workScope, runID)
+	}
 	e.workMu.Unlock()
 }
 
 func (e *Engine) cancelWork(runID string) {
 	e.workMu.Lock()
-	if c, ok := e.workCtx[runID]; ok {
-		c()
+	if r, ok := e.workCtx[runID]; ok {
+		r.cancel()
 	}
 	e.workMu.Unlock()
 }
@@ -740,8 +751,8 @@ func (e *Engine) ReadEvents(ctx context.Context, runID string, afterSeq int64, l
 func (e *Engine) Close() error {
 	e.cancel()
 	e.workMu.Lock()
-	for _, c := range e.workCtx {
-		c()
+	for _, r := range e.workCtx {
+		r.cancel()
 	}
 	e.workMu.Unlock()
 	e.wg.Wait()

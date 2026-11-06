@@ -30,6 +30,9 @@ import (
 const (
 	KindSchedule = "schedule"
 	KindWebhook  = "webhook"
+	// KindConsolidate runs memory consolidation for Agent on the Cron
+	// schedule (runtime.ConsolidateMemory with the agent's model); no prompt.
+	KindConsolidate = "consolidate"
 )
 
 // Overlap policies for schedules.
@@ -190,7 +193,7 @@ func hash(s string) string {
 // Create validates and stores a trigger. For webhooks it returns the
 // hook token (shown once; only its hash is kept).
 func (m *Manager) Create(t Trigger) (Trigger, string, error) {
-	if t.Name == "" || t.Prompt == "" {
+	if t.Name == "" || (t.Prompt == "" && t.Kind != KindConsolidate) {
 		return Trigger{}, "", schema.Errorf(schema.CodeInvalidInput, "name and prompt are required")
 	}
 	if _, ok := m.agent(t.Scope, t.Agent); !ok {
@@ -208,12 +211,17 @@ func (m *Manager) Create(t Trigger) (Trigger, string, error) {
 		if t.Overlap != OverlapSkip && t.Overlap != OverlapAllow {
 			return Trigger{}, "", schema.Errorf(schema.CodeInvalidInput, "overlap must be skip or allow")
 		}
+	case KindConsolidate:
+		if _, err := Parse(t.Cron, t.TZ); err != nil {
+			return Trigger{}, "", schema.Errorf(schema.CodeInvalidInput, "schedule: %v", err)
+		}
+		t.Prompt, t.Overlap = "", OverlapAllow // overlap is handled per user by ConsolidateMemory
 	case KindWebhook:
 		token = "t3h_" + randHex(24)
 		t.TokenHash = hash(token)
 		t.Cron, t.TZ, t.Overlap = "", "", ""
 	default:
-		return Trigger{}, "", schema.Errorf(schema.CodeInvalidInput, "kind must be schedule or webhook")
+		return Trigger{}, "", schema.Errorf(schema.CodeInvalidInput, "kind must be schedule, webhook or consolidate")
 	}
 	t.ID = "trg_" + randHex(8)
 	t.CreatedAt = m.now().UTC()
@@ -256,7 +264,7 @@ func (m *Manager) Delete(scope, id string) error {
 
 // NextFire reports a schedule's next fire time (zero for webhooks).
 func (m *Manager) NextFire(t Trigger) time.Time {
-	if t.Kind != KindSchedule {
+	if t.Kind != KindSchedule && t.Kind != KindConsolidate {
 		return time.Time{}
 	}
 	s, err := Parse(t.Cron, t.TZ)
@@ -287,7 +295,7 @@ func (m *Manager) Tick(ctx context.Context) {
 	m.mu.Lock()
 	var due []Trigger
 	for _, t := range m.trigs {
-		if t.Kind == KindSchedule {
+		if t.Kind == KindSchedule || t.Kind == KindConsolidate {
 			due = append(due, t)
 		}
 	}
@@ -324,6 +332,13 @@ func (m *Manager) fireSlot(ctx context.Context, t Trigger, slot time.Time) {
 		var err error
 		if !ok {
 			err = fmt.Errorf("agent %q no longer exists", t.Agent)
+		} else if t.Kind == KindConsolidate {
+			// one run per user with new sessions (none when nothing is
+			// new); a user whose previous run is still active is skipped
+			var refs []runtime.RunRef
+			if refs, err = m.engine.ConsolidateMemory(sctx, t.Agent, runtime.ConsolidateOptions{Model: def.Model}); len(refs) > 0 {
+				ref = refs[0]
+			}
 		} else {
 			ref, err = m.engine.Submit(sctx, runtime.SubmitRequest{
 				RequestID:  "trigger:" + t.ID + ":" + strconv.FormatInt(slot.Unix(), 10),
@@ -347,7 +362,7 @@ func (m *Manager) fireSlot(ctx context.Context, t Trigger, slot time.Time) {
 		cur.LastSlot, cur.LastError = slot, ""
 		if skip {
 			cur.Skipped++
-		} else {
+		} else if runID != "" {
 			cur.LastRunID = runID
 		}
 	}

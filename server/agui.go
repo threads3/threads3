@@ -78,11 +78,25 @@ type aguiMapper struct {
 }
 
 // child maps a sub-agent's event to CUSTOM subagent.text / subagent.tool /
-// subagent.finished {path, run_id, …}: AG-UI has no nested runs.
+// subagent.finished {path, run_id, …}: AG-UI has no nested runs. A
+// sub-agent's approvals use the same CUSTOM approval_requested /
+// approval_resolved as the run's own (plus path and run_id): the client
+// answers them like any other, or the sub-agent waits forever.
 func (m *aguiMapper) child(ev schema.Event) {
 	val := map[string]any{"path": ev.Path, "run_id": ev.RunID}
 	name := ""
 	switch ev.Type {
+	case schema.EventApprovalRequested, schema.EventApprovalResolved:
+		var d map[string]any
+		if json.Unmarshal(ev.Data, &d) != nil {
+			return
+		}
+		for k, v := range d {
+			if _, taken := val[k]; !taken {
+				val[k] = v
+			}
+		}
+		name = strings.ReplaceAll(ev.Type, ".", "_")
 	case schema.EventMessageDelta:
 		var d struct{ Type, Delta string }
 		if json.Unmarshal(ev.Data, &d) != nil || d.Type != "text_delta" || d.Delta == "" {

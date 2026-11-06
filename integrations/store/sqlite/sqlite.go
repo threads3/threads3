@@ -22,7 +22,7 @@ import (
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 8
+const SchemaVersion = 9
 
 // migrations[v-1] upgrades a database from version v-1 to v.
 // v1 is the M0 schema; v2 adds M1a columns; v3 adds M1b tables; v4 adds
@@ -145,6 +145,9 @@ var migrations = [][]string{
 	},
 	{
 		`ALTER TABLE graph_steps ADD COLUMN state_json TEXT`,
+	},
+	{
+		`ALTER TABLE runs ADD COLUMN principal TEXT NOT NULL DEFAULT ''`,
 	},
 }
 

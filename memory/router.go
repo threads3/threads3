@@ -32,8 +32,8 @@ func (r *Router) forKind(kind string) (Store, error) {
 			return r.Org, nil
 		}
 	}
-	if IsAgentKind(kind) {
-		return r.Project, nil // agent namespaces live with the project's memories
+	if IsAgentKind(kind) || IsPrincipalKind(kind) {
+		return r.Project, nil // agent and principal namespaces live with the project's memories
 	}
 	return nil, schema.Errorf(schema.CodeInvalidInput,
 		"memory kind %q must be project, user or org", kind)

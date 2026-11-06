@@ -53,6 +53,12 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 			}
 		}
 	}
+	if len(req.Principal) > maxPrincipal || len(PrincipalOf(ctx)) > maxPrincipal {
+		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "principal exceeds %d bytes", maxPrincipal)
+	}
+	if req.Principal != "" {
+		ctx = WithPrincipal(ctx, req.Principal)
+	}
 	if req.Multitask != "" && req.Multitask != MultitaskReject {
 		if ref, handled, err := e.submitMultitask(ctx, req); handled || err != nil {
 			return ref, err
@@ -120,8 +126,13 @@ func (e *Engine) createRunTx(ctx context.Context, tx store.Tx, scope, taskID str
 	return e.createRunTxFrom(ctx, tx, scope, taskID, def, input, parentRunID, parentCallID, fork, "")
 }
 
+// maxPrincipal bounds SubmitRequest.Principal (MySQL VARCHAR(255)).
+const maxPrincipal = 255
+
 // createRunTxFrom is createRunTx continuing from a chosen terminal run of
 // the task (rollback) instead of its latest; "-" starts without context.
+// The run's principal is PrincipalOf(ctx), else the parent run's, else
+// the task's latest run's.
 func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID string, def agent.Definition, input []schema.Block, parentRunID, parentCallID string, fork *ForkFrom, continueFrom string) (store.RunRecord, error) {
 	if _, err := e.checkWorkdir(def.Workdir); err != nil {
 		return store.RunRecord{}, err
@@ -156,8 +167,26 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 		Status: store.RunQueued, Version: 1,
 		ParentRunID: parentRunID, ParentCallID: parentCallID,
 		Definition: def, DefinitionDigest: def.Digest(),
+		Principal: PrincipalOf(ctx),
 		Usage:     schema.Usage{Known: true},
 		CreatedAt: now, UpdatedAt: now,
+	}
+	if run.Principal == "" {
+		if parentRunID != "" {
+			if p, err := tx.Runs().Get(ctx, scope, parentRunID); err == nil {
+				run.Principal = p.Principal
+			}
+		} else if latest, ok, err := tx.Runs().LatestByTask(ctx, scope, taskID); err != nil {
+			return run, err
+		} else if ok {
+			run.Principal = latest.Principal
+		}
+	}
+	// host-trusted placeholders (e.g. the caller's identity) bind to the
+	// run's principal before the definition is persisted
+	if bind := e.cfg.BindDefinition; bind != nil {
+		def = bind(scope, run.Principal, def).Normalize()
+		run.Definition, run.DefinitionDigest = def, def.Digest()
 	}
 	// Copy context from the previous (terminal) run of the task.
 	var prevStart int64
@@ -217,7 +246,7 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 	// Middleware seeds (the memory capability's <memories> snapshot, ...)
 	// follow the instruction blocks on a task's first run only.
 	if firstRun {
-		prefix = append(prefix, e.seedContext(ctx, run.Definition)...)
+		prefix = append(prefix, e.seedContext(WithPrincipal(ctx, run.Principal), run.Definition)...)
 	}
 	if len(prefix) > 0 {
 		input = append(prefix, input...)

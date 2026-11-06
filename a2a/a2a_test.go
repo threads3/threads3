@@ -40,6 +40,11 @@ type fx struct {
 
 func setup(t *testing.T, mode policy.Mode, steps []fake.Step) *fx {
 	t.Helper()
+	return setupWith(t, mode, steps, nil)
+}
+
+func setupWith(t *testing.T, mode policy.Mode, steps []fake.Step, tune func(*a2a.Config)) *fx {
+	t.Helper()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +63,11 @@ func setup(t *testing.T, mode policy.Mode, steps []fake.Step) *fx {
 	t.Cleanup(func() { e.Close() })
 	def := agent.Definition{Name: "a2a", Model: "fake", Instructions: "x", Tools: []string{"danger"},
 		Policy: policy.Config{Mode: mode}}
-	srv := a2a.New(a2a.Config{Engine: e, Agent: def, Name: "test agent", Description: "d", URL: "http://x/a2a/v1"})
+	cfg := a2a.Config{Engine: e, Agent: def, Name: "test agent", Description: "d", URL: "http://x/a2a/v1"}
+	if tune != nil {
+		tune(&cfg)
+	}
+	srv := a2a.New(cfg)
 	ts := httptest.NewServer(server.New(server.Config{Engine: e, Token: tok, A2A: srv}))
 	t.Cleanup(ts.Close)
 	return &fx{t: t, ts: ts, fm: fm, e: e}
@@ -135,6 +144,9 @@ func TestCardAndAuth(t *testing.T) {
 	if _, e := f.rpc("CreateTaskPushNotificationConfig", map[string]any{}, "1.0"); e == nil || e.Code != a2a.CodePushNotSupported {
 		t.Fatalf("push: %+v", e)
 	}
+	if _, e := f.rpc("GetExtendedAgentCard", map[string]any{}, "1.0"); e == nil || e.Code != a2a.CodeUnsupportedOperation {
+		t.Fatalf("extended card without one: %+v", e)
+	}
 }
 
 func TestSendMultiTurnAndErrors(t *testing.T) {
@@ -188,7 +200,7 @@ func TestSendMultiTurnAndErrors(t *testing.T) {
 		{msg("u5", "x", map[string]any{"contextId": "made-up"}), a2a.CodeInvalidParams},                // client context
 		{msg("u6", "x", map[string]any{"taskId": t1.ID, "contextId": "other"}), a2a.CodeInvalidParams}, // mismatch
 		{map[string]any{"message": map[string]any{"messageId": "u7", "role": "ROLE_USER",
-			"parts": []any{map[string]any{"url": "https://x/y.pdf"}}}}, a2a.CodeContentTypeNotSupport},
+			"parts": []any{map[string]any{"raw": "AAECAwQF", "mediaType": "application/octet-stream"}}}}, a2a.CodeContentTypeNotSupport},
 	}
 	for i, c := range cases {
 		if _, e := f.rpc("SendMessage", c.params, "1.0"); e == nil || e.Code != c.code {

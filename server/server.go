@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/threads3/framework/a2a"
@@ -192,9 +191,6 @@ type srv struct {
 	cfg           Config
 	mux           *http.ServeMux
 	deviceHandler http.Handler
-	// consolidated: memory consolidation watermark per scope+agent
-	consolidateMu sync.Mutex
-	consolidated  map[string]time.Time
 }
 
 type ctxKey struct{ name string }
@@ -278,6 +274,12 @@ func (s *srv) serve(w http.ResponseWriter, r *http.Request) {
 	ctx = context.WithValue(ctx, actorKey, actor)
 	if scope != "" {
 		ctx = runtime.WithScope(ctx, scope)
+	}
+	// multi-user hosts (Authenticate): runs act for the authenticated
+	// caller unless an in-process wrapper already attributed the request
+	// (e.g. an API-key gateway forwarding with the server token)
+	if s.cfg.Authenticate != nil && runtime.PrincipalOf(ctx) == "" {
+		ctx = runtime.WithPrincipal(ctx, actor)
 	}
 	for _, m := range s.cfg.Mounts {
 		if m.matches(r.URL.Path) {
@@ -748,17 +750,42 @@ func (s *srv) getReconciliations(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, r, http.StatusOK, recs)
 }
 
+// ownMemory: another principal's user memory is invisible to the caller
+// (multi-user hosts; "user" = the caller's own).
+func ownMemory(r *http.Request, kind string) bool {
+	return !memory.IsPrincipalKind(kind) || kind == memory.PrincipalKind(runtime.PrincipalOf(r.Context()))
+}
+
 func (s *srv) getMemories(w http.ResponseWriter, r *http.Request) {
-	entries, err := s.cfg.Engine.Memories(r.Context(), r.URL.Query().Get("kind"))
+	kind := r.URL.Query().Get("kind")
+	if kind == memory.KindUser && runtime.PrincipalOf(r.Context()) != "" {
+		kind = memory.PrincipalKind(runtime.PrincipalOf(r.Context()))
+	}
+	entries, err := s.cfg.Engine.Memories(r.Context(), kind)
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, entries)
+	out := entries[:0:0]
+	for _, en := range entries {
+		if ownMemory(r, en.Kind) {
+			out = append(out, en)
+		}
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
 }
 
 func (s *srv) deleteMemory(w http.ResponseWriter, r *http.Request) {
-	if err := s.cfg.Engine.DeleteMemory(r.Context(), r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	if all, err := s.cfg.Engine.Memories(r.Context(), ""); err == nil {
+		for _, en := range all {
+			if en.ID == id && !ownMemory(r, en.Kind) {
+				s.writeErr(w, r, schema.Errorf(schema.CodeNotFound, "memory %s", id))
+				return
+			}
+		}
+	}
+	if err := s.cfg.Engine.DeleteMemory(r.Context(), id); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
@@ -775,6 +802,13 @@ func (s *srv) postMemory(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
+	if body.Kind == memory.KindUser && runtime.PrincipalOf(r.Context()) != "" {
+		body.Kind = memory.PrincipalKind(runtime.PrincipalOf(r.Context()))
+	}
+	if !ownMemory(r, body.Kind) {
+		s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput, "memory kind %q is another user's", body.Kind))
+		return
+	}
 	en, err := s.cfg.Engine.AddMemory(r.Context(), memory.Entry{Kind: body.Kind, Content: body.Content, Source: actorOf(r)})
 	if err != nil {
 		s.writeErr(w, r, err)
@@ -784,9 +818,9 @@ func (s *srv) postMemory(w http.ResponseWriter, r *http.Request) {
 }
 
 // postConsolidate starts background memory consolidation (design 22 F6)
-// for {agent, model?} over the sessions finished since the last call
-// (per process; "" agent = the latest run's agent). Nothing new → 200
-// without a run.
+// for {agent, model?} over the sessions finished since the last
+// successful consolidation, one run per principal ({runs, run_id = the
+// first}; "" agent = the latest run's agent). Nothing new → no runs.
 func (s *srv) postConsolidate(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Agent string `json:"agent"`
@@ -809,22 +843,16 @@ func (s *srv) postConsolidate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	key := runtime.ScopeOf(r.Context()) + "\x00" + body.Agent
-	s.consolidateMu.Lock()
-	since := s.consolidated[key]
-	s.consolidateMu.Unlock()
-	ref, mark, err := s.cfg.Engine.ConsolidateMemory(r.Context(), runtime.ConsolidatorDefinition(body.Agent, body.Model), body.Agent, since)
+	refs, err := s.cfg.Engine.ConsolidateMemory(r.Context(), body.Agent, runtime.ConsolidateOptions{Model: body.Model})
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.consolidateMu.Lock()
-	if s.consolidated == nil {
-		s.consolidated = map[string]time.Time{}
+	out := map[string]any{"runs": refs, "agent": body.Agent, "run_id": ""}
+	if len(refs) > 0 {
+		out["run_id"], out["task_id"] = refs[0].RunID, refs[0].TaskID
 	}
-	s.consolidated[key] = mark
-	s.consolidateMu.Unlock()
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"run_id": ref.RunID, "task_id": ref.TaskID, "agent": body.Agent})
+	s.writeJSON(w, r, http.StatusOK, out)
 }
 
 func (s *srv) getLive(w http.ResponseWriter, r *http.Request) {

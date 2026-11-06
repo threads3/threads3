@@ -129,3 +129,103 @@ func TestACPPromptTurn(t *testing.T) {
 		}
 	}
 }
+
+// A sub-agent's approval reaches the client as session/request_permission
+// like the agent's own; its tool call carries the child's input and result.
+func TestACPSubagentApproval(t *testing.T) {
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	reg := tool.NewRegistry()
+	_ = reg.Register(tool.Func(tool.Spec{Name: "write_note", Version: "1", Effect: tool.EffectExternalWrite, Description: "t"},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			return tool.TextResult("noted by child", false), nil
+		}))
+	use := func(id, name, input string) fake.Step {
+		return fake.Step{Message: &schema.Message{ID: "m" + id, Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+			Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+	}
+	say := func(text string) fake.Step {
+		return fake.Step{Message: &schema.Message{ID: "t" + text, Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+			Content: []schema.Block{{Type: schema.BlockText, Text: text}}}}
+	}
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		use("t1", "task", `{"description":"write the note for me","prompt":"write it"}`),
+		use("c1", "write_note", `{"text":"hello"}`),
+		say("child done"),
+		say("all done"),
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": fm}, Tools: reg, Workdir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	srv := &acp.Server{Engine: e, Definition: func(cwd string) (agent.Definition, error) {
+		return agent.Definition{Name: "t", Instructions: "x", Tools: []string{"task", "write_note"}, Model: "fake",
+			Policy: policy.Config{Mode: policy.ModeSuggest, Rules: []policy.Rule{{Tool: "task", Decision: policy.DecisionAllow}}}}, nil
+	}}
+	cin, sin := io.Pipe()
+	sout, cout := io.Pipe()
+	go func() { _ = srv.Serve(context.Background(), cin, cout); cout.Close() }()
+	enc := json.NewEncoder(sin)
+	rd := bufio.NewScanner(sout)
+	rd.Buffer(make([]byte, 1<<20), 1<<20)
+	type msg struct {
+		ID     *int64          `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+		Result json.RawMessage `json:"result"`
+	}
+	lines := make(chan msg, 64)
+	go func() {
+		for rd.Scan() {
+			var m msg
+			_ = json.Unmarshal(rd.Bytes(), &m)
+			lines <- m
+		}
+		close(lines)
+	}()
+	next := func() msg {
+		select {
+		case m := <-lines:
+			return m
+		case <-time.After(10 * time.Second):
+			t.Fatal("no message from the agent (a dropped sub-agent approval hangs the turn)")
+		}
+		return msg{}
+	}
+	call := func(id int, method string, params any) {
+		_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	}
+	call(0, "initialize", map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}})
+	next()
+	call(1, "session/new", map[string]any{"cwd": "/tmp", "mcpServers": []any{}})
+	var nw struct {
+		SessionID string `json:"sessionId"`
+	}
+	_ = json.Unmarshal(next().Result, &nw)
+	call(2, "session/prompt", map[string]any{"sessionId": nw.SessionID, "prompt": []any{map[string]any{"type": "text", "text": "note it"}}})
+	asked, input, result := false, false, false
+	for {
+		m := next()
+		switch {
+		case m.Method == "session/request_permission":
+			if !strings.Contains(string(m.Params), `"toolCallId":"c1"`) {
+				t.Fatalf("permission: %s", m.Params)
+			}
+			asked = true
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": *m.ID, "result": map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": "allow-once"}}})
+		case m.Method == "session/update" && strings.Contains(string(m.Params), `"toolCallId":"c1"`):
+			input = input || strings.Contains(string(m.Params), `"rawInput":{"text":"hello"}`)
+			result = result || strings.Contains(string(m.Params), "noted by child")
+		case m.ID != nil && *m.ID == 2:
+			if !strings.Contains(string(m.Result), `"stopReason":"end_turn"`) || !asked || !input || !result {
+				t.Fatalf("result %s asked=%v input=%v result=%v", m.Result, asked, input, result)
+			}
+			return
+		}
+	}
+}

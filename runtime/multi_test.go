@@ -130,3 +130,59 @@ func TestMultiInstanceWatchAndCancelAcrossEngines(t *testing.T) {
 	}
 	waitFor(t, "a aborts the in-flight tool", func() bool { return aborted.Load() == 1 })
 }
+
+// LISTEN/NOTIFY (design 20): with the poll slowed to a minute, another
+// engine's events and a cancel still arrive at once.
+func TestMultiInstanceNotificationsAreNearRealTime(t *testing.T) {
+	st := testStore(t)
+	if _, ok := st.(store.Notifier); !ok {
+		t.Skip("store without change notifications (PostgreSQL only)")
+	}
+	defer runtime.SetCrossPoll(time.Minute, time.Minute)()
+	var aborted atomic.Int32
+	started := make(chan struct{}, 1)
+	block := funcTool("block", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		aborted.Add(1)
+		return tool.Result{}, ctx.Err()
+	})
+	open := func(m model.Model) *runtime.Engine {
+		e, err := runtime.New(context.Background(), runtime.Config{
+			Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": m},
+			Tools: regWith(t, block), Workdir: t.TempDir(), Retry: fastRetry(),
+			MultiInstance: true, LeaseTTL: 3 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("runtime.New: %v", err)
+		}
+		t.Cleanup(func() { e.Close() })
+		return e
+	}
+	a := open(fake.New(fake.Config{Steps: []fake.Step{{Message: toolMsg("c1", "block", []byte(`{}`))}}}))
+	b := open(fake.New(fake.Config{}))
+	time.Sleep(300 * time.Millisecond) // both listeners up
+	ref, err := a.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("block"), Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ch, err := b.Watch(ctx, ref.RunID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now()
+	if err := b.Cancel(ctx, ref.RunID); err != nil {
+		t.Fatal(err)
+	}
+	for ev := range ch {
+		if ev.Type == schema.EventRunFinished {
+			break
+		}
+	}
+	if d := time.Since(t0); d > 5*time.Second || aborted.Load() != 1 {
+		t.Fatalf("cancel across engines took %s (aborted=%d); notifications not used", d, aborted.Load())
+	}
+}
