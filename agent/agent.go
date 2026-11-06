@@ -54,6 +54,10 @@ type Definition struct {
 	Sandbox sandbox.Mode `json:"sandbox,omitempty"`
 	// SandboxNetwork allows outbound network inside the sandbox.
 	SandboxNetwork bool `json:"sandbox_network,omitempty"`
+	// Skills restricts the skills offered to this agent (exact names or
+	// globs; empty = every skill of the engine's catalog). A sub-agent
+	// without its own list inherits its parent's.
+	Skills []string `json:"skills,omitempty"`
 	// OnRefusal decides what a refusal (a reply with stop_reason refusal,
 	// reported by the provider) does once every fallback model refused too:
 	// "" keeps the refusal as the answer, "fail" fails the run (or the
@@ -160,6 +164,7 @@ func (d Definition) Digest() string {
 		Fallback   []string                   `json:"fallback_models,omitempty"`
 		Handoffs   []string                   `json:"handoffs,omitempty"`
 		OnRefusal  string                     `json:"on_refusal,omitempty"`
+		Skills     []string                   `json:"skills,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -177,6 +182,7 @@ func (d Definition) Digest() string {
 		Fallback:        n.FallbackModels,
 		Handoffs:        sortedCopy(n.Handoffs),
 		OnRefusal:       n.OnRefusal,
+		Skills:          sortedCopy(n.Skills),
 		Extensions:      n.Extensions,
 		Workdir:         n.Workdir,
 	}

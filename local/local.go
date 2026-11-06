@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/blob"
@@ -150,6 +151,7 @@ type Client struct {
 	mcpFailed  []MCPServerStatus
 	mcpLog     func(string, ...any)
 	skills     *skills.Catalog
+	stopSkills func()
 	ws, cfgDir string
 	stateDir   string
 	noInstr    bool
@@ -375,9 +377,18 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		release()
 		return nil, err
 	}
+	// default skill dirs are re-scanned: edits take effect without a restart
+	stopSkills := func() {}
+	if cfg.Skills == nil {
+		sctx, cancel := context.WithCancel(context.Background())
+		stopSkills = cancel
+		go skills.Watch(sctx, 5*time.Second, e.SetSkills,
+			filepath.Join(ws, ".threads3", "skills"), filepath.Join(cfgDir, "skills"))
+	}
 	return &Client{
-		otel:   otelEx,
-		Engine: e, st: st, lk: lk, release: release,
+		otel:       otelEx,
+		stopSkills: stopSkills,
+		Engine:     e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
 		hooksRes: hookRes, hookLines: hookLines,
 		mcpFailed: mcpFailed, skills: sc, ws: ws, cfgDir: cfgDir, noInstr: cfg.NoInstructions,
@@ -587,7 +598,12 @@ func (c *Client) ReloadMCP(ctx context.Context) ([]MCPServerStatus, error) {
 }
 
 // Skills returns the skill catalog the engine uses.
-func (c *Client) Skills() *skills.Catalog { return c.skills }
+func (c *Client) Skills() *skills.Catalog {
+	if cur := c.Engine.Skills(); cur != nil {
+		return cur // reloaded
+	}
+	return c.skills
+}
 
 // Instructions loads the instruction files the engine injects (the same
 // loader and config dir); empty when the instance runs with NoInstructions.
@@ -635,6 +651,9 @@ func (c *Client) Workspace() string { return c.ws }
 // releases the state-dir lock / coordinator guard. Runs left in flight
 // stay untouched for recovery on next Open.
 func (c *Client) Close() error {
+	if c.stopSkills != nil {
+		c.stopSkills()
+	}
 	if c.otel != nil {
 		defer c.otel.Close()
 	}

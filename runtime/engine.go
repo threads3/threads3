@@ -8,18 +8,22 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
 
 // Engine runs agent definitions against a store.
 type Engine struct {
+	// skillCat is the current skill catalog (Config.Skills, swapped by SetSkills)
+	skillCat atomic.Pointer[skills.Catalog]
 	mwMu     sync.RWMutex // guards cfg.Middleware (SetMiddleware)
 	hookMu   sync.RWMutex
 	sinkPend sync.Map // store.Tx → *[]schema.Event awaiting commit (EventSink)
@@ -142,7 +146,8 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		// the kernel capabilities' tools stay registered so tool
 		// listings and lookups see them (see capability.go)
 		if cfg.Skills != nil {
-			reg.Register(newSkillTool(cfg.Skills))
+			e.skillCat.Store(cfg.Skills)
+			reg.Register(newSkillTool(e.skillsForCall))
 		}
 		if cfg.Memory != nil {
 			for _, t := range (MemoryCapability{Store: cfg.Memory}).Tools() {

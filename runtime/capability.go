@@ -77,10 +77,12 @@ func (SkillsCapability) Name() string { return CapSkills }
 
 func (SkillsCapability) Placement() Placement { return Placement{Phase: PhaseCapability} }
 
-func (s SkillsCapability) Tools() []tool.Tool { return []tool.Tool{newSkillTool(s.Catalog)} }
+func (s SkillsCapability) Tools() []tool.Tool {
+	return []tool.Tool{newSkillTool(fixedCatalog(s.Catalog))}
+}
 
-// SystemPrompt lists the catalog (fixed at engine start, so the prompt is
-// stable across a run's turns).
+// SystemPrompt lists the catalog (the definition's skills of the engine's
+// current catalog; it changes only when the host reloads skills).
 func (s SkillsCapability) SystemPrompt(*ModelCall) string {
 	if s.Catalog == nil {
 		return ""
@@ -224,7 +226,7 @@ func (e *Engine) assembleChain(def agent.Definition, host []Middleware) (chain [
 			caps = append(caps, m)
 		}
 	}
-	addCap(e.cfg.Skills != nil, contains(def.Tools, "skill"), SkillsCapability{Catalog: e.cfg.Skills})
+	addCap(e.cfg.Skills != nil, contains(def.Tools, "skill"), SkillsCapability{Catalog: e.skillsFor(def)})
 	addCap(e.cfg.Memory != nil, hasMemoryTool(def.Tools), MemoryCapability{Store: e.cfg.Memory})
 	if len(caps) == 0 && len(drop) == 0 {
 		return host, nil
