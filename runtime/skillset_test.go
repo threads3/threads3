@@ -1,0 +1,70 @@
+package runtime_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/skills"
+	"github.com/threads3/framework/store"
+)
+
+func writeSkill(t *testing.T, dir, name, desc string) {
+	t.Helper()
+	d := filepath.Join(dir, name)
+	os.MkdirAll(d, 0o755)
+	if err := os.WriteFile(filepath.Join(d, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: "+desc+"\n---\nbody of "+name+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Definition.Skills selects from the engine's catalog (prompt listing and
+// the skill tool), and SetSkills swaps the catalog without a restart.
+func TestDefinitionSkillsAndReload(t *testing.T) {
+	dir := t.TempDir()
+	writeSkill(t, dir, "alpha", "first")
+	writeSkill(t, dir, "beta", "second")
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("s1", "skill", json.RawMessage(`{"name":"beta"}`))},
+		{Message: toolMsg("s2", "skill", json.RawMessage(`{"name":"alpha"}`))},
+		{Message: textMsg("done")},
+		{Message: toolMsg("s3", "skill", json.RawMessage(`{"name":"gamma"}`))},
+		{Message: textMsg("done again")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t), Skills: skills.Load(dir), Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	def := autoDef("skill")
+	def.Skills = []string{"al*", "gamma"}
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
+	v := mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	_ = v
+	full, _ := e.Get(context.Background(), ref.RunID)
+	if !strings.Contains(callText(full, 0), "unknown skill") || !strings.Contains(callText(full, 1), "body of alpha") {
+		t.Fatalf("calls: %q / %q", callText(full, 0), callText(full, 1))
+	}
+	sys := fm.Requests()[0].System
+	if !strings.Contains(sys, "alpha — first") || strings.Contains(sys, "beta") {
+		t.Fatalf("prompt lists: %s", sys)
+	}
+	// reload: gamma appears
+	writeSkill(t, dir, "gamma", "third")
+	e.SetSkills(skills.Load(dir))
+	ref, _ = e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("again")})
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	full, _ = e.Get(context.Background(), ref.RunID)
+	if !strings.Contains(callText(full, 0), "body of gamma") {
+		t.Fatalf("after reload: %q", callText(full, 0))
+	}
+}

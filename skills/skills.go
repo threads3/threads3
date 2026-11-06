@@ -1,5 +1,6 @@
 // Package skills discovers progressively-loaded skills: directories of
-// SKILL.md files scanned once at engine start.
+// SKILL.md files, scanned at engine start and re-scanned by Watch (hosts
+// swap the engine's catalog with Engine.SetSkills).
 //
 // A skill's text may steer the model only; running anything it ships
 // still goes through bash, policy and the sandbox.
@@ -69,6 +70,38 @@ func Load(dirs ...string) *Catalog {
 	}
 	sort.Slice(c.Skills, func(i, j int) bool { return c.Skills[i].Name < c.Skills[j].Name })
 	return c
+}
+
+// Filter returns the catalog restricted to skills whose name matches one
+// of patterns (exact names or path.Match globs); no patterns = c itself.
+func (c *Catalog) Filter(patterns []string) *Catalog {
+	if c == nil || len(patterns) == 0 {
+		return c
+	}
+	out := &Catalog{byName: map[string]Skill{}}
+	for _, sk := range c.Skills {
+		for _, p := range patterns {
+			if ok, _ := path.Match(p, sk.Name); ok || p == sk.Name {
+				out.Skills = append(out.Skills, sk)
+				out.byName[sk.Name] = sk
+				break
+			}
+		}
+	}
+	return out
+}
+
+// Fingerprint identifies the catalog's content (names, digests, dirs):
+// equal fingerprints mean nothing to reload.
+func (c *Catalog) Fingerprint() string {
+	if c == nil {
+		return ""
+	}
+	h := sha256.New()
+	for _, sk := range c.Skills {
+		fmt.Fprintf(h, "%s\x00%s\x00%s\n", sk.Name, sk.Digest, sk.Dir)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // Get returns a skill by name.

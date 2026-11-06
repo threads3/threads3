@@ -271,6 +271,9 @@ func (e *Engine) resolveChild(scope, name string, parent agent.Definition) (agen
 	child.Sandbox = sandbox.Stricter(parent.Sandbox, child.Sandbox)
 	child.SandboxNetwork = child.SandboxNetwork && parent.SandboxNetwork
 	child.Tools = intersect(child.Tools, parent.Tools)
+	if len(child.Skills) == 0 {
+		child.Skills = parent.Skills // a skill-restricted parent restricts its sub-agents
+	}
 	// The child inherits the parent's budget; unspecified model/output
 	// settings also fall back to the parent.
 	child.Budget = parent.Budget
