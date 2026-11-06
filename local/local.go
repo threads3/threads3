@@ -92,6 +92,9 @@ type Config struct {
 	// Skills overrides the skill catalog; nil loads
 	// <workspace>/.threads3/skills and ~/.config/threads3/skills.
 	Skills *skills.Catalog
+	// Blobs replaces the default blob store (<stateDir>/blobs) — e.g. one
+	// shared by several instances.
+	Blobs blob.Store
 	// SubAgents names the definitions the `task` tool may spawn.
 	SubAgents map[string]agent.Definition
 	// Memory overrides the long-term memory store; nil builds the
@@ -221,7 +224,10 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}
 	reg := tool.NewRegistry()
-	blobs := blob.Open(filepath.Join(stateDir, "blobs"))
+	var blobs blob.Store = blob.Open(filepath.Join(stateDir, "blobs"))
+	if cfg.Blobs != nil {
+		blobs = cfg.Blobs
+	}
 	if cfg.Coding {
 		// offloaded tool output is readable as /results/<sha>.txt
 		mounts := append([]coding.Mount{runtime.ResultsMount(st, blobs)}, cfg.FileMounts...)

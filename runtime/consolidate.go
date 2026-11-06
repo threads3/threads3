@@ -172,7 +172,7 @@ func (e *Engine) ConsolidateMemory(ctx context.Context, agentName string, opt Co
 		for _, g := range groups {
 			var b strings.Builder
 			for _, r := range g.due {
-				msgs, err := tx.Messages().List(ctx, scope, r.ID)
+				msgs, err := e.msgs(tx).List(ctx, scope, r.ID)
 				if err != nil {
 					return err
 				}

@@ -63,6 +63,9 @@ type Block struct {
 	Data      []byte `json:"data,omitempty"`
 	URL       string `json:"url,omitempty"`
 	Name      string `json:"name,omitempty"` // document file name
+	// Ref: the bytes of a large image/document live in the blob store
+	// (Data empty in storage; the engine restores them when it reads).
+	Ref string `json:"ref,omitempty"`
 
 	// tool_use / tool_result
 	ToolCallID string          `json:"tool_call_id,omitempty"`

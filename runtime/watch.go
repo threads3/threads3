@@ -166,7 +166,7 @@ func (e *Engine) Get(ctx context.Context, runID string) (RunView, error) {
 		if err != nil {
 			return err
 		}
-		v.Messages, err = tx.Messages().List(ctx, scope, runID)
+		v.Messages, err = e.msgs(tx).List(ctx, scope, runID)
 		if err != nil {
 			return err
 		}

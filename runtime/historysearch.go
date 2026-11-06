@@ -58,7 +58,7 @@ func (e *Engine) historySearchTool() tool.Tool {
 					continue
 				}
 				seen[r.TaskID] = true
-				msgs, err := tx.Messages().List(ctx, c.Scope, r.ID)
+				msgs, err := e.msgs(tx).List(ctx, c.Scope, r.ID)
 				if err != nil {
 					return err
 				}

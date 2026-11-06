@@ -37,7 +37,7 @@ func (e *Engine) wrapUpTurn(ctx context.Context, scope, runID string, version in
 		if run, err = tx.Runs().Get(ctx, scope, runID); err != nil {
 			return err
 		}
-		if msgs, err = tx.Messages().List(ctx, scope, runID); err != nil {
+		if msgs, err = e.msgs(tx).List(ctx, scope, runID); err != nil {
 			return err
 		}
 		calls, err = tx.Calls().ListByRun(ctx, scope, runID)
@@ -75,11 +75,11 @@ func (e *Engine) wrapUpTurn(ctx context.Context, scope, runID string, version in
 		}
 		e.accActive(&cur, activity)
 		if reply != nil {
-			seq, err := tx.Messages().NextSeq(ctx, scope, runID)
+			seq, err := e.msgs(tx).NextSeq(ctx, scope, runID)
 			if err != nil {
 				return err
 			}
-			if err := tx.Messages().Append(ctx, &store.MessageRecord{
+			if err := e.msgs(tx).Append(ctx, &store.MessageRecord{
 				RunID: runID, Seq: seq, Message: *reply}); err != nil {
 				return err
 			}
