@@ -117,8 +117,12 @@ type RunRecord struct {
 	PreviousRunID string `json:"previous_run_id,omitempty"`
 	// ParentRunID/ParentCallID identify the `task` tool call that
 	// spawned this run (sub-agent runs only).
-	ParentRunID      string           `json:"parent_run_id,omitempty"`
-	ParentCallID     string           `json:"parent_call_id,omitempty"`
+	ParentRunID  string `json:"parent_run_id,omitempty"`
+	ParentCallID string `json:"parent_call_id,omitempty"`
+	// Principal is who the run acts for (e.g. "user:<id>", "key:<id>"),
+	// set at creation and never changed; "" = unattributed (single-user
+	// hosts). history_search only reads runs of the same principal.
+	Principal        string           `json:"principal,omitempty"`
 	Status           string           `json:"status"`
 	WaitReason       string           `json:"wait_reason,omitempty"`
 	Version          int64            `json:"version"`
@@ -285,6 +289,22 @@ type Liveness interface {
 	LiveEpochs(ctx context.Context, now time.Time) ([]int64, error)
 	// Forget drops an epoch's heartbeat (its runs were recovered, or it closed).
 	Forget(ctx context.Context, epoch int64) error
+}
+
+// Notifier is implemented by stores that announce committed run changes
+// to every engine sharing the database (design 20: PostgreSQL
+// LISTEN/NOTIFY). It only lowers latency — engines still poll, so a lost
+// notification delays but never loses anything.
+type Notifier interface {
+	// Listen delivers changed runs (new events, run row updates) after
+	// commit until ctx ends or the connection fails; the channel closes
+	// then (callers reconnect with backoff).
+	Listen(ctx context.Context) (<-chan RunChange, error)
+}
+
+// RunChange names a run another (or this) engine changed.
+type RunChange struct {
+	Scope, RunID string
 }
 
 // TaskTx manages tasks.

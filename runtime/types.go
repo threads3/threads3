@@ -160,6 +160,16 @@ type Config struct {
 	GraphSource func(name string) (graph.Graph, bool)
 	// Funcs names the deterministic functions compute nodes call.
 	Funcs map[string]graph.Func
+	// BindDefinition, when set, rewrites every new run's definition for
+	// the run's principal before it is persisted (e.g. a host rendering
+	// trusted identity placeholders such as {{$user.id}} that callers must
+	// not be able to supply). It must be deterministic and must not widen
+	// the definition (tools, policy).
+	BindDefinition func(scope, principal string, def agent.Definition) agent.Definition
+	// ConsolidatePrincipal, when set, picks the principals whose sessions
+	// ConsolidateMemory reviews (e.g. skip anonymous one-off visitors);
+	// nil = all.
+	ConsolidatePrincipal func(principal string) bool
 	// Remote executes tool calls of definitions that name an
 	// Environment on that remote device (see remote.Hub); nil means
 	// remote environments are unavailable.
@@ -209,6 +219,10 @@ type SubmitRequest struct {
 	// never maps them from client input.
 	ParentRunID  string
 	ParentCallID string
+	// Principal attributes the run to whoever it acts for (≤255 bytes;
+	// e.g. "user:<id>"). Empty: PrincipalOf(ctx), else inherited from the
+	// parent run (sub-agents) or the task's previous run.
+	Principal string
 	// Fork starts a NEW task whose first run begins with a copy of a
 	// terminal run's messages before BeforeSeq, then Input. TaskID must be
 	// empty.
@@ -433,6 +447,20 @@ func ScopeOf(ctx context.Context) string {
 		return s
 	}
 	return "local"
+}
+
+type principalKey struct{}
+
+// WithPrincipal attributes runs submitted with ctx to principal (see
+// SubmitRequest.Principal). Hosts set it from their authenticated caller.
+func WithPrincipal(ctx context.Context, principal string) context.Context {
+	return context.WithValue(ctx, principalKey{}, principal)
+}
+
+// PrincipalOf is the principal set by WithPrincipal ("" when none).
+func PrincipalOf(ctx context.Context) string {
+	p, _ := ctx.Value(principalKey{}).(string)
+	return p
 }
 
 // --- event payloads -------------------------------------------------------

@@ -174,9 +174,10 @@ func (m MemoryCapability) Tools() []tool.Tool {
 	return []tool.Tool{newMemoryWriteTool(m.Store), newMemorySearchTool(m.Store), newMemoryDeleteTool(m.Store)}
 }
 
-// SeedContext snapshots the memories into the task's first run.
+// SeedContext snapshots the memories into the task's first run (user
+// memories of the run's principal, PrincipalOf(ctx)).
 func (m MemoryCapability) SeedContext(ctx context.Context, def agent.Definition) ([]schema.Block, error) {
-	block, err := memoryBlock(ctx, m.Store, def.Name)
+	block, err := memoryBlock(ctx, m.Store, def.Name, PrincipalOf(ctx))
 	if err != nil || block == "" {
 		return nil, err
 	}

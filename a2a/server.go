@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/runtime"
@@ -27,6 +28,12 @@ type Config struct {
 	// Card fields; URL is the absolute JSON-RPC endpoint URL.
 	Name, Description, Version, URL string
 	Skills                          []AgentSkill
+	// Push enables push notifications (shared by a host's servers).
+	Push *Pusher
+	// ExtendedCard, when set, answers GetExtendedAgentCard for
+	// authenticated callers (ctx carries the caller's scope/principal):
+	// the public card plus what only they may see; false = not configured.
+	ExtendedCard func(ctx context.Context, public AgentCard) (AgentCard, bool)
 }
 
 // Server serves the JSON-RPC binding and the agent card.
@@ -52,11 +59,11 @@ func (s *Server) Card() AgentCard {
 	return AgentCard{
 		Name: s.cfg.Name, Description: s.cfg.Description, Version: s.cfg.Version,
 		SupportedInterfaces: []AgentInterface{{URL: s.cfg.URL, ProtocolBinding: "JSONRPC", ProtocolVersion: ProtocolVersion}},
-		Capabilities:        AgentCapabilities{Streaming: true},
+		Capabilities:        AgentCapabilities{Streaming: true, PushNotifications: s.cfg.Push != nil, ExtendedAgentCard: s.cfg.ExtendedCard != nil},
 		SecuritySchemes: map[string]map[string]any{
 			"bearer": {"httpAuthSecurityScheme": map[string]any{"scheme": "Bearer"}}},
 		SecurityRequirements: []map[string]any{{"schemes": map[string]any{"bearer": map[string]any{"list": []string{}}}}},
-		DefaultInputModes:    []string{"text/plain", "application/json"},
+		DefaultInputModes:    []string{"text/plain", "application/json", "image/png", "image/jpeg", "image/gif", "image/webp"},
 		DefaultOutputModes:   []string{"text/plain"},
 		Skills:               skills,
 	}
@@ -204,9 +211,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.stream(w, r, req.ID, p.ID)
 	case "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig",
 		"ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig":
-		fail(rpcErr(CodePushNotSupported, "push notifications are not supported"))
+		res, e := s.push(ctx, req.Method, req.Params)
+		if e != nil {
+			fail(e)
+			return
+		}
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res})
 	case "GetExtendedAgentCard":
-		fail(rpcErr(CodeExtendedCardNotConfig, "no extended agent card is configured"))
+		if s.cfg.ExtendedCard == nil {
+			fail(rpcErr(CodeUnsupportedOperation, "this agent has no extended agent card"))
+			return
+		}
+		card, ok := s.cfg.ExtendedCard(ctx, s.Card())
+		if !ok {
+			fail(rpcErr(CodeExtendedCardNotConfig, "no extended agent card is configured"))
+			return
+		}
+		writeRPC(w, rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: card})
 	default:
 		fail(rpcErr(CodeMethodNotFound, "Method not found"))
 	}
@@ -247,17 +268,64 @@ func mapErr(err error, taskID string) *RPCError {
 	return rpcErr(CodeInternal, "Internal error: %v", err)
 }
 
-// partsToBlocks converts inbound parts; files are not supported yet.
+// Inbound file limits.
+const (
+	maxImageBytes = 5 << 20
+	maxTextFile   = 256 << 10
+)
+
+var imageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
+
+// textual reports media types whose raw bytes are passed on as text.
+func textual(mt string) bool {
+	mt = strings.ToLower(strings.TrimSpace(strings.SplitN(mt, ";", 2)[0]))
+	switch {
+	case strings.HasPrefix(mt, "text/"):
+		return true
+	case mt == "application/json", mt == "application/xml", mt == "application/yaml", mt == "application/x-yaml", mt == "application/csv":
+		return true
+	}
+	return false
+}
+
+// partsToBlocks converts inbound parts: text and data as text; raw files
+// as image blocks (png/jpeg/gif/webp ≤5 MiB, checked by content) or, for
+// textual types (≤256 KiB UTF-8), as a <file> text block; url parts as a
+// reference the agent may fetch with its own (guarded) tools. Other files
+// are refused with ContentTypeNotSupported.
 func partsToBlocks(parts []Part) ([]schema.Block, *RPCError) {
 	var out []schema.Block
 	for i, p := range parts {
+		name := p.Filename
+		if name == "" {
+			name = fmt.Sprintf("file-%d", i+1)
+		}
 		switch {
 		case p.Text != nil:
 			out = append(out, schema.Block{Type: schema.BlockText, Text: *p.Text})
 		case len(p.Data) > 0:
 			out = append(out, schema.Block{Type: schema.BlockText, Text: "```json\n" + string(p.Data) + "\n```"})
-		case p.URL != nil || len(p.Raw) > 0:
-			return nil, rpcErr(CodeContentTypeNotSupport, "part %d: file parts are not supported by this agent", i)
+		case len(p.Raw) > 0:
+			mt := http.DetectContentType(p.Raw)
+			switch {
+			case imageTypes[mt]:
+				if len(p.Raw) > maxImageBytes {
+					return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: images are limited to 5 MiB", i)
+				}
+				out = append(out, schema.Block{Type: schema.BlockImage, MediaType: mt, Data: p.Raw})
+			case textual(p.MediaType) || (p.MediaType == "" && strings.HasPrefix(mt, "text/plain")):
+				if len(p.Raw) > maxTextFile || !utf8.Valid(p.Raw) {
+					return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: text files must be UTF-8 and at most 256 KiB", i)
+				}
+				out = append(out, schema.Block{Type: schema.BlockText, Text: fmt.Sprintf("<file name=%q type=%q>\n%s\n</file>", name, p.MediaType, p.Raw)})
+			default:
+				return nil, rpcErr(CodeContentTypeNotSupport, "part %d: file type %s is not supported (images png/jpeg/gif/webp and text files are)", i, firstNonEmpty(p.MediaType, mt))
+			}
+		case p.URL != nil:
+			if e := validWebhook(*p.URL); e != nil {
+				return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: url must be an absolute http(s) URL", i)
+			}
+			out = append(out, schema.Block{Type: schema.BlockText, Text: fmt.Sprintf("[file %q (%s) at %s — not downloaded; fetch it only if needed and you have a web tool]", name, firstNonEmpty(p.MediaType, "unknown type"), *p.URL)})
 		default:
 			return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d has no content", i)
 		}
@@ -266,6 +334,50 @@ func partsToBlocks(parts []Part) ([]schema.Block, *RPCError) {
 		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: message has no parts")
 	}
 	return out, nil
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// push serves the four push-notification-config methods.
+func (s *Server) push(ctx context.Context, method string, raw json.RawMessage) (any, *RPCError) {
+	if s.cfg.Push == nil {
+		return nil, rpcErr(CodePushNotSupported, "push notifications are not supported")
+	}
+	var p struct {
+		TaskPushNotificationConfig
+		PageSize  int    `json:"pageSize"`
+		PageToken string `json:"pageToken"`
+	}
+	if e := decode(raw, &p); e != nil {
+		return nil, e
+	}
+	if _, e := s.task(ctx, p.TaskID, intp(0)); e != nil {
+		return nil, e
+	}
+	scope := runtime.ScopeOf(ctx)
+	switch method {
+	case "CreateTaskPushNotificationConfig":
+		return s.cfg.Push.create(scope, p.TaskPushNotificationConfig)
+	case "ListTaskPushNotificationConfigs":
+		return map[string]any{"configs": s.cfg.Push.list(scope, p.TaskID), "nextPageToken": ""}, nil
+	case "GetTaskPushNotificationConfig":
+		for _, c := range s.cfg.Push.list(scope, p.TaskID) {
+			if c.ID == p.ID {
+				return c, nil
+			}
+		}
+		return nil, rpcErr(CodeTaskNotFound, "push notification config %s not found", p.ID)
+	}
+	if p.ID == "" {
+		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: id required")
+	}
+	s.cfg.Push.remove(scope, p.TaskID, p.ID)
+	return map[string]any{}, nil
 }
 
 // sendMessage starts or continues work and returns the resulting task
@@ -281,6 +393,15 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 	content, e := partsToBlocks(m.Parts)
 	if e != nil {
 		return nil, e
+	}
+	if pc := ensureCfg(p.Configuration).TaskPushNotificationConfig; pc != nil {
+		// checked before any work starts
+		if s.cfg.Push == nil {
+			return nil, rpcErr(CodePushNotSupported, "push notifications are not supported")
+		}
+		if e := validWebhook(pc.URL); e != nil {
+			return nil, e
+		}
 	}
 	// messageId deduplicates retries of the same send.
 	reqID := "a2a:" + m.MessageID
@@ -331,6 +452,13 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 		runID = ref.RunID
 	}
 	cfg := ensureCfg(p.Configuration)
+	if pc := cfg.TaskPushNotificationConfig; pc != nil {
+		c := *pc
+		c.TaskID = runID
+		if _, e := s.cfg.Push.create(runtime.ScopeOf(ctx), c); e != nil {
+			return nil, e
+		}
+	}
 	if !cfg.ReturnImmediately {
 		if _, err := e2.Wait(ctx, runID); err != nil && ctx.Err() == nil {
 			return nil, mapErr(err, runID)

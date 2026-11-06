@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/integrations/model/fake"
@@ -202,5 +203,70 @@ func TestAGUISubagent(t *testing.T) {
 	b, _ := io.ReadAll(resp.Body)
 	if !strings.Contains(string(b), `"name":"subagent.finished"`) || !strings.Contains(string(b), `"RUN_FINISHED"`) {
 		t.Fatalf("stream: %s", b)
+	}
+}
+
+// A sub-agent's approval reaches the AG-UI client as CUSTOM
+// approval_requested (with the child's path and run id); answering it lets
+// the child and then the parent finish.
+func TestAGUISubagentApproval(t *testing.T) {
+	danger := tool.Func(tool.Spec{Name: "danger", Version: "1", Effect: tool.EffectExternalWrite, Description: "t"},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			return tool.TextResult("done it", false), nil
+		})
+	f := newFixture(t, []fake.Step{
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"do the risky child thing","prompt":"do the risky thing"}`))},
+		{Message: toolMsg("d1", "danger", json.RawMessage(`{}`))},
+		{Message: textMsg("child finished")},
+		{Message: textMsg("parent done")},
+	}, danger)
+	ref, err := f.e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "p", Model: "fake", Tools: []string{"task", "danger"},
+		Policy: policy.Config{Mode: policy.ModeSuggest, Rules: []policy.Rule{{Tool: "task", Decision: policy.DecisionAllow}}}}, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second) // a dropped approval would hang the stream
+	defer cancel()
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.ts.URL+"/v1/runs/"+ref.RunID+"/agui", nil)
+	r.Header.Set("Authorization", "Bearer "+testToken)
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	var seen []string
+	asked, resolved, finished := false, false, false
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data: ") {
+			continue
+		}
+		var ev struct {
+			Type  string         `json:"type"`
+			Name  string         `json:"name"`
+			Value map[string]any `json:"value"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err != nil {
+			t.Fatal(err)
+		}
+		seen = append(seen, ev.Type+":"+ev.Name)
+		switch {
+		case ev.Name == "approval_requested":
+			if ev.Value["call_id"] != "d1" || ev.Value["run_id"] == ref.RunID || ev.Value["path"] == nil {
+				t.Fatalf("approval event: %+v", ev.Value)
+			}
+			asked = true
+			if err := f.e.Decide(context.Background(), runtime.Decision{CallID: "d1", Approve: true}); err != nil {
+				t.Fatal(err)
+			}
+		case ev.Name == "approval_resolved":
+			resolved = true
+		case ev.Type == "RUN_FINISHED":
+			finished = true
+		}
+	}
+	if !asked || !resolved || !finished {
+		t.Fatalf("asked=%v resolved=%v finished=%v: %v", asked, resolved, finished, seen)
 	}
 }

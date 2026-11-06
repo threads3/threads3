@@ -33,8 +33,8 @@ import (
 )
 
 // SchemaVersion is the current store schema version (equivalent to the
-// SQLite adapter's v6 / Postgres v4).
-const SchemaVersion = 3
+// SQLite adapter's v9 / Postgres v7).
+const SchemaVersion = 4
 
 const tableOpts = ` ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`
 
@@ -80,6 +80,7 @@ var schemaDDL = []string{
     active_time_ns BIGINT NOT NULL DEFAULT 0,
     context_start_seq BIGINT NOT NULL DEFAULT 0,
     parent_run_id ` + id + ` NOT NULL DEFAULT '',
+    principal VARCHAR(255) NOT NULL DEFAULT '',
     parent_call_id ` + id + ` NOT NULL DEFAULT '',
     active_task ` + id + ` AS (CASE WHEN status NOT IN ('succeeded','failed','cancelled') THEN task_id END) STORED,
     PRIMARY KEY (scope, id),
@@ -322,33 +323,28 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("mysql schema: %w", err)
 		}
 	}
-	if version < 3 { // v3: graph_steps.state_json (time travel)
+	// columns added after v1 (the CREATE TABLE statements above already
+	// carry them; existing tables get them here)
+	for _, c := range []struct {
+		since           int
+		table, col, typ string
+	}{
+		{2, "runs", "output_json", "LONGTEXT"},
+		{3, "graph_steps", "state_json", "LONGTEXT"},
+		{4, "runs", "principal", "VARCHAR(255) NOT NULL DEFAULT ''"},
+	} {
+		if version >= c.since {
+			continue
+		}
 		var n int
 		if err := s.write.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM information_schema.columns
-			 WHERE table_schema = DATABASE() AND table_name = 'graph_steps'
-			   AND column_name = 'state_json'`).Scan(&n); err != nil {
+			 WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`, c.table, c.col).Scan(&n); err != nil {
 			return fmt.Errorf("mysql schema: %w", err)
 		}
 		if n == 0 {
 			if _, err := s.write.ExecContext(ctx,
-				`ALTER TABLE graph_steps ADD COLUMN state_json LONGTEXT`); err != nil {
-				return fmt.Errorf("mysql schema: %w", err)
-			}
-		}
-	}
-	if version < 2 { // v2: runs.output_json
-		var n int
-		err := s.write.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM information_schema.columns
-			 WHERE table_schema = DATABASE() AND table_name = 'runs'
-			   AND column_name = 'output_json'`).Scan(&n)
-		if err != nil {
-			return fmt.Errorf("mysql schema: %w", err)
-		}
-		if n == 0 {
-			if _, err := s.write.ExecContext(ctx,
-				`ALTER TABLE runs ADD COLUMN output_json LONGTEXT`); err != nil {
+				`ALTER TABLE `+c.table+` ADD COLUMN `+c.col+` `+c.typ); err != nil {
 				return fmt.Errorf("mysql schema: %w", err)
 			}
 		}

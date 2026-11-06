@@ -255,3 +255,46 @@ func TestWebhook(t *testing.T) {
 		t.Fatal("cross-scope delete")
 	}
 }
+
+// TestConsolidateSchedule: a consolidate trigger runs memory consolidation
+// for its agent on each slot — only when there are new sessions.
+func TestConsolidateSchedule(t *testing.T) {
+	v := newEnv(t, policy.ModeFullAuto, 10)
+	m := v.open(t)
+	if _, _, err := m.Create(Trigger{Scope: "local", Name: "nightly", Kind: KindConsolidate, Cron: "@daily", Agent: "nobody"}); err == nil {
+		t.Fatal("unknown agent accepted")
+	}
+	tr, _, err := m.Create(Trigger{Scope: "local", Name: "nightly", Kind: KindConsolidate, Cron: "@daily", Agent: "bot"})
+	if err != nil || tr.Prompt != "" {
+		t.Fatalf("create: %+v %v", tr, err)
+	}
+	ctx := runtime.WithScope(context.Background(), "local")
+	wait := func(id string) {
+		wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if v2, err := v.e.WaitTerminal(wctx, id); err != nil || v2.Record.Status != store.RunSucceeded {
+			t.Fatalf("run %s: %v %v", id, v2.Record.Status, err)
+		}
+	}
+	ref, _ := v.e.Submit(ctx, runtime.SubmitRequest{Definition: v.agents["bot"], Input: runtime.TextInput("hello")})
+	wait(ref.RunID)
+	v.clk.add(15 * time.Hour) // next midnight
+	m.Tick(ctx)
+	got := m.List("local")[0]
+	if got.LastRunID == "" || got.LastError != "" {
+		t.Fatalf("no consolidation: %+v", got)
+	}
+	wait(got.LastRunID)
+	if r, _ := v.e.Get(ctx, got.LastRunID); r.Record.TaskID != runtime.ConsolidationTask("bot", "") {
+		t.Fatalf("task: %s", r.Record.TaskID)
+	}
+	// nothing new the next day: no run, slot handled
+	v.clk.add(24 * time.Hour)
+	m.Tick(ctx)
+	if n := len(runs(t, v.e)); n != 2 {
+		t.Fatalf("runs: %d", n)
+	}
+	if after := m.List("local")[0]; after.LastError != "" || !after.LastSlot.After(got.LastSlot) {
+		t.Fatalf("state: %+v", after)
+	}
+}

@@ -108,7 +108,7 @@ const runCols = `scope, id, task_id, previous_run_id, parent_run_id,
 	parent_call_id, status, wait_reason, version,
 	owner_epoch, turn, definition_json, definition_digest, usage_json,
 	active_time_ns, result, error_code, error_message, cancel_requested,
-	context_start_seq, created_at, updated_at, finished_at, output_json`
+	context_start_seq, created_at, updated_at, finished_at, output_json, principal`
 
 func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error) {
 	var r store.RunRecord
@@ -122,7 +122,7 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 		&r.WaitReason, &r.Version, &r.OwnerEpoch, &r.Turn,
 		&defJSON, &r.DefinitionDigest, &usageJSON, &activeNs,
 		&r.Result, &errCode, &errMsg, &r.CancelRequested, &r.ContextStartSeq,
-		&r.CreatedAt, &r.UpdatedAt, &finished, &outJSON)
+		&r.CreatedAt, &r.UpdatedAt, &finished, &outJSON, &r.Principal)
 	if err != nil {
 		return r, err
 	}
@@ -141,7 +141,7 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 
 func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 	_, err := t.q.Exec(ctx,
-		`INSERT INTO runs (`+runCols+`) VALUES (`+dollars(1, 24)+`)`,
+		`INSERT INTO runs (`+runCols+`) VALUES (`+dollars(1, 25)+`)`,
 		rec.Scope, rec.ID, rec.TaskID, rec.PreviousRunID,
 		rec.ParentRunID, rec.ParentCallID, rec.Status,
 		rec.WaitReason, rec.Version, rec.OwnerEpoch, rec.Turn,
@@ -150,7 +150,7 @@ func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 		rec.Result, errCodeStr(rec.Error), errMsgStr(rec.Error),
 		rec.CancelRequested, rec.ContextStartSeq,
 		rec.CreatedAt, rec.UpdatedAt, rec.FinishedAt,
-		jnull(rec.Output))
+		jnull(rec.Output), rec.Principal)
 	if err != nil {
 		if isUnique(err, "runs_one_active") {
 			return schema.Errorf(schema.CodeTaskBusy,
@@ -206,7 +206,7 @@ func (t runTx) Update(ctx context.Context, rec *store.RunRecord, expectedVersion
 			"run %s version mismatch", rec.ID)
 	}
 	rec.Version = expectedVersion + 1
-	return nil
+	return notifyRun(ctx, t.q, rec.Scope, rec.ID)
 }
 
 func (t runTx) list(ctx context.Context, where string, args ...any) ([]store.RunRecord, error) {
@@ -704,7 +704,19 @@ func (t eventTx) Append(ctx context.Context, ev *schema.Event) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return seq, nil
+	return seq, notifyRun(ctx, t.q, ev.Scope, ev.RunID)
+}
+
+// RunChannel is the LISTEN/NOTIFY channel announcing committed run
+// changes (new events, run row updates) to every engine on the database
+// (design 20); the payload is scope + "\n" + run id. NOTIFY is
+// transactional: listeners hear it only after commit, once per distinct
+// payload per transaction.
+const RunChannel = "threads3_runs"
+
+func notifyRun(ctx context.Context, q querier, scope, runID string) error {
+	_, err := q.Exec(ctx, `SELECT pg_notify($1, $2)`, RunChannel, scope+"\n"+runID)
+	return err
 }
 
 func (t eventTx) List(ctx context.Context, q store.EventQuery) ([]schema.Event, error) {

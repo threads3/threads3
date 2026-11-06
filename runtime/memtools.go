@@ -39,11 +39,17 @@ func newMemoryWriteTool(st memory.Store) tool.Tool {
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
 		}
-		if a.Kind == "agent" {
+		if userMemoryOnly(ctx) && a.Kind != memory.KindUser {
+			return tool.TextResult("memory write: this run may only write kind=user (the user's own memory)", true), nil
+		}
+		switch a.Kind {
+		case "agent":
 			if c.Agent == "" {
 				return tool.TextResult("memory write: this run has no agent name for kind=agent", true), nil
 			}
 			a.Kind = memory.AgentKind(c.Agent)
+		case memory.KindUser:
+			a.Kind = memory.PrincipalKind(c.Principal)
 		}
 		entry, err := st.Add(ctx, memory.Entry{
 			Kind: a.Kind, Content: a.Content, Source: c.RunID,
@@ -90,7 +96,7 @@ func newMemorySearchTool(st memory.Store) tool.Tool {
 		if err != nil {
 			return tool.TextResult("memory search: "+err.Error(), true), nil
 		}
-		entries = visibleMemories(entries, c.Agent)
+		entries = visibleMemories(entries, c.Agent, c.Principal)
 		if len(entries) > a.Limit {
 			entries = entries[:a.Limit]
 		}
@@ -123,11 +129,12 @@ func newMemoryDeleteTool(st memory.Store) tool.Tool {
 		if err := json.Unmarshal(c.Input, &a); err != nil {
 			return tool.TextResult("bad input: "+err.Error(), true), nil
 		}
-		// another agent's namespace is not this run's to delete (same
-		// answer as an unknown id: no oracle)
+		// another agent's or user's namespace is not this run's to delete
+		// (same answer as an unknown id: no oracle)
 		if all, err := st.List(ctx, ""); err == nil {
 			for _, m := range all {
-				if m.ID == a.ID && (m.Kind == memory.KindOrg || memory.IsAgentKind(m.Kind) && m.Kind != memory.AgentKind(c.Agent)) {
+				if m.ID == a.ID && (m.Kind == memory.KindOrg || len(visibleMemories([]memory.Entry{m}, c.Agent, c.Principal)) == 0 ||
+					userMemoryOnly(ctx) && m.Kind != memory.PrincipalKind(c.Principal)) {
 					return tool.TextResult("memory delete: memory "+a.ID+" not found", true), nil
 				}
 			}
@@ -142,11 +149,15 @@ func newMemoryDeleteTool(st memory.Store) tool.Tool {
 // memoryBlock renders the <memories> block seeded after instructions on
 // a task's first run: up to 20 recent entries per kind bounded by ~4k
 // estimated tokens.
-// visibleMemories drops entries of other agents' namespaces.
-func visibleMemories(es []memory.Entry, agentName string) []memory.Entry {
+// visibleMemories drops entries of other agents' and other principals'
+// namespaces; a run acting for a principal does not see the host-wide
+// user store either (on a multi-user host it is nobody's in particular).
+func visibleMemories(es []memory.Entry, agentName, principal string) []memory.Entry {
 	out := es[:0:0]
+	own := memory.PrincipalKind(principal)
 	for _, m := range es {
-		if memory.IsAgentKind(m.Kind) && m.Kind != memory.AgentKind(agentName) {
+		if memory.IsAgentKind(m.Kind) && m.Kind != memory.AgentKind(agentName) ||
+			(memory.IsPrincipalKind(m.Kind) || m.Kind == memory.KindUser) && m.Kind != own {
 			continue
 		}
 		out = append(out, m)
@@ -154,7 +165,17 @@ func visibleMemories(es []memory.Entry, agentName string) []memory.Entry {
 	return out
 }
 
-func memoryBlock(ctx context.Context, st memory.Store, agentName ...string) (string, error) {
+type userMemoryOnlyKey struct{}
+
+// userMemoryOnly reports a run restricted to its principal's user memory
+// (per-user consolidation): memory_write only kind=user, memory_delete
+// only those entries.
+func userMemoryOnly(ctx context.Context) bool {
+	v, _ := ctx.Value(userMemoryOnlyKey{}).(bool)
+	return v
+}
+
+func memoryBlock(ctx context.Context, st memory.Store, agentName, principal string) (string, error) {
 	if st == nil {
 		return "", nil
 	}
@@ -162,7 +183,7 @@ func memoryBlock(ctx context.Context, st memory.Store, agentName ...string) (str
 	if err != nil {
 		return "", err
 	}
-	user, err := st.List(ctx, memory.KindUser)
+	user, err := st.List(ctx, memory.PrincipalKind(principal))
 	if err != nil {
 		return "", err
 	}
@@ -179,8 +200,8 @@ func memoryBlock(ctx context.Context, st memory.Store, agentName ...string) (str
 		user = user[:20]
 	}
 	entries = append(project, user...)
-	if len(agentName) > 0 && agentName[0] != "" {
-		if own, err := st.List(ctx, memory.AgentKind(agentName[0])); err == nil {
+	if agentName != "" {
+		if own, err := st.List(ctx, memory.AgentKind(agentName)); err == nil {
 			if len(own) > 20 {
 				own = own[:20]
 			}

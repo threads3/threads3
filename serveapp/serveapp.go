@@ -425,7 +425,16 @@ func MainWith(args []string, opts Options) error {
 		if base == "" {
 			base = "http://" + *addr
 		}
-		a2aSrv = a2a.New(a2a.Config{Engine: cli.Engine, Agent: coding,
+		// push notifications (A2A §4.3): webhooks per task, persisted in the state dir
+		pusher, perr := a2a.NewPusher(a2a.PusherConfig{Engine: cli.Engine, Path: filepath.Join(sd, "a2a-push.json")})
+		if perr != nil {
+			ln.Close()
+			cli.Close()
+			return perr
+		}
+		pusher.Start()
+		defer pusher.Close()
+		a2aSrv = a2a.New(a2a.Config{Engine: cli.Engine, Agent: coding, Push: pusher,
 			Name: "threads3 coding agent", Version: version.Version,
 			Description: "General-purpose coding agent: reads, edits and tests code in its workspace.",
 			URL:         strings.TrimRight(base, "/") + "/a2a/v1"})

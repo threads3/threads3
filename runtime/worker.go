@@ -41,7 +41,7 @@ func (e *Engine) worker(scope, runID string) {
 	defer func() { <-e.sem; e.notify() }()
 
 	ctx, cancel := context.WithCancel(e.ctx)
-	e.registerWork(runID, cancel)
+	reg := e.registerWork(runID, cancel)
 	e.workMu.Lock()
 	if e.workScope == nil {
 		e.workScope = map[string]string{}
@@ -49,10 +49,7 @@ func (e *Engine) worker(scope, runID string) {
 	e.workScope[runID] = scope
 	e.workMu.Unlock()
 	defer func() {
-		e.workMu.Lock()
-		delete(e.workScope, runID)
-		e.workMu.Unlock()
-		e.unregisterWork(runID)
+		e.unregisterWork(runID, reg)
 		historyEdits.Delete(runID)
 		cancel()
 	}()
@@ -472,20 +469,20 @@ func (e *Engine) executeBatch(ctx context.Context, scope, runID string) error {
 func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store.CallRecord) error {
 	// Mark dispatching and bump the attempt.
 	var attempt int
-	var taskID string
+	var taskID, principal string
 	var def agent.Definition
 	// transactRetry is safe: the callback only re-reads the run/call rows
 	// and writes a CAS update (a call that already moved on is a no-op);
 	// the outputs are reset per attempt so attempt==0 still means "not
 	// dispatched" after a retried no-op.
 	err := e.transactRetry(ctx, func() {
-		attempt, taskID, def = 0, "", agent.Definition{}
+		attempt, taskID, principal, def = 0, "", "", agent.Definition{}
 	}, func(tx store.Tx) error {
 		run, err := tx.Runs().Get(ctx, scope, runID)
 		if err != nil {
 			return err
 		}
-		taskID = run.TaskID
+		taskID, principal = run.TaskID, run.Principal
 		def = run.Definition
 		c, err := tx.Calls().Get(ctx, scope, call.CallID)
 		if err != nil {
@@ -539,7 +536,7 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 			status = store.CallFailed
 			break
 		}
-		res, status = e.runTool(ctx, taskID, scope, def, t, call, attempt)
+		res, status = e.runTool(WithPrincipal(ctx, principal), taskID, scope, def, t, call, attempt)
 	}
 	// js_eval parked on a nested approval: the call already moved to
 	// awaiting_approval in the transaction that created the approval
@@ -602,6 +599,9 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 // waiting on a child run's budget).
 func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.Definition, t tool.Tool, call store.CallRecord, attempt int) (res *tool.Result, status string) {
 	spec := t.Spec()
+	if consolidatesOneUser(def) {
+		ctx = context.WithValue(ctx, userMemoryOnlyKey{}, true)
+	}
 	tctx := ctx
 	cancel := func() {}
 	var timeout time.Duration
@@ -700,6 +700,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		RunID:          call.RunID,
 		TaskID:         taskID,
 		Agent:          def.Name,
+		Principal:      PrincipalOf(ctx),
 		Sandbox:        sb,
 		CallID:         call.CallID,
 		AttemptID:      call.CallID + "/" + strconv.Itoa(attempt),

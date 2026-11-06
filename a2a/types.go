@@ -118,6 +118,24 @@ type SendMessageConfiguration struct {
 	AcceptedOutputModes []string `json:"acceptedOutputModes,omitempty"`
 	HistoryLength       *int     `json:"historyLength,omitempty"`
 	ReturnImmediately   bool     `json:"returnImmediately,omitempty"`
+	// TaskPushNotificationConfig registers a webhook for the new task.
+	TaskPushNotificationConfig *TaskPushNotificationConfig `json:"taskPushNotificationConfig,omitempty"`
+}
+
+// TaskPushNotificationConfig is a webhook for one task's updates (§4.3.1).
+type TaskPushNotificationConfig struct {
+	Tenant         string              `json:"tenant,omitempty"`
+	ID             string              `json:"id,omitempty"`
+	TaskID         string              `json:"taskId,omitempty"`
+	URL            string              `json:"url"`
+	Token          string              `json:"token,omitempty"`
+	Authentication *AuthenticationInfo `json:"authentication,omitempty"`
+}
+
+// AuthenticationInfo is how the agent authenticates to the webhook (§4.3.2).
+type AuthenticationInfo struct {
+	Scheme      string `json:"scheme"`
+	Credentials string `json:"credentials,omitempty"`
 }
 
 // SendMessageRequest is the SendMessage / SendStreamingMessage params.

@@ -406,11 +406,14 @@ func (c *Client) Memories(ctx context.Context, kind string) ([]memory.Entry, err
 
 // DeleteMemory removes a memory entry by id.
 // ConsolidateMemory starts memory consolidation for agent ("" = the
-// latest run's); RunID is "" when nothing new finished.
-func (c *Client) ConsolidateMemory(ctx context.Context, agentName string) (runtime.RunRef, error) {
-	var ref runtime.RunRef
-	err := c.do(ctx, http.MethodPost, "/v1/memories/consolidate", map[string]string{"agent": agentName}, &ref)
-	return ref, err
+// latest run's): one run per user with new sessions, none when nothing
+// new finished.
+func (c *Client) ConsolidateMemory(ctx context.Context, agentName string) ([]runtime.RunRef, error) {
+	var out struct {
+		Runs []runtime.RunRef `json:"runs"`
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/memories/consolidate", map[string]string{"agent": agentName}, &out)
+	return out.Runs, err
 }
 
 // AddMemory adds an entry (e.g. kind org).

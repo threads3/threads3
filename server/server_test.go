@@ -821,6 +821,10 @@ func TestCrossScopeIsolation(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("own scope get: %d", resp.StatusCode)
 	}
+	// the authenticated caller is the run's principal
+	if v, err := e.Get(runtime.WithScope(context.Background(), "scopeA"), ref.RunID); err != nil || v.Record.Principal != "actor-a" {
+		t.Fatalf("principal: %q %v", v.Record.Principal, err)
+	}
 }
 
 func TestHealth(t *testing.T) {
@@ -1399,5 +1403,46 @@ func TestRunInputsRoute(t *testing.T) {
 	resp, b = f.req("POST", "/v1/runs", map[string]any{"agent": "dyn", "input": "hi", "inputs": map[string]string{"city": "x"}}, f.auth())
 	if resp.StatusCode != 400 || !strings.Contains(string(b), "bad inputs") {
 		t.Fatalf("validation: %d %s", resp.StatusCode, b)
+	}
+}
+
+// Multi-user hosts: a caller's kind=user memories are its own; other
+// principals neither list nor delete them.
+func TestUserMemoryPerPrincipal(t *testing.T) {
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": fake.New(fake.Config{})}, Tools: tool.NewRegistry(), Workdir: t.TempDir(),
+		Memory: memory.NewProjectStore(st, "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	auth := func(r *http.Request) (string, string, error) {
+		return "local", strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), nil
+	}
+	ts := httptest.NewServer(server.New(server.Config{Engine: e, Authenticate: auth}))
+	defer ts.Close()
+	fx := &fixture{t: t, e: e, ts: ts}
+	a, b := map[string]string{"Authorization": "Bearer user:a"}, map[string]string{"Authorization": "Bearer user:b"}
+	resp, body := fx.req(http.MethodPost, "/v1/memories", map[string]string{"kind": "user", "content": "A likes tea"}, a)
+	var en memory.Entry
+	if json.Unmarshal(body, &en); resp.StatusCode != http.StatusCreated || en.Kind != memory.PrincipalKind("user:a") {
+		t.Fatalf("add: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := fx.req(http.MethodPost, "/v1/memories", map[string]string{"kind": en.Kind, "content": "forged"}, b); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("foreign kind add: %d %s", resp.StatusCode, body)
+	}
+	if _, body := fx.req(http.MethodGet, "/v1/memories", nil, b); strings.Contains(string(body), "A likes tea") {
+		t.Fatalf("b lists a's memory: %s", body)
+	}
+	if resp, _ := fx.req(http.MethodDelete, "/v1/memories/"+en.ID, nil, b); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("b deletes a's memory: %d", resp.StatusCode)
+	}
+	if _, body := fx.req(http.MethodGet, "/v1/memories?kind=user", nil, a); !strings.Contains(string(body), "A likes tea") {
+		t.Fatalf("a's own: %s", body)
 	}
 }

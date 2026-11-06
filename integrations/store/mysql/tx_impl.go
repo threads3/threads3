@@ -84,7 +84,7 @@ const runCols = `scope, id, task_id, previous_run_id, parent_run_id,
 	parent_call_id, status, wait_reason, version,
 	owner_epoch, turn, definition_json, definition_digest, usage_json,
 	active_time_ns, result, error_code, error_message, cancel_requested,
-	context_start_seq, created_at, updated_at, finished_at, output_json`
+	context_start_seq, created_at, updated_at, finished_at, output_json, principal`
 
 func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error) {
 	var r store.RunRecord
@@ -99,7 +99,7 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 		&r.WaitReason, &r.Version, &r.OwnerEpoch, &r.Turn,
 		&defJSON, &r.DefinitionDigest, &usageJSON, &activeNs,
 		&r.Result, &errCode, &errMsg, &cancel, &r.ContextStartSeq,
-		&created, &updated, &finished, &outJSON)
+		&created, &updated, &finished, &outJSON, &r.Principal)
 	if err != nil {
 		return r, err
 	}
@@ -120,7 +120,7 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 
 func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 	_, err := t.q.ExecContext(ctx,
-		`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		`INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		rec.Scope, rec.ID, rec.TaskID, rec.PreviousRunID,
 		rec.ParentRunID, rec.ParentCallID, rec.Status,
 		rec.WaitReason, rec.Version, rec.OwnerEpoch, rec.Turn,
@@ -129,7 +129,7 @@ func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 		rec.Result, errCode(rec.Error), errMsg(rec.Error),
 		boolInt(rec.CancelRequested), rec.ContextStartSeq,
 		tstr(rec.CreatedAt), tstr(rec.UpdatedAt), ptstr(rec.FinishedAt),
-		jnull(rec.Output))
+		jnull(rec.Output), rec.Principal)
 	if err != nil {
 		if isConstraint(err) {
 			// MySQL names the violated key (runs.runs_one_active).
