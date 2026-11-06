@@ -400,13 +400,14 @@ func (e *Engine) taskOutputTool() tool.Tool {
 		Effect:      tool.EffectReadOnly,
 		Idempotent:  true,
 		Timeout:     tool.NoTimeout,
-		Description: "Check status, wait for completion, or send a follow-up message to a background sub-agent started with task(run_in_background=true).",
+		Description: "Check status, wait for completion, send a follow-up message to, or cancel a background sub-agent started with task(run_in_background=true). When your turn ends while background sub-agents still run, the run waits for them and you are notified with their results.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"run_id":{"type":"string","description":"The sub-agent run_id returned by task"},
 				"wait":{"type":"boolean","description":"Wait until the sub-agent finishes before returning"},
-				"message":{"type":"string","description":"Optional follow-up instruction to steer or continue the sub-agent"}
+				"message":{"type":"string","description":"Optional follow-up instruction to steer or continue the sub-agent"},
+				"cancel":{"type":"boolean","description":"Cancel the sub-agent (its partial work is discarded)"}
 			},
 			"required":["run_id"],
 			"additionalProperties":false
@@ -416,6 +417,7 @@ func (e *Engine) taskOutputTool() tool.Tool {
 			RunID   string `json:"run_id"`
 			Wait    bool   `json:"wait"`
 			Message string `json:"message"`
+			Cancel  bool   `json:"cancel"`
 		}
 		if err := json.Unmarshal(c.Input, &a); err != nil || strings.TrimSpace(a.RunID) == "" {
 			return tool.TextResult("run_id is required", true), nil
@@ -434,6 +436,15 @@ func (e *Engine) taskOutputTool() tool.Tool {
 		}
 		if view.Record.ParentRunID != c.RunID {
 			return tool.TextResult("sub-agent does not belong to this run", true), nil
+		}
+		if a.Cancel {
+			if store.TerminalRun(view.Record.Status) {
+				return tool.TextResult(fmt.Sprintf("sub-agent %s already ended (%s)", targetRunID, view.Record.Status), false), nil
+			}
+			if err := e.Cancel(sctx, targetRunID); err != nil {
+				return tool.TextResult("cancel sub-agent: "+err.Error(), true), nil
+			}
+			return tool.TextResult(fmt.Sprintf("sub-agent %s cancelled", targetRunID), false), nil
 		}
 		if msg := strings.TrimSpace(a.Message); msg != "" {
 			if !store.TerminalRun(view.Record.Status) {

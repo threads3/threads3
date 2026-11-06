@@ -1551,6 +1551,15 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 					&store.ErrorInfo{Code: schema.CodeInvalidOutput,
 						Message: "max_tokens without tool_use"}, &fx)
 			}
+			// background sub-agents still running: wait for them instead of
+			// finishing (which would cancel them) — bgwait.go
+			if n, err := activeChildrenTx(ctx, tx, scope, runID); err != nil {
+				return err
+			} else if n > 0 {
+				e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitSubagents, fmt.Sprintf("%d background sub-agent(s) running", n))
+				outcome = stepExit
+				return tx.Runs().Update(ctx, &cur, version)
+			}
 			outcome = stepExit
 			return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded,
 				lastText.String(), nil, &fx)

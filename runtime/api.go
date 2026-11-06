@@ -1005,6 +1005,8 @@ type finalizeEffects struct {
 	procs      []store.ResourceRecord
 	// finished feeds the after_agent hooks once the commit landed.
 	finished map[string]AgentResult
+	// wake: a parent may have been re-queued (wakeParentTx)
+	wake bool
 }
 
 // applyFinalizeEffects performs the post-commit half of finalizeTx:
@@ -1013,6 +1015,9 @@ type finalizeEffects struct {
 func (e *Engine) applyFinalizeEffects(fx *finalizeEffects) {
 	if fx == nil {
 		return
+	}
+	if fx.wake {
+		defer e.notify()
 	}
 	for _, rec := range fx.procs {
 		if e.procs != nil {
@@ -1134,6 +1139,14 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 				}
 			}
 		}
+	}
+
+	// a parent waiting for its background sub-agents resumes after the last
+	if err := e.wakeParentTx(ctx, tx, run); err != nil {
+		return err
+	}
+	if fx != nil {
+		fx.wake = true
 	}
 
 	if fx != nil && hasHook(e.middlewareFor(run.Definition), "after_agent") {
