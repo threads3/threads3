@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
@@ -66,5 +67,34 @@ func TestDefinitionSkillsAndReload(t *testing.T) {
 	full, _ = e.Get(context.Background(), ref.RunID)
 	if !strings.Contains(callText(full, 0), "body of gamma") {
 		t.Fatalf("after reload: %q", callText(full, 0))
+	}
+}
+
+// Skills from an fs.FS (a store) load and serve resources like disk skills.
+func TestSkillsFromFS(t *testing.T) {
+	fsys := fstest.MapFS{
+		"review/SKILL.md":     {Data: []byte("---\nname: review\ndescription: d\n---\nbody of review")},
+		"review/ref/check.md": {Data: []byte("CHECKLIST")},
+	}
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("s1", "skill", json.RawMessage(`{"name":"review"}`))},
+		{Message: toolMsg("s2", "skill", json.RawMessage(`{"name":"review","resource":"ref/check.md"}`))},
+		{Message: toolMsg("s3", "skill", json.RawMessage(`{"name":"review","resource":"../../etc/passwd"}`))},
+		{Message: textMsg("done")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t), Skills: skills.LoadFS(fsys), Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("skill"), Input: runtime.TextInput("go")})
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if !strings.Contains(callText(v, 0), "body of review") || !strings.Contains(callText(v, 0), "ref/check.md") ||
+		callText(v, 1) != "CHECKLIST" || !strings.Contains(callText(v, 2), "escapes") && !strings.Contains(callText(v, 2), "read resource") {
+		t.Fatalf("calls: %q | %q | %q", callText(v, 0), callText(v, 1), callText(v, 2))
 	}
 }
