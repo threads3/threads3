@@ -245,7 +245,7 @@ func (e *Engine) graphBoundary(ctx context.Context, scope, runID string, activit
 // graphInputText renders the run's first user input as the `input`
 // state value (JSON string).
 func (e *Engine) graphInputText(ctx context.Context, tx store.Tx, scope, runID string) (json.RawMessage, error) {
-	msgs, err := tx.Messages().List(ctx, scope, runID)
+	msgs, err := e.msgs(tx).List(ctx, scope, runID)
 	if err != nil {
 		return nil, err
 	}

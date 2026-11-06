@@ -264,7 +264,7 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 		prevMsgs := carry
 		if run.PreviousRunID != "" {
 			var err error
-			if prevMsgs, err = tx.Messages().List(ctx, scope, run.PreviousRunID); err != nil {
+			if prevMsgs, err = e.msgs(tx).List(ctx, scope, run.PreviousRunID); err != nil {
 				return run, err
 			}
 		}
@@ -275,7 +275,7 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 			}
 			m.RunID = run.ID
 			m.Seq = seq
-			if err := tx.Messages().Append(ctx, &m); err != nil {
+			if err := e.msgs(tx).Append(ctx, &m); err != nil {
 				return run, err
 			}
 			seq++
@@ -308,7 +308,7 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 					Text: "interrupted: run ended before this tool completed"}},
 			})
 		}
-		if err := tx.Messages().Append(ctx, &store.MessageRecord{
+		if err := e.msgs(tx).Append(ctx, &store.MessageRecord{
 			RunID: run.ID, Seq: seq,
 			Message: schema.Message{ID: id.New("msg"), Role: schema.RoleUser,
 				Content: blocks, CreatedAt: now},
@@ -321,12 +321,12 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 	// Fold the new input into a trailing user message rather than
 	// appending a second consecutive user message.
 	if lastRole == schema.RoleUser {
-		if err := tx.Messages().AppendBlocks(ctx, scope, run.ID,
+		if err := e.msgs(tx).AppendBlocks(ctx, scope, run.ID,
 			seq-1, input); err != nil {
 			return run, err
 		}
 	} else {
-		if err := tx.Messages().Append(ctx, &store.MessageRecord{
+		if err := e.msgs(tx).Append(ctx, &store.MessageRecord{
 			RunID: run.ID, Seq: seq,
 			Message: schema.Message{
 				ID: id.New("msg"), Role: schema.RoleUser, Content: input,
@@ -1279,7 +1279,7 @@ func (e *Engine) forkPrefix(ctx context.Context, tx store.Tx, scope string, f Fo
 	if src.ContextStartSeq > 1 && f.BeforeSeq <= src.ContextStartSeq {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "上下文已被压缩，无法从这里分叉")
 	}
-	msgs, err := tx.Messages().List(ctx, scope, f.RunID)
+	msgs, err := e.msgs(tx).List(ctx, scope, f.RunID)
 	if err != nil {
 		return nil, err
 	}
@@ -1475,11 +1475,11 @@ func (e *Engine) AppendExchange(ctx context.Context, scope, taskID, agentName st
 		if err != nil {
 			return err
 		}
-		seq, err := tx.Messages().NextSeq(ctx, scope, run.ID)
+		seq, err := e.msgs(tx).NextSeq(ctx, scope, run.ID)
 		if err != nil {
 			return err
 		}
-		if err := tx.Messages().Append(ctx, &store.MessageRecord{RunID: run.ID, Seq: seq,
+		if err := e.msgs(tx).Append(ctx, &store.MessageRecord{RunID: run.ID, Seq: seq,
 			Message: schema.Message{ID: id.New("msg"), Role: schema.RoleAssistant,
 				Content: assistant, StopReason: schema.StopEndTurn, CreatedAt: e.now()}}); err != nil {
 			return err

@@ -175,14 +175,14 @@ func (e *Engine) applyHistoryEdit(ctx context.Context, scope, runID string, vers
 		}
 		var firstSeq int64
 		for _, nm := range newMsgs {
-			seq, err := tx.Messages().NextSeq(ctx, scope, runID)
+			seq, err := e.msgs(tx).NextSeq(ctx, scope, runID)
 			if err != nil {
 				return err
 			}
 			if firstSeq == 0 {
 				firstSeq = seq
 			}
-			if err := tx.Messages().Append(ctx, &store.MessageRecord{RunID: runID, Seq: seq, Message: nm}); err != nil {
+			if err := e.msgs(tx).Append(ctx, &store.MessageRecord{RunID: runID, Seq: seq, Message: nm}); err != nil {
 				return err
 			}
 		}

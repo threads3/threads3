@@ -48,7 +48,7 @@ func (e *Engine) History(ctx context.Context, runID string) ([]HistoryPoint, err
 		if err != nil {
 			return err
 		}
-		msgs, err := tx.Messages().List(ctx, scope, runID)
+		msgs, err := e.msgs(tx).List(ctx, scope, runID)
 		if err != nil {
 			return err
 		}

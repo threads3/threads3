@@ -374,7 +374,7 @@ func (e *Engine) forkContextBlock(scope, runID string) string {
 		if run, err = tx.Runs().Get(context.Background(), scope, runID); err != nil {
 			return err
 		}
-		msgs, err = tx.Messages().List(context.Background(), scope, runID)
+		msgs, err = e.msgs(tx).List(context.Background(), scope, runID)
 		return err
 	}); err != nil {
 		return ""

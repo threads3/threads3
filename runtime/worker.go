@@ -307,21 +307,21 @@ func (e *Engine) boundary(ctx context.Context, scope, runID string, activity *ti
 // appended to a trailing user (tool_result) message to keep alternation;
 // otherwise a new user message is appended.
 func (e *Engine) applySteerTx(ctx context.Context, tx store.Tx, run *store.RunRecord, in store.InputRecord) error {
-	msgs, err := tx.Messages().List(ctx, run.Scope, run.ID)
+	msgs, err := e.msgs(tx).List(ctx, run.Scope, run.ID)
 	if err != nil {
 		return err
 	}
 	if n := len(msgs); n > 0 && msgs[n-1].Message.Role == schema.RoleUser {
-		if err := tx.Messages().AppendBlocks(ctx, run.Scope, run.ID,
+		if err := e.msgs(tx).AppendBlocks(ctx, run.Scope, run.ID,
 			msgs[n-1].Seq, in.Content); err != nil {
 			return err
 		}
 	} else {
-		seq, err := tx.Messages().NextSeq(ctx, run.Scope, run.ID)
+		seq, err := e.msgs(tx).NextSeq(ctx, run.Scope, run.ID)
 		if err != nil {
 			return err
 		}
-		if err := tx.Messages().Append(ctx, &store.MessageRecord{
+		if err := e.msgs(tx).Append(ctx, &store.MessageRecord{
 			RunID: run.ID, Seq: seq,
 			Message: schema.Message{ID: id.New("msg"), Role: schema.RoleUser,
 				Content: in.Content, CreatedAt: e.now()},
@@ -346,7 +346,7 @@ func (e *Engine) applySteerTx(ctx context.Context, tx store.Tx, run *store.RunRe
 // the last: a middleware HistoryEdit may have folded the result message
 // into a summary that now ends the context (call ids are unique).
 func (e *Engine) batchResultApplied(ctx context.Context, tx store.Tx, scope, runID string, batch []store.CallRecord) bool {
-	msgs, err := tx.Messages().List(ctx, scope, runID)
+	msgs, err := e.msgs(tx).List(ctx, scope, runID)
 	if err != nil || len(msgs) == 0 {
 		return false
 	}
@@ -388,11 +388,11 @@ func (e *Engine) appendToolResultTx(ctx context.Context, tx store.Tx, run *store
 		}
 		blocks = append(blocks, b)
 	}
-	seq, err := tx.Messages().NextSeq(ctx, run.Scope, run.ID)
+	seq, err := e.msgs(tx).NextSeq(ctx, run.Scope, run.ID)
 	if err != nil {
 		return err
 	}
-	return tx.Messages().Append(ctx, &store.MessageRecord{
+	return e.msgs(tx).Append(ctx, &store.MessageRecord{
 		RunID: run.ID, Seq: seq,
 		Message: schema.Message{ID: id.New("msg"), Role: schema.RoleUser,
 			Content: blocks, CreatedAt: e.now()},
@@ -790,6 +790,11 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 // transaction; their refs register inside it.
 func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int, res *tool.Result, status, note string) error {
 	refs := e.offloadResult(context.Background(), res)
+	if res != nil && e.cfg.Blobs != nil {
+		// large media (a PDF read_file returned) leave the call record too;
+		// the tool_result message carries the ref and is restored on read
+		res.Content = e.offloadBlocks(context.Background(), res.Content)
+	}
 	var stateWrites []StateWrite
 	if v, ok := callState.LoadAndDelete(callStateKey(callID, attempt)); ok {
 		stateWrites = v.([]StateWrite)
@@ -868,7 +873,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		if err != nil {
 			return err
 		}
-		msgs, err = tx.Messages().List(ctx, scope, runID)
+		msgs, err = e.msgs(tx).List(ctx, scope, runID)
 		return err
 	}); err != nil {
 		e.log.Error("modelTurn read", "run", runID, "err", err)
@@ -1329,11 +1334,11 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		}
 
 		// Append the assistant message.
-		seq, err := tx.Messages().NextSeq(ctx, scope, runID)
+		seq, err := e.msgs(tx).NextSeq(ctx, scope, runID)
 		if err != nil {
 			return err
 		}
-		if err := tx.Messages().Append(ctx, &store.MessageRecord{
+		if err := e.msgs(tx).Append(ctx, &store.MessageRecord{
 			RunID: runID, Seq: seq, Message: *msg,
 		}); err != nil {
 			return err
