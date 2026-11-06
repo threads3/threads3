@@ -23,8 +23,11 @@ type Capabilities struct {
 	ParallelTools bool `json:"parallel_tools"`
 	Thinking      bool `json:"thinking"`
 	Images        bool `json:"images"`
-	MaxContext    int  `json:"max_context"`
-	MaxOutput     int  `json:"max_output"`
+	// Documents: PDF document blocks are sent natively (else adapters
+	// replace them with a short note).
+	Documents  bool `json:"documents,omitempty"`
+	MaxContext int  `json:"max_context"`
+	MaxOutput  int  `json:"max_output"`
 	// StructuredOutput: the provider constrains a reply to a JSON Schema
 	// (Request.ResponseFormat) — LangChain's ProviderStrategy.
 	StructuredOutput bool `json:"structured_output,omitempty"`

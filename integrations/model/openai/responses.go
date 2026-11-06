@@ -99,7 +99,7 @@ func (c *Client) buildResponsesRequest(req *model.Request) ([]byte, error) {
 		rr.Include = []string{"reasoning.encrypted_content"}
 	}
 	for _, m := range req.Messages {
-		rr.Input = append(rr.Input, responsesItems(m)...)
+		rr.Input = append(rr.Input, c.responsesItems(m)...)
 	}
 	for _, t := range req.Tools {
 		params := t.InputSchema
@@ -129,17 +129,17 @@ func (c *Client) buildResponsesRequest(req *model.Request) ([]byte, error) {
 // images → input_image, tool_use → function_call, tool_result →
 // function_call_output, and thinking blocks that carry a verbatim
 // reasoning item in ProviderMeta are replayed as-is.
-func responsesItems(m schema.Message) []any {
+func (c *Client) responsesItems(m schema.Message) []any {
 	if m.Role == schema.RoleAssistant {
 		return responsesAssistantItems(m)
 	}
-	return responsesUserItems(m)
+	return c.responsesUserItems(m)
 }
 
 // responsesUserItems emits function_call_output items first, in block
 // order, then the user message item with remaining parts — mirroring the
 // chat mapping where tool messages must precede the next model turn.
-func responsesUserItems(m schema.Message) []any {
+func (c *Client) responsesUserItems(m schema.Message) []any {
 	var out []any
 	var parts []map[string]any
 	for _, b := range m.Content {
@@ -153,6 +153,17 @@ func responsesUserItems(m schema.Message) []any {
 		case schema.BlockText:
 			parts = append(parts, map[string]any{
 				"type": "input_text", "text": b.Text})
+		case schema.BlockDocument:
+			if !c.cfg.Documents {
+				parts = append(parts, map[string]any{"type": "input_text", "text": documentNote(b)})
+				break
+			}
+			name := b.Name
+			if name == "" {
+				name = "document.pdf"
+			}
+			parts = append(parts, map[string]any{"type": "input_file", "filename": name,
+				"file_data": "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data)})
 		case schema.BlockImage:
 			url := b.URL
 			if url == "" && len(b.Data) > 0 {

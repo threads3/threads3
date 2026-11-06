@@ -2085,6 +2085,9 @@ func capabilityGap(m model.Model, req *model.Request, est int64) string {
 			if b.Type == schema.BlockImage && !caps.Images {
 				return "no vision support"
 			}
+			if b.Type == schema.BlockDocument && !caps.Documents {
+				return "no document (PDF) support"
+			}
 		}
 	}
 	if len(req.Tools) > 0 && !caps.Tools {

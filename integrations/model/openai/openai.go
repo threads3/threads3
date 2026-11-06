@@ -32,6 +32,9 @@ type Config struct {
 	// ProviderName labels Info().Provider; defaults to "openai". Set it to
 	// e.g. "deepseek" when pointing BaseURL at a compatible service.
 	ProviderName string
+	// Documents: the endpoint accepts PDF "file" content parts (OpenAI,
+	// OpenRouter); otherwise a document becomes a short text note.
+	Documents bool
 	// StructuredOutput: the endpoint accepts response_format json_schema
 	// (OpenAI; many compatible providers do not — off by default).
 	StructuredOutput bool
@@ -85,6 +88,7 @@ func (c *Client) Capabilities() model.Capabilities {
 		ParallelTools: true,
 		Thinking:      true, // reasoning_effort / reasoning_content
 		Images:        true,
+		Documents:     c.cfg.Documents,
 		MaxContext:    c.cfg.MaxContext,
 
 		StructuredOutput: c.cfg.StructuredOutput,
@@ -221,14 +225,14 @@ func (c *Client) mapMessage(m schema.Message) []map[string]any {
 	if m.Role == schema.RoleAssistant {
 		return c.mapAssistantMessage(m)
 	}
-	return mapUserMessage(m)
+	return c.mapUserMessage(m)
 }
 
 // mapUserMessage emits every role:tool message first, in block order, then
 // a single user message holding the remaining parts: Chat Completions
 // requires tool messages to immediately follow the assistant tool_calls
 // message.
-func mapUserMessage(m schema.Message) []map[string]any {
+func (c *Client) mapUserMessage(m schema.Message) []map[string]any {
 	var out []map[string]any
 	var parts []map[string]any
 	for _, b := range m.Content {
@@ -239,15 +243,15 @@ func mapUserMessage(m schema.Message) []map[string]any {
 				"content":      flattenContent(b.Content),
 			})
 			for _, sub := range b.Content {
-				if sub.Type == schema.BlockImage {
-					if p := contentPart(sub); p != nil {
+				if sub.Type == schema.BlockImage || sub.Type == schema.BlockDocument {
+					if p := c.contentPart(sub); p != nil {
 						parts = append(parts, p)
 					}
 				}
 			}
 			continue
 		}
-		if p := contentPart(b); p != nil {
+		if p := c.contentPart(b); p != nil {
 			parts = append(parts, p)
 		}
 	}
@@ -302,8 +306,18 @@ func (c *Client) mapAssistantMessage(m schema.Message) []map[string]any {
 }
 
 // contentPart converts a user-side block into a chat content part.
-func contentPart(b schema.Block) map[string]any {
+func (c *Client) contentPart(b schema.Block) map[string]any {
 	switch b.Type {
+	case schema.BlockDocument:
+		if !c.cfg.Documents {
+			return map[string]any{"type": "text", "text": documentNote(b)}
+		}
+		name := b.Name
+		if name == "" {
+			name = "document.pdf"
+		}
+		return map[string]any{"type": "file", "file": map[string]any{"filename": name,
+			"file_data": "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data)}}
 	case schema.BlockText:
 		return map[string]any{"type": "text", "text": b.Text}
 	case schema.BlockImage:
@@ -319,6 +333,11 @@ func contentPart(b schema.Block) map[string]any {
 	}
 }
 
+// documentNote stands in for a document the endpoint cannot take.
+func documentNote(b schema.Block) string {
+	return fmt.Sprintf("[文档 %s（%s，%d 字节）未发送：当前模型不支持文件输入]", b.Name, b.MediaType, len(b.Data))
+}
+
 // flattenContent renders tool_result content blocks as plain text for a
 // role:tool message.
 func flattenContent(blocks []schema.Block) string {
@@ -327,6 +346,8 @@ func flattenContent(blocks []schema.Block) string {
 		switch {
 		case b.Text != "":
 			buf.WriteString(b.Text)
+		case b.Type == schema.BlockDocument:
+			fmt.Fprintf(&buf, "[document %s, %d bytes — attached below]", b.Name, len(b.Data))
 		case b.Type == schema.BlockImage:
 			if b.URL != "" {
 				fmt.Fprintf(&buf, "[image %s]", b.URL)

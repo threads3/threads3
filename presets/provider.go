@@ -149,6 +149,10 @@ func BuildModel(spec ProviderSpec) model.Model {
 			// (compatible providers often reject response_format)
 			StructuredOutput: spec.Kind == "openai" && spec.OpenAIAPI == "chat" &&
 				(spec.BaseURL == "" || strings.Contains(spec.BaseURL, "api.openai.com")),
+			// PDF "file" parts: OpenAI itself and OpenRouter (which parses
+			// PDFs for any model); other compatible endpoints get a note
+			Documents: (spec.Kind == "openai" && (spec.BaseURL == "" || strings.Contains(spec.BaseURL, "api.openai.com"))) ||
+				spec.Kind == "openrouter" || strings.Contains(spec.BaseURL, "openrouter.ai"),
 		})
 	}
 }

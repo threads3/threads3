@@ -159,7 +159,7 @@ func TestPushConfigCRUD(t *testing.T) {
 // File parts: images become image blocks, text files text, URLs references;
 // other types are refused.
 func TestFileParts(t *testing.T) {
-	f := setup(t, policy.ModeFullAuto, []fake.Step{{Message: text("seen")}})
+	f := setup(t, policy.ModeFullAuto, []fake.Step{{Message: text("seen")}, {Message: text("pdf seen")}})
 	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
 	parts := []any{
 		map[string]any{"text": "look"},
@@ -181,9 +181,20 @@ func TestFileParts(t *testing.T) {
 	if !strings.Contains(got, "image:image/png:") || !strings.Contains(got, `<file name="t.csv" type="text/csv">`) || !strings.Contains(got, "https://example.com/report.pdf") {
 		t.Fatalf("blocks: %s", got)
 	}
-	pdf := base64.StdEncoding.EncodeToString([]byte("%PDF-1.7 binary"))
+	bin := base64.StdEncoding.EncodeToString([]byte{0, 1, 2, 3, 0xff, 0xfe})
 	if _, e := f.rpc("SendMessage", map[string]any{"message": map[string]any{"messageId": "f2", "role": "ROLE_USER",
-		"parts": []any{map[string]any{"raw": pdf, "filename": "x.pdf", "mediaType": "application/pdf"}}}}, "1.0"); e == nil || e.Code != a2a.CodeContentTypeNotSupport {
+		"parts": []any{map[string]any{"raw": bin, "filename": "x.bin", "mediaType": "application/octet-stream"}}}}, "1.0"); e == nil || e.Code != a2a.CodeContentTypeNotSupport {
+		t.Fatalf("binary: %+v", e)
+	}
+	// a PDF becomes a document block
+	pdf := base64.StdEncoding.EncodeToString([]byte("%PDF-1.7\n%binary"))
+	res, e = f.rpc("SendMessage", map[string]any{"message": map[string]any{"messageId": "f3", "role": "ROLE_USER",
+		"parts": []any{map[string]any{"raw": pdf, "filename": "x.pdf", "mediaType": "application/pdf"}}}}, "1.0")
+	if e != nil {
 		t.Fatalf("pdf: %+v", e)
+	}
+	pv, _ := f.e.Get(runtime.WithScope(t.Context(), "local"), taskOf(t, res).ID)
+	if b := pv.Messages[0].Message.Content; len(b) == 0 || b[len(b)-1].Type != schema.BlockDocument || b[len(b)-1].Name != "x.pdf" {
+		t.Fatalf("pdf blocks: %+v", b)
 	}
 }

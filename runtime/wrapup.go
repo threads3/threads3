@@ -264,7 +264,7 @@ func flattenToolHistory(msgs []schema.Message) []schema.Message {
 				}
 				blocks = append(blocks, schema.Block{Type: schema.BlockText,
 					Text: label + "]\n" + truncateRunes(t.String(), resultMax)})
-			case schema.BlockImage:
+			case schema.BlockImage, schema.BlockDocument:
 				blocks = append(blocks, b)
 			}
 		}

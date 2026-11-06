@@ -75,6 +75,7 @@ func (c *Client) Capabilities() model.Capabilities {
 		ParallelTools: true,
 		Thinking:      true,
 		Images:        true,
+		Documents:     true,
 		MaxContext:    c.cfg.MaxContext,
 	}
 }
@@ -248,6 +249,13 @@ func mapBlock(b schema.Block) map[string]any {
 				"media_type": b.MediaType,
 				"data":       base64.StdEncoding.EncodeToString(b.Data),
 			}
+		}
+		return m
+	case schema.BlockDocument:
+		m := map[string]any{"type": "document", "source": map[string]any{
+			"type": "base64", "media_type": b.MediaType, "data": base64.StdEncoding.EncodeToString(b.Data)}}
+		if b.Name != "" {
+			m["title"] = b.Name
 		}
 		return m
 	case schema.BlockThinking:

@@ -568,3 +568,35 @@ func TestMixedToolResultText(t *testing.T) {
 		t.Fatalf("blocks: %+v", blocks)
 	}
 }
+
+func TestDocumentBlocksEncodeAsPDFSources(t *testing.T) {
+	var last []byte
+	srv := server(t, 200, textSSE, &last, nil)
+	c := clientFor(srv, nil)
+	pdf := []byte("%PDF-1.7 fake")
+	collect(t, c, &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockDocument, MediaType: "application/pdf", Data: pdf, Name: "report.pdf"},
+		{Type: schema.BlockText, Text: "总结"},
+	}}}})
+	var wire struct {
+		Messages []struct {
+			Content []struct {
+				Type   string `json:"type"`
+				Title  string `json:"title"`
+				Source struct {
+					Type, MediaType, Data string
+				} `json:"source"`
+			} `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(last, &wire); err != nil {
+		t.Fatal(err)
+	}
+	p := wire.Messages[0].Content[0]
+	if p.Type != "document" || p.Title != "report.pdf" || p.Source.Data != base64.StdEncoding.EncodeToString(pdf) {
+		t.Fatalf("document part: %s", last)
+	}
+	if !c.Capabilities().Documents {
+		t.Fatal("anthropic declares documents")
+	}
+}

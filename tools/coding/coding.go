@@ -138,6 +138,9 @@ func (t readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 	return FormatRead(data, a.Path, a.Offset, a.Limit), nil
 }
 
+// maxPDFBytes caps a PDF read_file passes to the model as a document.
+const maxPDFBytes = 10 << 20
+
 // FormatRead renders read_file output (cat -n style) — shared with remote
 // executors so a sandboxed read looks exactly like a local one.
 func FormatRead(data []byte, path string, offset, limit int) tool.Result {
@@ -151,6 +154,16 @@ func FormatRead(data []byte, path string, offset, limit int) tool.Result {
 				{Type: schema.BlockImage, MediaType: mt, Data: data},
 			},
 		}
+	}
+	if strings.HasPrefix(string(data), "%PDF-") {
+		if len(data) > maxPDFBytes {
+			return errf("%s is a PDF larger than %d MiB (%d bytes)", path, maxPDFBytes>>20, len(data))
+		}
+		// models that read PDFs natively get the document; others a note (adapters)
+		return tool.Result{Content: []schema.Block{
+			{Type: schema.BlockText, Text: fmt.Sprintf("read PDF %s (%d bytes)", path, len(data))},
+			{Type: schema.BlockDocument, MediaType: "application/pdf", Data: data, Name: filepath.Base(path)},
+		}}
 	}
 	if isBinary(data) {
 		return errf("%s is a binary file", path)
