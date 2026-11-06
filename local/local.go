@@ -121,6 +121,8 @@ type Config struct {
 	DefinitionMiddleware func(def agent.Definition) []runtime.Middleware
 	// InheritDefinition: see runtime.Config.
 	InheritDefinition func(parent, child agent.Definition) agent.Definition
+	// SkillWriter: see runtime.Config (registers skill_write).
+	SkillWriter func(ctx context.Context, c tool.Call, name string, files map[string]string) error
 	// ConsolidatePrincipal / BindDefinition: see runtime.Config.
 	ConsolidatePrincipal func(principal string) bool
 	BindDefinition       func(scope, principal string, def agent.Definition) agent.Definition
@@ -327,6 +329,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Middleware:           cfg.Middleware,
 		DefinitionMiddleware: cfg.DefinitionMiddleware,
 		InheritDefinition:    cfg.InheritDefinition,
+		SkillWriter:          cfg.SkillWriter,
 		ConsolidatePrincipal: cfg.ConsolidatePrincipal,
 		BindDefinition:       cfg.BindDefinition,
 		RecordModelIO:        cfg.RecordModelIO,

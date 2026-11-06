@@ -134,6 +134,11 @@ type Config struct {
 	// tool is registered and definitions listing "skill" get a Skills
 	// section in their system prompt.
 	Skills *skills.Catalog
+	// SkillWriter, when set, registers skill_write: an agent saves what it
+	// learned as a skill (name → files, SKILL.md included). The host
+	// stores it (and may refuse, e.g. another agent's skill) and reloads
+	// its catalog. skill_write is external_write: policy asks unless allowed.
+	SkillWriter func(ctx context.Context, c tool.Call, name string, files map[string]string) error
 	// SubAgents names the definitions the `task` tool may spawn
 	// ("general" is derived from the parent when absent).
 	SubAgents map[string]agent.Definition

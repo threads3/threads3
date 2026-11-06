@@ -148,6 +148,9 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		if cfg.Skills != nil {
 			e.skillCat.Store(cfg.Skills)
 			reg.Register(newSkillTool(e.skillsForCall))
+			if cfg.SkillWriter != nil {
+				reg.Register(e.skillWriteTool())
+			}
 		}
 		if cfg.Memory != nil {
 			for _, t := range (MemoryCapability{Store: cfg.Memory}).Tools() {

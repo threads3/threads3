@@ -14,6 +14,7 @@ import (
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
 )
 
 func writeSkill(t *testing.T, dir, name, desc string) {
@@ -96,5 +97,34 @@ func TestSkillsFromFS(t *testing.T) {
 	if !strings.Contains(callText(v, 0), "body of review") || !strings.Contains(callText(v, 0), "ref/check.md") ||
 		callText(v, 1) != "CHECKLIST" || !strings.Contains(callText(v, 2), "escapes") && !strings.Contains(callText(v, 2), "read resource") {
 		t.Fatalf("calls: %q | %q | %q", callText(v, 0), callText(v, 1), callText(v, 2))
+	}
+}
+
+// skill_write hands a SKILL.md built from the input to Config.SkillWriter.
+func TestSkillWrite(t *testing.T) {
+	var gotName string
+	var gotFiles map[string]string
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("w1", "skill_write", json.RawMessage(`{"name":"refund-flow","description":"handling refunds","instructions":"1. check order","files":{"ref/policy.md":"P"}}`))},
+		{Message: toolMsg("w2", "skill_write", json.RawMessage(`{"name":"Bad Name","description":"d","instructions":"x"}`))},
+		{Message: textMsg("done")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t), Skills: &skills.Catalog{}, Workdir: t.TempDir(), Retry: fastRetry(),
+		SkillWriter: func(_ context.Context, _ tool.Call, name string, files map[string]string) error {
+			gotName, gotFiles = name, files
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("skill", "skill_write"), Input: runtime.TextInput("learn")})
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if gotName != "refund-flow" || gotFiles["ref/policy.md"] != "P" || !strings.Contains(gotFiles["SKILL.md"], "description: handling refunds") || !strings.Contains(callText(v, 1), "lowercase") {
+		t.Fatalf("%q %v | %q", gotName, gotFiles, callText(v, 1))
 	}
 }
