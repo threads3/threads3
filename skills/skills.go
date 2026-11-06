@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -25,8 +26,12 @@ type Skill struct {
 	// stay withheld from the model until this skill is loaded (Deep Agents
 	// progressive tool disclosure).
 	IncludeTools []string `json:"include_tools,omitempty"`
-	// Dir is the skill directory (parent of SKILL.md).
+	// Dir is the skill directory (parent of SKILL.md): a host path, or a
+	// slash path inside FS when the skill comes from a file system.
 	Dir string `json:"dir"`
+	// FS, when set, holds the skill (LoadFS — e.g. a shared store);
+	// otherwise Dir is on the local disk.
+	FS fs.FS `json:"-"`
 	// Digest is the hex sha256 of the SKILL.md file.
 	Digest string `json:"digest"`
 }
@@ -104,6 +109,57 @@ func (c *Catalog) Fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// LoadFS scans fsys for */SKILL.md entries at its root — skills kept
+// outside the local disk (a database, a shared store). Malformed ones
+// are skipped like in Load.
+func LoadFS(fsys fs.FS) *Catalog {
+	c := &Catalog{byName: map[string]Skill{}}
+	ents, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return c
+	}
+	for _, en := range ents {
+		if !en.IsDir() {
+			continue
+		}
+		data, err := fs.ReadFile(fsys, path.Join(en.Name(), "SKILL.md"))
+		if err != nil {
+			continue
+		}
+		sk := parseSkill(en.Name(), en.Name(), data)
+		sk.FS = fsys
+		if _, dup := c.byName[sk.Name]; dup {
+			c.Warnings = append(c.Warnings, fmt.Sprintf("skill %q in %s ignored: already defined", sk.Name, en.Name()))
+			continue
+		}
+		c.byName[sk.Name] = sk
+		c.Skills = append(c.Skills, sk)
+	}
+	sort.Slice(c.Skills, func(i, j int) bool { return c.Skills[i].Name < c.Skills[j].Name })
+	return c
+}
+
+// Merge combines catalogs; a name keeps its first catalog's skill.
+func Merge(cats ...*Catalog) *Catalog {
+	out := &Catalog{byName: map[string]Skill{}}
+	for _, c := range cats {
+		if c == nil {
+			continue
+		}
+		out.Warnings = append(out.Warnings, c.Warnings...)
+		for _, sk := range c.Skills {
+			if _, dup := out.byName[sk.Name]; dup {
+				out.Warnings = append(out.Warnings, fmt.Sprintf("skill %q in %s ignored: already defined", sk.Name, sk.Dir))
+				continue
+			}
+			out.byName[sk.Name] = sk
+			out.Skills = append(out.Skills, sk)
+		}
+	}
+	sort.Slice(out.Skills, func(i, j int) bool { return out.Skills[i].Name < out.Skills[j].Name })
+	return out
+}
+
 // Get returns a skill by name.
 func (c *Catalog) Get(name string) (Skill, bool) {
 	sk, ok := c.byName[name]
@@ -167,6 +223,10 @@ func frontmatter(body string) string {
 
 // Body returns the full SKILL.md contents (frontmatter included).
 func (s Skill) Body() (string, error) {
+	if s.FS != nil {
+		data, err := fs.ReadFile(s.FS, path.Join(s.Dir, "SKILL.md"))
+		return string(data), err
+	}
 	data, err := os.ReadFile(filepath.Join(s.Dir, "SKILL.md"))
 	return string(data), err
 }

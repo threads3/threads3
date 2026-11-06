@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -102,6 +104,20 @@ func skillBody(sk skills.Skill) (string, error) {
 	}
 	fmt.Fprintf(&b, "\nskill: %s\nsha256: %s\n\nfiles:\n", sk.Name, sk.Digest)
 	var files []string
+	if sk.FS != nil {
+		_ = fs.WalkDir(sk.FS, sk.Dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || len(files) >= skillListMax {
+				return nil
+			}
+			files = append(files, strings.TrimPrefix(p, sk.Dir+"/"))
+			return nil
+		})
+		sort.Strings(files)
+		for _, f := range files {
+			b.WriteString(f + "\n")
+		}
+		return b.String(), nil
+	}
 	_ = filepath.WalkDir(sk.Dir, func(p string, d os.DirEntry, err error) error {
 		if err != nil || d.IsDir() || len(files) >= skillListMax {
 			return nil
@@ -121,6 +137,20 @@ func skillBody(sk skills.Skill) (string, error) {
 // skillResource reads one file inside the skill directory; symlink
 // resolution must keep the path inside Dir.
 func skillResource(sk skills.Skill, rel string) (string, error) {
+	if sk.FS != nil {
+		p := path.Join(sk.Dir, path.Clean("/" + filepath.ToSlash(rel))[1:])
+		if !fs.ValidPath(p) || (p != sk.Dir && !strings.HasPrefix(p, sk.Dir+"/")) {
+			return "", fmt.Errorf("resource %q escapes skill directory", rel)
+		}
+		data, err := fs.ReadFile(sk.FS, p)
+		if err != nil {
+			return "", fmt.Errorf("read resource: %w", err)
+		}
+		if len(data) > skillResourceCap {
+			return string(data[:skillResourceCap]) + "\n[... truncated at 64 KiB]", nil
+		}
+		return string(data), nil
+	}
 	base, err := filepath.EvalSymlinks(sk.Dir)
 	if err != nil {
 		return "", fmt.Errorf("resolve skill dir: %w", err)
