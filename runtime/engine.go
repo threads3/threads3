@@ -241,9 +241,12 @@ func (e *Engine) scheduler() {
 	defer e.wg.Done()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
-	for {
+	for n := 0; ; n++ {
 		e.claimAll()
 		e.sweepExpired()
+		if n%25 == 0 { // ~5 s
+			e.sweepSubagentWaits()
+		}
 		select {
 		case <-e.ctx.Done():
 			return

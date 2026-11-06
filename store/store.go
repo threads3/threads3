@@ -29,6 +29,9 @@ const (
 	WaitApproval  = "approval"
 	WaitReconcile = "reconcile"
 	WaitInput     = "input"
+	// WaitSubagents: the run ended its turn while background sub-agents
+	// (task run_in_background) were still active; it resumes when they end.
+	WaitSubagents = "subagents"
 )
 
 // Task dispatch policies.

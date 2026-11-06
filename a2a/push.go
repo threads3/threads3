@@ -263,7 +263,7 @@ func (p *Pusher) watch(scope, taskID string) {
 		}
 		last := ""
 		notify := func(v runtime.RunView) bool {
-			state := stateOf(v.Record.Status)
+			state := stateOf(v.Record)
 			if state != last {
 				last = state
 				ev := StreamResponse{StatusUpdate: &TaskStatusUpdateEvent{TaskID: v.Record.ID, ContextID: v.Record.TaskID,

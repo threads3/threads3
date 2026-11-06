@@ -467,8 +467,13 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 	return s.task(ctx, runID, cfg.HistoryLength)
 }
 
-func stateOf(st string) string {
-	switch st {
+// stateOf maps a run to an A2A task state: waiting for its own background
+// sub-agents is still work, not input required.
+func stateOf(r store.RunRecord) string {
+	if r.Status == store.RunWaiting && r.WaitReason == store.WaitSubagents {
+		return StateWorking
+	}
+	switch r.Status {
 	case store.RunQueued:
 		return StateSubmitted
 	case store.RunRunning:
@@ -492,9 +497,9 @@ func agentMsg(v runtime.RunView, text string) *Message {
 func toTask(v runtime.RunView, historyLength *int) *Task {
 	r := v.Record
 	t := &Task{ID: r.ID, ContextID: r.TaskID,
-		Status: TaskStatus{State: stateOf(r.Status), Timestamp: r.UpdatedAt.UTC().Format(time.RFC3339)}}
+		Status: TaskStatus{State: stateOf(r), Timestamp: r.UpdatedAt.UTC().Format(time.RFC3339)}}
 	switch {
-	case r.Status == store.RunWaiting:
+	case r.Status == store.RunWaiting && r.WaitReason != store.WaitSubagents:
 		why := "waiting: " + r.WaitReason
 		if r.WaitReason == store.WaitApproval {
 			why = "waiting for the agent owner to approve a pending tool call"
@@ -617,7 +622,7 @@ func (s *Server) listTasks(ctx context.Context, raw json.RawMessage) (any, *RPCE
 	var matched []store.RunRecord
 	for _, r := range runs {
 		if r.ParentRunID != "" || (p.ContextID != "" && r.TaskID != p.ContextID) ||
-			(p.Status != "" && stateOf(r.Status) != p.Status) {
+			(p.Status != "" && stateOf(r) != p.Status) {
 			continue
 		}
 		matched = append(matched, r)
