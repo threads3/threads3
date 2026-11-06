@@ -292,3 +292,10 @@ func TestReadFileImageBlock(t *testing.T) {
 		t.Fatalf("unexpected image read result: %+v", res)
 	}
 }
+
+func TestReadFilePDFDocument(t *testing.T) {
+	res := FormatRead([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3"), "dir/report.pdf", 0, 0)
+	if res.IsError || len(res.Content) != 2 || res.Content[1].Type != schema.BlockDocument || res.Content[1].Name != "report.pdf" || res.Content[1].MediaType != "application/pdf" {
+		t.Fatalf("pdf read: %+v", res)
+	}
+}

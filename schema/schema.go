@@ -23,6 +23,7 @@ type BlockType string
 const (
 	BlockText             BlockType = "text"
 	BlockImage            BlockType = "image"
+	BlockDocument         BlockType = "document"
 	BlockThinking         BlockType = "thinking"
 	BlockRedactedThinking BlockType = "redacted_thinking"
 	BlockToolUse          BlockType = "tool_use"
@@ -43,6 +44,7 @@ const (
 //
 //	text:              Text
 //	image:             MediaType + Data, or URL
+//	document:          MediaType (application/pdf) + Data, Name (file name)
 //	thinking:          Thinking + Signature (Signature must round-trip verbatim)
 //	redacted_thinking: Redacted
 //	tool_use:          ToolCallID + ToolName + Input
@@ -60,6 +62,7 @@ type Block struct {
 	MediaType string `json:"media_type,omitempty"`
 	Data      []byte `json:"data,omitempty"`
 	URL       string `json:"url,omitempty"`
+	Name      string `json:"name,omitempty"` // document file name
 
 	// tool_use / tool_result
 	ToolCallID string          `json:"tool_call_id,omitempty"`

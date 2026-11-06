@@ -63,7 +63,7 @@ func (s *Server) Card() AgentCard {
 		SecuritySchemes: map[string]map[string]any{
 			"bearer": {"httpAuthSecurityScheme": map[string]any{"scheme": "Bearer"}}},
 		SecurityRequirements: []map[string]any{{"schemes": map[string]any{"bearer": map[string]any{"list": []string{}}}}},
-		DefaultInputModes:    []string{"text/plain", "application/json", "image/png", "image/jpeg", "image/gif", "image/webp"},
+		DefaultInputModes:    []string{"text/plain", "application/json", "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"},
 		DefaultOutputModes:   []string{"text/plain"},
 		Skills:               skills,
 	}
@@ -272,6 +272,7 @@ func mapErr(err error, taskID string) *RPCError {
 const (
 	maxImageBytes = 5 << 20
 	maxTextFile   = 256 << 10
+	maxPDFBytes   = 10 << 20
 )
 
 var imageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true}
@@ -313,13 +314,19 @@ func partsToBlocks(parts []Part) ([]schema.Block, *RPCError) {
 					return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: images are limited to 5 MiB", i)
 				}
 				out = append(out, schema.Block{Type: schema.BlockImage, MediaType: mt, Data: p.Raw})
+			case mt == "application/pdf":
+				if len(p.Raw) > maxPDFBytes {
+					return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: PDFs are limited to 10 MiB", i)
+				}
+				// models without native PDF input get a note from the adapter
+				out = append(out, schema.Block{Type: schema.BlockDocument, MediaType: mt, Data: p.Raw, Name: name})
 			case textual(p.MediaType) || (p.MediaType == "" && strings.HasPrefix(mt, "text/plain")):
 				if len(p.Raw) > maxTextFile || !utf8.Valid(p.Raw) {
 					return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: text files must be UTF-8 and at most 256 KiB", i)
 				}
 				out = append(out, schema.Block{Type: schema.BlockText, Text: fmt.Sprintf("<file name=%q type=%q>\n%s\n</file>", name, p.MediaType, p.Raw)})
 			default:
-				return nil, rpcErr(CodeContentTypeNotSupport, "part %d: file type %s is not supported (images png/jpeg/gif/webp and text files are)", i, firstNonEmpty(p.MediaType, mt))
+				return nil, rpcErr(CodeContentTypeNotSupport, "part %d: file type %s is not supported (images png/jpeg/gif/webp, PDF and text files are)", i, firstNonEmpty(p.MediaType, mt))
 			}
 		case p.URL != nil:
 			if e := validWebhook(*p.URL); e != nil {

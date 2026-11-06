@@ -535,3 +535,23 @@ func TestResponseFormat(t *testing.T) {
 		t.Fatal("capability")
 	}
 }
+
+// PDFs go as "file" parts where the endpoint takes them (also hoisted out of
+// tool results), else as a text note.
+func TestDocumentBlocks(t *testing.T) {
+	pdf := []byte("%PDF-1.7 fake")
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockDocument, MediaType: "application/pdf", Data: pdf, Name: "a.pdf"},
+	}}}}
+	var last []byte
+	srv := server(t, 200, textSSE, &last)
+	collect(t, clientFor(srv, func(c *Config) { c.Documents = true }), req)
+	want := `"file_data":"data:application/pdf;base64,` + base64.StdEncoding.EncodeToString(pdf) + `"`
+	if !strings.Contains(string(last), `"type":"file"`) || !strings.Contains(string(last), want) || !strings.Contains(string(last), `"filename":"a.pdf"`) {
+		t.Fatalf("file part: %s", last)
+	}
+	collect(t, clientFor(srv, nil), req)
+	if strings.Contains(string(last), "file_data") || !strings.Contains(string(last), "不支持文件输入") {
+		t.Fatalf("note: %s", last)
+	}
+}

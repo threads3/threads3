@@ -27,6 +27,8 @@ func Blocks(bs []schema.Block) int64 {
 			n += Text(b.Text) + Text(b.Thinking) + Text(b.Redacted)
 		case schema.BlockImage:
 			n += 1500
+		case schema.BlockDocument:
+			n += 1500 + int64(len(b.Data))/50 // PDFs: text + a page image each, roughly
 		case schema.BlockToolUse:
 			n += Text(b.ToolName) + Text(string(b.Input))
 		case schema.BlockToolResult:
