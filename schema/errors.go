@@ -27,6 +27,9 @@ const (
 	CodeCancelled           Code = "cancelled"
 	CodeInternal            Code = "internal"
 	CodeUnauthorized        Code = "unauthorized"
+	// CodeModelRefused: every candidate model refused (stop_reason refusal)
+	// and the definition asks refusals to fail the run (OnRefusal "fail").
+	CodeModelRefused Code = "model_refused"
 	// CodeTaskBusy is returned when a task already has an active run.
 	CodeTaskBusy Code = "task_busy"
 	// CodeTransactionConflict is returned when a transaction keeps

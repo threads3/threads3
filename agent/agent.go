@@ -54,6 +54,12 @@ type Definition struct {
 	Sandbox sandbox.Mode `json:"sandbox,omitempty"`
 	// SandboxNetwork allows outbound network inside the sandbox.
 	SandboxNetwork bool `json:"sandbox_network,omitempty"`
+	// OnRefusal decides what a refusal (a reply with stop_reason refusal,
+	// reported by the provider) does once every fallback model refused too:
+	// "" keeps the refusal as the answer, "fail" fails the run (or the
+	// graph model node) with model_refused. A refusal always tries the
+	// fallback models first.
+	OnRefusal string `json:"on_refusal,omitempty"`
 	// Graph names a registered workflow graph; when set, the run is
 	// driven by the graph executor instead of the agent turn loop.
 	Graph string `json:"graph,omitempty"`
@@ -153,6 +159,7 @@ func (d Definition) Digest() string {
 		Workdir    string                     `json:"workdir,omitempty"`
 		Fallback   []string                   `json:"fallback_models,omitempty"`
 		Handoffs   []string                   `json:"handoffs,omitempty"`
+		OnRefusal  string                     `json:"on_refusal,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -169,6 +176,7 @@ func (d Definition) Digest() string {
 		SubAgents:       sortedCopy(n.SubAgents),
 		Fallback:        n.FallbackModels,
 		Handoffs:        sortedCopy(n.Handoffs),
+		OnRefusal:       n.OnRefusal,
 		Extensions:      n.Extensions,
 		Workdir:         n.Workdir,
 	}

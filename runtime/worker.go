@@ -1093,6 +1093,14 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	var lastFailed string
 	callStart := e.now()
 	ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
+	laterCandidate := func(i int) bool {
+		for _, c := range cands[i+1:] {
+			if c.skip == "" {
+				return true
+			}
+		}
+		return false
+	}
 	chain := func(cctx context.Context, rq *model.Request) (*schema.Message, error) {
 		msg, streamErr, fbFrom = nil, nil, ""
 		for i, c := range cands {
@@ -1135,6 +1143,12 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 					fbFrom = names[0]
 					// fbReason stays the last failure text.
 				}
+				if got != nil && got.StopReason == schema.StopRefusal && laterCandidate(i) {
+					// a refusal tries the next model (its streamed deltas
+					// were provisional; the persisted reply is the next one)
+					lastFailed, fbReason = c.name, "model refused"
+					continue
+				}
 				break
 			}
 			if streamed || !fallbackable(callErr) {
@@ -1144,6 +1158,9 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			lastFailed = c.name
 			fbReason = callErr.Error()
 			streamErr = callErr
+		}
+		if msg != nil && msg.StopReason == schema.StopRefusal && run.Definition.OnRefusal == "fail" {
+			msg, streamErr = nil, refusalErr(msg)
 		}
 		return msg, streamErr
 	}
@@ -2022,6 +2039,24 @@ func denyMessageFor(m policy.Mode, class string) string {
 // provider/model unavailable) and capability_missing (an unregistered
 // name). Invalid-input and auth errors never fall back — they would fail
 // identically or mask a misconfiguration.
+// refusalErr is the model_refused failure for a refusal reply.
+func refusalErr(msg *schema.Message) error {
+	var b strings.Builder
+	for _, blk := range msg.Content {
+		if blk.Type == schema.BlockText {
+			b.WriteString(blk.Text)
+		}
+	}
+	t := strings.TrimSpace(b.String())
+	if r := []rune(t); len(r) > 200 {
+		t = string(r[:200]) + "…"
+	}
+	if t == "" {
+		return schema.Errorf(schema.CodeModelRefused, "the model refused to answer")
+	}
+	return schema.Errorf(schema.CodeModelRefused, "the model refused to answer: %s", t)
+}
+
 func fallbackable(err error) bool {
 	if err == nil {
 		return false
