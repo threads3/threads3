@@ -272,10 +272,16 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 				got, err = model.Collect(st, func(model.StreamEvent) { streamed = true })
 				if err == nil {
 					served = cm
+					if got != nil && got.StopReason == schema.StopRefusal && ci < len(cands)-1 {
+						continue // a refusal tries the next model
+					}
 				}
 				if err == nil || streamed || !fallbackable(err) {
 					break
 				}
+			}
+			if err == nil && got != nil && got.StopReason == schema.StopRefusal && run.Definition.OnRefusal == "fail" {
+				return nil, refusalErr(got)
 			}
 			return got, err
 		}
@@ -296,7 +302,11 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 	servedName := func() string { info := served.Info(); return info.Provider + "/" + info.Model }
 	msg, err := callModel(prompt)
 	if err != nil {
-		return nodeOutcome{err: errInfo(schema.CodeProviderUnavailable, err.Error())}
+		code := schema.CodeProviderUnavailable
+		if schema.CodeOf(err) == schema.CodeModelRefused {
+			code = schema.CodeModelRefused
+		}
+		return nodeOutcome{err: errInfo(code, err.Error())}
 	}
 	oc := nodeOutcome{model: servedName()}
 	oc.usage = usage
