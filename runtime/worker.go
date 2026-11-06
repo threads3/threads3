@@ -773,7 +773,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		}
 		return errResult(err.Error()), store.CallFailed
 	}
-	if call.Note == noteEditedByReviewer {
+	if call.Note == noteEditedByReviewer && call.Name != askUserName { // an answer is not an edit
 		// the model proposed other arguments: say what actually ran
 		r.Content = append([]schema.Block{{Type: schema.BlockText,
 			Text: "[the reviewer edited the arguments before approving; this call ran with: " + truncStr(string(call.Input), 2000) + "]\n"}}, r.Content...)
@@ -1842,6 +1842,18 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 		case hk.Decision == hooks.DecAsk:
 			dec = policy.DecisionAsk
 		}
+		if name == askUserName && call.Status != store.CallDenied {
+			// a question for the person: always waits for them (any mode);
+			// the answer arrives as the approved call's "answer" argument
+			if askAnswered(input) {
+				call.Status = store.CallDenied
+				call.Result = errResult("do not fill \"answer\" yourself — ask the question and wait for the user's answer")
+				dec = ""
+			} else {
+				dec = policy.DecisionAsk
+				class = "question"
+			}
+		}
 		switch dec {
 		case policy.DecisionAllow:
 			call.Status = store.CallPrepared
@@ -2030,6 +2042,9 @@ func classReason(class string) string {
 	}
 	if class == "git_discard" {
 		return "discards uncommitted changes"
+	}
+	if class == "question" {
+		return "question for the user: approve with an \"answer\" argument"
 	}
 	return ""
 }

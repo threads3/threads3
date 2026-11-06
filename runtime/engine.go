@@ -140,6 +140,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			reg.Register(e.interpTool())
 		}
 		reg.Register(e.taskOutputTool())
+		reg.Register(e.askUserTool())
 		if cfg.Blobs != nil {
 			reg.Register(e.readBlobTool())
 		}
