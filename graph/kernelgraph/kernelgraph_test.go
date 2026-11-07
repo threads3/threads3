@@ -13,6 +13,8 @@ import (
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/graph/kernelgraph"
 	"github.com/threads3/framework/kernel/checkpoint/sqlite"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/tool"
 )
 
 var ctx = context.Background()
@@ -260,5 +262,42 @@ func TestExecutorNodes(t *testing.T) {
 	res, err := compile(t, g, kernelgraph.Options{Exec: echoExec{}}).Run(ctx, "t", "x")
 	if err != nil || res.Text != "tool:use" || string(res.State["m"]) != `"model:ask"` {
 		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestNodeCacheMatchesEngineRules(t *testing.T) {
+	var computeRuns, readRuns, writeRuns atomic.Int32
+	read := tool.Func(tool.Spec{Name: "lookup", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { readRuns.Add(1); return tool.TextResult(`"r"`, false), nil })
+	write := tool.Func(tool.Spec{Name: "save", Version: "1", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { writeRuns.Add(1); return tool.TextResult(`"w"`, false), nil })
+	g := graph.New("cached", "1").State("input", "").State("a", "").State("b", "").State("c", "").
+		Compute("calc", "calc", "a", graph.Edge{To: "look"}).
+		Tool("look", "lookup", json.RawMessage(`{"q":"{{input}}"}`), "b", graph.Edge{To: "save"}).
+		Tool("save", "save", json.RawMessage(`{}`), "c").
+		StartFrom("calc").OutputKey("c").Build()
+	for _, n := range []string{"calc", "look", "save"} {
+		nd := g.Nodes[n]
+		nd.Cache = &graph.CachePolicy{TTL: "1h"}
+		g.Nodes[n] = nd
+	}
+	wf := compile(t, g, kernelgraph.Options{
+		Funcs: map[string]graph.Func{"calc": func(context.Context, map[string]json.RawMessage) (json.RawMessage, error) {
+			computeRuns.Add(1)
+			return jraw(42), nil
+		}},
+		Exec:  kernelgraph.Std{Tools: []tool.Tool{read, write}},
+		Cache: runtime.NewMemNodeCache(100), // the engine's cache fits
+	})
+	for _, thread := range []string{"t1", "t2"} {
+		if _, err := wf.Run(ctx, thread, "same input"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if computeRuns.Load() != 1 || readRuns.Load() != 1 || writeRuns.Load() != 2 {
+		t.Fatalf("compute=%d read=%d write=%d (want 1, 1, 2: side effects are never cached)", computeRuns.Load(), readRuns.Load(), writeRuns.Load())
+	}
+	if _, err := wf.Run(ctx, "t3", "other input"); err != nil || readRuns.Load() != 2 || computeRuns.Load() != 2 {
+		t.Fatalf("different input must miss: compute=%d read=%d %v", computeRuns.Load(), readRuns.Load(), err)
 	}
 }
