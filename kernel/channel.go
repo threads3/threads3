@@ -37,8 +37,13 @@ func NewReducedChannel[T any](name string, reduce func(old, update T) T) Channel
 // Append is the list reducer: updates are appended to the current list.
 func Append[E any](old, update []E) []E { return append(append([]E(nil), old...), update...) }
 
+// Number is any integer or float type, named ones included (type Cents int).
+type Number interface {
+	~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~float32 | ~float64
+}
+
 // Sum is the numeric reducer: updates are added.
-func Sum[N int | int64 | float64](old, update N) N { return old + update }
+func Sum[N Number](old, update N) N { return old + update }
 
 // Name is the channel's key in the state.
 func (c Channel[T]) Name() string { return c.name }

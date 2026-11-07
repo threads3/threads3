@@ -277,3 +277,22 @@ func TestDanglingCallsClosedOnNewInput(t *testing.T) {
 		t.Fatalf("request history: %s", fmt.Sprint(last))
 	}
 }
+
+func TestResultUsage(t *testing.T) {
+	withUsage := func(s string, in, out int64) fake.Step {
+		st := text(s)
+		st.Message.Usage = &schema.Usage{InputTokens: in, OutputTokens: out, Known: true}
+		return st
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{withUsage("a", 10, 2), withUsage("b", 30, 5), text("c")}})
+	a, _ := agentkit.New(m)
+	a.Invoke(ctx, "t", agentkit.Prompt("1"))
+	res, _ := a.Invoke(ctx, "t", agentkit.Prompt("2"))
+	if u := res.Usage(); !u.Known || u.InputTokens != 40 || u.OutputTokens != 7 {
+		t.Fatalf("usage = %+v", u)
+	}
+	res, _ = a.Invoke(ctx, "t", agentkit.Prompt("3")) // a reply without usage
+	if res.Usage().Known {
+		t.Fatal("unknown usage reported as known")
+	}
+}
