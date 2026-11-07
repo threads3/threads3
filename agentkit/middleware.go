@@ -92,8 +92,10 @@ type Context struct {
 	State kernel.State
 	// Thread is the conversation thread id.
 	Thread string
-	writes []kernel.Write
-	jump   Jump
+	// Runtime is the invocation's context, store and identity.
+	Runtime *Runtime
+	writes  []kernel.Write
+	jump    Jump
 }
 
 // Messages is the conversation so far.
@@ -113,8 +115,10 @@ type ModelRequest struct {
 	Tools          []tool.Tool
 	ToolChoice     string
 	ResponseFormat *model.ResponseFormat
+	Settings       ModelSettings
 	// State is read-only context for the wrapper.
-	State kernel.State
+	State   kernel.State
+	Runtime *Runtime
 }
 
 // ModelResponse is a model reply plus extra state writes (LangChain's
@@ -122,6 +126,9 @@ type ModelRequest struct {
 type ModelResponse struct {
 	Message *schema.Message
 	Writes  []kernel.Write
+	// Jump routes the loop after the reply is stored ("" = after_model
+	// hooks, then tools or the end).
+	Jump Jump
 }
 
 // ToolCall is one tool call as wrappers see it. A wrapper may change
@@ -131,8 +138,9 @@ type ToolCall struct {
 	Name  string
 	Input json.RawMessage
 	// Tool is nil for a tool the agent does not have.
-	Tool  tool.Tool
-	State kernel.State
+	Tool    tool.Tool
+	State   kernel.State
+	Runtime *Runtime
 }
 
 // Func-style middleware (LangChain's @before_model etc. decorators).
