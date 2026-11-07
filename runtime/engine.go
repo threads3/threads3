@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sort"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -22,6 +24,7 @@ import (
 
 // Engine runs agent definitions against a store.
 type Engine struct {
+	loopState // the kernel turn loop (Config.KernelLoop)
 	// skillCat is the current skill catalog (Config.Skills, swapped by SetSkills)
 	skillCat atomic.Pointer[skills.Catalog]
 	mwMu     sync.RWMutex // guards cfg.Middleware (SetMiddleware)
@@ -114,6 +117,17 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		usageNoted: map[string]bool{},
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
+	if os.Getenv("THREADS3_KERNEL_LOOP") == "1" {
+		e.cfg.KernelLoop = true // rollout / test-sweep switch
+	}
+	if e.cfg.KernelLoop {
+		e.loopSaver = checkpoint.NewMemory()
+		loop, err := e.buildLoop()
+		if err != nil {
+			return nil, err
+		}
+		e.loop = loop
+	}
 	// The process manager owns background-process leases under
 	// <stateDir>/procs; without a state dir there is nowhere durable to
 	// put logs, so background mode reports capability_missing.

@@ -1,0 +1,129 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"time"
+
+	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/kernel/checkpoint"
+)
+
+// The agent turn loop as a kernel graph (P3c, step 1). The nodes are the
+// engine's own step functions, so behaviour is the worker's exactly:
+//
+//	START → boundary ─exec→ exec ──→ boundary
+//	                 ├model→ model ─┬→ boundary
+//	                 │              └→ END (run finished)
+//	                 ├loop─→ boundary
+//	                 ├wrapup→ wrapup → END
+//	                 └exit─→ END
+//
+// Durability still lives in the domain tables: every step function
+// re-reads the run and is safe to re-enter, and a new worker starts the
+// graph from START (boundary) — so the kernel thread is in-process for
+// now. Later steps split model/exec into finer nodes whose outcomes the
+// kernel checkpoints in the store (storesaver + OnCommit).
+
+var (
+	loopScope   = kernel.NewChannel[string]("scope")
+	loopRun     = kernel.NewChannel[string]("run_id")
+	loopStep    = kernel.NewChannel[workerStep]("step")
+	loopVersion = kernel.NewChannel[int64]("version")
+	loopDone    = kernel.NewChannel[bool]("done")
+)
+
+type activityKey struct{}
+
+// loopState is the engine's kernel turn-loop graph and its thread store.
+type loopState struct {
+	loop      *kernel.Runnable
+	loopSaver *checkpoint.Memory
+	loopSteps atomic.Int64 // boundary node executions (observability, tests)
+}
+
+// buildLoop compiles the turn-loop graph once per engine.
+func (e *Engine) buildLoop() (*kernel.Runnable, error) {
+	ids := func(s kernel.State) (string, string) { return loopScope.Get(s), loopRun.Get(s) }
+	activity := func(ctx context.Context) *time.Time { return ctx.Value(activityKey{}).(*time.Time) }
+	g := kernel.New(loopScope, loopRun, loopStep, loopVersion, loopDone).
+		AddNode("boundary", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			scope, runID := ids(s)
+			e.loopSteps.Add(1)
+			step, version, err := e.boundary(ctx, scope, runID, activity(ctx))
+			if err != nil {
+				return nil, err
+			}
+			if step == stepExit || step == stepLoop {
+				e.publishRunEvents(scope, runID)
+			}
+			return kernel.Update(loopStep.Set(step), loopVersion.Set(version)), nil
+		}).
+		AddNode("exec", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			scope, runID := ids(s)
+			if err := e.executeBatch(ctx, scope, runID); err != nil {
+				return nil, err
+			}
+			e.publishRunEvents(scope, runID)
+			return nil, nil
+		}).
+		AddNode("model", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			scope, runID := ids(s)
+			done := e.modelTurn(ctx, scope, runID, loopVersion.Get(s), activity(ctx))
+			e.publishRunEvents(scope, runID)
+			return kernel.Update(loopDone.Set(done)), nil
+		}).
+		AddNode("wrapup", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			scope, runID := ids(s)
+			e.wrapUpTurn(ctx, scope, runID, loopVersion.Get(s), activity(ctx))
+			e.publishRunEvents(scope, runID)
+			return nil, nil
+		}).
+		AddEdge(kernel.START, "boundary").
+		AddConditionalEdges("boundary", func(s kernel.State) string {
+			switch loopStep.Get(s) {
+			case stepExec:
+				return "exec"
+			case stepModel:
+				return "model"
+			case stepLoop:
+				return "boundary"
+			case stepWrapUp:
+				return "wrapup"
+			}
+			return kernel.END
+		}, "exec", "model", "boundary", "wrapup", kernel.END).
+		AddEdge("exec", "boundary").
+		AddConditionalEdges("model", func(s kernel.State) string {
+			if loopDone.Get(s) {
+				return kernel.END
+			}
+			return "boundary"
+		}, "boundary", kernel.END).
+		AddEdge("wrapup", kernel.END)
+	// the engine enforces budgets (max_turns, time, tokens); the graph has
+	// no step limit of its own
+	return g.Compile(kernel.WithRecursionLimit(1<<30), kernel.WithCheckpointer(e.loopSaver))
+}
+
+// kernelWorker is the worker's turn loop driven by the kernel graph.
+func (e *Engine) kernelWorker(ctx context.Context, scope, runID string, activity *time.Time) {
+	ctx = context.WithValue(ctx, activityKey{}, activity)
+	// the thread lives as long as this worker (see above)
+	defer e.loopSaver.DeleteThread(context.WithoutCancel(ctx), runID)
+	_, err := e.loop.Invoke(ctx, kernel.Thread(runID), kernel.Values(loopScope.Set(scope), loopRun.Set(runID), loopDone.Set(false)))
+	if err == nil {
+		return
+	}
+	if e.ctx.Err() != nil || ctx.Err() != nil {
+		return // engine closing / run cancelled
+	}
+	var ne *kernel.NodeError
+	step := "kernel"
+	if errors.As(err, &ne) {
+		step, err = ne.Node, ne.Err
+	}
+	e.log.Error(step, "run", runID, "err", err)
+	e.failRun(scope, runID, err)
+}

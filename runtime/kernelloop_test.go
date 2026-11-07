@@ -1,0 +1,54 @@
+package runtime_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
+)
+
+// The kernel turn loop runs a tool-calling run to the same end state, and
+// it is really the kernel graph doing it.
+func TestKernelLoopDrivesRuns(t *testing.T) {
+	st := testStore(t)
+	ran := 0
+	reg := regWith(t, funcTool("look", tool.EffectReadOnly, func(context.Context, tool.Call) (tool.Result, error) {
+		ran++
+		return tool.TextResult("seen", false), nil
+	}))
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("c1", "look", json.RawMessage(`{}`))},
+		{Message: textMsg("done")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": m}, Tools: reg, Workdir: t.TempDir(), Retry: fastRetry(), KernelLoop: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("look"), Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	if rec.Result != "done" || ran != 1 {
+		t.Fatalf("result=%q ran=%d", rec.Result, ran)
+	}
+	if e.KernelLoopSteps() < 3 { // boundary → exec → boundary → model → boundary...
+		t.Fatalf("kernel loop steps = %d", e.KernelLoopSteps())
+	}
+	if os.Getenv("THREADS3_KERNEL_LOOP") == "" {
+		legacy := newEngine(t, testStore(t), fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("x")}}}), regWith(t))
+		ref, _ := legacy.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef(), Input: runtime.TextInput("go")})
+		mustTerminal(t, legacy, ref.RunID, store.RunSucceeded)
+		if legacy.KernelLoopSteps() != 0 {
+			t.Fatal("the legacy loop used the kernel")
+		}
+	}
+}

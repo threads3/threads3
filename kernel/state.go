@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/threads3/framework/internal/id"
@@ -77,9 +76,7 @@ func (r *Runnable) snapshot(ctx context.Context, cp *checkpoint.Checkpoint) (*Sn
 // asNode's edges (asNode "" keeps the checkpoint's scheduled nodes). On a
 // past checkpoint this forks the thread. Returns the new checkpoint.
 func (r *Runnable) UpdateState(ctx context.Context, cfg Config, asNode string, ws ...Write) (Config, error) {
-	mu, _ := r.locks.LoadOrStore(cfg.ThreadID, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
+	defer r.lockThread(cfg.ThreadID)()
 	base, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
 	if err != nil {
 		if errors.Is(err, checkpoint.ErrNotFound) {
