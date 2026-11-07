@@ -139,6 +139,18 @@ The kernel also provides:
 - **Side-effect safety.** `BeginEffect` marks a side effect that must never run twice. `OnCommit[store.Tx]` commits a node's domain writes in the same transaction as its outcome (with `storesaver`).
 - **Savers.** `checkpoint.NewMemory()`, `checkpoint/sqlite`, and `checkpoint/storesaver` (SQLite, PostgreSQL or MySQL through the framework store).
 
+### Declarative workflows
+
+`graph/kernelgraph` compiles a JSON workflow (`graph.Graph`: compute/model/tool/agent/interrupt/parallel/subgraph/map nodes, conditional edges, reducers, retry/timeout/on_error) into a durable kernel graph. Compute nodes run your Go functions; model, tool and agent nodes go through an `Executor` you provide.
+
+```go
+wf, _ := kernelgraph.Compile(g, kernelgraph.Options{Funcs: funcs, Graphs: lookup, Checkpointer: saver})
+res, _ := wf.Run(ctx, "order-17", "input text")
+if res.Interrupted() {
+	res, _ = wf.Resume(ctx, "order-17", kernelgraph.Answer(res, json.RawMessage(`"approved"`)))
+}
+```
+
 ## Models
 
 ```go
