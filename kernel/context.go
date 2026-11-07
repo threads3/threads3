@@ -103,6 +103,9 @@ type runCtx struct {
 	context any
 	store   kvstore.Store
 	self    *Runnable // the graph being invoked (subgraph nodes find theirs)
+	// subgraphs: forward subgraph events into this invocation's stream
+	subgraphs bool
+	debug     bool
 }
 
 // Runtime is what a node may use besides the state (LangGraph's Runtime):

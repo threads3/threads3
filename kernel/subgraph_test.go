@@ -145,3 +145,48 @@ func TestSubgraphCompileErrors(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// With Config.Subgraphs the subgraph's events join the parent's stream
+// under its namespace; without it only the parent's own events come.
+// Config.Debug adds task-start events.
+func TestSubgraphEventsStream(t *testing.T) {
+	sub := kernel.New(log, last).
+		AddNode("inner_step", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
+			kernel.Emit(ctx, "from inside")
+			return kernel.Update(log.Set([]string{"inner"})), nil
+		}).
+		AddEdge(kernel.START, "inner_step")
+	g := kernel.New(log, last).AddSubgraph("sub", sub).AddEdge(kernel.START, "sub")
+	r := must(t, g)
+	collect := func(cfg kernel.Config) (own, nested []string) {
+		t.Helper()
+		_, err := r.Stream(ctx, cfg, kernel.Values(), func(ev kernel.Event) error {
+			tag := string(ev.Kind) + ":" + ev.Node
+			if len(ev.Namespace) > 0 {
+				nested = append(nested, strings.Split(ev.Namespace[0], ":")[0]+"/"+tag)
+			} else {
+				own = append(own, tag)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return own, nested
+	}
+	own, nested := collect(kernel.Thread("plain"))
+	if len(nested) != 0 || !slices.Contains(own, "updates:sub") {
+		t.Fatalf("plain stream: own %v nested %v", own, nested)
+	}
+	cfg := kernel.Thread("deep")
+	cfg.Subgraphs, cfg.Debug = true, true
+	own, nested = collect(cfg)
+	for _, want := range []string{"sub/custom:inner_step", "sub/updates:inner_step", "sub/task:inner_step"} {
+		if !slices.Contains(nested, want) {
+			t.Fatalf("missing %s in nested %v", want, nested)
+		}
+	}
+	if !slices.Contains(own, "task:sub") || !slices.Contains(own, "updates:sub") {
+		t.Fatalf("own events %v", own)
+	}
+}

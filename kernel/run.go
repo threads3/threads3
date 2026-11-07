@@ -136,6 +136,12 @@ type Config struct {
 	// with GetRuntime / ContextAs. Never checkpointed — pass it again
 	// when resuming.
 	Context any
+	// Subgraphs streams the events of subgraph nodes too (LangGraph's
+	// stream(subgraphs=True)), tagged with Event.Namespace.
+	Subgraphs bool
+	// Debug also streams EventTask when a task starts (LangGraph's debug
+	// stream mode).
+	Debug bool
 }
 
 // WithContext returns cfg with the run-time context set.
@@ -225,6 +231,8 @@ const (
 	EventCustom EventKind = "custom"
 	// EventInterrupt carries the pauses of a stopped thread.
 	EventInterrupt EventKind = "interrupt"
+	// EventTask marks a task starting (LangGraph's debug "task" event).
+	EventTask EventKind = "task"
 )
 
 // Event is one stream item.
@@ -239,6 +247,9 @@ type Event struct {
 	Interrupts []PendingInterrupt
 	// Cached marks an updates event whose task reused a cached result.
 	Cached bool
+	// Namespace is the subgraph path ("node:task", ...) of an event from
+	// a subgraph (Config.Subgraphs); empty for this graph's own.
+	Namespace []string
 }
 
 // Errors.
@@ -347,7 +358,7 @@ func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 }
 
 func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Event) error) (*Result, error) {
-	rc := &runCtx{context: cfg.Context, store: r.store, self: r}
+	rc := &runCtx{context: cfg.Context, store: r.store, self: r, subgraphs: cfg.Subgraphs, debug: cfg.Debug}
 	if outer, ok := ctx.Value(runCtxKey{}).(*runCtx); ok {
 		// invoked from inside another graph's node (a sub-agent, a
 		// subgraph): what this call leaves unset is inherited
@@ -834,6 +845,9 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 				case <-ctx.Done():
 					return
 				}
+			}
+			if rc, _ := ctx.Value(runCtxKey{}).(*runCtx); rc != nil && rc.debug {
+				emit(Event{Kind: EventTask, Step: cp.Step, Node: t.Node, TaskID: t.ID})
 			}
 			res, ir, err := r.runTask(ctx, cp, t, resumes, reconcile, emit)
 			mu.Lock()
