@@ -3,11 +3,9 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/graph"
@@ -15,58 +13,12 @@ import (
 	"github.com/threads3/framework/store"
 )
 
-// graphWorker drives a run whose Definition names a graph: the boundary
-// transaction picks the frontier head and records the step, the node
-// executes outside the transaction, and the commit transaction folds
-// the output into state, advances the frontier and CAS-writes the
-// checkpoint. Graph runs share the engine's events, approvals, budgets,
-// cancellation and crash recovery with agent turns.
+// graphWorker drives a run whose Definition names a graph as a compiled
+// kernel workflow (kernelworkflow.go). Graph runs share the engine's
+// events, approvals, budgets, cancellation and crash recovery with agent
+// turns.
 func (e *Engine) graphWorker(ctx context.Context, scope, runID string) {
-	if e.cfg.KernelWorkflows {
-		e.kernelWorkflowWorker(ctx, scope, runID)
-		return
-	}
-	if e.graphLoop != nil {
-		e.kernelGraphWorker(ctx, scope, runID)
-		return
-	}
-	activity := e.now()
-	for {
-		act, err := e.graphBoundary(ctx, scope, runID, &activity)
-		if err != nil {
-			if e.ctx.Err() != nil || ctx.Err() != nil {
-				return // engine closing / run cancelled
-			}
-			e.log.Error("graph boundary", "run", runID, "err", err)
-			e.failRun(scope, runID, err)
-			return
-		}
-		if act == nil || act.park != "" {
-			e.publishRunEvents(scope, runID)
-			return // finalized or parked in waiting
-		}
-		var outcome nodeOutcome
-		if act.commit {
-			// Step already resolved outside the worker (ProvideInput):
-			// commit its recorded output, don't re-execute.
-			outcome = nodeOutcome{out: act.step.Output}
-		} else {
-			outcome = e.execGraphNode(ctx, scope, runID, act)
-		}
-		if outcome.park != "" {
-			e.publishRunEvents(scope, runID)
-			return // parked; Decide/ProvideInput re-queues the run
-		}
-		if err := e.graphCommit(ctx, scope, runID, act, outcome, &activity); err != nil {
-			if e.ctx.Err() != nil || ctx.Err() != nil {
-				return
-			}
-			e.log.Error("graph commit", "run", runID, "err", err)
-			e.failRun(scope, runID, err)
-			return
-		}
-		e.publishRunEvents(scope, runID)
-	}
+	e.kernelWorkflowWorker(ctx, scope, runID)
 }
 
 // transactRetry re-runs a retry-safe worker transaction when a version
@@ -84,170 +36,6 @@ func (e *Engine) transactRetry(ctx context.Context, reset func(), fn func(tx sto
 		}
 	}
 	return err
-}
-
-// graphAction is the boundary's verdict: execute (or resume) one node.
-type graphAction struct {
-	park   string // wait reason when the boundary itself parks
-	g      graph.Graph
-	run    store.RunRecord
-	name   string
-	node   graph.Node
-	step   store.GraphStepRecord
-	cp     store.GraphCheckpointRecord
-	commit bool // step already resolved (interrupt input): commit only
-}
-
-// graphBoundary decides the next action for a graph run inside one
-// transaction: initialize the checkpoint, pop the frontier head, check
-// cancel/budget/visits, record or resume the step.
-func (e *Engine) graphBoundary(ctx context.Context, scope, runID string, activity *time.Time) (*graphAction, error) {
-	var act *graphAction
-	var fx finalizeEffects
-	since := *activity
-	err := e.transactRetry(ctx, func() {
-		act = nil
-		fx = finalizeEffects{}
-	}, func(tx store.Tx) error {
-		run, err := tx.Runs().Get(ctx, scope, runID)
-		if err != nil {
-			return err
-		}
-		if store.TerminalRun(run.Status) {
-			return nil
-		}
-		if run.CancelRequested && (run.Status == store.RunQueued || run.Status == store.RunRunning) {
-			return e.finalizeTx(ctx, tx, &run, store.RunCancelled, "", nil, &fx)
-		}
-		if run.Status != store.RunRunning {
-			return nil // queued elsewhere or waiting
-		}
-		// Fold the held time on a per-attempt copy: transactRetry may run this
-		// closure again and the caller's marker only moves once a transaction
-		// that persists the run has committed.
-		since = *activity
-		e.accActive(&run, &since)
-
-		g, err := e.graphByName(run.Definition.Graph)
-		if err != nil {
-			return err
-		}
-		act = &graphAction{g: g, run: run}
-
-		cp, err := tx.Graph().GetCheckpoint(ctx, scope, runID)
-		if err != nil {
-			if schema.CodeOf(err) != schema.CodeNotFound {
-				return err
-			}
-			// First execution: seed state with the run's input text.
-			input, err := e.graphInputText(ctx, tx, scope, runID)
-			if err != nil {
-				return err
-			}
-			cp = store.GraphCheckpointRecord{
-				Scope: scope, RunID: runID,
-				Frontier:  []string{g.Start},
-				State:     initialGraphState(g, input, run.Definition),
-				Visits:    map[string]int{},
-				UpdatedAt: e.now(),
-			}
-			if err := tx.Graph().PutCheckpoint(ctx, &cp, 0); err != nil {
-				return err
-			}
-			// Stored version is expected+1; keep the in-memory record in
-			// sync so the commit CAS uses the right expectation.
-			cp.Checkpoint = 1
-		}
-		if cp.State == nil {
-			cp.State = map[string]json.RawMessage{}
-		}
-		if cp.Visits == nil {
-			cp.Visits = map[string]int{}
-		}
-		act.cp = cp
-
-		if len(cp.Frontier) == 0 {
-			return e.finalizeTx(ctx, tx, &run, store.RunSucceeded,
-				graphResult(g, cp.State), nil, &fx)
-		}
-		name := cp.Frontier[0]
-		n, ok := g.Nodes[name]
-		if !ok {
-			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
-				&store.ErrorInfo{Code: schema.CodeInternal,
-					Message: "graph frontier references unknown node " + name}, &fx)
-		}
-		act.name, act.node = name, n
-
-		if msg := e.budgetExceeded(&run); msg != "" {
-			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
-				&store.ErrorInfo{Code: schema.CodeBudgetExhausted, Message: msg}, &fx)
-		}
-		if run.CancelRequested {
-			return e.finalizeTx(ctx, tx, &run, store.RunCancelled, "", nil, &fx)
-		}
-
-		iter := cp.Visits[name] + 1
-		if max := nodeMaxVisits(n); iter > max {
-			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
-				&store.ErrorInfo{Code: schema.CodeBudgetExhausted,
-					Message: fmt.Sprintf("node %s exceeded max visits", name)}, &fx)
-		}
-		stepKey := name + "#" + iterStr(iter)
-		step, err := tx.Graph().GetStep(ctx, scope, runID, stepKey)
-		switch {
-		case schema.CodeOf(err) == schema.CodeNotFound:
-			step = store.GraphStepRecord{
-				Scope: scope, RunID: runID, StepKey: stepKey,
-				Node: name, Iteration: iter,
-				Status:    store.GraphStepRunning,
-				StartedAt: e.now(),
-			}
-			if err := tx.Graph().InsertStep(ctx, &step); err != nil {
-				return err
-			}
-			e.graphEventTx(tx, run, schema.EventGraphNodeStarted, graphNodeData{
-				Node: name, StepKey: stepKey})
-		case err != nil:
-			return err
-		case step.Status == store.GraphStepSucceeded:
-			// Resolved outside the worker (ProvideInput); commit only.
-			act.step, act.commit = step, true
-			return nil
-		case step.Status == store.GraphStepFailed:
-			return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
-				&store.ErrorInfo{Code: schema.CodeInternal,
-					Message: "graph step failed: " + step.Error}, &fx)
-		case step.Status == store.GraphStepWaiting:
-			// Interrupt node parked; keep waiting (recoverability: a
-			// waiting step never re-executes).
-			if run.Status != store.RunWaiting {
-				e.setStatusTx(tx, &run, store.RunWaiting, store.WaitInput,
-					"graph interrupt")
-				run.UpdatedAt = e.now()
-				if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
-					return err
-				}
-			}
-			act.park = store.WaitInput
-			return nil
-		}
-		act.step = step
-		return nil
-	})
-	if err == nil {
-		e.applyFinalizeEffects(&fx)
-		// This transaction wrote the run (finalize or park) only when no node
-		// is to be executed; otherwise graphCommit folds the time with the
-		// node's own.
-		if act == nil || act.park != "" || (act.step.StepKey == "" && !act.commit) {
-			*activity = since
-		}
-	}
-	if act != nil && act.step.StepKey == "" && act.park == "" {
-		return nil, err // finalized or parked without an action
-	}
-	return act, err
 }
 
 // graphInputText renders the run's first user input as the `input`
@@ -381,17 +169,6 @@ type nodeOutcome struct {
 	model string
 }
 
-// execGraphNode executes (or resumes) one frontier node outside any
-// transaction. Nested control nodes replay their branch progress from
-// the durable step log.
-func (e *Engine) execGraphNode(ctx context.Context, scope, runID string, act *graphAction) nodeOutcome {
-	// The root path delegates to the same implementations nested nodes
-	// use; the only difference is the checkpoint maintained by
-	// graphBoundary/graphCommit.
-	return e.execNodeWithPolicy(ctx, scope, runID, act.run, act.g, act.g.Effective(act.name, act.node),
-		act.cp.State, &act.step, 0)
-}
-
 func copyState(in map[string]json.RawMessage) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage, len(in))
 	for k, v := range in {
@@ -405,162 +182,6 @@ func errInfo(code schema.Code, msg string) *store.ErrorInfo {
 }
 
 // --- commit -----------------------------------------------------------------
-
-// graphCommit folds a node's output into state (per its Out reducer or
-// the parallel/subgraph key map), evaluates edges, advances the
-// frontier, bumps visits and CAS-writes the checkpoint.
-func (e *Engine) graphCommit(ctx context.Context, scope, runID string, act *graphAction, oc nodeOutcome, activity *time.Time) error {
-	var fx finalizeEffects
-	since := *activity
-	err := e.transactRetry(ctx, func() {
-		fx = finalizeEffects{}
-	}, func(tx store.Tx) error {
-		run, err := tx.Runs().Get(ctx, scope, runID)
-		if err != nil {
-			return err
-		}
-		// per-attempt copy of the marker: a retried attempt starts from the
-		// caller's value again, so no time is lost or counted twice
-		since = *activity
-		if run.Status == store.RunRunning {
-			e.accActive(&run, &since)
-		}
-		if run.CancelRequested && !store.TerminalRun(run.Status) {
-			return e.finalizeTx(ctx, tx, &run, store.RunCancelled, "", nil, &fx)
-		}
-		if run.Status != store.RunRunning {
-			return nil // parked concurrently; replay resumes later
-		}
-		g := act.g
-		cp := act.cp
-
-		step := act.step
-		fin := e.now()
-		routed, next := false, ""
-		if oc.err != nil {
-			step.Status = store.GraphStepFailed
-			step.Error = oc.err.Message
-			step.FinishedAt = &fin
-			if err := tx.Graph().UpdateStep(ctx, &step); err != nil {
-				return err
-			}
-			e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
-				Node: act.name, StepKey: step.StepKey,
-				Status: store.GraphStepFailed, Error: oc.err.Message})
-			r := g.Effective(act.name, act.node).OnError
-			if r == nil {
-				return e.finalizeTx(ctx, tx, &run, store.RunFailed, "", oc.err, &fx)
-			}
-			// design 22 F1: the failure continues along the error route
-			routed, next = true, routeError(r, act.name, oc.err, cp.State)
-		}
-		if !routed {
-			if err := e.commitNodeOutput(ctx, tx, &run, act, &step, oc, &fin); err != nil {
-				var fe foldError
-				if errors.As(err, &fe) {
-					return e.finalizeTx(ctx, tx, &run, store.RunFailed, "",
-						errInfo(schema.CodeInternal, fe.Error()), &fx)
-				}
-				return err
-			}
-			next = nextNode(g, act.node, cp.State)
-		}
-		cp.Frontier = []string{}
-		if next != "" {
-			cp.Frontier = []string{next}
-		}
-		cp.Visits[act.name]++
-		cp.UpdatedAt = e.now()
-		if err := tx.Graph().PutCheckpoint(ctx, &cp, cp.Checkpoint); err != nil {
-			return err
-		}
-		if !routed {
-			e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
-				Node: act.name, StepKey: step.StepKey,
-				Status: store.GraphStepSucceeded})
-		}
-		run.UpdatedAt = e.now()
-		if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
-			return err
-		}
-		if len(cp.Frontier) == 0 {
-			return e.finalizeTx(ctx, tx, &run, store.RunSucceeded,
-				graphResult(g, cp.State), nil, &fx)
-		}
-		return nil
-	})
-	if err == nil {
-		e.applyFinalizeEffects(&fx)
-		*activity = since
-	}
-	return err
-}
-
-// commitNodeOutput folds a succeeded node's output into the checkpoint
-// state, completes its step (with the state snapshot) and folds model
-// usage into the run.
-func (e *Engine) commitNodeOutput(ctx context.Context, tx store.Tx, run *store.RunRecord, act *graphAction, step *store.GraphStepRecord, oc nodeOutcome, fin *time.Time) error {
-	scope, runID, g, cp := run.Scope, run.ID, act.g, act.cp
-	{
-		out := oc.out
-		if len(out) == 0 {
-			out = step.Output // resolved externally (ProvideInput)
-		}
-		if err := foldNodeOutput(g, act.node, cp.State, out); err != nil {
-			return foldError{err}
-		}
-		step.Status = store.GraphStepSucceeded
-		step.Output = out
-		step.Error = ""
-		step.FinishedAt = fin
-		// Per-step state snapshot for time-travel forks (design 21):
-		// oversized states commit without one and cannot be forked from.
-		step.State = graphStateSnapshot(cp.State)
-		if err := tx.Graph().UpdateStep(ctx, step); err != nil {
-			return err
-		}
-		// Fold model usage for model nodes into the run + manifest.
-		if oc.usage != nil {
-			u := oc.usage
-			run.Usage.InputTokens += u.InputTokens
-			run.Usage.OutputTokens += u.OutputTokens
-			run.Usage.CacheReadTokens += u.CacheReadTokens
-			run.Usage.CacheWriteTokens += u.CacheWriteTokens
-			run.Usage.ReasoningTokens += u.ReasoningTokens
-			run.Usage.Known = run.Usage.Known && u.Known
-			if err := tx.Manifests().Insert(ctx, &store.ManifestRecord{
-				Scope: scope, RunID: runID, Turn: int(-step.Seq), Kind: "graph",
-				Model: oc.model, EstTokens: u.InputTokens + u.OutputTokens,
-				ActualInputTokens: u.InputTokens,
-				StrategyVersion:   compactStrategyVersion,
-				CreatedAt:         e.now(),
-			}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// foldError is a node output that does not fit its state field: the run
-// fails (not a retryable transaction error).
-type foldError struct{ error }
-
-// graphStateSnapshotMax caps a step's stored state snapshot.
-const graphStateSnapshotMax = 256 << 10
-
-// graphStateSnapshot marshals the post-commit state for the step record;
-// nil when the state is empty or over the cap.
-func graphStateSnapshot(state map[string]json.RawMessage) json.RawMessage {
-	if len(state) == 0 {
-		return nil
-	}
-	b, err := json.Marshal(state)
-	if err != nil || len(b) > graphStateSnapshotMax {
-		return nil
-	}
-	return b
-}
 
 // foldNodeOutput merges a node's output into state: regular nodes fold
 // into Out per its reducer; parallel/subgraph outputs are a
@@ -893,4 +514,20 @@ func initialGraphState(g graph.Graph, input json.RawMessage, def agent.Definitio
 		}
 	}
 	return st
+}
+
+// graphStateSnapshotMax caps a step's stored state snapshot.
+const graphStateSnapshotMax = 256 << 10
+
+// graphStateSnapshot marshals the post-commit state for the step record;
+// nil when the state is empty or over the cap.
+func graphStateSnapshot(state map[string]json.RawMessage) json.RawMessage {
+	if len(state) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(state)
+	if err != nil || len(b) > graphStateSnapshotMax {
+		return nil
+	}
+	return b
 }
