@@ -102,6 +102,7 @@ type runCtxKey struct{}
 type runCtx struct {
 	context any
 	store   kvstore.Store
+	self    *Runnable // the graph being invoked (subgraph nodes find theirs)
 }
 
 // Runtime is what a node may use besides the state (LangGraph's Runtime):
@@ -146,8 +147,9 @@ func Info(ctx context.Context) (TaskInfo, bool) {
 }
 
 type interruptErr struct {
-	index int
-	value json.RawMessage
+	index  int
+	value  json.RawMessage
+	nested []PendingInterrupt
 }
 
 func (e *interruptErr) Error() string { return fmt.Sprintf("kernel: interrupted (#%d)", e.index) }
