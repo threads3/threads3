@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -118,7 +117,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.initWorkflows()
-	e.loopSaver = checkpoint.NewMemory()
+	e.loopSaver = newTurnSaver(e.store)
 	loop, err := e.buildLoop()
 	if err != nil {
 		return nil, err
