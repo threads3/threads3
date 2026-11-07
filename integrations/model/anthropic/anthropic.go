@@ -24,6 +24,12 @@ const apiVersion = "2023-06-01"
 // max output token count; the Messages API requires the field.
 const defaultMaxTokens = 8192
 
+// Reasoning effort → thinking budget (effort-only requests, e.g. the
+// platform's 思考强度); the API's minimum budget is 1024 tokens.
+var effortBudget = map[string]int{"low": 2048, "medium": 8192, "high": 16384}
+
+const minThinkingBudget = 1024
+
 // Config configures an Anthropic Messages API client.
 type Config struct {
 	APIKey     string
@@ -124,6 +130,8 @@ type apiRequest struct {
 	Thinking    *apiThinking   `json:"thinking,omitempty"`
 	MaxTokens   int            `json:"max_tokens"`
 	Temperature *float64       `json:"temperature,omitempty"`
+	TopP        *float64       `json:"top_p,omitempty"`
+	Stop        []string       `json:"stop_sequences,omitempty"`
 	Stream      bool           `json:"stream"`
 }
 
@@ -224,10 +232,28 @@ func (c *Client) buildRequest(req *model.Request) ([]byte, error) {
 		ar.ToolChoice = &apiToolChoice{Type: "tool", Name: req.ToolChoice}
 	}
 
+	ar.Stop = req.Stop
 	if req.Thinking != nil {
-		ar.Thinking = &apiThinking{Type: "enabled", BudgetTokens: req.Thinking.BudgetTokens}
+		budget := req.Thinking.BudgetTokens
+		if budget <= 0 {
+			budget = effortBudget[req.Thinking.Effort]
+		}
+		if budget < minThinkingBudget {
+			budget = minThinkingBudget
+		}
+		// max_tokens covers the thinking budget plus the answer
+		if ar.MaxTokens <= budget {
+			ar.MaxTokens = budget + c.cfg.MaxOutputTokens
+		}
+		ar.Thinking = &apiThinking{Type: "enabled", BudgetTokens: budget}
+	} else {
+		// extended thinking refuses custom sampling; without it Anthropic
+		// takes one of temperature / top_p (temperature wins)
+		ar.Temperature = req.Temperature
+		if req.Temperature == nil {
+			ar.TopP = req.TopP
+		}
 	}
-	ar.Temperature = req.Temperature
 
 	return json.Marshal(ar)
 }

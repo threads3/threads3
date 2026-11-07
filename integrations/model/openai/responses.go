@@ -71,6 +71,7 @@ type responsesRequest struct {
 	Include         []string            `json:"include,omitempty"`
 	MaxOutputTokens int                 `json:"max_output_tokens,omitempty"`
 	Temperature     *float64            `json:"temperature,omitempty"`
+	TopP            *float64            `json:"top_p,omitempty"`
 	Stream          bool                `json:"stream"`
 }
 
@@ -90,8 +91,10 @@ func (c *Client) buildResponsesRequest(req *model.Request) ([]byte, error) {
 		Stream:          true,
 		MaxOutputTokens: req.MaxOutputTokens,
 		Temperature:     req.Temperature,
+		TopP:            req.TopP,
 	}
 	if req.Thinking != nil {
+		rr.Temperature, rr.TopP = nil, nil // reasoning models refuse custom sampling
 		rr.Reasoning = &responsesReasoning{
 			Effort:  req.Thinking.Effort,
 			Summary: "auto",

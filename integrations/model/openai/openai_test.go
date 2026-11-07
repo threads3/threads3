@@ -555,3 +555,22 @@ func TestDocumentBlocks(t *testing.T) {
 		t.Fatalf("note: %s", last)
 	}
 }
+
+// Sampling settings reach the wire; a reasoning request drops them.
+func TestSamplingParams(t *testing.T) {
+	temp, topP := 0.3, 0.9
+	msgs := []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}
+	c := &Client{cfg: Config{Model: "m"}}
+	b, _ := c.buildRequest(&model.Request{Messages: msgs, Temperature: &temp, TopP: &topP, Stop: []string{"END"}})
+	if s := string(b); !strings.Contains(s, `"temperature":0.3`) || !strings.Contains(s, `"top_p":0.9`) || !strings.Contains(s, `"stop":["END"]`) {
+		t.Fatalf("chat: %s", s)
+	}
+	b, _ = c.buildRequest(&model.Request{Messages: msgs, Temperature: &temp, TopP: &topP, Thinking: &model.Thinking{Effort: "high"}})
+	if s := string(b); strings.Contains(s, "temperature") || strings.Contains(s, "top_p") || !strings.Contains(s, `"reasoning_effort":"high"`) {
+		t.Fatalf("reasoning: %s", s)
+	}
+	b, _ = c.buildResponsesRequest(&model.Request{Messages: msgs, TopP: &topP})
+	if !strings.Contains(string(b), `"top_p":0.9`) {
+		t.Fatalf("responses: %s", b)
+	}
+}

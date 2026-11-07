@@ -26,9 +26,10 @@ func (e *Engine) SetSkills(c *skills.Catalog) {
 func (e *Engine) Skills() *skills.Catalog { return e.skillCat.Load() }
 
 // skillsFor is the catalog a definition sees: Definition.Skills selects
-// from the current catalog (empty = all).
+// from the current catalog (empty = all), minus skills restricted to other
+// agents (frontmatter agents:).
 func (e *Engine) skillsFor(def agent.Definition) *skills.Catalog {
-	return e.skillCat.Load().Filter(def.Skills)
+	return e.skillCat.Load().For(def.Name).Filter(def.Skills)
 }
 
 // skillsForCall resolves the calling run's definition for the registry

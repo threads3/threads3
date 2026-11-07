@@ -69,7 +69,7 @@ func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, ru
 		oc = e.execNestedNode(actx, scope, runID, run, g, n, state, step, depth)
 		timedOut := timeout > 0 && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		cancel()
-		if timedOut && oc.park != store.WaitApproval && oc.park != store.WaitInput {
+		if timedOut && oc.park != store.WaitApproval && oc.park != store.WaitInput && oc.park != store.WaitChild {
 			if n.Kind == graph.KindAgent && step.ChildRunID != "" {
 				_ = e.Cancel(WithScope(context.Background(), scope), step.ChildRunID)
 			}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -26,6 +27,9 @@ type Skill struct {
 	// stay withheld from the model until this skill is loaded (Deep Agents
 	// progressive tool disclosure).
 	IncludeTools []string `json:"include_tools,omitempty"`
+	// Agents (frontmatter `agents: a, b`) restricts the skill to the
+	// agents with these definition names; empty = every agent.
+	Agents []string `json:"agents,omitempty"`
 	// Dir is the skill directory (parent of SKILL.md): a host path, or a
 	// slash path inside FS when the skill comes from a file system.
 	Dir string `json:"dir"`
@@ -188,16 +192,42 @@ func parseSkill(dirname, dir string, data []byte) Skill {
 		case "description":
 			sk.Description = val
 		case "include_tools", "allowed_tools":
-			for _, tok := range strings.FieldsFunc(val, func(r rune) bool {
-				return strings.ContainsRune(", \t[]\"'", r)
-			}) {
-				if tok != "" {
-					sk.IncludeTools = append(sk.IncludeTools, tok)
-				}
-			}
+			sk.IncludeTools = append(sk.IncludeTools, listValue(val)...)
+		case "agents":
+			sk.Agents = append(sk.Agents, listValue(val)...)
 		}
 	}
 	return sk
+}
+
+// listValue splits a one-line frontmatter list ("a, b" or "[a, b]").
+func listValue(val string) []string {
+	return strings.FieldsFunc(val, func(r rune) bool {
+		return strings.ContainsRune(", \t[]\"'", r)
+	})
+}
+
+// For returns the skills an agent named agentName may see: every skill
+// without an agents: restriction, plus those that list it.
+func (c *Catalog) For(agentName string) *Catalog {
+	if c == nil {
+		return c
+	}
+	restricted := false
+	for _, sk := range c.Skills {
+		restricted = restricted || len(sk.Agents) > 0
+	}
+	if !restricted {
+		return c
+	}
+	out := &Catalog{byName: map[string]Skill{}, Warnings: c.Warnings}
+	for _, sk := range c.Skills {
+		if len(sk.Agents) == 0 || slices.Contains(sk.Agents, agentName) {
+			out.Skills = append(out.Skills, sk)
+			out.byName[sk.Name] = sk
+		}
+	}
+	return out
 }
 
 // frontmatter returns the text between the first two "---" lines, or ""

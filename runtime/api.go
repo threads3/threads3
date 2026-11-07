@@ -703,6 +703,13 @@ func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 			}
 			if runID != "" {
 				runs[runID] = true
+				parent, err := e.wakeGraphParentTx(ctx, tx, scope, runID)
+				if err != nil {
+					return err
+				}
+				if parent != "" {
+					runs[parent] = true
+				}
 			}
 		}
 		return nil

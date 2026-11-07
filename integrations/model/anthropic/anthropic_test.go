@@ -600,3 +600,31 @@ func TestDocumentBlocksEncodeAsPDFSources(t *testing.T) {
 		t.Fatal("anthropic declares documents")
 	}
 }
+
+// Sampling and stop sequences reach the wire; thinking by effort gets a
+// real budget (≥1024, below max_tokens) and no custom sampling.
+func TestSamplingAndThinkingEffort(t *testing.T) {
+	temp, topP := 0.2, 0.8
+	c := &Client{cfg: Config{Model: "m", MaxOutputTokens: 4096}}
+	msgs := []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}
+	b, _ := c.buildRequest(&model.Request{Messages: msgs, Temperature: &temp, TopP: &topP, Stop: []string{"END"}})
+	if s := string(b); !strings.Contains(s, `"temperature":0.2`) || strings.Contains(s, "top_p") || !strings.Contains(s, `"stop_sequences":["END"]`) {
+		t.Fatalf("sampling: %s", s)
+	}
+	b, _ = c.buildRequest(&model.Request{Messages: msgs, TopP: &topP})
+	if !strings.Contains(string(b), `"top_p":0.8`) {
+		t.Fatalf("top_p alone: %s", b)
+	}
+	b, _ = c.buildRequest(&model.Request{Messages: msgs, Temperature: &temp, Thinking: &model.Thinking{Effort: "medium"}})
+	var w struct {
+		MaxTokens   int      `json:"max_tokens"`
+		Temperature *float64 `json:"temperature"`
+		Thinking    struct {
+			BudgetTokens int `json:"budget_tokens"`
+		} `json:"thinking"`
+	}
+	_ = json.Unmarshal(b, &w)
+	if w.Thinking.BudgetTokens != 8192 || w.MaxTokens <= 8192 || w.Temperature != nil {
+		t.Fatalf("thinking: %s", b)
+	}
+}

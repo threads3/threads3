@@ -61,7 +61,10 @@ type Request struct {
 	ToolChoice      string // "" | auto | none | required | <tool name>
 	MaxOutputTokens int
 	Temperature     *float64
-	Thinking        *Thinking
+	TopP            *float64
+	// Stop sequences end the reply when generated (provider limits apply).
+	Stop     []string
+	Thinking *Thinking
 	// Options carries provider-specific settings. Keys are namespaced,
 	// e.g. "anthropic.metadata".
 	Options map[string]json.RawMessage

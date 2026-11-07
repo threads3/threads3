@@ -304,7 +304,7 @@ func (e *Engine) expireApproval(scope, callID string) {
 			return err
 		}
 		runID, err = e.settleApprovalTx(e.ctx, tx, ap, store.ApprovalExpired,
-			"ttl", "approval expired", nil)
+			"ttl", "nobody approved this call within the approval time limit, so it did not run. Do not retry it; continue without it, or tell the user it needs their approval.", nil)
 		return err
 	})
 	if err != nil {

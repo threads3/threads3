@@ -475,7 +475,11 @@ func (s *Server) relay(ctx context.Context, sess *session, runID string, ev sche
 			Name   string `json:"name"`
 		}
 		_ = json.Unmarshal(ev.Data, &d)
-		go s.askPermission(ctx, sess, d.CallID, d.Name)
+		if d.Name == "ask_user" {
+			go s.askQuestion(ctx, sess, runID, d.CallID)
+		} else {
+			go s.askPermission(ctx, sess, d.CallID, d.Name)
+		}
 	case schema.EventRunFinished:
 		var d struct {
 			Status string `json:"status"`
@@ -514,6 +518,50 @@ func (s *Server) askPermission(ctx context.Context, sess *session, callID, name 
 		approve = json.Unmarshal(res, &r) == nil && r.Outcome.Outcome == "selected" && r.Outcome.OptionID == "allow-once"
 	}
 	_ = s.backend().Decide(context.WithoutCancel(ctx), runtime.Decision{CallID: callID, Approve: approve, Actor: "acp"})
+}
+
+// askQuestion relays an ask_user question: ACP has no free-text prompt, so
+// each suggested answer becomes a permission option (choosing one approves
+// the call with that answer); "answer in chat" declines with a note so the
+// agent ends its turn and the person replies in their next prompt.
+func (s *Server) askQuestion(ctx context.Context, sess *session, runID, callID string) {
+	input := s.callInput(ctx, runID, callID)
+	var q struct {
+		Question string   `json:"question"`
+		Options  []string `json:"options"`
+	}
+	_ = json.Unmarshal(input, &q)
+	opts := []any{}
+	for i, o := range q.Options {
+		opts = append(opts, map[string]any{"optionId": fmt.Sprintf("answer-%d", i), "name": o, "kind": "allow_once"})
+	}
+	opts = append(opts, map[string]any{"optionId": "answer-in-chat", "name": "Answer in chat", "kind": "reject_once"})
+	res, err := s.request(ctx, "session/request_permission", map[string]any{
+		"sessionId": sess.id,
+		"toolCall":  map[string]any{"toolCallId": callID, "title": q.Question, "kind": "think", "rawInput": input},
+		"options":   opts,
+	})
+	d := runtime.Decision{CallID: callID, Actor: "acp",
+		Message: "the user will answer in the chat: end your turn now and wait for their next message"}
+	var r struct {
+		Outcome struct {
+			Outcome  string `json:"outcome"`
+			OptionID string `json:"optionId"`
+		} `json:"outcome"`
+	}
+	if err == nil && json.Unmarshal(res, &r) == nil && r.Outcome.Outcome == "selected" {
+		var i int
+		if _, serr := fmt.Sscanf(r.Outcome.OptionID, "answer-%d", &i); serr == nil && i >= 0 && i < len(q.Options) {
+			m := map[string]json.RawMessage{}
+			if json.Unmarshal(input, &m) == nil {
+				m["answer"], _ = json.Marshal(q.Options[i])
+				if b, merr := json.Marshal(m); merr == nil {
+					d = runtime.Decision{CallID: callID, Actor: "acp", Approve: true, Input: b}
+				}
+			}
+		}
+	}
+	_ = s.backend().Decide(context.WithoutCancel(ctx), d)
 }
 
 func (s *Server) call(ctx context.Context, runID, callID string) (store.CallRecord, bool) {

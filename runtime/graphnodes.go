@@ -243,6 +243,9 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			}},
 			ToolChoice:      "none", // graph model nodes never use tools
 			MaxOutputTokens: run.Definition.MaxOutputTokens,
+			Temperature:     run.Definition.Temperature,
+			TopP:            run.Definition.TopP,
+			Stop:            run.Definition.Stop,
 		}
 		ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
 		defer func() {
@@ -461,12 +464,15 @@ func (e *Engine) execGraphAgentAt(ctx context.Context, scope, runID string, run 
 				ChildTaskID: ref.TaskID, Agent: name,
 				Description: "graph node " + step.Node})
 	}
-	view, err := e.WaitTerminal(ctx, step.ChildRunID)
+	view, park, err := e.awaitGraphChild(ctx, scope, runID, step)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nodeOutcome{park: "cancel"} // resume decides
 		}
 		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
+	}
+	if park != "" {
+		return nodeOutcome{park: park}
 	}
 	e.appendToolEvent(scope, runID, run.TaskID, schema.EventChildCompleted,
 		childCompletedData{CallID: step.StepKey, ChildRunID: step.ChildRunID,

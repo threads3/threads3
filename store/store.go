@@ -32,6 +32,9 @@ const (
 	// WaitSubagents: the run ended its turn while background sub-agents
 	// (task run_in_background) were still active; it resumes when they end.
 	WaitSubagents = "subagents"
+	// WaitChild: a graph agent node's sub-agent waits for a person
+	// (approval, ask_user, reconcile); the graph resumes when it moves on.
+	WaitChild = "child"
 )
 
 // Task dispatch policies.

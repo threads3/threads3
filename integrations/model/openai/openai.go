@@ -147,6 +147,8 @@ type chatRequest struct {
 	MaxTokens       int              `json:"max_tokens,omitempty"`
 	MaxCompTokens   int              `json:"max_completion_tokens,omitempty"`
 	Temperature     *float64         `json:"temperature,omitempty"`
+	TopP            *float64         `json:"top_p,omitempty"`
+	Stop            []string         `json:"stop,omitempty"`
 	ReasoningEffort string           `json:"reasoning_effort,omitempty"`
 	Stream          bool             `json:"stream"`
 	StreamOptions   *streamOptions   `json:"stream_options,omitempty"`
@@ -166,6 +168,8 @@ func (c *Client) buildRequest(req *model.Request) ([]byte, error) {
 		Stream:        true,
 		StreamOptions: &streamOptions{IncludeUsage: true},
 		Temperature:   req.Temperature,
+		TopP:          req.TopP,
+		Stop:          req.Stop,
 	}
 	if req.System != "" {
 		cr.Messages = append(cr.Messages, map[string]any{
@@ -204,6 +208,8 @@ func (c *Client) buildRequest(req *model.Request) ([]byte, error) {
 	}
 	if req.Thinking != nil {
 		cr.ReasoningEffort = req.Thinking.Effort
+		// reasoning models refuse custom sampling
+		cr.Temperature, cr.TopP = nil, nil
 	}
 	// Reasoning-model endpoints reject max_tokens in favour of
 	// max_completion_tokens.

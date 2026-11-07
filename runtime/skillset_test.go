@@ -128,3 +128,39 @@ func TestSkillWrite(t *testing.T) {
 		t.Fatalf("%q %v | %q", gotName, gotFiles, callText(v, 1))
 	}
 }
+
+// A skill restricted with `agents:` is listed and loadable only for those
+// agents (an agent's own learned skills stay with it).
+func TestSkillAgentsRestriction(t *testing.T) {
+	fsys := fstest.MapFS{
+		"mine/SKILL.md":   {Data: []byte("---\nname: mine\ndescription: own\nagents: t, other\n---\nbody of mine")},
+		"theirs/SKILL.md": {Data: []byte("---\nname: theirs\ndescription: foreign\nagents: [someone]\n---\nbody of theirs")},
+		"shared/SKILL.md": {Data: []byte("---\nname: shared\ndescription: everyone\n---\nbody of shared")},
+	}
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("s1", "skill", json.RawMessage(`{"name":"theirs"}`))},
+		{Message: toolMsg("s2", "skill", json.RawMessage(`{"name":"mine"}`))},
+		{Message: textMsg("done")},
+	}})
+	cat := skills.LoadFS(fsys)
+	if got := cat.For("someone"); len(got.Skills) != 2 {
+		t.Fatalf("for someone: %+v", got.Skills)
+	}
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t), Skills: cat, Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("skill"), Input: runtime.TextInput("go")})
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if !strings.Contains(callText(v, 0), "unknown skill") || !strings.Contains(callText(v, 1), "body of mine") {
+		t.Fatalf("calls: %q | %q", callText(v, 0), callText(v, 1))
+	}
+	if sys := fm.Requests()[0].System; strings.Contains(sys, "theirs") || !strings.Contains(sys, "shared") || !strings.Contains(sys, "mine") {
+		t.Fatalf("prompt: %s", sys)
+	}
+}
