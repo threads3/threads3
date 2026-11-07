@@ -1,0 +1,667 @@
+// Package agentkit builds tool-calling agents on the kernel (LangChain's
+// create_agent): a model node and one durable task per tool call, with
+// middleware hooks compiled into graph nodes and wrappers.
+//
+//	a, err := agentkit.New(m,
+//		agentkit.WithSystemPrompt("You are helpful."),
+//		agentkit.WithTools(weather),
+//		agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send_email": {}})))
+//	res, err := a.Invoke(ctx, "thread-1", agentkit.Prompt("What's the weather in Oslo?"))
+//	fmt.Println(res.Text())
+//
+// Every tool call is its own kernel task: a crash or an approval pause
+// never re-runs a call that already finished.
+package agentkit
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"reflect"
+	"strings"
+	"time"
+
+	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/tool"
+)
+
+// StructuredResponse holds the validated structured answer (WithOutput).
+var StructuredResponse = kernel.NewChannel[json.RawMessage]("structured_response")
+
+// toolCallArg is the private overlay of one tool task.
+var toolCallArg = kernel.NewChannel[ToolUse]("tool_call")
+
+// Option configures New.
+type Option func(*config) error
+
+type config struct {
+	name     string
+	system   string
+	tools    []tool.Tool
+	mws      []Middleware
+	saver    checkpoint.Saver
+	workdir  string
+	sandbox  *sandbox.Spec
+	limit    int
+	output   *outputSpec
+	channels []kernel.ChannelDef
+}
+
+type outputSpec struct {
+	tool   string
+	schema json.RawMessage
+}
+
+// WithName names the agent (tool calls see it as Call.Agent).
+func WithName(name string) Option { return func(c *config) error { c.name = name; return nil } }
+
+// WithSystemPrompt sets the base system prompt.
+func WithSystemPrompt(p string) Option { return func(c *config) error { c.system = p; return nil } }
+
+// WithTools adds tools.
+func WithTools(ts ...tool.Tool) Option {
+	return func(c *config) error { c.tools = append(c.tools, ts...); return nil }
+}
+
+// WithMiddleware appends middleware (order matters: see Middleware).
+func WithMiddleware(ms ...Middleware) Option {
+	return func(c *config) error { c.mws = append(c.mws, ms...); return nil }
+}
+
+// WithCheckpointer persists threads (default: in-process memory).
+func WithCheckpointer(s checkpoint.Saver) Option {
+	return func(c *config) error { c.saver = s; return nil }
+}
+
+// WithWorkdir is the working directory tools run in (coding tools).
+func WithWorkdir(dir string) Option { return func(c *config) error { c.workdir = dir; return nil } }
+
+// WithSandbox runs exec tools in this sandbox.
+func WithSandbox(s sandbox.Spec) Option { return func(c *config) error { c.sandbox = &s; return nil } }
+
+// WithMaxSteps bounds the graph steps of one Invoke (default 200).
+func WithMaxSteps(n int) Option { return func(c *config) error { c.limit = n; return nil } }
+
+// WithChannels declares extra state channels (custom state schema).
+func WithChannels(chs ...kernel.ChannelDef) Option {
+	return func(c *config) error { c.channels = append(c.channels, chs...); return nil }
+}
+
+// WithResponseSchema asks for a structured answer matching a JSON schema:
+// the model gets a `respond` tool whose input is the answer.
+func WithResponseSchema(schemaJSON json.RawMessage) Option {
+	return func(c *config) error {
+		if !json.Valid(schemaJSON) {
+			return errors.New("agentkit: response schema is not valid JSON")
+		}
+		c.output = &outputSpec{tool: "respond", schema: schemaJSON}
+		return nil
+	}
+}
+
+// WithOutput asks for a structured answer of type T (schema derived from
+// T's json/desc/enum tags); read it with Output[T].
+func WithOutput[T any]() Option {
+	return WithResponseSchema(tool.SchemaOf(reflect.New(reflect.TypeFor[T]()).Elem().Interface()))
+}
+
+// Agent is a compiled agent.
+type Agent struct {
+	cfg       config
+	model     model.Model
+	tools     []tool.Tool
+	byName    map[string]tool.Tool
+	r         *kernel.Runnable
+	wrapModel []WrapModelCallHook
+	wrapTool  []WrapToolCallHook
+	prompts   []PromptProvider
+	loopEntry string
+	exit      string
+}
+
+// New compiles an agent around m.
+func New(m model.Model, opts ...Option) (*Agent, error) {
+	if m == nil {
+		return nil, errors.New("agentkit: nil model")
+	}
+	a := &Agent{model: m, byName: map[string]tool.Tool{}}
+	a.cfg.limit = 200
+	for _, o := range opts {
+		if err := o(&a.cfg); err != nil {
+			return nil, err
+		}
+	}
+	if a.cfg.name == "" {
+		a.cfg.name = "agent"
+	}
+	addTool := func(t tool.Tool) error {
+		name := t.Spec().Name
+		if a.byName[name] != nil {
+			return fmt.Errorf("agentkit: tool %q registered twice", name)
+		}
+		a.byName[name] = t
+		a.tools = append(a.tools, t)
+		return nil
+	}
+	for _, t := range a.cfg.tools {
+		if err := addTool(t); err != nil {
+			return nil, err
+		}
+	}
+	channels := []kernel.ChannelDef{Messages, StructuredResponse, toolCallArg}
+	channels = append(channels, a.cfg.channels...)
+	seen := map[string]bool{}
+	for _, mw := range a.cfg.mws {
+		if mw == nil || mw.Name() == "" || seen[mw.Name()] {
+			return nil, fmt.Errorf("agentkit: middleware %v is unnamed or added twice", mw)
+		}
+		seen[mw.Name()] = true
+		took := false
+		if tp, ok := mw.(ToolProvider); ok {
+			took = true
+			for _, t := range tp.Tools() {
+				if err := addTool(t); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if cp, ok := mw.(ChannelProvider); ok {
+			took = true
+			channels = append(channels, cp.Channels()...)
+		}
+		if w, ok := mw.(WrapModelCallHook); ok {
+			took = true
+			a.wrapModel = append(a.wrapModel, w)
+		}
+		if w, ok := mw.(WrapToolCallHook); ok {
+			took = true
+			a.wrapTool = append(a.wrapTool, w)
+		}
+		if p, ok := mw.(PromptProvider); ok {
+			took = true
+			a.prompts = append(a.prompts, p)
+		}
+		for _, hook := range []bool{is[BeforeAgentHook](mw), is[BeforeModelHook](mw), is[AfterModelHook](mw), is[AfterAgentHook](mw)} {
+			took = took || hook
+		}
+		if !took {
+			return nil, fmt.Errorf("agentkit: middleware %q implements no hook (check the method signatures)", mw.Name())
+		}
+	}
+	if a.cfg.output != nil {
+		if err := addTool(a.respondTool()); err != nil {
+			return nil, err
+		}
+	}
+	g, err := a.build(kernel.New(channels...))
+	if err != nil {
+		return nil, err
+	}
+	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit)}
+	if a.cfg.saver != nil {
+		copts = append(copts, kernel.WithCheckpointer(a.cfg.saver))
+	}
+	if a.r, err = g.Compile(copts...); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+func is[T any](v any) bool { _, ok := v.(T); return ok }
+
+// hooksOf lists the middleware implementing hook interface T, in order.
+func hooksOf[T any](mws []Middleware) (names []string, hooks []T) {
+	for _, mw := range mws {
+		if h, ok := mw.(T); ok {
+			names, hooks = append(names, mw.Name()), append(hooks, h)
+		}
+	}
+	return names, hooks
+}
+
+func reversed[T any](xs []T) []T {
+	out := make([]T, len(xs))
+	for i, x := range xs {
+		out[len(xs)-1-i] = x
+	}
+	return out
+}
+
+// build wires START → before_agent… → [before_model… → model →
+// after_model (reversed)… → tools per call ↺] → after_agent (reversed)… → END.
+func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
+	baNames, ba := hooksOf[BeforeAgentHook](a.cfg.mws)
+	bmNames, bm := hooksOf[BeforeModelHook](a.cfg.mws)
+	amNames, am := hooksOf[AfterModelHook](a.cfg.mws)
+	aaNames, aa := hooksOf[AfterAgentHook](a.cfg.mws)
+	amNames, am = reversed(amNames), reversed(am)
+	aaNames, aa = reversed(aaNames), reversed(aa)
+
+	node := func(mw, hook string) string { return mw + "." + hook }
+	a.loopEntry = "model"
+	if len(bm) > 0 {
+		a.loopEntry = node(bmNames[0], "before_model")
+	}
+	a.exit = kernel.END
+	if len(aa) > 0 {
+		a.exit = node(aaNames[0], "after_agent")
+	}
+
+	chain := func(names []string, hook string, fns []func(context.Context, *Context) error, then string) string {
+		first := then
+		for i := len(fns) - 1; i >= 0; i-- {
+			n := node(names[i], hook)
+			g.AddNode(n, a.hookNode(fns[i]))
+			g.AddEdge(n, first)
+			first = n
+		}
+		return first
+	}
+	fnsOf := func(n int, f func(int) func(context.Context, *Context) error) []func(context.Context, *Context) error {
+		out := make([]func(context.Context, *Context) error, n)
+		for i := range out {
+			out[i] = f(i)
+		}
+		return out
+	}
+
+	start := chain(baNames, "before_agent", fnsOf(len(ba), func(i int) func(context.Context, *Context) error { return ba[i].BeforeAgent }), a.loopEntry)
+	g.AddEdge(kernel.START, start)
+	chain(bmNames, "before_model", fnsOf(len(bm), func(i int) func(context.Context, *Context) error { return bm[i].BeforeModel }), "model")
+	g.AddNode("model", a.modelNode)
+
+	// after_model hooks run in reverse order; the last one routes.
+	last := "model"
+	for i := range am {
+		n := node(amNames[i], "after_model")
+		g.AddNode(n, a.hookNode(am[i].AfterModel))
+		g.AddEdge(last, n)
+		last = n
+	}
+	g.AddSendEdges(last, a.route)
+	g.AddNode("tools", a.toolNode)
+	g.AddEdge("tools", a.loopEntry)
+
+	prev := ""
+	for i := range aa {
+		n := node(aaNames[i], "after_agent")
+		g.AddNode(n, a.hookNode(aa[i].AfterAgent))
+		if prev != "" {
+			g.AddEdge(prev, n)
+		}
+		prev = n
+	}
+	return g, nil
+}
+
+// route sends every pending tool call to its own tools task, else exits.
+func (a *Agent) route(s kernel.State) []kernel.Send {
+	if sends := a.toolSends(s); len(sends) > 0 {
+		return sends
+	}
+	if a.exit == kernel.END {
+		return nil
+	}
+	return []kernel.Send{{Node: a.exit}}
+}
+
+func (a *Agent) toolSends(s kernel.State) []kernel.Send {
+	var out []kernel.Send
+	for _, u := range PendingToolUses(Messages.Get(s)) {
+		out = append(out, kernel.Send{Node: "tools", Update: []kernel.Write{toolCallArg.Set(u)}})
+	}
+	return out
+}
+
+func (a *Agent) hookNode(fn func(context.Context, *Context) error) kernel.Node {
+	return func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+		info, _ := kernel.Info(ctx)
+		c := &Context{State: s, Thread: info.ThreadID}
+		if err := fn(ctx, c); err != nil {
+			return nil, err
+		}
+		cmd := kernel.Update(c.writes...)
+		switch c.jump {
+		case "":
+		case JumpEnd:
+			cmd.Goto = []string{a.exit}
+		case JumpModel:
+			cmd.Goto = []string{a.loopEntry}
+		case JumpTools:
+			cmd.Send = a.toolSends(s)
+			if len(cmd.Send) == 0 {
+				cmd.Goto = []string{a.loopEntry}
+			}
+		default:
+			return nil, fmt.Errorf("agentkit: unknown jump %q", c.jump)
+		}
+		return cmd, nil
+	}
+}
+
+func (a *Agent) systemPrompt(s kernel.State) string {
+	parts := []string{a.cfg.system}
+	for _, p := range a.prompts {
+		parts = append(parts, p.SystemPrompt(s))
+	}
+	if a.cfg.output != nil {
+		parts = append(parts, "When you have the final answer, call the `"+a.cfg.output.tool+"` tool with it (and nothing else in that turn).")
+	}
+	var out []string
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
+func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+	req := &ModelRequest{Model: a.model, System: a.systemPrompt(s), Messages: Messages.Get(s), Tools: a.tools, State: s}
+	handler := a.callModel
+	for _, w := range reversed(a.wrapModel) {
+		next := handler
+		handler = func(ctx context.Context, r *ModelRequest) (*ModelResponse, error) {
+			return w.WrapModelCall(ctx, r, next)
+		}
+	}
+	resp, err := handler(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if resp == nil || resp.Message == nil {
+		return nil, errors.New("agentkit: model call returned no message")
+	}
+	msg := normalizeReply(*resp.Message)
+	return kernel.Update(append([]kernel.Write{Messages.Set([]schema.Message{msg})}, resp.Writes...)...), nil
+}
+
+func normalizeReply(m schema.Message) schema.Message {
+	if m.ID == "" {
+		m.ID = id.New("msg")
+	}
+	m.Role = schema.RoleAssistant
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = time.Now().UTC()
+	}
+	seen := map[string]bool{}
+	m.Content = append([]schema.Block(nil), m.Content...)
+	for i, b := range m.Content {
+		if b.Type != schema.BlockToolUse {
+			continue
+		}
+		if b.ToolCallID == "" || seen[b.ToolCallID] {
+			m.Content[i].ToolCallID = id.New("call")
+		}
+		if len(b.Input) == 0 {
+			m.Content[i].Input = json.RawMessage(`{}`)
+		}
+		seen[m.Content[i].ToolCallID] = true
+	}
+	return m
+}
+
+// delta is the custom stream payload of model deltas.
+type delta struct {
+	Agent string `json:"agent_delta"`
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+}
+
+func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse, error) {
+	req := &model.Request{System: r.System, Messages: closeDangling(r.Messages), ToolChoice: r.ToolChoice, ResponseFormat: r.ResponseFormat}
+	for _, t := range r.Tools {
+		sp := t.Spec()
+		req.Tools = append(req.Tools, model.ToolDef{Name: sp.Name, Description: sp.Description, InputSchema: sp.InputSchema})
+	}
+	st, err := r.Model.Stream(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := model.Collect(st, func(ev model.StreamEvent) {
+		switch ev.Type {
+		case model.EventTextDelta, model.EventThinkingDelta:
+			kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: ev.Type, Text: ev.Delta})
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &ModelResponse{Message: msg}, nil
+}
+
+func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+	u := toolCallArg.Get(s)
+	call := &ToolCall{ID: u.ID, Name: u.Name, Input: u.Input, Tool: a.byName[u.Name], State: s}
+	tc := &toolCtx{state: s}
+	ctx = context.WithValue(ctx, toolCtxKey{}, tc)
+	handler := a.execTool
+	for _, w := range reversed(a.wrapTool) {
+		next := handler
+		handler = func(ctx context.Context, c *ToolCall) (tool.Result, error) { return w.WrapToolCall(ctx, c, next) }
+	}
+	res, err := handler(ctx, call)
+	if err != nil {
+		if kernel.IsInterrupt(err) {
+			return nil, err
+		}
+		res = tool.TextResult("error: "+err.Error(), true)
+	}
+	msg := schema.Message{ID: id.New("msg"), Role: schema.RoleUser, CreatedAt: time.Now().UTC(), Content: []schema.Block{{
+		Type: schema.BlockToolResult, ToolCallID: u.ID, ToolName: u.Name, IsError: res.IsError, Content: res.Content}}}
+	cmd := kernel.Update(append([]kernel.Write{Messages.Set([]schema.Message{msg})}, tc.writes...)...)
+	if tc.end {
+		cmd.Goto = []string{a.exit}
+	}
+	return cmd, nil
+}
+
+func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) {
+	if c.Tool == nil {
+		return tool.TextResult(fmt.Sprintf("unknown tool %q", c.Name), true), nil
+	}
+	spec := c.Tool.Spec()
+	if err := tool.Validate(spec, c.Input); err != nil {
+		return tool.TextResult("invalid arguments: "+err.Error(), true), nil
+	}
+	info, _ := kernel.Info(ctx)
+	call := tool.Call{RunID: info.ThreadID, TaskID: info.ThreadID, Agent: a.cfg.name, CallID: c.ID, AttemptID: fmt.Sprintf("%s#%d", c.ID, info.Attempt),
+		IdempotencyKey: info.ThreadID + "/" + c.ID, Input: c.Input, Workdir: a.cfg.workdir, Sandbox: a.cfg.sandbox,
+		Emit: func(typ string, data any) {
+			kernel.Emit(ctx, map[string]any{"tool_event": typ, "call_id": c.ID, "data": data})
+		},
+		Custom: func(name string, v any) {
+			kernel.Emit(ctx, map[string]any{"tool_event": name, "call_id": c.ID, "data": v})
+		}}
+	if spec.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, spec.Timeout)
+		defer cancel()
+	}
+	return c.Tool.Execute(ctx, call)
+}
+
+func (a *Agent) respondTool() tool.Tool {
+	o := a.cfg.output
+	return tool.Func(tool.Spec{Name: o.tool, Version: "1", Effect: tool.EffectReadOnly, InputSchema: o.schema,
+		Description: "Return the final structured answer. Call it once, alone, when the task is done."},
+		func(ctx context.Context, c tool.Call) (tool.Result, error) {
+			ToolWrites(ctx, StructuredResponse.Set(c.Input))
+			ToolEnd(ctx)
+			return tool.TextResult("answer recorded", false), nil
+		})
+}
+
+// Input starts or resumes a thread.
+type Input = *kernel.Input
+
+// Prompt is new user input.
+func Prompt(text string) Input { return kernel.Values(Messages.Set([]schema.Message{UserText(text)})) }
+
+// UserMessages is new input of whole messages (images, documents).
+func UserMessages(msgs ...schema.Message) Input { return kernel.Values(Messages.Set(msgs)) }
+
+// Resume answers the thread's single pending interrupt.
+func Resume(v any) Input { return kernel.Resume(v) }
+
+// Continue resumes a thread after a crash or a static pause.
+func Continue() Input { return nil }
+
+// Result is the outcome of one Invoke.
+type Result struct {
+	Thread     string
+	Messages   []schema.Message
+	Interrupts []kernel.PendingInterrupt
+	State      kernel.State
+}
+
+// Text is the last assistant message's text.
+func (r *Result) Text() string {
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		if r.Messages[i].Role == schema.RoleAssistant {
+			return TextOf(r.Messages[i])
+		}
+	}
+	return ""
+}
+
+// Interrupted reports whether the thread waits for a human.
+func (r *Result) Interrupted() bool { return len(r.Interrupts) > 0 }
+
+// ErrNoOutput reports a run that ended without a structured answer.
+var ErrNoOutput = errors.New("agentkit: the agent gave no structured answer")
+
+// Output decodes the structured answer (WithOutput / WithResponseSchema).
+func Output[T any](r *Result) (T, error) {
+	var out T
+	raw, ok := StructuredResponse.Lookup(r.State)
+	if !ok || len(raw) == 0 {
+		return out, ErrNoOutput
+	}
+	return out, json.Unmarshal(raw, &out)
+}
+
+// Invoke runs the thread ("" = a new one) to its end or next interrupt.
+func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, error) {
+	if thread == "" {
+		thread = id.New("thread")
+	}
+	res, err := a.r.Invoke(ctx, kernel.Thread(thread), in)
+	return a.result(thread, res), err
+}
+
+// Run is Invoke on a new thread returning the answer text.
+func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
+	res, err := a.Invoke(ctx, "", Prompt(prompt))
+	if err != nil {
+		return "", err
+	}
+	if res.Interrupted() {
+		return "", fmt.Errorf("agentkit: run paused for approval on thread %s", res.Thread)
+	}
+	return res.Text(), nil
+}
+
+func (a *Agent) result(thread string, res *kernel.Result) *Result {
+	if res == nil {
+		return &Result{Thread: thread}
+	}
+	return &Result{Thread: thread, Messages: Messages.Get(res.State), Interrupts: res.Interrupts, State: res.State}
+}
+
+// EventKind classifies agent stream events.
+type EventKind string
+
+const (
+	// EventText / EventThinking carry model output deltas.
+	EventText     EventKind = "text"
+	EventThinking EventKind = "thinking"
+	// EventMessage carries a finished assistant reply or a tool result.
+	EventMessage EventKind = "message"
+	// EventInterrupt carries the pauses waiting for a human.
+	EventInterrupt EventKind = "interrupt"
+	// EventCustom carries tool and middleware events.
+	EventCustom EventKind = "custom"
+)
+
+// Event is one agent stream item.
+type Event struct {
+	Kind       EventKind
+	Node       string
+	Text       string
+	Message    *schema.Message
+	Interrupts []kernel.PendingInterrupt
+	Custom     json.RawMessage
+}
+
+// Stream runs the thread as an iterator of events:
+//
+//	for ev, err := range a.Stream(ctx, thread, agentkit.Prompt("hi")) {
+//		if ev.Kind == agentkit.EventText { fmt.Print(ev.Text) }
+//	}
+func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		for ev, err := range a.r.Events(ctx, kernel.Thread(thread), in) {
+			if err != nil {
+				yield(Event{}, err)
+				return
+			}
+			for _, out := range convert(ev) {
+				if !yield(out, nil) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func convert(ev kernel.Event) []Event {
+	switch ev.Kind {
+	case kernel.EventCustom:
+		var d delta
+		if json.Unmarshal(ev.Value, &d) == nil && d.Agent != "" {
+			k := EventText
+			if d.Kind == model.EventThinkingDelta {
+				k = EventThinking
+			}
+			return []Event{{Kind: k, Node: ev.Node, Text: d.Text}}
+		}
+		return []Event{{Kind: EventCustom, Node: ev.Node, Custom: ev.Value}}
+	case kernel.EventUpdates:
+		var out []Event
+		for _, w := range ev.Writes {
+			if w.Channel != Messages.Name() {
+				continue
+			}
+			var msgs []schema.Message
+			if json.Unmarshal(w.Value, &msgs) == nil {
+				for i := range msgs {
+					out = append(out, Event{Kind: EventMessage, Node: ev.Node, Message: &msgs[i]})
+				}
+			}
+		}
+		return out
+	case kernel.EventInterrupt:
+		return []Event{{Kind: EventInterrupt, Interrupts: ev.Interrupts}}
+	}
+	return nil
+}
+
+// State returns the thread's latest snapshot.
+func (a *Agent) State(ctx context.Context, thread string) (*kernel.Snapshot, error) {
+	return a.r.GetState(ctx, kernel.Thread(thread))
+}
+
+// Graph exposes the compiled kernel graph (history, time travel,
+// UpdateState).
+func (a *Agent) Graph() *kernel.Runnable { return a.r }
+
+// Name is the agent's name.
+func (a *Agent) Name() string { return a.cfg.name }

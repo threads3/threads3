@@ -1,0 +1,213 @@
+package deep_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/deep"
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/tool"
+)
+
+var ctx = context.Background()
+
+func text(s string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
+}
+
+func call(id, name, input string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+}
+
+func toolText(r *agentkit.Result, callID string) string {
+	for _, m := range r.Messages {
+		for _, b := range m.Content {
+			if b.Type == schema.BlockToolResult && b.ToolCallID == callID {
+				return agentkit.TextOf(schema.Message{Content: b.Content})
+			}
+		}
+	}
+	return ""
+}
+
+func TestStateFilesAndTodos(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t", "todo_write", `{"todos":[{"content":"write notes","status":"in_progress"}]}`),
+		call("w", "write_file", `{"path":"notes/a.md","content":"hello\nworld\n"}`),
+		call("r", "read_file", `{"path":"/notes/a.md"}`),
+		text("saved"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("take notes"))
+	if err != nil || res.Text() != "saved" {
+		t.Fatalf("%q %v", res.Text(), err)
+	}
+	if files := deep.Files.Get(res.State); files["/notes/a.md"] != "hello\nworld\n" {
+		t.Fatalf("files = %v", files)
+	}
+	if !strings.Contains(toolText(res, "r"), "world") {
+		t.Fatalf("read = %q", toolText(res, "r"))
+	}
+	if todos := deep.Todos.Get(res.State); len(todos) != 1 || todos[0].Status != "in_progress" {
+		t.Fatalf("todos = %v", todos)
+	}
+	sys := m.Requests()[3].System
+	for _, want := range []string{"## Planning", "## Files", "write notes"} {
+		if !strings.Contains(sys, want) {
+			t.Errorf("system prompt lacks %q", want)
+		}
+	}
+	// Files are private to the thread.
+	m2 := fake.New(fake.Config{Steps: []fake.Step{call("r", "read_file", `{"path":"/notes/a.md"}`), text("x")}})
+	b, _ := deep.New(m2, deep.InMemory(), deep.WithoutGeneralPurpose())
+	res, _ = b.Invoke(ctx, "other", agentkit.Prompt("read"))
+	if !strings.Contains(toolText(res, "r"), "not") && !strings.Contains(toolText(res, "r"), "exist") {
+		t.Fatalf("other thread read: %q", toolText(res, "r"))
+	}
+}
+
+func TestSubAgentWithNestedApproval(t *testing.T) {
+	var sent atomic.Int32
+	send := tool.Func(tool.Spec{Name: "send_email", Version: "1", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			sent.Add(1)
+			return tool.TextResult("sent", false), nil
+		})
+	// One scripted model serves the parent and the child in call order.
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("p1", "task", `{"description":"email the team","subagent_type":"general-purpose"}`),
+		call("c1", "send_email", `{"to":"team"}`),
+		text("child: email sent"),
+		text("parent: all done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithTools(send), deep.WithInterruptOn("send_email"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("tell the team"))
+	if err != nil || !res.Interrupted() {
+		t.Fatalf("%+v %v", res, err)
+	}
+	reqs := agentkit.Requests(res)
+	if len(reqs) != 1 {
+		t.Fatalf("requests = %v", reqs)
+	}
+	for _, r := range reqs {
+		if r.Agent != deep.GeneralPurpose || len(r.Nested) != 1 {
+			t.Fatalf("request = %+v", r)
+		}
+	}
+	res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res))
+	if err != nil || res.Text() != "parent: all done" || sent.Load() != 1 {
+		t.Fatalf("%q %v sent=%d", res.Text(), err, sent.Load())
+	}
+	if got := toolText(res, "p1"); got != "child: email sent" {
+		t.Fatalf("task result = %q", got)
+	}
+}
+
+func TestFilesystemBackendStaysInRoot(t *testing.T) {
+	root, outside := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s3cret"), 0o644)
+	os.Symlink(outside, filepath.Join(root, "link"))
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"path":"/out/report.md","content":"done"}`),
+		call("x", "read_file", `{"path":"/link/secret.txt"}`),
+		call("y", "read_file", `{"path":"/../secret.txt"}`),
+		text("ok"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "out", "report.md")); string(b) != "done" {
+		t.Fatalf("written = %q", b)
+	}
+	for _, id := range []string{"x", "y"} {
+		if strings.Contains(toolText(res, id), "s3cret") {
+			t.Fatalf("%s escaped the root: %q", id, toolText(res, id))
+		}
+	}
+}
+
+func TestDefaultSQLiteSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{text("first"), text("second")}})
+	a, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("one")); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	if _, err := os.Stat(filepath.Join(dir, "deep.db")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	res, err := b.Invoke(ctx, "t", agentkit.Prompt("two"))
+	if err != nil || len(res.Messages) != 4 || res.Text() != "second" {
+		t.Fatalf("%d messages, %q, %v", len(res.Messages), res.Text(), err)
+	}
+}
+
+func TestSummarizationFoldsHistory(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("a1"), text("SUMMARY"), text("a2")}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithSummarization(deep.SummarizationConfig{TriggerTokens: 1, KeepMessages: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Turn 1 is too short to fold; turn 2 folds [q1, a1] into a summary.
+	a.Invoke(ctx, "t", agentkit.Prompt("q1"))
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("q2"))
+	if err != nil || res.Text() != "a2" {
+		t.Fatalf("%q %v", res.Text(), err)
+	}
+	if len(res.Messages) != 3 || !strings.Contains(agentkit.TextOf(res.Messages[0]), "SUMMARY") {
+		for _, msg := range res.Messages {
+			t.Log(msg.Role, agentkit.TextOf(msg))
+		}
+		t.Fatalf("history not folded: %d messages", len(res.Messages))
+	}
+}
+
+func TestReplaceBuiltinByName(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("x")}})
+	replacement := agentkit.DynamicPrompt(deep.NameTodoList, func(kernel.State) string { return "CUSTOM PLAN" })
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithMiddleware(replacement))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Invoke(ctx, "", agentkit.Prompt("x"))
+	req := m.Requests()[0]
+	if strings.Contains(req.System, "## Planning") || !strings.Contains(req.System, "CUSTOM PLAN") {
+		t.Fatalf("system = %q", req.System)
+	}
+	for _, td := range req.Tools {
+		if td.Name == "todo_write" {
+			t.Fatal("replaced middleware's tool still offered")
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -153,6 +154,33 @@ type interruptRec struct {
 func (r *Runnable) Invoke(ctx context.Context, cfg Config, in *Input) (*Result, error) {
 	return r.Stream(ctx, cfg, in, nil)
 }
+
+// Events streams a run as a range-over-func iterator:
+//
+//	for ev, err := range r.Events(ctx, cfg, in) {
+//		if err != nil { ... }      // the run failed (last item)
+//	}
+//
+// Breaking out of the loop stops the run after its running tasks end.
+// The final Result is the iterator's last EventValues / EventInterrupt
+// item; use Stream when you need it directly.
+func (r *Runnable) Events(ctx context.Context, cfg Config, in *Input) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		stopped := false
+		_, err := r.Stream(ctx, cfg, in, func(ev Event) error {
+			if !yield(ev, nil) {
+				stopped = true
+				return errStopped
+			}
+			return nil
+		})
+		if err != nil && !stopped {
+			yield(Event{}, err)
+		}
+	}
+}
+
+var errStopped = errors.New("kernel: stream stopped by the consumer")
 
 // Stream is Invoke reporting events to fn (nil = none). An fn error stops
 // the run after the running tasks end; their outcomes stay recorded.

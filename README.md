@@ -4,6 +4,36 @@
 子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
 `08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
 
+## 快速上手：三层 API（对标 Deep Agents / LangChain / LangGraph）
+
+| 层 | 包 | 对标 | 一句话 |
+|---|---|---|---|
+| L3 | `deep` | `create_deep_agent` | 一次调用得到带规划、文件、子 Agent、摘要、技能、记忆、审批的 Agent，线程默认存 SQLite |
+| L2 | `agentkit` | `create_agent` | 模型节点 + 每个工具调用一个持久任务；中间件钩子（before/after/wrap）编译为图节点 |
+| L1 | `kernel` | `StateGraph` / Pregel | 带 reducer 的状态通道、Command/Send、checkpoint、Interrupt/Resume、时间旅行 |
+
+```go
+a, err := deep.Open("anthropic:claude-sonnet-4-5", // 或 "openai:gpt-5"、"openrouter:…"；密钥只读环境变量
+	deep.WithTools(search),
+	deep.WithSubAgents(deep.SubAgent{Name: "critic", Description: "审稿"}),
+	deep.WithInterruptOn("send_email"))
+defer a.Close()
+
+for ev, err := range a.Stream(ctx, "thread-1", agentkit.Prompt("写一份调研报告")) { // range-over-func 流式
+	if ev.Kind == agentkit.EventText { fmt.Print(ev.Text) }
+}
+res, _ := a.Invoke(ctx, "thread-2", agentkit.Prompt("把报告发给团队"))
+if res.Interrupted() { // 待审批：一键批准（含子 Agent 的），或 agentkit.Decide 逐个 approve/edit/reject
+	res, _ = a.Invoke(ctx, "thread-2", agentkit.ApproveAll(res))
+}
+report, _ := agentkit.Output[Report](res) // 配合 deep.WithOutput[Report]() 的结构化答案
+```
+
+- 状态可以是普通 struct：`kernel.NewStateGraph[S]()`，字段用 `json` 命名、`reduce:"append|sum|merge"` 声明合并方式。
+- 中间件是“实现哪个接口就参与哪个钩子”：`BeforeModel(ctx, *Context)`、`WrapToolCall(ctx, call, next)`、`Tools()`、`SystemPrompt(state)`、`Channels()`；一次性的用 `agentkit.BeforeModel("name", fn)` 等函数式构造。同名中间件替换 `deep` 的内置项。
+- 文件后端：`deep.StateBackend()`（默认，随线程 checkpoint）、`deep.FilesystemBackend(dir)`（`os.Root`，路径不能逃出目录）、`deep.SharedBackend()`、`deep.CompositeBackend(def, map[prefix]Backend)`。
+- 示例：`cookbook/00-deep-agent`（入门）、`cookbook/29-kernel-graph`（struct 状态 + Send + 人工审批）。
+
 ## Structured output
 
 `Definition.Output` enforces a JSON-schema final answer: the engine injects a synthetic `final_answer` tool; a schema-valid call ends the run with `record.output` (canonical JSON), invalid input feeds the validation error back for a retry, a text-only turn is nudged once then `output_invalid`, and the wrap-up is restricted to that tool. `RunRecord.Output` persists in all stores; `run.finished` events and the API projection carry it. Behaviour is pinned by `runtime/structured_test.go`.
