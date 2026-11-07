@@ -138,6 +138,7 @@ The kernel also provides:
 - **Concurrency.** Tasks in a step run in parallel up to `WithMaxConcurrency`; the first failure cancels its siblings; `RetryPolicy` sets per-node retries.
 - **Side-effect safety.** `BeginEffect` marks a side effect that must never run twice. `OnCommit[store.Tx]` commits a node's domain writes in the same transaction as its outcome (with `storesaver`).
 - **Savers.** `checkpoint.NewMemory()`, `checkpoint/sqlite`, and `checkpoint/storesaver` (SQLite, PostgreSQL or MySQL through the framework store).
+- **One invocation per thread, across processes.** With `storesaver`, a thread holds a lease in the store, so several servers sharing one database never run the same thread at once; a holder that loses its lease cannot write. `WithMultitask` picks what a second invocation does: wait (`MultitaskEnqueue`, default) or fail with `ErrThreadBusy` (`MultitaskReject`). In LangGraph these "double texting" strategies come with the deployment server; here they are part of the library (`agentkit.WithMultitask`, `deep.WithMultitask`).
 
 ### Declarative workflows
 

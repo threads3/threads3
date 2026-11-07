@@ -98,8 +98,26 @@ type Committer interface {
 	PutRecordWith(ctx context.Context, threadID, checkpointID string, r Record, hooks []any) error
 }
 
-// ErrNotFound reports a missing thread or checkpoint.
-var ErrNotFound = errors.New("checkpoint: not found")
+// Locker is an optional Saver capability: a thread lock that holds across
+// every process sharing the saver's storage (without it the kernel
+// serializes a thread only within one Runnable). LockThread takes the
+// lock — waiting for it, or failing at once with ErrThreadBusy when wait
+// is false — and returns a context derived from ctx that is cancelled
+// (cause ErrLeaseLost) if the lock is lost, plus the unlock. A saver that
+// locks must refuse writes for a thread whose lock it lost.
+type Locker interface {
+	LockThread(ctx context.Context, threadID string, wait bool) (context.Context, func(), error)
+}
+
+var (
+	// ErrNotFound reports a missing thread or checkpoint.
+	ErrNotFound = errors.New("checkpoint: not found")
+	// ErrThreadBusy reports a thread another invocation is running.
+	ErrThreadBusy = errors.New("checkpoint: thread is busy")
+	// ErrLeaseLost reports a thread lock taken over while held (a lease
+	// that could not be renewed in time); the holder's writes are refused.
+	ErrLeaseLost = errors.New("checkpoint: thread lock lost")
+)
 
 // Memory is an in-process Saver (tests, ephemeral threads).
 type Memory struct {

@@ -67,7 +67,7 @@ type turnSaver struct {
 }
 
 func newTurnSaver(st store.Store) *turnSaver {
-	return &turnSaver{Memory: checkpoint.NewMemory(), st: storesaver.New(st, loopSaverScope)}
+	return &turnSaver{Memory: checkpoint.NewMemory(), st: storesaver.New(st, loopSaverScope, storesaver.WithoutLeases())}
 }
 
 func pendingCommit(cp *checkpoint.Checkpoint) bool {

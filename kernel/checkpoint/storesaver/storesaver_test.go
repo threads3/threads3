@@ -1,0 +1,181 @@
+package storesaver_test
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/threads3/framework/integrations/store/sqlite"
+	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/store"
+)
+
+var (
+	ctx = context.Background()
+	out = kernel.NewReducedChannel("out", kernel.Append[string])
+)
+
+func openStore(t *testing.T) store.Store {
+	t.Helper()
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	return st
+}
+
+// gate is a one-node graph whose first execution blocks until release.
+type gate struct {
+	started, release chan struct{}
+	runs, running    atomic.Int32
+	overlap          atomic.Bool
+}
+
+func newGate() *gate { return &gate{started: make(chan struct{}), release: make(chan struct{})} }
+
+func (g *gate) graph() *kernel.Graph {
+	return kernel.New(out).
+		AddNode("slow", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
+			if info, _ := kernel.Info(ctx); info.ThreadID != "th" {
+				return kernel.Update(out.Set([]string{"x"})), nil
+			}
+			if g.running.Add(1) > 1 {
+				g.overlap.Store(true)
+			}
+			defer g.running.Add(-1)
+			if g.runs.Add(1) == 1 {
+				close(g.started)
+				<-g.release
+			}
+			return kernel.Update(out.Set([]string{"x"})), nil
+		}).
+		AddEdge(kernel.START, "slow")
+}
+
+// process compiles the graph over its own saver — like another server
+// sharing the store: no in-process lock or lease state in common.
+func process(t *testing.T, g *gate, st store.Store, opts ...kernel.CompileOption) *kernel.Runnable {
+	t.Helper()
+	r, err := g.graph().Compile(append(opts, kernel.WithCheckpointer(storesaver.New(st, "s")))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// Two processes on one store never run a thread at the same time: reject
+// fails fast, enqueue waits for the holder.
+func TestThreadLockAcrossProcesses(t *testing.T) {
+	st := openStore(t)
+	g := newGate()
+	a := process(t, g, st)
+	first := make(chan error, 1)
+	go func() { _, err := a.Invoke(ctx, kernel.Thread("th"), kernel.Values()); first <- err }()
+	<-g.started
+
+	b := process(t, g, st, kernel.WithMultitask(kernel.MultitaskReject))
+	if _, err := b.Invoke(ctx, kernel.Thread("th"), kernel.Values()); !errors.Is(err, kernel.ErrThreadBusy) {
+		t.Fatalf("reject: %v, want ErrThreadBusy", err)
+	}
+	if _, err := b.Invoke(ctx, kernel.Thread("other"), kernel.Values()); err != nil {
+		t.Fatalf("another thread: %v", err)
+	}
+
+	c := process(t, g, st)
+	queued := make(chan error, 1)
+	go func() { _, err := c.Invoke(ctx, kernel.Thread("th"), kernel.Values()); queued <- err }()
+	select {
+	case err := <-queued:
+		t.Fatalf("enqueue ran while the thread was held: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(g.release)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-queued; err != nil {
+		t.Fatal(err)
+	}
+	if g.overlap.Load() {
+		t.Fatal("the thread ran in two processes at once")
+	}
+	res, err := c.GetState(ctx, kernel.Thread("th"))
+	if err != nil || len(out.Get(res.State)) != 2 {
+		t.Fatalf("state after both: %v %v", res, err)
+	}
+}
+
+// A holder whose lease was taken over (it stalled past the ttl) cannot
+// write to the thread any more.
+func TestLostLeaseRefusesWrites(t *testing.T) {
+	st := openStore(t)
+	g := newGate()
+	sv := storesaver.New(st, "s", storesaver.WithLeaseTTL(time.Hour))
+	r, err := g.graph().Compile(kernel.WithCheckpointer(sv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := r.Invoke(ctx, kernel.Thread("th"), kernel.Values()); done <- err }()
+	<-g.started
+	count := func() int {
+		var n int
+		if err := st.Transact(ctx, func(tx store.Tx) error {
+			cps, err := tx.Kernel().ListCheckpoints(ctx, "s", "th", 0)
+			n = len(cps)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := count()
+	// another process takes the lease over as if it had expired
+	if err := st.Transact(ctx, func(tx store.Tx) error {
+		ok, err := tx.Kernel().Lease(ctx, "s", "th", "thief", time.Now().Add(2*time.Hour), time.Hour)
+		if err == nil && !ok {
+			t.Error("takeover refused")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(g.release)
+	if err := <-done; !errors.Is(err, kernel.ErrLeaseLost) {
+		t.Fatalf("invoke: %v, want ErrLeaseLost", err)
+	}
+	if after := count(); after != before {
+		t.Fatalf("checkpoints written after the takeover: %d → %d", before, after)
+	}
+}
+
+// A lease that cannot be renewed (taken over between renewals) cancels the
+// holder's context with ErrLeaseLost.
+func TestRenewalNoticesTakeover(t *testing.T) {
+	st := openStore(t)
+	sv := storesaver.New(st, "s", storesaver.WithLeaseTTL(150*time.Millisecond))
+	lctx, unlock, err := sv.LockThread(ctx, "th", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if err := st.Transact(ctx, func(tx store.Tx) error {
+		_, err := tx.Kernel().Lease(ctx, "s", "th", "thief", time.Now().Add(time.Hour), time.Hour)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-lctx.Done():
+		if !errors.Is(context.Cause(lctx), kernel.ErrLeaseLost) {
+			t.Fatalf("cause = %v", context.Cause(lctx))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("takeover not noticed")
+	}
+}

@@ -104,3 +104,36 @@ func TestEventsBreakCancelsRunningTasks(t *testing.T) {
 		t.Fatalf("step should stay pending: %v", snap.Next)
 	}
 }
+
+// MultitaskReject refuses an Invoke on a thread that is running; the
+// default (enqueue) waits for it.
+func TestMultitaskRejectsBusyThread(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var runs atomic.Int32
+	g := kernel.New(log).
+		AddNode("slow", func(context.Context, kernel.State) (*kernel.Command, error) {
+			if runs.Add(1) == 1 {
+				close(started)
+				<-release
+			}
+			return kernel.Update(log.Set([]string{"x"})), nil
+		}).
+		AddEdge(kernel.START, "slow")
+	reject := must(t, g, kernel.WithMultitask(kernel.MultitaskReject))
+	done := make(chan error, 1)
+	go func() { _, err := reject.Invoke(ctx, kernel.Thread("t"), kernel.Values()); done <- err }()
+	<-started
+	if _, err := reject.Invoke(ctx, kernel.Thread("t"), kernel.Values()); !errors.Is(err, kernel.ErrThreadBusy) {
+		t.Fatalf("second invoke: %v, want ErrThreadBusy", err)
+	}
+	if _, err := reject.Invoke(ctx, kernel.Thread("other"), kernel.Values()); err != nil {
+		t.Fatalf("another thread: %v", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reject.Invoke(ctx, kernel.Thread("t"), kernel.Values()); err != nil {
+		t.Fatalf("after the first finished: %v", err)
+	}
+}

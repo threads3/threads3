@@ -3,6 +3,7 @@ package deep_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -263,5 +264,45 @@ func TestWithStoreKeepsThreadsInTheFrameworkStore(t *testing.T) {
 			t.Fatalf("round %d: %d messages %v", i, len(res.Messages), err)
 		}
 		a.Close()
+	}
+}
+
+// Agents sharing a store run a thread one at a time; with reject a second
+// Invoke on a running thread fails instead of waiting.
+func TestMultitaskRejectAcrossAgentsSharingAStore(t *testing.T) {
+	st, err := sqlitestore.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	started, release := make(chan struct{}), make(chan struct{})
+	wait := tool.Func(tool.Spec{Name: "wait", Version: "1", Effect: tool.EffectReadOnly, Description: "waits"},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			close(started)
+			<-release
+			return tool.TextResult("waited", false), nil
+		})
+	a, err := deep.New(fake.New(fake.Config{Steps: []fake.Step{call("c1", "wait", `{}`), text("done")}}),
+		deep.WithStore(st, "tenant"), deep.WithoutGeneralPurpose(), deep.WithTools(wait))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := deep.New(fake.New(fake.Config{Steps: []fake.Step{text("other")}}),
+		deep.WithStore(st, "tenant"), deep.WithoutGeneralPurpose(), deep.WithMultitask(kernel.MultitaskReject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); done <- err }()
+	<-started
+	if _, err := b.Invoke(ctx, "t", agentkit.Prompt("again")); !errors.Is(err, kernel.ErrThreadBusy) {
+		t.Fatalf("second agent: %v, want ErrThreadBusy", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if res, err := b.Invoke(ctx, "t", agentkit.Prompt("again")); err != nil || res.Text() != "other" {
+		t.Fatalf("after the first finished: %v", err)
 	}
 }

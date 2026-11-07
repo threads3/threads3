@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/threads3/framework/store"
 )
@@ -98,5 +99,29 @@ func (t kernelTx) DeleteThread(ctx context.Context, scope, threadID string) erro
 		return err
 	}
 	_, err := t.q.Exec(ctx, `DELETE FROM kernel_checkpoints WHERE scope=$1 AND thread_id=$2`, scope, threadID)
+	return err
+}
+
+func (t kernelTx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
+	tag, err := t.q.Exec(ctx,
+		`INSERT INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES ($1,$2,$3,$4)
+		 ON CONFLICT (scope, thread_id) DO UPDATE SET owner=EXCLUDED.owner, expires_ms=EXCLUDED.expires_ms
+		 WHERE kernel_leases.owner=EXCLUDED.owner OR kernel_leases.expires_ms<$5`,
+		scope, threadID, owner, now.Add(ttl).UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (t kernelTx) HoldsLease(ctx context.Context, scope, threadID, owner string) (bool, error) {
+	var n int
+	err := t.q.QueryRow(ctx,
+		`SELECT COUNT(*) FROM kernel_leases WHERE scope=$1 AND thread_id=$2 AND owner=$3`, scope, threadID, owner).Scan(&n)
+	return n > 0, err
+}
+
+func (t kernelTx) ReleaseLease(ctx context.Context, scope, threadID, owner string) error {
+	_, err := t.q.Exec(ctx, `DELETE FROM kernel_leases WHERE scope=$1 AND thread_id=$2 AND owner=$3`, scope, threadID, owner)
 	return err
 }
