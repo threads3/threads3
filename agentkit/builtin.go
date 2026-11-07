@@ -22,7 +22,17 @@ const (
 	Approve DecisionType = "approve"
 	Edit    DecisionType = "edit"
 	Reject  DecisionType = "reject"
+	// Applied / Rerun answer an outcome-unknown request (Kind
+	// KindOutcomeUnknown): the call took effect / run it again.
+	Applied DecisionType = "applied"
+	Rerun   DecisionType = "rerun"
 )
+
+// KindOutcomeUnknown marks a request for a side-effecting call that was
+// interrupted by a crash or cancellation mid-flight: nobody knows whether
+// it took effect. Answer it with Applied (optionally Message as a note) or
+// Rerun; ApproveAll leaves it pending.
+const KindOutcomeUnknown = "outcome_unknown"
 
 // Decision answers an ApprovalRequest (the resume value).
 type Decision struct {
@@ -40,6 +50,8 @@ type ApprovalRequest struct {
 	Args        json.RawMessage `json:"args"`
 	Description string          `json:"description,omitempty"`
 	Allowed     []DecisionType  `json:"allowed"`
+	// Kind is "" for an approval, KindOutcomeUnknown for a reconcile.
+	Kind string `json:"kind,omitempty"`
 	// Agent and Nested are set when a sub-agent's calls wait: Nested holds
 	// its pending requests by their interrupt IDs (Decide answers them).
 	Agent  string                     `json:"agent,omitempty"`
@@ -110,6 +122,16 @@ func Requests(r *Result) map[string]ApprovalRequest {
 	out := map[string]ApprovalRequest{}
 	for _, it := range r.Interrupts {
 		var req ApprovalRequest
+		if it.Unknown {
+			var v struct {
+				Effect ApprovalRequest `json:"effect"`
+			}
+			if json.Unmarshal(it.Value, &v) == nil && v.Effect.Tool != "" {
+				v.Effect.Kind = KindOutcomeUnknown
+				out[it.ID] = v.Effect
+			}
+			continue
+		}
 		if json.Unmarshal(it.Value, &req) == nil && (req.Tool != "" || req.Nested != nil) {
 			out[it.ID] = req
 		}
@@ -123,20 +145,37 @@ func Requests(r *Result) map[string]ApprovalRequest {
 func Decide(r *Result, decide func(ApprovalRequest) Decision) Input {
 	m := map[string]any{}
 	for id, req := range Requests(r) {
-		m[id] = answer(req, decide)
+		if v, ok := answer(req, decide); ok {
+			m[id] = v
+		}
 	}
 	return kernel.ResumeEach(m)
 }
 
-func answer(req ApprovalRequest, decide func(ApprovalRequest) Decision) any {
-	if req.Nested == nil {
-		return decide(req)
+// answer maps a Decision onto the resume value the request needs; an
+// outcome-unknown request only accepts Applied or Rerun (else it stays
+// pending).
+func answer(req ApprovalRequest, decide func(ApprovalRequest) Decision) (any, bool) {
+	if req.Nested != nil {
+		m := map[string]any{}
+		for id, n := range req.Nested {
+			if v, ok := answer(n, decide); ok {
+				m[id] = v
+			}
+		}
+		return m, len(m) > 0
 	}
-	m := map[string]any{}
-	for id, n := range req.Nested {
-		m[id] = answer(n, decide)
+	d := decide(req)
+	if req.Kind != KindOutcomeUnknown {
+		return d, true
 	}
-	return m
+	switch d.Type {
+	case Applied:
+		return kernel.Reconcile{Applied: true, Note: d.Message}, true
+	case Rerun:
+		return kernel.Reconcile{}, true
+	}
+	return nil, false
 }
 
 // ApproveAll answers every pending interrupt of r with Approve.

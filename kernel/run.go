@@ -82,6 +82,9 @@ type PendingInterrupt struct {
 	Value  json.RawMessage `json:"value,omitempty"`
 	// Static is set for WithInterruptBefore/After pauses (no value).
 	Static string `json:"static,omitempty"`
+	// Unknown is set when a task died inside BeginEffect: resume it with
+	// a Reconcile verdict.
+	Unknown bool `json:"unknown,omitempty"`
 }
 
 // Result is the outcome of Invoke / Stream.
@@ -326,10 +329,15 @@ type view struct {
 	static        *interruptRec
 	staticResumed bool
 	ran           []string
+	// open: a BeginEffect mark without outcome (effect info); reconcile:
+	// the verdict given since the last mark.
+	open      map[string]json.RawMessage
+	reconcile map[string]*Reconcile
 }
 
 func viewOf(recs []checkpoint.Record) view {
-	v := view{results: map[string]taskResult{}, interrupts: map[string][]interruptRec{}, resumes: map[string][]json.RawMessage{}}
+	v := view{results: map[string]taskResult{}, interrupts: map[string][]interruptRec{}, resumes: map[string][]json.RawMessage{},
+		open: map[string]json.RawMessage{}, reconcile: map[string]*Reconcile{}}
 	for _, rec := range recs {
 		switch rec.Kind {
 		case checkpoint.KindResult:
@@ -353,9 +361,29 @@ func viewOf(recs []checkpoint.Record) view {
 			} else {
 				v.resumes[rec.TaskID] = append(v.resumes[rec.TaskID], rec.Data)
 			}
+		case checkpoint.KindStarted:
+			v.open[rec.TaskID] = rec.Data
+			delete(v.reconcile, rec.TaskID)
+		case checkpoint.KindAbandoned:
+			delete(v.open, rec.TaskID)
+		case checkpoint.KindReconcile:
+			var r Reconcile
+			if json.Unmarshal(rec.Data, &r) == nil {
+				delete(v.open, rec.TaskID)
+				v.reconcile[rec.TaskID] = &r
+			}
 		}
 	}
 	return v
+}
+
+// unknown reports whether t's last attempt died inside a side effect.
+func (v view) unknown(t checkpoint.Task) bool {
+	if _, done := v.results[t.ID]; done {
+		return false
+	}
+	_, open := v.open[t.ID]
+	return open
 }
 
 // waiting reports whether task t waits for a resume value.
@@ -363,7 +391,7 @@ func (v view) waiting(t checkpoint.Task) bool {
 	if _, done := v.results[t.ID]; done {
 		return false
 	}
-	return len(v.interrupts[t.ID]) > len(v.resumes[t.ID])
+	return v.unknown(t) || len(v.interrupts[t.ID]) > len(v.resumes[t.ID])
 }
 
 func (v view) pendingInterrupts(cp *checkpoint.Checkpoint) bool {
@@ -384,6 +412,11 @@ func (v view) list(cp *checkpoint.Checkpoint) []PendingInterrupt {
 		out = append(out, PendingInterrupt{ID: cp.ID + "#" + v.static.When, Node: node, Static: v.static.When})
 	}
 	for _, t := range cp.Next {
+		if v.unknown(t) {
+			val, _ := json.Marshal(map[string]any{"outcome_unknown": true, "effect": v.open[t.ID]})
+			out = append(out, PendingInterrupt{ID: t.ID + "#unknown", Node: t.Node, TaskID: t.ID, Value: val, Unknown: true})
+			continue
+		}
 		if !v.waiting(t) {
 			continue
 		}
@@ -442,7 +475,15 @@ func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, i
 		default:
 			val = *in.resume
 		}
-		if err := r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: it.TaskID, Kind: checkpoint.KindResume, Data: val}); err != nil {
+		kind := checkpoint.KindResume
+		if it.Unknown {
+			var rc Reconcile
+			if err := json.Unmarshal(val, &rc); err != nil {
+				return fmt.Errorf("kernel: %s needs a Reconcile verdict: %w", it.ID, err)
+			}
+			kind = checkpoint.KindReconcile
+		}
+		if err := r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: it.TaskID, Kind: kind, Data: val}); err != nil {
 			return err
 		}
 	}
@@ -601,7 +642,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 		}
 	}
 	for _, t := range todo {
-		resumes := v.resumes[t.ID]
+		resumes, reconcile := v.resumes[t.ID], v.reconcile[t.ID]
 		wg.Go(func() {
 			if sem != nil {
 				select {
@@ -611,7 +652,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 					return
 				}
 			}
-			res, ir, err := r.runTask(ctx, cp, t, resumes, emit)
+			res, ir, err := r.runTask(ctx, cp, t, resumes, reconcile, emit)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -635,7 +676,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 	return firstErr
 }
 
-func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, resumes []json.RawMessage, emit func(Event)) (*taskResult, *interruptRec, error) {
+func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, resumes []json.RawMessage, reconcile *Reconcile, emit func(Event)) (*taskResult, *interruptRec, error) {
 	n := r.g.nodes[t.Node]
 	st := State{values: cp.Values}
 	if len(t.Writes) > 0 {
@@ -647,8 +688,20 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 		wait = 500 * time.Millisecond
 	}
 	for attempt := 1; ; attempt++ {
-		tc := &taskCtx{info: TaskInfo{ThreadID: cp.ThreadID, CheckpointID: cp.ID, TaskID: t.ID, Node: t.Node, Step: cp.Step, Attempt: attempt}, resumes: resumes, emit: emit}
+		tc := &taskCtx{info: TaskInfo{ThreadID: cp.ThreadID, CheckpointID: cp.ID, TaskID: t.ID, Node: t.Node, Step: cp.Step, Attempt: attempt},
+			resumes: resumes, emit: emit, reconcile: reconcile,
+			begin: func(info json.RawMessage) error {
+				return r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindStarted, Data: info})
+			}}
 		cmd, err := callNode(context.WithValue(ctx, taskCtxKey{}, tc), n.fn, st)
+		if err != nil && tc.began && ctx.Err() == nil {
+			// a known failure (or a pause) after BeginEffect: close the mark so
+			// the task may run again; a cancellation leaves it unknown
+			if cerr := r.saver.PutRecord(context.WithoutCancel(ctx), cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindAbandoned, Data: json.RawMessage(`null`)}); cerr != nil {
+				return nil, nil, cerr
+			}
+		}
+		reconcile = nil // a verdict applies to the first attempt only
 		if ie, ok := asInterrupt(err); ok {
 			rec := interruptRec{Index: ie.index, Value: ie.value}
 			return nil, &rec, r.putRec(context.WithoutCancel(ctx), cp, t.ID, checkpoint.KindInterrupt, rec)
