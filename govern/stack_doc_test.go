@@ -33,7 +33,7 @@ const allBuiltins = `{
 }`
 
 // TestReadmeDocumentsTheBuiltinStack pins the default-stack table of the
-// README (## 中间件) to the order, phases, hooks, fail modes and
+// docs/reference.zh-CN.md (## 中间件) to the order, phases, hooks, fail modes and
 // permissions the built-ins actually declare.
 func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
 	c, err := govern.Parse([]byte(allBuiltins))
@@ -66,14 +66,14 @@ func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
 		want = append(want, fmt.Sprintf("| %d | `%s` | %s | %s | %s |", e.Phase, e.Name, strings.Join(e.Hooks, ", "), fail, orDash(strings.Join(perms, ", "))))
 	}
 
-	raw, err := os.ReadFile("../README.md")
+	raw, err := os.ReadFile("../docs/reference.zh-CN.md")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, rest, ok := strings.Cut(string(raw), "<!-- builtin-stack:start -->")
 	block, _, ok2 := strings.Cut(rest, "<!-- builtin-stack:end -->")
 	if !ok || !ok2 {
-		t.Fatal("README.md: builtin-stack markers missing")
+		t.Fatal("docs/reference.zh-CN.md: builtin-stack markers missing")
 	}
 	var got []string
 	for _, line := range strings.Split(block, "\n") {
@@ -82,7 +82,7 @@ func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
 		}
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("README.md default-stack table is out of date; want rows:\n%s\n\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+		t.Fatalf("docs/reference.zh-CN.md default-stack table is out of date; want rows:\n%s\n\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
 	}
 }
 

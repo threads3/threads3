@@ -154,6 +154,10 @@ func main() {
 	args := fs.Args()
 	sbMode := parseSandbox(*sandboxFlag)
 
+	if len(args) > 0 && args[0] == "new" {
+		newCmd(args[1:])
+		return
+	}
 	if len(args) > 0 && args[0] == "serve" {
 		serveCmd(args[1:])
 		return
