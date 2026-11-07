@@ -193,7 +193,13 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		}
 		if cp, ok := mw.(ChannelProvider); ok {
 			took = true
-			channels = append(channels, cp.Channels()...)
+			// middleware may share a channel (one state, several hooks):
+			// declared once
+			for _, ch := range cp.Channels() {
+				if !slices.ContainsFunc(channels, func(c kernel.ChannelDef) bool { return c.Name() == ch.Name() }) {
+					channels = append(channels, ch)
+				}
+			}
 		}
 		if w, ok := mw.(WrapModelCallHook); ok && takes[WrapModelCallHook](mw, hookWrapModel) {
 			took = true
