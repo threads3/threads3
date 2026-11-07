@@ -1,0 +1,67 @@
+# CI for the standalone framework repository (GitHub only reads
+# .github/ at a repository root: inside the threads3 monorepo use
+# scripts/verify.sh instead).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: kernel turn loop sweep
+        run: go test -race -count=1 ./runtime/
+        env:
+          THREADS3_KERNEL_LOOP: "1"
+
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: go test -race -count=1 ./integrations/store/postgres/ ./runtime/
+        env:
+          THREADS3_PG_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=postgres sslmode=disable
+
+  mysql:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h127.0.0.1 -pci" --health-interval 2s --health-timeout 5s --health-retries 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+      - run: go test -race -count=1 ./integrations/store/mysql/ ./runtime/
+        env:
+          THREADS3_MYSQL_DSN: root:ci@tcp(127.0.0.1:3306)/

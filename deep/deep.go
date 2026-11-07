@@ -24,7 +24,9 @@ import (
 	"github.com/threads3/framework/integrations/model/provider"
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/sqlite"
+	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
 
@@ -133,6 +135,12 @@ func WithInterruptConfig(rules map[string]agentkit.InterruptConfig) Option {
 // WithCheckpointer stores threads in s instead of the default SQLite file.
 func WithCheckpointer(s checkpoint.Saver) Option {
 	return func(c *config) error { c.saver = s; return nil }
+}
+
+// WithStore keeps threads in a framework store (SQLite, PostgreSQL or
+// MySQL — e.g. postgres.Open) under scope, next to the runtime's tables.
+func WithStore(st store.Store, scope string) Option {
+	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
 }
 
 // WithStateDir puts the default SQLite store at dir/deep.db (default

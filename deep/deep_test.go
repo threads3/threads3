@@ -12,6 +12,7 @@ import (
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
+	sqlitestore "github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
@@ -242,5 +243,25 @@ func TestReplaceBuiltinByName(t *testing.T) {
 		if td.Name == "todo_write" {
 			t.Fatal("replaced middleware's tool still offered")
 		}
+	}
+}
+
+func TestWithStoreKeepsThreadsInTheFrameworkStore(t *testing.T) {
+	st, err := sqlitestore.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two")}})
+	for i, want := range []int{2, 4} {
+		a, err := deep.New(m, deep.WithStore(st, "tenant"), deep.WithoutGeneralPurpose())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := a.Invoke(ctx, "t", agentkit.Prompt("q"))
+		if err != nil || len(res.Messages) != want {
+			t.Fatalf("round %d: %d messages %v", i, len(res.Messages), err)
+		}
+		a.Close()
 	}
 }

@@ -52,6 +52,7 @@ a, err := deep.Open("openai:gpt-5",
 	deep.WithSkills("./skills"),
 	deep.WithInterruptOn("deploy"),
 	deep.WithBackend(deep.FilesystemBackend("./workspace")), // default: files live in the thread state
+	// deep.WithStore(pgStore, "tenant-a"),                 // threads in PostgreSQL instead of .threads3/deep.db
 )
 defer a.Close()
 
@@ -59,7 +60,7 @@ res, _ := a.Invoke(ctx, "release-42", agentkit.Prompt("Ship v1.4"))
 if res.Interrupted() { // deploy waits for a human (sub-agents' requests included)
 	res, _ = a.Invoke(ctx, "release-42", agentkit.ApproveAll(res))
 }
-fmt.Println(res.Text())
+fmt.Println(res.Text(), res.Usage().OutputTokens)
 ```
 
 Passing a middleware whose name matches a built-in replaces that built-in in place, the same rule as in Deep Agents. File backends: `StateBackend` (default, checkpointed with the thread), `FilesystemBackend(dir)` (confined to `dir`), `SharedBackend`, and `CompositeBackend(def, map[prefix]Backend)`.
@@ -165,7 +166,7 @@ The same module also ships an engine runtime and server for production deploymen
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
 | `runtime`, `server`, `govern`, `middleware`, `store` | Engine/host APIs used by the threads3 platform and app; changes follow their needs |
 
-Run `go test ./...` from this directory; storage backends also have `scripts/pgtest.sh` and `scripts/mysqltest.sh`.
+Run `go test ./...` from this directory; storage backends also have `scripts/pgtest.sh` and `scripts/mysqltest.sh`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks every change passes.
 
 ## License
 

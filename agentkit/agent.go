@@ -540,6 +540,10 @@ func UserMessages(msgs ...schema.Message) Input { return kernel.Values(Messages.
 // Resume answers the thread's single pending interrupt.
 func Resume(v any) Input { return kernel.Resume(v) }
 
+// ResumeEach answers several pending interrupts by their IDs (see
+// Requests / Decide for approvals).
+func ResumeEach(vs map[string]any) Input { return kernel.ResumeEach(vs) }
+
 // Continue resumes a thread after a crash or a static pause.
 func Continue() Input { return nil }
 
@@ -559,6 +563,27 @@ func (r *Result) Text() string {
 		}
 	}
 	return ""
+}
+
+// Usage sums the token usage of the thread's assistant replies (Known is
+// false when any reply's usage was not reported).
+func (r *Result) Usage() schema.Usage {
+	u := schema.Usage{Known: true}
+	for _, m := range r.Messages {
+		if m.Role != schema.RoleAssistant {
+			continue
+		}
+		if m.Usage == nil || !m.Usage.Known {
+			u.Known = false
+			continue
+		}
+		u.InputTokens += m.Usage.InputTokens
+		u.OutputTokens += m.Usage.OutputTokens
+		u.CacheReadTokens += m.Usage.CacheReadTokens
+		u.CacheWriteTokens += m.Usage.CacheWriteTokens
+		u.ReasoningTokens += m.Usage.ReasoningTokens
+	}
+	return u
 }
 
 // Interrupted reports whether the thread waits for a human.

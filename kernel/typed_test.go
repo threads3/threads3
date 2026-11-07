@@ -113,3 +113,22 @@ func TestEventsIterator(t *testing.T) {
 		t.Fatal("error not yielded")
 	}
 }
+
+type cents int32
+
+func TestSumAcceptsNamedNumbers(t *testing.T) {
+	total := kernel.NewReducedChannel("total", kernel.Sum[cents])
+	g := kernel.New(total).
+		AddNode("a", func(context.Context, kernel.State) (*kernel.Command, error) {
+			return kernel.Update(total.Set(150)), nil
+		}).
+		AddNode("b", func(context.Context, kernel.State) (*kernel.Command, error) {
+			return kernel.Update(total.Set(250)), nil
+		}).
+		AddEdge(kernel.START, "a").AddEdge(kernel.START, "b")
+	r, _ := g.Compile()
+	res, err := r.Invoke(context.Background(), kernel.Thread("t"), kernel.Values())
+	if err != nil || total.Get(res.State) != 400 {
+		t.Fatalf("%v %v", total.Get(res.State), err)
+	}
+}
