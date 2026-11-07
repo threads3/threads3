@@ -40,6 +40,46 @@ type Executor interface {
 	Execute(ctx context.Context, g graph.Graph, node string, n graph.Node, state map[string]json.RawMessage) (json.RawMessage, error)
 }
 
+// StepInfo identifies one node execution like the engine's step log:
+// Key = [Branch "/"] Node "#" Iteration, with Branch "p:<node>:<i>" for a
+// parallel branch, "s:<node>" for a subgraph, "m:<node>#<iter>:<i>" for a
+// map item (nested branches joined by "/"; "" at the root).
+type StepInfo struct {
+	Branch    string
+	Node      string
+	Iteration int
+	Key       string
+}
+
+// Hooks observe node executions (the engine records its step log, events
+// and checkpoints here; register transactional writes with kernel.OnCommit
+// from AfterNode so they commit with the node's outcome).
+type Hooks struct {
+	// BeforeNode runs before a node executes (after the visit check); an
+	// error fails the run without OnError routing.
+	BeforeNode func(ctx context.Context, s StepInfo, n graph.Node, state map[string]json.RawMessage) error
+	// AfterNode runs once the node finished: out and the folded state on
+	// success, err on failure (then route is the OnError target, "" when
+	// unrouted). Pauses (interrupts) do not reach it.
+	AfterNode func(ctx context.Context, s StepInfo, n graph.Node, out json.RawMessage, state map[string]json.RawMessage, err error, route string) error
+}
+
+type branchKey struct{}
+type stepInfoKey struct{}
+
+// Step returns the running node's StepInfo (inside an Executor or hook).
+func Step(ctx context.Context) (StepInfo, bool) {
+	s, ok := ctx.Value(stepInfoKey{}).(StepInfo)
+	return s, ok
+}
+
+func joinBranch(parent, child string) string {
+	if parent == "" {
+		return child
+	}
+	return parent + "/" + child
+}
+
 // Cache stores node outputs (runtime.NodeCache has the same shape).
 type Cache interface {
 	Get(ctx context.Context, key string) (json.RawMessage, bool)
@@ -69,6 +109,8 @@ type Options struct {
 	// the node reads (all state for compute). Tool nodes are cached only
 	// when Exec reports them read-only (EffectReporter).
 	Cache Cache
+	// Hooks observe node executions (root and nested).
+	Hooks Hooks
 	// Validate, when set, checks the graph with graph.Validate against
 	// this registry first (its Funcs default to Options.Funcs).
 	Validate *graph.Registry
@@ -249,12 +291,37 @@ func (w *Workflow) node(name string) kernel.Node {
 		if max := max(n.MaxVisits, 1); vs[name] > max {
 			return nil, &NodeError{Node: name, Code: "budget_exhausted", Err: fmt.Errorf("node %s exceeded max visits", name)}
 		}
+		branch, _ := ctx.Value(branchKey{}).(string)
+		info := StepInfo{Branch: branch, Node: name, Iteration: vs[name], Key: joinBranch(branch, fmt.Sprintf("%s#%d", name, vs[name]))}
+		ctx = context.WithValue(ctx, stepInfoKey{}, info)
+		if h := w.opt.Hooks.BeforeNode; h != nil {
+			if err := h(ctx, info, n, st); err != nil {
+				return nil, err
+			}
+		}
+		after := func(out json.RawMessage, err error, route string) error {
+			if h := w.opt.Hooks.AfterNode; h != nil {
+				return h(ctx, info, n, out, st, err, route)
+			}
+			return nil
+		}
 		out, err := w.exec(ctx, name, n, st)
+		if err == nil {
+			// an output that does not fit its state field fails the run
+			// (never routed by OnError), as in the engine
+			if ferr := fold(w.g, n, st, out, w.opt.Graphs); ferr != nil {
+				ferr = &NodeError{Node: name, Code: "failed", Err: ferr}
+				return nil, errors.Join(ferr, after(nil, ferr, ""))
+			}
+		}
 		if err != nil {
 			if kernel.IsInterrupt(err) || ctx.Err() != nil {
 				return nil, err
 			}
 			if n.OnError == nil {
+				if herr := after(nil, err, ""); herr != nil {
+					return nil, errors.Join(err, herr)
+				}
 				return nil, err
 			}
 			code := "failed"
@@ -265,10 +332,10 @@ func (w *Workflow) node(name string) kernel.Node {
 			if n.OnError.Key != "" {
 				st[n.OnError.Key], _ = json.Marshal(map[string]string{"node": name, "code": code, "message": err.Error()})
 			}
+			if herr := after(nil, err, n.OnError.To); herr != nil {
+				return nil, herr
+			}
 			return goTo(n.OnError.To, st, vs), nil
-		}
-		if err := fold(w.g, n, st, out, w.opt.Graphs); err != nil {
-			return nil, &NodeError{Node: name, Code: "failed", Err: err}
 		}
 		next := graph.END
 		for _, e := range n.Next {
@@ -276,6 +343,9 @@ func (w *Workflow) node(name string) kernel.Node {
 				next = e.To
 				break
 			}
+		}
+		if herr := after(out, nil, ""); herr != nil {
+			return nil, herr
 		}
 		return goTo(next, st, vs), nil
 	}
@@ -481,6 +551,7 @@ func (w *Workflow) child(name string) (*Workflow, graph.Graph, error) {
 type nested struct {
 	wf     *Workflow
 	name   string
+	branch string // engine step-key branch of the child
 	thread string
 	start  map[string]json.RawMessage
 	res    *Result
@@ -489,6 +560,7 @@ type nested struct {
 
 // drive runs (or continues) the child thread to its end or a pause.
 func (c *nested) drive(ctx context.Context) {
+	ctx = context.WithValue(ctx, branchKey{}, c.branch)
 	snap, err := c.wf.r.GetState(ctx, kernel.Thread(c.thread))
 	switch {
 	case errors.Is(err, kernel.ErrNoThread):
@@ -551,12 +623,18 @@ func runNested(ctx context.Context, kids []*nested, conc int) error {
 			if len(fwd) == 0 {
 				continue // an answer replayed from an earlier pause
 			}
-			if k.res, k.err = k.wf.Resume(ctx, k.thread, fwd); k.err != nil {
+			if k.res, k.err = k.wf.Resume(context.WithValue(ctx, branchKey{}, k.branch), k.thread, fwd); k.err != nil {
 				return k.err
 			}
 		}
 	}
 	return nil
+}
+
+// childBranch is the engine branch of a child of the running node.
+func (w *Workflow) childBranch(ctx context.Context, child string) string {
+	si, _ := Step(ctx)
+	return joinBranch(si.Branch, child)
 }
 
 func (w *Workflow) parent(ctx context.Context) string {
@@ -571,7 +649,8 @@ func (w *Workflow) parallel(ctx context.Context, name string, n graph.Node, st m
 		if err != nil {
 			return nil, err
 		}
-		kids = append(kids, &nested{wf: wf, name: b, thread: fmt.Sprintf("%s/p:%s:%d", w.parent(ctx), name, i), start: copyState(st)})
+		kids = append(kids, &nested{wf: wf, name: b, branch: w.childBranch(ctx, fmt.Sprintf("p:%s:%d", name, i)),
+			thread: fmt.Sprintf("%s/p:%s:%d", w.parent(ctx), name, i), start: copyState(st)})
 	}
 	if err := runNested(ctx, kids, graph.MaxMapConcurrency); err != nil {
 		return nil, err
@@ -596,7 +675,7 @@ func (w *Workflow) subgraph(ctx context.Context, name string, n graph.Node, st m
 			start[ck] = v
 		}
 	}
-	k := &nested{wf: wf, name: n.Graph, thread: w.parent(ctx) + "/s:" + name, start: start}
+	k := &nested{wf: wf, name: n.Graph, branch: w.childBranch(ctx, "s:"+name), thread: w.parent(ctx) + "/s:" + name, start: start}
 	if err := runNested(ctx, []*nested{k}, 1); err != nil {
 		return nil, err
 	}
@@ -636,7 +715,12 @@ func (w *Workflow) mapItems(ctx context.Context, name string, n graph.Node, st m
 		if n.IndexKey != "" {
 			cs[n.IndexKey], _ = json.Marshal(i)
 		}
-		kids = append(kids, &nested{wf: wf, name: n.Graph, thread: fmt.Sprintf("%s/m:%s:%d", w.parent(ctx), name, i), start: cs})
+		iter := 1
+		if si, ok := Step(ctx); ok {
+			iter = si.Iteration
+		}
+		kids = append(kids, &nested{wf: wf, name: n.Graph, branch: w.childBranch(ctx, fmt.Sprintf("m:%s#%d:%d", name, iter, i)),
+			thread: fmt.Sprintf("%s/m:%s:%d", w.parent(ctx), name, i), start: cs})
 	}
 	if err := runNested(ctx, kids, max(n.Concurrency, 1)); err != nil {
 		return nil, err
