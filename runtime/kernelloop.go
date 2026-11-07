@@ -41,9 +41,11 @@ type activityKey struct{}
 
 // loopState is the engine's kernel turn-loop graph and its thread store.
 type loopState struct {
-	loop      *kernel.Runnable
-	loopSaver *checkpoint.Memory
-	loopSteps atomic.Int64 // boundary node executions (observability, tests)
+	loop       *kernel.Runnable
+	graphLoop  *kernel.Runnable // workflow runs (kernelgraph.go)
+	loopSaver  *checkpoint.Memory
+	loopSteps  atomic.Int64 // boundary node executions (observability, tests)
+	graphSteps atomic.Int64 // graph-run boundary executions
 }
 
 // buildLoop compiles the turn-loop graph once per engine.

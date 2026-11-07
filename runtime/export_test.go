@@ -63,3 +63,6 @@ func SetCrossPoll(plain, listening time.Duration) func() {
 
 // KernelLoopSteps counts boundary steps run by the kernel turn loop.
 func (e *Engine) KernelLoopSteps() int64 { return e.loopSteps.Load() }
+
+// KernelGraphSteps counts graph-run boundary steps run by the kernel loop.
+func (e *Engine) KernelGraphSteps() int64 { return e.graphSteps.Load() }
