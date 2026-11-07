@@ -13,25 +13,43 @@
 // as nested kernel threads on the same checkpointer (so they resume after
 // a crash too), and their pauses surface on the parent. Model, tool and
 // agent nodes need an Executor (the engine provides one); compute nodes
-// run Options.Funcs. Node caching is an engine feature and is ignored.
+// run Options.Funcs. Node caching needs Options.Cache.
 package kernelgraph
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/tool"
 )
 
 // Executor runs the node kinds that need an engine (model, tool, agent).
 type Executor interface {
 	Execute(ctx context.Context, g graph.Graph, node string, n graph.Node, state map[string]json.RawMessage) (json.RawMessage, error)
+}
+
+// Cache stores node outputs (runtime.NodeCache has the same shape).
+type Cache interface {
+	Get(ctx context.Context, key string) (json.RawMessage, bool)
+	Put(ctx context.Context, key string, val json.RawMessage, ttl time.Duration)
+}
+
+// EffectReporter is implemented by Executors that know their tools'
+// effects (Std does): only read-only tool nodes are cacheable.
+type EffectReporter interface {
+	ToolEffect(name string) (tool.Effect, bool)
 }
 
 // Options configures Compile.
@@ -45,6 +63,12 @@ type Options struct {
 	// Checkpointer persists threads (default: in-process memory). Nested
 	// threads use it too.
 	Checkpointer checkpoint.Saver
+	// Cache, when set, serves nodes with Node.Cache (model, compute and
+	// read-only tool nodes) from earlier identical runs — the engine's key:
+	// node configuration without routing/policy fields + the state values
+	// the node reads (all state for compute). Tool nodes are cached only
+	// when Exec reports them read-only (EffectReporter).
+	Cache Cache
 	// Validate, when set, checks the graph with graph.Validate against
 	// this registry first (its Funcs default to Options.Funcs).
 	Validate *graph.Registry
@@ -320,6 +344,12 @@ func (w *Workflow) exec(ctx context.Context, name string, n graph.Node, st map[s
 	case graph.KindMap:
 		return w.mapItems(ctx, name, n, st)
 	}
+	key, cacheable := w.cacheKey(n, st)
+	if cacheable {
+		if out, ok := w.opt.Cache.Get(ctx, key); ok {
+			return out, nil
+		}
+	}
 	attempts := n.Retry.Attempts()
 	var last error
 	for a := 1; a <= attempts; a++ {
@@ -331,6 +361,9 @@ func (w *Workflow) exec(ctx context.Context, name string, n graph.Node, st map[s
 			}
 		}
 		out, err := w.leaf(ctx, name, n, st)
+		if err == nil && cacheable {
+			w.opt.Cache.Put(ctx, key, out, n.CacheTTL())
+		}
 		if err == nil || kernel.IsInterrupt(err) || ctx.Err() != nil {
 			return out, err
 		}
@@ -376,6 +409,47 @@ func (w *Workflow) leaf(ctx context.Context, name string, n graph.Node, st map[s
 		}
 		return nil, ctx.Err()
 	}
+}
+
+// cacheKey mirrors the engine's nodeCacheKey.
+func (w *Workflow) cacheKey(n graph.Node, st map[string]json.RawMessage) (string, bool) {
+	if w.opt.Cache == nil || !n.Kind.Cacheable() || n.CacheTTL() <= 0 {
+		return "", false
+	}
+	var keys []string
+	switch n.Kind {
+	case graph.KindModel:
+		keys = graph.TemplateKeys(n.Prompt)
+	case graph.KindTool:
+		er, ok := w.opt.Exec.(EffectReporter)
+		if !ok {
+			return "", false
+		}
+		if eff, ok := er.ToolEffect(n.Tool); !ok || eff != tool.EffectReadOnly {
+			return "", false
+		}
+		keys = graph.TemplateKeysJSON(n.Input)
+	case graph.KindCompute:
+		for k := range st {
+			keys = append(keys, k)
+		}
+	}
+	vals := map[string]json.RawMessage{}
+	for _, k := range keys {
+		root, _, _ := strings.Cut(k, ".")
+		vals[root] = st[root]
+	}
+	cfg := n
+	cfg.Next, cfg.MaxVisits, cfg.Retry, cfg.Timeout, cfg.OnError, cfg.Cache = nil, 0, nil, "", nil, nil
+	names := slices.Sorted(maps.Keys(vals))
+	b, _ := json.Marshal(struct {
+		Model string
+		Node  graph.Node
+		Keys  []string
+		Vals  map[string]json.RawMessage
+	}{n.Model, cfg, names, vals})
+	sum := sha256.Sum256(b)
+	return "node:" + hex.EncodeToString(sum[:]), true
 }
 
 // --- nested graphs ---------------------------------------------------------

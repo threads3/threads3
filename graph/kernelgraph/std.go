@@ -35,7 +35,20 @@ type Std struct {
 	Agents map[string]*agentkit.Agent
 }
 
-var _ Executor = Std{}
+var (
+	_ Executor       = Std{}
+	_ EffectReporter = Std{}
+)
+
+// ToolEffect reports a tool's declared effect (read-only tools are cacheable).
+func (x Std) ToolEffect(name string) (tool.Effect, bool) {
+	for _, t := range x.Tools {
+		if s := t.Spec(); s.Name == name {
+			return s.Effect, true
+		}
+	}
+	return "", false
+}
 
 func (x Std) Execute(ctx context.Context, g graph.Graph, node string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
 	switch n.Kind {
