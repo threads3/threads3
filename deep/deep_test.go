@@ -45,8 +45,8 @@ func toolText(r *agentkit.Result, callID string) string {
 func TestStateFilesAndTodos(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("t", "todo_write", `{"todos":[{"content":"write notes","status":"in_progress"}]}`),
-		call("w", "write_file", `{"path":"notes/a.md","content":"hello\nworld\n"}`),
-		call("r", "read_file", `{"path":"/notes/a.md"}`),
+		call("w", "write_file", `{"file_path":"notes/a.md","content":"hello\nworld\n"}`),
+		call("r", "read_file", `{"file_path":"/notes/a.md"}`),
 		text("saved"),
 	}})
 	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
@@ -57,7 +57,7 @@ func TestStateFilesAndTodos(t *testing.T) {
 	if err != nil || res.Text() != "saved" {
 		t.Fatalf("%q %v", res.Text(), err)
 	}
-	if files := deep.Files.Get(res.State); files["/notes/a.md"] != "hello\nworld\n" {
+	if files := deep.Files.Get(res.State); files["/notes/a.md"] == nil || files["/notes/a.md"].Content != "hello\nworld\n" {
 		t.Fatalf("files = %v", files)
 	}
 	if !strings.Contains(toolText(res, "r"), "world") {
@@ -73,7 +73,7 @@ func TestStateFilesAndTodos(t *testing.T) {
 		}
 	}
 	// Files are private to the thread.
-	m2 := fake.New(fake.Config{Steps: []fake.Step{call("r", "read_file", `{"path":"/notes/a.md"}`), text("x")}})
+	m2 := fake.New(fake.Config{Steps: []fake.Step{call("r", "read_file", `{"file_path":"/notes/a.md"}`), text("x")}})
 	b, _ := deep.New(m2, deep.InMemory(), deep.WithoutGeneralPurpose())
 	res, _ = b.Invoke(ctx, "other", agentkit.Prompt("read"))
 	if !strings.Contains(toolText(res, "r"), "not") && !strings.Contains(toolText(res, "r"), "exist") {
@@ -159,9 +159,9 @@ func TestFilesystemBackendStaysInRoot(t *testing.T) {
 	os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s3cret"), 0o644)
 	os.Symlink(outside, filepath.Join(root, "link"))
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		call("w", "write_file", `{"path":"/out/report.md","content":"done"}`),
-		call("x", "read_file", `{"path":"/link/secret.txt"}`),
-		call("y", "read_file", `{"path":"/../secret.txt"}`),
+		call("w", "write_file", `{"file_path":"/out/report.md","content":"done"}`),
+		call("x", "read_file", `{"file_path":"/link/secret.txt"}`),
+		call("y", "read_file", `{"file_path":"/../secret.txt"}`),
 		text("ok"),
 	}})
 	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)))
@@ -207,24 +207,22 @@ func TestDefaultSQLiteSurvivesRestart(t *testing.T) {
 	}
 }
 
-func TestSummarizationFoldsHistory(t *testing.T) {
+func TestSummarizationFoldsRequests(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("a1"), text("SUMMARY"), text("a2")}})
 	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
-		deep.WithSummarization(deep.SummarizationConfig{TriggerTokens: 1, KeepMessages: 1}))
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Turn 1 is too short to fold; turn 2 folds [q1, a1] into a summary.
+	// Turn 2 folds [q1, a1] into a summary in the request; the thread keeps all.
 	a.Invoke(ctx, "t", agentkit.Prompt("q1"))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("q2"))
-	if err != nil || res.Text() != "a2" {
-		t.Fatalf("%q %v", res.Text(), err)
+	if err != nil || res.Text() != "a2" || len(res.Messages) != 4 {
+		t.Fatalf("%q %v %d messages", res.Text(), err, len(res.Messages))
 	}
-	if len(res.Messages) != 3 || !strings.Contains(agentkit.TextOf(res.Messages[0]), "SUMMARY") {
-		for _, msg := range res.Messages {
-			t.Log(msg.Role, agentkit.TextOf(msg))
-		}
-		t.Fatalf("history not folded: %d messages", len(res.Messages))
+	req := m.Requests()[2]
+	if len(req.Messages) != 2 || !strings.Contains(agentkit.TextOf(req.Messages[0]), "SUMMARY") {
+		t.Fatalf("request not folded: %d messages", len(req.Messages))
 	}
 }
 

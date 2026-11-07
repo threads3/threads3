@@ -13,9 +13,9 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/tool"
 	"github.com/threads3/framework/tools/coding"
@@ -72,46 +72,6 @@ func (todoList) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next age
 		}
 	}
 	return res, err
-}
-
-// --- filesystem ------------------------------------------------------------
-
-var fsTools = []string{"read_file", "write_file", "edit_file", "list_dir", "glob", "grep"}
-
-type filesystem struct{ b Backend }
-
-// Filesystem gives the agent file tools over b (virtual absolute paths).
-func Filesystem(b Backend) agentkit.Middleware { return filesystem{b} }
-
-func (filesystem) Name() string { return NameFilesystem }
-
-func (f filesystem) Tools() []tool.Tool { return pick(coding.ToolsWith(f.b.mounts()...), fsTools...) }
-
-func (filesystem) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{Files} }
-
-func (filesystem) SystemPrompt(kernel.State) string {
-	return "## Files\nYou have a file system (paths start with /). Use list_dir, glob and grep to find files, read_file before editing, and edit_file/write_file to save work — keep long notes and intermediate results in files instead of the conversation."
-}
-
-// WrapToolCall pins every path to the virtual root: relative or missing
-// paths resolve under "/", never the host working directory.
-func (filesystem) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
-	if !slices.Contains(fsTools, c.Name) {
-		return next(ctx, c)
-	}
-	var in map[string]any
-	if json.Unmarshal(c.Input, &in) != nil {
-		return next(ctx, c)
-	}
-	p, _ := in["path"].(string)
-	if !strings.HasPrefix(p, "/") {
-		in["path"] = "/" + strings.TrimPrefix(p, "./")
-		raw, _ := json.Marshal(in)
-		pinned := *c
-		pinned.Input = raw
-		return next(ctx, &pinned)
-	}
-	return next(ctx, c)
 }
 
 func pick(ts []tool.Tool, names ...string) []tool.Tool {
@@ -237,70 +197,10 @@ func (s *subAgents) names() []string {
 
 // --- summarization ---------------------------------------------------------
 
-// SummarizationConfig tunes Summarization.
-type SummarizationConfig struct {
-	// TriggerTokens starts a summary when the estimated history exceeds it
-	// (default: 80% of the model's MaxContext, else 100k).
-	TriggerTokens int
-	// KeepMessages are kept verbatim (default 20).
-	KeepMessages int
-}
-
-type summarization struct {
-	m   model.Model
-	cfg SummarizationConfig
-}
-
-// Summarization folds old history into a summary message before a model
-// call once it grows too long (durably: the fold is a checkpointed write).
-func Summarization(m model.Model, cfg SummarizationConfig) agentkit.Middleware {
-	if cfg.TriggerTokens <= 0 {
-		cfg.TriggerTokens = 100_000
-		if mc := m.Capabilities().MaxContext; mc > 0 {
-			cfg.TriggerTokens = mc * 8 / 10
-		}
-	}
-	if cfg.KeepMessages <= 0 {
-		cfg.KeepMessages = 20
-	}
-	return summarization{m, cfg}
-}
-
-func (summarization) Name() string { return NameSummarization }
-
-func estimateTokens(msgs []schema.Message) int {
-	raw, _ := json.Marshal(msgs)
-	return len(raw) / 4
-}
-
-func (s summarization) BeforeModel(ctx context.Context, c *agentkit.Context) error {
-	msgs := c.Messages()
-	if estimateTokens(msgs) < s.cfg.TriggerTokens || len(msgs) <= s.cfg.KeepMessages {
-		return nil
-	}
-	cut := len(msgs) - s.cfg.KeepMessages
-	// keep tool calls with their results: start the tail at a plain user turn
-	for cut > 0 && !(msgs[cut].Role == schema.RoleUser && !slices.ContainsFunc(msgs[cut].Content, func(b schema.Block) bool { return b.Type == schema.BlockToolResult })) {
-		cut--
-	}
-	if cut == 0 {
-		return nil
-	}
-	transcript, _ := json.Marshal(msgs[:cut])
-	st, err := s.m.Stream(ctx, &model.Request{
-		System:   "Summarize the conversation so far for yourself: goals, decisions, facts learned, files touched, open questions and next steps. Be complete but concise.",
-		Messages: []schema.Message{agentkit.UserText(string(transcript))}})
-	if err != nil {
-		return err
-	}
-	reply, err := model.Collect(st, nil)
-	if err != nil {
-		return err
-	}
-	summary := agentkit.UserText("[Summary of the earlier conversation]\n" + agentkit.TextOf(*reply))
-	c.Write(agentkit.Messages.Set(append([]schema.Message{{ID: agentkit.RemoveAll}, summary}, msgs[cut:]...)))
-	return nil
-}
+// SummarizationConfig tunes the default stack's summarization (see
+// prebuilt.Summarization: request-only, 85% of the context window, the
+// fold kept in the "summarization" channel).
+type SummarizationConfig = prebuilt.SummarizationConfig
 
 // --- skills ----------------------------------------------------------------
 
@@ -380,8 +280,6 @@ func (m memoryMW) SystemPrompt(kernel.State) string {
 
 var (
 	_ agentkit.WrapToolCallHook = todoList{}
-	_ agentkit.WrapToolCallHook = filesystem{}
-	_ agentkit.BeforeModelHook  = summarization{}
 	_ agentkit.ToolProvider     = (*subAgents)(nil)
 	_ agentkit.PromptProvider   = skillsMW{}
 	_ agentkit.PromptProvider   = memoryMW{}
