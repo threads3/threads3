@@ -1,0 +1,74 @@
+package deep_test
+
+import (
+	"context"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/deep"
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/tool"
+)
+
+func TestInterpreterBridgesToolsAndKeepsState(t *testing.T) {
+	var lookups atomic.Int32
+	lookup := tool.Typed(tool.Spec{Name: "city_temp", Version: "1", Effect: tool.EffectReadOnly, Description: "temperature"},
+		func(_ context.Context, _ tool.Call, in struct {
+			City string `json:"city"`
+		}) (tool.Result, error) {
+			lookups.Add(1)
+			return tool.TextResult(map[string]string{"oslo": "3", "rome": "18"}[in.City], false), nil
+		})
+	send := tool.Func(tool.Spec{Name: "send_mail", Version: "1", Effect: tool.EffectExternalWrite, Description: "send"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("sent", false), nil })
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("e1", "eval", `{"code":"const t = await Promise.all(['oslo','rome'].map(c => tools.cityTemp({city: c}))); state.seen = t; console.log('fetched'); return t.map(Number).reduce((a,b)=>a+b)"}`),
+		call("e2", "eval", `{"code":"return state.seen.length"}`),
+		call("e3", "eval", `{"code":"return typeof tools.sendMail"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(lookup, send),
+		deep.WithInterruptOn("send_mail"), deep.WithInterpreter(deep.InterpreterConfig{Tools: []string{"*", "send_mail"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "e1"); !strings.Contains(got, "fetched") || !strings.Contains(got, "result:\n21") || lookups.Load() != 2 {
+		t.Fatalf("e1 = %q lookups=%d", got, lookups.Load())
+	}
+	if got := toolText(res, "e2"); !strings.HasSuffix(got, "result:\n2") {
+		t.Fatalf("state across evals: %q", got)
+	}
+	if got := toolText(res, "e3"); !strings.HasSuffix(got, `"undefined"`) {
+		t.Fatalf("an approval-gated tool was bridged: %q", got)
+	}
+}
+
+func TestInterpreterDynamicSubAgents(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{text("report A"), text("report B")}})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("e", "eval", `{"code":"const r = []; for (const x of ['A','B']) r.push(await task({description: 'study ' + x, subagent_type: 'analyst'})); return r"}`),
+		text("done"),
+	}})
+	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithSubAgents(deep.SubAgent{Name: "analyst", Description: "analyses", Model: child}),
+		deep.WithInterpreter(deep.InterpreterConfig{}))
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil || !strings.Contains(toolText(res, "e"), `["report A","report B"]`) {
+		t.Fatalf("%v %q", err, toolText(res, "e"))
+	}
+}
+
+func TestInterpreterLimits(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{call("e", "eval", `{"code":"while(true){}"}`), text("done")}})
+	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithInterpreter(deep.InterpreterConfig{Timeout: 300_000_000}))
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil || !strings.Contains(toolText(res, "e"), "stopped") {
+		t.Fatalf("%v %q", err, toolText(res, "e"))
+	}
+}

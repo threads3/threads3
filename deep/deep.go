@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"slices"
 
@@ -59,6 +60,7 @@ type config struct {
 	subagents   []SubAgent
 	async       []AsyncSubAgent
 	kv          kvstore.Store
+	interp      *InterpreterConfig
 	noGeneral   bool
 	skills      []string
 	memory      []string
@@ -186,6 +188,13 @@ func WithCheckpointer(s checkpoint.Saver) Option {
 // store (a lease per thread; see WithMultitask).
 func WithStore(st store.Store, scope string) Option {
 	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
+}
+
+// WithInterpreter adds the eval tool: JavaScript in a sandboxed QuickJS
+// runtime with programmatic tool calls (tools.<name>(args)) and dynamic
+// sub-agents (task(...)) — Deep Agents' interpreters.
+func WithInterpreter(ic InterpreterConfig) Option {
+	return func(c *config) error { c.interp = &ic; return nil }
 }
 
 // WithKVStore gives the agent and its sub-agents a long-term store shared
@@ -321,6 +330,14 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	if len(async.agents) > 0 {
 		core = append(core, async)
 	}
+	if cfg.interp != nil {
+		bridged := append(slices.Clone(cfg.tools), cfg.filesystem().(agentkit.ToolProvider).Tools()...)
+		var ts *subAgents
+		if len(subs.agents) > 0 {
+			ts = subs
+		}
+		core = append(core, newInterpreter(*cfg.interp, bridged, cfg.needsApproval, ts))
+	}
 	stack := mergeByName(core, cfg.middleware)
 	var tail []agentkit.Middleware
 	if len(cfg.skills) > 0 {
@@ -345,6 +362,16 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	}
 	out.Agent = a
 	return out, nil
+}
+
+// needsApproval reports whether WithInterruptOn covers tool name.
+func (c *config) needsApproval(name string) bool {
+	for pat := range c.interruptOn {
+		if ok, _ := path.Match(pat, name); ok || pat == name {
+			return true
+		}
+	}
+	return false
 }
 
 // summaryFor fills the summarizer model (the agent's own by default).
