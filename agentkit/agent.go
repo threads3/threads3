@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"iter"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -386,7 +387,9 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 		return nil, errors.New("agentkit: model call returned no message")
 	}
 	msg := normalizeReply(*resp.Message)
-	return kernel.Update(append([]kernel.Write{Messages.Set([]schema.Message{msg})}, resp.Writes...)...), nil
+	// a wrapper's writes describe the context the reply was produced from
+	// (e.g. a history fold), so they apply before the reply is appended
+	return kernel.Update(append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))...), nil
 }
 
 func normalizeReply(m schema.Message) schema.Message {

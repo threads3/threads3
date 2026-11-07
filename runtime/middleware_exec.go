@@ -60,11 +60,19 @@ func (c *ModelCall) fail(m Middleware, err error) {
 func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, scope, taskID, runID string, msg *schema.Message, st *State) error {
 	var notes []MiddlewareNote
 	defer func() { e.recordMiddlewareNotes(scope, taskID, runID, notes) }()
+	return prepareCalls(ctx, mws, func(name string) tool.Spec { return e.specIn(mws, name) }, scope, taskID, runID, msg, st, &notes)
+}
+
+// prepareCalls runs the prepare_tool_call hooks of mws over msg (specOf
+// resolves a tool's spec for the hooks), appending their notes.
+func prepareCalls(ctx context.Context, mws []Middleware, specOf func(string) tool.Spec, scope, taskID, runID string, msg *schema.Message, st *State, notesOut *[]MiddlewareNote) error {
+	notes := *notesOut
+	defer func() { *notesOut = notes }()
 	for i, b := range msg.Content {
 		if b.Type != schema.BlockToolUse {
 			continue
 		}
-		c := &ToolCall{Scope: scope, TaskID: taskID, RunID: runID, CallID: b.ToolCallID, Spec: e.specIn(mws, b.ToolName), Input: b.Input,
+		c := &ToolCall{Scope: scope, TaskID: taskID, RunID: runID, CallID: b.ToolCallID, Spec: specOf(b.ToolName), Input: b.Input,
 			State: st, notes: &notes, hook: "prepare_tool_call"}
 		for _, m := range mws {
 			h, ok := Unwrap(m).(PrepareToolCallHook)
@@ -397,9 +405,15 @@ func withCallID(ctx context.Context, id string) context.Context {
 }
 
 func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir string) hooks.PreOutcome {
+	return preGuards(ctx, g.mws, g.call(ctx, toolName, input, runID, taskID))
+}
+
+// preGuards runs the before_tool_call hooks of mws in order: the strictest
+// decision wins, a deny stops the chain, a failing guard is a trace (and a
+// deny when it fails closed).
+func preGuards(ctx context.Context, mws []Middleware, c *ToolCall) hooks.PreOutcome {
 	var out hooks.PreOutcome
-	c := g.call(ctx, toolName, input, runID, taskID)
-	for _, m := range g.mws {
+	for _, m := range mws {
 		h, ok := Unwrap(m).(BeforeToolCallHook)
 		if !ok || !takesPart(m, "before_tool_call") {
 			continue
@@ -429,19 +443,24 @@ func (g guardRunner) Pre(ctx context.Context, toolName string, input json.RawMes
 }
 
 func (g guardRunner) Post(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir, resText string, isErr bool) hooks.PostOutcome {
+	return postGuards(ctx, g.mws, g.call(ctx, toolName, input, runID, taskID), resText, isErr)
+}
+
+// postGuards runs the after_tool_call hooks of mws last to first over a
+// result text; a failing guard withholds the result when it fails closed.
+func postGuards(ctx context.Context, mws []Middleware, c *ToolCall, resText string, isErr bool) hooks.PostOutcome {
 	var out hooks.PostOutcome
-	c := g.call(ctx, toolName, input, runID, taskID)
 	text, changed := resText, false
-	for i := len(g.mws) - 1; i >= 0; i-- {
-		h, ok := Unwrap(g.mws[i]).(AfterToolCallHook)
-		if !ok || !takesPart(g.mws[i], "after_tool_call") {
+	for i := len(mws) - 1; i >= 0; i-- {
+		h, ok := Unwrap(mws[i]).(AfterToolCallHook)
+		if !ok || !takesPart(mws[i], "after_tool_call") {
 			continue
 		}
 		var o hooks.PostOutcome
 		if err := protect(func() error { o = h.AfterToolCall(ctx, c, text, isErr || out.IsError); return nil }); err != nil {
-			o = hooks.PostOutcome{Traces: []hooks.Trace{{Event: hooks.EventPostToolUse, Matcher: g.mws[i].Name(), Err: err.Error()}}}
-			if failsClosed(g.mws[i], true) {
-				withheld := "[result withheld: middleware " + g.mws[i].Name() + " failed: " + err.Error() + "]"
+			o = hooks.PostOutcome{Traces: []hooks.Trace{{Event: hooks.EventPostToolUse, Matcher: mws[i].Name(), Err: err.Error()}}}
+			if failsClosed(mws[i], true) {
+				withheld := "[result withheld: middleware " + mws[i].Name() + " failed: " + err.Error() + "]"
 				o.Text, o.IsError = &withheld, true
 			}
 		}
