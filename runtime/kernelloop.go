@@ -15,8 +15,8 @@ import (
 // engine's own step functions, so behaviour is the worker's exactly:
 //
 //	START → boundary ─exec→ exec ─Send per call→ call… ─→ exec (next group) ─none→ boundary
-//	                 ├model→ model ─┬→ boundary
-//	                 │              └→ END (run finished)
+//	                 ├model→ prepare → model → commit ─┬→ boundary
+//	                 │       (each may end the turn)   └→ END (run finished)
 //	                 ├loop─→ boundary
 //	                 ├wrapup→ wrapup → END
 //	                 └exit─→ END
@@ -32,12 +32,30 @@ var (
 	loopRun     = kernel.NewChannel[string]("run_id")
 	loopStep    = kernel.NewChannel[workerStep]("step")
 	loopVersion = kernel.NewChannel[int64]("version")
-	loopDone    = kernel.NewChannel[bool]("done")
 	// loopCall is the private overlay of one "call" task
 	loopCall = kernel.NewChannel[store.CallRecord]("call")
 )
 
 type activityKey struct{}
+
+// turnVars carries a model turn between its nodes, in process (the
+// request, middleware state and reply are not checkpointed yet).
+type turnVars struct {
+	prep  *turnPrep
+	reply *turnReply
+}
+
+type turnKey struct{}
+
+func turn(ctx context.Context) *turnVars { return ctx.Value(turnKey{}).(*turnVars) }
+
+// exitTo routes a finished step: END when the worker leaves, else boundary.
+func exitTo(exit bool) string {
+	if exit {
+		return kernel.END
+	}
+	return "boundary"
+}
 
 // loopState is the engine's kernel turn-loop graph and its thread store.
 type loopState struct {
@@ -51,7 +69,7 @@ type loopState struct {
 func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 	ids := func(s kernel.State) (string, string) { return loopScope.Get(s), loopRun.Get(s) }
 	activity := func(ctx context.Context) *time.Time { return ctx.Value(activityKey{}).(*time.Time) }
-	g := kernel.New(loopScope, loopRun, loopStep, loopVersion, loopDone, loopCall).
+	g := kernel.New(loopScope, loopRun, loopStep, loopVersion, loopCall).
 		AddNode("boundary", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 			scope, runID := ids(s)
 			e.loopSteps.Add(1)
@@ -92,11 +110,42 @@ func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 			return nil, e.executeOne(ctx, scope, runID, loopCall.Get(s))
 		}).
 		AddEdge("call", "exec").
-		AddNode("model", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+		// a model turn: prepare (request + before_model) → model (the call
+		// + after_model, prepare_tool_call, pre hooks) → commit (decision
+		// tx). Each ends the turn early by routing to boundary or END.
+		AddNode("prepare", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 			scope, runID := ids(s)
-			done := e.modelTurn(ctx, scope, runID, loopVersion.Get(s), activity(ctx))
-			e.publishRunEvents(scope, runID)
-			return kernel.Update(loopDone.Set(done)), nil
+			tv := turn(ctx)
+			p, exit := e.prepareTurn(ctx, scope, runID, loopVersion.Get(s), activity(ctx))
+			if p == nil {
+				e.publishRunEvents(scope, runID)
+				return kernel.Goto(exitTo(exit)), nil
+			}
+			tv.prep, tv.reply = p, nil
+			return kernel.Goto("model"), nil
+		}).
+		AddNode("model", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			tv := turn(ctx)
+			if tv.prep == nil {
+				return kernel.Goto("boundary"), nil // unreachable: the thread lives with the worker
+			}
+			if tv.reply = e.callTurn(ctx, tv.prep); tv.reply == nil {
+				e.publishRunEvents(tv.prep.scope, tv.prep.runID)
+				tv.prep = nil
+				return kernel.Goto(kernel.END), nil
+			}
+			return kernel.Goto("commit"), nil
+		}).
+		AddNode("commit", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			tv := turn(ctx)
+			p, r := tv.prep, tv.reply
+			tv.prep, tv.reply = nil, nil
+			if p == nil || r == nil {
+				return kernel.Goto("boundary"), nil
+			}
+			exit := e.commitTurn(ctx, p, r, activity(ctx))
+			e.publishRunEvents(p.scope, p.runID)
+			return kernel.Goto(exitTo(exit)), nil
 		}).
 		AddNode("wrapup", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 			scope, runID := ids(s)
@@ -110,20 +159,14 @@ func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 			case stepExec:
 				return "exec"
 			case stepModel:
-				return "model"
+				return "prepare"
 			case stepLoop:
 				return "boundary"
 			case stepWrapUp:
 				return "wrapup"
 			}
 			return kernel.END
-		}, "exec", "model", "boundary", "wrapup", kernel.END).
-		AddConditionalEdges("model", func(s kernel.State) string {
-			if loopDone.Get(s) {
-				return kernel.END
-			}
-			return "boundary"
-		}, "boundary", kernel.END).
+		}, "exec", "prepare", "boundary", "wrapup", kernel.END).
 		AddEdge("wrapup", kernel.END)
 	// the engine enforces budgets (max_turns, time, tokens); the graph has
 	// no step limit of its own
@@ -134,9 +177,10 @@ func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 // kernelWorker is the worker's turn loop driven by the kernel graph.
 func (e *Engine) kernelWorker(ctx context.Context, scope, runID string, activity *time.Time) {
 	ctx = context.WithValue(ctx, activityKey{}, activity)
+	ctx = context.WithValue(ctx, turnKey{}, &turnVars{})
 	// the thread lives as long as this worker (see above)
 	defer e.loopSaver.DeleteThread(context.WithoutCancel(ctx), runID)
-	_, err := e.loop.Invoke(ctx, kernel.Thread(runID), kernel.Values(loopScope.Set(scope), loopRun.Set(runID), loopDone.Set(false)))
+	_, err := e.loop.Invoke(ctx, kernel.Thread(runID), kernel.Values(loopScope.Set(scope), loopRun.Set(runID)))
 	if err == nil {
 		return
 	}
