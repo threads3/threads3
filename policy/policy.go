@@ -51,6 +51,38 @@ const (
 type Rule struct {
 	Tool     string   `json:"tool"`
 	Decision Decision `json:"decision"`
+	// Command narrows an allow rule to calls whose "command" input is one
+	// of these prefixes (whole words: "git status" matches "git status -s",
+	// not "git statusx") and is a simple command — no shell operators,
+	// substitutions or redirections, so "ls; rm -rf ~" never matches "ls".
+	// Only allow rules may carry it (other decisions ignore the rule).
+	Command []string `json:"command,omitempty"`
+}
+
+// shellMeta are the characters that chain, substitute or redirect: a
+// command containing any of them never matches a Command prefix.
+const shellMeta = ";&|`$<>(){}\\\n\r"
+
+// commandMatches reports whether the call's "command" input is a simple
+// command starting with one of prefixes.
+func commandMatches(prefixes []string, input json.RawMessage) bool {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &in) != nil {
+		return false
+	}
+	cmd := strings.Join(strings.Fields(in.Command), " ")
+	if cmd == "" || strings.ContainsAny(in.Command, shellMeta) {
+		return false
+	}
+	for _, p := range prefixes {
+		p = strings.Join(strings.Fields(p), " ")
+		if p != "" && (cmd == p || strings.HasPrefix(cmd, p+" ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultApprovalTTL bounds how long a pending approval stays valid.
@@ -85,6 +117,9 @@ func Evaluate(cfg Config, spec tool.Spec, input json.RawMessage, env Env) Decisi
 	}
 	best := Decision("")
 	for _, r := range cfg.Rules {
+		if len(r.Command) > 0 && (r.Decision != DecisionAllow || !commandMatches(r.Command, input)) {
+			continue
+		}
 		if class != "" {
 			// Classified inputs are matched as "<tool>:<class>" (so "*",
 			// "bash:*" and "bash:git_discard" apply). A rule naming just

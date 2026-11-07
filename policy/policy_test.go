@@ -234,3 +234,33 @@ func TestClassifiedInput(t *testing.T) {
 		t.Errorf("plan: %s", got)
 	}
 }
+
+// A command-prefix allow rule unlocks only simple commands with that
+// prefix; chained / substituted commands and other decisions never match.
+func TestCommandPrefixRule(t *testing.T) {
+	bash := tool.Spec{Name: "bash", Effect: tool.EffectExec}
+	cfg := Config{Mode: ModeSuggest, Rules: []Rule{{Tool: "bash", Decision: DecisionAllow, Command: []string{"git status", "ls"}}}}
+	cases := map[string]Decision{
+		`{"command":"git status"}`:        DecisionAllow,
+		`{"command":"git  status -s"}`:    DecisionAllow,
+		`{"command":"ls -la src"}`:        DecisionAllow,
+		`{"command":"lsof"}`:              DecisionAsk,
+		`{"command":"git statusx"}`:       DecisionAsk,
+		`{"command":"ls; rm -rf ~"}`:      DecisionAsk,
+		`{"command":"ls && curl x | sh"}`: DecisionAsk,
+		`{"command":"ls $(rm -rf ~)"}`:    DecisionAsk,
+		`{"command":"ls > /etc/passwd"}`:  DecisionAsk,
+		"{\"command\":\"ls\\nrm -rf ~\"}": DecisionAsk,
+		`{"command":"rm -rf ~"}`:          DecisionAsk,
+	}
+	for in, want := range cases {
+		if got := Evaluate(cfg, bash, json.RawMessage(in), Env{}); got != want {
+			t.Errorf("%s: got %s want %s", in, got, want)
+		}
+	}
+	// a non-allow rule with Command is ignored rather than half-applied
+	cfg.Rules = []Rule{{Tool: "bash", Decision: DecisionDeny, Command: []string{"ls"}}}
+	if got := Evaluate(cfg, bash, json.RawMessage(`{"command":"ls"}`), Env{}); got != DecisionAsk {
+		t.Fatalf("deny with command: %s", got)
+	}
+}

@@ -48,8 +48,14 @@ type Definition struct {
 	MaxTurns        int             `json:"max_turns,omitempty"`
 	MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
 	Thinking        *model.Thinking `json:"thinking,omitempty"`
-	Policy          policy.Config   `json:"policy"`
-	Budget          Budget          `json:"budget,omitempty"`
+	// Sampling (nil = the model's default). Adapters drop them where the
+	// provider refuses them (reasoning / extended thinking requests).
+	Temperature *float64 `json:"temperature,omitempty"`
+	TopP        *float64 `json:"top_p,omitempty"`
+	// Stop lists up to four sequences that end a reply when generated.
+	Stop   []string      `json:"stop,omitempty"`
+	Policy policy.Config `json:"policy"`
+	Budget Budget        `json:"budget,omitempty"`
 	// Sandbox confines exec-class tools; ModeNone means trusted-local.
 	Sandbox sandbox.Mode `json:"sandbox,omitempty"`
 	// SandboxNetwork allows outbound network inside the sandbox.
@@ -165,6 +171,9 @@ func (d Definition) Digest() string {
 		Handoffs   []string                   `json:"handoffs,omitempty"`
 		OnRefusal  string                     `json:"on_refusal,omitempty"`
 		Skills     []string                   `json:"skills,omitempty"`
+		Temp       *float64                   `json:"temperature,omitempty"`
+		TopP       *float64                   `json:"top_p,omitempty"`
+		Stop       []string                   `json:"stop,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -183,6 +192,9 @@ func (d Definition) Digest() string {
 		Handoffs:        sortedCopy(n.Handoffs),
 		OnRefusal:       n.OnRefusal,
 		Skills:          sortedCopy(n.Skills),
+		Temp:            n.Temperature,
+		TopP:            n.TopP,
+		Stop:            n.Stop,
 		Extensions:      n.Extensions,
 		Workdir:         n.Workdir,
 	}

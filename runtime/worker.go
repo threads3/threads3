@@ -964,6 +964,9 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		System:          e.systemPrompt(run),
 		Tools:           defs,
 		MaxOutputTokens: run.Definition.MaxOutputTokens,
+		Temperature:     run.Definition.Temperature,
+		TopP:            run.Definition.TopP,
+		Stop:            run.Definition.Stop,
 		Thinking:        run.Definition.Thinking,
 		ResponseFormat:  respFmt,
 	}

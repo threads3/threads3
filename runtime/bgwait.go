@@ -45,6 +45,9 @@ func (e *Engine) wakeParentTx(ctx context.Context, tx store.Tx, child *store.Run
 		}
 		return err
 	}
+	if parent.WaitReason == store.WaitChild {
+		return e.wakeIfChildMovedTx(ctx, tx, &parent)
+	}
 	return e.wakeIfDoneTx(ctx, tx, &parent)
 }
 
@@ -103,7 +106,7 @@ func (e *Engine) sweepSubagentWaits() {
 	if err := e.readTx(e.ctx, func(tx store.Tx) error {
 		rs, err := tx.Runs().ListByStatus(e.ctx, "", []string{store.RunWaiting})
 		for _, r := range rs {
-			if r.WaitReason == store.WaitSubagents && (r.OwnerEpoch == 0 || r.OwnerEpoch == e.epoch) {
+			if (r.WaitReason == store.WaitSubagents || r.WaitReason == store.WaitChild) && (r.OwnerEpoch == 0 || r.OwnerEpoch == e.epoch) {
 				waiting = append(waiting, r)
 			}
 		}
@@ -119,7 +122,11 @@ func (e *Engine) sweepSubagentWaits() {
 				return err
 			}
 			before := cur.Status
-			if err := e.wakeIfDoneTx(e.ctx, tx, &cur); err != nil {
+			wake := e.wakeIfDoneTx
+			if cur.WaitReason == store.WaitChild {
+				wake = e.wakeIfChildMovedTx
+			}
+			if err := wake(e.ctx, tx, &cur); err != nil {
 				return err
 			}
 			woke = woke || cur.Status != before

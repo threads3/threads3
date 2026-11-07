@@ -286,6 +286,9 @@ func (e *Engine) resolveChild(scope, name string, parent agent.Definition) (agen
 	if child.Thinking == nil {
 		child.Thinking = parent.Thinking
 	}
+	if child.Temperature == nil && child.TopP == nil {
+		child.Temperature, child.TopP = parent.Temperature, parent.TopP
+	}
 	// A child acts on the same machine and in the same directory as its parent.
 	child.Environment = parent.Environment
 	child.Workdir = parent.Workdir
@@ -334,6 +337,9 @@ func (e *Engine) allowlistedChild(scope, name string, parent agent.Definition) (
 	}
 	if child.Thinking == nil {
 		child.Thinking = parent.Thinking
+	}
+	if child.Temperature == nil && child.TopP == nil {
+		child.Temperature, child.TopP = parent.Temperature, parent.TopP
 	}
 	child.Environment = parent.Environment
 	child.Workdir = parent.Workdir

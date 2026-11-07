@@ -174,33 +174,8 @@ func (e *Engine) Get(ctx context.Context, runID string) (RunView, error) {
 		if err != nil {
 			return err
 		}
-		pending, err := tx.Approvals().PendingForRun(ctx, scope, runID)
-		if err != nil {
+		if v.Pending, err = e.pendingOfRun(ctx, tx, scope, runID, v.Calls); err != nil {
 			return err
-		}
-		byCall := map[string]store.CallRecord{}
-		for _, c := range v.Calls {
-			byCall[c.CallID] = c
-		}
-		for _, ap := range pending {
-			pa := PendingApproval{
-				CallID: ap.CallID, RunID: ap.RunID,
-				ArgsHash: ap.ArgsHash, Version: ap.Version,
-				ExpiresAt: ap.ExpiresAt,
-			}
-			if c, ok := byCall[ap.CallID]; ok {
-				pa.Name = c.Name
-				pa.Input = c.Input
-				if t, ok2 := e.tools.Get(c.Name); ok2 {
-					if sp := t.Spec(); sp.Classify != nil {
-						pa.Reason = classReason(sp.Classify(c.Input))
-					}
-				}
-			}
-			v.Pending = append(v.Pending, pa)
-		}
-		if len(v.Pending) > 0 {
-			e.attachRewrites(ctx, scope, runID, v.Pending)
 		}
 		children, err := tx.Runs().ListChildren(ctx, scope, runID)
 		if err != nil {
@@ -212,6 +187,19 @@ func (e *Engine) Get(ctx context.Context, runID string) (RunView, error) {
 				Status: ch.Status, TaskID: ch.TaskID,
 				AgentName: ch.Definition.Name,
 			})
+			// a graph parked on its agent node's sub-agent: that child's
+			// approvals (questions) are answered from the graph run's view
+			if v.Record.Status == store.RunWaiting && v.Record.WaitReason == store.WaitChild && waitsForPerson(ch) {
+				calls, err := tx.Calls().ListByRun(ctx, scope, ch.ID)
+				if err != nil {
+					return err
+				}
+				cp, err := e.pendingOfRun(ctx, tx, scope, ch.ID, calls)
+				if err != nil {
+					return err
+				}
+				v.Pending = append(v.Pending, cp...)
+			}
 		}
 		for _, c := range v.Calls {
 			recs, err := tx.Reconciliations().List(ctx, scope, c.CallID)
@@ -238,6 +226,39 @@ func (e *Engine) Get(ctx context.Context, runID string) (RunView, error) {
 		return nil
 	})
 	return v, err
+}
+
+// pendingOfRun lists runID's pending approvals with their calls' names,
+// inputs and policy reasons.
+func (e *Engine) pendingOfRun(ctx context.Context, tx store.Tx, scope, runID string, calls []store.CallRecord) ([]PendingApproval, error) {
+	pending, err := tx.Approvals().PendingForRun(ctx, scope, runID)
+	if err != nil || len(pending) == 0 {
+		return nil, err
+	}
+	byCall := map[string]store.CallRecord{}
+	for _, c := range calls {
+		byCall[c.CallID] = c
+	}
+	var out []PendingApproval
+	for _, ap := range pending {
+		pa := PendingApproval{
+			CallID: ap.CallID, RunID: ap.RunID,
+			ArgsHash: ap.ArgsHash, Version: ap.Version,
+			ExpiresAt: ap.ExpiresAt,
+		}
+		if c, ok := byCall[ap.CallID]; ok {
+			pa.Name = c.Name
+			pa.Input = c.Input
+			if t, ok2 := e.tools.Get(c.Name); ok2 {
+				if sp := t.Spec(); sp.Classify != nil {
+					pa.Reason = classReason(sp.Classify(c.Input))
+				}
+			}
+		}
+		out = append(out, pa)
+	}
+	e.attachRewrites(ctx, scope, runID, out)
+	return out, nil
 }
 
 // ListRuns returns the scope's newest runs, most recent first.

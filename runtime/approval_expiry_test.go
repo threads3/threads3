@@ -111,7 +111,7 @@ func TestApprovalExpirySweep(t *testing.T) {
 	for _, b := range gateCall.Result.Content {
 		text += b.Text
 	}
-	if text != "approval expired" {
+	if !strings.HasPrefix(text, "nobody approved this call") {
 		t.Fatalf("call result = %q", text)
 	}
 	// approval.resolved carried decision=expired.
