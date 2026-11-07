@@ -76,51 +76,7 @@ func (e *Engine) worker(scope, runID string) {
 	// decision/boundary transaction folds elapsed time into
 	// RunRecord.ActiveTime so queued and waiting time never counts.
 	activity := e.now()
-	if e.loop != nil {
-		e.kernelWorker(ctx, scope, runID, &activity)
-		return
-	}
-
-	for {
-		step, version, err := e.boundary(ctx, scope, runID, &activity)
-		if err != nil {
-			if e.ctx.Err() != nil || ctx.Err() != nil {
-				return // engine closing / run cancelled
-			}
-			e.log.Error("boundary", "run", runID, "err", err)
-			e.failRun(scope, runID, err)
-			return
-		}
-		switch step {
-		case stepExit:
-			e.publishRunEvents(scope, runID)
-			return
-		case stepLoop:
-			e.publishRunEvents(scope, runID)
-			continue
-		case stepExec:
-			if err := e.executeBatch(ctx, scope, runID); err != nil {
-				if e.ctx.Err() != nil || ctx.Err() != nil {
-					return // engine closing / run cancelled
-				}
-				e.log.Error("executeBatch", "run", runID, "err", err)
-				e.failRun(scope, runID, err)
-				return
-			}
-			e.publishRunEvents(scope, runID)
-			continue
-		case stepModel:
-			done := e.modelTurn(ctx, scope, runID, version, &activity)
-			e.publishRunEvents(scope, runID)
-			if done {
-				return
-			}
-		case stepWrapUp:
-			e.wrapUpTurn(ctx, scope, runID, version, &activity)
-			e.publishRunEvents(scope, runID)
-			return
-		}
-	}
+	e.kernelWorker(ctx, scope, runID, &activity)
 }
 
 // accActive folds wall time held by the worker into the run's ActiveTime.
@@ -401,51 +357,6 @@ func (e *Engine) appendToolResultTx(ctx context.Context, tx store.Tx, run *store
 		Message: schema.Message{ID: id.New("msg"), Role: schema.RoleUser,
 			Content: blocks, CreatedAt: e.now()},
 	})
-}
-
-// executeBatch runs the prepared calls of the current batch: consecutive
-// read_only calls execute concurrently (up to 4), the rest sequentially in
-// idx order. Each call marks dispatching in a tx, executes outside the tx,
-// then saves its result in a tx.
-func (e *Engine) executeBatch(ctx context.Context, scope, runID string) error {
-	groups, err := e.preparedGroups(ctx, scope, runID)
-	if err != nil {
-		return err
-	}
-	for _, g := range groups {
-		if ctx.Err() != nil || e.ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if len(g) > 1 && g[0].Effect == tool.EffectReadOnly {
-			sem := make(chan struct{}, maxParallelReadOnly)
-			errs := make(chan error, len(g))
-			var wg sync.WaitGroup
-			for _, c := range g {
-				sem <- struct{}{}
-				wg.Add(1)
-				go func(c store.CallRecord) {
-					defer wg.Done()
-					defer func() { <-sem }()
-					if err := e.executeOne(ctx, scope, runID, c); err != nil {
-						errs <- err
-					}
-				}(c)
-			}
-			wg.Wait()
-			select {
-			case err := <-errs:
-				return err
-			default:
-			}
-		} else {
-			for _, c := range g {
-				if err := e.executeOne(ctx, scope, runID, c); err != nil {
-					return err
-				}
-			}
-		}
-	}
-	return nil
 }
 
 // maxParallelReadOnly bounds a group of consecutive read_only calls.

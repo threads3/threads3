@@ -288,6 +288,7 @@ func TestAgentPrivateMemory(t *testing.T) {
 	defA.Name = "agent-a"
 	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: defA, Input: runtime.TextInput("remember")})
 	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	e.Close()
 	all, _ := memory.NewProjectStore(st, "local").List(context.Background(), "")
 	if len(all) != 1 || all[0].Kind != "agent:agent-a" {
 		t.Fatalf("stored: %+v", all)
@@ -306,6 +307,7 @@ func TestAgentPrivateMemory(t *testing.T) {
 		r, _ := e2.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("q")})
 		mustTerminal(t, e2, r.RunID, store.RunSucceeded)
 		v, _ := e2.Get(context.Background(), r.RunID)
+		e2.Close()
 		var b strings.Builder
 		for _, c := range v.Calls {
 			if c.Result != nil {
