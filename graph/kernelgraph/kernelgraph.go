@@ -1,0 +1,586 @@
+// Package kernelgraph compiles a declarative workflow (graph.Graph, the
+// JSON the platform canvas produces) into a durable kernel graph:
+//
+//	wf, err := kernelgraph.Compile(g, kernelgraph.Options{Funcs: funcs, Graphs: lookup})
+//	res, err := wf.Run(ctx, "order-17", "input text")
+//	if res.Interrupted() { res, err = wf.Resume(ctx, "order-17", kernelgraph.Answer(res, `"approved"`)) }
+//
+// Semantics follow the engine's graph executor: edges are evaluated in
+// order (first match wins, none = END), state fields fold through their
+// reducers, MaxVisits bounds loops, Retry/Timeout/OnError and graph
+// Defaults apply per node, interrupt nodes pause the thread (the resume
+// value is the node output), parallel branches / subgraphs / map items run
+// as nested kernel threads on the same checkpointer (so they resume after
+// a crash too), and their pauses surface on the parent. Model, tool and
+// agent nodes need an Executor (the engine provides one); compute nodes
+// run Options.Funcs. Node caching is an engine feature and is ignored.
+package kernelgraph
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/kernel/checkpoint"
+)
+
+// Executor runs the node kinds that need an engine (model, tool, agent).
+type Executor interface {
+	Execute(ctx context.Context, g graph.Graph, node string, n graph.Node, state map[string]json.RawMessage) (json.RawMessage, error)
+}
+
+// Options configures Compile.
+type Options struct {
+	// Funcs are the compute node functions.
+	Funcs map[string]graph.Func
+	// Graphs resolves parallel branch / subgraph / map child graphs.
+	Graphs func(name string) (graph.Graph, bool)
+	// Exec runs model, tool and agent nodes (nil: those nodes fail).
+	Exec Executor
+	// Checkpointer persists threads (default: in-process memory). Nested
+	// threads use it too.
+	Checkpointer checkpoint.Saver
+	// Validate, when set, checks the graph with graph.Validate against
+	// this registry first (its Funcs default to Options.Funcs).
+	Validate *graph.Registry
+}
+
+// Workflow is a compiled graph.
+type Workflow struct {
+	g    graph.Graph
+	opt  Options
+	r    *kernel.Runnable
+	mu   sync.Mutex
+	kids map[string]*Workflow
+}
+
+var (
+	state  = kernel.NewChannel[map[string]json.RawMessage]("graph_state")
+	visits = kernel.NewChannel[map[string]int]("graph_visits")
+)
+
+// Compile turns g into a kernel workflow.
+func Compile(g graph.Graph, opt Options) (*Workflow, error) {
+	if opt.Checkpointer == nil {
+		opt.Checkpointer = checkpoint.NewMemory()
+	}
+	if opt.Validate != nil {
+		reg := *opt.Validate
+		if reg.Funcs == nil {
+			reg.Funcs = opt.Funcs
+		}
+		if err := graph.Validate(g, reg); err != nil {
+			return nil, err
+		}
+	}
+	if _, ok := g.Nodes[g.Start]; !ok {
+		return nil, fmt.Errorf("kernelgraph: start node %q not defined", g.Start)
+	}
+	w := &Workflow{g: g, opt: opt, kids: map[string]*Workflow{}}
+	kg := kernel.New(state, visits).AddEdge(kernel.START, g.Start)
+	for name := range g.Nodes {
+		kg.AddNode(name, w.node(name))
+	}
+	r, err := kg.Compile(kernel.WithCheckpointer(opt.Checkpointer), kernel.WithRecursionLimit(10_000))
+	if err != nil {
+		return nil, err
+	}
+	w.r = r
+	return w, nil
+}
+
+// Result is a workflow run's outcome.
+type Result struct {
+	State map[string]json.RawMessage
+	// Output is state[Graph.Output]; Text renders it like the engine
+	// (strings verbatim, other values as JSON).
+	Output     json.RawMessage
+	Text       string
+	Interrupts []kernel.PendingInterrupt
+}
+
+// Interrupted reports whether the run waits for input.
+func (r *Result) Interrupted() bool { return len(r.Interrupts) > 0 }
+
+// Pause is the value of an interrupt node's pause (PendingInterrupt.Value).
+type Pause struct {
+	Node   string `json:"node"`
+	Prompt string `json:"prompt,omitempty"`
+	// Graph and Nested are set for a pause inside a nested graph.
+	Graph  string                     `json:"graph,omitempty"`
+	Nested map[string]json.RawMessage `json:"nested,omitempty"`
+}
+
+// Run starts thread with input (state["input"], a JSON string) plus the
+// graph's InitState.
+func (w *Workflow) Run(ctx context.Context, thread, input string) (*Result, error) {
+	in, _ := json.Marshal(input)
+	return w.invoke(ctx, thread, kernel.Values(state.Set(w.initial(in)), visits.Set(map[string]int{})))
+}
+
+// RunState starts thread from an explicit state (nested graphs, tests).
+func (w *Workflow) RunState(ctx context.Context, thread string, st map[string]json.RawMessage) (*Result, error) {
+	return w.invoke(ctx, thread, kernel.Values(state.Set(st), visits.Set(map[string]int{})))
+}
+
+// Resume answers pending interrupts by ID with raw JSON node outputs (for
+// a single pause, Answer builds the map).
+func (w *Workflow) Resume(ctx context.Context, thread string, answers map[string]json.RawMessage) (*Result, error) {
+	m := map[string]any{}
+	for k, v := range answers {
+		m[k] = v
+	}
+	return w.invoke(ctx, thread, kernel.ResumeEach(m))
+}
+
+// Continue resumes thread after a crash.
+func (w *Workflow) Continue(ctx context.Context, thread string) (*Result, error) {
+	return w.invoke(ctx, thread, nil)
+}
+
+// Answer answers every pending interrupt of r with the same raw value.
+func Answer(r *Result, value json.RawMessage) map[string]json.RawMessage {
+	out := map[string]json.RawMessage{}
+	for _, it := range r.Interrupts {
+		var p Pause
+		if json.Unmarshal(it.Value, &p) == nil && p.Nested != nil {
+			out[it.ID] = nestedAnswer(p, value)
+			continue
+		}
+		out[it.ID] = value
+	}
+	return out
+}
+
+func nestedAnswer(p Pause, value json.RawMessage) json.RawMessage {
+	m := map[string]json.RawMessage{}
+	for id, raw := range p.Nested {
+		var inner Pause
+		if json.Unmarshal(raw, &inner) == nil && inner.Nested != nil {
+			m[id] = nestedAnswer(inner, value)
+		} else {
+			m[id] = value
+		}
+	}
+	b, _ := json.Marshal(m)
+	return b
+}
+
+// Runnable exposes the kernel graph (history, time travel).
+func (w *Workflow) Runnable() *kernel.Runnable { return w.r }
+
+func (w *Workflow) initial(input json.RawMessage) map[string]json.RawMessage {
+	st := map[string]json.RawMessage{graph.ImplicitInputKey: input}
+	for k, v := range w.g.InitState {
+		st[k] = v
+	}
+	return st
+}
+
+func (w *Workflow) invoke(ctx context.Context, thread string, in *kernel.Input) (*Result, error) {
+	res, err := w.r.Invoke(ctx, kernel.Thread(thread), in)
+	if res == nil {
+		return nil, err
+	}
+	st := state.Get(res.State)
+	out := &Result{State: st, Output: st[w.g.Output], Interrupts: res.Interrupts}
+	out.Text = render(out.Output)
+	return out, err
+}
+
+func render(v json.RawMessage) string {
+	var s string
+	if json.Unmarshal(v, &s) == nil {
+		return s
+	}
+	return string(v)
+}
+
+// NodeError is a node failure that was not routed by OnError.
+type NodeError struct {
+	Node string
+	Code string // budget_exhausted | timeout | failed
+	Err  error
+}
+
+func (e *NodeError) Error() string { return fmt.Sprintf("graph node %s: %v", e.Node, e.Err) }
+func (e *NodeError) Unwrap() error { return e.Err }
+
+// node is one graph node as a kernel node: run it, fold its output,
+// route by its edges (or its OnError route).
+func (w *Workflow) node(name string) kernel.Node {
+	return func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+		n := w.g.Effective(name, w.g.Nodes[name])
+		st := copyState(state.Get(s))
+		vs := map[string]int{}
+		for k, v := range visits.Get(s) {
+			vs[k] = v
+		}
+		vs[name]++
+		if max := max(n.MaxVisits, 1); vs[name] > max {
+			return nil, &NodeError{Node: name, Code: "budget_exhausted", Err: fmt.Errorf("node %s exceeded max visits", name)}
+		}
+		out, err := w.exec(ctx, name, n, st)
+		if err != nil {
+			if kernel.IsInterrupt(err) || ctx.Err() != nil {
+				return nil, err
+			}
+			if n.OnError == nil {
+				return nil, err
+			}
+			code := "failed"
+			var ne *NodeError
+			if errors.As(err, &ne) {
+				code = ne.Code
+			}
+			if n.OnError.Key != "" {
+				st[n.OnError.Key], _ = json.Marshal(map[string]string{"node": name, "code": code, "message": err.Error()})
+			}
+			return goTo(n.OnError.To, st, vs), nil
+		}
+		if err := fold(w.g, n, st, out, w.opt.Graphs); err != nil {
+			return nil, &NodeError{Node: name, Code: "failed", Err: err}
+		}
+		next := graph.END
+		for _, e := range n.Next {
+			if e.When == nil || e.When.Eval(st) {
+				next = e.To
+				break
+			}
+		}
+		return goTo(next, st, vs), nil
+	}
+}
+
+func goTo(to string, st map[string]json.RawMessage, vs map[string]int) *kernel.Command {
+	if to == graph.END || to == "" {
+		to = kernel.END
+	}
+	return kernel.Goto(to, state.Set(st), visits.Set(vs))
+}
+
+// fold merges a node output into state (graph.Apply per field reducer;
+// parallel = a list of {key: value} per branch, subgraph = a key map).
+func fold(g graph.Graph, n graph.Node, st map[string]json.RawMessage, out json.RawMessage, _ func(string) (graph.Graph, bool)) error {
+	if len(out) == 0 {
+		return nil
+	}
+	switch n.Kind {
+	case graph.KindParallel:
+		var ms []map[string]json.RawMessage
+		if err := json.Unmarshal(out, &ms); err != nil {
+			return err
+		}
+		for _, m := range ms {
+			for k, v := range m {
+				if err := graph.Apply(st, g.State[k], k, v); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	case graph.KindSubgraph:
+		var m map[string]json.RawMessage
+		if err := json.Unmarshal(out, &m); err != nil {
+			return err
+		}
+		for k, v := range m {
+			if err := graph.Apply(st, g.State[k], k, v); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if n.Out == "" {
+		return nil
+	}
+	return graph.Apply(st, g.State[n.Out], n.Out, out)
+}
+
+// exec runs one node (leaf kinds with retry and timeout).
+func (w *Workflow) exec(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
+	switch n.Kind {
+	case graph.KindInterrupt:
+		prompt := n.Prompt
+		if len(graph.TemplateKeys(prompt)) > 0 {
+			if r, err := graph.RenderString(prompt, st); err == nil {
+				prompt = r
+			}
+		}
+		return kernel.Interrupt(ctx, Pause{Node: name, Prompt: prompt})
+	case graph.KindParallel:
+		return w.parallel(ctx, name, n, st)
+	case graph.KindSubgraph:
+		return w.subgraph(ctx, name, n, st)
+	case graph.KindMap:
+		return w.mapItems(ctx, name, n, st)
+	}
+	attempts := n.Retry.Attempts()
+	var last error
+	for a := 1; a <= attempts; a++ {
+		if a > 1 {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(n.Retry.Delay(a)):
+			}
+		}
+		out, err := w.leaf(ctx, name, n, st)
+		if err == nil || kernel.IsInterrupt(err) || ctx.Err() != nil {
+			return out, err
+		}
+		last = err
+	}
+	return nil, last
+}
+
+func (w *Workflow) leaf(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
+	if d := n.TimeoutDuration(); d > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, d)
+		defer cancel()
+	}
+	type res struct {
+		out json.RawMessage
+		err error
+	}
+	done := make(chan res, 1)
+	in := copyState(st) // copied up front: an abandoned (timed-out) func keeps its own map
+	go func() { // a func that ignores ctx still yields to the timeout
+		var r res
+		if n.Kind == graph.KindCompute {
+			fn := w.opt.Funcs[n.Func]
+			if fn == nil {
+				done <- res{err: fmt.Errorf("unregistered compute func %q", n.Func)}
+				return
+			}
+			r.out, r.err = fn(ctx, in)
+		} else if w.opt.Exec == nil {
+			r.err = fmt.Errorf("%s node %s needs an Executor", n.Kind, name)
+		} else {
+			r.out, r.err = w.opt.Exec.Execute(ctx, w.g, name, n, in)
+		}
+		done <- r
+	}()
+	select {
+	case r := <-done:
+		return r.out, r.err
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, &NodeError{Node: name, Code: "timeout", Err: fmt.Errorf("node %s timed out after %s", name, n.TimeoutDuration())}
+		}
+		return nil, ctx.Err()
+	}
+}
+
+// --- nested graphs ---------------------------------------------------------
+
+func (w *Workflow) child(name string) (*Workflow, graph.Graph, error) {
+	if w.opt.Graphs == nil {
+		return nil, graph.Graph{}, fmt.Errorf("graph %q: no Options.Graphs", name)
+	}
+	g, ok := w.opt.Graphs(name)
+	if !ok {
+		return nil, graph.Graph{}, fmt.Errorf("unknown graph %q", name)
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if k := w.kids[name]; k != nil {
+		return k, g, nil
+	}
+	opt := w.opt
+	opt.Validate = nil
+	k, err := Compile(g, opt)
+	if err != nil {
+		return nil, g, err
+	}
+	w.kids[name] = k
+	return k, g, nil
+}
+
+// nested is one child thread of a composite node.
+type nested struct {
+	wf     *Workflow
+	name   string
+	thread string
+	start  map[string]json.RawMessage
+	res    *Result
+	err    error
+}
+
+// drive runs (or continues) the child thread to its end or a pause.
+func (c *nested) drive(ctx context.Context) {
+	snap, err := c.wf.r.GetState(ctx, kernel.Thread(c.thread))
+	switch {
+	case errors.Is(err, kernel.ErrNoThread):
+		c.res, c.err = c.wf.RunState(ctx, c.thread, c.start)
+	case err != nil:
+		c.err = err
+	case len(snap.Next) > 0 && len(snap.Interrupts) == 0:
+		c.res, c.err = c.wf.Continue(ctx, c.thread)
+	default:
+		st := state.Get(snap.State)
+		c.res = &Result{State: st, Output: st[c.wf.g.Output], Interrupts: snap.Interrupts}
+	}
+}
+
+// runNested drives the children (at most conc at once, in order when 1),
+// then resolves their pauses one by one in child order through this
+// node's own Interrupt calls (deterministic, so a replay matches answers
+// by position and skips the ones already forwarded).
+func runNested(ctx context.Context, kids []*nested, conc int) error {
+	if conc <= 1 {
+		for _, k := range kids {
+			k.drive(ctx)
+			if k.err != nil {
+				return k.err
+			}
+		}
+	} else {
+		sem := make(chan struct{}, conc)
+		var wg sync.WaitGroup
+		for _, k := range kids {
+			wg.Go(func() {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				k.drive(ctx)
+			})
+		}
+		wg.Wait()
+	}
+	for _, k := range kids {
+		if k.err != nil {
+			return k.err
+		}
+	}
+	for _, k := range kids {
+		for k.res != nil && k.res.Interrupted() {
+			pending := map[string]json.RawMessage{}
+			for _, it := range k.res.Interrupts {
+				pending[it.ID] = it.Value
+			}
+			answers, err := kernel.InterruptAs[map[string]json.RawMessage](ctx, Pause{Graph: k.name, Nested: pending})
+			if err != nil {
+				return err
+			}
+			fwd := map[string]json.RawMessage{}
+			for id, v := range answers {
+				if _, ok := pending[id]; ok {
+					fwd[id] = v
+				}
+			}
+			if len(fwd) == 0 {
+				continue // an answer replayed from an earlier pause
+			}
+			if k.res, k.err = k.wf.Resume(ctx, k.thread, fwd); k.err != nil {
+				return k.err
+			}
+		}
+	}
+	return nil
+}
+
+func (w *Workflow) parent(ctx context.Context) string {
+	info, _ := kernel.Info(ctx)
+	return info.ThreadID + "/" + info.TaskID
+}
+
+func (w *Workflow) parallel(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
+	var kids []*nested
+	for i, b := range n.Branches {
+		wf, _, err := w.child(b)
+		if err != nil {
+			return nil, err
+		}
+		kids = append(kids, &nested{wf: wf, name: b, thread: fmt.Sprintf("%s/p:%s:%d", w.parent(ctx), name, i), start: copyState(st)})
+	}
+	if err := runNested(ctx, kids, graph.MaxMapConcurrency); err != nil {
+		return nil, err
+	}
+	var folds []map[string]json.RawMessage
+	for _, k := range kids {
+		if v, ok := k.res.State[k.wf.g.Output]; ok {
+			folds = append(folds, map[string]json.RawMessage{k.wf.g.Output: v})
+		}
+	}
+	return json.Marshal(folds)
+}
+
+func (w *Workflow) subgraph(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
+	wf, _, err := w.child(n.Graph)
+	if err != nil {
+		return nil, err
+	}
+	start := map[string]json.RawMessage{}
+	for pk, ck := range n.InMap {
+		if v, ok := graph.Get(st, pk); ok {
+			start[ck] = v
+		}
+	}
+	k := &nested{wf: wf, name: n.Graph, thread: w.parent(ctx) + "/s:" + name, start: start}
+	if err := runNested(ctx, []*nested{k}, 1); err != nil {
+		return nil, err
+	}
+	folds := map[string]json.RawMessage{}
+	for ck, pk := range n.OutMap {
+		if v, ok := k.res.State[ck]; ok {
+			folds[pk] = v
+		}
+	}
+	return json.Marshal(folds)
+}
+
+func (w *Workflow) mapItems(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
+	raw, ok := graph.Get(st, n.Items)
+	if !ok {
+		return nil, fmt.Errorf("map %s: state %q has no value", name, n.Items)
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("map %s: state %q is not an array", name, n.Items)
+	}
+	limit := n.MaxItems
+	if limit <= 0 {
+		limit = graph.DefaultMapMaxItems
+	}
+	if len(items) > limit {
+		return nil, fmt.Errorf("map %s: %d items exceed the limit %d", name, len(items), limit)
+	}
+	wf, _, err := w.child(n.Graph)
+	if err != nil {
+		return nil, err
+	}
+	var kids []*nested
+	for i, it := range items {
+		cs := copyState(st)
+		cs[n.ItemKeyOrDefault()] = it
+		if n.IndexKey != "" {
+			cs[n.IndexKey], _ = json.Marshal(i)
+		}
+		kids = append(kids, &nested{wf: wf, name: n.Graph, thread: fmt.Sprintf("%s/m:%s:%d", w.parent(ctx), name, i), start: cs})
+	}
+	if err := runNested(ctx, kids, max(n.Concurrency, 1)); err != nil {
+		return nil, err
+	}
+	outs := make([]json.RawMessage, len(kids))
+	for i, k := range kids {
+		outs[i] = json.RawMessage("null")
+		if v, ok := k.res.State[wf.g.Output]; ok {
+			outs[i] = v
+		}
+	}
+	return json.Marshal(outs)
+}
+
+func copyState(in map[string]json.RawMessage) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
