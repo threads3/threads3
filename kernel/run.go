@@ -22,6 +22,7 @@ type Runnable struct {
 	saver         checkpoint.Saver
 	before, after map[string]bool
 	limit         int
+	workers       int
 	locks         sync.Map // thread id → *sync.Mutex
 }
 
@@ -161,29 +162,51 @@ func (r *Runnable) Invoke(ctx context.Context, cfg Config, in *Input) (*Result, 
 //		if err != nil { ... }      // the run failed (last item)
 //	}
 //
-// Breaking out of the loop stops the run after its running tasks end.
-// The final Result is the iterator's last EventValues / EventInterrupt
-// item; use Stream when you need it directly.
+// The run executes in its own goroutine and hands events through a
+// buffered channel, so the loop body always runs on the caller's
+// goroutine and a slow consumer applies backpressure to the tasks (the run
+// may be up to eventBuffer events ahead of the loop body).
+// Breaking out of the loop cancels the run: tasks that already finished
+// stay recorded, the others run again on the next Invoke.
 func (r *Runnable) Events(ctx context.Context, cfg Config, in *Input) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
-		stopped := false
-		_, err := r.Stream(ctx, cfg, in, func(ev Event) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		events := make(chan Event, eventBuffer)
+		done := make(chan error, 1)
+		go func() {
+			defer close(events)
+			_, err := r.Stream(ctx, cfg, in, func(ev Event) error {
+				select {
+				case events <- ev:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+			done <- err
+		}()
+		for ev := range events {
 			if !yield(ev, nil) {
-				stopped = true
-				return errStopped
+				cancel()
+				for range events { // drain so the producer can exit
+				}
+				<-done
+				return
 			}
-			return nil
-		})
-		if err != nil && !stopped {
+		}
+		if err := <-done; err != nil {
 			yield(Event{}, err)
 		}
 	}
 }
 
-var errStopped = errors.New("kernel: stream stopped by the consumer")
+// eventBuffer is how far a run may get ahead of its stream consumer.
+const eventBuffer = 64
 
-// Stream is Invoke reporting events to fn (nil = none). An fn error stops
-// the run after the running tasks end; their outcomes stay recorded.
+// Stream is Invoke reporting events to fn (nil = none), serialized: fn is
+// never called concurrently. An fn error cancels the run; tasks that
+// already finished stay recorded.
 func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Event) error) (*Result, error) {
 	if cfg.ThreadID == "" {
 		return nil, errors.New("kernel: Config.ThreadID is required")
@@ -557,9 +580,17 @@ func (r *Runnable) schedule(step int, ran []ranTask, st State) (tasks []checkpoi
 	return out, nil
 }
 
-// runTasks runs every unfinished, non-waiting task of cp concurrently and
-// records each outcome as it ends.
+// runTasks runs every unfinished, non-waiting task of cp concurrently (at
+// most r.workers at a time) and records each outcome as it ends. The first
+// failure cancels the step's other tasks (errgroup-style); outcomes that
+// were already recorded stay.
 func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *view, emit func(Event)) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var sem chan struct{}
+	if r.workers > 0 {
+		sem = make(chan struct{}, r.workers)
+	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	var firstErr error
@@ -571,9 +602,15 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 	}
 	for _, t := range todo {
 		resumes := v.resumes[t.ID]
-		wg.Add(1)
-		go func(t checkpoint.Task) {
-			defer wg.Done()
+		wg.Go(func() {
+			if sem != nil {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+			}
 			res, ir, err := r.runTask(ctx, cp, t, resumes, emit)
 			mu.Lock()
 			defer mu.Unlock()
@@ -581,6 +618,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 			case err != nil:
 				if firstErr == nil {
 					firstErr = err
+					cancel(err)
 				}
 			case ir != nil:
 				v.interrupts[t.ID] = append(v.interrupts[t.ID], *ir)
@@ -588,9 +626,12 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 				v.results[t.ID] = *res
 				emit(Event{Kind: EventUpdates, Step: cp.Step, Node: t.Node, TaskID: t.ID, Writes: fromCk(res.Writes)})
 			}
-		}(t)
+		})
 	}
 	wg.Wait()
+	if firstErr == nil && context.Cause(ctx) != nil {
+		return context.Cause(ctx) // the run was cancelled while tasks waited for a slot
+	}
 	return firstErr
 }
 
@@ -610,14 +651,14 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 		cmd, err := callNode(context.WithValue(ctx, taskCtxKey{}, tc), n.fn, st)
 		if ie, ok := asInterrupt(err); ok {
 			rec := interruptRec{Index: ie.index, Value: ie.value}
-			return nil, &rec, r.putRec(ctx, cp, t.ID, checkpoint.KindInterrupt, rec)
+			return nil, &rec, r.putRec(context.WithoutCancel(ctx), cp, t.ID, checkpoint.KindInterrupt, rec)
 		}
 		if err == nil {
 			res, err := resultOf(cmd)
 			if err != nil {
 				return nil, nil, &NodeError{Node: t.Node, Err: err}
 			}
-			return res, nil, r.putRec(ctx, cp, t.ID, checkpoint.KindResult, res)
+			return res, nil, r.putRec(context.WithoutCancel(ctx), cp, t.ID, checkpoint.KindResult, res) // a finished task is recorded even when its step is being cancelled
 		}
 		if ctx.Err() != nil || attempt >= p.MaxAttempts || (p.RetryOn != nil && !p.RetryOn(err)) {
 			return nil, nil, &NodeError{Node: t.Node, Err: err}

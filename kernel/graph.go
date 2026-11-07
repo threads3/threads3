@@ -188,6 +188,10 @@ func WithInterruptAfter(nodes ...string) CompileOption {
 	return func(r *Runnable) { r.after = setOf(nodes) }
 }
 
+// WithMaxConcurrency bounds how many tasks of one superstep run at once
+// (0 = all in parallel) — e.g. a model asking for 20 tool calls.
+func WithMaxConcurrency(n int) CompileOption { return func(r *Runnable) { r.workers = n } }
+
 // WithRecursionLimit bounds the supersteps of one Invoke (default 25).
 func WithRecursionLimit(n int) CompileOption { return func(r *Runnable) { r.limit = n } }
 
