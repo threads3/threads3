@@ -127,6 +127,9 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			return nil, err
 		}
 		e.loop = loop
+		if e.graphLoop, err = e.buildGraphLoop(); err != nil {
+			return nil, err
+		}
 	}
 	// The process manager owns background-process leases under
 	// <stateDir>/procs; without a state dir there is nowhere durable to
