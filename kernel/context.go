@@ -23,11 +23,60 @@ type TaskInfo struct {
 type taskCtxKey struct{}
 
 type taskCtx struct {
-	info    TaskInfo
-	mu      sync.Mutex
-	resumes []json.RawMessage
-	next    int
-	emit    func(Event)
+	info      TaskInfo
+	mu        sync.Mutex
+	resumes   []json.RawMessage
+	next      int
+	emit      func(Event)
+	reconcile *Reconcile
+	begin     func(info json.RawMessage) error
+	began     bool
+}
+
+// Reconcile is the human verdict on a side effect whose outcome is
+// unknown (the process died between BeginEffect and the task's result).
+type Reconcile struct {
+	// Applied: the effect took place; BeginEffect returns it so the node
+	// reports the outcome instead of repeating the effect. False = run it
+	// again.
+	Applied bool   `json:"applied"`
+	Note    string `json:"note,omitempty"`
+}
+
+// BeginEffect durably marks that the running task is about to perform a
+// side effect that must not run twice (send a mail, charge a card). If the
+// process dies before the task's outcome is recorded, recovery does not
+// re-run the task: the thread pauses with an outcome-unknown interrupt
+// (PendingInterrupt.Unknown, Value {"outcome_unknown":true,"effect":info})
+// answered with Resume(Reconcile{...}). When the verdict is Applied, the
+// re-run node gets it here and must skip the effect.
+//
+// Effects that are idempotent (pass TaskInfo as the idempotency key) do
+// not need it. Errors and interrupts after BeginEffect close the mark
+// (a known failure re-runs); a cancelled context leaves it open.
+func BeginEffect(ctx context.Context, info any) (Reconcile, error) {
+	tc, ok := ctx.Value(taskCtxKey{}).(*taskCtx)
+	if !ok {
+		return Reconcile{}, fmt.Errorf("kernel: BeginEffect called outside a node")
+	}
+	tc.mu.Lock()
+	r := tc.reconcile
+	tc.reconcile = nil
+	tc.mu.Unlock()
+	if r != nil && r.Applied {
+		return *r, nil
+	}
+	raw, err := json.Marshal(info)
+	if err != nil {
+		return Reconcile{}, fmt.Errorf("kernel: effect info: %w", err)
+	}
+	if err := tc.begin(raw); err != nil {
+		return Reconcile{}, err
+	}
+	tc.mu.Lock()
+	tc.began = true
+	tc.mu.Unlock()
+	return Reconcile{}, nil
 }
 
 // Info returns the running task's identity (ok = called inside a node).

@@ -54,6 +54,14 @@ const (
 	KindInterrupt = "interrupt"
 	// KindResume is a resume value for an interrupted task.
 	KindResume = "resume"
+	// KindStarted marks a task entering a non-idempotent side effect
+	// (kernel.BeginEffect); without a later result or KindAbandoned the
+	// outcome is unknown.
+	KindStarted = "started"
+	// KindAbandoned closes a KindStarted whose attempt failed knowingly.
+	KindAbandoned = "abandoned"
+	// KindReconcile is a human verdict on an unknown outcome.
+	KindReconcile = "reconcile"
 )
 
 // Record is a pending write attached to a checkpoint: the outcome of one of

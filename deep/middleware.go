@@ -160,7 +160,7 @@ func (s *subAgents) SystemPrompt(kernel.State) string {
 }
 
 func (s *subAgents) Tools() []tool.Tool {
-	return []tool.Tool{tool.Typed(tool.Spec{Name: "task", Version: "1", Effect: tool.EffectExternalWrite,
+	return []tool.Tool{tool.Typed(tool.Spec{Name: "task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true, // a re-run continues the same child thread
 		Description: "Delegate a task to a sub-agent and get its final report."}, s.run)}
 }
 

@@ -113,6 +113,52 @@ func TestHumanInTheLoopRunsEachCallOnce(t *testing.T) {
 	}
 }
 
+func TestInterruptedSideEffectIsReconciledNotRerun(t *testing.T) {
+	var charges atomic.Int32
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	crash := atomic.Bool{}
+	crash.Store(true)
+	charge := tool.Func(tool.Spec{Name: "charge", Version: "1", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			charges.Add(1)
+			if crash.Load() { // the process "dies" mid-call
+				cancel()
+				<-ctx.Done()
+				return tool.Result{}, ctx.Err()
+			}
+			return tool.TextResult("charged", false), nil
+		})
+	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"c1", "charge", `{"usd":5}`}), text("billing done")}})
+	a, _ := agentkit.New(m, agentkit.WithTools(charge))
+	a.Invoke(cctx, "t", agentkit.Prompt("bill me"))
+	crash.Store(false)
+
+	res, err := a.Invoke(ctx, "t", agentkit.Continue())
+	reqs := agentkit.Requests(res)
+	if err != nil || len(reqs) != 1 || charges.Load() != 1 {
+		t.Fatalf("%v %v charges=%d", reqs, err, charges.Load())
+	}
+	for _, r := range reqs {
+		if r.Kind != agentkit.KindOutcomeUnknown || r.Tool != "charge" {
+			t.Fatalf("request = %+v", r)
+		}
+	}
+	// ApproveAll does not answer an unknown outcome.
+	if res, _ = a.Invoke(ctx, "t", agentkit.ApproveAll(res)); !res.Interrupted() || charges.Load() != 1 {
+		t.Fatalf("ApproveAll resolved it: charges=%d", charges.Load())
+	}
+	res, err = a.Invoke(ctx, "t", agentkit.Decide(res, func(agentkit.ApprovalRequest) agentkit.Decision {
+		return agentkit.Decision{Type: agentkit.Applied, Message: "visible in Stripe"}
+	}))
+	if err != nil || res.Text() != "billing done" || charges.Load() != 1 {
+		t.Fatalf("%q %v charges=%d", res.Text(), err, charges.Load())
+	}
+	if got := agentkit.TextOf(schema.Message{Content: res.Messages[2].Content[0].Content}); !strings.Contains(got, "visible in Stripe") {
+		t.Fatalf("tool result = %q", got)
+	}
+}
+
 type answer struct {
 	City string  `json:"city"`
 	Temp float64 `json:"temp"`

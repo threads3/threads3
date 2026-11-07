@@ -460,8 +460,8 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 	}
 	res, err := handler(ctx, call)
 	if err != nil {
-		if kernel.IsInterrupt(err) {
-			return nil, err
+		if kernel.IsInterrupt(err) || ctx.Err() != nil {
+			return nil, err // a pause, or a cancelled run: the call is not finished
 		}
 		res = tool.TextResult("error: "+err.Error(), true)
 	}
@@ -491,12 +491,27 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		Custom: func(name string, v any) {
 			kernel.Emit(ctx, map[string]any{"tool_event": name, "call_id": c.ID, "data": v})
 		}}
+	if guarded(spec) {
+		rc, err := kernel.BeginEffect(ctx, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown})
+		if err != nil {
+			return tool.Result{}, err
+		}
+		if rc.Applied {
+			return tool.TextResult(strings.TrimSpace("This call was interrupted, and an operator confirmed it took effect. "+rc.Note), false), nil
+		}
+	}
 	if spec.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, spec.Timeout)
 		defer cancel()
 	}
 	return c.Tool.Execute(ctx, call)
+}
+
+// guarded tools must not run twice after a crash: exec and external
+// writes that are not declared idempotent (workspace writes re-run).
+func guarded(s tool.Spec) bool {
+	return !s.Idempotent && (s.Effect == tool.EffectExec || s.Effect == tool.EffectExternalWrite)
 }
 
 func (a *Agent) respondTool() tool.Tool {
