@@ -351,7 +351,7 @@ func (w *Workflow) leaf(ctx context.Context, name string, n graph.Node, st map[s
 	}
 	done := make(chan res, 1)
 	in := copyState(st) // copied up front: an abandoned (timed-out) func keeps its own map
-	go func() { // a func that ignores ctx still yields to the timeout
+	go func() {         // a func that ignores ctx still yields to the timeout
 		var r res
 		if n.Kind == graph.KindCompute {
 			fn := w.opt.Funcs[n.Func]
