@@ -270,7 +270,8 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 
 	subs := &subAgents{agents: map[string]*agentkit.Agent{}}
 	specs := slices.Clone(cfg.subagents)
-	if !cfg.noGeneral && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
+	prof := ProfileFor(m)
+	if !cfg.noGeneral && !prof.NoGeneralPurpose && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
 		specs = append(specs, SubAgent{Name: GeneralPurpose,
 			Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
 			SystemPrompt: "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."})
@@ -338,7 +339,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		}
 		core = append(core, newInterpreter(*cfg.interp, bridged, cfg.needsApproval, ts))
 	}
-	stack := mergeByName(core, cfg.middleware)
+	stack := applyProfile(prof, mergeByName(core, cfg.middleware))
 	var tail []agentkit.Middleware
 	if len(cfg.skills) > 0 {
 		tail = append(tail, Skills(cfg.skills...))
