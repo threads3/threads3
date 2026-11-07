@@ -268,9 +268,15 @@ func TestExecutorNodes(t *testing.T) {
 func TestNodeCacheMatchesEngineRules(t *testing.T) {
 	var computeRuns, readRuns, writeRuns atomic.Int32
 	read := tool.Func(tool.Spec{Name: "lookup", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
-		func(context.Context, tool.Call) (tool.Result, error) { readRuns.Add(1); return tool.TextResult(`"r"`, false), nil })
+		func(context.Context, tool.Call) (tool.Result, error) {
+			readRuns.Add(1)
+			return tool.TextResult(`"r"`, false), nil
+		})
 	write := tool.Func(tool.Spec{Name: "save", Version: "1", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},
-		func(context.Context, tool.Call) (tool.Result, error) { writeRuns.Add(1); return tool.TextResult(`"w"`, false), nil })
+		func(context.Context, tool.Call) (tool.Result, error) {
+			writeRuns.Add(1)
+			return tool.TextResult(`"w"`, false), nil
+		})
 	g := graph.New("cached", "1").State("input", "").State("a", "").State("b", "").State("c", "").
 		Compute("calc", "calc", "a", graph.Edge{To: "look"}).
 		Tool("look", "lookup", json.RawMessage(`{"q":"{{input}}"}`), "b", graph.Edge{To: "save"}).
