@@ -92,15 +92,12 @@ func TestEventsIterator(t *testing.T) {
 	if !slices.Equal(nodes, []string{"a", "b"}) {
 		t.Fatalf("nodes = %v", nodes)
 	}
-	// Breaking out stops the run; the thread can be continued later.
+	// Breaking out stops the run (the producer may be a few steps ahead of
+	// the consumer); continuing the thread finishes it exactly once.
 	for ev := range r.Events(ctx, kernel.Thread("u"), kernel.Values()) {
 		if ev.Kind == kernel.EventUpdates {
 			break
 		}
-	}
-	snap, _ := r.GetState(ctx, kernel.Thread("u"))
-	if !slices.Equal(snap.Next, []string{"a"}) {
-		t.Fatalf("after break: next=%v", snap.Next)
 	}
 	res, err := r.Invoke(ctx, kernel.Thread("u"), nil)
 	if err != nil || !slices.Equal(log.Get(res.State), []string{"a", "b"}) {

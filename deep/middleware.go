@@ -173,11 +173,22 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		return tool.TextResult(fmt.Sprintf("unknown subagent_type %q; available: %s", in.SubagentType, strings.Join(s.names(), ", ")), true), nil
 	}
 	thread := c.TaskID + "/task/" + c.CallID
+	// drive runs the child and pipes its stream into ours, so parallel
+	// sub-agents show up live (interleaved, tagged with their name).
+	drive := func(in agentkit.Input) error {
+		for ev, err := range sub.Stream(ctx, thread, in) {
+			if err != nil {
+				return err
+			}
+			agentkit.Forward(ctx, sub.Name(), ev)
+		}
+		return nil
+	}
 	for {
 		snap, err := sub.State(ctx, thread)
 		switch {
 		case errors.Is(err, kernel.ErrNoThread):
-			if _, err := sub.Invoke(ctx, thread, agentkit.Prompt(in.Description)); err != nil {
+			if err := drive(agentkit.Prompt(in.Description)); err != nil {
 				return tool.Result{}, err
 			}
 			continue
@@ -201,11 +212,11 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			if len(fwd) == 0 {
 				continue // an answer replayed from an earlier pause: ask the next one
 			}
-			if _, err := sub.Invoke(ctx, thread, kernel.ResumeEach(fwd)); err != nil {
+			if err := drive(kernel.ResumeEach(fwd)); err != nil {
 				return tool.Result{}, err
 			}
 		case len(snap.Next) > 0:
-			if _, err := sub.Invoke(ctx, thread, agentkit.Continue()); err != nil {
+			if err := drive(agentkit.Continue()); err != nil {
 				return tool.Result{}, err
 			}
 		default:

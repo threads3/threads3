@@ -119,6 +119,39 @@ func TestSubAgentWithNestedApproval(t *testing.T) {
 	}
 }
 
+func TestParallelSubAgentsStreamIntoParent(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "t1", ToolName: "task", Input: json.RawMessage(`{"description":"a","subagent_type":"general-purpose"}`)},
+			{Type: schema.BlockToolUse, ToolCallID: "t2", ToolName: "task", Input: json.RawMessage(`{"description":"b","subagent_type":"general-purpose"}`)},
+		}}},
+		text("child report"), text("child report"),
+		text("merged"),
+	}})
+	a, err := deep.New(m, deep.InMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var childText, parentText strings.Builder
+	childMsgs := 0
+	for ev, err := range a.Stream(ctx, "t", agentkit.Prompt("split it")) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case len(ev.Path) == 1 && ev.Path[0] == deep.GeneralPurpose && ev.Kind == agentkit.EventText:
+			childText.WriteString(ev.Text)
+		case len(ev.Path) == 1 && ev.Kind == agentkit.EventMessage:
+			childMsgs++
+		case len(ev.Path) == 0 && ev.Kind == agentkit.EventText:
+			parentText.WriteString(ev.Text)
+		}
+	}
+	if childText.String() != "child reportchild report" || parentText.String() != "merged" || childMsgs != 2 {
+		t.Fatalf("child=%q parent=%q childMsgs=%d", childText.String(), parentText.String(), childMsgs)
+	}
+}
+
 func TestFilesystemBackendStaysInRoot(t *testing.T) {
 	root, outside := t.TempDir(), t.TempDir()
 	os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s3cret"), 0o644)

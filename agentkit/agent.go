@@ -21,6 +21,7 @@ import (
 	"iter"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/threads3/framework/internal/id"
@@ -50,6 +51,7 @@ type config struct {
 	workdir  string
 	sandbox  *sandbox.Spec
 	limit    int
+	parallel int
 	output   *outputSpec
 	channels []kernel.ChannelDef
 }
@@ -88,6 +90,10 @@ func WithSandbox(s sandbox.Spec) Option { return func(c *config) error { c.sandb
 
 // WithMaxSteps bounds the graph steps of one Invoke (default 200).
 func WithMaxSteps(n int) Option { return func(c *config) error { c.limit = n; return nil } }
+
+// WithMaxParallelTools bounds how many tool calls of one model turn run at
+// once (default: all in parallel).
+func WithMaxParallelTools(n int) Option { return func(c *config) error { c.parallel = n; return nil } }
 
 // WithChannels declares extra state channels (custom state schema).
 func WithChannels(chs ...kernel.ChannelDef) Option {
@@ -204,7 +210,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit)}
+	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit), kernel.WithMaxConcurrency(a.cfg.parallel)}
 	if a.cfg.saver != nil {
 		copts = append(copts, kernel.WithCheckpointer(a.cfg.saver))
 	}
@@ -408,12 +414,17 @@ func normalizeReply(m schema.Message) schema.Message {
 	return m
 }
 
-// delta is the custom stream payload of model deltas.
+// delta is the custom stream payload of model deltas and forwarded
+// sub-agent events (Agent marks it; Path is the sub-agent chain).
 type delta struct {
-	Agent string `json:"agent_delta"`
-	Kind  string `json:"kind"`
-	Text  string `json:"text"`
+	Agent   string          `json:"agent_delta"`
+	Path    []string        `json:"path,omitempty"`
+	Kind    string          `json:"kind"`
+	Text    string          `json:"text,omitempty"`
+	Message *schema.Message `json:"message,omitempty"`
 }
+
+const kindMessage = "message"
 
 func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse, error) {
 	req := &model.Request{System: r.System, Messages: closeDangling(r.Messages), ToolChoice: r.ToolChoice, ResponseFormat: r.ResponseFormat}
@@ -593,7 +604,11 @@ const (
 
 // Event is one agent stream item.
 type Event struct {
-	Kind       EventKind
+	Kind EventKind
+	// Agent is the agent that produced the event; Path is the chain of
+	// sub-agents below the streamed one (empty = the streamed agent).
+	Agent      string
+	Path       []string
 	Node       string
 	Text       string
 	Message    *schema.Message
@@ -601,11 +616,15 @@ type Event struct {
 	Custom     json.RawMessage
 }
 
-// Stream runs the thread as an iterator of events:
+// Stream runs the thread as an iterator of events (the run executes in
+// its own goroutine; see kernel.Runnable.Events):
 //
 //	for ev, err := range a.Stream(ctx, thread, agentkit.Prompt("hi")) {
 //		if ev.Kind == agentkit.EventText { fmt.Print(ev.Text) }
 //	}
+//
+// Events forwarded by sub-agents running in parallel arrive interleaved,
+// each tagged with its Agent and Path.
 func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		for ev, err := range a.r.Events(ctx, kernel.Thread(thread), in) {
@@ -613,7 +632,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 				yield(Event{}, err)
 				return
 			}
-			for _, out := range convert(ev) {
+			for _, out := range a.convert(ev) {
 				if !yield(out, nil) {
 					return
 				}
@@ -622,18 +641,21 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 	}
 }
 
-func convert(ev kernel.Event) []Event {
+func (a *Agent) convert(ev kernel.Event) []Event {
 	switch ev.Kind {
 	case kernel.EventCustom:
 		var d delta
-		if json.Unmarshal(ev.Value, &d) == nil && d.Agent != "" {
-			k := EventText
-			if d.Kind == model.EventThinkingDelta {
-				k = EventThinking
-			}
-			return []Event{{Kind: k, Node: ev.Node, Text: d.Text}}
+		if json.Unmarshal(ev.Value, &d) != nil || d.Agent == "" {
+			return []Event{{Kind: EventCustom, Agent: a.cfg.name, Node: ev.Node, Custom: ev.Value}}
 		}
-		return []Event{{Kind: EventCustom, Node: ev.Node, Custom: ev.Value}}
+		out := Event{Kind: EventText, Agent: d.Agent, Path: d.Path, Node: ev.Node, Text: d.Text, Message: d.Message}
+		switch d.Kind {
+		case model.EventThinkingDelta:
+			out.Kind = EventThinking
+		case kindMessage:
+			out.Kind = EventMessage
+		}
+		return []Event{out}
 	case kernel.EventUpdates:
 		var out []Event
 		for _, w := range ev.Writes {
@@ -643,15 +665,67 @@ func convert(ev kernel.Event) []Event {
 			var msgs []schema.Message
 			if json.Unmarshal(w.Value, &msgs) == nil {
 				for i := range msgs {
-					out = append(out, Event{Kind: EventMessage, Node: ev.Node, Message: &msgs[i]})
+					out = append(out, Event{Kind: EventMessage, Agent: a.cfg.name, Node: ev.Node, Message: &msgs[i]})
 				}
 			}
 		}
 		return out
 	case kernel.EventInterrupt:
-		return []Event{{Kind: EventInterrupt, Interrupts: ev.Interrupts}}
+		return []Event{{Kind: EventInterrupt, Agent: a.cfg.name, Interrupts: ev.Interrupts}}
 	}
 	return nil
+}
+
+// Forward re-emits an event of sub-agent child (text, thinking, messages)
+// into the stream of the agent whose tool is running (LangGraph's subgraph
+// streaming): it arrives with Path = [child, …deeper]. Call it from a tool
+// while ranging over the child's Stream; other kinds are dropped (the
+// child keeps them in its own thread).
+func Forward(ctx context.Context, child string, ev Event) {
+	d := delta{Agent: ev.Agent, Path: append([]string{child}, ev.Path...), Text: ev.Text, Message: ev.Message}
+	switch ev.Kind {
+	case EventText:
+		d.Kind = model.EventTextDelta
+	case EventThinking:
+		d.Kind = model.EventThinkingDelta
+	case EventMessage:
+		d.Kind = kindMessage
+	default:
+		return
+	}
+	kernel.Emit(ctx, d)
+}
+
+// BatchResult is one Batch item.
+type BatchResult struct {
+	Result *Result
+	Err    error
+}
+
+// Batch runs inputs on new threads concurrently, at most concurrency at a
+// time (≤ 0 = all at once), and returns their results in input order
+// (LangChain's batch). Cancelling ctx stops the runs not yet finished.
+func (a *Agent) Batch(ctx context.Context, inputs []Input, concurrency int) []BatchResult {
+	out := make([]BatchResult, len(inputs))
+	if concurrency <= 0 || concurrency > len(inputs) {
+		concurrency = len(inputs)
+	}
+	sem := make(chan struct{}, max(concurrency, 1))
+	var wg sync.WaitGroup
+	for i, in := range inputs {
+		wg.Go(func() {
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				out[i].Err = ctx.Err()
+				return
+			}
+			out[i].Result, out[i].Err = a.Invoke(ctx, "", in)
+		})
+	}
+	wg.Wait()
+	return out
 }
 
 // State returns the thread's latest snapshot.
