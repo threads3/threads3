@@ -333,9 +333,8 @@ func fold(msgs []schema.Message, sm summary) []schema.Message {
 }
 
 func summaryMessage(text string) schema.Message {
-	m := agentkit.UserText("[Summary of the earlier conversation]\n" + text)
-	m.ID = "summary"
-	return m
+	return schema.Message{ID: "summary", Role: schema.RoleUser,
+		Content: []schema.Block{{Type: schema.BlockText, Text: "[Summary of the earlier conversation]\n" + text}}}
 }
 
 func (s *summarization) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
