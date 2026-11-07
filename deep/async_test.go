@@ -33,7 +33,10 @@ func reqHas(r *model.Request, s string) bool {
 func TestAsyncSubAgentReportsWhenDone(t *testing.T) {
 	release := make(chan struct{})
 	slow := tool.Func(tool.Spec{Name: "slow_research", Version: "1", Effect: tool.EffectReadOnly, Description: "research"},
-		func(context.Context, tool.Call) (tool.Result, error) { <-release; return tool.TextResult("facts", false), nil })
+		func(context.Context, tool.Call) (tool.Result, error) {
+			<-release
+			return tool.TextResult("facts", false), nil
+		})
 	child := fake.New(fake.Config{Steps: []fake.Step{call("r", "slow_research", `{}`), text("RESEARCH REPORT")}})
 	sup := fake.New(fake.Config{Steps: []fake.Step{
 		call("s", "start_async_task", `{"description":"research X","subagent_type":"researcher"}`),
