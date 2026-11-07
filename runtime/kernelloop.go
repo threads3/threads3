@@ -8,12 +8,13 @@ import (
 
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/store"
 )
 
 // The agent turn loop as a kernel graph (P3c, step 1). The nodes are the
 // engine's own step functions, so behaviour is the worker's exactly:
 //
-//	START → boundary ─exec→ exec ──→ boundary
+//	START → boundary ─exec→ exec ─Send per call→ call… ─→ exec (next group) ─none→ boundary
 //	                 ├model→ model ─┬→ boundary
 //	                 │              └→ END (run finished)
 //	                 ├loop─→ boundary
@@ -32,6 +33,8 @@ var (
 	loopStep    = kernel.NewChannel[workerStep]("step")
 	loopVersion = kernel.NewChannel[int64]("version")
 	loopDone    = kernel.NewChannel[bool]("done")
+	// loopCall is the private overlay of one "call" task
+	loopCall = kernel.NewChannel[store.CallRecord]("call")
 )
 
 type activityKey struct{}
@@ -47,7 +50,7 @@ type loopState struct {
 func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 	ids := func(s kernel.State) (string, string) { return loopScope.Get(s), loopRun.Get(s) }
 	activity := func(ctx context.Context) *time.Time { return ctx.Value(activityKey{}).(*time.Time) }
-	g := kernel.New(loopScope, loopRun, loopStep, loopVersion, loopDone).
+	g := kernel.New(loopScope, loopRun, loopStep, loopVersion, loopDone, loopCall).
 		AddNode("boundary", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 			scope, runID := ids(s)
 			e.loopSteps.Add(1)
@@ -60,14 +63,34 @@ func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 			}
 			return kernel.Update(loopStep.Set(step), loopVersion.Set(version)), nil
 		}).
+		// exec plans the next group of prepared calls (executeBatch's
+		// grouping): one kernel task per call, a read_only group in
+		// parallel (WithMaxConcurrency), every other call alone — then
+		// back to exec for the next group, to boundary when none is left.
 		AddNode("exec", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 			scope, runID := ids(s)
-			if err := e.executeBatch(ctx, scope, runID); err != nil {
+			if ctx.Err() != nil || e.ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			groups, err := e.preparedGroups(ctx, scope, runID)
+			if err != nil {
 				return nil, err
 			}
 			e.publishRunEvents(scope, runID)
-			return nil, nil
+			if len(groups) == 0 {
+				return kernel.Goto("boundary"), nil
+			}
+			cmd := &kernel.Command{}
+			for _, c := range groups[0] {
+				cmd.Send = append(cmd.Send, kernel.Send{Node: "call", Update: []kernel.Write{loopCall.Set(c)}})
+			}
+			return cmd, nil
 		}).
+		AddNode("call", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			scope, runID := ids(s)
+			return nil, e.executeOne(ctx, scope, runID, loopCall.Get(s))
+		}).
+		AddEdge("call", "exec").
 		AddNode("model", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 			scope, runID := ids(s)
 			done := e.modelTurn(ctx, scope, runID, loopVersion.Get(s), activity(ctx))
@@ -94,7 +117,6 @@ func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 			}
 			return kernel.END
 		}, "exec", "model", "boundary", "wrapup", kernel.END).
-		AddEdge("exec", "boundary").
 		AddConditionalEdges("model", func(s kernel.State) string {
 			if loopDone.Get(s) {
 				return kernel.END
@@ -104,7 +126,8 @@ func (e *Engine) buildLoop() (*kernel.Runnable, error) {
 		AddEdge("wrapup", kernel.END)
 	// the engine enforces budgets (max_turns, time, tokens); the graph has
 	// no step limit of its own
-	return g.Compile(kernel.WithRecursionLimit(1<<30), kernel.WithCheckpointer(e.loopSaver))
+	return g.Compile(kernel.WithRecursionLimit(1<<30), kernel.WithCheckpointer(e.loopSaver),
+		kernel.WithMaxConcurrency(maxParallelReadOnly))
 }
 
 // kernelWorker is the worker's turn loop driven by the kernel graph.
