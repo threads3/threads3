@@ -1,0 +1,128 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/kernel/checkpoint"
+)
+
+// Snapshot is a thread at one checkpoint (LangGraph's StateSnapshot).
+type Snapshot struct {
+	ThreadID     string
+	CheckpointID string
+	ParentID     string
+	Step         int
+	Source       string
+	State        State
+	// Next lists the nodes scheduled for the next step (empty = done).
+	Next       []string
+	Interrupts []PendingInterrupt
+	CreatedAt  time.Time
+}
+
+// Config addresses this snapshot (time travel: Invoke from it, or
+// UpdateState on it to fork).
+func (s Snapshot) Config() Config { return Config{ThreadID: s.ThreadID, CheckpointID: s.CheckpointID} }
+
+// GetState returns the thread at cfg (latest unless CheckpointID is set).
+func (r *Runnable) GetState(ctx context.Context, cfg Config) (*Snapshot, error) {
+	cp, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
+	if err != nil {
+		if errors.Is(err, checkpoint.ErrNotFound) {
+			return nil, ErrNoThread
+		}
+		return nil, err
+	}
+	return r.snapshot(ctx, cp)
+}
+
+// History lists the thread's checkpoints, newest first (limit 0 = all).
+func (r *Runnable) History(ctx context.Context, threadID string, limit int) ([]Snapshot, error) {
+	cps, err := r.saver.List(ctx, threadID, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Snapshot, 0, len(cps))
+	for i := range cps {
+		s, err := r.snapshot(ctx, &cps[i])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *s)
+	}
+	return out, nil
+}
+
+func (r *Runnable) snapshot(ctx context.Context, cp *checkpoint.Checkpoint) (*Snapshot, error) {
+	recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
+	if err != nil {
+		return nil, err
+	}
+	s := &Snapshot{ThreadID: cp.ThreadID, CheckpointID: cp.ID, ParentID: cp.ParentID, Step: cp.Step, Source: cp.Source,
+		State: State{values: cp.Values}, Interrupts: viewOf(recs).list(cp), CreatedAt: cp.CreatedAt}
+	for _, t := range cp.Next {
+		s.Next = append(s.Next, t.Node)
+	}
+	return s, nil
+}
+
+// UpdateState writes to the thread at cfg as if node asNode had returned
+// ws (LangGraph's update_state): reducers apply, and the next tasks follow
+// asNode's edges (asNode "" keeps the checkpoint's scheduled nodes). On a
+// past checkpoint this forks the thread. Returns the new checkpoint.
+func (r *Runnable) UpdateState(ctx context.Context, cfg Config, asNode string, ws ...Write) (Config, error) {
+	mu, _ := r.locks.LoadOrStore(cfg.ThreadID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+	base, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
+	if err != nil {
+		if errors.Is(err, checkpoint.ErrNotFound) {
+			return Config{}, ErrNoThread
+		}
+		return Config{}, err
+	}
+	if asNode != "" && asNode != START && r.g.nodes[asNode] == nil {
+		return Config{}, fmt.Errorf("kernel: UpdateState as unknown node %q", asNode)
+	}
+	cws, err := toCk(ws)
+	if err != nil {
+		return Config{}, err
+	}
+	vals, err := r.apply(base.Values, [][]checkpoint.Write{cws})
+	if err != nil {
+		return Config{}, err
+	}
+	step := base.Step + 1
+	var next []checkpoint.Task
+	if asNode == "" {
+		for i, t := range base.Next {
+			t.ID = fmt.Sprintf("%d:%s:%d", step, t.Node, i)
+			next = append(next, t)
+		}
+	} else if next, err = r.schedule(step, []ranTask{{node: asNode}}, State{values: vals}); err != nil {
+		return Config{}, err
+	}
+	cp := checkpoint.Checkpoint{ThreadID: cfg.ThreadID, ID: id.New("ckpt"), ParentID: base.ID, Step: step, Source: checkpoint.SourceUpdate,
+		Values: vals, Next: next, CreatedAt: time.Now().UTC()}
+	if err := r.saver.Put(ctx, cp); err != nil {
+		return Config{}, err
+	}
+	return Config{ThreadID: cfg.ThreadID, CheckpointID: cp.ID}, nil
+}
+
+// DecodeState decodes the whole state into a struct whose json field names
+// match the channel names (a convenience for reading results).
+func DecodeState[T any](s State) (T, error) {
+	var out T
+	raw, err := json.Marshal(s.values)
+	if err != nil {
+		return out, err
+	}
+	return out, json.Unmarshal(raw, &out)
+}

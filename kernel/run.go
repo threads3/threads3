@@ -1,0 +1,670 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/kernel/checkpoint"
+)
+
+// Runnable is a compiled graph. Threads are serialized per Runnable (one
+// Invoke per thread at a time); run a thread from one process at a time.
+type Runnable struct {
+	g             *Graph
+	saver         checkpoint.Saver
+	before, after map[string]bool
+	limit         int
+	locks         sync.Map // thread id → *sync.Mutex
+}
+
+// Config addresses a thread (and optionally one of its checkpoints).
+type Config struct {
+	ThreadID string
+	// CheckpointID, when set, runs from (or reads) that checkpoint instead
+	// of the latest: time travel. New checkpoints branch from it.
+	CheckpointID string
+}
+
+// Thread addresses a thread's latest checkpoint.
+func Thread(id string) Config { return Config{ThreadID: id} }
+
+// At addresses one checkpoint of the thread.
+func (c Config) At(checkpointID string) Config { c.CheckpointID = checkpointID; return c }
+
+// Input starts or resumes a thread. nil continues from the checkpoint:
+// recovery after a crash, or past a static interrupt.
+type Input struct {
+	writes     []Write
+	resume     *json.RawMessage
+	resumeEach map[string]json.RawMessage
+	err        error
+}
+
+// Values is new input: the writes are applied (through reducers) and the
+// graph runs from START. Pending tasks of the thread are dropped.
+func Values(ws ...Write) *Input { return &Input{writes: ws} }
+
+// Resume answers the thread's pending interrupt with v.
+func Resume(v any) *Input {
+	raw, err := json.Marshal(v)
+	rm := json.RawMessage(raw)
+	return &Input{resume: &rm, err: err}
+}
+
+// ResumeEach answers several pending interrupts by PendingInterrupt.ID.
+func ResumeEach(vs map[string]any) *Input {
+	in := &Input{resumeEach: map[string]json.RawMessage{}}
+	for k, v := range vs {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			in.err = err
+		}
+		in.resumeEach[k] = raw
+	}
+	return in
+}
+
+// PendingInterrupt is a pause waiting for Resume.
+type PendingInterrupt struct {
+	// ID addresses the pause in ResumeEach.
+	ID     string          `json:"id"`
+	Node   string          `json:"node"`
+	TaskID string          `json:"task_id,omitempty"`
+	Value  json.RawMessage `json:"value,omitempty"`
+	// Static is set for WithInterruptBefore/After pauses (no value).
+	Static string `json:"static,omitempty"`
+}
+
+// Result is the outcome of Invoke / Stream.
+type Result struct {
+	State        State
+	CheckpointID string
+	Step         int
+	// Interrupts is non-empty when the thread paused.
+	Interrupts []PendingInterrupt
+}
+
+// Interrupted reports whether the thread paused for a resume.
+func (r *Result) Interrupted() bool { return len(r.Interrupts) > 0 }
+
+// EventKind classifies stream events.
+type EventKind string
+
+const (
+	// EventValues carries the full state after a committed step.
+	EventValues EventKind = "values"
+	// EventUpdates carries one task's writes.
+	EventUpdates EventKind = "updates"
+	// EventCustom carries a node's Emit.
+	EventCustom EventKind = "custom"
+	// EventInterrupt carries the pauses of a stopped thread.
+	EventInterrupt EventKind = "interrupt"
+)
+
+// Event is one stream item.
+type Event struct {
+	Kind       EventKind
+	Step       int
+	Node       string
+	TaskID     string
+	Writes     []Write
+	State      State
+	Value      json.RawMessage
+	Interrupts []PendingInterrupt
+}
+
+// Errors.
+var (
+	ErrRecursionLimit = errors.New("kernel: recursion limit reached")
+	ErrInvalidUpdate  = errors.New("kernel: invalid update")
+	ErrNoThread       = errors.New("kernel: thread has no checkpoint")
+	ErrNoInterrupt    = errors.New("kernel: no pending interrupt to resume")
+)
+
+// NodeError is a node's failure (after retries).
+type NodeError struct {
+	Node string
+	Err  error
+}
+
+func (e *NodeError) Error() string { return fmt.Sprintf("kernel: node %s: %v", e.Node, e.Err) }
+func (e *NodeError) Unwrap() error { return e.Err }
+
+type taskResult struct {
+	Writes []checkpoint.Write `json:"writes,omitempty"`
+	Goto   []string           `json:"goto,omitempty"`
+	Send   []checkpoint.Task  `json:"send,omitempty"`
+}
+
+type interruptRec struct {
+	Index int             `json:"index"`
+	Value json.RawMessage `json:"value,omitempty"`
+	When  string          `json:"when,omitempty"` // static: before | after
+}
+
+// Invoke runs the thread to its end or next interrupt.
+func (r *Runnable) Invoke(ctx context.Context, cfg Config, in *Input) (*Result, error) {
+	return r.Stream(ctx, cfg, in, nil)
+}
+
+// Stream is Invoke reporting events to fn (nil = none). An fn error stops
+// the run after the running tasks end; their outcomes stay recorded.
+func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Event) error) (*Result, error) {
+	if cfg.ThreadID == "" {
+		return nil, errors.New("kernel: Config.ThreadID is required")
+	}
+	if in != nil && in.err != nil {
+		return nil, fmt.Errorf("kernel: input: %w", in.err)
+	}
+	mu, _ := r.locks.LoadOrStore(cfg.ThreadID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	defer mu.(*sync.Mutex).Unlock()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var emitMu sync.Mutex
+	var emitErr error
+	emit := func(ev Event) {
+		if fn == nil {
+			return
+		}
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if emitErr != nil {
+			return
+		}
+		if err := fn(ev); err != nil {
+			emitErr = err
+			cancel()
+		}
+	}
+
+	base, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
+	if err != nil && !(errors.Is(err, checkpoint.ErrNotFound) && cfg.CheckpointID == "") {
+		return nil, err
+	}
+	var cp *checkpoint.Checkpoint
+	loaded := false
+	switch {
+	case in != nil && in.resume == nil && in.resumeEach == nil:
+		if cp, err = r.inputCheckpoint(ctx, cfg.ThreadID, base, in.writes); err != nil {
+			return nil, err
+		}
+		emit(Event{Kind: EventValues, Step: cp.Step, State: State{values: cp.Values}})
+	case base == nil:
+		return nil, ErrNoThread
+	default:
+		cp, loaded = base, true
+		if in != nil {
+			if err := r.applyResume(ctx, cp, in); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	for steps := 0; ; steps++ {
+		if len(cp.Next) == 0 {
+			return &Result{State: State{values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step}, nil
+		}
+		if steps >= r.limit {
+			return &Result{State: State{values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step}, ErrRecursionLimit
+		}
+		recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
+		if err != nil {
+			return nil, err
+		}
+		v := viewOf(recs)
+		if v.static != nil && !v.staticResumed {
+			if !loaded {
+				return r.paused(cp, v, emit), nil
+			}
+			if err := r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{Kind: checkpoint.KindResume, Data: json.RawMessage(`null`)}); err != nil {
+				return nil, err
+			}
+		} else if v.static == nil && slices.ContainsFunc(cp.Next, func(t checkpoint.Task) bool { return r.before[t.Node] }) {
+			rec := interruptRec{When: "before"}
+			if err := r.putRec(ctx, cp, "", checkpoint.KindInterrupt, rec); err != nil {
+				return nil, err
+			}
+			v.static = &rec
+			return r.paused(cp, v, emit), nil
+		}
+		loaded = false
+
+		if err := r.runTasks(ctx, cp, &v, emit); err != nil {
+			if emitErr != nil {
+				return nil, emitErr
+			}
+			return nil, err
+		}
+		if emitErr != nil {
+			return nil, emitErr
+		}
+		if v.pendingInterrupts(cp) {
+			return r.paused(cp, v, emit), nil
+		}
+		next, err := r.commit(ctx, cp, &v)
+		if err != nil {
+			return nil, err
+		}
+		emit(Event{Kind: EventValues, Step: next.Step, State: State{values: next.Values}})
+		cp = next
+		if len(cp.Next) > 0 && slices.ContainsFunc(v.ran, func(n string) bool { return r.after[n] }) {
+			rec := interruptRec{When: "after"}
+			if err := r.putRec(ctx, cp, "", checkpoint.KindInterrupt, rec); err != nil {
+				return nil, err
+			}
+			nv := view{static: &rec, results: map[string]taskResult{}, interrupts: map[string][]interruptRec{}, resumes: map[string][]json.RawMessage{}}
+			return r.paused(cp, nv, emit), nil
+		}
+	}
+}
+
+// view is a checkpoint's records, folded.
+type view struct {
+	results       map[string]taskResult
+	interrupts    map[string][]interruptRec
+	resumes       map[string][]json.RawMessage
+	static        *interruptRec
+	staticResumed bool
+	ran           []string
+}
+
+func viewOf(recs []checkpoint.Record) view {
+	v := view{results: map[string]taskResult{}, interrupts: map[string][]interruptRec{}, resumes: map[string][]json.RawMessage{}}
+	for _, rec := range recs {
+		switch rec.Kind {
+		case checkpoint.KindResult:
+			var tr taskResult
+			if json.Unmarshal(rec.Data, &tr) == nil {
+				v.results[rec.TaskID] = tr
+			}
+		case checkpoint.KindInterrupt:
+			var ir interruptRec
+			if json.Unmarshal(rec.Data, &ir) != nil {
+				continue
+			}
+			if rec.TaskID == "" {
+				v.static = &ir
+			} else {
+				v.interrupts[rec.TaskID] = append(v.interrupts[rec.TaskID], ir)
+			}
+		case checkpoint.KindResume:
+			if rec.TaskID == "" {
+				v.staticResumed = true
+			} else {
+				v.resumes[rec.TaskID] = append(v.resumes[rec.TaskID], rec.Data)
+			}
+		}
+	}
+	return v
+}
+
+// waiting reports whether task t waits for a resume value.
+func (v view) waiting(t checkpoint.Task) bool {
+	if _, done := v.results[t.ID]; done {
+		return false
+	}
+	return len(v.interrupts[t.ID]) > len(v.resumes[t.ID])
+}
+
+func (v view) pendingInterrupts(cp *checkpoint.Checkpoint) bool {
+	return slices.ContainsFunc(cp.Next, v.waiting)
+}
+
+func (v view) list(cp *checkpoint.Checkpoint) []PendingInterrupt {
+	var out []PendingInterrupt
+	if v.static != nil && !v.staticResumed {
+		var nodes []string
+		for _, t := range cp.Next {
+			nodes = append(nodes, t.Node)
+		}
+		node := ""
+		if len(nodes) > 0 {
+			node = nodes[0]
+		}
+		out = append(out, PendingInterrupt{ID: cp.ID + "#" + v.static.When, Node: node, Static: v.static.When})
+	}
+	for _, t := range cp.Next {
+		if !v.waiting(t) {
+			continue
+		}
+		irs := v.interrupts[t.ID]
+		ir := irs[len(irs)-1]
+		out = append(out, PendingInterrupt{ID: fmt.Sprintf("%s#%d", t.ID, ir.Index), Node: t.Node, TaskID: t.ID, Value: ir.Value})
+	}
+	return out
+}
+
+func (r *Runnable) paused(cp *checkpoint.Checkpoint, v view, emit func(Event)) *Result {
+	res := &Result{State: State{values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step, Interrupts: v.list(cp)}
+	emit(Event{Kind: EventInterrupt, Step: cp.Step, Interrupts: res.Interrupts})
+	return res
+}
+
+func (r *Runnable) putRec(ctx context.Context, cp *checkpoint.Checkpoint, taskID, kind string, data any) error {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return err
+	}
+	return r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: taskID, Kind: kind, Data: raw})
+}
+
+func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, in *Input) error {
+	recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
+	if err != nil {
+		return err
+	}
+	v := viewOf(recs)
+	pending := v.list(cp)
+	if len(pending) == 0 {
+		return ErrNoInterrupt
+	}
+	dynamic := 0
+	for _, it := range pending {
+		if it.Static == "" {
+			dynamic++
+		}
+	}
+	if in.resumeEach == nil && dynamic > 1 {
+		return fmt.Errorf("kernel: %d interrupts pending; use ResumeEach", dynamic)
+	}
+	for _, it := range pending {
+		if it.Static != "" {
+			continue // resumed by the loop
+		}
+		var val json.RawMessage
+		switch {
+		case in.resumeEach != nil:
+			x, ok := in.resumeEach[it.ID]
+			if !ok {
+				continue
+			}
+			val = x
+		default:
+			val = *in.resume
+		}
+		if err := r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: it.TaskID, Kind: checkpoint.KindResume, Data: val}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Runnable) inputCheckpoint(ctx context.Context, thread string, base *checkpoint.Checkpoint, ws []Write) (*checkpoint.Checkpoint, error) {
+	vals := map[string]json.RawMessage{}
+	step, parent := 0, ""
+	if base != nil {
+		vals, step, parent = base.Values, base.Step+1, base.ID
+	}
+	cws, err := toCk(ws)
+	if err != nil {
+		return nil, err
+	}
+	vals, err = r.apply(vals, [][]checkpoint.Write{cws})
+	if err != nil {
+		return nil, err
+	}
+	next, err := r.schedule(step, []ranTask{{node: START}}, State{values: vals})
+	if err != nil {
+		return nil, err
+	}
+	cp := &checkpoint.Checkpoint{ThreadID: thread, ID: id.New("ckpt"), ParentID: parent, Step: step, Source: checkpoint.SourceInput, Values: vals, Next: next, CreatedAt: time.Now().UTC()}
+	return cp, r.saver.Put(ctx, *cp)
+}
+
+// apply folds write groups (one per task, in order) into vals.
+func (r *Runnable) apply(vals map[string]json.RawMessage, groups [][]checkpoint.Write) (map[string]json.RawMessage, error) {
+	out := make(map[string]json.RawMessage, len(vals))
+	for k, v := range vals {
+		out[k] = v
+	}
+	written := map[string]bool{}
+	for _, ws := range groups {
+		for _, w := range ws {
+			ch := r.g.channels[w.Channel]
+			if ch == nil {
+				return nil, fmt.Errorf("%w: unknown channel %q", ErrInvalidUpdate, w.Channel)
+			}
+			if written[w.Channel] && !ch.reduced() {
+				return nil, fmt.Errorf("%w: channel %q written twice in one step without a reducer", ErrInvalidUpdate, w.Channel)
+			}
+			old, has := out[w.Channel]
+			nv, err := ch.reduce(old, has, w.Value)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrInvalidUpdate, err)
+			}
+			out[w.Channel] = nv
+			written[w.Channel] = true
+		}
+	}
+	return out, nil
+}
+
+type ranTask struct {
+	node string
+	res  taskResult
+}
+
+// schedule computes the tasks of step from the tasks that just ran.
+func (r *Runnable) schedule(step int, ran []ranTask, st State) (tasks []checkpoint.Task, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("kernel: route panicked: %v", p)
+		}
+	}()
+	seen := map[string]bool{}
+	var out []checkpoint.Task
+	add := func(from, node string) error {
+		if node == END {
+			return nil
+		}
+		if r.g.nodes[node] == nil {
+			return fmt.Errorf("kernel: %s routed to unknown node %q", from, node)
+		}
+		if !seen[node] {
+			seen[node] = true
+			out = append(out, checkpoint.Task{Node: node})
+		}
+		return nil
+	}
+	send := func(from string, s checkpoint.Task) error {
+		if r.g.nodes[s.Node] == nil {
+			return fmt.Errorf("kernel: %s sent to unknown node %q", from, s.Node)
+		}
+		out = append(out, checkpoint.Task{Node: s.Node, Writes: s.Writes})
+		return nil
+	}
+	for _, t := range ran {
+		if len(t.res.Goto) > 0 || len(t.res.Send) > 0 {
+			for _, n := range t.res.Goto {
+				if err := add(t.node, n); err != nil {
+					return nil, err
+				}
+			}
+			for _, s := range t.res.Send {
+				if err := send(t.node, s); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		for _, to := range r.g.edges[t.node] {
+			if err := add(t.node, to); err != nil {
+				return nil, err
+			}
+		}
+		for _, b := range r.g.branches[t.node] {
+			if b.route != nil {
+				to := b.route(st)
+				if len(b.targets) > 0 && !slices.Contains(b.targets, to) {
+					return nil, fmt.Errorf("kernel: route from %s returned %q, not one of %v", t.node, to, b.targets)
+				}
+				if err := add(t.node, to); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			for _, s := range b.send(st) {
+				ws, err := toCk(s.Update)
+				if err != nil {
+					return nil, err
+				}
+				if err := send(t.node, checkpoint.Task{Node: s.Node, Writes: ws}); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	for i := range out {
+		out[i].ID = fmt.Sprintf("%d:%s:%d", step, out[i].Node, i)
+	}
+	return out, nil
+}
+
+// runTasks runs every unfinished, non-waiting task of cp concurrently and
+// records each outcome as it ends.
+func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *view, emit func(Event)) error {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var firstErr error
+	var todo []checkpoint.Task
+	for _, t := range cp.Next {
+		if _, done := v.results[t.ID]; !done && !v.waiting(t) {
+			todo = append(todo, t)
+		}
+	}
+	for _, t := range todo {
+		resumes := v.resumes[t.ID]
+		wg.Add(1)
+		go func(t checkpoint.Task) {
+			defer wg.Done()
+			res, ir, err := r.runTask(ctx, cp, t, resumes, emit)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				if firstErr == nil {
+					firstErr = err
+				}
+			case ir != nil:
+				v.interrupts[t.ID] = append(v.interrupts[t.ID], *ir)
+			default:
+				v.results[t.ID] = *res
+				emit(Event{Kind: EventUpdates, Step: cp.Step, Node: t.Node, TaskID: t.ID, Writes: fromCk(res.Writes)})
+			}
+		}(t)
+	}
+	wg.Wait()
+	return firstErr
+}
+
+func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, resumes []json.RawMessage, emit func(Event)) (*taskResult, *interruptRec, error) {
+	n := r.g.nodes[t.Node]
+	st := State{values: cp.Values}
+	if len(t.Writes) > 0 {
+		st = st.With(fromCk(t.Writes)...)
+	}
+	p := n.retry
+	wait := p.InitialInterval
+	if wait <= 0 {
+		wait = 500 * time.Millisecond
+	}
+	for attempt := 1; ; attempt++ {
+		tc := &taskCtx{info: TaskInfo{ThreadID: cp.ThreadID, CheckpointID: cp.ID, TaskID: t.ID, Node: t.Node, Step: cp.Step, Attempt: attempt}, resumes: resumes, emit: emit}
+		cmd, err := callNode(context.WithValue(ctx, taskCtxKey{}, tc), n.fn, st)
+		if ie, ok := asInterrupt(err); ok {
+			rec := interruptRec{Index: ie.index, Value: ie.value}
+			return nil, &rec, r.putRec(ctx, cp, t.ID, checkpoint.KindInterrupt, rec)
+		}
+		if err == nil {
+			res, err := resultOf(cmd)
+			if err != nil {
+				return nil, nil, &NodeError{Node: t.Node, Err: err}
+			}
+			return res, nil, r.putRec(ctx, cp, t.ID, checkpoint.KindResult, res)
+		}
+		if ctx.Err() != nil || attempt >= p.MaxAttempts || (p.RetryOn != nil && !p.RetryOn(err)) {
+			return nil, nil, &NodeError{Node: t.Node, Err: err}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, &NodeError{Node: t.Node, Err: ctx.Err()}
+		case <-time.After(wait):
+		}
+		f := p.BackoffFactor
+		if f <= 0 {
+			f = 2
+		}
+		maxWait := p.MaxInterval
+		if maxWait <= 0 {
+			maxWait = 30 * time.Second
+		}
+		wait = min(time.Duration(float64(wait)*f), maxWait)
+	}
+}
+
+func callNode(ctx context.Context, fn Node, st State) (cmd *Command, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+	}()
+	return fn(ctx, st)
+}
+
+func asInterrupt(err error) (*interruptErr, bool) {
+	var ie *interruptErr
+	ok := errors.As(err, &ie)
+	return ie, ok
+}
+
+func resultOf(cmd *Command) (*taskResult, error) {
+	res := &taskResult{}
+	if cmd == nil {
+		return res, nil
+	}
+	ws, err := toCk(cmd.Update)
+	if err != nil {
+		return nil, err
+	}
+	res.Writes, res.Goto = ws, cmd.Goto
+	for _, s := range cmd.Send {
+		sw, err := toCk(s.Update)
+		if err != nil {
+			return nil, err
+		}
+		res.Send = append(res.Send, checkpoint.Task{Node: s.Node, Writes: sw})
+	}
+	return res, nil
+}
+
+// commit applies cp's task results in task order and stores the next
+// checkpoint.
+func (r *Runnable) commit(ctx context.Context, cp *checkpoint.Checkpoint, v *view) (*checkpoint.Checkpoint, error) {
+	var groups [][]checkpoint.Write
+	var ran []ranTask
+	for _, t := range cp.Next {
+		res := v.results[t.ID]
+		groups = append(groups, res.Writes)
+		ran = append(ran, ranTask{node: t.Node, res: res})
+		v.ran = append(v.ran, t.Node)
+	}
+	vals, err := r.apply(cp.Values, groups)
+	if err != nil {
+		return nil, err
+	}
+	next, err := r.schedule(cp.Step+1, ran, State{values: vals})
+	if err != nil {
+		return nil, err
+	}
+	n := &checkpoint.Checkpoint{ThreadID: cp.ThreadID, ID: id.New("ckpt"), ParentID: cp.ID, Step: cp.Step + 1, Source: checkpoint.SourceLoop, Values: vals, Next: next, CreatedAt: time.Now().UTC()}
+	return n, r.saver.Put(ctx, *n)
+}
