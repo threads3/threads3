@@ -23,7 +23,7 @@ import (
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 11
+const SchemaVersion = 12
 
 // migrations[v-1] upgrades a database from version v-1 to v.
 // v1 is the M0 schema; v2 adds M1a columns; v3 adds M1b tables; v4 adds
@@ -150,8 +150,9 @@ var migrations = [][]string{
 	{
 		`ALTER TABLE runs ADD COLUMN principal TEXT NOT NULL DEFAULT ''`,
 	},
-	kernelsql.DDL("TEXT", "TEXT", ""), // v10: kernel threads (checkpoints + records)
-	kernelsql.LeaseDDL("TEXT", ""),    // v11: kernel thread leases
+	kernelsql.DDL("TEXT", "TEXT", ""),   // v10: kernel threads (checkpoints + records)
+	kernelsql.LeaseDDL("TEXT", ""),      // v11: kernel thread leases
+	kernelsql.KVDDL("TEXT", "TEXT", ""), // v12: kernel long-term store
 }
 
 var schemaDDLv1 = `

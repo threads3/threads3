@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -94,8 +95,12 @@ func IndexFields(fields ...string) PutOption { return func(o *putOpts) { o.field
 // NoIndex stores the item without making it searchable by meaning.
 func NoIndex() PutOption { return func(o *putOpts) { o.skip = true } }
 
+// MaxLen bounds the joined namespace and the key (characters), so every
+// backend can index them.
+const MaxLen = 191
+
 // Validate checks a namespace and key: at least one label, no empty label,
-// none containing "/" (the storage separator).
+// none containing "/" (the storage separator), both within MaxLen.
 func Validate(namespace []string, key string) error {
 	if len(namespace) == 0 {
 		return errors.New("kvstore: empty namespace")
@@ -107,6 +112,9 @@ func Validate(namespace []string, key string) error {
 	}
 	if key == "" {
 		return errors.New("kvstore: empty key")
+	}
+	if len([]rune(strings.Join(namespace, "/"))) > MaxLen || len([]rune(key)) > MaxLen {
+		return fmt.Errorf("kvstore: namespace and key are limited to %d characters each", MaxLen)
 	}
 	return nil
 }
