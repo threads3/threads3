@@ -32,6 +32,7 @@ report, _ := agentkit.Output[Report](res) // 配合 deep.WithOutput[Report]() �
 - 并发：同一步的任务（如一次模型回复里的多个工具调用、多个 `task` 子 Agent）并行执行，`agentkit.WithMaxParallelTools(n)` / `kernel.WithMaxConcurrency(n)` 限流，任一失败即取消同步兄弟任务；`a.Batch(ctx, inputs, n)` 并发跑多个输入、结果保序；`Stream` 是 goroutine + 缓冲 channel 的管道，并行子 Agent 的 token 流按 `ev.Path` 标注汇入父流。
 - 状态可以是普通 struct：`kernel.NewStateGraph[S]()`，字段用 `json` 命名、`reduce:"append|sum|merge"` 声明合并方式。
 - 中间件是“实现哪个接口就参与哪个钩子”：`BeforeModel(ctx, *Context)`、`WrapToolCall(ctx, call, next)`、`Tools()`、`SystemPrompt(state)`、`Channels()`；一次性的用 `agentkit.BeforeModel("name", fn)` 等函数式构造。同名中间件替换 `deep` 的内置项。
+- 线程存储：默认 SQLite 文件；`deep.WithCheckpointer(storesaver.New(store, scope))` 把线程放进 framework 的 store（SQLite/PostgreSQL/MySQL），节点可用 `kernel.OnCommit[store.Tx]` 让业务写入与任务结果同一事务提交。
 - 文件后端：`deep.StateBackend()`（默认，随线程 checkpoint）、`deep.FilesystemBackend(dir)`（`os.Root`，路径不能逃出目录）、`deep.SharedBackend()`、`deep.CompositeBackend(def, map[prefix]Backend)`。
 - 示例：`cookbook/00-deep-agent`（入门）、`cookbook/29-kernel-graph`（struct 状态 + Send + 人工审批）。
 

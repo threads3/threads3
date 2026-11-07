@@ -16,13 +16,14 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/threads3/framework/internal/kernelsql"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 7
+const SchemaVersion = 8
 
 // migrations[v-1] upgrades a database from version v-1 to v. PostgreSQL
 // has no legacy databases: v1 is the full schema (equivalent to the
@@ -118,6 +119,7 @@ var migrations = [][]string{
 	{
 		`ALTER TABLE runs ADD COLUMN principal TEXT NOT NULL DEFAULT ''`,
 	},
+	kernelsql.DDL("TEXT", "TEXT", ""), // v8: kernel threads (checkpoints + records)
 }
 
 const schemaDDL = `
@@ -536,6 +538,8 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 	return reconciliationTx{t}
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
+
+func (t *sqlTx) Kernel() store.KernelTx { return kernelTx{t} }
 
 // --- helpers --------------------------------------------------------------
 

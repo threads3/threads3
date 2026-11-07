@@ -1,0 +1,153 @@
+// Package kernelsql implements store.KernelTx over database/sql for the
+// stores using "?" placeholders (SQLite, MySQL).
+package kernelsql
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
+)
+
+// Querier is the statement surface of a transaction.
+type Querier interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// DDL returns the kernel tables for a dialect: key is the type of key
+// columns, text of JSON bodies, opts the table options.
+func DDL(key, text, opts string) []string {
+	return []string{
+		`CREATE TABLE IF NOT EXISTS kernel_checkpoints (
+    scope ` + key + ` NOT NULL,
+    thread_id ` + key + ` NOT NULL,
+    seq BIGINT NOT NULL,
+    id ` + key + ` NOT NULL,
+    body ` + text + ` NOT NULL,
+    PRIMARY KEY (scope, thread_id, seq),
+    UNIQUE (scope, thread_id, id)
+)` + opts,
+		`CREATE TABLE IF NOT EXISTS kernel_records (
+    scope ` + key + ` NOT NULL,
+    thread_id ` + key + ` NOT NULL,
+    checkpoint_id ` + key + ` NOT NULL,
+    task_id ` + key + ` NOT NULL,
+    seq BIGINT NOT NULL,
+    kind VARCHAR(32) NOT NULL,
+    data ` + text + ` NOT NULL,
+    PRIMARY KEY (scope, thread_id, checkpoint_id, task_id, seq)
+)` + opts,
+	}
+}
+
+// Tx is store.KernelTx over a Querier.
+type Tx struct{ Q Querier }
+
+var _ store.KernelTx = Tx{}
+
+func (t Tx) PutCheckpoint(ctx context.Context, rec *store.KernelCheckpointRecord) error {
+	if err := t.Q.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(seq), 0) + 1 FROM kernel_checkpoints WHERE scope=? AND thread_id=?`,
+		rec.Scope, rec.ThreadID).Scan(&rec.Seq); err != nil {
+		return err
+	}
+	_, err := t.Q.ExecContext(ctx,
+		`INSERT INTO kernel_checkpoints (scope, thread_id, seq, id, body) VALUES (?,?,?,?,?)`,
+		rec.Scope, rec.ThreadID, rec.Seq, rec.ID, string(rec.Body))
+	return err
+}
+
+func (t Tx) GetCheckpoint(ctx context.Context, scope, threadID, id string) (store.KernelCheckpointRecord, error) {
+	r := store.KernelCheckpointRecord{Scope: scope, ThreadID: threadID}
+	var row *sql.Row
+	if id == "" {
+		row = t.Q.QueryRowContext(ctx,
+			`SELECT id, seq, body FROM kernel_checkpoints WHERE scope=? AND thread_id=? ORDER BY seq DESC LIMIT 1`, scope, threadID)
+	} else {
+		row = t.Q.QueryRowContext(ctx,
+			`SELECT id, seq, body FROM kernel_checkpoints WHERE scope=? AND thread_id=? AND id=?`, scope, threadID, id)
+	}
+	var body string
+	if err := row.Scan(&r.ID, &r.Seq, &body); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return r, schema.Errorf(schema.CodeNotFound, "kernel checkpoint not found")
+		}
+		return r, err
+	}
+	r.Body = json.RawMessage(body)
+	return r, nil
+}
+
+func (t Tx) ListCheckpoints(ctx context.Context, scope, threadID string, limit int) ([]store.KernelCheckpointRecord, error) {
+	if limit <= 0 {
+		limit = 1 << 30
+	}
+	rows, err := t.Q.QueryContext(ctx,
+		`SELECT id, seq, body FROM kernel_checkpoints WHERE scope=? AND thread_id=? ORDER BY seq DESC LIMIT ?`, scope, threadID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.KernelCheckpointRecord
+	for rows.Next() {
+		r := store.KernelCheckpointRecord{Scope: scope, ThreadID: threadID}
+		var body string
+		if err := rows.Scan(&r.ID, &r.Seq, &body); err != nil {
+			return nil, err
+		}
+		r.Body = json.RawMessage(body)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (t Tx) PutRecord(ctx context.Context, scope, threadID, checkpointID string, r store.KernelRecord) error {
+	var seq int64
+	if err := t.Q.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(seq), 0) + 1 FROM kernel_records WHERE scope=? AND thread_id=? AND checkpoint_id=? AND task_id=?`,
+		scope, threadID, checkpointID, r.TaskID).Scan(&seq); err != nil {
+		return err
+	}
+	data := string(r.Data)
+	if data == "" {
+		data = "null"
+	}
+	_, err := t.Q.ExecContext(ctx,
+		`INSERT INTO kernel_records (scope, thread_id, checkpoint_id, task_id, seq, kind, data) VALUES (?,?,?,?,?,?,?)`,
+		scope, threadID, checkpointID, r.TaskID, seq, r.Kind, data)
+	return err
+}
+
+func (t Tx) Records(ctx context.Context, scope, threadID, checkpointID string) ([]store.KernelRecord, error) {
+	rows, err := t.Q.QueryContext(ctx,
+		`SELECT task_id, kind, data FROM kernel_records WHERE scope=? AND thread_id=? AND checkpoint_id=? ORDER BY task_id, seq`,
+		scope, threadID, checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.KernelRecord
+	for rows.Next() {
+		var r store.KernelRecord
+		var data string
+		if err := rows.Scan(&r.TaskID, &r.Kind, &data); err != nil {
+			return nil, err
+		}
+		r.Data = json.RawMessage(data)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (t Tx) DeleteThread(ctx context.Context, scope, threadID string) error {
+	if _, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_records WHERE scope=? AND thread_id=?`, scope, threadID); err != nil {
+		return err
+	}
+	_, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_checkpoints WHERE scope=? AND thread_id=?`, scope, threadID)
+	return err
+}

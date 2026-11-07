@@ -16,13 +16,14 @@ import (
 	_ "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
+	"github.com/threads3/framework/internal/kernelsql"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 9
+const SchemaVersion = 10
 
 // migrations[v-1] upgrades a database from version v-1 to v.
 // v1 is the M0 schema; v2 adds M1a columns; v3 adds M1b tables; v4 adds
@@ -149,6 +150,7 @@ var migrations = [][]string{
 	{
 		`ALTER TABLE runs ADD COLUMN principal TEXT NOT NULL DEFAULT ''`,
 	},
+	kernelsql.DDL("TEXT", "TEXT", ""), // v10: kernel threads (checkpoints + records)
 }
 
 var schemaDDLv1 = `
@@ -444,6 +446,8 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 	return reconciliationTx{t}
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
+
+func (t *sqlTx) Kernel() store.KernelTx { return kernelsql.Tx{Q: t.q} }
 
 // --- blob refs ------------------------------------------------------------
 

@@ -31,6 +31,21 @@ type taskCtx struct {
 	reconcile *Reconcile
 	begin     func(info json.RawMessage) error
 	began     bool
+	hooks     []any
+}
+
+// OnCommit registers fn to run inside the transaction that records the
+// running task's outcome: domain writes (rows, events) then commit
+// exactly when the task does — never for a failed, retried or interrupted
+// attempt. Tx is the checkpointer's transaction type (store.Tx for
+// checkpoint/storesaver); a checkpointer without transactions fails the
+// task.
+func OnCommit[Tx any](ctx context.Context, fn func(ctx context.Context, tx Tx) error) {
+	if tc, ok := ctx.Value(taskCtxKey{}).(*taskCtx); ok {
+		tc.mu.Lock()
+		tc.hooks = append(tc.hooks, fn)
+		tc.mu.Unlock()
+	}
 }
 
 // Reconcile is the human verdict on a side effect whose outcome is

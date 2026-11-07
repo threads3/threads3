@@ -89,6 +89,15 @@ type Saver interface {
 	DeleteThread(ctx context.Context, threadID string) error
 }
 
+// Committer is an optional Saver capability: it stores a record and runs
+// hooks in the same transaction (kernel.OnCommit — a node's domain writes
+// commit atomically with its outcome). Each hook is a
+// func(context.Context, T) error for the saver's transaction type T; a
+// hook of another type must fail the commit.
+type Committer interface {
+	PutRecordWith(ctx context.Context, threadID, checkpointID string, r Record, hooks []any) error
+}
+
 // ErrNotFound reports a missing thread or checkpoint.
 var ErrNotFound = errors.New("checkpoint: not found")
 
