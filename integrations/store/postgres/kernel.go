@@ -1,0 +1,102 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/threads3/framework/store"
+)
+
+// kernelTx implements store.KernelTx (tables: internal/kernelsql.DDL).
+type kernelTx struct{ *sqlTx }
+
+func (t kernelTx) PutCheckpoint(ctx context.Context, rec *store.KernelCheckpointRecord) error {
+	if err := t.q.QueryRow(ctx,
+		`SELECT COALESCE(MAX(seq), 0) + 1 FROM kernel_checkpoints WHERE scope=$1 AND thread_id=$2`,
+		rec.Scope, rec.ThreadID).Scan(&rec.Seq); err != nil {
+		return err
+	}
+	_, err := t.q.Exec(ctx,
+		`INSERT INTO kernel_checkpoints (scope, thread_id, seq, id, body) VALUES ($1,$2,$3,$4,$5)`,
+		rec.Scope, rec.ThreadID, rec.Seq, rec.ID, string(rec.Body))
+	return err
+}
+
+func (t kernelTx) GetCheckpoint(ctx context.Context, scope, threadID, id string) (store.KernelCheckpointRecord, error) {
+	r := store.KernelCheckpointRecord{Scope: scope, ThreadID: threadID}
+	q, args := `SELECT id, seq, body FROM kernel_checkpoints WHERE scope=$1 AND thread_id=$2 ORDER BY seq DESC LIMIT 1`, []any{scope, threadID}
+	if id != "" {
+		q, args = `SELECT id, seq, body FROM kernel_checkpoints WHERE scope=$1 AND thread_id=$2 AND id=$3`, append(args, id)
+	}
+	var body string
+	if err := t.q.QueryRow(ctx, q, args...).Scan(&r.ID, &r.Seq, &body); err != nil {
+		return r, mapErr(err, "kernel checkpoint")
+	}
+	r.Body = json.RawMessage(body)
+	return r, nil
+}
+
+func (t kernelTx) ListCheckpoints(ctx context.Context, scope, threadID string, limit int) ([]store.KernelCheckpointRecord, error) {
+	if limit <= 0 {
+		limit = 1 << 30
+	}
+	rows, err := t.q.Query(ctx,
+		`SELECT id, seq, body FROM kernel_checkpoints WHERE scope=$1 AND thread_id=$2 ORDER BY seq DESC LIMIT $3`, scope, threadID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.KernelCheckpointRecord
+	for rows.Next() {
+		r := store.KernelCheckpointRecord{Scope: scope, ThreadID: threadID}
+		var body string
+		if err := rows.Scan(&r.ID, &r.Seq, &body); err != nil {
+			return nil, err
+		}
+		r.Body = json.RawMessage(body)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (t kernelTx) PutRecord(ctx context.Context, scope, threadID, checkpointID string, r store.KernelRecord) error {
+	data := string(r.Data)
+	if data == "" {
+		data = "null"
+	}
+	_, err := t.q.Exec(ctx,
+		`INSERT INTO kernel_records (scope, thread_id, checkpoint_id, task_id, seq, kind, data)
+		 SELECT $1,$2,$3,$4, COALESCE(MAX(seq), 0) + 1, $5, $6 FROM kernel_records
+		 WHERE scope=$1 AND thread_id=$2 AND checkpoint_id=$3 AND task_id=$4`,
+		scope, threadID, checkpointID, r.TaskID, r.Kind, data)
+	return err
+}
+
+func (t kernelTx) Records(ctx context.Context, scope, threadID, checkpointID string) ([]store.KernelRecord, error) {
+	rows, err := t.q.Query(ctx,
+		`SELECT task_id, kind, data FROM kernel_records WHERE scope=$1 AND thread_id=$2 AND checkpoint_id=$3 ORDER BY task_id, seq`,
+		scope, threadID, checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.KernelRecord
+	for rows.Next() {
+		var r store.KernelRecord
+		var data string
+		if err := rows.Scan(&r.TaskID, &r.Kind, &data); err != nil {
+			return nil, err
+		}
+		r.Data = json.RawMessage(data)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (t kernelTx) DeleteThread(ctx context.Context, scope, threadID string) error {
+	if _, err := t.q.Exec(ctx, `DELETE FROM kernel_records WHERE scope=$1 AND thread_id=$2`, scope, threadID); err != nil {
+		return err
+	}
+	_, err := t.q.Exec(ctx, `DELETE FROM kernel_checkpoints WHERE scope=$1 AND thread_id=$2`, scope, threadID)
+	return err
+}

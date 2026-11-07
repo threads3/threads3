@@ -441,6 +441,23 @@ func (r *Runnable) putRec(ctx context.Context, cp *checkpoint.Checkpoint, taskID
 	return r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: taskID, Kind: kind, Data: raw})
 }
 
+// putResult records a task result, with the task's OnCommit hooks in the
+// same transaction.
+func (r *Runnable) putResult(ctx context.Context, cp *checkpoint.Checkpoint, taskID string, res *taskResult, hooks []any) error {
+	if len(hooks) == 0 {
+		return r.putRec(ctx, cp, taskID, checkpoint.KindResult, res)
+	}
+	c, ok := r.saver.(checkpoint.Committer)
+	if !ok {
+		return fmt.Errorf("kernel: task %s used OnCommit but the checkpointer has no transactions", taskID)
+	}
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	return c.PutRecordWith(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: taskID, Kind: checkpoint.KindResult, Data: raw}, hooks)
+}
+
 func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, in *Input) error {
 	recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
 	if err != nil {
@@ -711,7 +728,8 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 			if err != nil {
 				return nil, nil, &NodeError{Node: t.Node, Err: err}
 			}
-			return res, nil, r.putRec(context.WithoutCancel(ctx), cp, t.ID, checkpoint.KindResult, res) // a finished task is recorded even when its step is being cancelled
+			// a finished task is recorded even when its step is being cancelled
+			return res, nil, r.putResult(context.WithoutCancel(ctx), cp, t.ID, res, tc.hooks)
 		}
 		if ctx.Err() != nil || attempt >= p.MaxAttempts || (p.RetryOn != nil && !p.RetryOn(err)) {
 			return nil, nil, &NodeError{Node: t.Node, Err: err}

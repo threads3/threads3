@@ -28,20 +28,21 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
+	"github.com/threads3/framework/internal/kernelsql"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
 
 // SchemaVersion is the current store schema version (equivalent to the
-// SQLite adapter's v9 / Postgres v7).
-const SchemaVersion = 4
+// SQLite adapter's v10 / Postgres v8).
+const SchemaVersion = 5
 
 const tableOpts = ` ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`
 
 // id is the column type for identifiers that take part in keys.
 const id = `VARCHAR(191)`
 
-var schemaDDL = []string{
+var schemaDDL = append([]string{
 	`CREATE TABLE IF NOT EXISTS meta (
     id INT PRIMARY KEY,
     coordinator_epoch BIGINT NOT NULL,
@@ -248,7 +249,7 @@ var schemaDDL = []string{
     PRIMARY KEY (scope, run_id, step_key),
     UNIQUE KEY graph_steps_seq (scope, run_id, seq)
 )` + tableOpts,
-}
+}, kernelsql.DDL(id, "LONGTEXT", tableOpts)...) // v5: kernel threads
 
 // Store is a MySQL-backed store.Store.
 type Store struct {
@@ -514,6 +515,8 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 	return reconciliationTx{t}
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
+
+func (t *sqlTx) Kernel() store.KernelTx { return kernelsql.Tx{Q: t.q} }
 
 // --- blob refs ------------------------------------------------------------
 

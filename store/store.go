@@ -259,6 +259,42 @@ type Tx interface {
 	Memories() MemoryTx
 	Reconciliations() ReconciliationTx
 	Graph() GraphTx
+	Kernel() KernelTx
+}
+
+// KernelCheckpointRecord is one kernel checkpoint (kernel/checkpoint
+// Checkpoint as JSON in Body). Seq orders a thread's checkpoints
+// (insertion order: the latest is the highest).
+type KernelCheckpointRecord struct {
+	Scope, ThreadID, ID string
+	Seq                 int64
+	Body                json.RawMessage
+}
+
+// KernelRecord is a pending record of a kernel checkpoint.
+type KernelRecord struct {
+	TaskID string
+	Kind   string
+	Data   json.RawMessage
+}
+
+// KernelTx persists kernel threads next to the domain tables, so a node
+// can commit its outcome together with domain writes in one transaction.
+type KernelTx interface {
+	// PutCheckpoint inserts a checkpoint, assigning Seq; (scope, thread,
+	// id) is unique.
+	PutCheckpoint(ctx context.Context, rec *KernelCheckpointRecord) error
+	// GetCheckpoint loads a checkpoint (id "" = the latest); absent ones
+	// yield schema.CodeNotFound.
+	GetCheckpoint(ctx context.Context, scope, threadID, id string) (KernelCheckpointRecord, error)
+	// ListCheckpoints returns up to limit checkpoints (0 = all), newest first.
+	ListCheckpoints(ctx context.Context, scope, threadID string, limit int) ([]KernelCheckpointRecord, error)
+	// PutRecord appends a record to a checkpoint (ordered per task).
+	PutRecord(ctx context.Context, scope, threadID, checkpointID string, r KernelRecord) error
+	// Records returns a checkpoint's records, per task in insertion order.
+	Records(ctx context.Context, scope, threadID, checkpointID string) ([]KernelRecord, error)
+	// DeleteThread removes a thread's checkpoints and records.
+	DeleteThread(ctx context.Context, scope, threadID string) error
 }
 
 // Savepointer is an optional Tx capability for nested savepoints: fn

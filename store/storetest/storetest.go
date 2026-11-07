@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/kernel/checkpoint/checkpointtest"
+	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -37,6 +40,8 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Memories", func(t *testing.T) { testMemories(t, f(t)) })
 	t.Run("Reconciliations", func(t *testing.T) { testReconciliations(t, f(t)) })
 	t.Run("Graph", func(t *testing.T) { testGraph(t, f(t)) })
+	t.Run("Kernel", func(t *testing.T) { checkpointtest.Run(t, storesaver.New(f(t), "s1")) })
+	t.Run("KernelCommitHooks", func(t *testing.T) { testKernelCommitHooks(t, f(t)) })
 }
 
 func tx(t *testing.T, s store.Store, fn func(store.Tx) error) {
@@ -768,5 +773,48 @@ func testGraph(t *testing.T, s store.Store) {
 	})
 	if err != nil {
 		t.Fatalf("list steps: %v", err)
+	}
+}
+
+// testKernelCommitHooks: hooks commit with the record, or not at all; a
+// scope never sees another's threads.
+func testKernelCommitHooks(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	sv := storesaver.New(s, "s1")
+	if err := sv.Put(ctx, checkpoint.Checkpoint{ThreadID: "th", ID: "c1", Values: map[string]json.RawMessage{}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := checkpoint.Record{TaskID: "t1", Kind: checkpoint.KindResult, Data: json.RawMessage(`{}`)}
+	ensure := func(id string) storesaver.Hook {
+		return func(ctx context.Context, tx store.Tx) error { _, err := tx.Tasks().Ensure(ctx, "s1", id); return err }
+	}
+	failing := func(ctx context.Context, tx store.Tx) error { return fmt.Errorf("domain write refused") }
+	if err := sv.PutRecordWith(ctx, "th", "c1", rec, []any{ensure("task-a"), failing}); err == nil {
+		t.Fatal("failing hook committed")
+	}
+	if recs, _ := sv.Records(ctx, "th", "c1"); len(recs) != 0 {
+		t.Fatalf("record committed without its hooks: %+v", recs)
+	}
+	tx(t, s, func(tx store.Tx) error {
+		if _, err := tx.Tasks().Get(ctx, "s1", "task-a"); schema.CodeOf(err) != schema.CodeNotFound {
+			t.Fatalf("hook write survived the rollback: %v", err)
+		}
+		return nil
+	})
+	if err := sv.PutRecordWith(ctx, "th", "c1", rec, []any{ensure("task-b")}); err != nil {
+		t.Fatal(err)
+	}
+	if recs, _ := sv.Records(ctx, "th", "c1"); len(recs) != 1 {
+		t.Fatalf("records = %+v", recs)
+	}
+	tx(t, s, func(tx store.Tx) error {
+		_, err := tx.Tasks().Get(ctx, "s1", "task-b")
+		return err
+	})
+	if err := sv.PutRecordWith(ctx, "th", "c1", rec, []any{"not a hook"}); err == nil {
+		t.Fatal("a hook of the wrong type was accepted")
+	}
+	if _, err := storesaver.New(s, "s2").Get(ctx, "th", ""); err != checkpoint.ErrNotFound {
+		t.Fatalf("other scope sees the thread: %v", err)
 	}
 }
