@@ -84,6 +84,7 @@ type nodeSpec struct {
 	fn    Node
 	retry RetryPolicy
 	sub   *subgraphSpec // AddSubgraph
+	cache *CachePolicy
 }
 
 type branch struct {
