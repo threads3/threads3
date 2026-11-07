@@ -408,37 +408,16 @@ func (e *Engine) appendToolResultTx(ctx context.Context, tx store.Tx, run *store
 // idx order. Each call marks dispatching in a tx, executes outside the tx,
 // then saves its result in a tx.
 func (e *Engine) executeBatch(ctx context.Context, scope, runID string) error {
-	var batch []store.CallRecord
-	if err := e.readTx(ctx, func(tx store.Tx) error {
-		var err error
-		batch, err = tx.Calls().ListByRun(ctx, scope, runID)
+	groups, err := e.preparedGroups(ctx, scope, runID)
+	if err != nil {
 		return err
-	}); err != nil {
-		return err
-	}
-	var prepared []store.CallRecord
-	for _, c := range batch {
-		if c.Status == store.CallPrepared && c.Turn != nestedTurn {
-			prepared = append(prepared, c)
-		}
-	}
-	// Group consecutive read_only calls.
-	var groups [][]store.CallRecord
-	for _, c := range prepared {
-		if c.Effect == tool.EffectReadOnly && len(groups) > 0 &&
-			len(groups[len(groups)-1]) > 0 &&
-			groups[len(groups)-1][0].Effect == tool.EffectReadOnly {
-			groups[len(groups)-1] = append(groups[len(groups)-1], c)
-			continue
-		}
-		groups = append(groups, []store.CallRecord{c})
 	}
 	for _, g := range groups {
 		if ctx.Err() != nil || e.ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if len(g) > 1 && g[0].Effect == tool.EffectReadOnly {
-			sem := make(chan struct{}, 4)
+			sem := make(chan struct{}, maxParallelReadOnly)
 			errs := make(chan error, len(g))
 			var wg sync.WaitGroup
 			for _, c := range g {
@@ -467,6 +446,37 @@ func (e *Engine) executeBatch(ctx context.Context, scope, runID string) error {
 		}
 	}
 	return nil
+}
+
+// maxParallelReadOnly bounds a group of consecutive read_only calls.
+const maxParallelReadOnly = 4
+
+// preparedGroups lists the run's prepared calls in idx order, grouped:
+// consecutive read_only calls form one (concurrent) group, every other
+// call is a group of its own (run sequentially).
+func (e *Engine) preparedGroups(ctx context.Context, scope, runID string) ([][]store.CallRecord, error) {
+	var batch []store.CallRecord
+	if err := e.readTx(ctx, func(tx store.Tx) error {
+		var err error
+		batch, err = tx.Calls().ListByRun(ctx, scope, runID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	var groups [][]store.CallRecord
+	for _, c := range batch {
+		if c.Status != store.CallPrepared || c.Turn == nestedTurn {
+			continue
+		}
+		if c.Effect == tool.EffectReadOnly && len(groups) > 0 &&
+			len(groups[len(groups)-1]) > 0 &&
+			groups[len(groups)-1][0].Effect == tool.EffectReadOnly {
+			groups[len(groups)-1] = append(groups[len(groups)-1], c)
+			continue
+		}
+		groups = append(groups, []store.CallRecord{c})
+	}
+	return groups, nil
 }
 
 // executeOne dispatches a single call through mark → execute → save.
