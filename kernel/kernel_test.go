@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint/sqlite"
+	"github.com/threads3/framework/kernel/kvstore"
 )
 
 var (
@@ -395,5 +397,43 @@ func TestCompileValidation(t *testing.T) {
 	unknown := kernel.NewChannel[int]("unknown")
 	if _, err := r.Invoke(ctx, kernel.Thread("x"), kernel.Values(unknown.Set(1))); !errors.Is(err, kernel.ErrInvalidUpdate) {
 		t.Errorf("unknown channel: %v", err)
+	}
+}
+
+// Nodes see the invocation's context and the compiled-in store; a graph
+// invoked from inside a node inherits what it leaves unset.
+func TestRuntimeContextAndStore(t *testing.T) {
+	type user struct{ ID string }
+	st := kvstore.NewMemory(nil)
+	inner := kernel.New(log).
+		AddNode("remember", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
+			rt, _ := kernel.GetRuntime(ctx)
+			u, ok := kernel.ContextAs[user](ctx)
+			if !ok || rt.Store == nil || rt.Task.Node != "remember" {
+				return nil, fmt.Errorf("inner runtime: %+v %v", rt, ok)
+			}
+			return nil, rt.Store.Put(ctx, []string{u.ID, "notes"}, "n1", map[string]any{"by": "inner"})
+		}).
+		AddEdge(kernel.START, "remember")
+	innerR := must(t, inner)
+	outer := kernel.New(log).
+		AddNode("call", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
+			if _, err := innerR.Invoke(ctx, kernel.Thread("inner"), kernel.Values()); err != nil {
+				return nil, err
+			}
+			u, _ := kernel.ContextAs[user](ctx)
+			return kernel.Update(log.Set([]string{u.ID})), nil
+		}).
+		AddEdge(kernel.START, "call")
+	r := must(t, outer, kernel.WithStore(st))
+	res, err := r.Invoke(ctx, kernel.Thread("t").WithContext(user{ID: "alice"}), kernel.Values())
+	if err != nil || !slices.Equal(log.Get(res.State), []string{"alice"}) {
+		t.Fatalf("%v %v", res, err)
+	}
+	if it, err := st.Get(ctx, []string{"alice", "notes"}, "n1"); err != nil || !strings.Contains(string(it.Value), "inner") {
+		t.Fatalf("store write from the inner graph: %+v %v", it, err)
+	}
+	if _, ok := kernel.GetRuntime(ctx); ok {
+		t.Fatal("runtime outside an invocation")
 	}
 }
