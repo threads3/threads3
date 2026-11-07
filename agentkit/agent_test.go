@@ -1,0 +1,233 @@
+package agentkit_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/tool"
+)
+
+var ctx = context.Background()
+
+func text(s string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
+}
+
+func calls(cs ...[3]string) fake.Step {
+	m := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse}
+	for _, c := range cs {
+		m.Content = append(m.Content, schema.Block{Type: schema.BlockToolUse, ToolCallID: c[0], ToolName: c[1], Input: json.RawMessage(c[2])})
+	}
+	return fake.Step{Message: m}
+}
+
+type cityIn struct {
+	City string `json:"city" desc:"city name"`
+}
+
+func weatherTool(runs *atomic.Int32) tool.Tool {
+	return tool.Typed(tool.Spec{Name: "weather", Version: "1", Description: "weather by city", Effect: tool.EffectReadOnly},
+		func(_ context.Context, _ tool.Call, in cityIn) (tool.Result, error) {
+			runs.Add(1)
+			return tool.TextResult("sunny in "+in.City, false), nil
+		})
+}
+
+func TestRunTextAndToolLoop(t *testing.T) {
+	var runs atomic.Int32
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "weather", `{"city":"Oslo"}`}, [3]string{"c2", "weather", `{"city":"Rome"}`}),
+		text("Oslo and Rome are sunny."),
+	}})
+	a, err := agentkit.New(m, agentkit.WithSystemPrompt("be brief"), agentkit.WithTools(weatherTool(&runs)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agentkit.Prompt("weather?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text() != "Oslo and Rome are sunny." || runs.Load() != 2 {
+		t.Fatalf("text=%q runs=%d", res.Text(), runs.Load())
+	}
+	// user, assistant(2 calls), one merged tool-result message, assistant
+	if len(res.Messages) != 4 || len(res.Messages[2].Content) != 2 || res.Messages[2].Content[0].ToolCallID != "c1" {
+		t.Fatalf("messages = %+v", res.Messages)
+	}
+	reqs := m.Requests()
+	if reqs[0].System != "be brief" || len(reqs[0].Tools) != 1 || len(reqs[1].Messages) != 3 {
+		t.Fatalf("requests: %+v", reqs[1].Messages)
+	}
+}
+
+func TestHumanInTheLoopRunsEachCallOnce(t *testing.T) {
+	var weatherRuns, sendRuns atomic.Int32
+	send := tool.Func(tool.Spec{Name: "send_email", Version: "1", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(_ context.Context, c tool.Call) (tool.Result, error) {
+			sendRuns.Add(1)
+			return tool.TextResult("sent "+string(c.Input), false), nil
+		})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "weather", `{"city":"Oslo"}`}, [3]string{"c2", "send_email", `{"to":"a"}`}, [3]string{"c3", "send_email", `{"to":"b"}`}),
+		text("done"),
+	}})
+	a, err := agentkit.New(m, agentkit.WithTools(weatherTool(&weatherRuns), send),
+		agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send_*": {Description: "mail"}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("go"))
+	if err != nil || !res.Interrupted() || len(res.Interrupts) != 2 {
+		t.Fatalf("%+v %v", res.Interrupts, err)
+	}
+	reqs := agentkit.Requests(res)
+	if len(reqs) != 2 || weatherRuns.Load() != 1 || sendRuns.Load() != 0 {
+		t.Fatalf("reqs=%v weather=%d send=%d", reqs, weatherRuns.Load(), sendRuns.Load())
+	}
+	res, err = a.Invoke(ctx, "t1", agentkit.Decide(res, func(r agentkit.ApprovalRequest) agentkit.Decision {
+		if strings.Contains(string(r.Args), `"a"`) {
+			return agentkit.Decision{Type: agentkit.Edit, Args: json.RawMessage(`{"to":"a2"}`)}
+		}
+		return agentkit.Decision{Type: agentkit.Reject, Message: "not b"}
+	}))
+	if err != nil || res.Interrupted() || res.Text() != "done" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if weatherRuns.Load() != 1 || sendRuns.Load() != 1 {
+		t.Fatalf("weather=%d send=%d (calls must run once)", weatherRuns.Load(), sendRuns.Load())
+	}
+	results := res.Messages[2].Content
+	if len(results) != 3 || !strings.Contains(agentkit.TextOf(schema.Message{Content: results[1].Content}), "a2") || !results[2].IsError {
+		t.Fatalf("results = %+v", results)
+	}
+}
+
+type answer struct {
+	City string  `json:"city"`
+	Temp float64 `json:"temp"`
+}
+
+func TestStructuredOutput(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"r", "respond", `{"city":"Oslo","temp":3.5}`})}})
+	a, err := agentkit.New(m, agentkit.WithOutput[answer]())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agentkit.Prompt("?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := agentkit.Output[answer](res)
+	if err != nil || got != (answer{"Oslo", 3.5}) {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if len(m.Requests()) != 1 {
+		t.Fatalf("model called %d times after the answer", len(m.Requests()))
+	}
+}
+
+func TestMiddlewareOrderJumpAndLimit(t *testing.T) {
+	var mu sync.Mutex
+	var order []string
+	rec := func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, s)
+	}
+	hook := func(name string) []agentkit.Middleware {
+		return []agentkit.Middleware{
+			agentkit.BeforeModel(name+"_bm", func(context.Context, *agentkit.Context) error { rec(name + ".before"); return nil }),
+			agentkit.AfterModel(name+"_am", func(context.Context, *agentkit.Context) error { rec(name + ".after"); return nil }),
+		}
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two")}})
+	mws := append(hook("a"), hook("b")...)
+	mws = append(mws, agentkit.AfterAgent("done", func(_ context.Context, c *agentkit.Context) error { rec("after_agent"); return nil }))
+	a, err := agentkit.New(m, agentkit.WithMiddleware(mws...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "", agentkit.Prompt("x")); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a.before", "b.before", "b.after", "a.after", "after_agent"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("order = %v", order)
+	}
+
+	// ModelCallLimit: the second input on the thread is stopped before the model.
+	lm := fake.New(fake.Config{Steps: []fake.Step{text("first")}})
+	la, _ := agentkit.New(lm, agentkit.WithMiddleware(agentkit.ModelCallLimit(1)))
+	la.Invoke(ctx, "t", agentkit.Prompt("1"))
+	res, err := la.Invoke(ctx, "t", agentkit.Prompt("2"))
+	if err != nil || !strings.Contains(res.Text(), "limit (1)") || len(lm.Requests()) != 1 {
+		t.Fatalf("limit: %q %v", res.Text(), err)
+	}
+
+	if _, err := agentkit.New(lm, agentkit.WithMiddleware(namedOnly("x"))); err == nil {
+		t.Fatal("a middleware without hooks was accepted")
+	}
+}
+
+type namedOnly string
+
+func (n namedOnly) Name() string { return string(n) }
+
+func TestFallbackAndStream(t *testing.T) {
+	bad := fake.New(fake.Config{Steps: []fake.Step{{Err: errors.New("provider down")}}})
+	good := fake.New(fake.Config{Steps: []fake.Step{text("from fallback")}})
+	a, err := agentkit.New(bad, agentkit.WithMiddleware(agentkit.ModelFallback(good)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deltas strings.Builder
+	var kinds []agentkit.EventKind
+	for ev, err := range a.Stream(ctx, "s", agentkit.Prompt("hi")) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == agentkit.EventText {
+			deltas.WriteString(ev.Text)
+		}
+		if len(kinds) == 0 || kinds[len(kinds)-1] != ev.Kind {
+			kinds = append(kinds, ev.Kind)
+		}
+	}
+	if deltas.String() != "from fallback" || !slices.Contains(kinds, agentkit.EventMessage) {
+		t.Fatalf("deltas=%q kinds=%v", deltas.String(), kinds)
+	}
+	snap, err := a.State(ctx, "s")
+	if err != nil || len(snap.Next) != 0 {
+		t.Fatalf("state: %+v %v", snap, err)
+	}
+}
+
+func TestDanglingCallsClosedOnNewInput(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"c1", "send", `{}`}), text("ok")}})
+	send := tool.Func(tool.Spec{Name: "send", Version: "1", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("sent", false), nil })
+	a, _ := agentkit.New(m, agentkit.WithTools(send), agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"*": {}})))
+	if res, _ := a.Invoke(ctx, "t", agentkit.Prompt("send it")); !res.Interrupted() {
+		t.Fatal("expected a pause")
+	}
+	// The user moves on instead of deciding: the request closes the call.
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("never mind"))
+	if err != nil || res.Text() != "ok" {
+		t.Fatalf("%q %v", res.Text(), err)
+	}
+	last := m.Requests()[1].Messages
+	if len(last) != 4 || !last[2].Content[0].IsError {
+		t.Fatalf("request history: %s", fmt.Sprint(last))
+	}
+}

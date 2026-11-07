@@ -1,4 +1,4 @@
-package presets
+package provider
 
 import "testing"
 
@@ -39,7 +39,7 @@ func TestResolveProvider(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			spec, err := ResolveProvider(envWith(c.env), c.provider, c.model, c.baseURL, "")
+			spec, err := Resolve(envWith(c.env), c.provider, c.model, c.baseURL, "")
 			if c.wantErr {
 				if err == nil {
 					t.Fatal("want error")
@@ -58,7 +58,7 @@ func TestResolveProvider(t *testing.T) {
 }
 
 func TestResolveBaseURL(t *testing.T) {
-	spec, err := ResolveProvider(
+	spec, err := Resolve(
 		envWith(map[string]string{"OPENAI_API_KEY": "o",
 			"OPENAI_BASE_URL": "https://api.deepseek.com/v1"}),
 		"deepseek", "", "", "")
@@ -80,30 +80,30 @@ func TestResolveOpenAIAPI(t *testing.T) {
 	env := map[string]string{"OPENAI_API_KEY": "o"}
 
 	// Default base URL → responses.
-	spec, err := ResolveProvider(envWith(env), "openai", "", "", "")
+	spec, err := Resolve(envWith(env), "openai", "", "", "")
 	if err != nil || spec.OpenAIAPI != "responses" {
 		t.Fatalf("default: api=%q err=%v", spec.OpenAIAPI, err)
 	}
 	// Flag wins.
-	spec, err = ResolveProvider(envWith(env), "openai", "", "", "chat")
+	spec, err = Resolve(envWith(env), "openai", "", "", "chat")
 	if err != nil || spec.OpenAIAPI != "chat" {
 		t.Fatalf("flag: api=%q err=%v", spec.OpenAIAPI, err)
 	}
 	// Env var second.
-	spec, err = ResolveProvider(envWith(map[string]string{
+	spec, err = Resolve(envWith(map[string]string{
 		"OPENAI_API_KEY": "o", "THREADS3_OPENAI_API": "chat"}),
 		"openai", "", "", "")
 	if err != nil || spec.OpenAIAPI != "chat" {
 		t.Fatalf("env: api=%q err=%v", spec.OpenAIAPI, err)
 	}
 	// Custom base URL → chat (compatibility).
-	spec, err = ResolveProvider(envWith(env), "openai", "",
+	spec, err = Resolve(envWith(env), "openai", "",
 		"http://localhost:9999/v1", "")
 	if err != nil || spec.OpenAIAPI != "chat" {
 		t.Fatalf("compat: api=%q err=%v", spec.OpenAIAPI, err)
 	}
 	// Invalid value rejected.
-	if _, err = ResolveProvider(envWith(env), "openai", "", "", "bogus"); err == nil {
+	if _, err = Resolve(envWith(env), "openai", "", "", "bogus"); err == nil {
 		t.Fatal("want error for bogus api")
 	}
 }
@@ -111,7 +111,7 @@ func TestResolveOpenAIAPI(t *testing.T) {
 func TestResolveOpenRouter(t *testing.T) {
 	// Preset: chat API, openrouter base URL, default free model,
 	// recommended headers, OPENROUTER_API_KEY preferred.
-	spec, err := ResolveProvider(envWith(map[string]string{
+	spec, err := Resolve(envWith(map[string]string{
 		"OPENROUTER_API_KEY": "ork", "OPENAI_API_KEY": "o"}),
 		"openrouter", "", "", "")
 	if err != nil {
@@ -137,14 +137,14 @@ func TestResolveOpenRouter(t *testing.T) {
 	}
 
 	// Falls back to OPENAI_API_KEY; model flag wins.
-	spec, err = ResolveProvider(envWith(map[string]string{"OPENAI_API_KEY": "o"}),
+	spec, err = Resolve(envWith(map[string]string{"OPENAI_API_KEY": "o"}),
 		"openrouter", "m-x", "", "")
 	if err != nil || spec.APIKey != "o" || spec.Model != "m-x" {
 		t.Fatalf("fallback: %+v err=%v", spec, err)
 	}
 
 	// Missing both keys → error.
-	if _, err = ResolveProvider(envWith(map[string]string{}), "openrouter", "", "", ""); err == nil {
+	if _, err = Resolve(envWith(map[string]string{}), "openrouter", "", "", ""); err == nil {
 		t.Fatal("want error without keys")
 	}
 }

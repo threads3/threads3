@@ -1,0 +1,269 @@
+// Package deep builds a full-featured agent in one call (Deep Agents'
+// create_deep_agent): planning, a file system, sub-agents, history
+// summarization, skills, memory and human approval, on the durable
+// kernel with SQLite threads by default.
+//
+//	a, err := deep.Open("anthropic:claude-sonnet-4-5",
+//		deep.WithSystemPrompt("You are a research assistant."),
+//		deep.WithTools(search),
+//		deep.WithInterruptOn("send_email"))
+//	defer a.Close()
+//	answer, err := a.Run(ctx, "Write a report on ...")
+//
+// API keys come only from environment variables.
+package deep
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/integrations/model/provider"
+	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/kernel/checkpoint/sqlite"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/tool"
+)
+
+// Agent is a deep agent; it embeds the agentkit.Agent API (Invoke,
+// Stream, Run, State, Graph). Close it to release the checkpoint store.
+type Agent struct {
+	*agentkit.Agent
+	closer io.Closer
+}
+
+// Close releases the default SQLite store (no-op for others).
+func (a *Agent) Close() error {
+	if a.closer != nil {
+		return a.closer.Close()
+	}
+	return nil
+}
+
+// Option configures New.
+type Option func(*config) error
+
+type config struct {
+	name        string
+	system      string
+	tools       []tool.Tool
+	middleware  []agentkit.Middleware
+	subagents   []SubAgent
+	noGeneral   bool
+	skills      []string
+	memory      []string
+	backend     Backend
+	interruptOn map[string]agentkit.InterruptConfig
+	saver       checkpoint.Saver
+	stateDir    string
+	inMemory    bool
+	summary     SummarizationConfig
+	extra       []agentkit.Option
+}
+
+// WithName names the agent.
+func WithName(n string) Option { return func(c *config) error { c.name = n; return nil } }
+
+// WithSystemPrompt sets the agent's own instructions (the built-in
+// middleware add their sections after it).
+func WithSystemPrompt(p string) Option { return func(c *config) error { c.system = p; return nil } }
+
+// WithTools adds tools (sub-agents without their own get them too).
+func WithTools(ts ...tool.Tool) Option {
+	return func(c *config) error { c.tools = append(c.tools, ts...); return nil }
+}
+
+// WithMiddleware adds middleware; one named like a built-in (NameTodoList,
+// NameFilesystem, …) replaces it in place, the others run after the
+// built-in core and before skills, memory and approvals.
+func WithMiddleware(ms ...agentkit.Middleware) Option {
+	return func(c *config) error { c.middleware = append(c.middleware, ms...); return nil }
+}
+
+// WithSubAgents adds specialists for the `task` tool.
+func WithSubAgents(ss ...SubAgent) Option {
+	return func(c *config) error { c.subagents = append(c.subagents, ss...); return nil }
+}
+
+// WithoutGeneralPurpose drops the default general-purpose sub-agent.
+func WithoutGeneralPurpose() Option { return func(c *config) error { c.noGeneral = true; return nil } }
+
+// WithSkills loads SKILL.md skills from dirs (each dir/*/SKILL.md).
+func WithSkills(dirs ...string) Option {
+	return func(c *config) error { c.skills = append(c.skills, dirs...); return nil }
+}
+
+// WithMemory injects AGENTS.md-style files into every model call.
+func WithMemory(paths ...string) Option {
+	return func(c *config) error { c.memory = append(c.memory, paths...); return nil }
+}
+
+// WithBackend picks where the file tools keep files (default StateBackend).
+func WithBackend(b Backend) Option { return func(c *config) error { c.backend = b; return nil } }
+
+// WithInterruptOn pauses these tools (names or globs) for approval.
+func WithInterruptOn(tools ...string) Option {
+	return func(c *config) error {
+		if c.interruptOn == nil {
+			c.interruptOn = map[string]agentkit.InterruptConfig{}
+		}
+		for _, t := range tools {
+			c.interruptOn[t] = agentkit.InterruptConfig{}
+		}
+		return nil
+	}
+}
+
+// WithInterruptConfig pauses tools with per-tool settings.
+func WithInterruptConfig(rules map[string]agentkit.InterruptConfig) Option {
+	return func(c *config) error {
+		if c.interruptOn == nil {
+			c.interruptOn = map[string]agentkit.InterruptConfig{}
+		}
+		for k, v := range rules {
+			c.interruptOn[k] = v
+		}
+		return nil
+	}
+}
+
+// WithCheckpointer stores threads in s instead of the default SQLite file.
+func WithCheckpointer(s checkpoint.Saver) Option {
+	return func(c *config) error { c.saver = s; return nil }
+}
+
+// WithStateDir puts the default SQLite store at dir/deep.db (default
+// ".threads3").
+func WithStateDir(dir string) Option { return func(c *config) error { c.stateDir = dir; return nil } }
+
+// InMemory keeps threads in process memory (tests, throwaway runs).
+func InMemory() Option { return func(c *config) error { c.inMemory = true; return nil } }
+
+// WithSummarization tunes history summarization.
+func WithSummarization(s SummarizationConfig) Option {
+	return func(c *config) error { c.summary = s; return nil }
+}
+
+// WithAgentOptions passes agentkit options through (WithOutput[T],
+// WithWorkdir, WithSandbox, WithMaxSteps, WithChannels, ...).
+func WithAgentOptions(opts ...agentkit.Option) Option {
+	return func(c *config) error { c.extra = append(c.extra, opts...); return nil }
+}
+
+// WithOutput asks for a structured answer of type T (read it with
+// agentkit.Output[T]).
+func WithOutput[T any]() Option { return WithAgentOptions(agentkit.WithOutput[T]()) }
+
+// Open resolves a "provider:model" string (e.g. "anthropic:claude-sonnet-4-5",
+// "openai:gpt-5", "openrouter:vendor/model"; "" = from the environment)
+// and builds the agent.
+func Open(modelSpec string, opts ...Option) (*Agent, error) {
+	m, err := provider.Open(modelSpec)
+	if err != nil {
+		return nil, err
+	}
+	return New(m, opts...)
+}
+
+// New builds a deep agent around m.
+func New(m model.Model, opts ...Option) (*Agent, error) {
+	if m == nil {
+		return nil, errors.New("deep: nil model")
+	}
+	cfg := config{name: "deep-agent", backend: StateBackend(), stateDir: ".threads3"}
+	for _, o := range opts {
+		if err := o(&cfg); err != nil {
+			return nil, err
+		}
+	}
+	out := &Agent{}
+	saver := cfg.saver
+	switch {
+	case saver != nil:
+	case cfg.inMemory:
+		saver = checkpoint.NewMemory()
+	default:
+		s, err := sqlite.Open(filepath.Join(cfg.stateDir, "deep.db"))
+		if err != nil {
+			return nil, fmt.Errorf("deep: open thread store: %w", err)
+		}
+		saver, out.closer = s, s
+	}
+
+	subs := &subAgents{agents: map[string]*agentkit.Agent{}}
+	specs := slices.Clone(cfg.subagents)
+	if !cfg.noGeneral && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
+		specs = append(specs, SubAgent{Name: GeneralPurpose,
+			Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
+			SystemPrompt: "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."})
+	}
+	for _, s := range specs {
+		if s.Name == "" || subs.agents[s.Name] != nil {
+			return nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
+		}
+		sm, tools := s.Model, s.Tools
+		if sm == nil {
+			sm = m
+		}
+		if tools == nil {
+			tools = cfg.tools
+		}
+		stack := append([]agentkit.Middleware{TodoList(), Filesystem(cfg.backend), Summarization(sm, cfg.summary)}, s.Middleware...)
+		if len(cfg.interruptOn) > 0 {
+			stack = append(stack, agentkit.HumanInTheLoop(cfg.interruptOn))
+		}
+		sa, err := agentkit.New(sm, agentkit.WithName(s.Name), agentkit.WithSystemPrompt(s.SystemPrompt), agentkit.WithTools(tools...),
+			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver))
+		if err != nil {
+			out.Close()
+			return nil, fmt.Errorf("deep: sub-agent %s: %w", s.Name, err)
+		}
+		subs.agents[s.Name] = sa
+		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
+	}
+
+	core := []agentkit.Middleware{TodoList(), Filesystem(cfg.backend)}
+	if len(subs.agents) > 0 {
+		core = append(core, subs)
+	}
+	core = append(core, Summarization(m, cfg.summary))
+	stack := mergeByName(core, cfg.middleware)
+	var tail []agentkit.Middleware
+	if len(cfg.skills) > 0 {
+		tail = append(tail, Skills(cfg.skills...))
+	}
+	if len(cfg.memory) > 0 {
+		tail = append(tail, Memory(cfg.memory...))
+	}
+	if len(cfg.interruptOn) > 0 {
+		tail = append(tail, agentkit.HumanInTheLoop(cfg.interruptOn))
+	}
+	stack = mergeByName(stack, tail)
+
+	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
+		agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver)}, cfg.extra...)
+	a, err := agentkit.New(m, aopts...)
+	if err != nil {
+		out.Close()
+		return nil, err
+	}
+	out.Agent = a
+	return out, nil
+}
+
+// mergeByName appends extra to base; an entry named like one already in
+// base replaces it in place.
+func mergeByName(base, extra []agentkit.Middleware) []agentkit.Middleware {
+	out := slices.Clone(base)
+	for _, mw := range extra {
+		if i := slices.IndexFunc(out, func(b agentkit.Middleware) bool { return b.Name() == mw.Name() }); i >= 0 {
+			out[i] = mw
+			continue
+		}
+		out = append(out, mw)
+	}
+	return out
+}
