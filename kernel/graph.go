@@ -83,6 +83,7 @@ type nodeSpec struct {
 	name  string
 	fn    Node
 	retry RetryPolicy
+	sub   *subgraphSpec // AddSubgraph
 }
 
 type branch struct {
@@ -258,6 +259,9 @@ func (g *Graph) Compile(opts ...CompileOption) (*Runnable, error) {
 	}
 	if r.limit <= 0 {
 		r.limit = 25
+	}
+	if err := r.compileSubgraphs(); err != nil {
+		return nil, err
 	}
 	return r, nil
 }

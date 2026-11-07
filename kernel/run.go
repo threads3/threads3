@@ -27,6 +27,7 @@ type Runnable struct {
 	workers       int
 	multitask     MultitaskStrategy
 	store         kvstore.Store
+	subs          map[string]*Runnable // AddSubgraph nodes, compiled with this saver
 	locksMu       sync.Mutex
 	locks         map[string]*threadLock // reference-counted: freed when unused
 }
@@ -190,6 +191,13 @@ type PendingInterrupt struct {
 	// Unknown is set when a task died inside BeginEffect: resume it with
 	// a Reconcile verdict.
 	Unknown bool `json:"unknown,omitempty"`
+	// Namespace is the path of subgraph tasks ("node:task") the pause
+	// comes from; empty for this graph's own nodes. A subgraph's pauses
+	// are listed (and resumed) here as if they were the parent's.
+	Namespace []string `json:"namespace,omitempty"`
+	// parent/sub: for a subgraph's pause, the parent task's pause id and
+	// the pause id inside the subgraph.
+	parent, sub string
 }
 
 // Result is the outcome of Invoke / Stream.
@@ -257,6 +265,8 @@ type interruptRec struct {
 	Index int             `json:"index"`
 	Value json.RawMessage `json:"value,omitempty"`
 	When  string          `json:"when,omitempty"` // static: before | after
+	// Nested: a subgraph node's pause — the subgraph's own pauses.
+	Nested []PendingInterrupt `json:"nested,omitempty"`
 }
 
 // Invoke runs the thread to its end or next interrupt.
@@ -332,7 +342,7 @@ func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 }
 
 func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Event) error) (*Result, error) {
-	rc := &runCtx{context: cfg.Context, store: r.store}
+	rc := &runCtx{context: cfg.Context, store: r.store, self: r}
 	if outer, ok := ctx.Value(runCtxKey{}).(*runCtx); ok {
 		// invoked from inside another graph's node (a sub-agent, a
 		// subgraph): what this call leaves unset is inherited
@@ -545,7 +555,19 @@ func (v view) list(cp *checkpoint.Checkpoint) []PendingInterrupt {
 		}
 		irs := v.interrupts[t.ID]
 		ir := irs[len(irs)-1]
-		out = append(out, PendingInterrupt{ID: fmt.Sprintf("%s#%d", t.ID, ir.Index), Node: t.Node, TaskID: t.ID, Value: ir.Value})
+		id := fmt.Sprintf("%s#%d", t.ID, ir.Index)
+		if len(ir.Nested) == 0 {
+			out = append(out, PendingInterrupt{ID: id, Node: t.Node, TaskID: t.ID, Value: ir.Value})
+			continue
+		}
+		// a subgraph node: its pauses, addressed through this task
+		for _, n := range ir.Nested {
+			n.Namespace = append([]string{t.Node + ":" + t.ID}, n.Namespace...)
+			n.parent, n.sub = id, n.ID
+			n.ID = id + "/" + n.ID
+			n.TaskID = t.ID
+			out = append(out, n)
+		}
 	}
 	return out
 }
@@ -593,15 +615,17 @@ func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, i
 	}
 	dynamic := 0
 	for _, it := range pending {
-		if it.Static == "" {
+		if it.Static == "" || it.parent != "" {
 			dynamic++
 		}
 	}
 	if in.resumeEach == nil && dynamic > 1 {
 		return fmt.Errorf("kernel: %d interrupts pending; use ResumeEach", dynamic)
 	}
+	nested := map[string]map[string]json.RawMessage{} // task → subgraph pause id → answer
+	var nestedOrder []string
 	for _, it := range pending {
-		if it.Static != "" {
+		if it.Static != "" && it.parent == "" {
 			continue // resumed by the loop
 		}
 		var val json.RawMessage
@@ -615,6 +639,15 @@ func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, i
 		default:
 			val = *in.resume
 		}
+		if it.parent != "" {
+			// answered inside the subgraph: the node gets {pause id: answer}
+			if nested[it.TaskID] == nil {
+				nested[it.TaskID] = map[string]json.RawMessage{}
+				nestedOrder = append(nestedOrder, it.TaskID)
+			}
+			nested[it.TaskID][it.sub] = val
+			continue
+		}
 		kind := checkpoint.KindResume
 		if it.Unknown {
 			var rc Reconcile
@@ -624,6 +657,11 @@ func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, i
 			kind = checkpoint.KindReconcile
 		}
 		if err := r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: it.TaskID, Kind: kind, Data: val}); err != nil {
+			return err
+		}
+	}
+	for _, task := range nestedOrder {
+		if err := r.putRec(ctx, cp, task, checkpoint.KindResume, nested[task]); err != nil {
 			return err
 		}
 	}
@@ -843,7 +881,7 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 		}
 		reconcile = nil // a verdict applies to the first attempt only
 		if ie, ok := asInterrupt(err); ok {
-			rec := interruptRec{Index: ie.index, Value: ie.value}
+			rec := interruptRec{Index: ie.index, Value: ie.value, Nested: ie.nested}
 			return nil, &rec, r.putRec(context.WithoutCancel(ctx), cp, t.ID, checkpoint.KindInterrupt, rec)
 		}
 		if err == nil {
