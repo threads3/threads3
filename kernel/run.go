@@ -13,6 +13,7 @@ import (
 
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/kernel/kvstore"
 )
 
 // Runnable is a compiled graph. Threads are serialized per Runnable (one
@@ -25,6 +26,7 @@ type Runnable struct {
 	limit         int
 	workers       int
 	multitask     MultitaskStrategy
+	store         kvstore.Store
 	locksMu       sync.Mutex
 	locks         map[string]*threadLock // reference-counted: freed when unused
 }
@@ -127,7 +129,15 @@ type Config struct {
 	// CheckpointID, when set, runs from (or reads) that checkpoint instead
 	// of the latest: time travel. New checkpoints branch from it.
 	CheckpointID string
+	// Context is this invocation's run-time context (LangGraph's
+	// context_schema: user id, connections, feature flags): nodes read it
+	// with GetRuntime / ContextAs. Never checkpointed — pass it again
+	// when resuming.
+	Context any
 }
+
+// WithContext returns cfg with the run-time context set.
+func (c Config) WithContext(v any) Config { c.Context = v; return c }
 
 // Thread addresses a thread's latest checkpoint.
 func Thread(id string) Config { return Config{ThreadID: id} }
@@ -322,6 +332,18 @@ func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 }
 
 func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Event) error) (*Result, error) {
+	rc := &runCtx{context: cfg.Context, store: r.store}
+	if outer, ok := ctx.Value(runCtxKey{}).(*runCtx); ok {
+		// invoked from inside another graph's node (a sub-agent, a
+		// subgraph): what this call leaves unset is inherited
+		if rc.context == nil {
+			rc.context = outer.context
+		}
+		if rc.store == nil {
+			rc.store = outer.store
+		}
+	}
+	ctx = context.WithValue(ctx, runCtxKey{}, rc)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var emitMu sync.Mutex

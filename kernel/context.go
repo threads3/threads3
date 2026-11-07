@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+
+	"github.com/threads3/framework/kernel/kvstore"
 )
 
 // TaskInfo identifies the task a node runs in. (ThreadID, CheckpointID,
@@ -92,6 +94,46 @@ func BeginEffect(ctx context.Context, info any) (Reconcile, error) {
 	tc.began = true
 	tc.mu.Unlock()
 	return Reconcile{}, nil
+}
+
+type runCtxKey struct{}
+
+// runCtx is one invocation's run-time values.
+type runCtx struct {
+	context any
+	store   kvstore.Store
+}
+
+// Runtime is what a node may use besides the state (LangGraph's Runtime):
+// the invocation's context, the graph's long-term store and the task's
+// identity. Custom stream events go through Emit.
+type Runtime struct {
+	// Context is Config.Context of the invocation (nil when none).
+	Context any
+	// Store is the store the graph was compiled with (WithStore), or nil.
+	Store kvstore.Store
+	// Task is the running task (zero outside a node).
+	Task TaskInfo
+}
+
+// GetRuntime returns the runtime of the invocation ctx belongs to (ok =
+// inside an Invoke/Stream; Task is set inside a node). Contexts derived
+// from a node's ctx — tools, sub-agents — see it too.
+func GetRuntime(ctx context.Context) (Runtime, bool) {
+	rc, ok := ctx.Value(runCtxKey{}).(*runCtx)
+	if !ok {
+		return Runtime{}, false
+	}
+	rt := Runtime{Context: rc.context, Store: rc.store}
+	rt.Task, _ = Info(ctx)
+	return rt, true
+}
+
+// ContextAs returns the invocation's context as T (ok = set and of type T).
+func ContextAs[T any](ctx context.Context) (T, bool) {
+	rt, _ := GetRuntime(ctx)
+	v, ok := rt.Context.(T)
+	return v, ok
 }
 
 // Info returns the running task's identity (ok = called inside a node).
