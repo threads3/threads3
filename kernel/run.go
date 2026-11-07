@@ -28,6 +28,7 @@ type Runnable struct {
 	multitask     MultitaskStrategy
 	store         kvstore.Store
 	subs          map[string]*Runnable // AddSubgraph nodes, compiled with this saver
+	cache         Cache
 	locksMu       sync.Mutex
 	locks         map[string]*threadLock // reference-counted: freed when unused
 }
@@ -236,6 +237,8 @@ type Event struct {
 	State      State
 	Value      json.RawMessage
 	Interrupts []PendingInterrupt
+	// Cached marks an updates event whose task reused a cached result.
+	Cached bool
 }
 
 // Errors.
@@ -259,6 +262,8 @@ type taskResult struct {
 	Writes []checkpoint.Write `json:"writes,omitempty"`
 	Goto   []string           `json:"goto,omitempty"`
 	Send   []checkpoint.Task  `json:"send,omitempty"`
+	// Cached: reused from the node cache, the node did not run.
+	Cached bool `json:"cached,omitempty"`
 }
 
 type interruptRec struct {
@@ -843,7 +848,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 				v.interrupts[t.ID] = append(v.interrupts[t.ID], *ir)
 			default:
 				v.results[t.ID] = *res
-				emit(Event{Kind: EventUpdates, Step: cp.Step, Node: t.Node, TaskID: t.ID, Writes: fromCk(res.Writes)})
+				emit(Event{Kind: EventUpdates, Step: cp.Step, Node: t.Node, TaskID: t.ID, Writes: fromCk(res.Writes), Cached: res.Cached})
 			}
 		})
 	}
@@ -859,6 +864,17 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 	st := State{values: cp.Values}
 	if len(t.Writes) > 0 {
 		st = st.With(fromCk(t.Writes)...)
+	}
+	var ckey string
+	if n.cache != nil && r.cache != nil && len(resumes) == 0 && reconcile == nil {
+		ckey = cacheKey(t.Node, n.cache, st)
+		if raw, ok, err := r.cache.Get(ctx, ckey); err == nil && ok {
+			var res taskResult
+			if json.Unmarshal(raw, &res) == nil {
+				res.Cached = true
+				return &res, nil, r.putResult(context.WithoutCancel(ctx), cp, t.ID, &res, nil)
+			}
+		}
 	}
 	p := n.retry
 	wait := p.InitialInterval
@@ -890,7 +906,17 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 				return nil, nil, &NodeError{Node: t.Node, Err: err}
 			}
 			// a finished task is recorded even when its step is being cancelled
-			return res, nil, r.putResult(context.WithoutCancel(ctx), cp, t.ID, res, tc.hooks)
+			if err := r.putResult(context.WithoutCancel(ctx), cp, t.ID, res, tc.hooks); err != nil {
+				return nil, nil, err
+			}
+			// results with OnCommit hooks or interrupt answers are never cached
+			// (their domain writes and human input belong to this task)
+			if ckey != "" && len(tc.hooks) == 0 && len(tc.resumes) == 0 {
+				if raw, err := json.Marshal(res); err == nil {
+					_ = r.cache.Put(context.WithoutCancel(ctx), ckey, raw, n.cache.TTL)
+				}
+			}
+			return res, nil, nil
 		}
 		if ctx.Err() != nil || attempt >= p.MaxAttempts || (p.RetryOn != nil && !p.RetryOn(err)) {
 			return nil, nil, &NodeError{Node: t.Node, Err: err}

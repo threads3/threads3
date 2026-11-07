@@ -437,3 +437,61 @@ func TestRuntimeContextAndStore(t *testing.T) {
 		t.Fatal("runtime outside an invocation")
 	}
 }
+
+// A cached node runs once per distinct input within its TTL; the reused
+// result is marked, and nodes without a policy always run.
+func TestNodeCache(t *testing.T) {
+	var runs atomic.Int32
+	g := kernel.New(last, log).
+		AddNode("slow", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
+			runs.Add(1)
+			return kernel.Update(log.Set([]string{"len " + fmt.Sprint(len(last.Get(s)))})), nil
+		}, kernel.WithCachePolicy(kernel.CachePolicy{TTL: time.Minute, Key: func(s kernel.State) string { return last.Get(s) }})).
+		AddEdge(kernel.START, "slow")
+	r := must(t, g, kernel.WithCache(kernel.NewMemoryCache(10)))
+	var cached []bool
+	run := func(thread, in string) {
+		t.Helper()
+		_, err := r.Stream(ctx, kernel.Thread(thread), kernel.Values(last.Set(in)), func(ev kernel.Event) error {
+			if ev.Kind == kernel.EventUpdates {
+				cached = append(cached, ev.Cached)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("a", "abc")
+	run("b", "abc")
+	run("c", "abcd")
+	if runs.Load() != 2 || !slices.Equal(cached, []bool{false, true, false}) {
+		t.Fatalf("runs = %d cached = %v", runs.Load(), cached)
+	}
+	s, _ := r.GetState(ctx, kernel.Thread("b"))
+	if got := log.Get(s.State); !slices.Equal(got, []string{"len 3"}) {
+		t.Fatalf("cached writes = %v", got)
+	}
+	if _, err := must(t, g).Invoke(ctx, kernel.Thread("x"), kernel.Values(last.Set("abc"))); err != nil || runs.Load() != 3 {
+		t.Fatalf("without a cache the policy must be ignored: runs = %d %v", runs.Load(), err)
+	}
+}
+
+func TestMemoryCacheEvictsAndExpires(t *testing.T) {
+	c := kernel.NewMemoryCache(2)
+	_ = c.Put(ctx, "a", []byte("1"), 0)
+	_ = c.Put(ctx, "b", []byte("2"), 0)
+	_, _, _ = c.Get(ctx, "a") // a is now the most recent
+	_ = c.Put(ctx, "c", []byte("3"), 0)
+	if _, ok, _ := c.Get(ctx, "b"); ok {
+		t.Fatal("least recently used entry kept")
+	}
+	if v, ok, _ := c.Get(ctx, "a"); !ok || string(v) != "1" {
+		t.Fatal("recent entry evicted")
+	}
+	_ = c.Put(ctx, "d", []byte("4"), 10*time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	if _, ok, _ := c.Get(ctx, "d"); ok {
+		t.Fatal("expired entry returned")
+	}
+}
