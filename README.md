@@ -141,7 +141,7 @@ The kernel also provides:
 
 ### Declarative workflows
 
-`graph/kernelgraph` compiles a JSON workflow (`graph.Graph`: compute/model/tool/agent/interrupt/parallel/subgraph/map nodes, conditional edges, reducers, retry/timeout/on_error) into a durable kernel graph. Compute nodes run your Go functions; model, tool and agent nodes go through an `Executor` you provide.
+`graph/kernelgraph` compiles a JSON workflow (`graph.Graph`: compute/model/tool/agent/interrupt/parallel/subgraph/map nodes, conditional edges, reducers, retry/timeout/on_error) into a durable kernel graph. Compute nodes run your Go functions; model, tool and agent nodes run through `kernelgraph.Std{Model, Tools, Agents}` (any `model.Model`, `tool.Tool`, or agentkit/deep agent), or through your own `Executor`.
 
 ```go
 wf, _ := kernelgraph.Compile(g, kernelgraph.Options{Funcs: funcs, Graphs: lookup, Checkpointer: saver})
