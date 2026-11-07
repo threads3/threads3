@@ -258,6 +258,12 @@ func ToolState(ctx context.Context) (kernel.State, bool) {
 	return tc.state, true
 }
 
+// StateContext gives code outside a tool call (a hook reading a file
+// backend) the state ToolState returns; writes made under it are dropped.
+func StateContext(ctx context.Context, s kernel.State) context.Context {
+	return context.WithValue(ctx, toolCtxKey{}, &toolCtx{state: s})
+}
+
 // ToolWrites records state writes from inside a tool; they commit with the
 // call's result.
 func ToolWrites(ctx context.Context, ws ...kernel.Write) {
