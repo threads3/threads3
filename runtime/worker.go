@@ -787,9 +787,44 @@ func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int
 	})
 }
 
-// modelTurn performs one model call (retried per config) and commits the
-// decision transaction. It returns true when the worker should exit.
-func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int64, activity *time.Time) bool {
+// A model turn is three kernel nodes (kernelloop.go): prepareTurn builds
+// the request and runs before_model, callTurn performs the model call
+// (fallbacks, retries, after_model send-backs, prepare_tool_call, pre
+// hooks), commitTurn commits the decision transaction. The values between
+// them stay in process.
+
+// turnPrep is prepareTurn's outcome: the request ready to be sent.
+type turnPrep struct {
+	scope, runID string
+	version      int64
+	run          store.RunRecord
+	active       []store.MessageRecord
+	m            model.Model
+	est          int64
+	mws          []Middleware
+	toolNames    map[string]bool
+	chainInfo    ChainInfo
+	req          *model.Request
+	mcall        *ModelCall
+}
+
+// turnReply is callTurn's outcome: the reply to commit.
+type turnReply struct {
+	msg              *schema.Message
+	m                model.Model // the model the manifest names
+	usedModelName    string
+	callStart        time.Time
+	fbFrom, fbReason string
+	stateWrites      []StateWrite
+	offered          map[string]bool
+	hookVerdicts     []hooks.PreOutcome
+	hookTraces       []hooks.Trace
+}
+
+// prepareTurn reads the run, compacts the context when needed and builds
+// the turn's request through before_model. A nil prep ends the turn:
+// exit reports whether the worker should leave (else back to boundary).
+func (e *Engine) prepareTurn(ctx context.Context, scope, runID string, version int64, activity *time.Time) (*turnPrep, bool) {
 	var run store.RunRecord
 	var msgs []store.MessageRecord
 	if err := e.readTx(ctx, func(tx store.Tx) error {
@@ -805,13 +840,13 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		if e.ctx.Err() == nil && ctx.Err() == nil {
 			e.failRun(scope, runID, err)
 		}
-		return true
+		return nil, true
 	}
 
 	m, err := e.resolveModel(run.Definition.Model)
 	if err != nil {
 		e.failRun(scope, runID, err)
-		return true
+		return nil, true
 	}
 
 	// The model sees only the active context (seq >= context_start_seq).
@@ -826,10 +861,8 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	est := e.estimateContext(ctx, scope, runID, active)
 	if compactionNeeded(est, int64(run.Definition.MaxOutputTokens),
 		int64(m.Capabilities().MaxContext)) {
-		if e.compactNow(ctx, scope, runID, version, run, active, m, est, activity) {
-			return true
-		}
-		return false // compacted; the next boundary re-reads context
+		// compacted (false): the next boundary re-reads context
+		return nil, e.compactNow(ctx, scope, runID, version, run, active, m, est, activity)
 	}
 
 	mws, suppressed := e.chainFor(run.Definition)
@@ -962,10 +995,20 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		// again on the new context.
 		if mcall.edit != nil && mcall.failed == nil && mcall.finish == nil && mcall.calls == nil {
 			if exit, applied := e.applyHistoryEdit(ctx, scope, runID, version, run, active, mws, mcall, activity); exit || applied {
-				return exit
+				return nil, exit
 			}
 		}
 	}
+	return &turnPrep{scope: scope, runID: runID, version: version, run: run, active: active, m: m, est: est,
+		mws: mws, toolNames: toolNames, chainInfo: chainInfo, req: req, mcall: mcall}, false
+}
+
+// callTurn sends the prepared request through the candidate chain and
+// the middleware around it, then rewrites proposed calls
+// (prepare_tool_call) and collects the pre-hook verdicts. A nil reply
+// means the run was finalized (failed/cancelled) or the engine is closing.
+func (e *Engine) callTurn(ctx context.Context, p *turnPrep) *turnReply {
+	scope, runID, run, m, est, mws, mcall, req, toolNames := p.scope, p.runID, p.run, p.m, p.est, p.mws, p.mcall, p.req, p.toolNames
 
 	// The primary plus its fallback chain, in order. A candidate is tried
 	// when the previous call failed retryably after its own retry policy
@@ -1161,25 +1204,25 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 		case e.ctx.Err() != nil:
 			// Engine closing: leave the run as-is; recovery re-queues
 			// it on the next Open. Close must not mark runs cancelled.
-			return true
+			return nil
 		case run.CancelRequested || ctx.Err() != nil:
 			e.cancelRun(scope, runID)
 		default:
 			e.failRun(scope, runID, streamErr)
 		}
-		return true
+		return nil
 	}
 	if msg == nil {
 		e.failRun(scope, runID,
 			schema.Errorf(schema.CodeInvalidOutput, "model returned no message"))
-		return true
+		return nil
 	}
 	// prepare_tool_call rewrites proposed inputs before the reply is
 	// persisted and before hooks, policy and approval decide on them.
 	if hasHook(mws, "prepare_tool_call") && hasToolUse(msg) {
 		if err := e.prepareToolCalls(ctx, mws, scope, run.TaskID, runID, msg, mcall.State); err != nil {
 			e.failRun(scope, runID, err)
-			return true
+			return nil
 		}
 	}
 	// the turn's middleware state writes commit with its decision below
@@ -1220,7 +1263,17 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 			}
 		}
 	}
-	// Decision commit (§3.6 step 5).
+	return &turnReply{msg: msg, m: m, usedModelName: usedModelName, callStart: callStart, fbFrom: fbFrom, fbReason: fbReason,
+		stateWrites: stateWrites, offered: offered, hookVerdicts: hookVerdicts, hookTraces: hookTraces}
+}
+
+// commitTurn is the decision commit (§3.6 step 5): the reply, its calls'
+// policy verdicts and the run's next state in one transaction. It returns
+// true when the worker should exit.
+func (e *Engine) commitTurn(ctx context.Context, p *turnPrep, r *turnReply, activity *time.Time) bool {
+	scope, runID, version, run, active, est, mws, chainInfo := p.scope, p.runID, p.version, p.run, p.active, p.est, p.mws, p.chainInfo
+	msg, m, usedModelName, callStart, fbFrom, fbReason := r.msg, r.m, r.usedModelName, r.callStart, r.fbFrom, r.fbReason
+	stateWrites, offered, hookVerdicts, hookTraces := r.stateWrites, r.offered, r.hookVerdicts, r.hookTraces
 	var outcome workerStep
 	var fx finalizeEffects
 	// transactRetry preserves errDiscard semantics: every attempt re-reads
@@ -1229,7 +1282,7 @@ func (e *Engine) modelTurn(ctx context.Context, scope, runID string, version int
 	// state never silently recommits this stale model result — retries
 	// only win CAS races on OTHER rows, e.g. a child run inside
 	// finalizeTx. All writes are transactional; outcome/fx reset.
-	err = e.transactRetry(ctx, func() {
+	err := e.transactRetry(ctx, func() {
 		outcome, fx = stepExit, finalizeEffects{}
 	}, func(tx store.Tx) error {
 		cur, err := tx.Runs().Get(ctx, scope, runID)
