@@ -23,7 +23,7 @@ import (
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 8
+const SchemaVersion = 9
 
 // migrations[v-1] upgrades a database from version v-1 to v. PostgreSQL
 // has no legacy databases: v1 is the full schema (equivalent to the
@@ -120,6 +120,7 @@ var migrations = [][]string{
 		`ALTER TABLE runs ADD COLUMN principal TEXT NOT NULL DEFAULT ''`,
 	},
 	kernelsql.DDL("TEXT", "TEXT", ""), // v8: kernel threads (checkpoints + records)
+	kernelsql.LeaseDDL("TEXT", ""),    // v9: kernel thread leases
 }
 
 const schemaDDL = `

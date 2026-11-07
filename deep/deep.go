@@ -22,6 +22,7 @@ import (
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/integrations/model/provider"
+	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/sqlite"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
@@ -139,8 +140,18 @@ func WithCheckpointer(s checkpoint.Saver) Option {
 
 // WithStore keeps threads in a framework store (SQLite, PostgreSQL or
 // MySQL — e.g. postgres.Open) under scope, next to the runtime's tables.
+// A thread runs in one process at a time across every process sharing the
+// store (a lease per thread; see WithMultitask).
 func WithStore(st store.Store, scope string) Option {
 	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
+}
+
+// WithMultitask sets what an Invoke on a thread that is already running
+// does: wait for it (kernel.MultitaskEnqueue, default) or fail with
+// kernel.ErrThreadBusy (kernel.MultitaskReject) — LangGraph's deployment
+// "double texting" strategies, in the library.
+func WithMultitask(s kernel.MultitaskStrategy) Option {
+	return func(c *config) error { c.extra = append(c.extra, agentkit.WithMultitask(s)); return nil }
 }
 
 // WithStateDir puts the default SQLite store at dir/deep.db (default

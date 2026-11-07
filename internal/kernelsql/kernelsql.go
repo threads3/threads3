@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -45,8 +46,24 @@ func DDL(key, text, opts string) []string {
 	}
 }
 
-// Tx is store.KernelTx over a Querier.
-type Tx struct{ Q Querier }
+// LeaseDDL returns the kernel thread-lease table (a later migration).
+func LeaseDDL(key, opts string) []string {
+	return []string{`CREATE TABLE IF NOT EXISTS kernel_leases (
+    scope ` + key + ` NOT NULL,
+    thread_id ` + key + ` NOT NULL,
+    owner ` + key + ` NOT NULL,
+    expires_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, thread_id)
+)` + opts}
+}
+
+// Tx is store.KernelTx over a Querier. InsertIgnore is the dialect's
+// insert-unless-the-key-exists verb ("" = SQLite's "INSERT OR IGNORE";
+// MySQL: "INSERT IGNORE").
+type Tx struct {
+	Q            Querier
+	InsertIgnore string
+}
 
 var _ store.KernelTx = Tx{}
 
@@ -149,5 +166,41 @@ func (t Tx) DeleteThread(ctx context.Context, scope, threadID string) error {
 		return err
 	}
 	_, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_checkpoints WHERE scope=? AND thread_id=?`, scope, threadID)
+	return err
+}
+
+func (t Tx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
+	exp := now.Add(ttl).UnixMilli()
+	res, err := t.Q.ExecContext(ctx,
+		`UPDATE kernel_leases SET owner=?, expires_ms=? WHERE scope=? AND thread_id=? AND (owner=? OR expires_ms<?)`,
+		owner, exp, scope, threadID, owner, now.UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return n > 0, err
+	}
+	verb := t.InsertIgnore
+	if verb == "" {
+		verb = "INSERT OR IGNORE"
+	}
+	if res, err = t.Q.ExecContext(ctx,
+		verb+` INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES (?,?,?,?)`,
+		scope, threadID, owner, exp); err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (t Tx) HoldsLease(ctx context.Context, scope, threadID, owner string) (bool, error) {
+	var n int
+	err := t.Q.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM kernel_leases WHERE scope=? AND thread_id=? AND owner=?`, scope, threadID, owner).Scan(&n)
+	return n > 0, err
+}
+
+func (t Tx) ReleaseLease(ctx context.Context, scope, threadID, owner string) error {
+	_, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_leases WHERE scope=? AND thread_id=? AND owner=?`, scope, threadID, owner)
 	return err
 }

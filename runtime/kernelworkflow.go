@@ -373,5 +373,6 @@ type wfState struct {
 }
 
 func (e *Engine) initWorkflows() {
-	e.wfSaver = storesaver.New(e.store, "kernel-workflows")
+	// run claims and OwnerEpoch fencing already serialize a run's thread
+	e.wfSaver = storesaver.New(e.store, "kernel-workflows", storesaver.WithoutLeases())
 }

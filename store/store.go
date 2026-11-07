@@ -295,6 +295,16 @@ type KernelTx interface {
 	Records(ctx context.Context, scope, threadID, checkpointID string) ([]KernelRecord, error)
 	// DeleteThread removes a thread's checkpoints and records.
 	DeleteThread(ctx context.Context, scope, threadID string) error
+	// Lease takes or renews the thread's lease for owner until now+ttl:
+	// true when the thread had no lease, an expired one (before now) or
+	// one of owner's; false when another owner holds it. Times come from
+	// the caller's clock (hosts sharing a store need clock skew << ttl).
+	Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error)
+	// HoldsLease reports whether owner holds the thread's lease (expired
+	// or not, as long as nobody took it over).
+	HoldsLease(ctx context.Context, scope, threadID, owner string) (bool, error)
+	// ReleaseLease drops owner's lease (no-op when another owner holds it).
+	ReleaseLease(ctx context.Context, scope, threadID, owner string) error
 }
 
 // Savepointer is an optional Tx capability for nested savepoints: fn

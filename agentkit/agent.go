@@ -44,17 +44,18 @@ var toolCallArg = kernel.NewChannel[ToolUse]("tool_call")
 type Option func(*config) error
 
 type config struct {
-	name     string
-	system   string
-	tools    []tool.Tool
-	mws      []Middleware
-	saver    checkpoint.Saver
-	workdir  string
-	sandbox  *sandbox.Spec
-	limit    int
-	parallel int
-	output   *outputSpec
-	channels []kernel.ChannelDef
+	name      string
+	system    string
+	tools     []tool.Tool
+	mws       []Middleware
+	saver     checkpoint.Saver
+	workdir   string
+	sandbox   *sandbox.Spec
+	limit     int
+	parallel  int
+	multitask kernel.MultitaskStrategy
+	output    *outputSpec
+	channels  []kernel.ChannelDef
 }
 
 type outputSpec struct {
@@ -95,6 +96,14 @@ func WithMaxSteps(n int) Option { return func(c *config) error { c.limit = n; re
 // WithMaxParallelTools bounds how many tool calls of one model turn run at
 // once (default: all in parallel).
 func WithMaxParallelTools(n int) Option { return func(c *config) error { c.parallel = n; return nil } }
+
+// WithMultitask sets what an Invoke on a thread that is already running
+// does — wait (kernel.MultitaskEnqueue, default) or fail with
+// kernel.ErrThreadBusy (kernel.MultitaskReject). With a store-backed
+// checkpointer (storesaver) this holds across processes.
+func WithMultitask(s kernel.MultitaskStrategy) Option {
+	return func(c *config) error { c.multitask = s; return nil }
+}
 
 // WithChannels declares extra state channels (custom state schema).
 func WithChannels(chs ...kernel.ChannelDef) Option {
@@ -211,7 +220,8 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit), kernel.WithMaxConcurrency(a.cfg.parallel)}
+	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit), kernel.WithMaxConcurrency(a.cfg.parallel),
+		kernel.WithMultitask(a.cfg.multitask)}
 	if a.cfg.saver != nil {
 		copts = append(copts, kernel.WithCheckpointer(a.cfg.saver))
 	}

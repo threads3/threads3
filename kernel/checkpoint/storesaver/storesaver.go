@@ -10,28 +10,143 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
+	"time"
 
+	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
 
-// Saver is a checkpoint.Saver over a store, partitioned by scope.
+// Saver is a checkpoint.Saver over a store, partitioned by scope. It is a
+// checkpoint.Locker too: a thread's lock is a lease row in the store, so
+// processes sharing the store (several servers on one PostgreSQL) never
+// run a thread at the same time — the per-thread serialization LangGraph
+// leaves to its deployment server.
 type Saver struct {
 	st    store.Store
 	scope string
+	ttl   time.Duration // 0: no leases (LockThread is a no-op)
+	held  sync.Map      // thread → lease owner held by this saver
 }
 
 var (
 	_ checkpoint.Saver     = (*Saver)(nil)
 	_ checkpoint.Committer = (*Saver)(nil)
+	_ checkpoint.Locker    = (*Saver)(nil)
 )
 
+// DefaultLeaseTTL is how long a thread lease lives without renewal; the
+// holder renews it every third of that.
+const DefaultLeaseTTL = 30 * time.Second
+
+// Option configures a Saver.
+type Option func(*Saver)
+
+// WithLeaseTTL sets the thread-lease lifetime (default DefaultLeaseTTL): a
+// crashed holder's thread frees up after it.
+func WithLeaseTTL(d time.Duration) Option { return func(s *Saver) { s.ttl = d } }
+
+// WithoutLeases turns thread locking off, for hosts that serialize threads
+// themselves (the runtime engine's run claims).
+func WithoutLeases() Option { return func(s *Saver) { s.ttl = 0 } }
+
 // New returns a saver storing threads under scope.
-func New(st store.Store, scope string) *Saver { return &Saver{st: st, scope: scope} }
+func New(st store.Store, scope string, opts ...Option) *Saver {
+	s := &Saver{st: st, scope: scope, ttl: DefaultLeaseTTL}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
+}
 
 // Hook is the OnCommit function type this saver runs.
 type Hook = func(ctx context.Context, tx store.Tx) error
+
+// LockThread takes the thread's lease (see checkpoint.Locker), renewing it
+// until unlock; waiting polls with backoff up to a second.
+func (s *Saver) LockThread(ctx context.Context, threadID string, wait bool) (context.Context, func(), error) {
+	if s.ttl <= 0 {
+		return ctx, func() {}, nil
+	}
+	owner := id.New("lease")
+	for delay := 20 * time.Millisecond; ; delay = min(2*delay, time.Second) {
+		ok, err := s.lease(ctx, threadID, owner)
+		if err != nil {
+			return nil, nil, err
+		}
+		if ok {
+			break
+		}
+		if !wait {
+			return nil, nil, checkpoint.ErrThreadBusy
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+	s.held.Store(threadID, owner)
+	lctx, cancel := context.WithCancelCause(ctx)
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(s.ttl / 3)
+		defer t.Stop()
+		renewed := time.Now()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				ok, err := s.lease(context.WithoutCancel(lctx), threadID, owner)
+				switch {
+				case err == nil && ok:
+					renewed = time.Now()
+				case err == nil || time.Since(renewed) >= s.ttl:
+					// taken over, or unrenewable for a whole ttl
+					cancel(checkpoint.ErrLeaseLost)
+					return
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return lctx, func() {
+		once.Do(func() {
+			close(stop)
+			<-done
+			s.held.CompareAndDelete(threadID, owner)
+			bg := context.WithoutCancel(ctx)
+			_ = s.st.Transact(bg, func(tx store.Tx) error { return tx.Kernel().ReleaseLease(bg, s.scope, threadID, owner) })
+			cancel(nil)
+		})
+	}, nil
+}
+
+func (s *Saver) lease(ctx context.Context, threadID, owner string) (ok bool, err error) {
+	err = s.st.Transact(ctx, func(tx store.Tx) error {
+		ok, err = tx.Kernel().Lease(ctx, s.scope, threadID, owner, time.Now(), s.ttl)
+		return err
+	})
+	return ok, err
+}
+
+// fence refuses a write to a thread whose lease this saver held and lost
+// (in the write's own transaction, so a stale holder never commits).
+func (s *Saver) fence(ctx context.Context, tx store.Tx, threadID string) error {
+	owner, ok := s.held.Load(threadID)
+	if !ok {
+		return nil
+	}
+	holds, err := tx.Kernel().HoldsLease(ctx, s.scope, threadID, owner.(string))
+	if err == nil && !holds {
+		err = checkpoint.ErrLeaseLost
+	}
+	return err
+}
 
 func (s *Saver) Put(ctx context.Context, cp checkpoint.Checkpoint) error {
 	body, err := json.Marshal(cp)
@@ -39,6 +154,9 @@ func (s *Saver) Put(ctx context.Context, cp checkpoint.Checkpoint) error {
 		return err
 	}
 	return s.st.Transact(ctx, func(tx store.Tx) error {
+		if err := s.fence(ctx, tx, cp.ThreadID); err != nil {
+			return err
+		}
 		return tx.Kernel().PutCheckpoint(ctx, &store.KernelCheckpointRecord{Scope: s.scope, ThreadID: cp.ThreadID, ID: cp.ID, Body: body})
 	})
 }
@@ -91,6 +209,9 @@ func (s *Saver) PutRecordWith(ctx context.Context, threadID, checkpointID string
 		fns[i] = fn
 	}
 	return s.st.Transact(ctx, func(tx store.Tx) error {
+		if err := s.fence(ctx, tx, threadID); err != nil {
+			return err
+		}
 		if err := tx.Kernel().PutRecord(ctx, s.scope, threadID, checkpointID, store.KernelRecord{TaskID: r.TaskID, Kind: r.Kind, Data: r.Data}); err != nil {
 			return err
 		}
@@ -119,5 +240,10 @@ func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]c
 }
 
 func (s *Saver) DeleteThread(ctx context.Context, threadID string) error {
-	return s.st.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().DeleteThread(ctx, s.scope, threadID) })
+	return s.st.Transact(ctx, func(tx store.Tx) error {
+		if err := s.fence(ctx, tx, threadID); err != nil {
+			return err
+		}
+		return tx.Kernel().DeleteThread(ctx, s.scope, threadID)
+	})
 }

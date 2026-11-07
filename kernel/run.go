@@ -16,26 +16,54 @@ import (
 )
 
 // Runnable is a compiled graph. Threads are serialized per Runnable (one
-// Invoke per thread at a time); run a thread from one process at a time.
+// Invoke per thread at a time), and across processes when the saver is a
+// checkpoint.Locker (storesaver); WithMultitask picks waiting or refusing.
 type Runnable struct {
 	g             *Graph
 	saver         checkpoint.Saver
 	before, after map[string]bool
 	limit         int
 	workers       int
+	multitask     MultitaskStrategy
 	locksMu       sync.Mutex
 	locks         map[string]*threadLock // reference-counted: freed when unused
 }
+
+// MultitaskStrategy is what an Invoke (or UpdateState) does when its
+// thread is already running — the "double texting" strategies of
+// LangGraph's deployment server, here in the library. Interrupting or
+// rolling back the running invocation is the runtime engine's
+// (runtime.SubmitRequest.Multitask).
+type MultitaskStrategy int
+
+const (
+	// MultitaskEnqueue waits for the running invocation (default).
+	MultitaskEnqueue MultitaskStrategy = iota
+	// MultitaskReject fails at once with ErrThreadBusy.
+	MultitaskReject
+)
+
+var (
+	// ErrThreadBusy: the thread is running and the strategy is reject.
+	ErrThreadBusy = checkpoint.ErrThreadBusy
+	// ErrLeaseLost: the cross-process thread lock was taken over while
+	// this invocation held it; its later writes were refused.
+	ErrLeaseLost = checkpoint.ErrLeaseLost
+)
+
+// WithMultitask sets the strategy for a thread that is already running.
+func WithMultitask(s MultitaskStrategy) CompileOption { return func(r *Runnable) { r.multitask = s } }
 
 type threadLock struct {
 	mu   sync.Mutex
 	refs int
 }
 
-// lockThread serializes work on one thread and returns the unlock; the
-// entry is dropped once nobody holds or waits for it, so a long-lived
-// process running millions of threads keeps no per-thread residue.
-func (r *Runnable) lockThread(id string) (unlock func()) {
+// lockThread serializes work on one thread and returns the unlock (false
+// when wait is false and the thread is held); the entry is dropped once
+// nobody holds or waits for it, so a long-lived process running millions
+// of threads keeps no per-thread residue.
+func (r *Runnable) lockThread(id string, wait bool) (unlock func(), ok bool) {
 	r.locksMu.Lock()
 	if r.locks == nil {
 		r.locks = map[string]*threadLock{}
@@ -47,15 +75,50 @@ func (r *Runnable) lockThread(id string) (unlock func()) {
 	}
 	l.refs++
 	r.locksMu.Unlock()
-	l.mu.Lock()
-	return func() {
-		l.mu.Unlock()
+	drop := func() {
 		r.locksMu.Lock()
 		if l.refs--; l.refs == 0 {
 			delete(r.locks, id)
 		}
 		r.locksMu.Unlock()
 	}
+	if !wait {
+		if !l.mu.TryLock() {
+			drop()
+			return nil, false
+		}
+	} else {
+		l.mu.Lock()
+	}
+	return func() { l.mu.Unlock(); drop() }, true
+}
+
+// acquire takes the thread in process, then in the saver (Locker); the
+// returned context ends when the saver's lock is lost.
+func (r *Runnable) acquire(ctx context.Context, thread string) (context.Context, func(), error) {
+	wait := r.multitask == MultitaskEnqueue
+	unlock, ok := r.lockThread(thread, wait)
+	if !ok {
+		return nil, nil, ErrThreadBusy
+	}
+	lk, isLocker := r.saver.(checkpoint.Locker)
+	if !isLocker {
+		return ctx, unlock, nil
+	}
+	lctx, sunlock, err := lk.LockThread(ctx, thread, wait)
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return lctx, func() { sunlock(); unlock() }, nil
+}
+
+// leaseErr reports a failure caused by losing the thread lock as such.
+func leaseErr(lctx context.Context, err error) error {
+	if err != nil && !errors.Is(err, ErrLeaseLost) && errors.Is(context.Cause(lctx), ErrLeaseLost) {
+		return fmt.Errorf("%w (%v)", ErrLeaseLost, err)
+	}
+	return err
 }
 
 // Config addresses a thread (and optionally one of its checkpoints).
@@ -249,8 +312,16 @@ func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 	if in != nil && in.err != nil {
 		return nil, fmt.Errorf("kernel: input: %w", in.err)
 	}
-	defer r.lockThread(cfg.ThreadID)()
+	lctx, release, err := r.acquire(ctx, cfg.ThreadID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	res, err := r.stream(lctx, cfg, in, fn)
+	return res, leaseErr(lctx, err)
+}
 
+func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Event) error) (*Result, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var emitMu sync.Mutex

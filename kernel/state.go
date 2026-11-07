@@ -76,7 +76,16 @@ func (r *Runnable) snapshot(ctx context.Context, cp *checkpoint.Checkpoint) (*Sn
 // asNode's edges (asNode "" keeps the checkpoint's scheduled nodes). On a
 // past checkpoint this forks the thread. Returns the new checkpoint.
 func (r *Runnable) UpdateState(ctx context.Context, cfg Config, asNode string, ws ...Write) (Config, error) {
-	defer r.lockThread(cfg.ThreadID)()
+	lctx, release, err := r.acquire(ctx, cfg.ThreadID)
+	if err != nil {
+		return Config{}, err
+	}
+	defer release()
+	out, err := r.updateState(lctx, cfg, asNode, ws...)
+	return out, leaseErr(lctx, err)
+}
+
+func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, ws ...Write) (Config, error) {
 	base, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
 	if err != nil {
 		if errors.Is(err, checkpoint.ErrNotFound) {

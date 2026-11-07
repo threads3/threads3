@@ -42,6 +42,55 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Graph", func(t *testing.T) { testGraph(t, f(t)) })
 	t.Run("Kernel", func(t *testing.T) { checkpointtest.Run(t, storesaver.New(f(t), "s1")) })
 	t.Run("KernelCommitHooks", func(t *testing.T) { testKernelCommitHooks(t, f(t)) })
+	t.Run("KernelLeases", func(t *testing.T) { testKernelLeases(t, f(t)) })
+}
+
+// testKernelLeases: one owner per thread and scope; renewals by the owner,
+// takeover only after expiry, release only by the owner.
+func testKernelLeases(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	now := time.Now()
+	lease := func(scope, thread, owner string, at time.Time) bool {
+		t.Helper()
+		var ok bool
+		tx(t, s, func(tx store.Tx) (err error) {
+			ok, err = tx.Kernel().Lease(ctx, scope, thread, owner, at, time.Minute)
+			return err
+		})
+		return ok
+	}
+	holds := func(thread, owner string) bool {
+		t.Helper()
+		var ok bool
+		tx(t, s, func(tx store.Tx) (err error) {
+			ok, err = tx.Kernel().HoldsLease(ctx, "s1", thread, owner)
+			return err
+		})
+		return ok
+	}
+	if !lease("s1", "th", "a", now) || !holds("th", "a") || holds("th", "b") {
+		t.Fatal("first lease")
+	}
+	if !lease("s1", "th", "a", now.Add(time.Second)) {
+		t.Fatal("the owner renews")
+	}
+	if lease("s1", "th", "b", now.Add(30*time.Second)) {
+		t.Fatal("another owner took a live lease")
+	}
+	if !lease("s2", "th", "b", now) || !lease("s1", "other", "b", now) {
+		t.Fatal("leases are per scope and thread")
+	}
+	tx(t, s, func(tx store.Tx) error { return tx.Kernel().ReleaseLease(ctx, "s1", "th", "b") })
+	if !holds("th", "a") {
+		t.Fatal("a non-owner released the lease")
+	}
+	if !lease("s1", "th", "b", now.Add(2*time.Minute)) || holds("th", "a") || !holds("th", "b") {
+		t.Fatal("an expired lease is taken over")
+	}
+	tx(t, s, func(tx store.Tx) error { return tx.Kernel().ReleaseLease(ctx, "s1", "th", "b") })
+	if holds("th", "b") || !lease("s1", "th", "c", now) {
+		t.Fatal("release frees the thread")
+	}
 }
 
 func tx(t *testing.T, s store.Store, fn func(store.Tx) error) {
