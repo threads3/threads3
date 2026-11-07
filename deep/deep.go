@@ -21,6 +21,7 @@ import (
 	"slices"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/integrations/model/provider"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint"
@@ -59,6 +60,9 @@ type config struct {
 	skills      []string
 	memory      []string
 	backend     Backend
+	permissions []Permission
+	fileTools   []string
+	fsCfg       *FilesystemConfig
 	interruptOn map[string]agentkit.InterruptConfig
 	saver       checkpoint.Saver
 	stateDir    string
@@ -106,6 +110,32 @@ func WithMemory(paths ...string) Option {
 
 // WithBackend picks where the file tools keep files (default StateBackend).
 func WithBackend(b Backend) Option { return func(c *config) error { c.backend = b; return nil } }
+
+// WithPermissions sets filesystem permission rules (first match decides,
+// default allow): e.g. Deny(Write, "/**") for a read-only agent, or
+// Allow(ReadWrite, "/workspace/**") then Deny(ReadWrite, "/**").
+func WithPermissions(rules ...Permission) Option {
+	return func(c *config) error { c.permissions = append(c.permissions, rules...); return nil }
+}
+
+// WithFileTools restricts the file tools offered (read_file is always
+// kept; see FileTools).
+func WithFileTools(names ...string) Option {
+	return func(c *config) error { c.fileTools = names; return nil }
+}
+
+// WithFilesystem replaces the whole filesystem configuration (backend,
+// tools, permissions, offloading).
+func WithFilesystem(fc FilesystemConfig) Option {
+	return func(c *config) error { c.fsCfg = &fc; return nil }
+}
+
+func (c *config) filesystem() agentkit.Middleware {
+	if c.fsCfg != nil {
+		return Filesystem(*c.fsCfg)
+	}
+	return Filesystem(FilesystemConfig{Backend: c.backend, Tools: c.fileTools, Permissions: c.permissions})
+}
 
 // WithInterruptOn pauses these tools (names or globs) for approval.
 func WithInterruptOn(tools ...string) Option {
@@ -230,7 +260,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		if tools == nil {
 			tools = cfg.tools
 		}
-		stack := append([]agentkit.Middleware{TodoList(), Filesystem(cfg.backend), Summarization(sm, cfg.summary)}, s.Middleware...)
+		stack := append([]agentkit.Middleware{TodoList(), cfg.filesystem(), prebuilt.Summarization(summaryFor(cfg.summary, sm))}, s.Middleware...)
 		if len(cfg.interruptOn) > 0 {
 			stack = append(stack, agentkit.HumanInTheLoop(cfg.interruptOn))
 		}
@@ -244,22 +274,28 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
 
-	core := []agentkit.Middleware{TodoList(), Filesystem(cfg.backend)}
+	// Deep Agents' stack order: filesystem, sub-agents, summarization,
+	// (dangling tool calls are closed by agentkit), the caller's
+	// middleware (same name = replaced in place), skills, prompt caching,
+	// memory, human-in-the-loop, refusals.
+	core := []agentkit.Middleware{TodoList(), cfg.filesystem()}
 	if len(subs.agents) > 0 {
 		core = append(core, subs)
 	}
-	core = append(core, Summarization(m, cfg.summary))
+	core = append(core, prebuilt.Summarization(summaryFor(cfg.summary, m)))
 	stack := mergeByName(core, cfg.middleware)
 	var tail []agentkit.Middleware
 	if len(cfg.skills) > 0 {
 		tail = append(tail, Skills(cfg.skills...))
 	}
+	tail = append(tail, prebuilt.PromptCaching("5m"))
 	if len(cfg.memory) > 0 {
 		tail = append(tail, Memory(cfg.memory...))
 	}
 	if len(cfg.interruptOn) > 0 {
 		tail = append(tail, agentkit.HumanInTheLoop(cfg.interruptOn))
 	}
+	tail = append(tail, prebuilt.ModelRefusal(true))
 	stack = mergeByName(stack, tail)
 
 	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
@@ -271,6 +307,14 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	}
 	out.Agent = a
 	return out, nil
+}
+
+// summaryFor fills the summarizer model (the agent's own by default).
+func summaryFor(c SummarizationConfig, m model.Model) SummarizationConfig {
+	if c.Model == nil {
+		c.Model = m
+	}
+	return c
 }
 
 // mergeByName appends extra to base; an entry named like one already in

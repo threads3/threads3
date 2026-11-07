@@ -26,7 +26,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 
 	m := demo.Model(live,
 		fake.Step{Message: demo.Call("c1", "todo_write", `{"todos":[{"content":"draft the haiku","status":"in_progress"}]}`)},
-		fake.Step{Message: demo.Call("c2", "write_file", `{"path":"/haiku.md","content":"goroutines hum\nchannels carry the spring rain\nthe scheduler naps"}`)},
+		fake.Step{Message: demo.Call("c2", "write_file", `{"file_path":"/haiku.md","content":"goroutines hum\nchannels carry the spring rain\nthe scheduler naps"}`)},
 		fake.Step{Message: demo.Text("我写好了一首关于 Go 的俳句，保存在 /haiku.md。")})
 
 	a, err := deep.New(m,
@@ -60,7 +60,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	return nil
 }
 
-func keys(m map[string]string) []string {
+func keys[V any](m map[string]V) []string {
 	var out []string
 	for k := range m {
 		out = append(out, k)

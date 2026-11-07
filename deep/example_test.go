@@ -16,7 +16,7 @@ func Example() {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{
 			Type: schema.BlockToolUse, ToolCallID: "w", ToolName: "write_file",
-			Input: json.RawMessage(`{"path":"/notes.md","content":"# Findings\n"}`)}}}},
+			Input: json.RawMessage(`{"file_path":"/notes.md","content":"# Findings\n"}`)}}}},
 		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
 			Content: []schema.Block{{Type: schema.BlockText, Text: "Saved my findings to /notes.md."}}}},
 	}})
@@ -31,7 +31,7 @@ func Example() {
 	ctx := context.Background()
 	res, _ := a.Invoke(ctx, "research-1", agentkit.Prompt("Research Go generics and keep notes"))
 	fmt.Println(res.Text())
-	fmt.Printf("%q\n", deep.Files.Get(res.State)["/notes.md"])
+	fmt.Printf("%q\n", deep.Files.Get(res.State)["/notes.md"].Content)
 	// Output:
 	// Saved my findings to /notes.md.
 	// "# Findings\n"
