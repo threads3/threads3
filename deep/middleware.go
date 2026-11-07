@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"testing/fstest"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/agentkit/prebuilt"
@@ -204,83 +205,141 @@ type SummarizationConfig = prebuilt.SummarizationConfig
 
 // --- skills ----------------------------------------------------------------
 
-type skillsMW struct{ cat *skills.Catalog }
+type skillsMW struct {
+	dirs []string
+	b    Backend
+	host *skills.Catalog // dirs found on the local disk
+}
 
-// Skills offers SKILL.md skills from dirs: names and descriptions in the
-// prompt, full instructions on demand through the `skill` tool.
-func Skills(dirs ...string) agentkit.Middleware { return skillsMW{skills.Load(dirs...)} }
+// Skills offers SKILL.md skills (Deep Agents' skills): each dir holds
+// <name>/SKILL.md. A dir that exists on the local disk is read from it,
+// any other from the agent's backend (e.g. /skills/ in a StoreBackend),
+// so skills can live with the agent's files. Names and descriptions are
+// in the prompt; the skill tool loads the full instructions.
+func Skills(b Backend, dirs ...string) agentkit.Middleware {
+	var local []string
+	for _, d := range dirs {
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			local = append(local, d)
+		}
+	}
+	return &skillsMW{dirs: dirs, b: b, host: skills.Load(local...)}
+}
 
-func (skillsMW) Name() string { return NameSkills }
+func (*skillsMW) Name() string { return NameSkills }
 
-func (s skillsMW) SystemPrompt(kernel.State) string {
-	if len(s.cat.Skills) == 0 {
-		return ""
+// catalog merges the local skills with the backend ones under the other
+// dirs (read on every call: the agent may write skills).
+func (s *skillsMW) catalog(ctx context.Context) *skills.Catalog {
+	cats := []*skills.Catalog{s.host}
+	if s.b == nil {
+		return s.host
+	}
+	for _, d := range s.dirs {
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			continue
+		}
+		dir := cleanPath(d)
+		files, err := s.b.List(ctx, dir, true)
+		if err != nil {
+			continue
+		}
+		mfs := fstest.MapFS{}
+		for _, f := range files {
+			if strings.HasSuffix(f.Path, "/SKILL.md") {
+				if data, err := s.b.Read(ctx, f.Path); err == nil {
+					mfs[strings.TrimPrefix(f.Path, strings.TrimSuffix(dir, "/")+"/")] = &fstest.MapFile{Data: data}
+				}
+			}
+		}
+		cats = append(cats, skills.LoadFS(mfs))
+	}
+	return skills.Merge(cats...)
+}
+
+func (s *skillsMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+	cat := s.catalog(agentkit.StateContext(ctx, r.State))
+	if len(cat.Skills) == 0 {
+		return next(ctx, r)
 	}
 	var b strings.Builder
 	b.WriteString("## Skills\nLoad a skill with the `skill` tool before doing work it covers:")
-	for _, sk := range s.cat.Skills {
+	for _, sk := range cat.Skills {
 		fmt.Fprintf(&b, "\n- %s: %s", sk.Name, sk.Description)
 	}
-	return b.String()
+	cp := *r
+	cp.System = strings.TrimSpace(cp.System + "\n\n" + b.String())
+	return next(ctx, &cp)
 }
 
 type skillIn struct {
 	Name string `json:"name" desc:"skill name"`
 }
 
-func (s skillsMW) Tools() []tool.Tool {
+func (s *skillsMW) Tools() []tool.Tool {
 	return []tool.Tool{tool.Typed(tool.Spec{Name: "skill", Version: "1", Effect: tool.EffectReadOnly,
-		Description: "Load a skill's full instructions."}, func(_ context.Context, _ tool.Call, in skillIn) (tool.Result, error) {
-		sk, ok := s.cat.Get(in.Name)
+		Description: "Load a skill's full instructions."}, func(ctx context.Context, _ tool.Call, in skillIn) (tool.Result, error) {
+		sk, ok := s.catalog(ctx).Get(in.Name)
 		if !ok {
 			return tool.TextResult("unknown skill "+in.Name, true), nil
 		}
 		var data []byte
 		var err error
 		if sk.FS != nil {
-			data, err = readFS(sk)
+			data, err = fs.ReadFile(sk.FS, strings.TrimPrefix(path.Join(sk.Dir, "SKILL.md"), "/"))
 		} else {
 			data, err = os.ReadFile(filepath.Join(sk.Dir, "SKILL.md"))
 		}
 		if err != nil {
 			return tool.TextResult("cannot read skill: "+err.Error(), true), nil
 		}
-		return tool.TextResult(fmt.Sprintf("Skill %s (files in %s):\n\n%s", sk.Name, sk.Dir, data), false), nil
+		return tool.TextResult(fmt.Sprintf("Skill %s:\n\n%s", sk.Name, data), false), nil
 	})}
-}
-
-func readFS(sk skills.Skill) ([]byte, error) {
-	return fs.ReadFile(sk.FS, strings.TrimPrefix(path.Join(sk.Dir, "SKILL.md"), "/"))
 }
 
 // --- memory ----------------------------------------------------------------
 
-type memoryMW struct{ paths []string }
+type memoryMW struct {
+	paths []string
+	b     Backend
+}
 
 // Memory injects AGENTS.md-style files into the system prompt on every
-// model call (missing files are skipped), so edits take effect at once.
-func Memory(paths ...string) agentkit.Middleware { return memoryMW{paths} }
+// model call (Deep Agents' MemoryMiddleware): each path is read from the
+// agent's backend — so the agent can update its memory with edit_file —
+// falling back to the local disk; missing files are skipped.
+func Memory(b Backend, paths ...string) agentkit.Middleware { return &memoryMW{paths: paths, b: b} }
 
-func (memoryMW) Name() string { return NameMemory }
+func (*memoryMW) Name() string { return NameMemory }
 
-func (m memoryMW) SystemPrompt(kernel.State) string {
+func (m *memoryMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+	sctx := agentkit.StateContext(ctx, r.State)
 	var b strings.Builder
 	for _, p := range m.paths {
-		data, err := os.ReadFile(p)
+		var data []byte
+		var err error = fs.ErrNotExist
+		if m.b != nil {
+			data, err = m.b.Read(sctx, cleanPath(p))
+		}
+		if err != nil {
+			data, err = os.ReadFile(p)
+		}
 		if err != nil || len(data) == 0 {
 			continue
 		}
 		fmt.Fprintf(&b, "<agent_memory path=%q>\n%s\n</agent_memory>\n", p, data)
 	}
 	if b.Len() == 0 {
-		return ""
+		return next(ctx, r)
 	}
-	return "## Memory\n" + b.String()
+	cp := *r
+	cp.System = strings.TrimSpace(cp.System + "\n\n## Memory\n" + strings.TrimSpace(b.String()))
+	return next(ctx, &cp)
 }
 
 var (
-	_ agentkit.WrapToolCallHook = todoList{}
-	_ agentkit.ToolProvider     = (*subAgents)(nil)
-	_ agentkit.PromptProvider   = skillsMW{}
-	_ agentkit.PromptProvider   = memoryMW{}
+	_ agentkit.WrapToolCallHook  = todoList{}
+	_ agentkit.ToolProvider      = (*subAgents)(nil)
+	_ agentkit.WrapModelCallHook = (*skillsMW)(nil)
+	_ agentkit.WrapModelCallHook = (*memoryMW)(nil)
 )

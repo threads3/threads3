@@ -342,11 +342,11 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	stack := applyProfile(prof, mergeByName(core, cfg.middleware))
 	var tail []agentkit.Middleware
 	if len(cfg.skills) > 0 {
-		tail = append(tail, Skills(cfg.skills...))
+		tail = append(tail, Skills(cfg.fsBackend(), cfg.skills...))
 	}
 	tail = append(tail, prebuilt.PromptCaching("5m"))
 	if len(cfg.memory) > 0 {
-		tail = append(tail, Memory(cfg.memory...))
+		tail = append(tail, Memory(cfg.fsBackend(), cfg.memory...))
 	}
 	if len(cfg.interruptOn) > 0 {
 		tail = append(tail, agentkit.HumanInTheLoop(cfg.interruptOn))
@@ -363,6 +363,17 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	}
 	out.Agent = a
 	return out, nil
+}
+
+// fsBackend is the file backend of the agent's filesystem.
+func (c *config) fsBackend() Backend {
+	if c.fsCfg != nil && c.fsCfg.Backend != nil {
+		return c.fsCfg.Backend
+	}
+	if c.backend != nil {
+		return c.backend
+	}
+	return StateBackend()
 }
 
 // needsApproval reports whether WithInterruptOn covers tool name.
