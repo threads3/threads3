@@ -3,6 +3,7 @@ package agentkit
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
@@ -98,8 +99,24 @@ type Context struct {
 	jump    Jump
 }
 
+// NewContext builds a hook context outside an agent (tests, contract
+// suites, hosts driving hooks themselves).
+func NewContext(s kernel.State, rt *Runtime) *Context {
+	c := &Context{State: s, Runtime: rt}
+	if rt != nil {
+		c.Thread = rt.Thread
+	}
+	return c
+}
+
 // Messages is the conversation so far.
 func (c *Context) Messages() []schema.Message { return Messages.Get(c.State) }
+
+// Writes are the state writes the hook made so far.
+func (c *Context) Writes() []kernel.Write { return slices.Clone(c.writes) }
+
+// Jump is the jump the hook asked for ("" = none).
+func (c *Context) Jump() Jump { return c.jump }
 
 // Write adds state writes (e.g. Messages.Set(...), a middleware channel).
 func (c *Context) Write(ws ...kernel.Write) { c.writes = append(c.writes, ws...) }

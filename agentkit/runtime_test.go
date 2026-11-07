@@ -64,7 +64,10 @@ func TestRuntimeReachesHooksAndTools(t *testing.T) {
 func TestWrapModelCallJumpsToEnd(t *testing.T) {
 	var toolRuns int
 	never := tool.Func(tool.Spec{Name: "never", Version: "1", Effect: tool.EffectReadOnly, Description: "never"},
-		func(context.Context, tool.Call) (tool.Result, error) { toolRuns++; return tool.TextResult("", false), nil })
+		func(context.Context, tool.Call) (tool.Result, error) {
+			toolRuns++
+			return tool.TextResult("", false), nil
+		})
 	stop := agentkit.WrapModelCall("stop", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 		resp, err := next(ctx, r)
 		if err != nil {

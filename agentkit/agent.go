@@ -195,11 +195,11 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 			took = true
 			channels = append(channels, cp.Channels()...)
 		}
-		if w, ok := mw.(WrapModelCallHook); ok {
+		if w, ok := mw.(WrapModelCallHook); ok && takes[WrapModelCallHook](mw, hookWrapModel) {
 			took = true
 			a.wrapModel = append(a.wrapModel, w)
 		}
-		if w, ok := mw.(WrapToolCallHook); ok {
+		if w, ok := mw.(WrapToolCallHook); ok && takes[WrapToolCallHook](mw, hookWrapTool) {
 			took = true
 			a.wrapTool = append(a.wrapTool, w)
 		}
@@ -207,7 +207,8 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 			took = true
 			a.prompts = append(a.prompts, p)
 		}
-		for _, hook := range []bool{is[BeforeAgentHook](mw), is[BeforeModelHook](mw), is[AfterModelHook](mw), is[AfterAgentHook](mw)} {
+		for _, hook := range []bool{takes[BeforeAgentHook](mw, hookBeforeAgent), takes[BeforeModelHook](mw, hookBeforeModel),
+			takes[AfterModelHook](mw, hookAfterModel), takes[AfterAgentHook](mw, hookAfterAgent)} {
 			took = took || hook
 		}
 		if !took {
@@ -237,12 +238,36 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	return a, nil
 }
 
-func is[T any](v any) bool { _, ok := v.(T); return ok }
+// Hook names (HookLister).
+const (
+	hookBeforeAgent = "before_agent"
+	hookBeforeModel = "before_model"
+	hookAfterModel  = "after_model"
+	hookAfterAgent  = "after_agent"
+	hookWrapModel   = "wrap_model_call"
+	hookWrapTool    = "wrap_tool_call"
+)
 
-// hooksOf lists the middleware implementing hook interface T, in order.
-func hooksOf[T any](mws []Middleware) (names []string, hooks []T) {
+// HookLister lets a middleware that has every hook method (a wrapper such
+// as Restrict) name the hooks it takes part in.
+type HookLister interface{ Hooks() []string }
+
+// takes reports whether mw implements T and, when it lists its hooks,
+// lists name.
+func takes[T any](mw Middleware, name string) bool {
+	if _, ok := mw.(T); !ok {
+		return false
+	}
+	if hl, ok := mw.(HookLister); ok {
+		return slices.Contains(hl.Hooks(), name)
+	}
+	return true
+}
+
+// hooksOf lists the middleware taking part in hook interface T, in order.
+func hooksOf[T any](mws []Middleware, name string) (names []string, hooks []T) {
 	for _, mw := range mws {
-		if h, ok := mw.(T); ok {
+		if h, ok := mw.(T); ok && takes[T](mw, name) {
 			names, hooks = append(names, mw.Name()), append(hooks, h)
 		}
 	}
@@ -260,10 +285,10 @@ func reversed[T any](xs []T) []T {
 // build wires START → before_agent… → [before_model… → model →
 // after_model (reversed)… → tools per call ↺] → after_agent (reversed)… → END.
 func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
-	baNames, ba := hooksOf[BeforeAgentHook](a.cfg.mws)
-	bmNames, bm := hooksOf[BeforeModelHook](a.cfg.mws)
-	amNames, am := hooksOf[AfterModelHook](a.cfg.mws)
-	aaNames, aa := hooksOf[AfterAgentHook](a.cfg.mws)
+	baNames, ba := hooksOf[BeforeAgentHook](a.cfg.mws, hookBeforeAgent)
+	bmNames, bm := hooksOf[BeforeModelHook](a.cfg.mws, hookBeforeModel)
+	amNames, am := hooksOf[AfterModelHook](a.cfg.mws, hookAfterModel)
+	aaNames, aa := hooksOf[AfterAgentHook](a.cfg.mws, hookAfterAgent)
 	amNames, am = reversed(amNames), reversed(am)
 	aaNames, aa = reversed(aaNames), reversed(aa)
 
