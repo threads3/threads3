@@ -23,10 +23,6 @@ jobs:
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
       - run: go test -race -count=1 ./...
-      - name: kernel turn loop sweep
-        run: go test -race -count=1 ./runtime/
-        env:
-          THREADS3_KERNEL_LOOP: "1"
 
   postgres:
     runs-on: ubuntu-latest

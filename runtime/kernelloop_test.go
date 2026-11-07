@@ -3,7 +3,6 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
-	"os"
 	"testing"
 
 	"github.com/threads3/framework/graph"
@@ -28,7 +27,7 @@ func TestKernelLoopDrivesRuns(t *testing.T) {
 		{Message: textMsg("done")},
 	}})
 	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
-		Models: map[string]model.Model{"fake": m}, Tools: reg, Workdir: t.TempDir(), Retry: fastRetry(), KernelLoop: true})
+		Models: map[string]model.Model{"fake": m}, Tools: reg, Workdir: t.TempDir(), Retry: fastRetry()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,14 +43,7 @@ func TestKernelLoopDrivesRuns(t *testing.T) {
 	if e.KernelLoopSteps() < 3 { // boundary → exec → boundary → model → boundary...
 		t.Fatalf("kernel loop steps = %d", e.KernelLoopSteps())
 	}
-	if os.Getenv("THREADS3_KERNEL_LOOP") == "" {
-		legacy := newEngine(t, testStore(t), fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("x")}}}), regWith(t))
-		ref, _ := legacy.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef(), Input: runtime.TextInput("go")})
-		mustTerminal(t, legacy, ref.RunID, store.RunSucceeded)
-		if legacy.KernelLoopSteps() != 0 {
-			t.Fatal("the legacy loop used the kernel")
-		}
-	}
+
 }
 
 // A graph run executes as a kernel workflow whose

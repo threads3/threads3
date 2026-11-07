@@ -15,7 +15,6 @@ If you touch storage or the runtime, also run the database suites. They need Pos
 ```sh
 ./scripts/pgtest.sh           # throwaway PostgreSQL cluster
 ./scripts/mysqltest.sh        # throwaway MySQL 8.4 container
-THREADS3_KERNEL_LOOP=1 go test -race -count=1 ./runtime/   # the kernel turn loop
 ```
 
 For live tests against a real model, put a key in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`) and run `go test -tags live ./local/ -run Live`.

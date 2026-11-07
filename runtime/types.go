@@ -95,10 +95,8 @@ type Config struct {
 	// call (nil: off); RecordModelIO selects the runs (nil: all).
 	ModelIO       *modelio.Store
 	RecordModelIO func(def agent.Definition) bool
-	// KernelLoop drives agent runs through the kernel turn-loop graph
-	// (kernelloop.go) instead of the worker's for-loop — same steps, same
-	// persistence; the migration path of design P3c. THREADS3_KERNEL_LOOP=1
-	// turns it on process-wide (test sweeps, staged rollout).
+	// Deprecated: agent runs always use the kernel turn loop; KernelLoop
+	// is ignored and kept only for source compatibility.
 	KernelLoop bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).
