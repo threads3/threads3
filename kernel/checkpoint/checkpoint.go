@@ -1,0 +1,160 @@
+// Package checkpoint persists kernel graph threads: one Checkpoint per
+// committed superstep plus the pending records of the step in flight, so a
+// thread survives a crash and finished tasks are never run twice.
+package checkpoint
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+)
+
+// Write is one update of a state channel (JSON value).
+type Write struct {
+	Channel string          `json:"channel"`
+	Value   json.RawMessage `json:"value"`
+}
+
+// Task is one node execution scheduled for the next superstep. Writes is
+// the private overlay of a Send (visible to that task only, never applied).
+type Task struct {
+	ID     string  `json:"id"`
+	Node   string  `json:"node"`
+	Writes []Write `json:"writes,omitempty"`
+}
+
+// Sources of a checkpoint.
+const (
+	SourceInput  = "input"
+	SourceLoop   = "loop"
+	SourceUpdate = "update"
+)
+
+// Checkpoint is the committed state of a thread after a superstep together
+// with the tasks of the next one.
+type Checkpoint struct {
+	ThreadID  string                     `json:"thread_id"`
+	ID        string                     `json:"id"`
+	ParentID  string                     `json:"parent_id,omitempty"`
+	Step      int                        `json:"step"`
+	Source    string                     `json:"source"`
+	Values    map[string]json.RawMessage `json:"values"`
+	Next      []Task                     `json:"next,omitempty"`
+	CreatedAt time.Time                  `json:"created_at"`
+}
+
+// Record kinds.
+const (
+	// KindResult is a finished task's output (writes and routing).
+	KindResult = "result"
+	// KindInterrupt is a task (or, with an empty TaskID, a static
+	// interrupt_before/after) waiting for a resume.
+	KindInterrupt = "interrupt"
+	// KindResume is a resume value for an interrupted task.
+	KindResume = "resume"
+)
+
+// Record is a pending write attached to a checkpoint: the outcome of one of
+// its Next tasks, stored as soon as the task ends.
+type Record struct {
+	TaskID string          `json:"task_id"`
+	Kind   string          `json:"kind"`
+	Data   json.RawMessage `json:"data"`
+}
+
+// Saver stores checkpoints and their pending records. Implementations must
+// be safe for concurrent use.
+type Saver interface {
+	// Put stores a new checkpoint; it becomes the thread's latest.
+	Put(ctx context.Context, cp Checkpoint) error
+	// Get returns a checkpoint (id "" = the latest) or ErrNotFound.
+	Get(ctx context.Context, threadID, id string) (*Checkpoint, error)
+	// List returns up to limit checkpoints (0 = all), newest first.
+	List(ctx context.Context, threadID string, limit int) ([]Checkpoint, error)
+	// PutRecord appends a pending record to a checkpoint.
+	PutRecord(ctx context.Context, threadID, checkpointID string, r Record) error
+	// Records returns a checkpoint's records in insertion order.
+	Records(ctx context.Context, threadID, checkpointID string) ([]Record, error)
+	// DeleteThread removes a thread's checkpoints and records.
+	DeleteThread(ctx context.Context, threadID string) error
+}
+
+// ErrNotFound reports a missing thread or checkpoint.
+var ErrNotFound = errors.New("checkpoint: not found")
+
+// Memory is an in-process Saver (tests, ephemeral threads).
+type Memory struct {
+	mu      sync.Mutex
+	threads map[string][]Checkpoint
+	records map[string][]Record // thread + "\x00" + checkpoint
+}
+
+// NewMemory returns an empty in-process saver.
+func NewMemory() *Memory {
+	return &Memory{threads: map[string][]Checkpoint{}, records: map[string][]Record{}}
+}
+
+func (m *Memory) Put(_ context.Context, cp Checkpoint) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.threads[cp.ThreadID] = append(m.threads[cp.ThreadID], clone(cp))
+	return nil
+}
+
+func (m *Memory) Get(_ context.Context, threadID, id string) (*Checkpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cps := m.threads[threadID]
+	for i := len(cps) - 1; i >= 0; i-- {
+		if id == "" || cps[i].ID == id {
+			cp := clone(cps[i])
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (m *Memory) List(_ context.Context, threadID string, limit int) ([]Checkpoint, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cps := m.threads[threadID]
+	var out []Checkpoint
+	for i := len(cps) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
+		out = append(out, clone(cps[i]))
+	}
+	return out, nil
+}
+
+func (m *Memory) PutRecord(_ context.Context, threadID, checkpointID string, r Record) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := threadID + "\x00" + checkpointID
+	r.Data = append(json.RawMessage(nil), r.Data...)
+	m.records[k] = append(m.records[k], r)
+	return nil
+}
+
+func (m *Memory) Records(_ context.Context, threadID, checkpointID string) ([]Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]Record(nil), m.records[threadID+"\x00"+checkpointID]...), nil
+}
+
+func (m *Memory) DeleteThread(_ context.Context, threadID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, cp := range m.threads[threadID] {
+		delete(m.records, threadID+"\x00"+cp.ID)
+	}
+	delete(m.threads, threadID)
+	return nil
+}
+
+func clone(cp Checkpoint) Checkpoint {
+	b, _ := json.Marshal(cp)
+	var out Checkpoint
+	_ = json.Unmarshal(b, &out)
+	return out
+}
