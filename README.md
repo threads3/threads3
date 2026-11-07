@@ -182,4 +182,4 @@ Run `go test ./...` from this directory; storage backends also have `scripts/pgt
 
 ## License
 
-TBD: the license has not been chosen yet.
+[Apache License 2.0](LICENSE).
