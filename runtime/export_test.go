@@ -42,6 +42,15 @@ func (c *Config) SetAfterOutputNudge(f func() error) {
 	c.testHooks.afterOutputNudge = f
 }
 
+// SetBeforeCommit installs a hook invoked when the turn loop's commit node
+// starts, after the model reply was checkpointed (ctx = the worker's).
+func (c *Config) SetBeforeCommit(f func(ctx context.Context, runID string)) {
+	if c.testHooks == nil {
+		c.testHooks = &testHooks{}
+	}
+	c.testHooks.beforeCommit = f
+}
+
 // AppendEventInTx runs one engine transaction that appends ev and then
 // returns fail (nil commits): tests use it to prove EventSink only sees
 // committed events.

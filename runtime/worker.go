@@ -806,19 +806,31 @@ type turnPrep struct {
 	chainInfo    ChainInfo
 	req          *model.Request
 	mcall        *ModelCall
+	resumed      bool // rebuilt by resumedPrep: only commitTurn's fields are set
 }
 
-// turnReply is callTurn's outcome: the reply to commit.
+// turnReply is callTurn's outcome: the reply to commit. It is the "model"
+// node's checkpointed output (JSON), so a worker that dies before the
+// commit resumes with it instead of calling the model again.
 type turnReply struct {
-	msg              *schema.Message
-	m                model.Model // the model the manifest names
-	usedModelName    string
-	callStart        time.Time
-	fbFrom, fbReason string
-	stateWrites      []StateWrite
-	offered          map[string]bool
-	hookVerdicts     []hooks.PreOutcome
-	hookTraces       []hooks.Trace
+	Msg           *schema.Message    `json:"msg"`
+	ManifestModel string             `json:"manifest_model"` // provider/model the manifest names
+	UsedModelName string             `json:"used_model"`
+	CallStart     time.Time          `json:"call_start"`
+	FbFrom        string             `json:"fallback_from,omitempty"`
+	FbReason      string             `json:"fallback_reason,omitempty"`
+	StateWrites   []StateWrite       `json:"state_writes,omitempty"`
+	Offered       map[string]bool    `json:"offered,omitempty"`
+	HookVerdicts  []hooks.PreOutcome `json:"hook_verdicts,omitempty"`
+	HookTraces    []hooks.Trace      `json:"hook_traces,omitempty"`
+	// the context the reply answers: a resumed commit applies it only
+	// while the run is still at this turn and context
+	Turn         int   `json:"turn"`
+	ContextStart int64 `json:"context_start"`
+	FirstSeq     int64 `json:"first_seq"`
+	LastSeq      int64 `json:"last_seq"`
+	MsgCount     int   `json:"msg_count"`
+	Est          int64 `json:"est"`
 }
 
 // prepareTurn reads the run, compacts the context when needed and builds
@@ -1263,17 +1275,40 @@ func (e *Engine) callTurn(ctx context.Context, p *turnPrep) *turnReply {
 			}
 		}
 	}
-	return &turnReply{msg: msg, m: m, usedModelName: usedModelName, callStart: callStart, fbFrom: fbFrom, fbReason: fbReason,
-		stateWrites: stateWrites, offered: offered, hookVerdicts: hookVerdicts, hookTraces: hookTraces}
+	info := m.Info()
+	active := p.active
+	return &turnReply{Msg: msg, ManifestModel: info.Provider + "/" + info.Model, UsedModelName: usedModelName,
+		CallStart: callStart, FbFrom: fbFrom, FbReason: fbReason,
+		StateWrites: stateWrites, Offered: offered, HookVerdicts: hookVerdicts, HookTraces: hookTraces,
+		Turn: run.Turn, ContextStart: run.ContextStartSeq, FirstSeq: active[0].Seq, LastSeq: active[len(active)-1].Seq,
+		MsgCount: len(active), Est: est}
+}
+
+// resumedPrep rebuilds what commitTurn needs of a turn whose reply was
+// checkpointed by a previous worker (the prep itself was in process).
+func (e *Engine) resumedPrep(ctx context.Context, scope, runID string, version int64) (*turnPrep, error) {
+	var run store.RunRecord
+	if err := e.readTx(ctx, func(tx store.Tx) (err error) {
+		run, err = tx.Runs().Get(ctx, scope, runID)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	p := &turnPrep{scope: scope, runID: runID, version: version, run: run, resumed: true}
+	p.mws, _ = e.chainFor(run.Definition)
+	if run.Turn == 0 && len(p.mws) > 0 {
+		p.chainInfo = DescribeChain(p.mws)
+	}
+	return p, nil
 }
 
 // commitTurn is the decision commit (§3.6 step 5): the reply, its calls'
 // policy verdicts and the run's next state in one transaction. It returns
 // true when the worker should exit.
 func (e *Engine) commitTurn(ctx context.Context, p *turnPrep, r *turnReply, activity *time.Time) bool {
-	scope, runID, version, run, active, est, mws, chainInfo := p.scope, p.runID, p.version, p.run, p.active, p.est, p.mws, p.chainInfo
-	msg, m, usedModelName, callStart, fbFrom, fbReason := r.msg, r.m, r.usedModelName, r.callStart, r.fbFrom, r.fbReason
-	stateWrites, offered, hookVerdicts, hookTraces := r.stateWrites, r.offered, r.hookVerdicts, r.hookTraces
+	scope, runID, version, run, mws, chainInfo := p.scope, p.runID, p.version, p.run, p.mws, p.chainInfo
+	msg, usedModelName, callStart, fbFrom, fbReason := r.Msg, r.UsedModelName, r.CallStart, r.FbFrom, r.FbReason
+	stateWrites, offered, hookVerdicts, hookTraces := r.StateWrites, r.Offered, r.HookVerdicts, r.HookTraces
 	var outcome workerStep
 	var fx finalizeEffects
 	// transactRetry preserves errDiscard semantics: every attempt re-reads
@@ -1289,7 +1324,20 @@ func (e *Engine) commitTurn(ctx context.Context, p *turnPrep, r *turnReply, acti
 		if err != nil {
 			return err
 		}
-		if cur.Version != version || cur.OwnerEpoch != e.epoch {
+		if p.resumed {
+			// The run was re-claimed since the reply was recorded (its
+			// version moved on): commit only while the run still stands
+			// at the context the reply answers.
+			next, err := e.msgs(tx).NextSeq(ctx, scope, runID)
+			if err != nil {
+				return err
+			}
+			if cur.OwnerEpoch != e.epoch || cur.Status != store.RunRunning || cur.Turn != r.Turn ||
+				cur.ContextStartSeq != r.ContextStart || next != r.LastSeq+1 {
+				return errDiscard
+			}
+			version = cur.Version
+		} else if cur.Version != version || cur.OwnerEpoch != e.epoch {
 			return errDiscard
 		}
 		e.accActive(&cur, activity)
@@ -1368,14 +1416,13 @@ func (e *Engine) commitTurn(ctx context.Context, p *turnPrep, r *turnReply, acti
 		}
 
 		// Record the context manifest for this model call.
-		info := m.Info()
 		if err := tx.Manifests().Insert(ctx, &store.ManifestRecord{
 			Scope: scope, RunID: runID, Turn: turn, Kind: "model",
-			Model:             info.Provider + "/" + info.Model,
-			ContextStartSeq:   active[0].Seq,
-			LastSeq:           active[len(active)-1].Seq,
-			MessageCount:      len(active),
-			EstTokens:         est,
+			Model:             r.ManifestModel,
+			ContextStartSeq:   r.FirstSeq,
+			LastSeq:           r.LastSeq,
+			MessageCount:      r.MsgCount,
+			EstTokens:         r.Est,
 			ActualInputTokens: actualInput(msg.Usage),
 			StrategyVersion:   compactStrategyVersion,
 			CreatedAt:         e.now(),

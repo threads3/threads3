@@ -200,6 +200,9 @@ type testHooks struct {
 	// read and before approval.resolved takes the run-row lock; tests use
 	// it to force a sibling CAS conflict on the run row.
 	beforeSettleEvent func()
+	// beforeCommit runs when the turn loop's commit node starts, after
+	// the model reply was checkpointed (ctx = the worker's).
+	beforeCommit func(ctx context.Context, runID string)
 }
 
 // RemoteExecutor runs tool calls on a remote device environment.

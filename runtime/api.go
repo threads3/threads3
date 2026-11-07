@@ -1072,6 +1072,12 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 	if err := tx.Runs().Update(ctx, run, run.Version); err != nil {
 		return err
 	}
+	// a model reply kept for a resumed commit (kernelloop.go) dies with the run
+	if run.Definition.Graph == "" {
+		if err := tx.Kernel().DeleteThread(ctx, loopSaverScope, loopThread(run.Scope, run.ID)); err != nil {
+			return err
+		}
+	}
 
 	// A graph run that ends leaves no step running or waiting: whatever was
 	// in flight (or parked on an interrupt) is closed as cancelled.
