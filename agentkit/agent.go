@@ -28,6 +28,7 @@ import (
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/kernel/kvstore"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -54,6 +55,8 @@ type config struct {
 	limit     int
 	parallel  int
 	multitask kernel.MultitaskStrategy
+	store     kvstore.Store
+	settings  ModelSettings
 	output    *outputSpec
 	channels  []kernel.ChannelDef
 }
@@ -225,6 +228,9 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	if a.cfg.saver != nil {
 		copts = append(copts, kernel.WithCheckpointer(a.cfg.saver))
 	}
+	if a.cfg.store != nil {
+		copts = append(copts, kernel.WithStore(a.cfg.store))
+	}
 	if a.r, err = g.Compile(copts...); err != nil {
 		return nil, err
 	}
@@ -337,30 +343,45 @@ func (a *Agent) toolSends(s kernel.State) []kernel.Send {
 	return out
 }
 
+// runtime marks ctx as this agent's and returns its Runtime.
+func (a *Agent) runtime(ctx context.Context) (context.Context, *Runtime) {
+	ctx = context.WithValue(ctx, agentKey{}, a.cfg.name)
+	rt := RuntimeOf(ctx)
+	if rt == nil {
+		rt = &Runtime{Agent: a.cfg.name}
+	}
+	return ctx, rt
+}
+
 func (a *Agent) hookNode(fn func(context.Context, *Context) error) kernel.Node {
 	return func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
-		info, _ := kernel.Info(ctx)
-		c := &Context{State: s, Thread: info.ThreadID}
+		ctx, rt := a.runtime(ctx)
+		c := &Context{State: s, Thread: rt.Thread, Runtime: rt}
 		if err := fn(ctx, c); err != nil {
 			return nil, err
 		}
 		cmd := kernel.Update(c.writes...)
-		switch c.jump {
-		case "":
-		case JumpEnd:
-			cmd.Goto = []string{a.exit}
-		case JumpModel:
-			cmd.Goto = []string{a.loopEntry}
-		case JumpTools:
-			cmd.Send = a.toolSends(s)
-			if len(cmd.Send) == 0 {
-				cmd.Goto = []string{a.loopEntry}
-			}
-		default:
-			return nil, fmt.Errorf("agentkit: unknown jump %q", c.jump)
-		}
-		return cmd, nil
+		return cmd, a.jump(cmd, c.jump, s.With(c.writes...))
 	}
+}
+
+// jump sets cmd's routing for j on state s ("" = the node's edges).
+func (a *Agent) jump(cmd *kernel.Command, j Jump, s kernel.State) error {
+	switch j {
+	case "":
+	case JumpEnd:
+		cmd.Goto = []string{a.exit}
+	case JumpModel:
+		cmd.Goto = []string{a.loopEntry}
+	case JumpTools:
+		cmd.Send = a.toolSends(s)
+		if len(cmd.Send) == 0 {
+			cmd.Goto = []string{a.loopEntry}
+		}
+	default:
+		return fmt.Errorf("agentkit: unknown jump %q", j)
+	}
+	return nil
 }
 
 func (a *Agent) systemPrompt(s kernel.State) string {
@@ -381,7 +402,9 @@ func (a *Agent) systemPrompt(s kernel.State) string {
 }
 
 func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command, error) {
-	req := &ModelRequest{Model: a.model, System: a.systemPrompt(s), Messages: Messages.Get(s), Tools: a.tools, State: s}
+	ctx, rt := a.runtime(ctx)
+	req := &ModelRequest{Model: a.model, System: a.systemPrompt(s), Messages: Messages.Get(s), Tools: a.tools,
+		Settings: a.cfg.settings, State: s, Runtime: rt}
 	handler := a.callModel
 	for _, w := range reversed(a.wrapModel) {
 		next := handler
@@ -399,7 +422,9 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 	msg := normalizeReply(*resp.Message)
 	// a wrapper's writes describe the context the reply was produced from
 	// (e.g. a history fold), so they apply before the reply is appended
-	return kernel.Update(append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))...), nil
+	ws := append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))
+	cmd := kernel.Update(ws...)
+	return cmd, a.jump(cmd, resp.Jump, s.With(ws...))
 }
 
 func normalizeReply(m schema.Message) schema.Message {
@@ -440,16 +465,18 @@ type delta struct {
 const kindMessage = "message"
 
 func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse, error) {
-	req := &model.Request{System: r.System, Messages: closeDangling(r.Messages), ToolChoice: r.ToolChoice, ResponseFormat: r.ResponseFormat}
+	st := r.Settings
+	req := &model.Request{System: r.System, Messages: closeDangling(r.Messages), ToolChoice: r.ToolChoice, ResponseFormat: r.ResponseFormat,
+		MaxOutputTokens: st.MaxOutputTokens, Temperature: st.Temperature, TopP: st.TopP, Stop: st.Stop, Thinking: st.Thinking, Options: st.Options}
 	for _, t := range r.Tools {
 		sp := t.Spec()
 		req.Tools = append(req.Tools, model.ToolDef{Name: sp.Name, Description: sp.Description, InputSchema: sp.InputSchema})
 	}
-	st, err := r.Model.Stream(ctx, req)
+	stream, err := r.Model.Stream(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	msg, err := model.Collect(st, func(ev model.StreamEvent) {
+	msg, err := model.Collect(stream, func(ev model.StreamEvent) {
 		switch ev.Type {
 		case model.EventTextDelta, model.EventThinkingDelta:
 			kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: ev.Type, Text: ev.Delta})
@@ -462,8 +489,9 @@ func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse,
 }
 
 func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+	ctx, rt := a.runtime(ctx)
 	u := toolCallArg.Get(s)
-	call := &ToolCall{ID: u.ID, Name: u.Name, Input: u.Input, Tool: a.byName[u.Name], State: s}
+	call := &ToolCall{ID: u.ID, Name: u.Name, Input: u.Input, Tool: a.byName[u.Name], State: s, Runtime: rt}
 	tc := &toolCtx{state: s}
 	ctx = context.WithValue(ctx, toolCtxKey{}, tc)
 	handler := a.execTool
@@ -613,17 +641,17 @@ func Output[T any](r *Result) (T, error) {
 }
 
 // Invoke runs the thread ("" = a new one) to its end or next interrupt.
-func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, error) {
+func (a *Agent) Invoke(ctx context.Context, thread string, in Input, opts ...InvokeOption) (*Result, error) {
 	if thread == "" {
 		thread = id.New("thread")
 	}
-	res, err := a.r.Invoke(ctx, kernel.Thread(thread), in)
+	res, err := a.r.Invoke(ctx, threadConfig(thread, opts), in)
 	return a.result(thread, res), err
 }
 
 // Run is Invoke on a new thread returning the answer text.
-func (a *Agent) Run(ctx context.Context, prompt string) (string, error) {
-	res, err := a.Invoke(ctx, "", Prompt(prompt))
+func (a *Agent) Run(ctx context.Context, prompt string, opts ...InvokeOption) (string, error) {
+	res, err := a.Invoke(ctx, "", Prompt(prompt), opts...)
 	if err != nil {
 		return "", err
 	}
@@ -678,9 +706,9 @@ type Event struct {
 //
 // Events forwarded by sub-agents running in parallel arrive interleaved,
 // each tagged with its Agent and Path.
-func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
+func (a *Agent) Stream(ctx context.Context, thread string, in Input, opts ...InvokeOption) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
-		for ev, err := range a.r.Events(ctx, kernel.Thread(thread), in) {
+		for ev, err := range a.r.Events(ctx, threadConfig(thread, opts), in) {
 			if err != nil {
 				yield(Event{}, err)
 				return
@@ -758,7 +786,7 @@ type BatchResult struct {
 // Batch runs inputs on new threads concurrently, at most concurrency at a
 // time (≤ 0 = all at once), and returns their results in input order
 // (LangChain's batch). Cancelling ctx stops the runs not yet finished.
-func (a *Agent) Batch(ctx context.Context, inputs []Input, concurrency int) []BatchResult {
+func (a *Agent) Batch(ctx context.Context, inputs []Input, concurrency int, opts ...InvokeOption) []BatchResult {
 	out := make([]BatchResult, len(inputs))
 	if concurrency <= 0 || concurrency > len(inputs) {
 		concurrency = len(inputs)
@@ -774,7 +802,7 @@ func (a *Agent) Batch(ctx context.Context, inputs []Input, concurrency int) []Ba
 				out[i].Err = ctx.Err()
 				return
 			}
-			out[i].Result, out[i].Err = a.Invoke(ctx, "", in)
+			out[i].Result, out[i].Err = a.Invoke(ctx, "", in, opts...)
 		})
 	}
 	wg.Wait()
