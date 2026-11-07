@@ -100,6 +100,11 @@ type Config struct {
 	// persistence; the migration path of design P3c. THREADS3_KERNEL_LOOP=1
 	// turns it on process-wide (test sweeps, staged rollout).
 	KernelLoop bool
+	// KernelWorkflows runs graph runs as compiled kernel workflows
+	// (kernelworkflow.go) whose threads live in the store, keeping the
+	// engine's step log, events and checkpoints. THREADS3_KERNEL_WORKFLOWS=1
+	// turns it on process-wide. Takes precedence over KernelLoop for graphs.
+	KernelWorkflows bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).
 	DefaultSandbox sandbox.Mode

@@ -307,3 +307,14 @@ func TestNodeCacheMatchesEngineRules(t *testing.T) {
 		t.Fatalf("different input must miss: compute=%d read=%d %v", computeRuns.Load(), readRuns.Load(), err)
 	}
 }
+
+// Graph node names are free-form (the platform compiles internal "__…"
+// nodes); the kernel's reserved names never leak into them.
+func TestInternalNodeNames(t *testing.T) {
+	g := graph.New("internal", "1").State("input", "").State("a", "").
+		Compute("__ans_end2", "f", "a").StartFrom("__ans_end2").OutputKey("a").Build()
+	res, err := compile(t, g, kernelgraph.Options{Funcs: map[string]graph.Func{"f": set("ok")}}).Run(ctx, "t", "")
+	if err != nil || res.Text != "ok" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
