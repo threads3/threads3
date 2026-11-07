@@ -54,33 +54,7 @@ func TestKernelLoopDrivesRuns(t *testing.T) {
 	}
 }
 
-// Workflow (graph) runs go through the kernel graph loop too.
-func TestKernelLoopDrivesGraphRuns(t *testing.T) {
-	if os.Getenv("THREADS3_KERNEL_WORKFLOWS") == "1" {
-		t.Skip("graph runs use the kernel workflow driver, not the wrapped loop")
-	}
-	g := graph.New("seq2", "1").State("input", "").State("a", "").State("b", "").
-		Compute("n1", "one", "a", graph.Edge{To: "n2"}).
-		Compute("n2", "two", "b").
-		StartFrom("n1").OutputKey("b").Build()
-	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
-		Models: map[string]model.Model{"fake": fake.New(fake.Config{})}, Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
-		Graphs: map[string]graph.Graph{"seq2": g},
-		Funcs:  map[string]graph.Func{"one": setFn("1"), "two": setFn("2")}, KernelLoop: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close()
-	ref := submitGraph(t, e, graphDef("seq2"), "hi")
-	if rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded); rec.Result != "2" {
-		t.Fatalf("result = %q", rec.Result)
-	}
-	if e.KernelGraphSteps() < 3 {
-		t.Fatalf("graph kernel steps = %d", e.KernelGraphSteps())
-	}
-}
-
-// With KernelWorkflows a graph run executes as a kernel workflow whose
+// A graph run executes as a kernel workflow whose
 // thread is checkpointed in the engine store, and the engine's records
 // (steps, state, result) are written as before.
 func TestKernelWorkflowsDriveGraphRuns(t *testing.T) {
@@ -92,7 +66,7 @@ func TestKernelWorkflowsDriveGraphRuns(t *testing.T) {
 	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fake.New(fake.Config{})}, Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
 		Graphs: map[string]graph.Graph{"wf": g},
-		Funcs:  map[string]graph.Func{"one": setFn("1"), "two": setFn("2")}, KernelWorkflows: true})
+		Funcs:  map[string]graph.Func{"one": setFn("1"), "two": setFn("2")}})
 	if err != nil {
 		t.Fatal(err)
 	}

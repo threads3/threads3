@@ -121,12 +121,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	if os.Getenv("THREADS3_KERNEL_LOOP") == "1" {
 		e.cfg.KernelLoop = true // rollout / test-sweep switch
 	}
-	if os.Getenv("THREADS3_KERNEL_WORKFLOWS") == "1" {
-		e.cfg.KernelWorkflows = true
-	}
-	if e.cfg.KernelWorkflows {
-		e.initWorkflows()
-	}
+	e.initWorkflows()
 	if e.cfg.KernelLoop {
 		e.loopSaver = checkpoint.NewMemory()
 		loop, err := e.buildLoop()
@@ -134,9 +129,6 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			return nil, err
 		}
 		e.loop = loop
-		if e.graphLoop, err = e.buildGraphLoop(); err != nil {
-			return nil, err
-		}
 	}
 	// The process manager owns background-process leases under
 	// <stateDir>/procs; without a state dir there is nowhere durable to
