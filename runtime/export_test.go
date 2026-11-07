@@ -60,3 +60,6 @@ func SetCrossPoll(plain, listening time.Duration) func() {
 	crossPollListening.Store(int64(listening))
 	return func() { crossPoll.Store(p); crossPollListening.Store(l) }
 }
+
+// KernelLoopSteps counts boundary steps run by the kernel turn loop.
+func (e *Engine) KernelLoopSteps() int64 { return e.loopSteps.Load() }

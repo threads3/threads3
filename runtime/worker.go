@@ -76,6 +76,10 @@ func (e *Engine) worker(scope, runID string) {
 	// decision/boundary transaction folds elapsed time into
 	// RunRecord.ActiveTime so queued and waiting time never counts.
 	activity := e.now()
+	if e.loop != nil {
+		e.kernelWorker(ctx, scope, runID, &activity)
+		return
+	}
 
 	for {
 		step, version, err := e.boundary(ctx, scope, runID, &activity)

@@ -23,7 +23,39 @@ type Runnable struct {
 	before, after map[string]bool
 	limit         int
 	workers       int
-	locks         sync.Map // thread id → *sync.Mutex
+	locksMu       sync.Mutex
+	locks         map[string]*threadLock // reference-counted: freed when unused
+}
+
+type threadLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockThread serializes work on one thread and returns the unlock; the
+// entry is dropped once nobody holds or waits for it, so a long-lived
+// process running millions of threads keeps no per-thread residue.
+func (r *Runnable) lockThread(id string) (unlock func()) {
+	r.locksMu.Lock()
+	if r.locks == nil {
+		r.locks = map[string]*threadLock{}
+	}
+	l := r.locks[id]
+	if l == nil {
+		l = &threadLock{}
+		r.locks[id] = l
+	}
+	l.refs++
+	r.locksMu.Unlock()
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		r.locksMu.Lock()
+		if l.refs--; l.refs == 0 {
+			delete(r.locks, id)
+		}
+		r.locksMu.Unlock()
+	}
 }
 
 // Config addresses a thread (and optionally one of its checkpoints).
@@ -217,9 +249,7 @@ func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 	if in != nil && in.err != nil {
 		return nil, fmt.Errorf("kernel: input: %w", in.err)
 	}
-	mu, _ := r.locks.LoadOrStore(cfg.ThreadID, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	defer mu.(*sync.Mutex).Unlock()
+	defer r.lockThread(cfg.ThreadID)()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
