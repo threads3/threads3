@@ -116,10 +116,25 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 // --- request mapping -----------------------------------------------------
 
 type cacheControl struct {
-	Type string `json:"type"` // "ephemeral"
+	Type string `json:"type"`          // "ephemeral"
+	TTL  string `json:"ttl,omitempty"` // "5m" (default) | "1h"
 }
 
-var ephemeral = &cacheControl{Type: "ephemeral"}
+// cacheOption reads the request option "anthropic.cache": "off" turns the
+// automatic breakpoints off for this request, "5m" / "1h" set their TTL.
+func cacheOption(req *model.Request) (on bool, cc *cacheControl) {
+	var v string
+	if raw, ok := req.Options["anthropic.cache"]; ok {
+		_ = json.Unmarshal(raw, &v)
+	}
+	switch v {
+	case "off":
+		return false, nil
+	case "1h":
+		return true, &cacheControl{Type: "ephemeral", TTL: "1h"}
+	}
+	return true, &cacheControl{Type: "ephemeral"}
+}
 
 type apiRequest struct {
 	Model       string         `json:"model"`
@@ -170,7 +185,8 @@ func (c *Client) buildRequest(req *model.Request) ([]byte, error) {
 	if ar.Model == "" {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "model not set")
 	}
-	cache := !c.cfg.DisableCache
+	cacheOn, ephemeral := cacheOption(req)
+	cache := !c.cfg.DisableCache && cacheOn
 
 	// System prompt: a plain string, or a single text block when a cache
 	// breakpoint is needed.

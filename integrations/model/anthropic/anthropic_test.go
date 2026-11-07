@@ -628,3 +628,20 @@ func TestSamplingAndThinkingEffort(t *testing.T) {
 		t.Fatalf("thinking: %s", b)
 	}
 }
+
+func TestCacheOption(t *testing.T) {
+	for _, c := range []struct{ opt, want, absent string }{{`"off"`, "", "cache_control"}, {`"1h"`, `"ttl":"1h"`, ""}} {
+		var lastBody []byte
+		srv := server(t, 200, textSSE, &lastBody, nil)
+		cl := clientFor(srv, nil)
+		req := &model.Request{System: "sys", Options: map[string]json.RawMessage{"anthropic.cache": json.RawMessage(c.opt)},
+			Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "one"}}}}}
+		if _, err := cl.Stream(context.Background(), req); err != nil {
+			t.Fatal(err)
+		}
+		body := string(lastBody)
+		if (c.want != "" && !strings.Contains(body, c.want)) || (c.absent != "" && strings.Contains(body, c.absent)) || strings.Contains(body, "anthropic.cache") {
+			t.Fatalf("option %s: body %s", c.opt, body)
+		}
+	}
+}
