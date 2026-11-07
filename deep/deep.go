@@ -27,6 +27,7 @@ import (
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/sqlite"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/kernel/kvstore"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -56,6 +57,8 @@ type config struct {
 	tools       []tool.Tool
 	middleware  []agentkit.Middleware
 	subagents   []SubAgent
+	async       []AsyncSubAgent
+	kv          kvstore.Store
 	noGeneral   bool
 	skills      []string
 	memory      []string
@@ -93,6 +96,15 @@ func WithMiddleware(ms ...agentkit.Middleware) Option {
 // WithSubAgents adds specialists for the `task` tool.
 func WithSubAgents(ss ...SubAgent) Option {
 	return func(c *config) error { c.subagents = append(c.subagents, ss...); return nil }
+}
+
+// WithAsyncSubAgents adds background specialists the agent starts with
+// start_async_task and follows with check / update / cancel / list
+// (Deep Agents' async subagents). Tasks run in this process on threads of
+// the agent's checkpointer; finished ones are reported at the start of
+// the next run.
+func WithAsyncSubAgents(ss ...AsyncSubAgent) Option {
+	return func(c *config) error { c.async = append(c.async, ss...); return nil }
 }
 
 // WithoutGeneralPurpose drops the default general-purpose sub-agent.
@@ -176,6 +188,11 @@ func WithStore(st store.Store, scope string) Option {
 	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
 }
 
+// WithKVStore gives the agent and its sub-agents a long-term store shared
+// across threads (LangChain's store=): agentkit Runtime.Store, used by
+// StoreBackend and memory.
+func WithKVStore(kv kvstore.Store) Option { return func(c *config) error { c.kv = kv; return nil } }
+
 // WithMultitask sets what an Invoke on a thread that is already running
 // does: wait for it (kernel.MultitaskEnqueue, default) or fail with
 // kernel.ErrThreadBusy (kernel.MultitaskReject) — LangGraph's deployment
@@ -249,10 +266,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 			Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
 			SystemPrompt: "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."})
 	}
-	for _, s := range specs {
-		if s.Name == "" || subs.agents[s.Name] != nil {
-			return nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
-		}
+	build := func(s SubAgent) (*agentkit.Agent, error) {
 		sm, tools := s.Model, s.Tools
 		if sm == nil {
 			sm = m
@@ -264,14 +278,35 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		if len(cfg.interruptOn) > 0 {
 			stack = append(stack, agentkit.HumanInTheLoop(cfg.interruptOn))
 		}
-		sa, err := agentkit.New(sm, agentkit.WithName(s.Name), agentkit.WithSystemPrompt(s.SystemPrompt), agentkit.WithTools(tools...),
-			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver))
+		return agentkit.New(sm, agentkit.WithName(s.Name), agentkit.WithSystemPrompt(s.SystemPrompt), agentkit.WithTools(tools...),
+			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv))
+	}
+	for _, s := range specs {
+		if s.Name == "" || subs.agents[s.Name] != nil {
+			out.Close()
+			return nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
+		}
+		sa, err := build(s)
 		if err != nil {
 			out.Close()
 			return nil, fmt.Errorf("deep: sub-agent %s: %w", s.Name, err)
 		}
 		subs.agents[s.Name] = sa
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
+	}
+	async := newAsyncSubAgents()
+	for _, s := range cfg.async {
+		if s.Name == "" || async.agents[s.Name] != nil {
+			out.Close()
+			return nil, fmt.Errorf("deep: async sub-agent %q is unnamed or defined twice", s.Name)
+		}
+		sa, err := build(s)
+		if err != nil {
+			out.Close()
+			return nil, fmt.Errorf("deep: async sub-agent %s: %w", s.Name, err)
+		}
+		async.agents[s.Name] = sa
+		async.descs = append(async.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
 
 	// Deep Agents' stack order: filesystem, sub-agents, summarization,
@@ -283,6 +318,9 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		core = append(core, subs)
 	}
 	core = append(core, prebuilt.Summarization(summaryFor(cfg.summary, m)))
+	if len(async.agents) > 0 {
+		core = append(core, async)
+	}
 	stack := mergeByName(core, cfg.middleware)
 	var tail []agentkit.Middleware
 	if len(cfg.skills) > 0 {
@@ -299,7 +337,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	stack = mergeByName(stack, tail)
 
 	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
-		agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver)}, cfg.extra...)
+		agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv)}, cfg.extra...)
 	a, err := agentkit.New(m, aopts...)
 	if err != nil {
 		out.Close()
