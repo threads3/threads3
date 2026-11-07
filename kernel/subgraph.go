@@ -69,7 +69,22 @@ func subgraphNode(name string) Node {
 			return nil, fmt.Errorf("subgraph %q not compiled", name)
 		}
 		parent, sub := rc.self, rc.self.subs[name]
-		cfg := Config{ThreadID: info.ThreadID + "|" + info.TaskID}
+		cfg := Config{ThreadID: info.ThreadID + "|" + info.TaskID, Subgraphs: rc.subgraphs, Debug: rc.debug}
+		// with Config.Subgraphs the subgraph's events join the parent's
+		// stream under this task's namespace
+		var forward func(Event) error
+		if tc, _ := ctx.Value(taskCtxKey{}).(*taskCtx); rc.subgraphs && tc != nil && tc.emit != nil {
+			ns := name + ":" + info.TaskID
+			forward = func(ev Event) error {
+				ev.Namespace = append([]string{ns}, ev.Namespace...)
+				tc.emit(ev)
+				return nil
+			}
+		}
+		run := func(in *Input) error {
+			_, err := sub.Stream(ctx, cfg, in, forward)
+			return err
+		}
 		for {
 			snap, err := sub.GetState(ctx, cfg)
 			switch {
@@ -80,7 +95,7 @@ func subgraphNode(name string) Node {
 						in = append(in, Write{Channel: ch, Value: v})
 					}
 				}
-				if _, err := sub.Invoke(ctx, cfg, Values(in...)); err != nil {
+				if err := run(Values(in...)); err != nil {
 					return nil, err
 				}
 			case err != nil:
@@ -101,11 +116,11 @@ func subgraphNode(name string) Node {
 				if len(fwd) == 0 {
 					continue
 				}
-				if _, err := sub.Invoke(ctx, cfg, ResumeEach(fwd)); err != nil {
+				if err := run(ResumeEach(fwd)); err != nil {
 					return nil, err
 				}
 			case len(snap.Next) > 0:
-				if _, err := sub.Invoke(ctx, cfg, nil); err != nil {
+				if err := run(nil); err != nil {
 					return nil, err
 				}
 			default:
