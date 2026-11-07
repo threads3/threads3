@@ -305,6 +305,27 @@ type KernelTx interface {
 	HoldsLease(ctx context.Context, scope, threadID, owner string) (bool, error)
 	// ReleaseLease drops owner's lease (no-op when another owner holds it).
 	ReleaseLease(ctx context.Context, scope, threadID, owner string) error
+
+	// KVPut creates or replaces a long-term store item (kernel/kvstore);
+	// a replacement keeps CreatedAt.
+	KVPut(ctx context.Context, rec *KVRecord) error
+	// KVGet loads an item; absent ones yield schema.CodeNotFound.
+	KVGet(ctx context.Context, scope, namespace, key string) (KVRecord, error)
+	// KVDelete removes an item (absent is not an error).
+	KVDelete(ctx context.Context, scope, namespace, key string) error
+	// KVList returns the items whose namespace is prefix or below it
+	// (prefix "" = all of scope), in no particular order.
+	KVList(ctx context.Context, scope, prefix string) ([]KVRecord, error)
+}
+
+// KVRecord is one long-term store item: Namespace is the labels joined
+// by "/", Vector the embedding as a JSON array (or empty).
+type KVRecord struct {
+	Scope, Namespace, Key string
+	Value                 json.RawMessage
+	IndexText             string
+	Vector                json.RawMessage
+	CreatedAt, UpdatedAt  time.Time
 }
 
 // Savepointer is an optional Tx capability for nested savepoints: fn

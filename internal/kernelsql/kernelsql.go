@@ -57,12 +57,26 @@ func LeaseDDL(key, opts string) []string {
 )` + opts}
 }
 
-// Tx is store.KernelTx over a Querier. InsertIgnore is the dialect's
-// insert-unless-the-key-exists verb ("" = SQLite's "INSERT OR IGNORE";
-// MySQL: "INSERT IGNORE").
+// KVDDL returns the long-term store table (a later migration).
+func KVDDL(key, text, opts string) []string {
+	return []string{`CREATE TABLE IF NOT EXISTS kernel_store (
+    scope ` + key + ` NOT NULL,
+    namespace ` + key + ` NOT NULL,
+    item_key ` + key + ` NOT NULL,
+    value ` + text + ` NOT NULL,
+    index_text ` + text + ` NOT NULL,
+    vector ` + text + ` NOT NULL,
+    created_ms BIGINT NOT NULL,
+    updated_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, namespace, item_key)
+)` + opts}
+}
+
+// Tx is store.KernelTx over a Querier; MySQL selects that dialect's
+// insert-or-ignore and upsert forms (else SQLite's).
 type Tx struct {
-	Q            Querier
-	InsertIgnore string
+	Q     Querier
+	MySQL bool
 }
 
 var _ store.KernelTx = Tx{}
@@ -180,9 +194,9 @@ func (t Tx) Lease(ctx context.Context, scope, threadID, owner string, now time.T
 	if n, err := res.RowsAffected(); err != nil || n > 0 {
 		return n > 0, err
 	}
-	verb := t.InsertIgnore
-	if verb == "" {
-		verb = "INSERT OR IGNORE"
+	verb := "INSERT OR IGNORE"
+	if t.MySQL {
+		verb = "INSERT IGNORE"
 	}
 	if res, err = t.Q.ExecContext(ctx,
 		verb+` INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES (?,?,?,?)`,
@@ -203,4 +217,67 @@ func (t Tx) HoldsLease(ctx context.Context, scope, threadID, owner string) (bool
 func (t Tx) ReleaseLease(ctx context.Context, scope, threadID, owner string) error {
 	_, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_leases WHERE scope=? AND thread_id=? AND owner=?`, scope, threadID, owner)
 	return err
+}
+
+func (t Tx) KVPut(ctx context.Context, r *store.KVRecord) error {
+	q := `INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms) VALUES (?,?,?,?,?,?,?,?)
+		ON CONFLICT (scope, namespace, item_key) DO UPDATE SET value=excluded.value, index_text=excluded.index_text, vector=excluded.vector, updated_ms=excluded.updated_ms`
+	if t.MySQL {
+		q = `INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms) VALUES (?,?,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE value=VALUES(value), index_text=VALUES(index_text), vector=VALUES(vector), updated_ms=VALUES(updated_ms)`
+	}
+	_, err := t.Q.ExecContext(ctx, q, r.Scope, r.Namespace, r.Key, string(r.Value), r.IndexText, string(r.Vector),
+		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli())
+	return err
+}
+
+const kvCols = `namespace, item_key, value, index_text, vector, created_ms, updated_ms`
+
+// ScanKV reads one kernel_store row (columns kvCols) into r.
+func ScanKV(scan func(...any) error, r *store.KVRecord) error {
+	var value, vec string
+	var created, updated int64
+	if err := scan(&r.Namespace, &r.Key, &value, &r.IndexText, &vec, &created, &updated); err != nil {
+		return err
+	}
+	r.Value, r.Vector = json.RawMessage(value), json.RawMessage(vec)
+	r.CreatedAt, r.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
+	return nil
+}
+
+func (t Tx) KVGet(ctx context.Context, scope, namespace, key string) (store.KVRecord, error) {
+	r := store.KVRecord{Scope: scope}
+	err := ScanKV(t.Q.QueryRowContext(ctx, `SELECT `+kvCols+` FROM kernel_store WHERE scope=? AND namespace=? AND item_key=?`,
+		scope, namespace, key).Scan, &r)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, schema.Errorf(schema.CodeNotFound, "kernel store item not found")
+	}
+	return r, err
+}
+
+func (t Tx) KVDelete(ctx context.Context, scope, namespace, key string) error {
+	_, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_store WHERE scope=? AND namespace=? AND item_key=?`, scope, namespace, key)
+	return err
+}
+
+func (t Tx) KVList(ctx context.Context, scope, prefix string) ([]store.KVRecord, error) {
+	q, args := `SELECT `+kvCols+` FROM kernel_store WHERE scope=?`, []any{scope}
+	if prefix != "" {
+		q += ` AND (namespace=? OR substr(namespace, 1, ?)=?)`
+		args = append(args, prefix, len([]rune(prefix))+1, prefix+"/")
+	}
+	rows, err := t.Q.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.KVRecord
+	for rows.Next() {
+		r := store.KVRecord{Scope: scope}
+		if err := ScanKV(rows.Scan, &r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }

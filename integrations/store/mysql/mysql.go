@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,8 +35,8 @@ import (
 )
 
 // SchemaVersion is the current store schema version (equivalent to the
-// SQLite adapter's v11 / Postgres v9).
-const SchemaVersion = 6
+// SQLite adapter's v12 / Postgres v10).
+const SchemaVersion = 7
 
 const tableOpts = ` ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`
 
@@ -249,8 +250,9 @@ var schemaDDL = append([]string{
     PRIMARY KEY (scope, run_id, step_key),
     UNIQUE KEY graph_steps_seq (scope, run_id, seq)
 )` + tableOpts,
-}, append(kernelsql.DDL(id, "LONGTEXT", tableOpts), // v5: kernel threads
-	kernelsql.LeaseDDL(id, tableOpts)...)...) // v6: kernel thread leases
+}, slices.Concat(kernelsql.DDL(id, "LONGTEXT", tableOpts), // v5: kernel threads
+	kernelsql.LeaseDDL(id, tableOpts),              // v6: kernel thread leases
+	kernelsql.KVDDL(id, "LONGTEXT", tableOpts))...) // v7: kernel long-term store
 
 // Store is a MySQL-backed store.Store.
 type Store struct {
@@ -517,7 +519,7 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
 
-func (t *sqlTx) Kernel() store.KernelTx { return kernelsql.Tx{Q: t.q, InsertIgnore: "INSERT IGNORE"} }
+func (t *sqlTx) Kernel() store.KernelTx { return kernelsql.Tx{Q: t.q, MySQL: true} }
 
 // --- blob refs ------------------------------------------------------------
 

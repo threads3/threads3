@@ -15,6 +15,9 @@ import (
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/checkpointtest"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/kernel/kvstore"
+	"github.com/threads3/framework/kernel/kvstore/kvstoretest"
+	"github.com/threads3/framework/kernel/kvstore/storekv"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -43,6 +46,32 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Kernel", func(t *testing.T) { checkpointtest.Run(t, storesaver.New(f(t), "s1")) })
 	t.Run("KernelCommitHooks", func(t *testing.T) { testKernelCommitHooks(t, f(t)) })
 	t.Run("KernelLeases", func(t *testing.T) { testKernelLeases(t, f(t)) })
+	t.Run("KernelStore", func(t *testing.T) {
+		kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index) kvstore.Store { return storekv.New(f(t), "s1", index) })
+	})
+	t.Run("KernelStoreScopes", func(t *testing.T) { testKernelStoreScopes(t, f(t)) })
+}
+
+// testKernelStoreScopes: scopes never see each other's items, and prefix
+// matching is by whole labels even when labels look like SQL patterns.
+func testKernelStoreScopes(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	a, b := storekv.New(s, "a", nil), storekv.New(s, "b", nil)
+	for _, ns := range [][]string{{"u_1", "x%"}, {"u_1"}, {"u_12"}, {"uX1"}} {
+		if err := a.Put(ctx, ns, "k", map[string]any{"v": 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, _ := b.Search(ctx, kvstore.Query{}); len(got) != 0 {
+		t.Fatalf("scope b sees %d items", len(got))
+	}
+	got, err := a.Search(ctx, kvstore.Query{Prefix: []string{"u_1"}})
+	if err != nil || len(got) != 2 {
+		t.Fatalf("prefix u_1: %d %v", len(got), err)
+	}
+	if got, _ = a.Search(ctx, kvstore.Query{Prefix: []string{"u_1", "x%"}}); len(got) != 1 {
+		t.Fatalf("prefix u_1/x%%: %d", len(got))
+	}
 }
 
 // testKernelLeases: one owner per thread and scope; renewals by the owner,

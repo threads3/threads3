@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/threads3/framework/internal/kernelsql"
 	"github.com/threads3/framework/store"
 )
 
@@ -124,4 +125,51 @@ func (t kernelTx) HoldsLease(ctx context.Context, scope, threadID, owner string)
 func (t kernelTx) ReleaseLease(ctx context.Context, scope, threadID, owner string) error {
 	_, err := t.q.Exec(ctx, `DELETE FROM kernel_leases WHERE scope=$1 AND thread_id=$2 AND owner=$3`, scope, threadID, owner)
 	return err
+}
+
+func (t kernelTx) KVPut(ctx context.Context, r *store.KVRecord) error {
+	_, err := t.q.Exec(ctx,
+		`INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		 ON CONFLICT (scope, namespace, item_key) DO UPDATE SET value=EXCLUDED.value, index_text=EXCLUDED.index_text, vector=EXCLUDED.vector, updated_ms=EXCLUDED.updated_ms`,
+		r.Scope, r.Namespace, r.Key, string(r.Value), r.IndexText, string(r.Vector), r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli())
+	return err
+}
+
+const kvCols = `namespace, item_key, value, index_text, vector, created_ms, updated_ms`
+
+func (t kernelTx) KVGet(ctx context.Context, scope, namespace, key string) (store.KVRecord, error) {
+	r := store.KVRecord{Scope: scope}
+	err := kernelsql.ScanKV(t.q.QueryRow(ctx, `SELECT `+kvCols+` FROM kernel_store WHERE scope=$1 AND namespace=$2 AND item_key=$3`,
+		scope, namespace, key).Scan, &r)
+	if err != nil {
+		return r, mapErr(err, "kernel store item")
+	}
+	return r, nil
+}
+
+func (t kernelTx) KVDelete(ctx context.Context, scope, namespace, key string) error {
+	_, err := t.q.Exec(ctx, `DELETE FROM kernel_store WHERE scope=$1 AND namespace=$2 AND item_key=$3`, scope, namespace, key)
+	return err
+}
+
+func (t kernelTx) KVList(ctx context.Context, scope, prefix string) ([]store.KVRecord, error) {
+	q, args := `SELECT `+kvCols+` FROM kernel_store WHERE scope=$1`, []any{scope}
+	if prefix != "" {
+		q += ` AND (namespace=$2 OR substr(namespace, 1, $3)=$4)`
+		args = append(args, prefix, len([]rune(prefix))+1, prefix+"/")
+	}
+	rows, err := t.q.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []store.KVRecord
+	for rows.Next() {
+		r := store.KVRecord{Scope: scope}
+		if err := kernelsql.ScanKV(rows.Scan, &r); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
