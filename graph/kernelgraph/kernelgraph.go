@@ -59,9 +59,10 @@ type Hooks struct {
 	// error fails the run without OnError routing.
 	BeforeNode func(ctx context.Context, s StepInfo, n graph.Node, state map[string]json.RawMessage) error
 	// AfterNode runs once the node finished: out and the folded state on
-	// success, err on failure (then route is the OnError target, "" when
-	// unrouted). Pauses (interrupts) do not reach it.
-	AfterNode func(ctx context.Context, s StepInfo, n graph.Node, out json.RawMessage, state map[string]json.RawMessage, err error, route string) error
+	// success, err on failure; next is where the run goes (the first
+	// matching edge, or the OnError target; "" = END, also for an
+	// unrouted failure). Pauses (interrupts) do not reach it.
+	AfterNode func(ctx context.Context, s StepInfo, n graph.Node, out json.RawMessage, state map[string]json.RawMessage, err error, next string) error
 }
 
 type branchKey struct{}
@@ -111,6 +112,10 @@ type Options struct {
 	Cache Cache
 	// Hooks observe node executions (root and nested).
 	Hooks Hooks
+	// ExecAll hands every node kind to Exec as is (no retry, timeout,
+	// cache or nested threads here): the host executes nodes whole and the
+	// workflow only routes, folds and counts visits (the engine driver).
+	ExecAll bool
 	// Validate, when set, checks the graph with graph.Validate against
 	// this registry first (its Funcs default to Options.Funcs).
 	Validate *graph.Registry
@@ -128,6 +133,8 @@ type Workflow struct {
 var (
 	state  = kernel.NewChannel[map[string]json.RawMessage]("graph_state")
 	visits = kernel.NewChannel[map[string]int]("graph_visits")
+	// entry is the first node of a run started with RunAt ("" = Start)
+	entry = kernel.NewChannel[string]("graph_entry")
 )
 
 // Compile turns g into a kernel workflow.
@@ -148,9 +155,20 @@ func Compile(g graph.Graph, opt Options) (*Workflow, error) {
 		return nil, fmt.Errorf("kernelgraph: start node %q not defined", g.Start)
 	}
 	w := &Workflow{g: g, opt: opt, kids: map[string]*Workflow{}}
-	kg := kernel.New(state, visits).AddEdge(kernel.START, g.Start)
+	targets := []string{kname(g.Start)}
 	for name := range g.Nodes {
-		kg.AddNode(name, w.node(name))
+		if name != g.Start {
+			targets = append(targets, kname(name))
+		}
+	}
+	kg := kernel.New(state, visits, entry).AddConditionalEdges(kernel.START, func(s kernel.State) string {
+		if e := entry.Get(s); e != "" {
+			return kname(e)
+		}
+		return kname(g.Start)
+	}, targets...)
+	for name := range g.Nodes {
+		kg.AddNode(kname(name), w.node(name))
 	}
 	r, err := kg.Compile(kernel.WithCheckpointer(opt.Checkpointer), kernel.WithRecursionLimit(10_000))
 	if err != nil {
@@ -186,12 +204,24 @@ type Pause struct {
 // graph's InitState.
 func (w *Workflow) Run(ctx context.Context, thread, input string) (*Result, error) {
 	in, _ := json.Marshal(input)
-	return w.invoke(ctx, thread, kernel.Values(state.Set(w.initial(in)), visits.Set(map[string]int{})))
+	return w.invoke(ctx, thread, kernel.Values(state.Set(w.initial(in)), visits.Set(map[string]int{}), entry.Set("")))
 }
 
 // RunState starts thread from an explicit state (nested graphs, tests).
 func (w *Workflow) RunState(ctx context.Context, thread string, st map[string]json.RawMessage) (*Result, error) {
-	return w.invoke(ctx, thread, kernel.Values(state.Set(st), visits.Set(map[string]int{})))
+	return w.invoke(ctx, thread, kernel.Values(state.Set(st), visits.Set(map[string]int{}), entry.Set("")))
+}
+
+// RunAt starts thread at node start with a given state and visit counts
+// (resuming a run whose progress lives elsewhere, e.g. a forked one).
+func (w *Workflow) RunAt(ctx context.Context, thread string, st map[string]json.RawMessage, start string, vs map[string]int) (*Result, error) {
+	if _, ok := w.g.Nodes[start]; !ok {
+		return nil, fmt.Errorf("kernelgraph: RunAt unknown node %q", start)
+	}
+	if vs == nil {
+		vs = map[string]int{}
+	}
+	return w.invoke(ctx, thread, kernel.Values(state.Set(st), visits.Set(vs), entry.Set(start)))
 }
 
 // Resume answers pending interrupts by ID with raw JSON node outputs (for
@@ -299,9 +329,12 @@ func (w *Workflow) node(name string) kernel.Node {
 				return nil, err
 			}
 		}
-		after := func(out json.RawMessage, err error, route string) error {
+		after := func(out json.RawMessage, err error, next string) error {
+			if next == graph.END {
+				next = ""
+			}
 			if h := w.opt.Hooks.AfterNode; h != nil {
-				return h(ctx, info, n, out, st, err, route)
+				return h(ctx, info, n, out, st, err, next)
 			}
 			return nil
 		}
@@ -324,13 +357,16 @@ func (w *Workflow) node(name string) kernel.Node {
 				}
 				return nil, err
 			}
-			code := "failed"
+			code, msg := "failed", err.Error()
 			var ne *NodeError
 			if errors.As(err, &ne) {
 				code = ne.Code
+				if ne.Err != nil {
+					msg = ne.Err.Error()
+				}
 			}
 			if n.OnError.Key != "" {
-				st[n.OnError.Key], _ = json.Marshal(map[string]string{"node": name, "code": code, "message": err.Error()})
+				st[n.OnError.Key], _ = json.Marshal(map[string]string{"node": name, "code": code, "message": msg})
 			}
 			if herr := after(nil, err, n.OnError.To); herr != nil {
 				return nil, herr
@@ -344,16 +380,23 @@ func (w *Workflow) node(name string) kernel.Node {
 				break
 			}
 		}
-		if herr := after(out, nil, ""); herr != nil {
+		if herr := after(out, nil, next); herr != nil {
 			return nil, herr
 		}
 		return goTo(next, st, vs), nil
 	}
 }
 
+// kname is a graph node's kernel node name: graph names may use any
+// spelling (the platform compiles internal "__…" nodes), kernel names may
+// not start with "__".
+func kname(node string) string { return "n:" + node }
+
 func goTo(to string, st map[string]json.RawMessage, vs map[string]int) *kernel.Command {
 	if to == graph.END || to == "" {
 		to = kernel.END
+	} else {
+		to = kname(to)
 	}
 	return kernel.Goto(to, state.Set(st), visits.Set(vs))
 }
@@ -398,6 +441,12 @@ func fold(g graph.Graph, n graph.Node, st map[string]json.RawMessage, out json.R
 
 // exec runs one node (leaf kinds with retry and timeout).
 func (w *Workflow) exec(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
+	if w.opt.ExecAll {
+		if w.opt.Exec == nil {
+			return nil, fmt.Errorf("kernelgraph: ExecAll without an Executor")
+		}
+		return w.opt.Exec.Execute(ctx, w.g, name, n, copyState(st))
+	}
 	switch n.Kind {
 	case graph.KindInterrupt:
 		prompt := n.Prompt

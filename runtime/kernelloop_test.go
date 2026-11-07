@@ -56,6 +56,9 @@ func TestKernelLoopDrivesRuns(t *testing.T) {
 
 // Workflow (graph) runs go through the kernel graph loop too.
 func TestKernelLoopDrivesGraphRuns(t *testing.T) {
+	if os.Getenv("THREADS3_KERNEL_WORKFLOWS") == "1" {
+		t.Skip("graph runs use the kernel workflow driver, not the wrapped loop")
+	}
 	g := graph.New("seq2", "1").State("input", "").State("a", "").State("b", "").
 		Compute("n1", "one", "a", graph.Edge{To: "n2"}).
 		Compute("n2", "two", "b").
@@ -74,5 +77,42 @@ func TestKernelLoopDrivesGraphRuns(t *testing.T) {
 	}
 	if e.KernelGraphSteps() < 3 {
 		t.Fatalf("graph kernel steps = %d", e.KernelGraphSteps())
+	}
+}
+
+// With KernelWorkflows a graph run executes as a kernel workflow whose
+// thread is checkpointed in the engine store, and the engine's records
+// (steps, state, result) are written as before.
+func TestKernelWorkflowsDriveGraphRuns(t *testing.T) {
+	g := graph.New("wf", "1").State("input", "").State("a", "").State("b", "").
+		Compute("n1", "one", "a", graph.Edge{To: "n2"}).
+		Compute("n2", "two", "b").
+		StartFrom("n1").OutputKey("b").Build()
+	st := testStore(t)
+	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": fake.New(fake.Config{})}, Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
+		Graphs: map[string]graph.Graph{"wf": g},
+		Funcs:  map[string]graph.Func{"one": setFn("1"), "two": setFn("2")}, KernelWorkflows: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref := submitGraph(t, e, graphDef("wf"), "hi")
+	rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	if rec.Result != "2" {
+		t.Fatalf("result = %q", rec.Result)
+	}
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if len(v.Graph.Steps) != 2 || v.Graph.Steps[0].StepKey != "n1#1" || string(v.Graph.State["a"]) != `"1"` || len(v.Graph.Steps[1].State) == 0 {
+		t.Fatalf("engine records: steps=%+v state=%v", v.Graph.Steps, v.Graph.State)
+	}
+	var n int
+	st.Transact(context.Background(), func(tx store.Tx) error {
+		cps, err := tx.Kernel().ListCheckpoints(context.Background(), "kernel-workflows", rec.Scope+"/"+ref.RunID, 0)
+		n = len(cps)
+		return err
+	})
+	if n < 3 {
+		t.Fatalf("kernel checkpoints in the store = %d", n)
 	}
 }

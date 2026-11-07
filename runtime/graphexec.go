@@ -22,6 +22,10 @@ import (
 // checkpoint. Graph runs share the engine's events, approvals, budgets,
 // cancellation and crash recovery with agent turns.
 func (e *Engine) graphWorker(ctx context.Context, scope, runID string) {
+	if e.cfg.KernelWorkflows {
+		e.kernelWorkflowWorker(ctx, scope, runID)
+		return
+	}
 	if e.graphLoop != nil {
 		e.kernelGraphWorker(ctx, scope, runID)
 		return
