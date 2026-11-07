@@ -259,3 +259,47 @@ func ToolEmulator(m model.Model, tools ...string) agentkit.Middleware {
 }
 
 func isPause(err error) bool { return kernel.IsInterrupt(err) }
+
+// ——— ModelCallLimit ———
+
+// ModelCallLimitConfig caps model calls per thread and per run (0 = no
+// cap); Message is the answer once a cap is reached.
+type ModelCallLimitConfig struct {
+	Thread, Run int
+	Message     string
+}
+
+// ModelCallLimit ends the run with Message instead of calling the model
+// once a cap is reached (LangChain's ModelCallLimitMiddleware, exit "end").
+// Calls are counted as the assistant replies in the thread, so the count
+// survives recovery without a counter.
+func ModelCallLimit(cfg ModelCallLimitConfig) agentkit.Middleware {
+	return agentkit.BeforeModel("model_call_limit", func(_ context.Context, c *agentkit.Context) error {
+		msgs := c.Messages()
+		thread, run := 0, 0
+		from := runStart(msgs)
+		for i, m := range msgs {
+			if m.Role == schema.RoleAssistant {
+				thread++
+				if i >= from {
+					run++
+				}
+			}
+		}
+		if (cfg.Thread <= 0 || thread < cfg.Thread) && (cfg.Run <= 0 || run < cfg.Run) {
+			return nil
+		}
+		msg := cfg.Message
+		if msg == "" {
+			msg = "Stopped: the model call limit was reached."
+		}
+		id := "model-call-limit"
+		if len(msgs) > 0 {
+			id += "-" + msgs[len(msgs)-1].ID
+		}
+		m := schema.Message{ID: id, Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: msg}}}
+		c.Write(agentkit.Messages.Set([]schema.Message{m}))
+		c.JumpTo(agentkit.JumpEnd)
+		return nil
+	})
+}

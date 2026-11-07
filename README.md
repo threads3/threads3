@@ -97,7 +97,22 @@ results := a.Batch(ctx, inputs, 4) // concurrent, in input order
 | `WrapModelCall` / `WrapToolCall` | Wraps the call, nested: retry, fallback, approval, caching |
 | `Tools()`, `SystemPrompt(state)`, `Channels()` | Capability units: tools, prompt sections, state schema |
 
-Tools can read the agent state with `agentkit.ToolState(ctx)`, write channels with `agentkit.ToolWrites(ctx, ...)`, and end the loop with `agentkit.ToolEnd(ctx)`. A whole governance chain built for the engine runtime (built-in policies, external HTTP middleware, permission tiers) runs on agentkit unchanged through `runtime.AsAgentkit(chain, opts)`.
+Tools can read the agent state with `agentkit.ToolState(ctx)`, write channels with `agentkit.ToolWrites(ctx, ...)`, and end the loop with `agentkit.ToolEnd(ctx)`. Hooks, wrappers and tools also get a `Runtime`: the invocation's context (`a.Invoke(ctx, thread, in, agentkit.WithContext(user))`), the long-term store (`agentkit.WithStore`) and the agent's identity (`agentkit.RuntimeOf(ctx)`).
+
+Prebuilt middleware lives in `agentkit/prebuilt`, named after LangChain's built-ins:
+
+| LangChain | agentkit |
+|---|---|
+| ToolCallLimit, ModelCallLimit | `prebuilt.ToolCallLimit`, `prebuilt.ModelCallLimit` (also `agentkit.ModelCallLimit`) |
+| ToolRetry, ModelRetry, ModelFallback | `prebuilt.ToolRetry`, `agentkit.ModelRetry`, `agentkit.ModelFallback` |
+| Tool error handling, ModelRefusal | `prebuilt.ToolError`, `prebuilt.ModelRefusal` |
+| Summarization, ContextEditing | `prebuilt.Summarization` (request-only, stored fold), `prebuilt.ContextEditing`, `prebuilt.TruncateArgs`, `prebuilt.CompactTool` |
+| LLMToolSelector, tool search | `prebuilt.LLMToolSelector`, `prebuilt.ToolSearch` |
+| PII, Rubric, LLMToolEmulator | `prebuilt.PII`, `prebuilt.Rubric`, `prebuilt.ToolEmulator` |
+| HumanInTheLoop, prompt caching | `agentkit.HumanInTheLoop`, `prebuilt.PromptCaching` |
+| — | `prebuilt.ReplyRedact`, `prebuilt.ReplyCheck`, `prebuilt.KeywordReply`, `prebuilt.RunNotify`, `prebuilt.UnsupportedContent` |
+
+Untrusted middleware (a tenant's, a third party's) runs under `agentkit.Restrict(perms, mw)`: without the permission, ending the run, editing the reply, routing the model, answering a tool call and similar effects are undone and noted. `agentkit/mwtest` checks that a middleware behaves the same when a thread is recovered or resumed. A declarative `govern.Config` builds the same catalog with `cfg.BuildAgentkit(env)`.
 
 ## Layer 1 — `kernel`: durable state graphs
 
