@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -93,7 +94,15 @@ func TestSameResultAsTheEngine(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wf := compile(t, g, kernelgraph.Options{Funcs: funcs, Graphs: func(n string) (graph.Graph, bool) { g, ok := all[n]; return g, ok }})
+			var mu sync.Mutex
+			keys := map[string]bool{}
+			wf := compile(t, g, kernelgraph.Options{Funcs: funcs, Graphs: func(n string) (graph.Graph, bool) { g, ok := all[n]; return g, ok },
+				Hooks: kernelgraph.Hooks{AfterNode: func(_ context.Context, s kernelgraph.StepInfo, _ graph.Node, _ json.RawMessage, _ map[string]json.RawMessage, _ error, _ string) error {
+					mu.Lock()
+					defer mu.Unlock()
+					keys[s.Key] = true
+					return nil
+				}}})
 			res, err := wf.Run(ctx, "t-"+name, "hello")
 			if err != nil {
 				t.Fatal(err)
@@ -108,6 +117,15 @@ func TestSameResultAsTheEngine(t *testing.T) {
 				if !jsonEqual(ev, res.State[k]) {
 					t.Errorf("state %s: engine %s, kernel %s", k, ev, res.State[k])
 				}
+			}
+			// the hooks see exactly the engine's step log keys
+			for _, st := range v.Graph.Steps {
+				if !keys[st.StepKey] {
+					t.Errorf("engine step %s not seen by the hooks (hooks saw %v)", st.StepKey, keys)
+				}
+			}
+			if len(keys) != len(v.Graph.Steps) {
+				t.Errorf("hooks saw %d steps, engine logged %d", len(keys), len(v.Graph.Steps))
 			}
 			if _, ok := v.Graph.State["e"]; ok != (res.State["e"] != nil) {
 				t.Errorf("on_error key: engine %v, kernel %v", ok, res.State["e"] != nil)
