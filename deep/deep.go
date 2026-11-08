@@ -243,18 +243,64 @@ func Open(modelSpec string, opts ...Option) (*Agent, error) {
 	return New(m, opts...)
 }
 
+// Harness is a deep agent's harness without the agent: its middleware
+// stack (todo list, filesystem, sub-agents, summarization, skills,
+// memory, ...) plus the configured tools and system prompt. Hosts that run
+// their own agent loop (the engine: runtime.Config.DefinitionAgentMiddleware)
+// use it to serve deep agents; New builds an agentkit agent on it.
+type Harness struct {
+	Middleware []agentkit.Middleware
+	Tools      []tool.Tool
+	System     string
+	Name       string
+	closer     interface{ Close() error }
+}
+
+// Close releases the harness' thread store (sub-agent threads).
+func (h *Harness) Close() error {
+	if h == nil || h.closer == nil {
+		return nil
+	}
+	return h.closer.Close()
+}
+
 // New builds a deep agent around m.
 func New(m model.Model, opts ...Option) (*Agent, error) {
+	cfg, h, saver, err := buildHarness(m, opts...)
+	if err != nil {
+		return nil, err
+	}
+	out := &Agent{closer: h.closer}
+	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
+		agentkit.WithMiddleware(h.Middleware...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv)}, cfg.extra...)
+	a, err := agentkit.New(m, aopts...)
+	if err != nil {
+		out.Close()
+		return nil, err
+	}
+	out.Agent = a
+	return out, nil
+}
+
+// NewHarness builds the harness of a deep agent around m (see Harness).
+// Sub-agents run on the configured thread store (WithCheckpointer /
+// InMemory / the default SQLite file); Close releases it.
+func NewHarness(m model.Model, opts ...Option) (*Harness, error) {
+	_, h, _, err := buildHarness(m, opts...)
+	return h, err
+}
+
+func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.Saver, error) {
 	if m == nil {
-		return nil, errors.New("deep: nil model")
+		return config{}, nil, nil, errors.New("deep: nil model")
 	}
 	cfg := config{name: "deep-agent", backend: StateBackend(), stateDir: ".threads3"}
 	for _, o := range opts {
 		if err := o(&cfg); err != nil {
-			return nil, err
+			return cfg, nil, nil, err
 		}
 	}
-	out := &Agent{}
+	out := &Harness{Name: cfg.name, System: cfg.system, Tools: slices.Clone(cfg.tools)}
 	saver := cfg.saver
 	switch {
 	case saver != nil:
@@ -263,7 +309,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	default:
 		s, err := sqlite.Open(filepath.Join(cfg.stateDir, "deep.db"))
 		if err != nil {
-			return nil, fmt.Errorf("deep: open thread store: %w", err)
+			return cfg, nil, nil, fmt.Errorf("deep: open thread store: %w", err)
 		}
 		saver, out.closer = s, s
 	}
@@ -294,12 +340,12 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	for _, s := range specs {
 		if s.Name == "" || subs.agents[s.Name] != nil {
 			out.Close()
-			return nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
+			return cfg, nil, nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
 		}
 		sa, err := build(s)
 		if err != nil {
 			out.Close()
-			return nil, fmt.Errorf("deep: sub-agent %s: %w", s.Name, err)
+			return cfg, nil, nil, fmt.Errorf("deep: sub-agent %s: %w", s.Name, err)
 		}
 		subs.agents[s.Name] = sa
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
@@ -308,12 +354,12 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	for _, s := range cfg.async {
 		if s.Name == "" || async.agents[s.Name] != nil {
 			out.Close()
-			return nil, fmt.Errorf("deep: async sub-agent %q is unnamed or defined twice", s.Name)
+			return cfg, nil, nil, fmt.Errorf("deep: async sub-agent %q is unnamed or defined twice", s.Name)
 		}
 		sa, err := build(s)
 		if err != nil {
 			out.Close()
-			return nil, fmt.Errorf("deep: async sub-agent %s: %w", s.Name, err)
+			return cfg, nil, nil, fmt.Errorf("deep: async sub-agent %s: %w", s.Name, err)
 		}
 		async.agents[s.Name] = sa
 		async.descs = append(async.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
@@ -354,15 +400,8 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	tail = append(tail, prebuilt.ModelRefusal(true))
 	stack = mergeByName(stack, tail)
 
-	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
-		agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv)}, cfg.extra...)
-	a, err := agentkit.New(m, aopts...)
-	if err != nil {
-		out.Close()
-		return nil, err
-	}
-	out.Agent = a
-	return out, nil
+	out.Middleware = stack
+	return cfg, out, saver, nil
 }
 
 // fsBackend is the file backend of the agent's filesystem.

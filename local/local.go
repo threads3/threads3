@@ -6,9 +6,12 @@ package local
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/otel"
+	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -380,7 +383,25 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		mem = &memory.Semantic{Store: mem, Embed: cfg.MemoryEmbed}
 	}
 	rcfg.Memory = mem
+	// deep agents (definitions with deep.ExtDeep) run with the deep
+	// harness; sub-agent threads live in the same store
+	var eng *runtime.Engine
+	deepHost := &deep.EngineHost{Saver: storesaver.New(st, "deep-subagents"), Models: func(n string) (model.Model, error) {
+		if eng == nil {
+			return nil, errors.New("local: engine not open")
+		}
+		return eng.ResolveModel(n)
+	}}
+	hostMW := cfg.DefinitionAgentMiddleware
+	rcfg.DefinitionAgentMiddleware = func(def agent.Definition) []agentkit.Middleware {
+		out := deepHost.Middleware(def)
+		if hostMW != nil {
+			out = append(out, hostMW(def)...)
+		}
+		return out
+	}
 	e, err := runtime.New(ctx, rcfg)
+	eng = e
 	if err != nil {
 		closeMCP()
 		st.Close()
