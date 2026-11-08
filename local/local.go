@@ -123,6 +123,9 @@ type Config struct {
 	// DefinitionHooks resolves a per-definition hook runner (see
 	// runtime.Config.DefinitionHooks).
 	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) runtime.HookRunner
+	// RemoteSubAgents are remote async sub-agents deep definitions may
+	// name (deep.EngineSpec.Remote).
+	RemoteSubAgents map[string]deep.RemoteSubAgent
 	// AgentMiddleware / DefinitionAgentMiddleware: see runtime.Config.
 	AgentMiddleware           []agentkit.Middleware
 	DefinitionAgentMiddleware func(def agent.Definition) []agentkit.Middleware
@@ -391,7 +394,14 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			return nil, errors.New("local: engine not open")
 		}
 		return eng.ResolveModel(n)
-	}}
+	}, Wake: func(ctx context.Context, def agent.Definition, taskID string) {
+		// a remote background task finished: the agent takes a turn on its
+		// task (queued after an active run)
+		if eng != nil {
+			_, _ = eng.Submit(ctx, runtime.SubmitRequest{TaskID: taskID, Definition: def, Multitask: runtime.MultitaskEnqueue,
+				Input: runtime.TextInput("[background task update: see the notification]")})
+		}
+	}, Remote: cfg.RemoteSubAgents}
 	hostMW := cfg.DefinitionAgentMiddleware
 	rcfg.DefinitionAgentMiddleware = func(def agent.Definition) []agentkit.Middleware {
 		out := deepHost.Middleware(def)

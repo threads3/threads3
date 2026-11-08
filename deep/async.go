@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
@@ -67,6 +68,15 @@ type RemoteSubAgent struct {
 	Agent       RemoteAgent
 }
 
+// WithWake is called when a remote task finishes while the supervisor
+// may be idle (Deep Agents wakes the supervisor): the host starts a new
+// turn on taskID (tool.Call.TaskID of the start call; on the engine, the
+// engine task), whose first model call carries the notification. Remote
+// tasks are watched every poll interval (default 2s) for it.
+func WithWake(wake func(ctx context.Context, taskID string), poll time.Duration) Option {
+	return func(c *config) error { c.wake, c.wakePoll = wake, poll; return nil }
+}
+
 // WithRemoteSubAgents adds async sub-agents that run in other services:
 // start / check / update / cancel / list work as for local ones, and
 // finished tasks are reported on the supervisor's next turn.
@@ -83,11 +93,14 @@ type job struct {
 }
 
 type asyncSubAgents struct {
-	agents map[string]*agentkit.Agent
-	remote map[string]RemoteAgent
-	descs  []string
-	mu     sync.Mutex
-	jobs   map[string]*job // task id = child thread
+	agents   map[string]*agentkit.Agent
+	remote   map[string]RemoteAgent
+	wake     func(ctx context.Context, taskID string)
+	wakePoll time.Duration
+	watching map[string]bool
+	descs    []string
+	mu       sync.Mutex
+	jobs     map[string]*job // task id = child thread
 }
 
 func newAsyncSubAgents() *asyncSubAgents {
@@ -240,6 +253,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 							return tool.TextResult("could not start the remote task: "+err.Error(), true), nil
 						}
 						setRemote(ctx, id, rid)
+						s.watch(ctx, ra, rid, c.TaskID)
 					}
 				} else if _, err := s.agents[in.SubagentType].State(ctx, id); errors.Is(err, kernel.ErrNoThread) {
 					s.mu.Lock()
@@ -267,7 +281,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 			}),
 		tool.Typed(tool.Spec{Name: "update_async_task", Version: "1", Effect: tool.EffectExternalWrite,
 			Description: "Send new instructions to a background task; its current run stops and it continues with its history plus the message."},
-			func(ctx context.Context, _ tool.Call, in updateIn) (tool.Result, error) {
+			func(ctx context.Context, c tool.Call, in updateIn) (tool.Result, error) {
 				agent, ok := lookup(ctx, in.TaskID)
 				if !ok {
 					return tool.TextResult("unknown task "+in.TaskID, true), nil
@@ -278,6 +292,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 						return tool.TextResult("could not update the remote task: "+err.Error(), true), nil
 					}
 					setRemote(ctx, in.TaskID, rid)
+					s.watch(ctx, ra, rid, c.TaskID)
 					// a new round: report it when it finishes
 					agentkit.ToolWrites(ctx, asyncNotified.Set([]string{"-" + in.TaskID}))
 				} else {
@@ -339,6 +354,41 @@ func reported(notified []string, id string) bool {
 		}
 	}
 	return last >= 0 && reset < last
+}
+
+// watch polls a remote task until it ends, then wakes the supervisor's
+// task (WithWake).
+func (s *asyncSubAgents) watch(ctx context.Context, ra RemoteAgent, rid, taskID string) {
+	if s.wake == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.watching == nil {
+		s.watching = map[string]bool{}
+	}
+	if s.watching[rid] {
+		s.mu.Unlock()
+		return
+	}
+	s.watching[rid] = true
+	s.mu.Unlock()
+	poll := s.wakePoll
+	if poll <= 0 {
+		poll = 2 * time.Second
+	}
+	wctx := context.WithoutCancel(ctx)
+	go func() {
+		defer func() { s.mu.Lock(); delete(s.watching, rid); s.mu.Unlock() }()
+		t := time.NewTicker(poll)
+		defer t.Stop()
+		for range t.C {
+			status, _, err := ra.Status(wctx, rid)
+			if err == nil && status != TaskRunning {
+				s.wake(wctx, taskID)
+				return
+			}
+		}
+	}()
 }
 
 func closed() chan struct{} {
