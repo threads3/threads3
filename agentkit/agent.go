@@ -603,10 +603,25 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 	call := &ToolCall{ID: u.ID, Name: u.Name, Input: u.Input, Tool: a.byName[u.Name], State: s, Runtime: rt}
 	tc := &toolCtx{state: s}
 	ctx = context.WithValue(ctx, toolCtxKey{}, tc)
-	handler := a.execTool
-	for _, w := range reversed(a.wrapTool) {
-		next := handler
-		handler = func(ctx context.Context, c *ToolCall) (tool.Result, error) { return w.WrapToolCall(ctx, c, next) }
+	handler := a.toolHandler()
+	tc.nested = func(ctx context.Context, name string, input json.RawMessage) (tool.Result, error) {
+		tc.mu.Lock()
+		tc.calls++
+		nid := fmt.Sprintf("%s-j%d", u.ID, tc.calls)
+		tc.mu.Unlock()
+		raw, err := kernel.Journal(ctx, "call:"+nid, func() (json.RawMessage, error) {
+			res, err := handler(ctx, &ToolCall{ID: nid, Name: name, Input: input, Tool: a.byName[name], State: s, Runtime: rt})
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(res)
+		})
+		if err != nil {
+			return tool.Result{}, err
+		}
+		var res tool.Result
+		err = json.Unmarshal(raw, &res)
+		return res, err
 	}
 	res, err := handler(ctx, call)
 	if err != nil {
@@ -623,6 +638,16 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 		cmd.Goto = []string{a.exit}
 	}
 	return cmd, nil
+}
+
+// toolHandler is execTool wrapped in the wrap_tool_call chain.
+func (a *Agent) toolHandler() ToolHandler {
+	handler := a.execTool
+	for _, w := range reversed(a.wrapTool) {
+		next := handler
+		handler = func(ctx context.Context, c *ToolCall) (tool.Result, error) { return w.WrapToolCall(ctx, c, next) }
+	}
+	return handler
 }
 
 func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) {

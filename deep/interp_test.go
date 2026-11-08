@@ -21,12 +21,13 @@ func TestInterpreterBridgesToolsAndKeepsState(t *testing.T) {
 			lookups.Add(1)
 			return tool.TextResult(map[string]string{"oslo": "3", "rome": "18"}[in.City], false), nil
 		})
+	var sent atomic.Int32
 	send := tool.Func(tool.Spec{Name: "send_mail", Version: "1", Effect: tool.EffectExternalWrite, Description: "send"},
-		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("sent", false), nil })
+		func(context.Context, tool.Call) (tool.Result, error) { sent.Add(1); return tool.TextResult("sent", false), nil })
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("e1", "eval", `{"code":"const t = await Promise.all(['oslo','rome'].map(c => tools.cityTemp({city: c}))); state.seen = t; console.log('fetched'); return t.map(Number).reduce((a,b)=>a+b)"}`),
 		call("e2", "eval", `{"code":"return state.seen.length"}`),
-		call("e3", "eval", `{"code":"return typeof tools.sendMail"}`),
+		call("e3", "eval", `{"code":"const t = await tools.cityTemp({city: 'oslo'}); const r = await tools.sendMail({}); return t + ' ' + r"}`),
 		text("done"),
 	}})
 	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(lookup, send),
@@ -38,14 +39,23 @@ func TestInterpreterBridgesToolsAndKeepsState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := toolText(res, "e1"); !strings.Contains(got, "fetched") || !strings.Contains(got, "result:\n21") || lookups.Load() != 2 {
+	// e3's send_mail is under approval: the evaluation pauses
+	if len(res.Interrupts) != 1 || sent.Load() != 0 || lookups.Load() != 3 {
+		t.Fatalf("approval pause: interrupts=%d sent=%d lookups=%d", len(res.Interrupts), sent.Load(), lookups.Load())
+	}
+	if res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res)); err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "e1"); !strings.Contains(got, "fetched") || !strings.Contains(got, "result:\n21") {
 		t.Fatalf("e1 = %q lookups=%d", got, lookups.Load())
 	}
 	if got := toolText(res, "e2"); !strings.HasSuffix(got, "result:\n2") {
 		t.Fatalf("state across evals: %q", got)
 	}
-	if got := toolText(res, "e3"); !strings.HasSuffix(got, `"undefined"`) {
-		t.Fatalf("an approval-gated tool was bridged: %q", got)
+	// approved: the script ran again, the finished lookup answered from the
+	// journal (not executed twice), the mail went out once
+	if got := toolText(res, "e3"); !strings.HasSuffix(got, `"3 sent"`) || lookups.Load() != 3 || sent.Load() != 1 {
+		t.Fatalf("e3 = %q lookups=%d sent=%d", got, lookups.Load(), sent.Load())
 	}
 }
 

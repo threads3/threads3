@@ -23,8 +23,10 @@ import (
 type InterpreterConfig struct {
 	// Tools callable from code as tools.<camelName>(args): names, or "*"
 	// for every read-only tool of the agent. Tools that are not read-only
-	// must be named explicitly, and tools under human approval
-	// (WithInterruptOn) are never bridged (calls from code skip approval).
+	// must be named explicitly. Calls from code go through the agent's
+	// wrap_tool_call chain (agentkit.CallTool): a tool under human approval
+	// pauses the evaluation, which runs again once answered (finished
+	// calls answer from the journal, never twice).
 	Tools []string
 	// Timeout per evaluation (default 20s), MemoryMB (default 64),
 	// MaxCalls tool calls per evaluation (default 100).
@@ -100,6 +102,9 @@ func (in *interpreter) Tools() []tool.Tool {
 		Description: "Run JavaScript in a sandboxed interpreter (no filesystem or network); returns console output and the returned value."},
 		func(ctx context.Context, c tool.Call, a evalIn) (tool.Result, error) {
 			out, err := in.eval(ctx, c, a.Code)
+			if kernel.IsInterrupt(err) {
+				return tool.Result{}, err // a nested call waits for approval: the eval call pauses
+			}
 			if err != nil {
 				return tool.TextResult(out+err.Error(), true), nil
 			}
@@ -122,9 +127,13 @@ func (w *capWriter) Write(p []byte) (int, error) {
 }
 
 func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (out string, err error) {
+	var pause error // a nested call's approval interrupt
 	defer func() {
 		if p := recover(); p != nil {
 			out, err = "", errors.New("error: the evaluation was stopped (time or memory limit)")
+		}
+		if pause != nil {
+			out, err = "", pause
 		}
 	}()
 	scratch, err := os.MkdirTemp("", "deep-eval-")
@@ -171,10 +180,24 @@ func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (out 
 			reject(fmt.Errorf("%s: invalid arguments: %v", name, err))
 			return
 		}
-		sub := c
-		sub.CallID, sub.Input = fmt.Sprintf("%s-j%d", c.CallID, n), input
-		sub.IdempotencyKey = c.IdempotencyKey + "/" + sub.CallID
-		res, err := t.Execute(ectx, sub)
+		// through the agent's wrap_tool_call chain (limits, guards,
+		// approvals), journaled: a re-run after an approval answers the
+		// finished calls from the journal
+		res, err := agentkit.CallTool(ectx, name, input)
+		if errors.Is(err, agentkit.ErrOutsideTool) {
+			sub := c
+			sub.CallID, sub.Input = fmt.Sprintf("%s-j%d", c.CallID, n), input
+			sub.IdempotencyKey = c.IdempotencyKey + "/" + sub.CallID
+			res, err = t.Execute(ectx, sub)
+		}
+		if kernel.IsInterrupt(err) {
+			mu.Lock()
+			pause = err
+			mu.Unlock()
+			kill()
+			reject(errors.New("waiting for approval"))
+			return
+		}
 		switch {
 		case err != nil:
 			reject(fmt.Errorf("%s: %v", name, err))
@@ -240,6 +263,9 @@ func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (out 
 	if l := strings.TrimRight(logs.buf.String(), "\n"); l != "" {
 		prefix = "console:\n" + l + "\n\n"
 	}
+	if pause != nil {
+		return "", pause
+	}
 	if ectx.Err() != nil {
 		panic("limit")
 	}
@@ -287,7 +313,7 @@ func newInterpreter(cfg InterpreterConfig, agentTools []tool.Tool, approval func
 	for _, t := range agentTools {
 		sp := t.Spec()
 		named := slices.Contains(cfg.Tools, sp.Name)
-		if sp.Name == "eval" || approval(sp.Name) || (!named && !(all && sp.Effect == tool.EffectReadOnly)) {
+		if sp.Name == "eval" || (!named && !(all && sp.Effect == tool.EffectReadOnly && !approval(sp.Name))) {
 			continue
 		}
 		in.tools[sp.Name] = t
