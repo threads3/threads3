@@ -419,14 +419,23 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		}
 	}
 	if errors.Is(serr, kernel.ErrNoThread) {
-		// a new thread starts from the run's active context in the tables
+		// a new thread starts from the run's active context in the tables;
+		// a context ending in proposed tool calls resumes right after the
+		// model step, so those calls run (or wait) from their records
 		var hist []schema.Message
 		for _, mr := range msgs {
 			if mr.Seq >= run.ContextStartSeq {
 				hist = append(hist, mr.Message)
 			}
 		}
-		in = kernel.Values(agentkit.Messages.Set(hist))
+		if n := len(hist); n > 0 && hist[n-1].Role == schema.RoleAssistant && len(agentkit.PendingToolUses(hist)) > 0 {
+			if _, err := a.Graph().UpdateState(ctx, kernel.Thread(thread), "model", agentkit.Messages.Set(hist)); err != nil {
+				e.failRun(scope, runID, err)
+				return
+			}
+		} else {
+			in = kernel.Values(agentkit.Messages.Set(hist))
+		}
 	}
 	activity := e.now()
 	res, err := a.Invoke(ctx, thread, in, agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID, activity: &activity}))

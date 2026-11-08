@@ -12,6 +12,7 @@ import (
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
 
@@ -58,6 +59,25 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		return next(ctx, c) // unknown: the tool reports it
 	}
 	ar, _ := kernel.ContextAs[agentRun](ctx)
+	// a call the engine already holds (proposed before the loop moved
+	// here, or settled by Decide) continues from its record: approved runs
+	// with the stored arguments, finished or denied answers with its result
+	var rec store.CallRecord
+	if err := g.e.readTx(ctx, func(tx store.Tx) (err error) { rec, err = tx.Calls().Get(ctx, ar.scope, c.ID); return }); err == nil {
+		switch rec.Status {
+		case store.CallPrepared:
+			approved := *c
+			approved.Input = rec.Input
+			return g.post(ctx, ar, c, &approved, next)
+		case store.CallDenied:
+			deniedCalls.Store(c.ID, true)
+			fallthrough
+		case store.CallSucceeded, store.CallFailed:
+			if rec.Result != nil {
+				return *rec.Result, nil
+			}
+		}
+	}
 	spec := c.Tool.Spec()
 	hr := g.e.hooksFor(g.def)
 	var hk hooks.PreOutcome
@@ -111,6 +131,12 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 			call = &edited
 		}
 	}
+	return g.post(ctx, ar, c, call, next)
+}
+
+// post runs the tool and its PostToolUse hooks.
+func (g toolGuard) post(ctx context.Context, ar agentRun, c, call *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+	hr := g.e.hooksFor(g.def)
 	res, err := next(ctx, call)
 	if err != nil || hr == nil {
 		return res, err
