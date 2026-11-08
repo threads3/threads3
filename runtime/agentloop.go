@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/threads3/framework/agentkit"
@@ -28,6 +30,43 @@ import (
 type agentRun struct{ scope, taskID, runID string }
 
 const agentSaverScope = "kernel-agent"
+
+// steerMsgPrefix marks a steered input folded into a thread: message id
+// = prefix + input id (deterministic, so a re-run never adds it twice).
+const steerMsgPrefix = "input-"
+
+// engineSteer serves the engine's accepted steer inputs as the agentkit
+// steer queue; projecting the folded message marks the input applied in
+// the same transaction (Ack is a no-op).
+type engineSteer struct{ e *Engine }
+
+func splitThread(thread string) (scope, runID string) {
+	i := strings.LastIndex(thread, "/")
+	if i < 0 {
+		return "", thread
+	}
+	return thread[:i], thread[i+1:]
+}
+
+func (s engineSteer) Push(context.Context, string, schema.Message) error {
+	return errors.New("runtime: steer through Engine.Steer")
+}
+
+func (s engineSteer) Pending(ctx context.Context, thread string) ([]schema.Message, error) {
+	scope, runID := splitThread(thread)
+	var ins []store.InputRecord
+	err := s.e.readTx(ctx, func(tx store.Tx) (err error) {
+		ins, err = tx.Inputs().AcceptedSteer(ctx, scope, runID)
+		return err
+	})
+	out := make([]schema.Message, len(ins))
+	for i, in := range ins {
+		out[i] = schema.Message{ID: steerMsgPrefix + in.ID, Role: schema.RoleUser, Content: in.Content, CreatedAt: in.CreatedAt}
+	}
+	return out, err
+}
+
+func (engineSteer) Ack(context.Context, string, []string) error { return nil }
 
 // agentFor builds the agentkit agent of a run's definition.
 func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
@@ -54,7 +93,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
 			TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking}),
-		agentkit.WithCommit(e.projectStep))
+		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep))
 }
 
 // projectStep writes one agentkit step into the domain tables.
@@ -70,7 +109,38 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	if cur.OwnerEpoch != e.epoch {
 		return schema.Errorf(schema.CodeStateConflict, "run %s is owned by another engine", ar.runID)
 	}
+	if c.Replaced {
+		// a hook rewrote the history: the new context starts after it
+		next, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
+		if err != nil {
+			return err
+		}
+		cur.ContextStartSeq = next
+	}
+	for _, sid := range c.Steered {
+		inputID := strings.TrimPrefix(sid, steerMsgPrefix)
+		if _, err := tx.Inputs().UpdateStatus(ctx, ar.scope, inputID, []string{store.InputAccepted}, store.InputApplied); err != nil {
+			return err
+		}
+		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventInputApplied,
+			Data: eventData(inputData{InputID: inputID, Mode: store.InputSteer})})
+	}
+	var stored []store.MessageRecord
+	if c.Node == "hooks" && !c.Replaced {
+		if stored, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); err != nil {
+			return err
+		}
+	}
 	for _, msg := range c.Messages {
+		if i := slices.IndexFunc(stored, func(r store.MessageRecord) bool { return r.Message.ID == msg.ID }); i >= 0 {
+			// input joined a stored message: append its new blocks
+			if extra := msg.Content[min(len(stored[i].Message.Content), len(msg.Content)):]; len(extra) > 0 {
+				if err := e.msgs(tx).AppendBlocks(ctx, ar.scope, ar.runID, stored[i].Seq, extra); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		seq, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
 		if err != nil {
 			return err

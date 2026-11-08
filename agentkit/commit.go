@@ -12,8 +12,15 @@ import (
 // projection (WithCommit) inside the transaction that records the step.
 type Commit struct {
 	Thread string
-	// Node is "model" or "tools".
+	// Node is "model", "tools" or "hooks" (messages a before/after hook
+	// added, e.g. steered input).
 	Node string
+	// Replaced: a hook rewrote the history and Messages is all of it.
+	Replaced bool
+	// Steered are the queued inputs (SteerQueue message ids) this step
+	// folded in; a message may carry an ID already stored when the input
+	// joined it (its new blocks are appended at the end).
+	Steered []string
 	// Messages are the messages the step appends (the reply; the tool
 	// result message).
 	Messages []schema.Message

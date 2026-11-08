@@ -396,9 +396,46 @@ func (a *Agent) hookNode(fn func(context.Context, *Context) error) kernel.Node {
 		if err := fn(ctx, c); err != nil {
 			return nil, err
 		}
+		if added, replaced := appended(c.writes); len(added) > 0 || replaced {
+			a.project(ctx, Commit{Thread: rt.Thread, Node: "hooks", Messages: added, Replaced: replaced, Steered: written[string](c.writes, steerApplied.Name())})
+		}
 		cmd := kernel.Update(c.writes...)
 		return cmd, a.jump(cmd, c.jump, s.With(c.writes...))
 	}
+}
+
+// written decodes the values a channel received in ws (append channels).
+func written[T any](ws []kernel.Write, channel string) []T {
+	var out []T
+	for _, w := range ws {
+		var vs []T
+		if w.Channel == channel && json.Unmarshal(w.Value, &vs) == nil {
+			out = append(out, vs...)
+		}
+	}
+	return out
+}
+
+// appended lists the messages a hook's writes add; replaced reports a
+// rewrite of the history (RemoveAll), whose result is then added.
+func appended(ws []kernel.Write) (added []schema.Message, replaced bool) {
+	for _, w := range ws {
+		if w.Channel != Messages.Name() {
+			continue
+		}
+		var msgs []schema.Message
+		if json.Unmarshal(w.Value, &msgs) != nil {
+			continue
+		}
+		for _, m := range msgs {
+			if m.ID == RemoveAll {
+				replaced, added = true, nil
+				continue
+			}
+			added = append(added, m)
+		}
+	}
+	return added, replaced
 }
 
 // jump sets cmd's routing for j on state s ("" = the node's edges).
