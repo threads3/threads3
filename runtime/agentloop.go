@@ -241,12 +241,38 @@ func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRec
 	if schema.CodeOf(err) != schema.CodeNotFound {
 		return err
 	}
-	rec := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, CallID: u.ID, Name: u.Name, Input: u.Input,
+	idx, err := e.callIdx(ctx, tx, run.Scope, run.ID, u.ID)
+	if err != nil {
+		return err
+	}
+	rec := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, Idx: idx, CallID: u.ID, Name: u.Name, Input: u.Input,
 		ArgsHash: hashJSON(u.Input), Status: status, Attempt: 1, Result: &res, UpdatedAt: e.now()}
 	if t, ok := e.tools.Get(u.Name); ok {
 		rec.Effect, rec.Idempotent = t.Spec().Effect, t.Spec().Idempotent
 	}
 	return tx.Calls().Insert(ctx, &rec)
+}
+
+// callIdx is a call's position among the tool_use blocks of the stored
+// assistant message proposing it (the tool_calls key with run and turn).
+func (e *Engine) callIdx(ctx context.Context, tx store.Tx, scope, runID, callID string) (int, error) {
+	msgs, err := e.msgs(tx).List(ctx, scope, runID)
+	if err != nil {
+		return 0, err
+	}
+	for i := len(msgs) - 1; i >= 0; i-- {
+		n := 0
+		for _, b := range msgs[i].Message.Content {
+			if b.Type != schema.BlockToolUse {
+				continue
+			}
+			if b.ToolCallID == callID {
+				return n, nil
+			}
+			n++
+		}
+	}
+	return 0, nil
 }
 
 // parkApprovalsTx turns the thread's approval interrupts into the
@@ -263,7 +289,11 @@ func (e *Engine) parkApprovalsTx(ctx context.Context, tx store.Tx, run store.Run
 		} else if schema.CodeOf(err) != schema.CodeNotFound {
 			return err
 		}
-		call := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, CallID: req.CallID, Name: req.Tool, Input: req.Args,
+		idx, err := e.callIdx(ctx, tx, run.Scope, run.ID, req.CallID)
+		if err != nil {
+			return err
+		}
+		call := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, Idx: idx, CallID: req.CallID, Name: req.Tool, Input: req.Args,
 			ArgsHash: hashJSON(req.Args), Status: store.CallAwaitingApproval, Attempt: 1, UpdatedAt: e.now()}
 		if t, ok := e.tools.Get(req.Tool); ok {
 			call.Effect, call.Idempotent = t.Spec().Effect, t.Spec().Idempotent
