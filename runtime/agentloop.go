@@ -45,8 +45,11 @@ var budgetHit = kernel.NewChannel[string]("engine_budget_hit")
 // tool-free summary call, then failed/budget_exhausted).
 type engineBudget struct{ e *Engine }
 
-func (engineBudget) Name() string                  { return "engine_budget" }
-func (engineBudget) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{budgetHit, compacted} }
+func (engineBudget) Name() string { return "engine_budget" }
+func (engineBudget) Channels() []kernel.ChannelDef {
+	// mwState: tools and wrappers write middleware state even without a chain
+	return []kernel.ChannelDef{budgetHit, compacted, mwState}
+}
 
 // compacted marks a step that replaced the thread's messages with the
 // context compactNow already wrote to the tables (projection skips it).
@@ -501,31 +504,36 @@ func (e *Engine) parkApprovalsTx(ctx context.Context, tx store.Tx, run store.Run
 // rows (approved → approve, with the reviewer's edit; denied → reject with
 // the stored denial); ok is false while any is still undecided.
 func (e *Engine) decisionsFor(ctx context.Context, scope string, interrupts []kernel.PendingInterrupt) (agentkit.Input, bool, error) {
-	var err error
-	ok := true
-	in := agentkit.Decide(&agentkit.Result{Interrupts: interrupts}, func(req agentkit.ApprovalRequest) agentkit.Decision {
+	reqs := agentkit.Requests(&agentkit.Result{Interrupts: interrupts})
+	answers := map[string]any{}
+	for _, it := range interrupts {
+		req, ok := reqs[it.ID]
+		if !ok {
+			answers[it.ID] = true // a parked js_eval: its approvals are settled
+			continue
+		}
 		var call store.CallRecord
-		if rerr := e.readTx(ctx, func(tx store.Tx) (gerr error) { call, gerr = tx.Calls().Get(ctx, scope, req.CallID); return }); rerr != nil {
-			err, ok = rerr, false
-			return agentkit.Decision{}
+		if err := e.readTx(ctx, func(tx store.Tx) (gerr error) { call, gerr = tx.Calls().Get(ctx, scope, req.CallID); return }); err != nil {
+			return nil, false, err
 		}
 		switch call.Status {
 		case store.CallPrepared, store.CallSucceeded, store.CallFailed:
 			if call.Note == noteEditedByReviewer {
-				return agentkit.Decision{Type: agentkit.Edit, Args: call.Input}
+				answers[it.ID] = agentkit.Decision{Type: agentkit.Edit, Args: call.Input}
+			} else {
+				answers[it.ID] = agentkit.Decision{Type: agentkit.Approve}
 			}
-			return agentkit.Decision{Type: agentkit.Approve}
 		case store.CallDenied:
 			msg := ""
 			if call.Result != nil {
 				msg = textOfResult(*call.Result)
 			}
-			return agentkit.Decision{Type: agentkit.Reject, Message: msg}
+			answers[it.ID] = agentkit.Decision{Type: agentkit.Reject, Message: msg}
+		default:
+			return nil, false, nil // still undecided
 		}
-		ok = false
-		return agentkit.Decision{}
-	})
-	return in, ok && err == nil, err
+	}
+	return kernel.ResumeEach(answers), true, nil
 }
 
 func textOfResult(r tool.Result) string {
