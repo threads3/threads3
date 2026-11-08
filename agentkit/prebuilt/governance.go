@@ -309,6 +309,10 @@ func ReplyCheck(rules ...CheckRule) agentkit.Middleware {
 // RubricConfig tunes Rubric.
 type RubricConfig struct {
 	Criteria []string
+	// From gives per-invocation criteria (e.g. from the runtime context);
+	// non-empty ones replace Criteria and persist in the thread, so later
+	// invocations without them keep grading against them.
+	From func(ctx context.Context) []string
 	// Grader judges (nil = the agent's model).
 	Grader model.Model
 	// MaxIterations of revision (default 3).
@@ -380,15 +384,26 @@ func Rubric(cfg RubricConfig) agentkit.Middleware {
 	if cfg.MaxIterations <= 0 {
 		cfg.MaxIterations = 3
 	}
-	var rub strings.Builder
-	for i, c := range cfg.Criteria {
-		fmt.Fprintf(&rub, "%d. %s\n", i+1, sanitizeTag(c, 500))
-	}
-	return agentkit.WrapModelCall("rubric", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-		if len(cfg.Criteria) == 0 {
+	ch := kernel.NewChannel[[]string]("rubric_criteria")
+	w := agentkit.WrapModelCall("rubric", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+		criteria, persist := cfg.Criteria, false
+		if stored, ok := ch.Lookup(r.State); ok && len(stored) > 0 {
+			criteria = stored
+		}
+		if cfg.From != nil {
+			if c := cfg.From(ctx); len(c) > 0 && !slices.Equal(c, criteria) {
+				criteria, persist = c, true
+			}
+		}
+		if len(criteria) == 0 {
 			return next(ctx, r)
 		}
-		return sendBack(ctx, "rubric", r, next, cfg.MaxIterations, func(ctx context.Context, rq *agentkit.ModelRequest, reply *schema.Message) (string, error) {
+		var rub strings.Builder
+		for i, c := range criteria {
+			fmt.Fprintf(&rub, "%d. %s\n", i+1, sanitizeTag(c, 500))
+		}
+		iteration := 0
+		resp, err := sendBack(ctx, "rubric", r, next, cfg.MaxIterations, func(ctx context.Context, rq *agentkit.ModelRequest, reply *schema.Message) (string, error) {
 			grader := cfg.Grader
 			if grader == nil {
 				grader = r.Model
@@ -428,9 +443,13 @@ func Rubric(cfg RubricConfig) agentkit.Middleware {
 					gaps = append(gaps, fmt.Sprintf("- %s: %s", c.Name, gap))
 				}
 			}
-			if len(v.Criteria) < len(cfg.Criteria) && len(gaps) == 0 {
-				gaps = append(gaps, fmt.Sprintf("- the grader checked only %d/%d criteria; satisfy every criterion", len(v.Criteria), len(cfg.Criteria)))
+			if len(v.Criteria) < len(criteria) && len(gaps) == 0 {
+				gaps = append(gaps, fmt.Sprintf("- the grader checked only %d/%d criteria; satisfy every criterion", len(v.Criteria), len(criteria)))
 			}
+			iteration++
+			// iteration progress (Deep Agents: observe rubric iterations)
+			agentkit.EmitNote(ctx, agentkit.Note{Middleware: "rubric", Hook: "wrap_model_call",
+				Note: fmt.Sprintf("iteration %d: %d/%d criteria met — %s", iteration, len(v.Criteria)-len(gaps), len(criteria), v.Explanation)})
 			if len(gaps) == 0 && v.Result == "satisfied" {
 				return "", nil
 			}
@@ -439,8 +458,24 @@ func Rubric(cfg RubricConfig) agentkit.Middleware {
 			}
 			return "These rubric criteria are not met; fix them and give the complete reply again:\n" + strings.Join(gaps, "\n"), nil
 		})
+		if err == nil && persist && resp != nil {
+			cp := *resp
+			cp.Writes = append(slices.Clone(resp.Writes), ch.Set(criteria))
+			resp = &cp
+		}
+		return resp, err
 	})
+	return &rubricMW{WrapModelCallHook: w.(agentkit.WrapModelCallHook), ch: ch}
 }
+
+// rubricMW keeps the per-invocation criteria in a channel.
+type rubricMW struct {
+	agentkit.WrapModelCallHook
+	ch kernel.Channel[[]string]
+}
+
+func (*rubricMW) Name() string                    { return "rubric" }
+func (m *rubricMW) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{m.ch} }
 
 // ——— KeywordReply ———
 
