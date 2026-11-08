@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/threads3/framework/agentkit"
@@ -114,7 +115,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	var tools []tool.Tool
 	for _, n := range def.Tools {
 		if t, ok := e.tools.Get(n); ok {
-			tools = append(tools, t)
+			tools = append(tools, engineTool{e: e, def: def, t: t})
 		}
 	}
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}}
@@ -123,7 +124,8 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
 			TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking}),
-		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep))
+		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep),
+		agentkit.WithAfterCommit(e.afterStep))
 }
 
 // projectStep writes one agentkit step into the domain tables.
@@ -131,6 +133,13 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	ar, ok := kernel.ContextAs[agentRun](ctx)
 	if !ok {
 		return errors.New("runtime: agentkit step without its run")
+	}
+	if e.cfg.EventSink != nil {
+		// events reach the sink after the step commits (afterStep)
+		buf := &[]schema.Event{}
+		e.sinkPend.Store(tx, buf)
+		defer e.sinkPend.Delete(tx)
+		stepSink.Store(ar.runID, buf)
 	}
 	cur, err := tx.Runs().Get(ctx, ar.scope, ar.runID)
 	if err != nil {
@@ -224,6 +233,14 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 // recordCallTx keeps the tool_calls row of a finished call (created here,
 // or the approval row's call settled).
 func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRecord, u agentkit.ToolUse, res tool.Result) error {
+	if v, ok := resultRefs.Load(u.ID); ok {
+		for _, ref := range v.([]string) {
+			if err := tx.BlobRefs().Register(ctx, run.Scope, run.ID, ref); err != nil {
+				return err
+			}
+		}
+		defer resultRefs.Delete(u.ID)
+	}
 	status := store.CallSucceeded
 	if _, denied := deniedCalls.LoadAndDelete(u.ID); denied {
 		status = store.CallDenied // policy, a hook or the reviewer refused it
@@ -351,6 +368,25 @@ func textOfResult(r tool.Result) string {
 		b = append(b, bl.Text...)
 	}
 	return string(b)
+}
+
+// stepSink holds a run's events of the step being committed for the
+// EventSink (the last attempt's buffer wins).
+var stepSink sync.Map // run id → *[]schema.Event
+
+// afterStep runs once a step committed: the sink gets its events and
+// watchers see them at once.
+func (e *Engine) afterStep(ctx context.Context, _ agentkit.Commit) {
+	ar, ok := kernel.ContextAs[agentRun](ctx)
+	if !ok {
+		return
+	}
+	if v, ok := stepSink.LoadAndDelete(ar.runID); ok {
+		for _, ev := range *v.(*[]schema.Event) {
+			e.cfg.EventSink(ev.Scope, ev)
+		}
+	}
+	e.publishRunEvents(ar.scope, ar.runID)
 }
 
 // agentkitWorker drives a claimed agent run on its agentkit thread.

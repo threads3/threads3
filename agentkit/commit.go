@@ -44,9 +44,18 @@ func WithCommit[Tx any](fn func(ctx context.Context, tx Tx, c Commit) error) Opt
 	}
 }
 
-// project registers the step's commit hook (no-op without WithCommit).
+// WithAfterCommit runs fn once a step is recorded (after its WithCommit
+// transaction committed), e.g. to notify watchers of the rows it wrote.
+func WithAfterCommit(fn func(ctx context.Context, c Commit)) Option {
+	return func(c *config) error { c.after = fn; return nil }
+}
+
+// project registers the step's commit hooks (no-op without them).
 func (a *Agent) project(ctx context.Context, cm Commit) {
 	if a.cfg.commit != nil {
 		a.cfg.commit(ctx, cm)
+	}
+	if fn := a.cfg.after; fn != nil {
+		kernel.AfterCommit(ctx, func() { fn(context.WithoutCancel(ctx), cm) })
 	}
 }

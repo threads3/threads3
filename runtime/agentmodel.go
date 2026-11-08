@@ -11,6 +11,7 @@ import (
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
 )
 
 // engineModel is the model the agentkit loop calls (design 23 R4): the
@@ -157,3 +158,37 @@ func (s *doneStream) Recv() (model.StreamEvent, error) {
 }
 
 func (s *doneStream) Close() error { return nil }
+
+// engineTool runs a registry tool through the engine's runTool on the
+// agentkit loop: timeouts, hidden state paths, sandbox, workdir, remote
+// environments, process leases, tool events and panic recovery are the
+// engine's own.
+type engineTool struct {
+	e   *Engine
+	def agent.Definition
+	t   tool.Tool
+}
+
+func (t engineTool) Spec() tool.Spec { return t.t.Spec() }
+
+func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	ar, _ := kernel.ContextAs[agentRun](ctx)
+	rec := store.CallRecord{Scope: ar.scope, RunID: ar.runID, CallID: c.CallID, Name: t.t.Spec().Name, Input: c.Input}
+	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, t.t, rec, 1)
+	if res == nil {
+		return tool.TextResult("tool returned no result", true), nil
+	}
+	// oversized output goes to the blob store before the step commits; the
+	// refs register in the step's transaction (recordCallTx)
+	if refs := t.e.offloadResult(ctx, res); len(refs) > 0 {
+		resultRefs.Store(c.CallID, refs)
+	}
+	if t.e.cfg.Blobs != nil {
+		res.Content = t.e.offloadBlocks(ctx, res.Content)
+	}
+	return *res, nil
+}
+
+// resultRefs holds the blob refs of a call's offloaded output until its
+// step is projected.
+var resultRefs sync.Map // call id → []string

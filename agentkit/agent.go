@@ -59,6 +59,7 @@ type config struct {
 	settings  ModelSettings
 	steer     SteerQueue
 	commit    func(context.Context, Commit)
+	after     func(context.Context, Commit)
 	output    *outputSpec
 	channels  []kernel.ChannelDef
 }
