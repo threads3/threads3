@@ -358,3 +358,34 @@ func TestTaskForkAndResponseSchema(t *testing.T) {
 		t.Fatalf("fork context missing: %q", first)
 	}
 }
+
+// Ready-made agents and functions (graphs, workflows) serve as sub-agents.
+func TestCompiledAndFuncSubAgents(t *testing.T) {
+	inner := fake.New(fake.Config{Steps: []fake.Step{text("from the ready-made agent")}})
+	ready, err := agentkit.New(inner, agentkit.WithName("reviewer"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"review","subagent_type":"reviewer"}`),
+		call("t2", "task", `{"description":"compute","subagent_type":"pipeline"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSubAgents(
+		deep.SubAgent{Name: "reviewer", Description: "reviews", Agent: ready},
+		deep.SubAgent{Name: "pipeline", Description: "a workflow", Run: func(_ context.Context, thread, prompt string) (string, error) {
+			calls++
+			return "pipeline: " + prompt, nil
+		}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if toolText(res, "t1") != "from the ready-made agent" || toolText(res, "t2") != "pipeline: compute" || calls != 1 {
+		t.Fatalf("%q %q calls=%d", toolText(res, "t1"), toolText(res, "t2"), calls)
+	}
+}
