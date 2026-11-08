@@ -220,8 +220,24 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 		return *errResult(fmt.Sprintf("unknown tool %q", t.name)), nil
 	}
 	ar, _ := kernel.ContextAs[agentRun](ctx)
-	rec := store.CallRecord{Scope: ar.scope, RunID: ar.runID, CallID: c.CallID, Name: t.name, Input: c.Input}
-	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, rt, rec, 1)
+	rec, err := t.e.markDispatching(ctx, ar, c, rt.Spec())
+	if err != nil {
+		return tool.Result{}, err
+	}
+	// crash-simulation hook (tests): a killed engine leaves the call
+	// dispatching for recovery to decide
+	if h := t.e.cfg.testHooks; h != nil && h.afterDispatching != nil {
+		h.afterDispatching(ar.runID, c.CallID)
+	}
+	if ctx.Err() != nil || t.e.ctx.Err() != nil {
+		return tool.Result{}, context.Cause(ctx)
+	}
+	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, rt, rec, rec.Attempt)
+	if t.e.ctx.Err() != nil || ctx.Err() != nil {
+		// stopped mid-call (engine closing, run cancelled): the outcome is
+		// not recorded; the call stays dispatching for recovery to decide
+		return tool.Result{}, context.Canceled
+	}
 	// state written by wrap_tool_call middleware and the tool commits with
 	// the step (projected as middleware.state events)
 	if v, ok := callState.LoadAndDelete(callStateKey(c.CallID, 1)); ok {
@@ -239,6 +255,46 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 		res.Content = t.e.offloadBlocks(ctx, res.Content)
 	}
 	return *res, nil
+}
+
+// markDispatching records the call as dispatching (attempt + 1) with a
+// tool.started event before it executes, so recovery can tell a call
+// that may have taken effect (the engine's executeOne).
+func (e *Engine) markDispatching(ctx context.Context, ar agentRun, c tool.Call, spec tool.Spec) (store.CallRecord, error) {
+	var rec store.CallRecord
+	err := e.transactRetry(ctx, func() { rec = store.CallRecord{} }, func(tx store.Tx) error {
+		run, err := tx.Runs().Get(ctx, ar.scope, ar.runID)
+		if err != nil {
+			return err
+		}
+		cur, err := tx.Calls().Get(ctx, ar.scope, c.CallID)
+		switch {
+		case err == nil:
+			rec = cur
+		case schema.CodeOf(err) == schema.CodeNotFound:
+			idx, ierr := e.callIdx(ctx, tx, ar.scope, ar.runID, c.CallID)
+			if ierr != nil {
+				return ierr
+			}
+			rec = store.CallRecord{Scope: ar.scope, RunID: ar.runID, Turn: run.Turn, Idx: idx, CallID: c.CallID, Name: spec.Name,
+				Input: c.Input, ArgsHash: hashJSON(c.Input), Effect: spec.Effect, Idempotent: spec.Idempotent, Status: store.CallPrepared}
+			if err := tx.Calls().Insert(ctx, &rec); err != nil {
+				return err
+			}
+		default:
+			return err
+		}
+		rec.Status, rec.Input = store.CallDispatching, c.Input
+		rec.Attempt++
+		rec.UpdatedAt = e.now()
+		if err := tx.Calls().Update(ctx, &rec); err != nil {
+			return err
+		}
+		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolStarted,
+			Data: eventData(toolData{CallID: rec.CallID, Name: rec.Name, Idx: rec.Idx, Attempt: rec.Attempt})})
+		return nil
+	})
+	return rec, err
 }
 
 // resultRefs holds the blob refs of a call's offloaded output until its

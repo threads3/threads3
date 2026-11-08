@@ -61,3 +61,8 @@ func (a *Agent) project(ctx context.Context, cm Commit) {
 		kernel.AfterCommit(ctx, func() { fn(context.WithoutCancel(ctx), cm) })
 	}
 }
+
+// WithoutEffectGuard turns off agentkit's exactly-once guard for side
+// effects (kernel.BeginEffect) when the host records dispatches itself
+// (the engine's dispatching / unknown / reconcile records).
+func WithoutEffectGuard() Option { return func(c *config) error { c.noEffectGuard = true; return nil } }

@@ -60,8 +60,10 @@ type config struct {
 	steer     SteerQueue
 	commit    func(context.Context, Commit)
 	after     func(context.Context, Commit)
-	output    *outputSpec
-	channels  []kernel.ChannelDef
+	// noEffectGuard: the host keeps exactly-once dispatch itself
+	noEffectGuard bool
+	output        *outputSpec
+	channels      []kernel.ChannelDef
 }
 
 type outputSpec struct {
@@ -617,7 +619,7 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		Custom: func(name string, v any) {
 			kernel.Emit(ctx, map[string]any{"tool_event": name, "call_id": c.ID, "data": v})
 		}}
-	if guarded(spec) {
+	if guarded(spec) && !a.cfg.noEffectGuard {
 		rc, err := kernel.BeginEffect(ctx, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown})
 		if err != nil {
 			return tool.Result{}, err
