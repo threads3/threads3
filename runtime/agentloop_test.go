@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
@@ -168,5 +170,44 @@ func TestEngineRunsAgentkitMiddleware(t *testing.T) {
 	}
 	if !noted {
 		t.Fatal("agentkit note not recorded")
+	}
+}
+
+// counterMW counts its model calls in a channel: state of agentkit
+// middleware carries over between the runs of a task.
+type counterMW struct{ ch kernel.Channel[int] }
+
+func (c counterMW) Name() string                  { return "counter" }
+func (c counterMW) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{c.ch} }
+func (c counterMW) BeforeModel(_ context.Context, hc *agentkit.Context) error {
+	hc.Write(c.ch.Set(c.ch.Get(hc.State) + 1))
+	return nil
+}
+
+func TestAgentkitMiddlewareStateIsTaskLevel(t *testing.T) {
+	ch := kernel.NewChannel[int]("test_counter")
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("one")}, {Message: textMsg("two")}}})
+	sto := testStore(t)
+	e, err := runtime.New(context.Background(), runtime.Config{Store: sto, DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": m}, Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
+		AgentMiddleware: []agentkit.Middleware{counterMW{ch}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	first, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef(), Input: runtime.TextInput("a")})
+	mustTerminal(t, e, first.RunID, store.RunSucceeded)
+	second, _ := e.Submit(context.Background(), runtime.SubmitRequest{TaskID: first.TaskID, Definition: autoDef(), Input: runtime.TextInput("b")})
+	mustTerminal(t, e, second.RunID, store.RunSucceeded)
+	var got int
+	err = sto.Transact(context.Background(), func(tx store.Tx) error {
+		rec, err := tx.Kernel().KVGet(context.Background(), "agent-task-state", "local/"+first.TaskID, "test_counter")
+		if err == nil {
+			got, _ = strconv.Atoi(string(rec.Value))
+		}
+		return err
+	})
+	if err != nil || got != 2 {
+		t.Fatalf("task counter = %d (%v), want 2", got, err)
 	}
 }
