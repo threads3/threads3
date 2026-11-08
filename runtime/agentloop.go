@@ -220,7 +220,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			Data: eventData(inputData{InputID: inputID, Mode: store.InputSteer})})
 	}
 	var stored []store.MessageRecord
-	if c.Node == "hooks" && !c.Replaced {
+	if c.Node != "tools" && !c.Replaced {
 		if stored, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); err != nil {
 			return err
 		}
@@ -242,7 +242,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		if err := e.msgs(tx).Append(ctx, &store.MessageRecord{RunID: ar.runID, Seq: seq, Message: msg}); err != nil {
 			return err
 		}
-		if c.Node == "model" {
+		if c.Node == "model" && msg.Role == schema.RoleAssistant {
 			md := messageData{MessageID: msg.ID, Seq: seq, StopReason: msg.StopReason, Usage: msg.Usage}
 			if v, ok := turnMetas.LoadAndDelete(ar.runID); ok {
 				tm := v.(turnMeta)
@@ -263,7 +263,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		e.accActive(&cur, ar.activity)
 	}
 	if c.Node == "model" {
-		m := c.Messages[0]
+		m := c.Messages[len(c.Messages)-1]
 		cur.Usage.Known = cur.Usage.Known && m.Usage != nil && m.Usage.Known
 		if !cur.Usage.Known && e.markUsageUnknown(cur.ID) {
 			// token budgets cannot be checked while usage is unknown: say so once
