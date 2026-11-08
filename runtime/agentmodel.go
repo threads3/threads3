@@ -158,6 +158,12 @@ func (m engineModel) requestEdits(ctx context.Context, ar agentRun, req *model.R
 				Content: []schema.Block{{Type: schema.BlockText, Text: "[threads3] Call " + o.Name + " with your final answer."}}})
 		}
 	}
+	// ProviderStrategy: a structured-output model with no other tool gets a
+	// response format instead of the final-answer tool
+	if o := m.def.Output; o != nil && m.primary.Capabilities().StructuredOutput && len(cp.Tools) == 1 && cp.Tools[0].Name == o.Name {
+		cp.Tools, cp.ToolChoice = nil, ""
+		cp.ResponseFormat = &model.ResponseFormat{Name: o.Name, Schema: o.Schema}
+	}
 	applyProfiles(m.e.cfg.ModelProfiles, m.primary, &cp)
 	return &cp
 }
