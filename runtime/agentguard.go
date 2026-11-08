@@ -65,8 +65,26 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		}
 		return next(ctx, c)
 	}
-	if et, ok := c.Tool.(engineTool); c.Tool == nil || (ok && !et.registered()) {
+	notAvailable := fmt.Sprintf("tool %q is not available to this agent right now (it was not offered in this turn); use one of the offered tools", c.Name)
+	if c.Tool == nil {
+		_, known := g.e.toolFor(g.def, c.Name)
+		if !known {
+			return next(ctx, c) // unknown: agentkit reports it
+		}
+		offered, _ := offeredChannel.Lookup(c.State)
+		if !slices.Contains(offered, c.Name) {
+			return g.deny(c.ID, notAvailable) // registered, but not this agent's
+		}
+		// a tool host middleware added to this turn's request
+		cp := *c
+		cp.Tool = engineTool{e: g.e, def: g.def, name: c.Name}
+		c = &cp
+	}
+	if et, ok := c.Tool.(engineTool); ok && !et.registered() {
 		return next(ctx, c) // unknown: the tool reports it
+	}
+	if offered, ok := offeredChannel.Lookup(c.State); ok && !slices.Contains(offered, c.Name) && !g.granted(c.Name) {
+		return g.deny(c.ID, notAvailable)
 	}
 	ar, _ := kernel.ContextAs[agentRun](ctx)
 	// a call the engine already holds (proposed before the loop moved
@@ -146,6 +164,39 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		}
 	}
 	return g.post(ctx, ar, c, call, next)
+}
+
+// offeredChannel holds the tool names the latest model call was offered
+// (after every middleware edit): with the definition's own tools, the
+// only ones an agent turn may run (the engine's tool grant invariant).
+var offeredChannel = kernel.NewReducedChannel("engine_offered_tools", func(_, upd []string) []string { return upd })
+
+// offerRecorder is the innermost wrap_model_call: it records the final
+// request's tools with the reply.
+type offerRecorder struct{}
+
+func (offerRecorder) Name() string                  { return "engine_offered" }
+func (offerRecorder) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{offeredChannel} }
+func (offerRecorder) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+	names := make([]string, 0, len(r.Tools))
+	for _, t := range r.Tools {
+		names = append(names, t.Spec().Name)
+	}
+	resp, err := next(ctx, r)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	out := *resp
+	out.Writes = append(append([]kernel.Write(nil), resp.Writes...), offeredChannel.Set(names))
+	return &out, nil
+}
+
+// granted reports whether the definition grants tool name.
+func (g toolGuard) granted(name string) bool {
+	if slices.Contains(g.def.Tools, name) || (name == "task_output" && slices.Contains(g.def.Tools, "task")) {
+		return true
+	}
+	return name == handoffName && len(g.def.Handoffs) > 0
 }
 
 // handoffChannel holds a successful handoff of the thread's last step
