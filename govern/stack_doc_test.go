@@ -3,6 +3,7 @@ package govern_test
 import (
 	"context"
 	"fmt"
+	"github.com/threads3/framework/agentkit"
 	"os"
 	"strings"
 	"testing"
@@ -52,18 +53,22 @@ func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
 		t.Fatalf("allBuiltins enables %d of %d built-ins: add the new one", len(chain), len(govern.Catalog()))
 	}
 	reqs := c.Requirements()
-	info := runtime.DescribeChain(chain)
+	info := agentkit.DescribeChain(chain)
 	var want []string
 	for _, e := range info.Entries {
-		fail := "open"
-		if e.Fail == "closed" {
-			fail = "closed"
+		fail := "closed" // agentkit: an error fails the call unless fail-open
+		if e.Fail == "open" {
+			fail = "open"
+		}
+		hooks := strings.Join(e.Hooks, ", ")
+		if hooks == "" {
+			hooks = "—（工具 + 提示词）"
 		}
 		var perms []string
 		for _, p := range reqs[e.Name] {
 			perms = append(perms, string(p))
 		}
-		want = append(want, fmt.Sprintf("| %d | `%s` | %s | %s | %s |", e.Phase, e.Name, strings.Join(e.Hooks, ", "), fail, orDash(strings.Join(perms, ", "))))
+		want = append(want, fmt.Sprintf("| %d | `%s` | %s | %s | %s |", e.Phase, e.Name, hooks, fail, orDash(strings.Join(perms, ", "))))
 	}
 
 	raw, err := os.ReadFile("../docs/reference.zh-CN.md")

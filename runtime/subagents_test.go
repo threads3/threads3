@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
@@ -379,7 +380,7 @@ func TestInheritDefinitionReachesTheChildRun(t *testing.T) {
 			child.Extensions = ext
 			return child
 		},
-		DefinitionMiddleware: func(def agent.Definition) []runtime.Middleware {
+		DefinitionAgentMiddleware: func(def agent.Definition) []agentkit.Middleware {
 			mu.Lock()
 			seen[def.Name] = string(def.Extensions["guard"])
 			mu.Unlock()

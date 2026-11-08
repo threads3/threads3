@@ -120,9 +120,6 @@ type Config struct {
 	// DefinitionHooks resolves a per-definition hook runner (see
 	// runtime.Config.DefinitionHooks).
 	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) runtime.HookRunner
-	// Middleware / DefinitionMiddleware: see runtime.Config.
-	Middleware           []runtime.Middleware
-	DefinitionMiddleware func(def agent.Definition) []runtime.Middleware
 	// AgentMiddleware / DefinitionAgentMiddleware: see runtime.Config.
 	AgentMiddleware           []agentkit.Middleware
 	DefinitionAgentMiddleware func(def agent.Definition) []agentkit.Middleware
@@ -336,8 +333,6 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		DefinitionHooks:           cfg.DefinitionHooks,
 		DefaultSandbox:            cfg.DefaultSandbox,
 		ModelIO:                   cfg.ModelIO,
-		Middleware:                cfg.Middleware,
-		DefinitionMiddleware:      cfg.DefinitionMiddleware,
 		AgentMiddleware:           cfg.AgentMiddleware,
 		DefinitionAgentMiddleware: cfg.DefinitionAgentMiddleware,
 		InheritDefinition:         cfg.InheritDefinition,

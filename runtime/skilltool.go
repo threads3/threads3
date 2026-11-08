@@ -22,11 +22,6 @@ const skillResourceCap = 64 * 1024
 // skillListMax bounds the file listing returned by a bare `skill` call.
 const skillListMax = 200
 
-// fixedCatalog serves one catalog to every call.
-func fixedCatalog(c *skills.Catalog) func(tool.Call) *skills.Catalog {
-	return func(tool.Call) *skills.Catalog { return c }
-}
-
 // newSkillTool is the read_only skill tool of SkillsCapability (also
 // registered with the engine when Config.Skills is set). Without `resource` it returns the SKILL.md
 // body, the skill digest and a directory listing; with `resource` it

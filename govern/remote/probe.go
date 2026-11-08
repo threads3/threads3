@@ -27,26 +27,23 @@ type ProbeResult struct {
 }
 
 // sampleCall is the model call the samples are built from.
-func sampleCall() *runtime.ModelCall {
+func sampleCall() ModelView {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	msg := func(role schema.Role, blocks ...schema.Block) schema.Message {
 		return schema.Message{Role: role, CreatedAt: at, Content: blocks}
 	}
-	c := &runtime.ModelCall{RunID: "run_sample", TaskID: "task_sample", Turn: 2,
-		Request: &model.Request{System: "你是一个客服助手。",
-			Tools: []model.ToolDef{{Name: "lookup_order", Description: "查询订单", InputSchema: json.RawMessage(`{"type":"object"}`)}}}}
-	c.SetHistory([]runtime.HistoryMessage{
-		{Seq: 1, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockText, Text: "我的订单 A1024 到哪了？"})},
-		{Seq: 2, Message: msg(schema.RoleAssistant, schema.Block{Type: schema.BlockToolUse, ToolCallID: "call_1", ToolName: "lookup_order", Input: json.RawMessage(`{"order_id":"A1024"}`)})},
-		{Seq: 3, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockToolResult, ToolCallID: "call_1",
-			Content: []schema.Block{{Type: schema.BlockText, Text: "已发货，预计明天送达，联系电话 13800138000"}}})},
-	})
-	c.Definition.Model = "default"
-	return c
+	return ModelView{RunID: "run_sample", TaskID: "task_sample", Turn: 2, Model: "default", System: "你是一个客服助手。",
+		Tools: []model.ToolDef{{Name: "lookup_order", Description: "查询订单", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+		History: []runtime.HistoryMessage{
+			{Seq: 1, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockText, Text: "我的订单 A1024 到哪了？"})},
+			{Seq: 2, Message: msg(schema.RoleAssistant, schema.Block{Type: schema.BlockToolUse, ToolCallID: "call_1", ToolName: "lookup_order", Input: json.RawMessage(`{"order_id":"A1024"}`)})},
+			{Seq: 3, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockToolResult, ToolCallID: "call_1",
+				Content: []schema.Block{{Type: schema.BlockText, Text: "已发货，预计明天送达，联系电话 13800138000"}}})},
+		}}
 }
 
-func sampleToolCall() *runtime.ToolCall {
-	return &runtime.ToolCall{RunID: "run_sample", TaskID: "task_sample", CallID: "call_sample",
+func sampleToolCall() *ToolCall {
+	return &ToolCall{RunID: "run_sample", TaskID: "task_sample", CallID: "call_sample",
 		Spec: tool.Spec{Name: "lookup_order", Effect: tool.EffectReadOnly}, Input: json.RawMessage(`{"order_id":"A1024"}`)}
 }
 
@@ -58,7 +55,7 @@ func (m *Middleware) SampleData(hook string) map[string]any {
 		return m.modelData(sampleCall())
 	case HookAfterModel:
 		data := map[string]any{"turn": 2, "reply": "您的订单已发货，预计明天送达。", "tool_calls": []wireBlock{}}
-		if msgs, _ := m.messagesData(sampleCall().History()); m.Spec.Scope.Messages != "" && m.Spec.Scope.Messages != "none" {
+		if msgs, _ := m.messagesData(sampleCall().History); m.Spec.Scope.Messages != "" && m.Spec.Scope.Messages != "none" {
 			data["messages"] = msgs
 		}
 		return data
@@ -225,14 +222,14 @@ func (m *Middleware) Conformance(ctx context.Context, perms runtime.Permissions)
 			if dec.FoldHistory != nil {
 				c := sampleCall()
 				var kept []runtime.HistoryMessage
-				for _, h := range c.History() {
+				for _, h := range c.History {
 					if h.Seq > dec.FoldHistory.Through {
 						kept = append(kept, h)
 					}
 				}
 				folded := append([]runtime.HistoryMessage{{Seq: 4, Message: schema.Message{Role: schema.RoleUser,
 					Content: []schema.Block{{Type: schema.BlockText, Text: dec.FoldHistory.Summary}}}}}, kept...)
-				c.SetHistory(folded)
+				c.History = folded
 				again := m.Probe(ctx, hook, m.modelData(c), perms)
 				var dec2 modelDecision
 				_ = json.Unmarshal(again.Decision, &dec2)
@@ -246,16 +243,13 @@ func (m *Middleware) Conformance(ctx context.Context, perms runtime.Permissions)
 // ReplayData builds hook's data from a real run, within the scope: for the
 // model hooks from its stored messages (the reply is the last assistant
 // text for after_model), for the tool hooks from one of its calls.
-func (m *Middleware) ReplayData(hook string, def ReplayDefinition, history []runtime.HistoryMessage, call *runtime.ToolCall, result string, isErr bool, status, final string) (map[string]any, error) {
+func (m *Middleware) ReplayData(hook string, def ReplayDefinition, history []runtime.HistoryMessage, call *ToolCall, result string, isErr bool, status, final string) (map[string]any, error) {
 	switch hook {
 	case HookBeforeAgent, HookBeforeModel:
-		c := &runtime.ModelCall{Turn: 1, Request: &model.Request{}}
-		c.Definition.Model = def.Model
-		c.Request.System = def.System
+		c := ModelView{Turn: 1, Model: def.Model, System: def.System, History: history}
 		for _, n := range def.Tools {
-			c.Request.Tools = append(c.Request.Tools, model.ToolDef{Name: n})
+			c.Tools = append(c.Tools, model.ToolDef{Name: n})
 		}
-		c.SetHistory(history)
 		return m.modelData(c), nil
 	case HookAfterModel:
 		var reply string

@@ -66,81 +66,77 @@ PostToolUse 的 stdout 会以 `[hook] …` 附加到工具结果。`threads3 hoo
 
 ## 中间件
 
-用 Go 扩展 Agent 循环。钩子名与执行顺序同 LangChain / Deep Agents；区别在于引擎是持久化的，所以多了几条契约（第 3 层）。按需读到哪层即可。
+用 Go 扩展 Agent 循环。中间件只有一套：`agentkit.Middleware`（钩子名与执行顺序同 LangChain `create_agent` / Deep Agents）。库里的 agentkit / deep agent 和引擎（`runtime.Config.AgentMiddleware` / `DefinitionAgentMiddleware`，`local.Config` 同名字段）用的是同一批中间件。
 
-**1. 钩子与顺序**（`runtime` 包）
+**1. 钩子与顺序**（`agentkit` 包）
 
 | 钩子 | 时机 |
 |---|---|
-| `before_agent` / `after_agent` | 每个 run 一次：首次模型调用前 / 结束提交后（只观察）|
-| `before_model` / `after_model` | 每次模型调用前（改请求）/ 回复落盘前（改回复）|
-| `wrap_model_call` / `wrap_tool_call` | 包住模型调用（含 fallback/重试链）/ 工具执行 |
-| `prepare_tool_call` / `before_tool_call` / `after_tool_call` | 工具守卫：改写入参 / allow·ask·deny（只能收紧）/ 改写结果 |
+| `before_agent` / `after_agent` | 每次输入一次：首次模型调用前 / 结束前 |
+| `before_model` / `after_model` | 每次模型调用前 / 回复写入后（各自是带检查点的节点）|
+| `wrap_model_call` / `wrap_tool_call` | 包住模型调用 / 工具执行（改请求、改回复、拦截或改写工具调用都在这里）|
 
-`before_*` 从前往后，`after_*` 从后往前，`wrap_*` 嵌套（第一个在最外层）。
+`before_*` 从前往后，`after_*` 从后往前，`wrap_*` 嵌套（第一个在最外层）。还可以提供工具（`ToolProvider`）、系统提示词（`PromptProvider`）和自己的状态 channel（`ChannelProvider`）。
 
 **2. 写法**
 
 ```go
 // 一行函数（≈ LangChain 的 @before_model）
-logger := runtime.BeforeModel("log", func(ctx context.Context, c *runtime.ModelCall) error {
-	slog.Info("model call", "turn", c.Turn, "messages", len(c.History()))
+logger := agentkit.BeforeModel("log", func(ctx context.Context, c *agentkit.Context) error {
+	slog.Info("model call", "messages", len(c.Messages()))
 	return nil
 })
-// 能力单元（≈ Deep Agents）：工具 + 提示词 + 钩子打包，定义里不必列出工具名
-ticket := &runtime.FuncMiddleware{ID: "ticket", ToolsList: []tool.Tool{getTicket},
-	Prompt: "问到工单时调用 get_ticket。", WrapToolCallFn: audit}
-cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, Middleware: []runtime.Middleware{logger, ticket}})
+// 能力单元（≈ Deep Agents）：自定义 struct 实现 Name() + Tools() + SystemPrompt() + WrapToolCall()，
+// 定义里不必列出它的工具名（见 cookbook/15-middleware）
+cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, AgentMiddleware: []agentkit.Middleware{logger, ticket}})
 ```
 
-也可以自定义 struct，实现 `Name()` 加任意钩子接口（`runtime.BeforeModelHook` 等）。内置中间件在 `middleware` 包：`ToolLimit`、`ToolRetry`、`ClearToolResults`、`ToolSelector`、`ModelLimit`、`Rubric`、`CompactTool`、`ReplyRedact`…，用 `middleware.NewStack(...).Replace/InsertAfter/Remove(...).Build()` 按名字编辑默认栈。
-
-一行构造函数都接受选项（≈ 装饰器参数）：`runtime.BeforeModel("budget", fn, runtime.WithFailMode(runtime.FailClosed), runtime.WithState())`；`WithTools` / `WithPrompt` / `WithPlacement` 同理，没有钩子的能力单元用 `runtime.Bundle("ticket", runtime.WithTools(getTicket), runtime.WithPrompt("…"))`。只设置了的钩子才参与执行（`HookLister` 同理），未设置的钩子零开销。
+预置中间件在 `agentkit/prebuilt`（`ToolCallLimit`、`ToolRetry`、`ContextEditing`、`LLMToolSelector`、`ModelCallLimit`、`Rubric`、`ReplyRedact`、`PII`…）；`agentkit.NewStack(...).Replace/InsertAfter/Remove(...).Build()` 按名字编辑默认栈。
 
 **默认栈**（`govern.Config.Build` 全部启用时的顺序；`before_*` 自上而下，`after_*` 自下而上，`wrap_*` 上层在外）
 
 <!-- builtin-stack:start -->
 | Phase | 中间件 | 钩子 | 失败策略 | 需要的权限 |
 |---|---|---|---|---|
-| — | `skills`（内核） | system_prompt, before_model | open | — |
-| — | `memory`（内核） | seed（任务首条消息） | open | — |
+| — | `skills`（内核） | system_prompt, wrap_model_call | closed | — |
+| — | `memory`（内核） | seed（任务首条消息） | — | — |
 | 10 | `keyword_reply` | before_agent | open | finish_run |
 | 20 | `model_limit` | before_model | closed | finish_run |
-| 30 | `compact_tool` | system_prompt, before_model | open | history_edit |
-| 40 | `tool_selector` | before_model | open | — |
-| 40 | `truncate_args` | before_model | open | — |
-| 40 | `clear_tool_results` | before_model | open | — |
-| 40 | `unsupported_content` | before_model | open | — |
-| 40 | `tool_search` | system_prompt, before_model | open | — |
+| 30 | `compact_tool` | —（工具 + 提示词） | open | history_edit |
+| 40 | `tool_selector` | wrap_model_call | open | — |
+| 40 | `truncate_args` | wrap_model_call | open | — |
+| 40 | `clear_tool_results` | wrap_model_call | open | — |
+| 40 | `unsupported_content` | wrap_model_call | open | — |
+| 40 | `tool_search` | wrap_model_call | open | — |
 | 50 | `tool_limit` | wrap_tool_call | open | — |
 | 50 | `tool_retry` | wrap_tool_call | open | — |
-| 60 | `rubric` | after_model | open | reject_reply |
-| 60 | `reply_check` | after_model | open | reject_reply |
-| 60 | `reply_redact` | after_model | closed | edit_reply |
-| 60 | `pii` | before_model, after_model | closed | edit_reply, finish_run |
+| 60 | `rubric` | wrap_model_call | open | reject_reply |
+| 60 | `reply_check` | wrap_model_call | open | reject_reply |
+| 60 | `reply_redact` | wrap_model_call | closed | edit_reply |
+| 60 | `pii` | wrap_model_call | closed | edit_reply, finish_run |
 | 70 | `run_notify` | after_agent | open | network |
 <!-- builtin-stack:end -->
 
-- 内核能力（`skills` / `memory`）在定义列出 `skill` / `memory_*` 工具时由引擎放在最前；同名中间件替换它，`runtime.Without(name)` 移除它。声明式工具守卫（`middleware.Guard`，before/after_tool_call）在 Phase 10。
+- 所有中间件都是 agentkit 中间件（`agentkit.Middleware`，钩子见 `agentkit/AGENTS.md`），由 `govern.Config.Build` 构建，交给引擎的 `Config.AgentMiddleware` / `DefinitionAgentMiddleware`。内核能力（`skills` / `memory`）在定义列出 `skill` / `memory_*` 工具时由引擎放在最前；同名中间件替换它，`runtime.Without(name)` 移除它。
 - 由此得到的关键顺序：预算（`model_limit`）先于一切请求整形；`tool_limit` 包在 `tool_retry` 外，所以被拦下的调用不会被重试；回复整形按 `reply_redact` → `reply_check` → `rubric` 执行，校验和评分看到的是已遮盖的回复。
-- 自定义中间件未声明位置时排在最后（Phase 0），即 `before_*` 最晚、`after_*` 最早、`wrap_*` 最内层；用 `WithPlacement` / `Placement()` 或 `middleware.Stack` 的 `InsertAfter/InsertBefore/Replace/Remove` 调整。本表由 `govern/stack_doc_test.go` 钉住。
+- 自定义中间件未声明位置时排在最后（Phase 0），即 `before_*` 最晚、`after_*` 最早、`wrap_*` 最内层；用 `agentkit.WithPlacement` / `Placement()` 或 `agentkit.Stack` 的 `InsertAfter/InsertBefore/Replace/Remove` 调整。失败策略：agentkit 中间件出错默认让本次调用失败（closed），`agentkit.WithFailMode(mw, agentkit.FailOpen)` 改为记一条 note 后跳过。本表由 `govern/stack_doc_test.go` 钉住。
 
 **3. 控制流与持久化契约**
 
-- `c.Finish(mw, text)` 不调模型直接结束（jump_to end）；`c.CallTools(mw, runtime.PlannedCall{Name, Input}…)` 跳过本次模型调用、直接发起工具调用（jump_to tools），这些调用照常经过 `prepare_tool_call`、守卫、策略、审批和工具授权，下一轮模型拿到结果；`after_model` 里 `c.Retry(mw, feedback)` 退回重答（jump_to model，≤2 次）；`c.UseModel(mw, name)` 切换本次模型。
-- 状态：`var calls = runtime.NewReducedKey("mymw", "calls", runtime.ReduceSum[int]())`，在钩子里 `calls.Update(c.State, 1)`，同时让中间件实现 `runtime.StatefulMiddleware`（`FuncMiddleware` 设 `Stateful: true`）。状态按会话持久化、恰好一次提交，并行工具调用也不会丢更新。
-- **必须遵守**：`before_model` 只改本次请求、不落盘，结果要能由历史推导出来（崩溃恢复会重放）；要改历史用 `c.ProposeHistoryEdit`，由引擎校验后按事务提交；工具入参只能在 `prepare_tool_call` 改，过了策略和审批就冻结。`middleware/mwtest.Check(t, mws)` 会检查这些约束。
-- 自检：方法签名写错时 Go 不报错、钩子只是静默不生效。`runtime.LintChain(mws)` 会列出不参与任何钩子的中间件和重名的中间件；配置了 `Config.Logger` 时，引擎在每个 run 开始时记一次警告。
+- `c.JumpTo(agentkit.JumpEnd|JumpModel|JumpTools)` 结束 run / 回到模型 / 去执行工具；`wrap_model_call` 可以不调用 `next` 直接给出回复，也可以把反馈追加到请求后再调一次（被退回的回复不落盘）；`ModelRequest.Model` 换成 `Runtime.Models(name)` 解析出的模型即路由（引擎下仍保留定义的回退链）。
+- 状态：声明 `kernel.NewReducedChannel(...)` 并通过 `Channels()` 提供，在钩子里 `c.Write(ch.Set(v))`、工具里 `agentkit.ToolWrites`；写入与这一步一起提交，恰好一次。引擎下这些 channel 按任务延续到下一个 run。
+- **必须遵守**：同一状态下结果要确定（崩溃恢复会重放）；不要原地修改请求或工具入参。`agentkit/mwtest.Check(t, mw)` 检查这些约束。`agentkit.EmitNote` 记录决定（引擎记为 `middleware.applied`），`agentkit.DenyTool` 把一次调用标为被拒绝。
+- 自检：方法签名写错时钩子只是静默不生效。`agentkit.LintChain(mws)` 列出不参与任何钩子的中间件和重名的中间件；引擎在每个 run 的 `middleware.chain` 事件里带上这些警告。
 
 **4. 进阶（按需）**
 
-- 失败策略：实现 `FailMode()`。默认工具守卫失败即拒绝（fail-closed），其余钩子失败则跳过并记录（fail-open）。
-- 位置：实现 `Placement()`（`Phase` + `After/Before`），由 `middleware.Stack` 排序，约束冲突时报错。
-- 权限：`runtime.Grant(perms, mws...)` 限制来自不可信来源的中间件能做什么（结束 run、改回复、路由模型等）。不调用 `Grant` 即不受限。
+- 失败策略：`agentkit.WithFailMode(mw, agentkit.FailOpen)` 出错时记一条 note 并跳过；默认（closed）让本次调用失败，工具守卫失败则不执行工具。panic 一律按错误处理。
+- 位置：`agentkit.WithPlacement(mw, agentkit.Placement{Phase, After, Before})` 或实现 `Placement()`，由 `agentkit.Stack` 排序，约束冲突时报错。
+- 权限：`agentkit.Restrict(perms, mw)` 限制来自不可信来源的中间件能做什么（结束 run、改回复、路由模型、改写历史等），越权的效果被撤销并记 note。
 
 **5. 治理层**（`govern` 包，只有宿主需要）
 
-面向非开发者的声明式配置：`govern.Parse` / `Config.Build` 解析和构建 JSON 配置，`Catalog` 提供 UI 用的内置目录，`RegisterTyped` 注册自定义工厂，`PermsProject` / `PermsTenant` 是信任分级预设，`govern/remote` 是外部中间件协议。平台和通用 Agent 用它；直接用 Go 组装中间件链时不需要，`runtime` 和 `middleware` 也不依赖它。示例见 `cookbook/15-middleware`。
+面向非开发者的声明式配置：`govern.Parse` / `Config.Build` 解析和构建 JSON 配置，`Catalog` 提供 UI 用的内置目录，`RegisterTyped` 注册自定义工厂，`PermsProject` / `PermsTenant` 是信任分级预设，`govern/remote` 是外部中间件协议。`Config.Build` 产出 agentkit 中间件（内置、自定义注册、外部中间件都是），`BuildChain` 给引擎用。`middleware` 包只保留内置项的配置类型。平台和通用 Agent 用它；直接用 Go 组装中间件链时不需要，`runtime` 也不依赖它。示例见 `cookbook/15-middleware`。
 
 
 ## 作为库使用

@@ -2,6 +2,7 @@ package agentkit
 
 import (
 	"context"
+	"github.com/threads3/framework/model"
 
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/schema"
@@ -74,4 +75,28 @@ func WithoutEffectGuard() Option { return func(c *config) error { c.noEffectGuar
 // run now, together (at least one). Default: all at once.
 func WithToolBatches(batch func(pending []ToolUse) int) Option {
 	return func(c *config) error { c.batch = batch; return nil }
+}
+
+// WithModels gives middleware a model resolver (Runtime.Models), e.g. for
+// routing a call to another model by name.
+func WithModels(resolve func(name string) (model.Model, bool)) Option {
+	return func(c *config) error { c.models = resolve; return nil }
+}
+
+type observerKey struct{}
+
+// WithObserver gives the host every diagnostic a middleware emits through
+// Emit (notes, timings, guard traces) synchronously, in the emitting
+// call, before the step commits — unlike the stream, which may lag.
+func WithObserver(fn func(ctx context.Context, v any)) Option {
+	return func(c *config) error { c.observer = fn; return nil }
+}
+
+// Emit streams a custom event and hands it to the agent's observer
+// (WithObserver), if any.
+func Emit(ctx context.Context, v any) {
+	if fn, ok := ctx.Value(observerKey{}).(func(context.Context, any)); ok && fn != nil {
+		fn(ctx, v)
+	}
+	kernel.Emit(ctx, v)
 }

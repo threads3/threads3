@@ -1,4 +1,4 @@
-// Package remote implements external middleware: a runtime.Middleware
+// Package remote implements external middleware: an agentkit middleware
 // whose decisions come from an HTTP service speaking the threads3
 // middleware protocol (agent-design-v0.3/18-external-middleware.md).
 //
@@ -274,7 +274,7 @@ func (m *Middleware) Placement() runtime.Placement { return m.Spec.Place }
 func (m *Middleware) MarshalJSON() ([]byte, error) { return json.Marshal(m.Spec) }
 func (m *Middleware) hooked(hook string) bool      { return slices.Contains(m.Spec.Hooks, hook) }
 
-// Hooks lists the declared hooks (runtime.HookLister): the other hook
+// Hooks lists the declared hooks: the other hook
 // methods are no-ops, so the engine neither reports nor gates on them.
 func (m *Middleware) Hooks() []string { return slices.Clone(m.Spec.Hooks) }
 func (m *Middleware) closed(guard bool) bool {
@@ -476,7 +476,7 @@ type guardDecision struct {
 	Reason  string `json:"reason,omitempty"`
 }
 
-func (m *Middleware) toolData(c *runtime.ToolCall) map[string]any {
+func (m *Middleware) toolData(c *ToolCall) map[string]any {
 	data := map[string]any{"tool": c.Spec.Name, "effect": string(c.Spec.Effect)}
 	if m.Spec.Scope.ToolInput {
 		in, cut := m.text(string(c.Input))
@@ -501,7 +501,7 @@ func (m *Middleware) trace(event string, took time.Duration, decision, note stri
 
 // BeforeToolCall asks the service for a guard verdict (allow / ask /
 // deny; tighten-only like every guard).
-func (m *Middleware) BeforeToolCall(ctx context.Context, c *runtime.ToolCall) hooks.PreOutcome {
+func (m *Middleware) BeforeToolCall(ctx context.Context, c *ToolCall) hooks.PreOutcome {
 	if !m.hooked(HookBeforeToolCall) {
 		return hooks.PreOutcome{}
 	}
@@ -541,7 +541,7 @@ type resultDecision struct {
 }
 
 // AfterToolCall lets the service rewrite, annotate or flag a result.
-func (m *Middleware) AfterToolCall(ctx context.Context, c *runtime.ToolCall, text string, isErr bool) hooks.PostOutcome {
+func (m *Middleware) AfterToolCall(ctx context.Context, c *ToolCall, text string, isErr bool) hooks.PostOutcome {
 	if !m.hooked(HookAfterToolCall) {
 		return hooks.PostOutcome{}
 	}

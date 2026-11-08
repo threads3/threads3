@@ -22,6 +22,9 @@ type Runtime struct {
 	// Thread is the conversation thread; Agent the agent's name.
 	Thread string
 	Agent  string
+	// Models resolves a model by name for middleware that route a call
+	// (WithModels); nil when the agent has no resolver.
+	Models func(name string) (model.Model, bool)
 }
 
 // Emit streams a custom event (agentkit EventCustom), never persisted.

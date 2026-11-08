@@ -156,7 +156,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			}
 		}
 		if cfg.Memory != nil {
-			for _, t := range (MemoryCapability{Store: cfg.Memory}).Tools() {
+			for _, t := range []tool.Tool{newMemoryWriteTool(cfg.Memory), newMemorySearchTool(cfg.Memory), newMemoryDeleteTool(cfg.Memory)} {
 				reg.Register(t)
 			}
 		}
@@ -600,8 +600,11 @@ func (e *Engine) recordEvent(ev *schema.Event) {
 		return nil
 	}); err != nil {
 		e.log.Error("event persist failed", "type", ev.Type, "run", ev.RunID, "err", err)
+		return
 	}
-	e.publishEvent(ev)
+	// in seq order with the run's other events (a direct fan-out could
+	// overtake an event committed just before it)
+	e.publishRunEvents(ev.Scope, ev.RunID)
 }
 
 // publishEvent fans a persisted event out to live watchers. Call it after
@@ -627,10 +630,18 @@ func (e *Engine) publishRunEvents(scope, runID string) {
 	}
 	e.subsMu.Lock()
 	defer e.subsMu.Unlock()
+	// concurrent publishers: deliver each seq once and in order — skip
+	// what another publisher already delivered, stop at a hole (that event
+	// is not visible yet; its own publisher delivers it and what follows)
 	for i := range evs {
-		if evs[i].Seq > e.pubSeq[runID] {
-			e.pubSeq[runID] = evs[i].Seq
+		cur := e.pubSeq[runID]
+		if evs[i].Seq <= cur {
+			continue
 		}
+		if cur > 0 && evs[i].Seq != cur+1 {
+			break
+		}
+		e.pubSeq[runID] = evs[i].Seq
 		for _, s := range e.subs[runID] {
 			s.enqueue(evs[i])
 		}

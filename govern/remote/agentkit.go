@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/threads3/framework/model"
 	"slices"
 	"strings"
 
@@ -34,11 +35,18 @@ type akRemote struct {
 	ch kernel.Channel[[]runtime.StateWrite]
 }
 
-func (a *akRemote) Name() string                  { return a.m.Spec.ID }
-func (a *akRemote) Hooks() []string               { return a.hooks() }
-func (a *akRemote) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{a.ch} }
-func (a *akRemote) MarshalJSON() ([]byte, error)  { return json.Marshal(a.m.Spec) }
-func (a *akRemote) Inner() *Middleware            { return a.m }
+func (a *akRemote) Name() string    { return a.m.Spec.ID }
+func (a *akRemote) Hooks() []string { return a.hooks() }
+
+// Channels: response records, for model hooks only.
+func (a *akRemote) Channels() []kernel.ChannelDef {
+	if a.m.hooked(HookBeforeAgent) || a.m.hooked(HookBeforeModel) {
+		return []kernel.ChannelDef{a.ch}
+	}
+	return nil
+}
+func (a *akRemote) MarshalJSON() ([]byte, error) { return json.Marshal(a.m.Spec) }
+func (a *akRemote) Inner() *Middleware           { return a.m }
 
 func (a *akRemote) Placement() agentkit.Placement {
 	p := a.m.Spec.Place
@@ -115,49 +123,16 @@ func historyOf(msgs []schema.Message) []runtime.HistoryMessage {
 
 // modelDataOf is modelData for an agentkit request.
 func (a *akRemote) modelDataOf(r *agentkit.ModelRequest, t int) map[string]any {
-	m := a.m
-	modelName := ""
+	ref := runRef(r.Runtime)
+	v := ModelView{RunID: ref.RunID, TaskID: ref.TaskID, Turn: t, System: r.System, History: historyOf(r.Messages)}
 	if r.Model != nil {
-		modelName = r.Model.Info().Model
+		v.Model = r.Model.Info().Model
 	}
-	data := map[string]any{"turn": t, "model": modelName}
-	var omitted []string
-	cut := false
-	if msgs, cm := m.messagesData(historyOf(r.Messages)); m.Spec.Scope.Messages != "" && m.Spec.Scope.Messages != "none" {
-		data["messages"], cut = msgs, cm
-	} else {
-		omitted = append(omitted, "messages")
+	for _, tl := range r.Tools {
+		sp := tl.Spec()
+		v.Tools = append(v.Tools, model.ToolDef{Name: sp.Name, Description: sp.Description, InputSchema: sp.InputSchema})
 	}
-	if m.Spec.Scope.System {
-		s, cs := m.text(r.System)
-		data["system"], cut = s, cut || cs
-	} else {
-		omitted = append(omitted, "system")
-	}
-	switch m.Spec.Scope.Tools {
-	case "names", "specs":
-		var names []string
-		var specs []map[string]any
-		for _, tl := range r.Tools {
-			sp := tl.Spec()
-			names = append(names, sp.Name)
-			specs = append(specs, map[string]any{"Name": sp.Name, "Description": sp.Description, "InputSchema": sp.InputSchema})
-		}
-		if m.Spec.Scope.Tools == "names" {
-			data["tools"] = names
-		} else {
-			data["tools"] = specs
-		}
-	default:
-		omitted = append(omitted, "tools")
-	}
-	if len(omitted) > 0 {
-		data["omitted"] = omitted
-	}
-	if cut {
-		data["truncated"] = true
-	}
-	return data
+	return a.m.modelData(v)
 }
 
 func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
@@ -166,6 +141,7 @@ func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 	st := runtime.NewState(a.ch.Get(r.State)...)
 	cp := *r
 	var finish *string
+	var fold []schema.Message // a durable history fold
 	for _, hook := range []string{HookBeforeAgent, HookBeforeModel} {
 		if !m.hooked(hook) || (hook == HookBeforeAgent && t != 1) || (hook == HookBeforeModel && !m.Spec.Frequency.Due(t)) {
 			continue
@@ -196,20 +172,41 @@ func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 			}
 		}
 		if dec.RouteModel != "" {
-			note(ctx, m.Spec.ID, "route_model ignored: the agent has no model resolver")
+			if r.Runtime != nil && r.Runtime.Models != nil {
+				if rm, ok := r.Runtime.Models(dec.RouteModel); ok {
+					cp.Model = rm
+				} else {
+					note(ctx, m.Spec.ID, "unknown model "+dec.RouteModel+" ignored")
+				}
+			} else {
+				note(ctx, m.Spec.ID, "route_model ignored: the agent has no model resolver")
+			}
 		}
-		if dec.FoldHistory != nil {
-			note(ctx, m.Spec.ID, "fold_history ignored: history edits need the engine")
+		if f := dec.FoldHistory; f != nil {
+			if strings.TrimSpace(f.Summary) == "" {
+				return nil, errors.New("fold_history 缺少 summary")
+			}
+			folded, err := foldHistory(cp.Messages, f.Through, f.Summary)
+			if err != nil {
+				note(ctx, m.Spec.ID, "history edit rejected: "+err.Error())
+			} else {
+				cp.Messages = folded
+				fold = folded
+			}
 		}
 		if dec.Finish != nil {
 			finish = dec.Finish
 		}
 	}
 	writes := func() []kernel.Write {
-		if ws := st.PendingWrites(); len(ws) > 0 {
-			return []kernel.Write{a.ch.Set(ws)}
+		var out []kernel.Write
+		if fold != nil {
+			out = append(out, agentkit.Messages.Set(append([]schema.Message{{ID: agentkit.RemoveAll}}, fold...)))
 		}
-		return nil
+		if ws := st.PendingWrites(); len(ws) > 0 {
+			out = append(out, a.ch.Set(ws))
+		}
+		return out
 	}
 	if finish != nil {
 		msg := schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: *finish}}}
@@ -232,6 +229,30 @@ func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 		cp.Messages = append(slices.Clone(cp.Messages), *resp.Message, schema.Message{Role: schema.RoleUser,
 			Content: []schema.Block{{Type: schema.BlockText, Text: "[threads3] Your previous reply was rejected: " + feedback + " Write the reply again."}}})
 	}
+}
+
+// foldHistory replaces msgs[:through] (1-based) by a summary message; the
+// kept tail must not start with tool results whose calls were folded.
+func foldHistory(msgs []schema.Message, through int64, summary string) ([]schema.Message, error) {
+	if through < 1 || int(through) > len(msgs) {
+		return nil, fmt.Errorf("through %d is outside the context", through)
+	}
+	tail := msgs[through:]
+	sum := schema.Message{ID: fmt.Sprintf("fold-%s", msgs[through-1].ID), Role: schema.RoleUser,
+		Content: []schema.Block{{Type: schema.BlockText, Text: summary}}}
+	if len(tail) == 0 {
+		return []schema.Message{sum}, nil
+	}
+	if slices.ContainsFunc(tail[0].Content, func(b schema.Block) bool { return b.Type == schema.BlockToolResult }) {
+		return nil, errors.New("the kept history would start with orphaned tool results")
+	}
+	if tail[0].Role == schema.RoleUser {
+		// keep user/assistant alternation: the summary leads the first kept turn
+		first := tail[0]
+		first.Content = append([]schema.Block{{Type: schema.BlockText, Text: summary}}, first.Content...)
+		return append([]schema.Message{first}, tail[1:]...), nil
+	}
+	return append([]schema.Message{sum}, tail...), nil
 }
 
 func withWrites(resp *agentkit.ModelResponse, ws []kernel.Write) *agentkit.ModelResponse {
@@ -311,13 +332,13 @@ func (a *akRemote) afterModel(ctx context.Context, r *agentkit.ModelRequest, t i
 	return msg, feedback, nil
 }
 
-func (a *akRemote) toolCall(c *agentkit.ToolCall) *runtime.ToolCall {
+func (a *akRemote) toolCall(c *agentkit.ToolCall) *ToolCall {
 	spec := tool.Spec{Name: c.Name}
 	if c.Tool != nil {
 		spec = c.Tool.Spec()
 	}
 	ref := runRef(c.Runtime)
-	return &runtime.ToolCall{RunID: ref.RunID, TaskID: ref.TaskID, CallID: c.ID, Spec: spec, Input: c.Input}
+	return &ToolCall{RunID: ref.RunID, TaskID: ref.TaskID, CallID: c.ID, Spec: spec, Input: c.Input}
 }
 
 func (a *akRemote) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
@@ -336,6 +357,7 @@ func (a *akRemote) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 	}
 	if m.hooked(HookBeforeToolCall) {
 		pre := m.BeforeToolCall(ctx, a.toolCall(call))
+		emitTraces(ctx, c.ID, pre.Traces)
 		switch pre.Decision {
 		case hooks.DecDeny:
 			agentkit.DenyTool(ctx)
@@ -361,6 +383,7 @@ func (a *akRemote) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		text.WriteString(b.Text)
 	}
 	post := m.AfterToolCall(ctx, a.toolCall(call), text.String(), res.IsError)
+	emitTraces(ctx, c.ID, post.Traces)
 	switch {
 	case post.Text != nil:
 		res = tool.TextResult(*post.Text, res.IsError || post.IsError)
@@ -371,6 +394,18 @@ func (a *akRemote) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		res.IsError = res.IsError || post.IsError
 	}
 	return res, nil
+}
+
+// emitTraces streams the guard exchanges ({"hook_traces": [...]}); the
+// engine records them as hook.ran / hook.error events.
+func emitTraces(ctx context.Context, callID string, trs []hooks.Trace) {
+	if len(trs) == 0 {
+		return
+	}
+	for i := range trs {
+		trs[i].CallID = callID
+	}
+	agentkit.Emit(ctx, map[string]any{"hook_traces": trs})
 }
 
 func (a *akRemote) AfterAgent(ctx context.Context, c *agentkit.Context) error {

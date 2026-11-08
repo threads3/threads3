@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/model"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -55,7 +57,7 @@ type Note struct {
 }
 
 // EmitNote streams a middleware note.
-func EmitNote(ctx context.Context, n Note) { kernel.Emit(ctx, map[string]Note{"middleware_note": n}) }
+func EmitNote(ctx context.Context, n Note) { Emit(ctx, map[string]Note{"middleware_note": n}) }
 
 // RestrictOption tunes Restrict.
 type RestrictOption func(*restricted)
@@ -148,7 +150,7 @@ func (r *restricted) has(p Permission) bool { return slices.Contains(r.perms, p)
 
 // deny records a refused effect; closed mode returns the error to fail.
 func (r *restricted) deny(ctx context.Context, hook string, p Permission, what string) error {
-	EmitNote(ctx, Note{Middleware: r.mw.Name(), Hook: hook, Note: "permission denied: " + what, Denied: p})
+	EmitNote(ctx, Note{Middleware: r.mw.Name(), Hook: hook, Note: "permission denied: " + string(p) + " (" + what + ")", Denied: p})
 	if r.closed {
 		return fmt.Errorf("agentkit: middleware %s: %s needs permission %s", r.mw.Name(), what, p)
 	}
@@ -300,6 +302,7 @@ func (r *restricted) WrapModelCall(ctx context.Context, req *ModelRequest, next 
 	}
 	var fromModel []*schema.Message
 	var denyErr error
+	inner := map[string]bool{} // writes of the layers inside: not this middleware's
 	guarded := func(ctx context.Context, rq *ModelRequest) (*ModelResponse, error) {
 		if len(fromModel) > 0 && !r.has(PermRejectReply) {
 			if err := r.deny(ctx, hook, PermRejectReply, "call the model again"); err != nil {
@@ -309,7 +312,7 @@ func (r *restricted) WrapModelCall(ctx context.Context, req *ModelRequest, next 
 			return &ModelResponse{Message: fromModel[len(fromModel)-1]}, nil
 		}
 		cp := *rq
-		if cp.Model != req.Model && !r.has(PermRouteModel) {
+		if !sameModel(cp.Model, req.Model) && !r.has(PermRouteModel) {
 			if err := r.deny(ctx, hook, PermRouteModel, "route the call to another model"); err != nil {
 				denyErr = err
 				return nil, err
@@ -332,6 +335,11 @@ func (r *restricted) WrapModelCall(ctx context.Context, req *ModelRequest, next 
 		if err == nil && resp != nil && resp.Message != nil {
 			m := *resp.Message
 			fromModel = append(fromModel, &m)
+		}
+		if resp != nil {
+			for _, w := range resp.Writes {
+				inner[w.Channel+"\x00"+string(w.Value)] = true
+			}
 		}
 		return resp, err
 	}
@@ -372,10 +380,15 @@ func (r *restricted) WrapModelCall(ctx context.Context, req *ModelRequest, next 
 	}
 	var kept []kernel.Write
 	for _, w := range out.Writes {
-		if r.own[w.Channel] {
+		switch {
+		case r.own[w.Channel] || inner[w.Channel+"\x00"+string(w.Value)]:
 			kept = append(kept, w)
-		} else if err := r.deny(ctx, hook, PermHistoryEdit, "write to channel "+w.Channel); err != nil {
-			return nil, err
+		case w.Channel == Messages.Name() && r.has(PermHistoryEdit):
+			kept = append(kept, w) // a durable history edit
+		default:
+			if err := r.deny(ctx, hook, PermHistoryEdit, "write to channel "+w.Channel); err != nil {
+				return nil, err
+			}
 		}
 	}
 	out.Writes = kept
@@ -422,3 +435,14 @@ var (
 	_ WrapToolCallHook  = (*restricted)(nil)
 	_ HookLister        = (*restricted)(nil)
 )
+
+// sameModel compares two models without panicking on values that are not
+// comparable (a model wrapper holding slices or maps).
+func sameModel(a, b model.Model) (same bool) {
+	defer func() {
+		if recover() != nil {
+			same = reflect.DeepEqual(a, b)
+		}
+	}()
+	return a == b
+}

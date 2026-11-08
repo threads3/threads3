@@ -457,9 +457,6 @@ func (c Config) Validate() error {
 		if _, err := c.BuildChecked(BuildEnv{}); err != nil {
 			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
 		}
-		if _, err := c.agentStack(BuildEnv{}).Build(); err != nil {
-			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
-		}
 	}
 	if s := c.ToolSelector; s != nil {
 		if s.Threshold < 0 || s.Threshold > 500 || s.Max < 0 || s.Max > 100 {
@@ -526,107 +523,21 @@ func (c Config) Empty() bool {
 		len(c.External) == 0 && c.SubagentInherit == nil && len(c.Places) == 0
 }
 
-// Build returns the middleware chain, ordered by Stack (the built-ins'
-// placements reproduce the documented fixed order; custom entries follow
-// their own or their configured placement, else go last). If the custom
-// placements contradict each other (Validate rejects that), the chain
-// falls back to the listing order.
-func (c Config) Build(env BuildEnv) []runtime.Middleware {
-	out, err := c.BuildChecked(env)
-	if err != nil {
-		return c.Stack(env).Entries()
-	}
-	return out
-}
+// Build returns the configured middleware as agentkit middleware, ordered
+// by Stack (the built-ins' placements reproduce the documented order;
+// custom and external entries follow their own or their configured
+// placement, else go last). If the placements contradict each other
+// (Validate rejects that), the chain falls back to the listing order.
+func (c Config) Build(env BuildEnv) []agentkit.Middleware { return c.BuildAgentkit(env) }
 
 // BuildChecked is Build that reports a contradictory order.
-func (c Config) BuildChecked(env BuildEnv) ([]runtime.Middleware, error) {
-	return c.Stack(env).Build()
+func (c Config) BuildChecked(env BuildEnv) ([]agentkit.Middleware, error) {
+	return c.agentStack(env).Build()
 }
 
 // Stack returns the configured middleware as an editable Stack, so hosts
 // can Replace / Insert / Remove entries before building.
-func (c Config) Stack(env BuildEnv) *middleware.Stack {
-	resolveModel := env.ResolveModel
-	var out []runtime.Middleware
-	if k := c.KeywordReply; k != nil && len(k.Rules) > 0 {
-		out = append(out, *k)
-	}
-	if l := c.ModelLimit; l != nil && l.PerTask > 0 {
-		out = append(out, *l) // first: an exhausted budget skips everything else
-	}
-	if ct := c.CompactTool; ct != nil {
-		out = append(out, *ct)
-	}
-	if s := c.ToolSelector; s != nil && resolveModel != nil {
-		if m, err := resolveModel(s.Model); err == nil && m != nil {
-			out = append(out, middleware.NewToolSelector(m, s.Threshold, s.Max, s.Always))
-		}
-	}
-	if ta := c.TruncateArgs; ta != nil {
-		out = append(out, *ta)
-	}
-	if cl := c.ClearToolResults; cl != nil {
-		out = append(out, *cl)
-	}
-	if uc := c.UnsupportedContent; uc != nil && uc.Enabled {
-		out = append(out, *uc)
-	}
-	if l := c.ToolLimit; l != nil && (len(l.PerRun) > 0 || len(l.PerTask) > 0) {
-		out = append(out, *l)
-	}
-	if r := c.ToolRetry; r != nil {
-		out = append(out, *r)
-	}
-	// after_model runs last to first: redaction (later in the list) runs
-	// before the check sees the reply
-	if rb := c.Rubric; rb != nil && len(rb.Criteria) > 0 {
-		var gm model.Model
-		if resolveModel != nil && rb.Model != "" {
-			gm, _ = resolveModel(rb.Model)
-		}
-		out = append(out, &middleware.Rubric{Criteria: rb.Criteria, Grader: gm, MaxIterations: rb.MaxIterations})
-	}
-	if r := c.ReplyCheck; r != nil && len(r.Rules) > 0 {
-		out = append(out, *r)
-	}
-	if r := c.ReplyRedact; r != nil && len(r.Rules) > 0 {
-		out = append(out, *r)
-	}
-	if p := c.PII; p != nil {
-		out = append(out, *p)
-	}
-	if t := c.ToolSearch; t != nil {
-		out = append(out, *t)
-	}
-	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
-		out = append(out, middleware.RunNotify{URL: n.URL, Send: env.Notify})
-	}
-	s := middleware.NewStack()
-	for _, mw := range runtime.Grant(env.Permissions, out...) {
-		if p, ok := c.Places[mw.Name()]; ok {
-			// unset fields keep the built-in's own placement
-			if pl, ok := runtime.Unwrap(mw).(runtime.Placer); ok {
-				base := pl.Placement()
-				if p.Phase == 0 {
-					p.Phase = base.Phase
-				}
-				if p.After == nil {
-					p.After = base.After
-				}
-				if p.Before == nil {
-					p.Before = base.Before
-				}
-			}
-			s.AddAt(p, mw)
-		} else {
-			s.Add(mw)
-		}
-	}
-	// custom entries are agentkit middleware: BuildAgentkit
-	// external entries are agentkit middleware: BuildAgentkit
-	return s
-}
+func (c Config) Stack(env BuildEnv) *agentkit.Stack { return c.agentStack(env) }
 
 // Requirements lists what each configured middleware exercises through
 // the engine, by name (only middleware that needs something).
