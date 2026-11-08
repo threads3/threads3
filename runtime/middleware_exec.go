@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/agentkit"
 	"strings"
 	"time"
 
@@ -106,6 +107,25 @@ func prepareCalls(ctx context.Context, mws []Middleware, specOf func(string) too
 func isJSONObject(raw json.RawMessage) bool {
 	var v map[string]json.RawMessage
 	return json.Unmarshal(raw, &v) == nil && v != nil
+}
+
+// SetAgentMiddleware swaps the engine-wide agentkit middleware
+// (Config.AgentMiddleware); runs already started keep theirs.
+func (e *Engine) SetAgentMiddleware(mws []agentkit.Middleware) {
+	e.mwMu.Lock()
+	e.cfg.AgentMiddleware = append([]agentkit.Middleware(nil), mws...)
+	e.mwMu.Unlock()
+}
+
+// agentMiddlewareFor is the agentkit middleware of a definition's runs.
+func (e *Engine) agentMiddlewareFor(def agent.Definition) []agentkit.Middleware {
+	e.mwMu.RLock()
+	out := append([]agentkit.Middleware(nil), e.cfg.AgentMiddleware...)
+	e.mwMu.RUnlock()
+	if e.cfg.DefinitionAgentMiddleware != nil {
+		out = append(out, e.cfg.DefinitionAgentMiddleware(def)...)
+	}
+	return out
 }
 
 // SetMiddleware swaps the engine-wide middleware (Config.Middleware);

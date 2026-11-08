@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/integrations/otel"
 	"log/slog"
 	"os"
@@ -122,6 +123,9 @@ type Config struct {
 	// Middleware / DefinitionMiddleware: see runtime.Config.
 	Middleware           []runtime.Middleware
 	DefinitionMiddleware func(def agent.Definition) []runtime.Middleware
+	// AgentMiddleware / DefinitionAgentMiddleware: see runtime.Config.
+	AgentMiddleware           []agentkit.Middleware
+	DefinitionAgentMiddleware func(def agent.Definition) []agentkit.Middleware
 	// InheritDefinition: see runtime.Config.
 	InheritDefinition func(parent, child agent.Definition) agent.Definition
 	// SkillWriter: see runtime.Config (registers skill_write).
@@ -318,28 +322,30 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Tools: reg, Workdir: ws, Logger: cfg.Logger,
 		Blobs: blobs, ResultsMount: cfg.Coding,
 		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots, WorkdirRoots: cfg.WorkdirRoots,
-		Guard:                cfg.Guard,
-		MultiInstance:        cfg.MultiInstance,
-		Interpreter:          cfg.Interpreter,
-		NodeCache:            cfg.NodeCache,
-		ModelProfiles:        cfg.ModelProfiles,
-		SubAgents:            cfg.SubAgents,
-		SubAgentSource:       cfg.SubAgentSource,
-		Graphs:               cfg.Graphs,
-		GraphSource:          cfg.GraphSource,
-		Funcs:                cfg.Funcs,
-		Remote:               cfg.Remote,
-		DefinitionHooks:      cfg.DefinitionHooks,
-		DefaultSandbox:       cfg.DefaultSandbox,
-		ModelIO:              cfg.ModelIO,
-		Middleware:           cfg.Middleware,
-		DefinitionMiddleware: cfg.DefinitionMiddleware,
-		InheritDefinition:    cfg.InheritDefinition,
-		SkillWriter:          cfg.SkillWriter,
-		ConsolidatePrincipal: cfg.ConsolidatePrincipal,
-		BindDefinition:       cfg.BindDefinition,
-		RecordModelIO:        cfg.RecordModelIO,
-		RequireSandbox:       cfg.RequireSandbox,
+		Guard:                     cfg.Guard,
+		MultiInstance:             cfg.MultiInstance,
+		Interpreter:               cfg.Interpreter,
+		NodeCache:                 cfg.NodeCache,
+		ModelProfiles:             cfg.ModelProfiles,
+		SubAgents:                 cfg.SubAgents,
+		SubAgentSource:            cfg.SubAgentSource,
+		Graphs:                    cfg.Graphs,
+		GraphSource:               cfg.GraphSource,
+		Funcs:                     cfg.Funcs,
+		Remote:                    cfg.Remote,
+		DefinitionHooks:           cfg.DefinitionHooks,
+		DefaultSandbox:            cfg.DefaultSandbox,
+		ModelIO:                   cfg.ModelIO,
+		Middleware:                cfg.Middleware,
+		DefinitionMiddleware:      cfg.DefinitionMiddleware,
+		AgentMiddleware:           cfg.AgentMiddleware,
+		DefinitionAgentMiddleware: cfg.DefinitionAgentMiddleware,
+		InheritDefinition:         cfg.InheritDefinition,
+		SkillWriter:               cfg.SkillWriter,
+		ConsolidatePrincipal:      cfg.ConsolidatePrincipal,
+		BindDefinition:            cfg.BindDefinition,
+		RecordModelIO:             cfg.RecordModelIO,
+		RequireSandbox:            cfg.RequireSandbox,
 	}
 	// OTEL: env-configured OTLP/HTTP exporter (nil when unset).
 	var otelEx *otel.Exporter
