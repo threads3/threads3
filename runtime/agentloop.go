@@ -409,6 +409,17 @@ func (e *Engine) observe(ctx context.Context, v any) {
 	}
 }
 
+// cancelRequested reports whether the run carries a cancel request.
+func (e *Engine) cancelRequested(scope, runID string) bool {
+	var req bool
+	_ = e.readTx(context.WithoutCancel(e.ctx), func(tx store.Tx) error {
+		r, err := tx.Runs().Get(context.WithoutCancel(e.ctx), scope, runID)
+		req = err == nil && r.CancelRequested
+		return err
+	})
+	return req
+}
+
 // agentkitWorker drives a claimed agent run on its agentkit thread.
 func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 	var run store.RunRecord
@@ -489,7 +500,11 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 			return
 		}
 		if ctx.Err() != nil || errors.Is(err, errCancelRequested) {
-			e.cancelRun(scope, runID)
+			// a cancel request ends the run; a stopped worker without one
+			// (the engine shutting down) leaves it for recovery
+			if errors.Is(err, errCancelRequested) || e.cancelRequested(scope, runID) {
+				e.cancelRun(scope, runID)
+			}
 			return
 		}
 		e.failRun(scope, runID, err)
