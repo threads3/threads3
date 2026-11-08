@@ -95,7 +95,10 @@ func TestFailModes(t *testing.T) {
 	}
 	var ran int
 	look2 := tool.Func(tool.Spec{Name: "look", Version: "1", Effect: tool.EffectReadOnly, Description: "look"},
-		func(context.Context, tool.Call) (tool.Result, error) { ran++; return tool.TextResult("seen", false), nil })
+		func(context.Context, tool.Call) (tool.Result, error) {
+			ran++
+			return tool.TextResult("seen", false), nil
+		})
 	c, _ := agentkit.New(fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"c", "look", `{}`}), text("done")}}),
 		agentkit.WithTools(look2), agentkit.WithMiddleware(guard))
 	if _, err := c.Run(ctx, "go"); err != nil || ran != 0 {
