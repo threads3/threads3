@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
@@ -30,13 +31,22 @@ type stateful struct{ *Middleware }
 
 func (stateful) UsesState() {}
 
-// Inner returns the protocol middleware behind a Bind result.
-func Inner(mw runtime.Middleware) (*Middleware, bool) {
-	switch v := runtime.Unwrap(mw).(type) {
-	case *Middleware:
-		return v, true
-	case stateful:
-		return v.Middleware, true
+// Inner returns the protocol middleware behind a Bind or Agentkit result
+// (through Grant / Restrict wrappers).
+func Inner(mw any) (*Middleware, bool) {
+	switch v := mw.(type) {
+	case runtime.Middleware:
+		if a, ok := v.(agentkit.Middleware); ok {
+			if r, ok := agentkit.Unwrap(a).(*akRemote); ok {
+				return r.m, true
+			}
+		}
+		switch u := runtime.Unwrap(v).(type) {
+		case *Middleware:
+			return u, true
+		case stateful:
+			return u.Middleware, true
+		}
 	}
 	return nil, false
 }

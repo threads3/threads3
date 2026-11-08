@@ -247,6 +247,17 @@ type toolCtx struct {
 	state  kernel.State
 	writes []kernel.Write
 	end    bool
+	denied bool
+}
+
+// DenyTool marks the running tool call as refused (by policy, a guard, a
+// reviewer) rather than failed; hosts see it as Commit.Denied (the engine
+// records the call as denied). The result is still whatever the wrapper
+// returns.
+func DenyTool(ctx context.Context) {
+	if tc, ok := ctx.Value(toolCtxKey{}).(*toolCtx); ok {
+		tc.denied = true
+	}
 }
 
 // ToolState returns the agent state a tool runs on (ok = inside an agent).

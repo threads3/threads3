@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/agentkit"
 	"maps"
 	"net/url"
 	"path"
@@ -161,7 +162,7 @@ type BuildEnv struct {
 	// permissions its registration was approved for); nil skips them. A
 	// registration that cannot be resolved should come back as a
 	// middleware that fails per its fail mode, so the gap shows in traces.
-	External func(ExternalConfig) (runtime.Middleware, error)
+	External func(ExternalConfig) (agentkit.Middleware, error)
 	// Permissions restricts every built middleware with runtime.Grant
 	// (nil = unrestricted). Use the trust tier of the config's source:
 	// PermsProject for a repository file, PermsTenant for
@@ -623,19 +624,7 @@ func (c Config) Stack(env BuildEnv) *middleware.Stack {
 		}
 	}
 	// custom entries are agentkit middleware: BuildAgentkit
-	if env.External != nil {
-		for _, ec := range c.External {
-			mw, err := env.External(ec)
-			if err != nil || mw == nil {
-				continue
-			}
-			if ec.Place != nil {
-				s.AddAt(*ec.Place, mw)
-			} else {
-				s.Add(mw)
-			}
-		}
-	}
+	// external entries are agentkit middleware: BuildAgentkit
 	return s
 }
 

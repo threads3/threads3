@@ -612,7 +612,7 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 	msg := schema.Message{ID: id.New("msg"), Role: schema.RoleUser, CreatedAt: time.Now().UTC(), Content: []schema.Block{{
 		Type: schema.BlockToolResult, ToolCallID: u.ID, ToolName: u.Name, IsError: res.IsError, Content: res.Content}}}
 	cmd := kernel.Update(append([]kernel.Write{Messages.Set([]schema.Message{msg})}, tc.writes...)...)
-	a.project(ctx, Commit{Thread: rt.Thread, Node: "tools", Messages: []schema.Message{msg}, Call: &u, Result: &res, Writes: tc.writes})
+	a.project(ctx, Commit{Thread: rt.Thread, Node: "tools", Messages: []schema.Message{msg}, Call: &u, Result: &res, Writes: tc.writes, Denied: tc.denied})
 	if tc.end {
 		cmd.Goto = []string{a.exit}
 	}
