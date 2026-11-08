@@ -118,7 +118,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		}
 	}
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}}
-	return agentkit.New(m, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
+	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
 		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
@@ -179,8 +179,13 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			return err
 		}
 		if c.Node == "model" {
-			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMessageCompleted,
-				Data: eventData(messageData{MessageID: msg.ID, Seq: seq, StopReason: msg.StopReason, Usage: msg.Usage})})
+			md := messageData{MessageID: msg.ID, Seq: seq, StopReason: msg.StopReason, Usage: msg.Usage}
+			if v, ok := turnMetas.LoadAndDelete(ar.runID); ok {
+				tm := v.(turnMeta)
+				md.Model, md.StartedAt, md.DurationMS = tm.model, tm.start.UTC().Format(time.RFC3339Nano), tm.duration.Milliseconds()
+				md.FallbackFrom, md.FallbackReason = tm.fbFrom, tm.fbReason
+			}
+			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMessageCompleted, Data: eventData(md)})
 		}
 	}
 	if c.Node == "tools" && c.Call != nil && c.Result != nil {
