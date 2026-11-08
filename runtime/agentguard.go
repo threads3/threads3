@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -92,6 +94,10 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		hk = hr.Pre(ctx, c.Name, c.Input, ar.runID, ar.taskID, g.e.cfg.Workdir)
 		g.traces(ctx, ar, c.ID, hk.Traces)
 	}
+	// parallel mutations of one path in a reply: only the first may run
+	if p := fileMutationPath(c.Name, c.Input); p != "" && hk.Decision != hooks.DecDeny && earlierMutation(c.State, c.ID, p) {
+		hk = hooks.PreOutcome{Decision: hooks.DecDeny, Reason: fmt.Sprintf("parallel file mutations to the same path (%s) in one turn are not allowed; wait for the first edit to complete, then make the next change", p)}
+	}
 	class := ""
 	if spec.Classify != nil {
 		class = spec.Classify(c.Input)
@@ -160,6 +166,27 @@ func (g toolGuard) post(ctx context.Context, ar agentRun, c, call *agentkit.Tool
 	}
 	g.traces(ctx, ar, c.ID, po.Traces)
 	return res, nil
+}
+
+// earlierMutation reports whether a tool_use before callID in its reply
+// mutates path p.
+func earlierMutation(s kernel.State, callID, p string) bool {
+	msgs := agentkit.Messages.Get(s)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		var prev []string
+		for _, b := range msgs[i].Content {
+			if b.Type != schema.BlockToolUse {
+				continue
+			}
+			if b.ToolCallID == callID {
+				return slices.Contains(prev, p)
+			}
+			if q := fileMutationPath(b.ToolName, b.Input); q != "" {
+				prev = append(prev, q)
+			}
+		}
+	}
+	return false
 }
 
 func (g toolGuard) traces(ctx context.Context, ar agentRun, callID string, trs []hooks.Trace) {
