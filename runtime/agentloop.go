@@ -220,7 +220,16 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 			LoadState: func(ctx context.Context) *State {
 				ar, _ := kernel.ContextAs[agentRun](ctx)
 				return e.loadState(ctx, ar.scope, ar.taskID, ar.runID)
-			}, NoToolWrap: true, NoTools: true}))
+			}, NoToolWrap: true, NoTools: true,
+			Notes: func(ctx context.Context, notes []MiddlewareNote) {
+				ar, _ := kernel.ContextAs[agentRun](ctx)
+				e.recordMiddlewareNotes(ar.scope, ar.taskID, ar.runID, notes)
+			},
+			Timing: func(ctx context.Context, c *ModelCall) {
+				ar, _ := kernel.ContextAs[agentRun](ctx)
+				c.Scope, c.TaskID, c.RunID = ar.scope, ar.taskID, ar.runID
+				e.recordMiddlewareTiming(c)
+			}}))
 	}
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),

@@ -32,6 +32,11 @@ type AgentkitOptions struct {
 	NoToolWrap bool
 	// NoTools leaves the chain's bundled tools to the host.
 	NoTools bool
+	// Notes, when set, records the chain's notes (default: streamed as
+	// custom events); Timing receives each prepared model call (hook
+	// timings).
+	Notes  func(ctx context.Context, notes []MiddlewareNote)
+	Timing func(ctx context.Context, c *ModelCall)
 }
 
 // Kernel channels of the adapted chain.
@@ -115,7 +120,7 @@ func (a *chainAdapter) AfterAgent(ctx context.Context, c *agentkit.Context) erro
 			notes = append(notes, MiddlewareNote{Middleware: a.mws[i].Name(), Hook: "after_agent", Note: "error: " + err.Error(), Decision: DecisionError})
 		}
 	}
-	emitNotes(ctx, notes)
+	a.emit(ctx, notes)
 	return nil
 }
 
@@ -123,6 +128,16 @@ func emitNotes(ctx context.Context, notes []MiddlewareNote) {
 	if len(notes) > 0 {
 		kernel.Emit(ctx, map[string]any{"middleware_notes": notes})
 	}
+}
+
+func (a *chainAdapter) emit(ctx context.Context, notes []MiddlewareNote) {
+	if a.opt.Notes != nil {
+		if len(notes) > 0 {
+			a.opt.Notes(ctx, notes)
+		}
+		return
+	}
+	emitNotes(ctx, notes)
 }
 
 func toolDefs(ts []tool.Tool) []model.ToolDef {
@@ -141,7 +156,7 @@ func (a *chainAdapter) WrapModelCall(ctx context.Context, req *agentkit.ModelReq
 	msgs := req.Messages
 	var extra []kernel.Write
 	var notes []MiddlewareNote
-	defer func() { emitNotes(ctx, notes) }()
+	defer func() { a.emit(ctx, notes) }()
 
 	prepare := func() *ModelCall {
 		c := &ModelCall{Scope: a.opt.Scope, TaskID: info.ThreadID, RunID: info.ThreadID, Turn: turn, Definition: a.opt.Definition,
@@ -158,6 +173,9 @@ func (a *chainAdapter) WrapModelCall(ctx context.Context, req *agentkit.ModelReq
 			c.history = append(c.history, HistoryMessage{Seq: int64(i + 1), Message: m})
 		}
 		runBeforeModel(ctx, a.mws, c, turn == 1)
+		if a.opt.Timing != nil {
+			a.opt.Timing(ctx, c)
+		}
 		return c
 	}
 	c := prepare()
@@ -317,7 +335,7 @@ func (a *chainAdapter) WrapToolCall(ctx context.Context, call *agentkit.ToolCall
 	info, _ := kernel.Info(ctx)
 	st := a.state(ctx, call.State)
 	var notes []MiddlewareNote
-	defer func() { emitNotes(ctx, notes) }()
+	defer func() { a.emit(ctx, notes) }()
 	spec := tool.Spec{Name: call.Name}
 	if call.Tool != nil {
 		spec = call.Tool.Spec()
