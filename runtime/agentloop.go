@@ -221,6 +221,12 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 				ar, _ := kernel.ContextAs[agentRun](ctx)
 				return e.loadState(ctx, ar.scope, ar.taskID, ar.runID)
 			}, NoToolWrap: true, NoTools: true, Hosted: true,
+			Resolve: func(n string) (tool.Tool, bool) {
+				if _, ok := e.toolFor(def, n); ok {
+					return engineTool{e: e, def: def, name: n}, true
+				}
+				return nil, false
+			},
 			Notes: func(ctx context.Context, notes []MiddlewareNote) {
 				ar, _ := kernel.ContextAs[agentRun](ctx)
 				e.recordMiddlewareNotes(ar.scope, ar.taskID, ar.runID, notes)
@@ -231,6 +237,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 				e.recordMiddlewareTiming(c)
 			}}))
 	}
+	mws = append(mws, offerRecorder{}) // innermost: sees the final request
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
 		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),

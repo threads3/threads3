@@ -40,6 +40,9 @@ type AgentkitOptions struct {
 	// timings).
 	Notes  func(ctx context.Context, notes []MiddlewareNote)
 	Timing func(ctx context.Context, c *ModelCall)
+	// Resolve turns a tool a hook added to the request (unrestricted host
+	// code may grant tools) into a tool; nil = such additions are dropped.
+	Resolve func(name string) (tool.Tool, bool)
 }
 
 // Kernel channels of the adapted chain.
@@ -228,6 +231,16 @@ func (a *chainAdapter) WrapModelCall(ctx context.Context, req *agentkit.ModelReq
 			nr := *req
 			nr.Model, nr.System, nr.Messages, nr.ToolChoice, nr.ResponseFormat = m, r.System, r.Messages, r.ToolChoice, r.ResponseFormat
 			nr.Tools = offered(req.Tools, r.Tools)
+			if a.opt.Resolve != nil {
+				have := toolNameSet(toolDefs(nr.Tools))
+				for _, d := range r.Tools {
+					if !have[d.Name] {
+						if t, ok := a.opt.Resolve(d.Name); ok {
+							nr.Tools = append(nr.Tools, t)
+						}
+					}
+				}
+			}
 			resp, err := next(ctx, &nr)
 			if err != nil {
 				return nil, err
