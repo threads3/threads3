@@ -1,0 +1,213 @@
+package deep
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/threads3/framework/agentkit"
+)
+
+// Sandbox is one isolated execution environment (Deep Agents' sandbox
+// backend): files plus shell commands.
+type Sandbox interface {
+	Backend
+	Executor
+}
+
+// SandboxProvider creates and disposes sandboxes (E2B, a container
+// service, ...). Open returns the sandbox for key, creating it when needed
+// (fresh = newly created); Close releases it.
+type SandboxProvider interface {
+	Open(ctx context.Context, key string) (sb Sandbox, fresh bool, err error)
+	Close(ctx context.Context, key string) error
+}
+
+// SandboxScope is how long a sandbox lives.
+type SandboxScope int
+
+const (
+	// ScopeThread: one sandbox per conversation thread (default).
+	ScopeThread SandboxScope = iota
+	// ScopeAssistant: one sandbox per agent, shared by its threads.
+	ScopeAssistant
+)
+
+// SandboxConfig configures SandboxBackend.
+type SandboxConfig struct {
+	Provider SandboxProvider
+	Scope    SandboxScope
+	// Seed files are written into a sandbox when it is created (path →
+	// content), e.g. the repository or data the agent works on.
+	Seed map[string][]byte
+	// Secrets are exported as environment variables for every execute
+	// call; they are never written to files and never shown to the model
+	// (a secret value echoed in output is replaced by [secret:NAME]).
+	Secrets map[string]string
+}
+
+// SandboxBackend is a Backend + Executor over sandboxes from a provider,
+// one per thread or per agent (SandboxConfig.Scope).
+func SandboxBackend(cfg SandboxConfig) *Sandboxes { return &Sandboxes{cfg: cfg} }
+
+// Sandboxes resolves the calling thread's sandbox for each operation.
+type Sandboxes struct {
+	cfg  SandboxConfig
+	mu   sync.Mutex
+	open map[string]Sandbox
+}
+
+// key is the sandbox key of the agent call ctx belongs to.
+func (s *Sandboxes) key(ctx context.Context) string {
+	rt := agentkit.RuntimeOf(ctx)
+	if rt == nil {
+		return "default"
+	}
+	if s.cfg.Scope == ScopeAssistant {
+		return "agent:" + rt.Agent
+	}
+	return "thread:" + rt.Thread
+}
+
+// For returns the sandbox of ctx's thread (or agent), opening and seeding
+// it on first use.
+func (s *Sandboxes) For(ctx context.Context) (Sandbox, error) {
+	return s.ForKey(ctx, s.key(ctx))
+}
+
+// ForKey returns the sandbox of key (see For).
+func (s *Sandboxes) ForKey(ctx context.Context, key string) (Sandbox, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if sb, ok := s.open[key]; ok {
+		return sb, nil
+	}
+	if s.cfg.Provider == nil {
+		return nil, fmt.Errorf("deep: sandbox backend without a provider")
+	}
+	sb, fresh, err := s.cfg.Provider.Open(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if fresh {
+		if err := Upload(ctx, sb, s.cfg.Seed); err != nil {
+			return nil, fmt.Errorf("deep: seeding the sandbox: %w", err)
+		}
+	}
+	if s.open == nil {
+		s.open = map[string]Sandbox{}
+	}
+	s.open[key] = sb
+	return sb, nil
+}
+
+// Release closes the sandbox of key (a finished thread, an idle agent).
+func (s *Sandboxes) Release(ctx context.Context, key string) error {
+	s.mu.Lock()
+	delete(s.open, key)
+	s.mu.Unlock()
+	return s.cfg.Provider.Close(ctx, key)
+}
+
+func (s *Sandboxes) Read(ctx context.Context, p string) ([]byte, error) {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return sb.Read(ctx, p)
+}
+
+func (s *Sandboxes) Write(ctx context.Context, p string, data []byte) error {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return err
+	}
+	return sb.Write(ctx, p, data)
+}
+
+func (s *Sandboxes) Delete(ctx context.Context, p string) error {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return err
+	}
+	return sb.Delete(ctx, p)
+}
+
+func (s *Sandboxes) List(ctx context.Context, dir string, recursive bool) ([]FileInfo, error) {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return sb.List(ctx, dir, recursive)
+}
+
+// Execute runs command with the secrets in its environment; their values
+// are masked in the output.
+func (s *Sandboxes) Execute(ctx context.Context, command string, timeout time.Duration) (ExecResult, error) {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return ExecResult{}, err
+	}
+	res, err := sb.Execute(ctx, withEnv(s.cfg.Secrets, command), timeout)
+	res.Output = maskSecrets(s.cfg.Secrets, res.Output)
+	return res, err
+}
+
+// withEnv prefixes command with exports of env (sorted, single-quoted).
+func withEnv(env map[string]string, command string) string {
+	if len(env) == 0 {
+		return command
+	}
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		fmt.Fprintf(&b, "export %s='%s'; ", k, strings.ReplaceAll(env[k], "'", `'\''`))
+	}
+	return b.String() + command
+}
+
+func maskSecrets(env map[string]string, out string) string {
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if v := env[k]; len(v) >= 4 {
+			out = strings.ReplaceAll(out, v, "[secret:"+k+"]")
+		}
+	}
+	return out
+}
+
+// Upload writes files into a backend (seeding a sandbox, handing inputs
+// to an agent).
+func Upload(ctx context.Context, b Backend, files map[string][]byte) error {
+	for _, p := range slices.Sorted(maps.Keys(files)) {
+		if err := b.Write(ctx, cleanPath(p), files[p]); err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+// Download reads every file under dir (retrieving an agent's artifacts):
+// path → content.
+func Download(ctx context.Context, b Backend, dir string) (map[string][]byte, error) {
+	files, err := b.List(ctx, cleanPath(dir), true)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]byte{}
+	for _, f := range files {
+		if f.IsDir {
+			continue
+		}
+		data, err := b.Read(ctx, f.Path)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", f.Path, err)
+		}
+		out[f.Path] = data
+	}
+	return out, nil
+}
+
+var _ Sandbox = (*Sandboxes)(nil)
