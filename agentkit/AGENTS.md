@@ -30,3 +30,4 @@ LangChain `create_agent` on the kernel. Read `../kernel/AGENTS.md` first. Design
 - `prebuilt.ModelRateLimit(*RateLimiter{Rate, Burst})`: token bucket shared across agents, waits before every model call (ctx cancels the wait).
 - `InterruptConfig.When(c)`: conditional approval — only calls it returns true for pause.
 - `CurrentToolCall(ctx)`: id of the running tool call.
+- `prebuilt.ModelSelect(pick)`: per-call model choice (runtime context, request); nil keeps the agent model.
