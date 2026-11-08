@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/threads3/framework/agentkit"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -86,8 +87,8 @@ func TestStackReportsMistakes(t *testing.T) {
 }
 
 func TestConfigCustomPlacement(t *testing.T) {
-	govern.Register(govern.CustomEntry{Name: "early_custom", Build: func(json.RawMessage, govern.BuildEnv) (runtime.Middleware, error) {
-		return &runtime.FuncMiddleware{ID: "early_custom"}, nil
+	govern.Register(govern.CustomEntry{Name: "early_custom", Build: func(json.RawMessage, govern.BuildEnv) (agentkit.Middleware, error) {
+		return agentkit.BeforeModel("early_custom", func(context.Context, *agentkit.Context) error { return nil }), nil
 	}})
 	t.Cleanup(func() { govern.Unregister("early_custom") })
 	c, err := govern.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"keyword_reply":{"rules":[{"pattern":"hi","reply":"yo"}]},
@@ -95,7 +96,11 @@ func TestConfigCustomPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := names(c.Build(govern.BuildEnv{})); got != "early_custom,keyword_reply,tool_limit" {
+	var got []string
+	for _, m := range c.BuildChain(govern.BuildEnv{}).Agent {
+		got = append(got, m.Name())
+	}
+	if strings.Join(got, ",") != "early_custom,keyword_reply,tool_limit" {
 		t.Fatalf("order %s", got)
 	}
 	if _, err := govern.Parse([]byte(`{"tool_limit":{"per_run":{"x":1}},"custom":[{"name":"early_custom","place":{"phase":10,"after":["tool_limit"]}}]}`)); err == nil {

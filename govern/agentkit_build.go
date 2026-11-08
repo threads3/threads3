@@ -18,6 +18,17 @@ import (
 // Custom and external entries are not built here yet (they still target
 // the engine's chain, see Build).
 func (c Config) BuildAgentkit(env BuildEnv) []agentkit.Middleware {
+	s := c.agentStack(env)
+	built, err := s.Build()
+	if err != nil {
+		return s.Entries()
+	}
+	return built
+}
+
+// agentStack is the config's agentkit middleware as a Stack (built-ins
+// placed by phase and Places, then the custom entries).
+func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 	resolve := func(name string) model.Model {
 		if env.ResolveModel == nil {
 			return nil
@@ -132,11 +143,34 @@ func (c Config) BuildAgentkit(env BuildEnv) []agentkit.Middleware {
 		}
 		s.AddAt(p, mw)
 	}
-	built, err := s.Build()
-	if err != nil {
-		return s.Entries()
+	// registered custom middleware, granted like the built-ins
+	for _, cc := range c.Custom {
+		entry, ok := Lookup(cc.Name)
+		if !ok {
+			continue
+		}
+		mw, err := entry.Build(cc.Config, env)
+		if err != nil || mw == nil {
+			continue
+		}
+		if env.Permissions != nil {
+			mw = agentkit.Restrict(agentPerms(env.Permissions), mw)
+		}
+		if cc.Place != nil {
+			s.AddAt(agentkit.Placement{Phase: agentkit.Phase(cc.Place.Phase), After: cc.Place.After, Before: cc.Place.Before}, mw)
+		} else {
+			s.Add(mw)
+		}
 	}
-	return built
+	return s
+}
+
+func agentPerms(ps runtime.Permissions) []agentkit.Permission {
+	out := make([]agentkit.Permission, len(ps))
+	for i, p := range ps {
+		out[i] = agentkit.Permission(p)
+	}
+	return out
 }
 
 // builtinPlacement mirrors middleware/placement.go for the agentkit
@@ -159,14 +193,15 @@ var builtinPlacement = map[string]agentkit.Placement{
 	"run_notify":          {Phase: agentkit.PhaseObserve},
 }
 
-// BuildExtensions builds only the config's custom and external entries
-// (still runtime middleware): with BuildAgentkit for the built-ins, the
+// BuildExtensions builds only the config's external entries (still
+// runtime middleware): with BuildAgentkit for the built-ins, the
 // engine runs the whole governed chain.
 func (c Config) BuildExtensions(env BuildEnv) []runtime.Middleware {
 	only := c
 	only.KeywordReply, only.ModelLimit, only.CompactTool, only.ToolSelector, only.TruncateArgs = nil, nil, nil, nil, nil
 	only.ClearToolResults, only.UnsupportedContent, only.ToolLimit, only.ToolRetry, only.Rubric = nil, nil, nil, nil, nil
 	only.ReplyCheck, only.ReplyRedact, only.PII, only.ToolSearch, only.RunNotify = nil, nil, nil, nil, nil
+	only.Custom = nil
 	return only.Build(env)
 }
 

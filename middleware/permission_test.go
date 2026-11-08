@@ -3,6 +3,7 @@ package middleware_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/threads3/framework/agentkit"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,8 +104,8 @@ func TestConfigPermissionsAndChainRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	govern.Register(govern.CustomEntry{Name: "router_custom", Permissions: []runtime.Permission{runtime.PermRouteModel},
-		Build: func(json.RawMessage, govern.BuildEnv) (runtime.Middleware, error) {
-			return &runtime.FuncMiddleware{ID: "router_custom"}, nil
+		Build: func(json.RawMessage, govern.BuildEnv) (agentkit.Middleware, error) {
+			return agentkit.BeforeModel("router_custom", func(context.Context, *agentkit.Context) error { return nil }), nil
 		}})
 	t.Cleanup(func() { govern.Unregister("router_custom") })
 	cc, _ := govern.Parse([]byte(`{"custom":[{"name":"router_custom"}]}`))
