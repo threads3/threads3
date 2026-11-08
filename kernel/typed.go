@@ -37,16 +37,21 @@ type typedField struct {
 	ch    *reflectChannel
 }
 
-// NewStateGraph derives the channels from S (a struct type).
-func NewStateGraph[S any]() *StateGraph[S] {
+// Schema is the channel layout of a state struct S: one channel per
+// exported field (json name; `reduce:"append|sum|merge"` for reducers).
+// NewStateGraph uses it; agentkit's WithStateSchema too.
+type Schema[S any] struct {
+	fields []typedField
+	defs   []ChannelDef
+}
+
+// NewSchema derives the channels of S (a struct type).
+func NewSchema[S any]() (*Schema[S], error) {
 	t := reflect.TypeFor[S]()
-	sg := &StateGraph[S]{}
 	if t.Kind() != reflect.Struct {
-		sg.Graph = New()
-		sg.fail(fmt.Errorf("kernel: StateGraph state must be a struct, got %s", t))
-		return sg
+		return nil, fmt.Errorf("kernel: state schema must be a struct, got %s", t)
 	}
-	var defs []ChannelDef
+	sc := &Schema[S]{}
 	var errs []error
 	for _, f := range reflect.VisibleFields(t) {
 		if !f.IsExported() || f.Anonymous {
@@ -64,11 +69,45 @@ func NewStateGraph[S any]() *StateGraph[S] {
 			errs = append(errs, err)
 			continue
 		}
-		sg.fields = append(sg.fields, typedField{index: f.Index, ch: ch})
-		defs = append(defs, ch)
+		sc.fields = append(sc.fields, typedField{index: f.Index, ch: ch})
+		sc.defs = append(sc.defs, ch)
 	}
-	sg.Graph = New(defs...)
-	if err := errors.Join(errs...); err != nil {
+	return sc, errors.Join(errs...)
+}
+
+// Channels are the schema's channel definitions.
+func (sc *Schema[S]) Channels() []ChannelDef { return sc.defs }
+
+// Writes turns a partial S into writes (its non-zero fields).
+func (sc *Schema[S]) Writes(update S) []Write {
+	v := reflect.ValueOf(update)
+	var out []Write
+	for _, f := range sc.fields {
+		fv := v.FieldByIndex(f.index)
+		if fv.IsZero() {
+			continue
+		}
+		raw, err := json.Marshal(fv.Interface())
+		out = append(out, Write{Channel: f.ch.name, Value: raw, err: err})
+	}
+	return out
+}
+
+// Decode reads a State into S (fields without a value stay zero).
+func (sc *Schema[S]) Decode(s State) (S, error) { return DecodeState[S](s) }
+
+// NewStateGraph derives the channels from S (a struct type).
+func NewStateGraph[S any]() *StateGraph[S] {
+	sc, err := NewSchema[S]()
+	sg := &StateGraph[S]{}
+	if sc == nil {
+		sg.Graph = New()
+		sg.fail(fmt.Errorf("kernel: StateGraph state must be a struct, got %s", reflect.TypeFor[S]()))
+		return sg
+	}
+	sg.fields = sc.fields
+	sg.Graph = New(sc.defs...)
+	if err != nil {
 		sg.fail(err)
 	}
 	return sg
