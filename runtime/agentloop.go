@@ -127,6 +127,12 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	}
 	for _, n := range def.Tools {
 		add(n)
+		if n == "task" {
+			add("task_output")
+		}
+	}
+	if len(def.Handoffs) > 0 {
+		add(handoffName)
 	}
 	for _, m := range chain {
 		if mt, ok := Unwrap(m).(MiddlewareTools); ok {
@@ -255,6 +261,15 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	if c.Node == "tools" && c.Call != nil && c.Result != nil {
 		if err := e.recordCallTx(ctx, tx, cur, *c.Call, *c.Result); err != nil {
 			return err
+		}
+		if u := c.Result.Usage; u != nil {
+			// a child run's usage (task) folds into this run
+			cur.Usage.InputTokens += u.InputTokens
+			cur.Usage.OutputTokens += u.OutputTokens
+			cur.Usage.CacheReadTokens += u.CacheReadTokens
+			cur.Usage.CacheWriteTokens += u.CacheWriteTokens
+			cur.Usage.ReasoningTokens += u.ReasoningTokens
+			cur.Usage.Known = cur.Usage.Known && u.Known
 		}
 		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolCompleted,
 			Data: eventData(toolData{CallID: c.Call.ID, Name: c.Call.Name, IsError: c.Result.IsError})})
@@ -466,6 +481,11 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 	thread := scope + "/" + runID
 	in := agentkit.Continue()
 	snap, serr := a.State(ctx, thread)
+	if serr == nil && len(snap.Interrupts) == 0 && len(snap.Next) == 0 {
+		// the thread ended and the run was queued again (a sub-agent's
+		// notification, ...): a new round folds the queued input in
+		in = kernel.Values()
+	}
 	if serr == nil && len(snap.Interrupts) > 0 {
 		var ready bool
 		if in, ready, err = e.decisionsFor(ctx, scope, snap.Interrupts); err != nil || !ready {
@@ -542,12 +562,23 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 			cur.UpdatedAt = e.now()
 			return tx.Runs().Update(ctx, &cur, cur.Version)
 		}
+		if h, ok := handoffChannel.Lookup(res.State); ok {
+			return e.handoffTx(ctx, tx, &cur, h, &fx)
+		}
 		if end, ok := runEndChannel.Lookup(res.State); ok {
 			if end.Error != nil {
 				return e.finalizeTx(ctx, tx, &cur, store.RunFailed, end.Result, end.Error, &fx)
 			}
 			cur.Output = end.Output
 			return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded, end.Result, nil, &fx)
+		}
+		// background sub-agents still running: wait for them (bgwait.go)
+		if n, err := activeChildrenTx(ctx, tx, scope, runID); err != nil {
+			return err
+		} else if n > 0 {
+			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitSubagents, fmt.Sprintf("%d background sub-agent(s) running", n))
+			cur.UpdatedAt = e.now()
+			return tx.Runs().Update(ctx, &cur, cur.Version)
 		}
 		return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded, res.Text(), nil, &fx)
 	})
