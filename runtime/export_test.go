@@ -9,7 +9,7 @@ import (
 	"github.com/threads3/framework/store"
 )
 
-func init() { forceAgentkitLoop = os.Getenv("THREADS3_TEST_AGENTKIT_LOOP") == "1" }
+func init() { forceLegacyLoop = os.Getenv("THREADS3_TEST_LEGACY_LOOP") == "1" }
 
 // ValidateProtocol exposes validateProtocol to tests.
 var ValidateProtocol = validateProtocol

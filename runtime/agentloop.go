@@ -21,7 +21,7 @@ import (
 )
 
 // The agent turn loop on agentkit (design 23 R4, behind
-// behind Config.AgentkitLoop until it is the default): one agentkit thread per
+// the default; Config.LegacyTurnLoop keeps the old loop): one agentkit thread per
 // run, checkpointed in the engine store (scope "kernel-agent"); every
 // model and tool step is projected into the domain tables (messages,
 // events, the run's turn) in the transaction that records the step

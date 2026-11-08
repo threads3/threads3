@@ -192,10 +192,10 @@ func TestKernelWorkflowsDriveGraphRuns(t *testing.T) {
 	}
 }
 
-// skipOnAgentkitLoop skips tests of the kernel turn loop's internals when
-// the suite runs on the agentkit loop.
+// skipOnAgentkitLoop skips tests of the legacy kernel turn loop's
+// internals unless the suite runs on it (THREADS3_TEST_LEGACY_LOOP=1).
 func skipOnAgentkitLoop(t *testing.T) {
-	if os.Getenv("THREADS3_TEST_AGENTKIT_LOOP") == "1" {
-		t.Skip("kernel turn loop internals")
+	if os.Getenv("THREADS3_TEST_LEGACY_LOOP") != "1" {
+		t.Skip("legacy kernel turn loop internals")
 	}
 }
