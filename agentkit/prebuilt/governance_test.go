@@ -118,3 +118,30 @@ func TestGovernanceContracts(t *testing.T) {
 		t.Run(mw.Name(), func(t *testing.T) { mwtest.Check(t, mw) })
 	}
 }
+
+type rubricCtx struct{ criteria []string }
+
+func TestRubricPerInvocationPersists(t *testing.T) {
+	grader := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText,
+			Text: `{"result":"satisfied","explanation":"ok","criteria":[{"name":"cites","passed":true}]}`}}}},
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText,
+			Text: `{"result":"satisfied","explanation":"ok","criteria":[{"name":"cites","passed":true}]}`}}}},
+	}})
+	m := fake.New(fake.Config{Steps: []fake.Step{text("first [1]"), text("second [2]")}})
+	rub := prebuilt.Rubric(prebuilt.RubricConfig{Grader: grader, From: func(ctx context.Context) []string {
+		c, _ := agentkit.ContextAs[rubricCtx](ctx)
+		return c.criteria
+	}})
+	a, _ := agentkit.New(m, agentkit.WithMiddleware(rub))
+	if _, err := a.Invoke(context.Background(), "t", agentkit.Prompt("a"), agentkit.WithContext(rubricCtx{[]string{"cites sources"}})); err != nil {
+		t.Fatal(err)
+	}
+	// second invocation without criteria: the stored ones still grade
+	if _, err := a.Invoke(context.Background(), "t", agentkit.Prompt("b")); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(grader.Requests()); n != 2 || !strings.Contains(grader.Requests()[1].Messages[0].Content[0].Text, "cites sources") {
+		t.Fatalf("grader calls %d", n)
+	}
+}

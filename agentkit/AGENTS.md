@@ -31,3 +31,4 @@ LangChain `create_agent` on the kernel. Read `../kernel/AGENTS.md` first. Design
 - `InterruptConfig.When(c)`: conditional approval — only calls it returns true for pause.
 - `CurrentToolCall(ctx)`: id of the running tool call.
 - `prebuilt.ModelSelect(pick)`: per-call model choice (runtime context, request); nil keeps the agent model.
+- `prebuilt.Rubric`: `RubricConfig.From(ctx)` per-invocation criteria, persisted in channel `rubric_criteria` for later invocations; each grade emits an iteration note ("iteration n: k/m criteria met").
