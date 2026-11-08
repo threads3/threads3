@@ -169,3 +169,23 @@ func (c Config) BuildExtensions(env BuildEnv) []runtime.Middleware {
 	only.ReplyCheck, only.ReplyRedact, only.PII, only.ToolSearch, only.RunNotify = nil, nil, nil, nil, nil
 	return only.Build(env)
 }
+
+// Chain is a config built for the engine: the built-ins as agentkit
+// middleware (Config.AgentMiddleware / DefinitionAgentMiddleware) and the
+// custom and external entries as runtime middleware (until they move to
+// agentkit too).
+type Chain struct {
+	Agent   []agentkit.Middleware
+	Runtime []runtime.Middleware
+}
+
+// BuildChain builds the whole config for the engine.
+func (c Config) BuildChain(env BuildEnv) Chain {
+	return Chain{Agent: c.BuildAgentkit(env), Runtime: c.BuildExtensions(env)}
+}
+
+// Append adds o's middleware after c's.
+func (c Chain) Append(o Chain) Chain {
+	return Chain{Agent: append(append([]agentkit.Middleware(nil), c.Agent...), o.Agent...),
+		Runtime: append(append([]runtime.Middleware(nil), c.Runtime...), o.Runtime...)}
+}

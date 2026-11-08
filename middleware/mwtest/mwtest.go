@@ -33,6 +33,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -211,7 +212,7 @@ func CheckCase(t testing.TB, mws []runtime.Middleware, c Case) error {
 	if !bytes.Equal(a, b) {
 		return fmt.Errorf("mwtest: finish / tool calls / routing / failure / history edit differ between two preparations: %s vs %s", a, b)
 	}
-	if na, nb := mustJSON(first.Notes), mustJSON(second.Notes); !bytes.Equal(na, nb) {
+	if na, nb := mustJSON(timingFree(first.Notes)), mustJSON(timingFree(second.Notes)); !bytes.Equal(na, nb) {
 		return fmt.Errorf("mwtest: notes differ between two preparations:\n%s", diff(na, nb))
 	}
 	if wa, wb := mustJSON(first.Writes), mustJSON(second.Writes); !bytes.Equal(wa, wb) {
@@ -421,4 +422,17 @@ func DefaultCases() []Case {
 		{Name: "image_on_text_model", Request: img, Turn: 1, Definition: def, Capabilities: model.Capabilities{MaxContext: 32000}},
 		{Name: "many_tools", Request: manyTools, Turn: 2, Definition: def, Capabilities: model.Capabilities{MaxContext: 200000, Tools: true}},
 	}
+}
+
+// msTiming matches measured durations in notes ("外部调用 12 ms"): wall
+// time is not part of a middleware's decision, so it is not compared.
+var msTiming = regexp.MustCompile(`\d+ ms`)
+
+func timingFree(ns []runtime.MiddlewareNote) []runtime.MiddlewareNote {
+	out := make([]runtime.MiddlewareNote, len(ns))
+	for i, n := range ns {
+		n.Note = msTiming.ReplaceAllString(n.Note, "N ms")
+		out[i] = n
+	}
+	return out
 }

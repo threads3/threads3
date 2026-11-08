@@ -62,10 +62,7 @@ var compacted = kernel.NewChannel[int64]("engine_compacted")
 // middleware, then the agentkit middleware (one digest over both).
 func (e *Engine) chainInfoFor(def agent.Definition) (ChainInfo, bool) {
 	mws, _ := e.chainFor(def)
-	ak := append([]agentkit.Middleware(nil), e.cfg.AgentMiddleware...)
-	if e.cfg.DefinitionAgentMiddleware != nil {
-		ak = append(ak, e.cfg.DefinitionAgentMiddleware(def)...)
-	}
+	ak := e.agentMiddlewareFor(def)
 	if len(mws) == 0 && len(ak) == 0 {
 		return ChainInfo{}, false
 	}
@@ -243,10 +240,7 @@ const taskStateScope = "agent-task-state"
 // carriedChannels are the state channels the run's agentkit middleware
 // declare (AgentMiddleware / DefinitionAgentMiddleware).
 func (e *Engine) carriedChannels(def agent.Definition) []string {
-	mws := append([]agentkit.Middleware(nil), e.cfg.AgentMiddleware...)
-	if e.cfg.DefinitionAgentMiddleware != nil {
-		mws = append(mws, e.cfg.DefinitionAgentMiddleware(def)...)
-	}
+	mws := e.agentMiddlewareFor(def)
 	var out []string
 	for _, m := range mws {
 		if cp, ok := m.(agentkit.ChannelProvider); ok {
@@ -414,10 +408,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 				e.recordMiddlewareTiming(c)
 			}}))
 	}
-	mws = append(mws, e.cfg.AgentMiddleware...)
-	if e.cfg.DefinitionAgentMiddleware != nil {
-		mws = append(mws, e.cfg.DefinitionAgentMiddleware(def)...)
-	}
+	mws = append(mws, e.agentMiddlewareFor(def)...)
 	mws = append(mws, offerRecorder{}) // innermost: sees the final request
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
