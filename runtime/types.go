@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"github.com/threads3/framework/agentkit"
 
 	"github.com/threads3/framework/hooks"
 	"log/slog"
@@ -85,6 +86,13 @@ type Config struct {
 	// DefinitionMiddleware adds per-definition middleware after them.
 	Middleware           []Middleware
 	DefinitionMiddleware func(def agent.Definition) []Middleware
+	// AgentMiddleware is agentkit middleware every agent run uses (design
+	// 23: agentkit middleware is the interface going forward, e.g. the
+	// agentkit/prebuilt catalog); DefinitionAgentMiddleware adds
+	// per-definition agentkit middleware after it. Both run after the
+	// runtime chain above; their notes become middleware.applied events.
+	AgentMiddleware           []agentkit.Middleware
+	DefinitionAgentMiddleware func(def agent.Definition) []agentkit.Middleware
 	// InheritDefinition, when set, adjusts a sub-agent's definition from
 	// its parent's after the engine tightened it (task tool and graph
 	// agent nodes) — e.g. to carry the parent's guard middleware config

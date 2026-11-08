@@ -316,6 +316,10 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 				e.recordMiddlewareTiming(c)
 			}}))
 	}
+	mws = append(mws, e.cfg.AgentMiddleware...)
+	if e.cfg.DefinitionAgentMiddleware != nil {
+		mws = append(mws, e.cfg.DefinitionAgentMiddleware(def)...)
+	}
 	mws = append(mws, offerRecorder{}) // innermost: sees the final request
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
@@ -718,6 +722,38 @@ func (e *Engine) afterStep(ctx context.Context, _ agentkit.Commit) {
 	e.publishRunEvents(ar.scope, ar.runID)
 }
 
+// invokeAgent runs the thread to its next stop like Agent.Invoke and
+// records the notes agentkit middleware streams (agentkit.EmitNote) as
+// middleware.applied events.
+func (e *Engine) invokeAgent(ctx context.Context, a *agentkit.Agent, thread string, in agentkit.Input, inv agentkit.InvokeOption, scope, taskID, runID string) (*agentkit.Result, error) {
+	var notes []MiddlewareNote
+	for ev, err := range a.Stream(ctx, thread, in, inv) {
+		if err != nil {
+			e.recordMiddlewareNotes(scope, taskID, runID, notes)
+			return nil, err
+		}
+		if ev.Kind != agentkit.EventCustom || len(ev.Path) > 0 {
+			continue
+		}
+		var n struct {
+			Note *agentkit.Note `json:"middleware_note"`
+		}
+		if json.Unmarshal(ev.Custom, &n) == nil && n.Note != nil {
+			decision := DecisionNote
+			if n.Note.Denied != "" {
+				decision = DecisionDenied
+			}
+			notes = append(notes, MiddlewareNote{Middleware: n.Note.Middleware, Hook: n.Note.Hook, Note: n.Note.Note, Decision: decision})
+		}
+	}
+	e.recordMiddlewareNotes(scope, taskID, runID, notes)
+	snap, err := a.State(ctx, thread)
+	if err != nil {
+		return nil, err
+	}
+	return &agentkit.Result{Thread: thread, Messages: agentkit.Messages.Get(snap.State), Interrupts: snap.Interrupts, State: snap.State}, nil
+}
+
 // agentkitWorker drives a claimed agent run on its agentkit thread.
 func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 	var run store.RunRecord
@@ -776,10 +812,10 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 	activity := e.now()
 	ctx = WithPrincipal(ctx, run.Principal) // tools act for the run's principal
 	inv := agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID, activity: &activity})
-	res, err := a.Invoke(ctx, thread, in, inv)
+	res, err := e.invokeAgent(ctx, a, thread, in, inv, scope, run.TaskID, runID)
 	// a step whose transaction conflicted was not recorded: run it again
 	for try := 0; err != nil && schema.CodeOf(err) == schema.CodeStateConflict && try < 3 && ctx.Err() == nil; try++ {
-		res, err = a.Invoke(ctx, thread, agentkit.Continue(), inv)
+		res, err = e.invokeAgent(ctx, a, thread, agentkit.Continue(), inv, scope, run.TaskID, runID)
 	}
 	if e.ctx.Err() != nil {
 		return // closing: the run stays for recovery
