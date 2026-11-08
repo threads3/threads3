@@ -55,6 +55,13 @@ func (g toolGuard) deny(id, text string) (tool.Result, error) {
 }
 
 func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+	if ot, ok := c.Tool.(outputTool); ok {
+		// the final-answer tool bypasses policy and hooks
+		if verr := validateOutput(ot.o, c.Input); verr != nil {
+			return outputInvalid(ot.o.Name, verr), nil
+		}
+		return next(ctx, c)
+	}
 	if et, ok := c.Tool.(engineTool); c.Tool == nil || (ok && !et.registered()) {
 		return next(ctx, c) // unknown: the tool reports it
 	}

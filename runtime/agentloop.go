@@ -118,7 +118,10 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	for _, n := range def.Tools {
 		tools = append(tools, engineTool{e: e, def: def, name: n})
 	}
-	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}}
+	if def.Output != nil {
+		tools = append(tools, outputTool{def.Output})
+	}
+	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}, engineOutput{e: e, def: def}}
 	if chain := e.middlewareFor(def); len(chain) > 0 {
 		// the definition's runtime middleware (govern config, external
 		// middleware) on the engine's task-level state; wrap_tool_call runs
@@ -160,6 +163,20 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		return schema.Errorf(schema.CodeStateConflict, "run %s is owned by another engine", ar.runID)
 	}
 	for _, w := range c.Writes {
+		if w.Channel == outputNudged.Name() {
+			var name string
+			_ = json.Unmarshal(w.Value, &name)
+			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventOutputNudged,
+				Data: eventData(struct {
+					Tool string `json:"tool"`
+				}{name})})
+			if hk := e.cfg.testHooks; hk != nil && hk.afterOutputNudge != nil {
+				if err := hk.afterOutputNudge(); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if w.Channel != mwState.Name() {
 			continue
 		}
@@ -461,7 +478,12 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		}
 	}
 	activity := e.now()
-	res, err := a.Invoke(ctx, thread, in, agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID, activity: &activity}))
+	inv := agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID, activity: &activity})
+	res, err := a.Invoke(ctx, thread, in, inv)
+	// a step whose transaction conflicted was not recorded: run it again
+	for try := 0; err != nil && schema.CodeOf(err) == schema.CodeStateConflict && try < 3 && ctx.Err() == nil; try++ {
+		res, err = a.Invoke(ctx, thread, agentkit.Continue(), inv)
+	}
 	if e.ctx.Err() != nil {
 		return // closing: the run stays for recovery
 	}
@@ -501,6 +523,13 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitApproval, fmt.Sprintf("%d call(s) await approval", len(res.Interrupts)))
 			cur.UpdatedAt = e.now()
 			return tx.Runs().Update(ctx, &cur, cur.Version)
+		}
+		if end, ok := runEndChannel.Lookup(res.State); ok {
+			if end.Error != nil {
+				return e.finalizeTx(ctx, tx, &cur, store.RunFailed, end.Result, end.Error, &fx)
+			}
+			cur.Output = end.Output
+			return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded, end.Result, nil, &fx)
 		}
 		return e.finalizeTx(ctx, tx, &cur, store.RunSucceeded, res.Text(), nil, &fx)
 	})
