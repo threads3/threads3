@@ -212,11 +212,11 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		}
 		if w, ok := mw.(WrapModelCallHook); ok && takes[WrapModelCallHook](mw, hookWrapModel) {
 			took = true
-			a.wrapModel = append(a.wrapModel, w)
+			a.wrapModel = append(a.wrapModel, protectedModel{mw: mw, w: w})
 		}
 		if w, ok := mw.(WrapToolCallHook); ok && takes[WrapToolCallHook](mw, hookWrapTool) {
 			took = true
-			a.wrapTool = append(a.wrapTool, w)
+			a.wrapTool = append(a.wrapTool, protectedTool{mw: mw, w: w})
 		}
 		if p, ok := mw.(PromptProvider); ok {
 			took = true
@@ -321,7 +321,7 @@ func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
 		first := then
 		for i := len(fns) - 1; i >= 0; i-- {
 			n := node(names[i], hook)
-			g.AddNode(n, a.hookNode(fns[i]))
+			g.AddNode(n, a.hookNode(a.protectNode(names[i], hook, fns[i])))
 			g.AddEdge(n, first)
 			first = n
 		}
@@ -344,7 +344,7 @@ func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
 	last := "model"
 	for i := range am {
 		n := node(amNames[i], "after_model")
-		g.AddNode(n, a.hookNode(am[i].AfterModel))
+		g.AddNode(n, a.hookNode(a.protectNode(amNames[i], "after_model", am[i].AfterModel)))
 		g.AddEdge(last, n)
 		last = n
 	}
@@ -367,7 +367,7 @@ func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
 	prev := ""
 	for i := range aa {
 		n := node(aaNames[i], "after_agent")
-		g.AddNode(n, a.hookNode(aa[i].AfterAgent))
+		g.AddNode(n, a.hookNode(a.protectNode(aaNames[i], "after_agent", aa[i].AfterAgent)))
 		if prev != "" {
 			g.AddEdge(prev, n)
 		}

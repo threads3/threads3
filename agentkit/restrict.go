@@ -60,13 +60,13 @@ func EmitNote(ctx context.Context, n Note) { kernel.Emit(ctx, map[string]Note{"m
 // RestrictOption tunes Restrict.
 type RestrictOption func(*restricted)
 
-// FailClosed makes a refused effect fail the call (the run errors, a tool
-// call gets an error result) instead of being undone with a note.
-func FailClosed() RestrictOption { return func(r *restricted) { r.closed = true } }
+// RefusalsFail makes a refused effect fail the call (the run errors, a
+// tool call gets an error result) instead of being undone with a note.
+func RefusalsFail() RestrictOption { return func(r *restricted) { r.closed = true } }
 
 // Restrict runs mw with only perms (hosts governing third-party or tenant
 // middleware; trusted code needs no restriction). Without a permission an
-// effect is undone and noted (or fails, FailClosed): request edits other
+// effect is undone and noted (or fails, RefusalsFail): request edits other
 // than routing and granting tools are free, and so are writes to mw's own
 // channels; everything else maps to a Permission. Restricting an already
 // restricted middleware intersects the permission sets.

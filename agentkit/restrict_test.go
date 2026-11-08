@@ -59,7 +59,7 @@ func TestRestrictFinish(t *testing.T) {
 		t.Fatalf("granted finish: %q %v calls=%d", res.Text(), err, len(m2.Requests()))
 	}
 	a3, _ := agentkit.New(fake.New(fake.Config{Steps: []fake.Step{text("x")}}),
-		agentkit.WithMiddleware(agentkit.Restrict(nil, finisher, agentkit.FailClosed())))
+		agentkit.WithMiddleware(agentkit.Restrict(nil, finisher, agentkit.RefusalsFail())))
 	if _, _, err := runNotes(t, a3); err == nil || !strings.Contains(err.Error(), "finish_run") {
 		t.Fatalf("fail closed: %v", err)
 	}
