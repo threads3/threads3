@@ -296,3 +296,21 @@ func TestResultUsage(t *testing.T) {
 		t.Fatal("unknown usage reported as known")
 	}
 }
+
+func TestHumanInTheLoopWhen(t *testing.T) {
+	var ran []string
+	del := tool.Func(tool.Spec{Name: "rm", Version: "1", Effect: tool.EffectWorkspaceWrite, Description: "rm", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(_ context.Context, c tool.Call) (tool.Result, error) {
+			ran = append(ran, string(c.Input))
+			return tool.TextResult("ok", false), nil
+		})
+	hitl := agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"rm": {When: func(c *agentkit.ToolCall) bool {
+		return !strings.Contains(string(c.Input), "/tmp/")
+	}}})
+	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"a", "rm", `{"p":"/tmp/x"}`}, [3]string{"b", "rm", `{"p":"/prod"}`}), text("done")}})
+	a, _ := agentkit.New(m, agentkit.WithTools(del), agentkit.WithMiddleware(hitl))
+	res, err := a.Invoke(ctx, "", agentkit.Prompt("go"))
+	if err != nil || len(res.Interrupts) != 1 || len(ran) != 1 {
+		t.Fatalf("%v interrupts=%d ran=%v", err, len(res.Interrupts), ran)
+	}
+}

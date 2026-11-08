@@ -62,6 +62,9 @@ type ApprovalRequest struct {
 type InterruptConfig struct {
 	Allowed     []DecisionType
 	Description string
+	// When, if set, pauses only the calls it returns true for (Deep
+	// Agents' conditional interrupts: e.g. only deletes outside /tmp).
+	When func(c *ToolCall) bool `json:"-"`
 }
 
 // HumanInTheLoop pauses the listed tools (by name or path.Match glob,
@@ -70,7 +73,7 @@ type InterruptConfig struct {
 func HumanInTheLoop(rules map[string]InterruptConfig) Middleware {
 	return WrapToolCall("human_in_the_loop", func(ctx context.Context, c *ToolCall, next ToolHandler) (tool.Result, error) {
 		rule, ok := matchRule(rules, c.Name)
-		if !ok {
+		if !ok || (rule.When != nil && !rule.When(c)) {
 			return next(ctx, c)
 		}
 		allowed := rule.Allowed
