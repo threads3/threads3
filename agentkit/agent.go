@@ -62,6 +62,7 @@ type config struct {
 	after     func(context.Context, Commit)
 	// noEffectGuard: the host keeps exactly-once dispatch itself
 	noEffectGuard bool
+	batch         func([]ToolUse) int
 	output        *outputSpec
 	channels      []kernel.ChannelDef
 }
@@ -349,7 +350,19 @@ func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
 	}
 	g.AddSendEdges(last, a.route)
 	g.AddNode("tools", a.toolNode)
-	g.AddEdge("tools", a.loopEntry)
+	if a.cfg.batch == nil {
+		g.AddEdge("tools", a.loopEntry)
+	} else {
+		// batched calls: the join sends the next batch of the reply, or
+		// goes back to the model once none is left
+		g.AddNode("tools_done", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
+			if sends := a.toolSends(s); len(sends) > 0 {
+				return &kernel.Command{Send: sends}, nil
+			}
+			return kernel.Goto(a.loopEntry), nil
+		})
+		g.AddEdge("tools", "tools_done")
+	}
 
 	prev := ""
 	for i := range aa {
@@ -376,7 +389,11 @@ func (a *Agent) route(s kernel.State) []kernel.Send {
 
 func (a *Agent) toolSends(s kernel.State) []kernel.Send {
 	var out []kernel.Send
-	for _, u := range PendingToolUses(Messages.Get(s)) {
+	pending := PendingToolUses(Messages.Get(s))
+	if a.cfg.batch != nil && len(pending) > 0 {
+		pending = pending[:max(1, min(len(pending), a.cfg.batch(pending)))]
+	}
+	for _, u := range pending {
 		out = append(out, kernel.Send{Node: "tools", Update: []kernel.Write{toolCallArg.Set(u)}})
 	}
 	return out

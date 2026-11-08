@@ -101,6 +101,10 @@ func (m *procManager) start(ctx context.Context, scope, runID, taskID string, sb
 	}
 	cmd.Dir = spec.Workdir
 	detachProc(cmd) // platform hook: new process group
+	// CommandContext kills only the leader on ctx cancel; detach the
+	// watchdog so the process genuinely outlives the call (set before
+	// Start: exec's context watcher reads it)
+	cmd.Cancel = func() error { return nil }
 
 	// Output flows through Go-managed pipes into the log file; the
 	// process never writes the state directory itself.
@@ -121,9 +125,6 @@ func (m *procManager) start(ctx context.Context, scope, runID, taskID string, sb
 		os.Remove(logPath)
 		return "", 0, err
 	}
-	// CommandContext kills only the leader on ctx cancel; detach the
-	// watchdog so the process genuinely outlives the call.
-	cmd.Cancel = func() error { return nil }
 	go func() {
 		defer logf.Close()
 		done := make(chan struct{})

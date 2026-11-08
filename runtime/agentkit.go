@@ -32,6 +32,9 @@ type AgentkitOptions struct {
 	NoToolWrap bool
 	// NoTools leaves the chain's bundled tools to the host.
 	NoTools bool
+	// Hosted: the host runs the tool hooks (before/after_tool_call,
+	// wrap_tool_call) and after_agent itself (the engine's pipeline).
+	Hosted bool
 	// Notes, when set, records the chain's notes (default: streamed as
 	// custom events); Timing receives each prepared model call (hook
 	// timings).
@@ -321,6 +324,15 @@ func onlyResults(m schema.Message) bool {
 		}
 	}
 	return true
+}
+
+// Hooks lists the agentkit hooks the adapter takes part in (a hosted
+// chain leaves tool hooks and after_agent to the host).
+func (a *chainAdapter) Hooks() []string {
+	if a.opt.Hosted {
+		return []string{"before_agent", "wrap_model_call"}
+	}
+	return []string{"before_agent", "wrap_model_call", "wrap_tool_call", "after_agent"}
 }
 
 // state is the chain's State: the host's, or folded from the thread.

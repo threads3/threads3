@@ -99,8 +99,8 @@ type Config struct {
 	// is ignored and kept only for source compatibility.
 	KernelLoop bool
 	// AgentkitLoop runs agent runs on the agentkit turn loop (design 23
-	// R4, under construction: approvals, steer, sub-agents and the
-	// engine middleware chain are not wired yet).
+	// R4). It passes the runtime, PostgreSQL, MySQL and upgrade suites and
+	// becomes the default once the middleware suite passes on it too.
 	AgentkitLoop bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).

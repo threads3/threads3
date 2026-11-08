@@ -21,7 +21,7 @@ import (
 )
 
 // The agent turn loop on agentkit (design 23 R4, behind
-// Config.AgentkitLoop while it reaches parity): one agentkit thread per
+// behind Config.AgentkitLoop until it is the default): one agentkit thread per
 // run, checkpointed in the engine store (scope "kernel-agent"); every
 // model and tool step is projected into the domain tables (messages,
 // events, the run's turn) in the transaction that records the step
@@ -220,7 +220,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 			LoadState: func(ctx context.Context) *State {
 				ar, _ := kernel.ContextAs[agentRun](ctx)
 				return e.loadState(ctx, ar.scope, ar.taskID, ar.runID)
-			}, NoToolWrap: true, NoTools: true,
+			}, NoToolWrap: true, NoTools: true, Hosted: true,
 			Notes: func(ctx context.Context, notes []MiddlewareNote) {
 				ar, _ := kernel.ContextAs[agentRun](ctx)
 				e.recordMiddlewareNotes(ar.scope, ar.taskID, ar.runID, notes)
@@ -237,6 +237,19 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
 			TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking}),
 		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep), agentkit.WithoutEffectGuard(),
+		// consecutive read-only calls run together (≤ maxParallelReadOnly),
+		// every other call alone, in reply order — like preparedGroups
+		agentkit.WithToolBatches(func(pending []agentkit.ToolUse) int {
+			n := 0
+			for _, u := range pending {
+				t, ok := e.toolFor(def, u.Name)
+				if !ok || t.Spec().Effect != tool.EffectReadOnly || n == maxParallelReadOnly {
+					break
+				}
+				n++
+			}
+			return max(n, 1)
+		}),
 		agentkit.WithAfterCommit(e.afterStep))
 }
 
@@ -393,6 +406,14 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			cur.Usage.ReasoningTokens += m.Usage.ReasoningTokens
 		}
 		cur.Turn++
+		if cur.Turn == 1 {
+			// committed with the first turn: exactly once per run
+			if mws, _ := e.chainFor(cur.Definition); len(mws) > 0 {
+				info := DescribeChain(mws)
+				e.logLint(info.Warnings)
+				e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMiddlewareChain, Data: eventData(info)})
+			}
+		}
 		// the context manifest of this model call
 		if err := tx.Manifests().Insert(ctx, &store.ManifestRecord{Scope: ar.scope, RunID: ar.runID, Turn: cur.Turn, Kind: "model",
 			Model: replyModel, ContextStartSeq: cur.ContextStartSeq, LastSeq: replySeq - 1, MessageCount: int(max(0, replySeq-cur.ContextStartSeq)),

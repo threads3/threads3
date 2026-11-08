@@ -66,3 +66,10 @@ func (a *Agent) project(ctx context.Context, cm Commit) {
 // effects (kernel.BeginEffect) when the host records dispatches itself
 // (the engine's dispatching / unknown / reconcile records).
 func WithoutEffectGuard() Option { return func(c *config) error { c.noEffectGuard = true; return nil } }
+
+// WithToolBatches runs a reply's tool calls in batches: batch gets the
+// calls still pending (in reply order) and returns how many of the first
+// run now, together (at least one). Default: all at once.
+func WithToolBatches(batch func(pending []ToolUse) int) Option {
+	return func(c *config) error { c.batch = batch; return nil }
+}

@@ -13,8 +13,12 @@ import (
 func TestUpdateStateSeedsNewThread(t *testing.T) {
 	log := kernel.NewReducedChannel("log", kernel.Append[string])
 	g := kernel.New(log).
-		AddNode("a", func(context.Context, kernel.State) (*kernel.Command, error) { return kernel.Update(log.Set([]string{"a"})), nil }).
-		AddNode("b", func(context.Context, kernel.State) (*kernel.Command, error) { return kernel.Update(log.Set([]string{"b"})), nil }).
+		AddNode("a", func(context.Context, kernel.State) (*kernel.Command, error) {
+			return kernel.Update(log.Set([]string{"a"})), nil
+		}).
+		AddNode("b", func(context.Context, kernel.State) (*kernel.Command, error) {
+			return kernel.Update(log.Set([]string{"b"})), nil
+		}).
 		AddEdge(kernel.START, "a").AddEdge("a", "b")
 	r := must(t, g, kernel.WithCheckpointer(checkpoint.NewMemory()))
 	ctx := context.Background()
