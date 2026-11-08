@@ -482,11 +482,13 @@ type view struct {
 	// the verdict given since the last mark.
 	open      map[string]json.RawMessage
 	reconcile map[string]*Reconcile
+	// journal: sub-step results per task (Journal)
+	journal map[string]map[string]json.RawMessage
 }
 
 func viewOf(recs []checkpoint.Record) view {
 	v := view{results: map[string]taskResult{}, interrupts: map[string][]interruptRec{}, resumes: map[string][]json.RawMessage{},
-		open: map[string]json.RawMessage{}, reconcile: map[string]*Reconcile{}}
+		open: map[string]json.RawMessage{}, reconcile: map[string]*Reconcile{}, journal: map[string]map[string]json.RawMessage{}}
 	for _, rec := range recs {
 		switch rec.Kind {
 		case checkpoint.KindResult:
@@ -520,6 +522,14 @@ func viewOf(recs []checkpoint.Record) view {
 			if json.Unmarshal(rec.Data, &r) == nil {
 				delete(v.open, rec.TaskID)
 				v.reconcile[rec.TaskID] = &r
+			}
+		case checkpoint.KindJournal:
+			var j journalRec
+			if json.Unmarshal(rec.Data, &j) == nil {
+				if v.journal[rec.TaskID] == nil {
+					v.journal[rec.TaskID] = map[string]json.RawMessage{}
+				}
+				v.journal[rec.TaskID][j.Key] = j.Value
 			}
 		}
 	}
@@ -836,7 +846,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 		}
 	}
 	for _, t := range todo {
-		resumes, reconcile := v.resumes[t.ID], v.reconcile[t.ID]
+		resumes, reconcile, journal := v.resumes[t.ID], v.reconcile[t.ID], v.journal[t.ID]
 		wg.Go(func() {
 			if sem != nil {
 				select {
@@ -849,7 +859,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 			if rc, _ := ctx.Value(runCtxKey{}).(*runCtx); rc != nil && rc.debug {
 				emit(Event{Kind: EventTask, Step: cp.Step, Node: t.Node, TaskID: t.ID})
 			}
-			res, ir, err := r.runTask(ctx, cp, t, resumes, reconcile, emit)
+			res, ir, err := r.runTask(ctx, cp, t, resumes, reconcile, journal, emit)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -873,7 +883,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 	return firstErr
 }
 
-func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, resumes []json.RawMessage, reconcile *Reconcile, emit func(Event)) (*taskResult, *interruptRec, error) {
+func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, resumes []json.RawMessage, reconcile *Reconcile, journal map[string]json.RawMessage, emit func(Event)) (*taskResult, *interruptRec, error) {
 	n := r.g.nodes[t.Node]
 	st := State{values: cp.Values}
 	if len(t.Writes) > 0 {
@@ -900,6 +910,10 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 			resumes: resumes, emit: emit, reconcile: reconcile,
 			begin: func(info json.RawMessage) error {
 				return r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindStarted, Data: info})
+			},
+			journal: journal,
+			record: func(key string, value json.RawMessage) error {
+				return r.putRec(context.WithoutCancel(ctx), cp, t.ID, checkpoint.KindJournal, journalRec{Key: key, Value: value})
 			}}
 		cmd, err := callNode(context.WithValue(ctx, taskCtxKey{}, tc), n.fn, st)
 		if err != nil && tc.began && ctx.Err() == nil {
