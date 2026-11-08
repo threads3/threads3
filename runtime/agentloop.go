@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/policy"
@@ -27,7 +26,44 @@ import (
 
 // agentRun identifies the run an agentkit step belongs to (run-time
 // context of the invocation).
-type agentRun struct{ scope, taskID, runID string }
+type agentRun struct {
+	scope, taskID, runID string
+	// activity is when active time was last folded into the run (each
+	// projected step adds the time since).
+	activity *time.Time
+}
+
+// budgetHit records the budget that ended the thread (the worker then
+// runs the engine's wrap-up turn).
+var budgetHit = kernel.NewChannel[string]("engine_budget_hit")
+
+// engineBudget is the engine's budget check before every model call: on
+// exhaustion the thread ends and the worker runs wrapUpTurn (one
+// tool-free summary call, then failed/budget_exhausted).
+type engineBudget struct{ e *Engine }
+
+func (engineBudget) Name() string                  { return "engine_budget" }
+func (engineBudget) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{budgetHit} }
+
+func (b engineBudget) BeforeModel(ctx context.Context, c *agentkit.Context) error {
+	ar, ok := kernel.ContextAs[agentRun](ctx)
+	if !ok {
+		return nil
+	}
+	var run store.RunRecord
+	if err := b.e.readTx(ctx, func(tx store.Tx) (err error) { run, err = tx.Runs().Get(ctx, ar.scope, ar.runID); return }); err != nil {
+		return err
+	}
+	if ar.activity != nil && b.e.now().After(*ar.activity) {
+		run.ActiveTime += b.e.now().Sub(*ar.activity)
+	}
+	if msg := b.e.budgetExceeded(&run); msg != "" {
+		c.Write(budgetHit.Set(msg))
+		c.JumpTo(agentkit.JumpEnd)
+		return nil
+	}
+	return nil
+}
 
 const agentSaverScope = "kernel-agent"
 
@@ -81,13 +117,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 			tools = append(tools, t)
 		}
 	}
-	mws := []agentkit.Middleware{prebuilt.Policy(prebuilt.PolicyConfig{Policy: def.Policy})}
-	if hr := e.hooksFor(def); hr != nil {
-		mws = append(mws, prebuilt.Hooks(hr, e.cfg.Workdir))
-	}
-	b := def.Budget
-	mws = append(mws, prebuilt.Budget(prebuilt.BudgetConfig{MaxTurns: b.MaxTurns, MaxInputTokens: int(b.MaxInputTokens),
-		MaxOutputTokens: int(b.MaxOutputTokens), MaxDuration: b.MaxActiveTime}))
+	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}}
 	return agentkit.New(m, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
 		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),
@@ -160,8 +190,20 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolCompleted,
 			Data: eventData(toolData{CallID: c.Call.ID, Name: c.Call.Name, IsError: c.Result.IsError})})
 	}
+	if ar.activity != nil {
+		e.accActive(&cur, ar.activity)
+	}
 	if c.Node == "model" {
-		if m := c.Messages[0]; m.Usage != nil {
+		m := c.Messages[0]
+		cur.Usage.Known = cur.Usage.Known && m.Usage != nil && m.Usage.Known
+		if !cur.Usage.Known && e.markUsageUnknown(cur.ID) {
+			// token budgets cannot be checked while usage is unknown: say so once
+			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventBudgetUpdated,
+				Data: eventData(struct {
+					UsageUnknown bool `json:"usage_unknown"`
+				}{true})})
+		}
+		if m.Usage != nil {
 			cur.Usage.InputTokens += m.Usage.InputTokens
 			cur.Usage.OutputTokens += m.Usage.OutputTokens
 			cur.Usage.CacheReadTokens += m.Usage.CacheReadTokens
@@ -178,7 +220,9 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 // or the approval row's call settled).
 func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRecord, u agentkit.ToolUse, res tool.Result) error {
 	status := store.CallSucceeded
-	if res.IsError {
+	if _, denied := deniedCalls.LoadAndDelete(u.ID); denied {
+		status = store.CallDenied // policy, a hook or the reviewer refused it
+	} else if res.IsError {
 		status = store.CallFailed
 	}
 	call, err := tx.Calls().Get(ctx, run.Scope, u.ID)
@@ -315,8 +359,8 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		}
 		in = kernel.Values(agentkit.Messages.Set(hist))
 	}
-	start := e.now()
-	res, err := a.Invoke(ctx, thread, in, agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID}))
+	activity := e.now()
+	res, err := a.Invoke(ctx, thread, in, agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID, activity: &activity}))
 	if e.ctx.Err() != nil {
 		return // closing: the run stays for recovery
 	}
@@ -328,13 +372,27 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		e.failRun(scope, runID, err)
 		return
 	}
+	if _, hit := budgetHit.Lookup(res.State); hit && !res.Interrupted() {
+		var version int64
+		if err := e.readTx(ctx, func(tx store.Tx) error {
+			cur, err := tx.Runs().Get(ctx, scope, runID)
+			version = cur.Version
+			return err
+		}); err != nil {
+			e.failRun(scope, runID, err)
+			return
+		}
+		e.wrapUpTurn(ctx, scope, runID, version, &activity)
+		e.publishRunEvents(scope, runID)
+		return
+	}
 	var fx finalizeEffects
 	err = e.transact(ctx, func(tx store.Tx) error {
 		cur, err := tx.Runs().Get(ctx, scope, runID)
 		if err != nil {
 			return err
 		}
-		cur.ActiveTime += time.Since(start)
+		e.accActive(&cur, &activity)
 		if res.Interrupted() {
 			if err := e.parkApprovalsTx(ctx, tx, cur, agentkit.Requests(res)); err != nil {
 				return err

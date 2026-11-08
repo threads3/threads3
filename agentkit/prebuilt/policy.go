@@ -36,8 +36,34 @@ func policyDenied(mode policy.Mode, name string) string {
 // request (answer it with agentkit.Decide; edits are checked again and a
 // denied edit is refused). Unknown tools and calls the agent may not make
 // are left to the agent.
-func Policy(cfg PolicyConfig) agentkit.Middleware {
-	return agentkit.WrapToolCall("policy", func(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+func Policy(cfg PolicyConfig) agentkit.Middleware { return policyMW{cfg} }
+
+type policyMW struct{ cfg PolicyConfig }
+
+func (policyMW) Name() string { return "policy" }
+
+// WrapModelCall offers only read-only tools in plan mode (the rest would
+// be denied anyway).
+func (p policyMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+	if p.cfg.Policy.Mode != policy.ModePlan {
+		return next(ctx, r)
+	}
+	cp := *r
+	cp.Tools = nil
+	for _, t := range r.Tools {
+		if t.Spec().Effect == tool.EffectReadOnly {
+			cp.Tools = append(cp.Tools, t)
+		}
+	}
+	return next(ctx, &cp)
+}
+
+func (p policyMW) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+	return policyWrap(p.cfg)(ctx, c, next)
+}
+
+func policyWrap(cfg PolicyConfig) func(context.Context, *agentkit.ToolCall, agentkit.ToolHandler) (tool.Result, error) {
+	return (func(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
 		if c.Tool == nil {
 			return next(ctx, c)
 		}
@@ -110,7 +136,7 @@ func Hooks(r HookRunner, workdir string) agentkit.Middleware {
 			return tool.TextResult("tool call denied: "+reason, true), nil
 		case hooks.DecAsk:
 			d, err := kernel.InterruptAs[agentkit.Decision](ctx, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
-				Description: pre.Reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Reject}})
+				Description: "hook: " + pre.Reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Reject}})
 			if err != nil {
 				return tool.Result{}, err
 			}
