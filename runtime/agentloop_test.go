@@ -11,6 +11,7 @@ import (
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/agentkit/prebuilt"
+	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
@@ -209,5 +210,27 @@ func TestAgentkitMiddlewareStateIsTaskLevel(t *testing.T) {
 	})
 	if err != nil || got != 2 {
 		t.Fatalf("task counter = %d (%v), want 2", got, err)
+	}
+}
+
+// Graph model nodes run the definition's agentkit wrap_model_call hooks.
+func TestGraphModelNodeRunsAgentkitWrappers(t *testing.T) {
+	g := graph.New("g", "1").State("input", "").State("answer", "").Model("m", "say", "answer", nil).StartFrom("m").OutputKey("answer").Build()
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("secret model text")}}})
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": m}, Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
+		Graphs:          map[string]graph.Graph{"g": g},
+		AgentMiddleware: []agentkit.Middleware{prebuilt.ReplyRedact(prebuilt.RedactRule{Pattern: "secret"})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "wf", Graph: "g"}, Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	if strings.Contains(rec.Result, "secret") || !strings.Contains(rec.Result, "***") {
+		t.Fatalf("graph model reply not redacted: %q", rec.Result)
 	}
 }
