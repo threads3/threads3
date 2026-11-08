@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/threads3/framework/agentkit"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -753,8 +756,51 @@ func (e *Engine) foldGraphUsage(scope, runID string, stepSeq int64, modelName st
 // fail the node). before_agent does not run (a node is not an agent run),
 // there is no history to fold, and state writes are not committed (graph
 // steps commit their own outputs).
+// agentWrapModel runs the definition's agentkit wrap_model_call hooks
+// around a graph model node's call (request and reply shaping: PII,
+// reply checks, redaction, ...). A node has no thread state, no tools and
+// no before/after_model steps.
+func (e *Engine) agentWrapModel(run store.RunRecord, m model.Model, stream func(context.Context, *model.Request) (*schema.Message, error)) func(context.Context, *model.Request) (*schema.Message, error) {
+	var wraps []agentkit.WrapModelCallHook
+	for _, mw := range e.agentMiddlewareFor(run.Definition) {
+		if w, ok := mw.(agentkit.WrapModelCallHook); ok && slices.Contains(agentkit.HooksOf(mw), "wrap_model_call") {
+			wraps = append(wraps, w)
+		}
+	}
+	if len(wraps) == 0 {
+		return stream
+	}
+	return func(ctx context.Context, req *model.Request) (*schema.Message, error) {
+		handler := func(ctx context.Context, r *agentkit.ModelRequest) (*agentkit.ModelResponse, error) {
+			cp := *req
+			cp.System, cp.Messages, cp.ToolChoice, cp.ResponseFormat = r.System, r.Messages, r.ToolChoice, r.ResponseFormat
+			msg, err := stream(ctx, &cp)
+			if err != nil {
+				return nil, err
+			}
+			return &agentkit.ModelResponse{Message: msg}, nil
+		}
+		for i := len(wraps) - 1; i >= 0; i-- {
+			w, next := wraps[i], handler
+			handler = func(ctx context.Context, r *agentkit.ModelRequest) (*agentkit.ModelResponse, error) {
+				return w.WrapModelCall(ctx, r, next)
+			}
+		}
+		resp, err := handler(ctx, &agentkit.ModelRequest{Model: m, System: req.System, Messages: req.Messages, ToolChoice: req.ToolChoice,
+			ResponseFormat: req.ResponseFormat, Runtime: &agentkit.Runtime{Thread: run.Scope + "/" + run.ID}})
+		if err != nil || resp == nil || resp.Message == nil {
+			if err == nil {
+				err = errors.New("graph model node: middleware returned no reply")
+			}
+			return nil, err
+		}
+		return resp.Message, nil
+	}
+}
+
 func (e *Engine) graphModelMiddleware(ctx context.Context, run store.RunRecord, step *store.GraphStepRecord, req *model.Request, m model.Model,
 	cands *[]model.Model, stream func(context.Context, *model.Request) (*schema.Message, error)) (*schema.Message, error) {
+	stream = e.agentWrapModel(run, m, stream)
 	mws := e.middlewareFor(run.Definition)
 	if len(mws) == 0 {
 		return stream(ctx, req)
