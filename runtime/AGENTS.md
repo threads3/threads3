@@ -1,6 +1,6 @@
 # framework runtime — agent notes
 
-Moved from `framework/AGENTS.md` (read that first: layout, verify, conventions). Middleware details: `../middleware/AGENTS.md`.
+Moved from `framework/AGENTS.md` (read that first: layout, verify, conventions). Middleware details: `../middleware/AGENTS.md`. Files: `agentloop.go` (agent assembly, worker), `agentproject.go` (projection), `agentmodel.go` / `agentguard.go` / `agentoutput.go`, `toolexec.go` (propose/dispatch/run/save tool calls), `approvals.go` (Decide, reconciliation), `finalize.go`, `forking.go`, `outputspec.go`, `api.go` (Submit, steer/enqueue, cancel, exchanges), `worker.go` (claim, budgets, system prompt).
 - Graph node fault tolerance and caching (design 22 F1/F3): see `../graph/AGENTS.md`.
 - Long-term memory (agent namespaces, semantic search, org layer, history_search, consolidation): see `../memory/AGENTS.md`.
 
