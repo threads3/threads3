@@ -7,9 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
@@ -133,4 +137,36 @@ func TestAgentkitLoopSteer(t *testing.T) {
 		t.Fatal("steer not stored once")
 	}
 	assertProtocolValid(t, viewMessages(v))
+}
+
+// agentkit middleware given to the engine runs on every run, and its notes
+// become middleware.applied events.
+func TestEngineRunsAgentkitMiddleware(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("from model")}}})
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
+		Models: map[string]model.Model{"fake": m}, Tools: regWith(t), Workdir: t.TempDir(), Retry: fastRetry(),
+		AgentMiddleware: []agentkit.Middleware{prebuilt.KeywordReply(prebuilt.ReplyRule{Pattern: "hours", Reply: "9-17"})},
+		DefinitionAgentMiddleware: func(def agent.Definition) []agentkit.Middleware {
+			return []agentkit.Middleware{prebuilt.ReplyRedact(prebuilt.RedactRule{Pattern: "model"})}
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef(), Input: runtime.TextInput("opening hours?")})
+	if rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded); rec.Result != "9-17" || len(m.Requests()) != 0 {
+		t.Fatalf("keyword reply: %q calls=%d", rec.Result, len(m.Requests()))
+	}
+	ref, _ = e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef(), Input: runtime.TextInput("anything")})
+	if rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded); rec.Result != "from ***" {
+		t.Fatalf("redacted: %q", rec.Result)
+	}
+	evs, _ := e.ReadEvents(context.Background(), ref.RunID, 0, 500)
+	noted := false
+	for _, ev := range evs {
+		noted = noted || (ev.Type == schema.EventMiddlewareApplied && strings.Contains(string(ev.Data), "reply_redact"))
+	}
+	if !noted {
+		t.Fatal("agentkit note not recorded")
+	}
 }
