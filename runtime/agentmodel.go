@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -233,6 +234,19 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 		return tool.Result{}, context.Cause(ctx)
 	}
 	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, rt, rec, rec.Attempt)
+	if _, parked := interpSuspended.LoadAndDelete(callStateKey(c.CallID, rec.Attempt)); parked {
+		// js_eval waits for a nested approval (parkInterpTx): the thread
+		// pauses; once the approvals are settled the call runs again and
+		// earlier nested calls answer from their records
+		// earlier pauses of this call were answered (their resume values
+		// are consumed in order); the next one pauses the thread
+		for i := 0; i < 1000; i++ {
+			if _, err := kernel.InterruptAs[bool](ctx, map[string]string{"interp_suspended": c.CallID}); err != nil {
+				return tool.Result{}, err
+			}
+		}
+		return tool.Result{}, errors.New("runtime: js_eval suspended too often")
+	}
 	if t.e.ctx.Err() != nil || ctx.Err() != nil {
 		// stopped mid-call (engine closing, run cancelled): the outcome is
 		// not recorded; the call stays dispatching for recovery to decide
