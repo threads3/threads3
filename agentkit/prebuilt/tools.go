@@ -245,6 +245,9 @@ func ToolEmulator(m model.Model, tools ...string) agentkit.Middleware {
 		}
 		prompt := fmt.Sprintf("Tool: %s\nDescription: %s\nInput schema: %s\nArguments: %s",
 			c.Name, spec.Description, strings.TrimSpace(string(spec.InputSchema)), string(c.Input))
+		if m == nil {
+			return tool.TextResult("tool emulator: no model to emulate "+c.Name+" with", true), nil
+		}
 		st, err := m.Stream(ctx, &model.Request{System: emulatorSystem, ToolChoice: "none", MaxOutputTokens: 1500,
 			Messages: []schema.Message{agentkit.UserText(prompt)}})
 		if err != nil {
