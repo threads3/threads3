@@ -167,6 +167,11 @@ func (e *Engine) emitEvent(ctx context.Context, scope, taskID, runID, typ string
 
 // failRun finalizes the run as failed with err's schema code.
 func (e *Engine) failRun(scope, runID string, err error) {
+	if e.ctx.Err() != nil {
+		// the engine is closing: errors now come from the shutdown itself
+		// (cancelled queries); the run stays for recovery
+		return
+	}
 	code := schema.CodeOf(err)
 	info := &store.ErrorInfo{Code: code, Message: err.Error()}
 	var fx finalizeEffects
