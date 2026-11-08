@@ -3,6 +3,8 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/threads3/framework/integrations/model/fake"
@@ -37,4 +39,63 @@ func TestAgentkitLoopRunsAndProjects(t *testing.T) {
 		t.Fatalf("result=%q ran=%d messages=%d turn=%d", rec.Result, ran, len(viewMessages(v)), rec.Turn)
 	}
 	assertProtocolValid(t, viewMessages(v))
+}
+
+func agentkitEngine(t *testing.T, steps []fake.Step, tools ...tool.Tool) *runtime.Engine {
+	t.Helper()
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake", AgentkitLoop: true,
+		Models: map[string]model.Model{"fake": fake.New(fake.Config{Steps: steps})}, Tools: regWith(t, tools...), Workdir: t.TempDir(), Retry: fastRetry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	return e
+}
+
+// Approvals on the agentkit path use the engine's rows and Decide: the
+// run parks waiting/approval with a pending call, and each verdict
+// (approve, edit, reject with a reason) resumes the thread.
+func TestAgentkitLoopApprovals(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		d    runtime.Decision
+		want string // tool input seen, or "" when it must not run
+		res  string
+	}{
+		{"approve", runtime.Decision{Approve: true}, `{"p":"x"}`, ""},
+		{"edit", runtime.Decision{Approve: true, Input: json.RawMessage(`{"p":"y"}`)}, `{"p":"y"}`, ""},
+		{"reject", runtime.Decision{Message: "not today"}, "", "not today"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var seen string
+			danger := funcTool("danger", tool.EffectWorkspaceWrite, func(_ context.Context, call tool.Call) (tool.Result, error) {
+				seen = string(call.Input)
+				return tool.TextResult("did", false), nil
+			})
+			e := agentkitEngine(t, []fake.Step{{Message: toolMsg("c1", "danger", json.RawMessage(`{"p":"x"}`))}, {Message: textMsg("finished")}}, danger)
+			ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: suggestDef("danger"), Input: runtime.TextInput("go")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := e.Wait(waitCtx(t), ref.RunID)
+			if err != nil || v.Record.WaitReason != store.WaitApproval || len(v.Pending) != 1 || seen != "" {
+				t.Fatalf("parked: %+v pending=%d seen=%q %v", v.Record, len(v.Pending), seen, err)
+			}
+			d := c.d
+			d.CallID, d.Actor = v.Pending[0].CallID, "tester"
+			if err := e.Decide(context.Background(), d); err != nil {
+				t.Fatal(err)
+			}
+			rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+			if rec.Result != "finished" || seen != c.want {
+				t.Fatalf("result %q, tool saw %q", rec.Result, seen)
+			}
+			after, _ := e.Get(context.Background(), ref.RunID)
+			msgs := viewMessages(after)
+			assertProtocolValid(t, msgs)
+			if c.res != "" && !strings.Contains(fmt.Sprint(msgs), c.res) {
+				t.Fatalf("denial reason missing from the conversation")
+			}
+		})
+	}
 }
