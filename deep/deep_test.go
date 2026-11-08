@@ -408,3 +408,33 @@ func TestSubAgentPermissions(t *testing.T) {
 		t.Fatal("the read-only sub-agent wrote a file")
 	}
 }
+
+func TestThreadUIState(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("c1", "todo_write", `{"todos":[{"content":"draft","status":"in_progress"}]}`),
+		call("c2", "write_file", `{"file_path":"/draft.md","content":"hi"}`),
+		call("c3", "write_file", `{"file_path":"/final.md","content":"x"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithInterruptOn("write_file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil || len(res.Interrupts) != 1 {
+		t.Fatalf("%v %d", err, len(res.Interrupts))
+	}
+	u, err := deep.ThreadUIState(ctx, a, "t")
+	if err != nil || len(u.Todos) != 1 || len(u.Approvals) != 1 || len(u.Files) != 0 {
+		t.Fatalf("%+v %v", u, err)
+	}
+	for len(res.Interrupts) > 0 {
+		if res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u, _ = deep.ThreadUIState(ctx, a, "t")
+	if len(u.Files) == 0 || u.Files[0] != "/draft.md" {
+		t.Fatalf("files %v", u.Files)
+	}
+}
