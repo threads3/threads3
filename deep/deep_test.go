@@ -304,3 +304,32 @@ func TestMultitaskRejectAcrossAgentsSharingAStore(t *testing.T) {
 		t.Fatalf("after the first finished: %v", err)
 	}
 }
+
+// Parallel sub-agent tasks stream apart: each has its own start, messages
+// and end, attributed by task id.
+func TestStreamByTask(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "t1", ToolName: "task", Input: json.RawMessage(`{"description":"A","subagent_type":"general-purpose"}`)},
+			{Type: schema.BlockToolUse, ToolCallID: "t2", ToolName: "task", Input: json.RawMessage(`{"description":"B","subagent_type":"general-purpose"}`)}}}},
+		text("report"), text("report"), text("merged"),
+	}})
+	a, _ := deep.New(m, deep.InMemory())
+	starts, ends, msgs := map[string]string{}, map[string]string{}, map[string]int{}
+	for te, err := range deep.ByTask(a.Stream(ctx, "t", agentkit.Prompt("go"))) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch te.Event.Kind {
+		case agentkit.EventSubagentStart:
+			starts[te.Task] = te.Event.Text
+		case agentkit.EventSubagentEnd:
+			ends[te.Task] = te.Event.Text
+		case agentkit.EventMessage:
+			msgs[te.Task]++
+		}
+	}
+	if starts["t1"] != "A" || starts["t2"] != "B" || ends["t1"] != "report" || ends["t2"] != "report" || msgs["t1"] == 0 || msgs["t2"] == 0 || msgs[""] == 0 {
+		t.Fatalf("starts=%v ends=%v msgs=%v", starts, ends, msgs)
+	}
+}

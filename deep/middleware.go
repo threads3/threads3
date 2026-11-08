@@ -141,7 +141,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			if err != nil {
 				return err
 			}
-			agentkit.Forward(ctx, sub.Name(), ev)
+			agentkit.ForwardTask(ctx, sub.Name(), c.CallID, ev)
 		}
 		return nil
 	}
@@ -149,6 +149,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		snap, err := sub.State(ctx, thread)
 		switch {
 		case errors.Is(err, kernel.ErrNoThread):
+			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, false, in.Description)
 			if err := drive(agentkit.Prompt(in.Description)); err != nil {
 				return tool.Result{}, err
 			}
@@ -182,6 +183,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			}
 		default:
 			res := &agentkit.Result{Messages: agentkit.Messages.Get(snap.State)}
+			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, res.Text())
 			return tool.TextResult(res.Text(), false), nil
 		}
 	}
