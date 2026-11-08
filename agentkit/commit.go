@@ -21,6 +21,8 @@ type Commit struct {
 	// folded in; a message may carry an ID already stored when the input
 	// joined it (its new blocks are appended at the end).
 	Steered []string
+	// Writes are all state writes of the step (middleware channels too).
+	Writes []kernel.Write
 	// Messages are the messages the step appends (the reply; the tool
 	// result message).
 	Messages []schema.Message

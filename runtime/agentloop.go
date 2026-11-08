@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -117,6 +119,17 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		tools = append(tools, engineTool{e: e, def: def, name: n})
 	}
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}}
+	if chain := e.middlewareFor(def); len(chain) > 0 {
+		// the definition's runtime middleware (govern config, external
+		// middleware) on the engine's task-level state; wrap_tool_call runs
+		// in runTool
+		mws = append(mws, AsAgentkit(chain, AgentkitOptions{Scope: run.Scope, Definition: def,
+			Models: func(n string) (model.Model, bool) { m, err := e.resolveModel(n); return m, err == nil },
+			LoadState: func(ctx context.Context) *State {
+				ar, _ := kernel.ContextAs[agentRun](ctx)
+				return e.loadState(ctx, ar.scope, ar.taskID, ar.runID)
+			}, NoToolWrap: true}))
+	}
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
 		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),
@@ -145,6 +158,16 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	}
 	if cur.OwnerEpoch != e.epoch {
 		return schema.Errorf(schema.CodeStateConflict, "run %s is owned by another engine", ar.runID)
+	}
+	for _, w := range c.Writes {
+		if w.Channel != mwState.Name() {
+			continue
+		}
+		var ws []StateWrite
+		if err := json.Unmarshal(w.Value, &ws); err != nil {
+			return err
+		}
+		e.appendStateTx(tx, ar.scope, ar.taskID, ar.runID, ws)
 	}
 	if c.Replaced {
 		// a hook rewrote the history: the new context starts after it

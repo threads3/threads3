@@ -24,6 +24,12 @@ type AgentkitOptions struct {
 	// Models resolves ModelCall.UseModel names (nil = routing is noted
 	// and ignored).
 	Models func(name string) (model.Model, bool)
+	// LoadState, when set, reads the chain's State from the host (the
+	// engine's task-level state) instead of the thread; writes still go to
+	// the runtime_middleware_state channel, which the host projects.
+	LoadState func(ctx context.Context) *State
+	// NoToolWrap skips wrap_tool_call (the host's tool executor runs it).
+	NoToolWrap bool
 }
 
 // Kernel channels of the adapted chain.
@@ -126,7 +132,7 @@ func toolDefs(ts []tool.Tool) []model.ToolDef {
 func (a *chainAdapter) WrapModelCall(ctx context.Context, req *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 	info, _ := kernel.Info(ctx)
 	turn := mwTurn.Get(req.State) + 1
-	st := NewState(mwState.Get(req.State)...)
+	st := a.state(ctx, req.State)
 	msgs := req.Messages
 	var extra []kernel.Write
 	var notes []MiddlewareNote
@@ -163,7 +169,7 @@ func (a *chainAdapter) WrapModelCall(ctx context.Context, req *agentkit.ModelReq
 			notes = append(notes, c.notes...)
 			msgs = folded
 			extra = append(extra, agentkit.Messages.Set(append([]schema.Message{{ID: agentkit.RemoveAll}}, folded...)))
-			st = NewState(mwState.Get(req.State)...)
+			st = a.state(ctx, req.State)
 			c = prepare()
 		}
 	}
@@ -294,9 +300,17 @@ func onlyResults(m schema.Message) bool {
 	return true
 }
 
+// state is the chain's State: the host's, or folded from the thread.
+func (a *chainAdapter) state(ctx context.Context, s kernel.State) *State {
+	if a.opt.LoadState != nil {
+		return a.opt.LoadState(ctx)
+	}
+	return NewState(mwState.Get(s)...)
+}
+
 func (a *chainAdapter) WrapToolCall(ctx context.Context, call *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
 	info, _ := kernel.Info(ctx)
-	st := NewState(mwState.Get(call.State)...)
+	st := a.state(ctx, call.State)
 	var notes []MiddlewareNote
 	defer func() { emitNotes(ctx, notes) }()
 	spec := tool.Spec{Name: call.Name}
@@ -330,11 +344,15 @@ func (a *chainAdapter) WrapToolCall(ctx context.Context, call *agentkit.ToolCall
 		}
 	}
 
-	res, err := wrapTool(a.mws, tc, func(ctx context.Context) (tool.Result, error) {
+	run := func(ctx context.Context) (tool.Result, error) {
 		c := *call
 		c.Input = input
 		return next(ctx, &c)
-	})(ctx)
+	}
+	if !a.opt.NoToolWrap {
+		run = wrapTool(a.mws, tc, run)
+	}
+	res, err := run(ctx)
 	if err != nil {
 		return res, err
 	}

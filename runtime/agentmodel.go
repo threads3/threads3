@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -188,6 +189,11 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 	ar, _ := kernel.ContextAs[agentRun](ctx)
 	rec := store.CallRecord{Scope: ar.scope, RunID: ar.runID, CallID: c.CallID, Name: t.name, Input: c.Input}
 	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, rt, rec, 1)
+	// state written by wrap_tool_call middleware and the tool commits with
+	// the step (projected as middleware.state events)
+	if v, ok := callState.LoadAndDelete(callStateKey(c.CallID, 1)); ok {
+		agentkit.ToolWrites(ctx, mwState.Set(v.([]StateWrite)))
+	}
 	if res == nil {
 		return tool.TextResult("tool returned no result", true), nil
 	}

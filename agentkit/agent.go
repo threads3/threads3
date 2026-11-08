@@ -397,8 +397,8 @@ func (a *Agent) hookNode(fn func(context.Context, *Context) error) kernel.Node {
 		if err := fn(ctx, c); err != nil {
 			return nil, err
 		}
-		if added, replaced := appended(c.writes); len(added) > 0 || replaced {
-			a.project(ctx, Commit{Thread: rt.Thread, Node: "hooks", Messages: added, Replaced: replaced, Steered: written[string](c.writes, steerApplied.Name())})
+		if added, replaced := appended(c.writes); len(added) > 0 || replaced || len(c.writes) > 0 {
+			a.project(ctx, Commit{Thread: rt.Thread, Node: "hooks", Messages: added, Replaced: replaced, Steered: written[string](c.writes, steerApplied.Name()), Writes: c.writes})
 		}
 		cmd := kernel.Update(c.writes...)
 		return cmd, a.jump(cmd, c.jump, s.With(c.writes...))
@@ -497,7 +497,7 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 	// a wrapper's writes describe the context the reply was produced from
 	// (e.g. a history fold), so they apply before the reply is appended
 	ws := append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))
-	a.project(ctx, Commit{Thread: rt.Thread, Node: "model", Messages: []schema.Message{msg}})
+	a.project(ctx, Commit{Thread: rt.Thread, Node: "model", Messages: []schema.Message{msg}, Writes: ws})
 	cmd := kernel.Update(ws...)
 	return cmd, a.jump(cmd, resp.Jump, s.With(ws...))
 }
@@ -589,7 +589,7 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 	msg := schema.Message{ID: id.New("msg"), Role: schema.RoleUser, CreatedAt: time.Now().UTC(), Content: []schema.Block{{
 		Type: schema.BlockToolResult, ToolCallID: u.ID, ToolName: u.Name, IsError: res.IsError, Content: res.Content}}}
 	cmd := kernel.Update(append([]kernel.Write{Messages.Set([]schema.Message{msg})}, tc.writes...)...)
-	a.project(ctx, Commit{Thread: rt.Thread, Node: "tools", Messages: []schema.Message{msg}, Call: &u, Result: &res})
+	a.project(ctx, Commit{Thread: rt.Thread, Node: "tools", Messages: []schema.Message{msg}, Call: &u, Result: &res, Writes: tc.writes})
 	if tc.end {
 		cmd.Goto = []string{a.exit}
 	}
