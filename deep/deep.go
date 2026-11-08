@@ -319,7 +319,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		saver, out.closer = s, s
 	}
 
-	subs := &subAgents{agents: map[string]*agentkit.Agent{}}
+	subs := &subAgents{agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
 	specs := slices.Clone(cfg.subagents)
 	prof := ProfileFor(m)
 	if !cfg.noGeneral && !prof.NoGeneralPurpose && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
@@ -328,6 +328,9 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			SystemPrompt: "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."})
 	}
 	build := func(s SubAgent) (*agentkit.Agent, error) {
+		if s.Agent != nil {
+			return s.Agent, nil
+		}
 		sm, tools := s.Model, s.Tools
 		if sm == nil {
 			sm = m
@@ -343,7 +346,12 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv))
 	}
 	for _, s := range specs {
-		if s.Name == "" || subs.agents[s.Name] != nil {
+		if s.Run != nil && s.Name != "" && subs.funcs[s.Name] == nil && subs.agents[s.Name] == nil {
+			subs.funcs[s.Name] = s.Run
+			subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
+			continue
+		}
+		if s.Name == "" || subs.agents[s.Name] != nil || subs.funcs[s.Name] != nil {
 			out.Close()
 			return cfg, nil, nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
 		}
@@ -384,7 +392,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	// middleware (same name = replaced in place), skills, prompt caching,
 	// memory, human-in-the-loop, refusals.
 	core := []agentkit.Middleware{TodoList(), cfg.filesystem()}
-	if len(subs.agents) > 0 {
+	if len(subs.agents)+len(subs.funcs) > 0 {
 		core = append(core, subs)
 	}
 	core = append(core, prebuilt.Summarization(summaryFor(cfg.summary, m)))
@@ -394,7 +402,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	if cfg.interp != nil {
 		bridged := append(slices.Clone(cfg.tools), cfg.filesystem().(agentkit.ToolProvider).Tools()...)
 		var ts *subAgents
-		if len(subs.agents) > 0 {
+		if len(subs.agents)+len(subs.funcs) > 0 {
 			ts = subs
 		}
 		core = append(core, newInterpreter(*cfg.interp, bridged, cfg.needsApproval, ts))

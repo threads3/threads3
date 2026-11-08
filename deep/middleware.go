@@ -100,6 +100,15 @@ type SubAgent struct {
 	Model model.Model
 	// Middleware is added to the sub-agent's default stack.
 	Middleware []agentkit.Middleware
+	// Agent is a ready-made sub-agent (an agentkit or deep agent with its
+	// own stack, Deep Agents' CompiledSubAgent); Model, Tools and
+	// Middleware are then ignored. It must use a durable checkpointer for
+	// its threads to survive restarts.
+	Agent *agentkit.Agent
+	// Run is a sub-agent as a function — a kernel graph, a workflow, a
+	// remote call — given the task's thread id and prompt, returning the
+	// report. It runs once per task call (kernel.Journal).
+	Run func(ctx context.Context, thread, prompt string) (string, error)
 }
 
 // GeneralPurpose is the name of the default sub-agent.
@@ -107,6 +116,7 @@ const GeneralPurpose = "general-purpose"
 
 type subAgents struct {
 	agents map[string]*agentkit.Agent
+	funcs  map[string]func(ctx context.Context, thread, prompt string) (string, error)
 	descs  []string
 }
 
@@ -178,6 +188,24 @@ func (s *subAgents) Tools() []tool.Tool {
 // resume) continues the same child instead of starting over, and the
 // child's approval pauses surface as this call's interrupt.
 func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Result, error) {
+	if fn := s.funcs[in.SubagentType]; fn != nil {
+		thread := c.TaskID + "/task/" + c.CallID
+		agentkit.SubagentLifecycle(ctx, in.SubagentType, c.CallID, false, in.Description)
+		raw, err := kernel.Journal(ctx, "task:"+c.CallID, func() (json.RawMessage, error) {
+			out, err := fn(ctx, thread, taskPrompt(ctx, in))
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(out)
+		})
+		if err != nil {
+			return tool.TextResult("sub-agent "+in.SubagentType+" failed: "+err.Error(), true), nil
+		}
+		var text string
+		_ = json.Unmarshal(raw, &text)
+		agentkit.SubagentLifecycle(ctx, in.SubagentType, c.CallID, true, text)
+		return tool.TextResult(text, false), nil
+	}
 	sub := s.agents[in.SubagentType]
 	if sub == nil {
 		return tool.TextResult(fmt.Sprintf("unknown subagent_type %q; available: %s", in.SubagentType, strings.Join(s.names(), ", ")), true), nil
@@ -267,6 +295,9 @@ func countUserTurns(msgs []schema.Message) int {
 func (s *subAgents) names() []string {
 	var out []string
 	for n := range s.agents {
+		out = append(out, n)
+	}
+	for n := range s.funcs {
 		out = append(out, n)
 	}
 	slices.Sort(out)
