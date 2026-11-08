@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/threads3/framework/mcp"
+	"github.com/threads3/framework/mcp/mcptool"
 	"io"
 	"path"
 	"path/filepath"
@@ -62,6 +64,7 @@ type config struct {
 	subagents   []SubAgent
 	async       []AsyncSubAgent
 	remote      []RemoteSubAgent
+	mcp         []mcp.ServerConfig
 	wake        func(ctx context.Context, taskID string)
 	wakePoll    time.Duration
 	kv          kvstore.Store
@@ -182,6 +185,14 @@ func WithInterruptConfig(rules map[string]agentkit.InterruptConfig) Option {
 	}
 }
 
+// WithMCPServers connects to MCP servers (stdio or Streamable HTTP) when
+// the agent is built and offers their tools like WithTools; Close
+// disconnects them. Effects follow each ServerConfig (default
+// external_write, so approvals and policies apply).
+func WithMCPServers(servers ...mcp.ServerConfig) Option {
+	return func(c *config) error { c.mcp = append(c.mcp, servers...); return nil }
+}
+
 // WithCheckpointer stores threads in s instead of the default SQLite file.
 func WithCheckpointer(s checkpoint.Saver) Option {
 	return func(c *config) error { c.saver = s; return nil }
@@ -295,6 +306,21 @@ func NewHarness(m model.Model, opts ...Option) (*Harness, error) {
 	return h, err
 }
 
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// closeAll closes in reverse order.
+type closeAll []func() error
+
+func (c closeAll) Close() error {
+	var errs []error
+	for i := len(c) - 1; i >= 0; i-- {
+		errs = append(errs, c[i]())
+	}
+	return errors.Join(errs...)
+}
+
 func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.Saver, error) {
 	if m == nil {
 		return config{}, nil, nil, errors.New("deep: nil model")
@@ -305,7 +331,21 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			return cfg, nil, nil, err
 		}
 	}
-	out := &Harness{Name: cfg.name, System: cfg.system, Tools: slices.Clone(cfg.tools)}
+	out := &Harness{Name: cfg.name, System: cfg.system}
+	var closers closeAll
+	out.closer = closerFunc(func() error { return closers.Close() })
+	for _, sc := range cfg.mcp {
+		cctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		srv, err := mcp.Connect(cctx, sc, mcp.Options{})
+		cancel()
+		if err != nil {
+			closers.Close()
+			return cfg, nil, nil, fmt.Errorf("deep: MCP server %s: %w", sc.Name, err)
+		}
+		closers = append(closers, func() error { srv.Close(); return nil })
+		cfg.tools = append(cfg.tools, mcptool.FromServer(srv)...)
+	}
+	out.Tools = slices.Clone(cfg.tools)
 	saver := cfg.saver
 	switch {
 	case saver != nil:
@@ -316,7 +356,8 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		if err != nil {
 			return cfg, nil, nil, fmt.Errorf("deep: open thread store: %w", err)
 		}
-		saver, out.closer = s, s
+		saver = s
+		closers = append(closers, s.Close)
 	}
 
 	subs := &subAgents{agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}

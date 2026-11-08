@@ -22,3 +22,4 @@ Deep Agents `create_deep_agent` on agentkit. Read `../kernel/AGENTS.md` and `../
 - Filesystem `Permission.Ask` / `AskFor(ops, paths...)`: the first matching rule pauses the file tool for approval (`ApprovalRequest{Tool: "filesystem", CallID: agentkit.CurrentToolCall}`; approve proceeds, reject → denied result with the reviewer's message); listings hide ask-paths.
 - Sub-agent kinds: `SubAgent.Agent` (ready-made agentkit/deep agent, Deep Agents CompiledSubAgent) and `SubAgent.Run(ctx, thread, prompt)` (graphs, workflows, remote calls; journaled once per task call).
 - `SubAgent.Permissions` / `SubAgent.InterruptOn`: per-sub-agent file permission and approval rules (nil inherits the main agent's).
+- `WithMCPServers(mcp.ServerConfig...)`: connects at build (30 s each), offers the servers' tools (`mcptool.FromServer`, effects per config), Close disconnects (`closeAll`, also closes the default SQLite store).
