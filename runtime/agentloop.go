@@ -161,7 +161,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
 			TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking}),
-		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep),
+		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep), agentkit.WithoutEffectGuard(),
 		agentkit.WithAfterCommit(e.afterStep))
 }
 
@@ -226,6 +226,19 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			Data: eventData(inputData{InputID: inputID, Mode: store.InputSteer})})
 	}
 	var stored []store.MessageRecord
+	if c.Node == "tools" && c.Call != nil {
+		// results of one reply's calls share the user message after it
+		if stored, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); err != nil {
+			return err
+		}
+		if n := len(stored); n >= 2 && onlyResults(stored[n-1].Message) && proposes(stored[n-2].Message, c.Call.ID) && len(c.Messages) == 1 {
+			if err := e.msgs(tx).AppendBlocks(ctx, ar.scope, ar.runID, stored[n-1].Seq, c.Messages[0].Content); err != nil {
+				return err
+			}
+			c.Messages = nil
+		}
+		stored = nil
+	}
 	if c.Node != "tools" && !c.Replaced {
 		if stored, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); err != nil {
 			return err
@@ -338,6 +351,11 @@ func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRec
 		rec.Effect, rec.Idempotent = t.Spec().Effect, t.Spec().Idempotent
 	}
 	return tx.Calls().Insert(ctx, &rec)
+}
+
+// proposes reports whether m carries tool_use callID.
+func proposes(m schema.Message, callID string) bool {
+	return slices.ContainsFunc(m.Content, func(b schema.Block) bool { return b.Type == schema.BlockToolUse && b.ToolCallID == callID })
 }
 
 // callIdx is a call's position among the tool_use blocks of the stored
