@@ -2,11 +2,11 @@ package runtime
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/threads3/framework/hooks"
+	"github.com/threads3/framework/model"
 	"slices"
 	"strings"
 	"sync"
@@ -16,7 +16,6 @@ import (
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
-	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -58,59 +57,14 @@ func (engineBudget) Channels() []kernel.ChannelDef {
 // context compactNow already wrote to the tables (projection skips it).
 var compacted = kernel.NewChannel[int64]("engine_compacted")
 
-// chainInfoFor describes a definition's whole chain: the runtime
-// middleware, then the agentkit middleware (one digest over both).
+// chainInfoFor describes a definition's middleware chain: the kernel
+// capabilities, then the host agentkit middleware.
 func (e *Engine) chainInfoFor(def agent.Definition) (ChainInfo, bool) {
-	mws, _ := e.chainFor(def)
-	ak := e.agentMiddlewareFor(def)
-	if len(mws) == 0 && len(ak) == 0 {
+	caps, host, _ := e.capabilities(def)
+	if len(caps)+len(host) == 0 {
 		return ChainInfo{}, false
 	}
-	info := DescribeChain(mws)
-	if len(ak) > 0 {
-		ai := agentkit.DescribeChain(ak)
-		for _, ae := range ai.Entries {
-			ce := ChainEntry{Name: ae.Name, Type: ae.Type, Hooks: ae.Hooks, Phase: Phase(ae.Phase), Fail: ae.Fail, Tools: ae.Tools,
-				ConfigDigest: ae.ConfigDigest, Restricted: ae.Restricted}
-			for _, p := range ae.Permissions {
-				ce.Permissions = append(ce.Permissions, Permission(p))
-			}
-			info.Entries = append(info.Entries, ce)
-		}
-		info.Warnings = append(info.Warnings, ai.Warnings...)
-		raw, _ := json.Marshal(info.Entries)
-		sum := sha256.Sum256(raw)
-		info.Digest = "sha256:" + hex.EncodeToString(sum[:])
-	}
-	return info, true
-}
-
-// activeContext reads the run and its active messages.
-func (e *Engine) activeContext(ctx context.Context, ar agentRun) (store.RunRecord, []store.MessageRecord, error) {
-	var run store.RunRecord
-	var msgs []store.MessageRecord
-	err := e.readTx(ctx, func(tx store.Tx) (err error) {
-		if run, err = tx.Runs().Get(ctx, ar.scope, ar.runID); err != nil {
-			return err
-		}
-		msgs, err = e.msgs(tx).List(ctx, ar.scope, ar.runID)
-		return err
-	})
-	var active []store.MessageRecord
-	for _, mr := range msgs {
-		if mr.Seq >= run.ContextStartSeq {
-			active = append(active, mr)
-		}
-	}
-	return run, active, err
-}
-
-func historyOf(active []store.MessageRecord) []HistoryMessage {
-	out := make([]HistoryMessage, len(active))
-	for i, mr := range active {
-		out[i] = HistoryMessage{Seq: mr.Seq, Message: mr.Message}
-	}
-	return out
+	return agentkit.DescribeChain(append(caps, host...)), true
 }
 
 // compact runs the engine's context compaction when the active context
@@ -300,9 +254,9 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	// the definition's tools plus those its middleware bundles (memory,
-	// skills, task...), all resolved per use and run through runTool
-	chain, suppressed := e.chainFor(def)
+	// the definition's tools, resolved per use and run through runTool
+	// (tools agentkit middleware bundle are added by agentkit itself)
+	caps, host, suppressed := e.capabilities(def)
 	var tools []tool.Tool
 	seen := map[string]bool{}
 	add := func(n string) {
@@ -329,13 +283,6 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 			add(d.Name)
 		}
 	}
-	for _, m := range chain {
-		if mt, ok := Unwrap(m).(MiddlewareTools); ok {
-			for _, t := range mt.Tools() {
-				add(t.Spec().Name)
-			}
-		}
-	}
 	for _, n := range def.Tools {
 		add(n)
 	}
@@ -349,66 +296,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		tools = append(tools, outputTool{def.Output})
 	}
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}, engineOutput{e: e, def: def}}
-	if len(chain) > 0 {
-		// the definition's runtime middleware (govern config, external
-		// middleware) on the engine's task-level state; wrap_tool_call runs
-		// in runTool
-		mws = append(mws, AsAgentkit(chain, AgentkitOptions{Scope: run.Scope, Definition: def,
-			Models: func(n string) (model.Model, bool) {
-				rm, err := e.resolveModel(n)
-				if err != nil {
-					return nil, false
-				}
-				// the routed model leads; the definition's chain stays behind it
-				return engineModel{e: e, def: def, primary: rm, routed: n}, true
-			},
-			LoadState: func(ctx context.Context) *State {
-				ar, _ := kernel.ContextAs[agentRun](ctx)
-				return e.loadState(ctx, ar.scope, ar.taskID, ar.runID)
-			}, NoToolWrap: true, NoTools: true, Hosted: true,
-			History: func(ctx context.Context) []HistoryMessage {
-				ar, _ := kernel.ContextAs[agentRun](ctx)
-				_, active, _ := e.activeContext(ctx, ar)
-				return historyOf(active)
-			},
-			HistoryEdit: func(ctx context.Context, c *ModelCall) ([]schema.Message, bool, error) {
-				ar, _ := kernel.ContextAs[agentRun](ctx)
-				run, active, err := e.activeContext(ctx, ar)
-				if err != nil {
-					return nil, false, err
-				}
-				activity := e.now()
-				if ar.activity != nil {
-					activity = *ar.activity
-				}
-				exit, applied := e.applyHistoryEdit(ctx, ar.scope, ar.runID, run.Version, run, active, chain, c, &activity)
-				if exit || !applied {
-					return nil, exit, nil
-				}
-				_, active, err = e.activeContext(ctx, ar)
-				var out []schema.Message
-				for _, mr := range active {
-					out = append(out, mr.Message)
-				}
-				return out, false, err
-			},
-			Resolve: func(n string) (tool.Tool, bool) {
-				if _, ok := e.toolFor(def, n); ok {
-					return engineTool{e: e, def: def, name: n}, true
-				}
-				return nil, false
-			},
-			Notes: func(ctx context.Context, notes []MiddlewareNote) {
-				ar, _ := kernel.ContextAs[agentRun](ctx)
-				e.recordMiddlewareNotes(ar.scope, ar.taskID, ar.runID, notes)
-			},
-			Timing: func(ctx context.Context, c *ModelCall) {
-				ar, _ := kernel.ContextAs[agentRun](ctx)
-				c.Scope, c.TaskID, c.RunID = ar.scope, ar.taskID, ar.runID
-				e.recordMiddlewareTiming(c)
-			}}))
-	}
-	mws = append(mws, e.agentMiddlewareFor(def)...)
+	mws = append(append(mws, caps...), host...)
 	mws = append(mws, offerRecorder{}) // innermost: sees the final request
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
@@ -416,6 +304,15 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
 			TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking}),
 		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep), agentkit.WithoutEffectGuard(),
+		agentkit.WithObserver(e.observe),
+		// a routed model leads the definition's fallback chain
+		agentkit.WithModels(func(n string) (model.Model, bool) {
+			rm, err := e.resolveModel(n)
+			if err != nil {
+				return nil, false
+			}
+			return engineModel{e: e, def: def, primary: rm, routed: n}, true
+		}),
 		// consecutive read-only calls run together (≤ maxParallelReadOnly),
 		// every other call alone, in reply order — like preparedGroups
 		agentkit.WithToolBatches(func(pending []agentkit.ToolUse) int {
@@ -464,6 +361,11 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	if cur.OwnerEpoch != e.epoch {
 		return schema.Errorf(schema.CodeStateConflict, "run %s is owned by another engine", ar.runID)
 	}
+	if cur.CancelRequested && c.Node != "tools" {
+		// cancelled while the step ran: it is not recorded (a finished tool
+		// call keeps its result)
+		return errCancelRequested
+	}
 	before := cur
 	for _, w := range c.Writes {
 		if w.Channel == outputNudged.Name() {
@@ -490,11 +392,13 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		e.appendStateTx(tx, ar.scope, ar.taskID, ar.runID, ws)
 	}
 	if c.Replaced {
-		// a hook rewrote the history: the new context starts after it
+		// a middleware rewrote the history: the new context starts after it
 		next, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
 		if err != nil {
 			return err
 		}
+		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventHistoryEdited,
+			Data: eventData(map[string]any{"replaced_from_seq": cur.ContextStartSeq, "context_start_seq": next, "node": c.Node})})
 		cur.ContextStartSeq = next
 	}
 	for _, sid := range c.Steered {
@@ -813,36 +717,56 @@ func (e *Engine) afterStep(ctx context.Context, _ agentkit.Commit) {
 	e.publishRunEvents(ar.scope, ar.runID)
 }
 
-// invokeAgent runs the thread to its next stop like Agent.Invoke and
-// records the notes agentkit middleware streams (agentkit.EmitNote) as
-// middleware.applied events.
-func (e *Engine) invokeAgent(ctx context.Context, a *agentkit.Agent, thread string, in agentkit.Input, inv agentkit.InvokeOption, scope, taskID, runID string) (*agentkit.Result, error) {
-	var notes []MiddlewareNote
-	for ev, err := range a.Stream(ctx, thread, in, inv) {
-		if err != nil {
-			e.recordMiddlewareNotes(scope, taskID, runID, notes)
-			return nil, err
-		}
-		if ev.Kind != agentkit.EventCustom || len(ev.Path) > 0 {
-			continue
-		}
-		var n struct {
-			Note *agentkit.Note `json:"middleware_note"`
-		}
-		if json.Unmarshal(ev.Custom, &n) == nil && n.Note != nil {
-			decision := DecisionNote
-			if n.Note.Denied != "" {
-				decision = DecisionDenied
-			}
-			notes = append(notes, MiddlewareNote{Middleware: n.Note.Middleware, Hook: n.Note.Hook, Note: n.Note.Note, Decision: decision})
-		}
+// invokeAgent runs the thread to its next stop.
+func (e *Engine) invokeAgent(ctx context.Context, a *agentkit.Agent, thread string, in agentkit.Input, inv agentkit.InvokeOption, _, _, _ string) (*agentkit.Result, error) {
+	return a.Invoke(ctx, thread, in, inv)
+}
+
+// observe records what middleware emit (agentkit.Emit) as engine events,
+// synchronously: notes → middleware.applied, guard traces → hook.ran /
+// hook.error, hook timings → middleware.timing.
+func (e *Engine) observe(ctx context.Context, v any) {
+	ar, ok := kernel.ContextAs[agentRun](ctx)
+	if !ok {
+		return
 	}
-	e.recordMiddlewareNotes(scope, taskID, runID, notes)
-	snap, err := a.State(ctx, thread)
+	raw, err := json.Marshal(v)
 	if err != nil {
-		return nil, err
+		return
 	}
-	return &agentkit.Result{Thread: thread, Messages: agentkit.Messages.Get(snap.State), Interrupts: snap.Interrupts, State: snap.State}, nil
+	var n struct {
+		Note   *agentkit.Note   `json:"middleware_note"`
+		Traces []hooks.Trace    `json:"hook_traces"`
+		Timing *agentkit.Timing `json:"hook_timing"`
+	}
+	if json.Unmarshal(raw, &n) != nil {
+		return
+	}
+	for _, tr := range n.Traces {
+		typ := schema.EventHookRan
+		if tr.Err != "" {
+			typ = schema.EventHookError
+		}
+		e.emitEvent(ctx, ar.scope, ar.taskID, ar.runID, typ, eventData(tr))
+	}
+	if t := n.Timing; t != nil && !strings.HasPrefix(t.Middleware, "engine_") && t.Middleware != "steering" {
+		// the hook belongs to the model call being prepared: the run's next turn
+		turn := 0
+		_ = e.readTx(ctx, func(tx store.Tx) error {
+			r, err := tx.Runs().Get(ctx, ar.scope, ar.runID)
+			turn = r.Turn + 1
+			return err
+		})
+		e.recordEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMiddlewareTiming,
+			Data: eventData(map[string]any{"turn": turn, "total_ms": t.MS, "slow": []agentkit.Timing{*t}})})
+	}
+	if n.Note != nil {
+		decision := DecisionNote
+		if n.Note.Denied != "" {
+			decision = DecisionDenied
+		}
+		e.recordMiddlewareNotes(ar.scope, ar.taskID, ar.runID, []MiddlewareNote{{Middleware: n.Note.Middleware, Hook: n.Note.Hook, Note: n.Note.Note, Decision: decision}})
+	}
 }
 
 // agentkitWorker drives a claimed agent run on its agentkit thread.
@@ -924,7 +848,7 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 			e.publishRunEvents(scope, runID)
 			return
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, errCancelRequested) {
 			e.cancelRun(scope, runID)
 			return
 		}

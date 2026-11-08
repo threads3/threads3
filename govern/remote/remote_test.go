@@ -46,8 +46,8 @@ func reply(decision string) func(*remote.Request) ([]byte, error) {
 	}
 }
 
-func toolCall(input string) *runtime.ToolCall {
-	return &runtime.ToolCall{RunID: "run_1", TaskID: "task_1", CallID: "call_1",
+func toolCall(input string) *remote.ToolCall {
+	return &remote.ToolCall{RunID: "run_1", TaskID: "task_1", CallID: "call_1",
 		Spec: tool.Spec{Name: "bash", Effect: tool.EffectExec}, Input: json.RawMessage(input)}
 }
 
@@ -226,7 +226,7 @@ func TestRemoteMiddlewareInTheEngine(t *testing.T) {
 	fm := fake.New(fake.Config{Steps: []fake.Step{toolUse("c1", `{"q":"blocked"}`), toolUse("c2", `{"q":"ada"}`),
 		{Message: &schema.Message{ID: "m-done", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}}}})
 	e, err := runtime.New(context.Background(), runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
-		Tools: reg, Workdir: t.TempDir(), Middleware: runtime.Grant(govern.PermsTenant, m), Retry: model.RetryConfig{MaxAttempts: 1}})
+		Tools: reg, Workdir: t.TempDir(), AgentMiddleware: []agentkit.Middleware{agentkit.Restrict(govern.PermsTenant, m.Agentkit())}, Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -39,7 +39,6 @@ func (e *Engine) worker(scope, runID string) {
 	e.workMu.Unlock()
 	defer func() {
 		e.unregisterWork(runID, reg)
-		historyEdits.Delete(runID)
 		cancel()
 	}()
 
@@ -356,15 +355,11 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	}
 	var r tool.Result
 	var err error
-	mws := e.middlewareFor(def)
 	var st *State
-	if (usesState(mws) || call.Name == interpName) && !remoteCall {
+	if call.Name == interpName && !remoteCall {
+		// js_eval's persistent `state`
 		st = e.loadState(ctx, scope, taskID, call.RunID)
-		owner := toolOwner(mws, call.Name)
-		if call.Name == interpName {
-			owner = interpName // js_eval's persistent `state`
-		}
-		tc.State = st.scopedTo(owner)
+		tc.State = st.scopedTo(interpName)
 	}
 	func() {
 		// the state writes of the wrappers and the tool commit with the
@@ -393,14 +388,6 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 			exec = func(ctx context.Context) (tool.Result, error) {
 				return e.cfg.Remote.Execute(ctx, scope, def.Environment, spec, tc)
 			}
-		}
-		if hasHook(mws, "wrap_tool_call") {
-			var notes []MiddlewareNote
-			mc := &ToolCall{Scope: scope, TaskID: taskID, RunID: call.RunID, CallID: call.CallID, Spec: spec,
-				Input: call.Input, Attempt: attempt, Prior: e.callCounts(ctx, scope, taskID, call.RunID, call.CallID), notes: &notes, State: st}
-			r, err = wrapTool(mws, mc, exec)(tctx)
-			e.recordMiddlewareNotes(scope, taskID, call.RunID, notes)
-			return
 		}
 		r, err = exec(tctx)
 	}()
@@ -584,14 +571,6 @@ func (e *Engine) hooksFor(def agent.Definition) HookRunner {
 	var dh HookRunner
 	if e.cfg.DefinitionHooks != nil {
 		dh = e.cfg.DefinitionHooks(def, e.effectOf)
-	}
-	if mws := e.middlewareFor(def); hasHook(mws, "before_tool_call", "after_tool_call") {
-		g := HookRunner(guardRunner{e: e, mws: mws})
-		if dh == nil {
-			dh = g
-		} else {
-			dh = mergedHooks{dh, g}
-		}
 	}
 	switch {
 	case base == nil:

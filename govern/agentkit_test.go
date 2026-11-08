@@ -21,7 +21,7 @@ func TestGovernConfigRunsOnAgentkit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chain := cfg.Build(govern.BuildEnv{})
+	chain := cfg.Build(govern.BuildEnv{Permissions: govern.PermsTenant})
 	lookup := tool.Func(tool.Spec{Name: "lookup", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
 		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("found", false), nil })
 	two := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
@@ -31,7 +31,7 @@ func TestGovernConfigRunsOnAgentkit(t *testing.T) {
 	done := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "ok"}}}
 	m := fake.New(fake.Config{Steps: []fake.Step{{Message: two}, {Message: done}}})
 	a, err := agentkit.New(m, agentkit.WithTools(lookup),
-		agentkit.WithMiddleware(runtime.AsAgentkit(runtime.Grant(govern.PermsTenant, chain...), runtime.AgentkitOptions{Scope: "tenant"})))
+		agentkit.WithMiddleware(chain...))
 	if err != nil {
 		t.Fatal(err)
 	}

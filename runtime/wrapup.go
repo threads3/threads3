@@ -159,20 +159,28 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 		info := m.Info()
 		e.saveModelIO(run.Scope, run.TaskID, run.ID, "wrapup", "", info.Provider+"/"+info.Model, capt)
 	}()
-	if err := model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
-		st, err := m.Stream(ctx, req)
-		if err != nil {
-			return err
-		}
-		reply, err = model.Collect(st, func(ev model.StreamEvent) {
-			e.publishEvent(&schema.Event{
-				Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
-				Type: schema.EventMessageDelta, Provisional: true,
-				Data: eventData(ev),
+	// the agentkit wrappers (output guards: redaction, checks, external
+	// reviewers) cover the run's final answer too; a failure or an empty
+	// reply falls back to the runtime-built summary
+	call := e.agentWrapModel(run, m, func(ctx context.Context, r *model.Request) (*schema.Message, error) {
+		var msg *schema.Message
+		err := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+			st, err := m.Stream(ctx, r)
+			if err != nil {
+				return err
+			}
+			msg, err = model.Collect(st, func(ev model.StreamEvent) {
+				e.publishEvent(&schema.Event{
+					Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
+					Type: schema.EventMessageDelta, Provisional: true,
+					Data: eventData(ev),
+				})
 			})
+			return err
 		})
-		return err
-	}); err != nil || reply == nil {
+		return msg, err
+	})
+	if err := func() (err error) { reply, err = call(ioCtx, req); return err }(); err != nil || reply == nil {
 		return "", nil
 	}
 	// Keep only text: a stray tool_use would leave the history without
@@ -195,9 +203,6 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 	if out.ID == "" {
 		out.ID = "msg_wrapup"
 	}
-	if !e.wrapUpAfterModel(ctx, run, req, m, &out) {
-		return "", nil
-	}
 	var final strings.Builder
 	for _, b := range out.Content {
 		if b.Type == schema.BlockText {
@@ -208,31 +213,6 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 		return "", nil
 	}
 	return strings.TrimSpace(final.String()), &out
-}
-
-// wrapUpAfterModel runs the after_model hooks on the wrap-up reply, so
-// output guards (redaction, checks, external reviewers) cover the run's
-// final answer too. A hook that sends the reply back cannot get another
-// call here (the budget is spent) and a fail-closed failure withholds the
-// reply: both fall back to the runtime-built summary. State writes are
-// not committed (the run is finalizing).
-func (e *Engine) wrapUpAfterModel(ctx context.Context, run store.RunRecord, req *model.Request, m model.Model, out *schema.Message) bool {
-	mws := e.middlewareFor(run.Definition)
-	if len(mws) == 0 {
-		return true
-	}
-	mc := &ModelCall{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Turn: run.Turn + 1, Definition: run.Definition,
-		Model: m, Capabilities: m.Capabilities(), Request: req}
-	if usesState(mws) {
-		mc.State = e.loadState(ctx, run.Scope, run.TaskID, run.ID)
-	}
-	e.afterModel(ctx, mws, mc, out)
-	ok := mc.failed == nil && mc.retry == nil
-	if mc.retry != nil {
-		mc.notes = append(mc.notes, MiddlewareNote{Middleware: "runtime", Hook: "after_model", Note: "wrap-up reply rejected (no budget for another call): runtime summary used", Decision: DecisionRetry})
-	}
-	e.recordMiddlewareNotes(run.Scope, run.TaskID, run.ID, mc.notes)
-	return ok
 }
 
 // flattenToolHistory rewrites tool_use / tool_result blocks as plain

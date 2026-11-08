@@ -3,6 +3,7 @@ package agentkit
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/tool"
@@ -43,7 +44,9 @@ func (a *Agent) protectNode(name, hook string, fn func(context.Context, *Context
 	}
 	return func(ctx context.Context, c *Context) error {
 		writes, jump := len(c.writes), c.jump
+		start := time.Now()
 		err := protect(func() error { return fn(ctx, c) })
+		emitTiming(ctx, name, hook, time.Since(start))
 		if err == nil || kernel.IsInterrupt(err) {
 			return err
 		}
@@ -53,6 +56,21 @@ func (a *Agent) protectNode(name, hook string, fn func(context.Context, *Context
 			return nil
 		}
 		return middlewareErr(name, hook, err)
+	}
+}
+
+// Timing is how long one hook of a middleware took itself (wrappers
+// without the layers inside); streamed as {"hook_timing": Timing} when
+// at least a millisecond.
+type Timing struct {
+	Middleware string `json:"middleware"`
+	Hook       string `json:"hook"`
+	MS         int64  `json:"ms"`
+}
+
+func emitTiming(ctx context.Context, name, hook string, d time.Duration) {
+	if d >= time.Millisecond {
+		Emit(ctx, map[string]any{"hook_timing": Timing{Middleware: name, Hook: hook, MS: d.Milliseconds()}})
 	}
 }
 
@@ -69,13 +87,18 @@ func (p protectedModel) WrapModelCall(ctx context.Context, r *ModelRequest, next
 	var innerResp *ModelResponse
 	var innerErr error
 	called := false
+	var innerTook time.Duration
 	guarded := func(ctx context.Context, rq *ModelRequest) (*ModelResponse, error) {
 		called = true
+		t0 := time.Now()
 		innerResp, innerErr = next(ctx, rq)
+		innerTook += time.Since(t0)
 		return innerResp, innerErr
 	}
 	var resp *ModelResponse
+	start := time.Now()
 	err := protect(func() (e error) { resp, e = p.w.WrapModelCall(ctx, r, guarded); return })
+	emitTiming(ctx, p.mw.Name(), hookWrapModel, time.Since(start)-innerTook)
 	if err == nil || (called && err == innerErr) || kernel.IsInterrupt(err) {
 		return resp, err
 	}

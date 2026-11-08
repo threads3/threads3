@@ -3,7 +3,6 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -321,57 +320,5 @@ func TestGraphMaxActiveTimeStopsALoop(t *testing.T) {
 	}
 	if v.Record.ActiveTime < 300*time.Millisecond {
 		t.Fatalf("ActiveTime = %s", v.Record.ActiveTime)
-	}
-}
-
-// Graph model nodes go through the agent's middleware like agent turns:
-// before_model shapes the request, after_model edits the output and can
-// send it back, a fail-closed failure fails the node.
-func TestGraphModelNodesRunMiddleware(t *testing.T) {
-	build := func(t *testing.T, mw runtime.Middleware, steps ...fake.Step) (*runtime.Engine, *fake.Model) {
-		m := fake.New(fake.Config{Steps: steps})
-		g := graph.New("one", "1").State("input", "").State("a", "").
-			Model("n", "summarize {{input}}", "a", nil).StartFrom("n").OutputKey("a").Build()
-		cfg := twoModelCfg(t, m, m, map[string]graph.Graph{"one": g}, nil)
-		cfg.Middleware = []runtime.Middleware{mw}
-		e, err := runtime.New(context.Background(), cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { e.Close() })
-		return e, m
-	}
-	shape := &runtime.FuncMiddleware{ID: "shape",
-		BeforeModelFn: func(ctx context.Context, c *runtime.ModelCall) error {
-			c.Request.System = "be brief"
-			return nil
-		},
-		AfterModelFn: func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
-			if strings.Contains(msg.Content[0].Text, "draft") {
-				c.Retry("shape", "not final")
-				return nil
-			}
-			msg.Content[0].Text = strings.ReplaceAll(msg.Content[0].Text, "13800138000", "***")
-			return nil
-		}}
-	e, m := build(t, shape, fake.Step{Message: textMsg("draft")}, fake.Step{Message: textMsg("call 13800138000")})
-	ref := submitGraph(t, e, graphDef("one"), "hi")
-	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
-	v, _ := e.Get(context.Background(), ref.RunID)
-	reqs := m.Requests()
-	if v.Record.Result != "call ***" || len(reqs) != 2 || reqs[0].System != "be brief" ||
-		!strings.Contains(reqs[1].Messages[len(reqs[1].Messages)-1].Content[0].Text, "not final") {
-		t.Fatalf("result %q, %d requests", v.Record.Result, len(reqs))
-	}
-	closed := &runtime.FuncMiddleware{ID: "guard", Fail: runtime.FailClosed,
-		AfterModelFn: func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
-			return errors.New("reviewer down")
-		}}
-	e, _ = build(t, closed, fake.Step{Message: textMsg("secret")})
-	ref = submitGraph(t, e, graphDef("one"), "hi")
-	mustTerminal(t, e, ref.RunID, store.RunFailed)
-	v, _ = e.Get(context.Background(), ref.RunID)
-	if strings.Contains(v.Record.Result, "secret") {
-		t.Fatalf("a fail-closed node must not output the reply: %q", v.Record.Result)
 	}
 }

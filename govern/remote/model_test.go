@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/agentkit/mwtest"
 	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/govern/remote"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/middleware/mwtest"
+	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
@@ -39,7 +41,7 @@ func useStep(id, name, input string) fake.Step {
 		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
 }
 
-func newHarness(t *testing.T, chain []runtime.Middleware, tools []tool.Tool, steps ...fake.Step) harness {
+func newHarness(t *testing.T, chain []agentkit.Middleware, tools []tool.Tool, steps ...fake.Step) harness {
 	t.Helper()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
@@ -57,7 +59,7 @@ func newHarness(t *testing.T, chain []runtime.Middleware, tools []tool.Tool, ste
 		ms[k] = v
 	}
 	h.e, err = runtime.New(context.Background(), runtime.Config{Store: st, Models: ms, DefaultModel: "fake", Tools: reg,
-		Workdir: t.TempDir(), Middleware: chain, Retry: model.RetryConfig{MaxAttempts: 1}})
+		Workdir: t.TempDir(), AgentMiddleware: chain, Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,9 +129,13 @@ func (s *svc) count(hook string) int {
 	return n
 }
 
-func remoteMW(s *svc, spec remote.Spec, perms runtime.Permissions) []runtime.Middleware {
+func remoteMW(s *svc, spec remote.Spec, perms runtime.Permissions) []agentkit.Middleware {
 	spec.ID, spec.Revision = "ext", 1
-	return runtime.Grant(perms, remote.Bind(&remote.Middleware{Spec: spec, Agent: "support", Call: s.call}))
+	mw := (&remote.Middleware{Spec: spec, Agent: "support", Call: s.call}).Agentkit()
+	if perms != nil {
+		mw = agentkit.Restrict(perms, mw)
+	}
+	return []agentkit.Middleware{mw}
 }
 
 func pingTool(runs *atomic.Int32) tool.Tool {
@@ -261,34 +267,32 @@ func TestAfterModelAndPrepareToolCall(t *testing.T) {
 
 func TestRecordedResponsesAreReused(t *testing.T) {
 	s := &svc{byHook: func(r *remote.Request) string { return `{"append_system":"x"}` }}
-	m := &remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel}, Scope: remote.DataScope{Messages: "all"}}, Call: s.call}
-	st := runtime.NewState()
-	prep := func() string {
-		c := &runtime.ModelCall{RunID: "run_1", Turn: 2, Request: &model.Request{Messages: []schema.Message{
-			{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}, State: st}
-		if err := m.BeforeModel(context.Background(), c); err != nil {
-			t.Fatal(err)
-		}
-		return c.Request.System
+	m := (&remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel}, Scope: remote.DataScope{Messages: "all"}}, Call: s.call}).Agentkit()
+	w := m.(agentkit.WrapModelCallHook)
+	var sent string
+	next := func(_ context.Context, r *agentkit.ModelRequest) (*agentkit.ModelResponse, error) {
+		sent = r.System
+		return &agentkit.ModelResponse{Message: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "ok"}}}}, nil
 	}
-	a, b := prep(), prep()
-	if s.count("before_model") != 1 || a != b || !strings.Contains(a, "x") {
-		t.Fatalf("calls=%d %q %q", s.count("before_model"), a, b)
+	req := func(st kernel.State) *agentkit.ModelRequest {
+		return &agentkit.ModelRequest{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}},
+			State: st, Runtime: &agentkit.Runtime{Thread: "run_1"}}
 	}
-	// the record survives a reload of the committed state
-	again := runtime.NewState(st.PendingWrites()...)
-	c := &runtime.ModelCall{RunID: "run_1", Turn: 2, Request: &model.Request{Messages: []schema.Message{
-		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}, State: again}
-	_ = m.BeforeModel(context.Background(), c)
+	resp, err := w.WrapModelCall(context.Background(), req(kernel.State{}), next)
+	if err != nil || !strings.Contains(sent, "x") {
+		t.Fatalf("%v %q", err, sent)
+	}
+	// the recorded response (committed with the step) is reused on a replay
+	sent = ""
+	if _, err := w.WrapModelCall(context.Background(), req(kernel.State{}.With(resp.Writes...)), next); err != nil || !strings.Contains(sent, "x") {
+		t.Fatalf("%v %q", err, sent)
+	}
 	if s.count("before_model") != 1 {
-		t.Fatal("a reloaded record must be reused")
+		t.Fatalf("a recorded response must be reused: %d calls", s.count("before_model"))
 	}
-	// Bind declares state only for middleware with model hooks
-	if _, ok := remote.Bind(m).(interface{ UsesState() }); !ok {
-		t.Fatal("model hooks need state")
-	}
-	if _, ok := remote.Bind(&remote.Middleware{Spec: remote.Spec{Hooks: []string{remote.HookAfterAgent}}}).(interface{ UsesState() }); ok {
-		t.Fatal("tool/agent hooks do not")
+	// only model hooks keep records
+	if _, ok := (&remote.Middleware{Spec: remote.Spec{Hooks: []string{remote.HookAfterAgent}}}).Agentkit().(agentkit.ChannelProvider); !ok {
+		t.Fatal("akRemote is a ChannelProvider")
 	}
 }
 
@@ -296,9 +300,9 @@ func TestRecordedResponsesAreReused(t *testing.T) {
 // contract.
 func TestRemoteMiddlewareHonorsTheContract(t *testing.T) {
 	s := &svc{byHook: func(r *remote.Request) string { return `{"append_system":"policy v1","remove_tools":["bash"]}` }}
-	mw := remote.Bind(&remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel},
-		Scope: remote.DataScope{Messages: "last_turn", Tools: "names"}}, Call: s.call})
-	mwtest.Check(t, []runtime.Middleware{mw})
+	mw := (&remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel},
+		Scope: remote.DataScope{Messages: "last_turn", Tools: "names"}}, Call: s.call}).Agentkit()
+	mwtest.Check(t, mw)
 }
 
 func TestModelScopeValidation(t *testing.T) {

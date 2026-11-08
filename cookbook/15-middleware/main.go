@@ -7,17 +7,17 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/threads3/framework/agentkit"
 	"io"
 	"os"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/cookbook/internal/demo"
 	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
@@ -28,22 +28,29 @@ type ticketIn struct {
 
 // 1. Vertical capability middleware: bundles its own tool + system-prompt
 // instructions + a wrap_tool_call audit hook in a single unit.
-var ticketCapability = &runtime.FuncMiddleware{
-	ID:     "ticket_lookup",
-	Prompt: "When the user asks about a ticket, call `get_ticket`.",
-	ToolsList: []tool.Tool{
-		tool.Typed(tool.Spec{
-			Name: "get_ticket", Version: "1", Description: "查询工单状态", Effect: tool.EffectReadOnly,
-		}, func(ctx context.Context, c tool.Call, in ticketIn) (tool.Result, error) {
-			return tool.TextResult(fmt.Sprintf("工单 %s：处理中（负责人：王工）", in.ID), false), nil
-		}),
-	},
-	WrapToolCallFn: func(ctx context.Context, c *runtime.ToolCall, next runtime.ToolNext) (tool.Result, error) {
-		res, err := next(ctx)
-		c.Note("ticket_lookup", "queried "+c.Spec.Name)
-		return res, err
-	},
+type ticketLookup struct{}
+
+func (ticketLookup) Name() string { return "ticket_lookup" }
+
+func (ticketLookup) SystemPrompt(kernel.State) string {
+	return "When the user asks about a ticket, call `get_ticket`."
 }
+
+func (ticketLookup) Tools() []tool.Tool {
+	return []tool.Tool{tool.Typed(tool.Spec{
+		Name: "get_ticket", Version: "1", Description: "查询工单状态", Effect: tool.EffectReadOnly,
+	}, func(ctx context.Context, c tool.Call, in ticketIn) (tool.Result, error) {
+		return tool.TextResult(fmt.Sprintf("工单 %s：处理中（负责人：王工）", in.ID), false), nil
+	})}
+}
+
+func (ticketLookup) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+	res, err := next(ctx, c)
+	agentkit.EmitNote(ctx, agentkit.Note{Middleware: "ticket_lookup", Hook: "wrap_tool_call", Note: "queried " + c.Name})
+	return res, err
+}
+
+var ticketCapability agentkit.Middleware = ticketLookup{}
 
 // 2. Register a typed custom middleware so declarative JSON configs (and the
 // platform UI) can instantiate it by name.
@@ -96,14 +103,12 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	}
 
 	chain := declCfg.BuildChain(govern.BuildEnv{})
-	mws := append([]runtime.Middleware{ticketCapability}, chain.Runtime...)
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws,
 		Model: demo.Model(live,
 			fake.Step{Message: demo.Call("c1", "get_ticket", `{"id":"T-1024"}`)},
 			fake.Step{Message: demo.Text("工单 T-1024 正在处理中。")}),
-		Middleware:      mws,
-		AgentMiddleware: chain.Agent,
+		AgentMiddleware: append([]agentkit.Middleware{ticketCapability}, chain.Agent...),
 		Coding:          true,
 	})
 	if err != nil {

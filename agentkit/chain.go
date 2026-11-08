@@ -410,9 +410,11 @@ func LintChain(mws []Middleware) []string {
 		if seen[m.Name()]++; seen[m.Name()] == 2 {
 			out = append(out, fmt.Sprintf("middleware %q: the name is used more than once in the chain", m.Name()))
 		}
-		_, tools := m.(ToolProvider)
+		tp, tools := m.(ToolProvider)
+		tools = tools && len(tp.Tools()) > 0
 		_, prompt := m.(PromptProvider)
-		_, channels := m.(ChannelProvider)
+		cp, channels := m.(ChannelProvider)
+		channels = channels && len(cp.Channels()) > 0
 		if len(HooksOf(m)) == 0 && !tools && !prompt && !channels {
 			out = append(out, fmt.Sprintf("middleware %q (%T) takes part in no hook and adds no tools: check the hook method signatures", m.Name(), Unwrap(m)))
 		}

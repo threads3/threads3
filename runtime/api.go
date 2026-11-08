@@ -1010,8 +1010,6 @@ func (e *Engine) Reconciliations(ctx context.Context, callID string) ([]store.Re
 type finalizeEffects struct {
 	cancelRuns []string
 	procs      []store.ResourceRecord
-	// finished feeds the after_agent hooks once the commit landed.
-	finished map[string]AgentResult
 	// wake: a parent may have been re-queued (wakeParentTx)
 	wake bool
 }
@@ -1037,10 +1035,6 @@ func (e *Engine) applyFinalizeEffects(fx *finalizeEffects) {
 	if len(fx.cancelRuns) > 0 {
 		e.notify()
 	}
-	for _, r := range fx.finished {
-		e.afterAgent(r)
-	}
-	fx.finished = nil
 }
 
 // finalizeTx commits a terminal status: the run moves through draining to
@@ -1165,14 +1159,6 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 		fx.wake = true
 	}
 
-	if fx != nil && hasHook(e.middlewareFor(run.Definition), "after_agent") {
-		if fx.finished == nil {
-			fx.finished = map[string]AgentResult{}
-		}
-		// keyed by run: a retried transaction overwrites, never duplicates
-		fx.finished[run.ID] = AgentResult{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
-			Definition: run.Definition, Status: outcome, Result: result}
-	}
 	e.appendEventTx(tx, &schema.Event{
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventRunFinished,

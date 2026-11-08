@@ -63,6 +63,8 @@ type config struct {
 	// noEffectGuard: the host keeps exactly-once dispatch itself
 	noEffectGuard bool
 	batch         func([]ToolUse) int
+	models        func(string) (model.Model, bool)
+	observer      func(context.Context, any)
 	output        *outputSpec
 	channels      []kernel.ChannelDef
 }
@@ -406,6 +408,10 @@ func (a *Agent) runtime(ctx context.Context) (context.Context, *Runtime) {
 	if rt == nil {
 		rt = &Runtime{Agent: a.cfg.name}
 	}
+	rt.Models = a.cfg.models
+	if a.cfg.observer != nil {
+		ctx = context.WithValue(ctx, observerKey{}, a.cfg.observer)
+	}
 	return ctx, rt
 }
 
@@ -518,8 +524,8 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 	ws := append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))
 	// messages a wrapper added for the reply's context (steered input) are
 	// projected before the reply
-	before, _ := appended(resp.Writes)
-	a.project(ctx, Commit{Thread: rt.Thread, Node: "model", Messages: append(before, msg), Writes: ws,
+	before, replaced := appended(resp.Writes)
+	a.project(ctx, Commit{Thread: rt.Thread, Node: "model", Messages: append(before, msg), Writes: ws, Replaced: replaced,
 		Steered: written[string](resp.Writes, steerApplied.Name())})
 	cmd := kernel.Update(ws...)
 	return cmd, a.jump(cmd, resp.Jump, s.With(ws...))

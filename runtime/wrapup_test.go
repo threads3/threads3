@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
@@ -122,14 +123,14 @@ func TestBudgetWrapUpToolMarkup(t *testing.T) {
 	assertProtocolValid(t, viewMessages(v))
 }
 
-// TestWrapUpRunsAfterModel: output guards cover the wrap-up answer —
-// an edit applies, a rejection or fail-closed failure falls back to the
+// TestWrapUpRunsAfterModel: output guards (agentkit model wrappers) cover
+// the wrap-up answer — an edit applies, a failure falls back to the
 // runtime summary (the model's text never becomes the result).
 func TestWrapUpRunsAfterModel(t *testing.T) {
 	echo := funcTool("echo", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
 		return tool.TextResult("ok", false), nil
 	})
-	run := func(t *testing.T, mw runtime.Middleware) store.RunRecord {
+	run := func(t *testing.T, mw agentkit.Middleware) store.RunRecord {
 		fm := fake.New(fake.Config{Steps: []fake.Step{
 			{Message: toolMsg("c1", "echo", json.RawMessage(`{}`))},
 			{Message: textMsg("Status: the secret is hunter2.")},
@@ -137,7 +138,7 @@ func TestWrapUpRunsAfterModel(t *testing.T) {
 		st := testStore(t)
 		e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
 			Models: map[string]model.Model{"fake": fm}, Tools: regWith(t, echo), Workdir: t.TempDir(), Retry: fastRetry(),
-			Middleware: []runtime.Middleware{mw}})
+			AgentMiddleware: []agentkit.Middleware{mw}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,25 +149,32 @@ func TestWrapUpRunsAfterModel(t *testing.T) {
 		}
 		return mustTerminal(t, e, ref.RunID, store.RunFailed)
 	}
-	redact := &runtime.FuncMiddleware{ID: "redact", AfterModelFn: func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
+	reply := func(fn func(msg *schema.Message) error) agentkit.Middleware {
+		return agentkit.WrapModelCall("guard", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+			resp, err := next(ctx, r)
+			if err != nil || resp == nil || resp.Message == nil {
+				return resp, err
+			}
+			m := *resp.Message
+			m.Content = append([]schema.Block(nil), m.Content...)
+			if err := fn(&m); err != nil {
+				return nil, err
+			}
+			out := *resp
+			out.Message = &m
+			return &out, nil
+		})
+	}
+	redact := reply(func(msg *schema.Message) error {
 		for i := range msg.Content {
 			msg.Content[i].Text = strings.ReplaceAll(msg.Content[i].Text, "hunter2", "***")
 		}
 		return nil
-	}}
+	})
 	if rec := run(t, redact); rec.Result != "Status: the secret is ***." {
 		t.Fatalf("redacted wrap-up: %q", rec.Result)
 	}
-	reject := &runtime.FuncMiddleware{ID: "check", AfterModelFn: func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
-		c.Retry("check", "leaks a secret")
-		return nil
-	}}
-	if rec := run(t, reject); strings.Contains(rec.Result, "hunter2") || rec.Result == "" {
-		t.Fatalf("rejected wrap-up must use the runtime summary: %q", rec.Result)
-	}
-	closed := &runtime.FuncMiddleware{ID: "guard", Fail: runtime.FailClosed, AfterModelFn: func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
-		return errors.New("reviewer down")
-	}}
+	closed := agentkit.WithFailMode(reply(func(*schema.Message) error { return errors.New("reviewer down") }), agentkit.FailClosed)
 	if rec := run(t, closed); strings.Contains(rec.Result, "hunter2") {
 		t.Fatalf("fail-closed wrap-up must withhold the reply: %q", rec.Result)
 	}

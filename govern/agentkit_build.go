@@ -141,7 +141,12 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 				p.Before = pl.Before
 			}
 		}
-		s.AddAt(p, mw)
+		mode := agentkit.FailOpen // a built-in that fails is noted and skipped
+		if builtinClosed[mw.Name()] {
+			mode = agentkit.FailClosed
+		}
+		mw = agentkit.WithFailMode(mw, mode)
+		s.Add(agentkit.WithPlacement(mw, p))
 	}
 	// registered custom middleware, granted like the built-ins
 	for _, cc := range c.Custom {
@@ -157,7 +162,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 			mw = agentkit.Restrict(agentPerms(env.Permissions), mw)
 		}
 		if cc.Place != nil {
-			s.AddAt(agentkit.Placement{Phase: agentkit.Phase(cc.Place.Phase), After: cc.Place.After, Before: cc.Place.Before}, mw)
+			s.Add(agentkit.WithPlacement(mw, agentkit.Placement{Phase: agentkit.Phase(cc.Place.Phase), After: cc.Place.After, Before: cc.Place.Before}))
 		} else {
 			s.Add(mw)
 		}
@@ -170,7 +175,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 				continue
 			}
 			if ec.Place != nil {
-				s.AddAt(agentkit.Placement{Phase: agentkit.Phase(ec.Place.Phase), After: ec.Place.After, Before: ec.Place.Before}, mw)
+				s.Add(agentkit.WithPlacement(mw, agentkit.Placement{Phase: agentkit.Phase(ec.Place.Phase), After: ec.Place.After, Before: ec.Place.Before}))
 			} else {
 				s.Add(mw)
 			}
@@ -187,7 +192,11 @@ func agentPerms(ps runtime.Permissions) []agentkit.Permission {
 	return out
 }
 
-// builtinPlacement mirrors middleware/placement.go for the agentkit
+// builtinClosed are the built-ins that fail closed (an output guard that
+// cannot run withholds the reply instead of letting it through).
+var builtinClosed = map[string]bool{"model_limit": true, "reply_redact": true, "pii": true}
+
+// builtinPlacement mirrors the engine's former placements for the agentkit
 // built-ins (keys = middleware names).
 var builtinPlacement = map[string]agentkit.Placement{
 	"keyword_reply":       {Phase: agentkit.PhaseGuard},
@@ -207,26 +216,16 @@ var builtinPlacement = map[string]agentkit.Placement{
 	"run_notify":          {Phase: agentkit.PhaseObserve},
 }
 
-// BuildExtensions is empty: every configured middleware is agentkit
-// middleware now (kept for source compatibility).
-func (c Config) BuildExtensions(BuildEnv) []runtime.Middleware { return nil }
-
-// Chain is a config built for the engine: the built-ins as agentkit
-// middleware (Config.AgentMiddleware / DefinitionAgentMiddleware) and the
-// custom and external entries as runtime middleware (until they move to
-// agentkit too).
+// Chain is a config built for the engine (Config.AgentMiddleware /
+// DefinitionAgentMiddleware).
 type Chain struct {
-	Agent   []agentkit.Middleware
-	Runtime []runtime.Middleware
+	Agent []agentkit.Middleware
 }
 
 // BuildChain builds the whole config for the engine.
-func (c Config) BuildChain(env BuildEnv) Chain {
-	return Chain{Agent: c.BuildAgentkit(env), Runtime: c.BuildExtensions(env)}
-}
+func (c Config) BuildChain(env BuildEnv) Chain { return Chain{Agent: c.BuildAgentkit(env)} }
 
 // Append adds o's middleware after c's.
 func (c Chain) Append(o Chain) Chain {
-	return Chain{Agent: append(append([]agentkit.Middleware(nil), c.Agent...), o.Agent...),
-		Runtime: append(append([]runtime.Middleware(nil), c.Runtime...), o.Runtime...)}
+	return Chain{Agent: append(append([]agentkit.Middleware(nil), c.Agent...), o.Agent...)}
 }
