@@ -23,7 +23,10 @@ func TestInterpreterBridgesToolsAndKeepsState(t *testing.T) {
 		})
 	var sent atomic.Int32
 	send := tool.Func(tool.Spec{Name: "send_mail", Version: "1", Effect: tool.EffectExternalWrite, Description: "send"},
-		func(context.Context, tool.Call) (tool.Result, error) { sent.Add(1); return tool.TextResult("sent", false), nil })
+		func(context.Context, tool.Call) (tool.Result, error) {
+			sent.Add(1)
+			return tool.TextResult("sent", false), nil
+		})
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("e1", "eval", `{"code":"const t = await Promise.all(['oslo','rome'].map(c => tools.cityTemp({city: c}))); state.seen = t; console.log('fetched'); return t.map(Number).reduce((a,b)=>a+b)"}`),
 		call("e2", "eval", `{"code":"return state.seen.length"}`),
