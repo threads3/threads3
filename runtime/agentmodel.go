@@ -206,16 +206,16 @@ type engineTool struct {
 }
 
 func (t engineTool) Spec() tool.Spec {
-	if rt, ok := t.e.tools.Get(t.name); ok {
+	if rt, ok := t.e.toolFor(t.def, t.name); ok {
 		return rt.Spec()
 	}
 	return tool.Spec{Name: t.name}
 }
 
-func (t engineTool) registered() bool { _, ok := t.e.tools.Get(t.name); return ok }
+func (t engineTool) registered() bool { _, ok := t.e.toolFor(t.def, t.name); return ok }
 
 func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
-	rt, ok := t.e.tools.Get(t.name)
+	rt, ok := t.e.toolFor(t.def, t.name)
 	if !ok {
 		return *errResult(fmt.Sprintf("unknown tool %q", t.name)), nil
 	}
