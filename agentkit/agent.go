@@ -57,6 +57,7 @@ type config struct {
 	multitask kernel.MultitaskStrategy
 	store     kvstore.Store
 	settings  ModelSettings
+	steer     SteerQueue
 	output    *outputSpec
 	channels  []kernel.ChannelDef
 }
@@ -173,6 +174,9 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		if err := addTool(t); err != nil {
 			return nil, err
 		}
+	}
+	if a.cfg.steer != nil {
+		a.cfg.mws = append([]Middleware{steering{a.cfg.steer}}, a.cfg.mws...)
 	}
 	channels := []kernel.ChannelDef{Messages, StructuredResponse, toolCallArg}
 	channels = append(channels, a.cfg.channels...)
