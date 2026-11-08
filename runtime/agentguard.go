@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -147,10 +148,24 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 	return g.post(ctx, ar, c, call, next)
 }
 
+// handoffChannel holds a successful handoff of the thread's last step
+// (the worker then runs handoffTx).
+var handoffChannel = kernel.NewChannel[handoffArgs]("engine_handoff")
+
+func (toolGuard) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{handoffChannel} }
+
 // post runs the tool and its PostToolUse hooks.
 func (g toolGuard) post(ctx context.Context, ar agentRun, c, call *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
 	hr := g.e.hooksFor(g.def)
 	res, err := next(ctx, call)
+	if err == nil && !res.IsError && c.Name == handoffName && len(g.def.Handoffs) > 0 {
+		var h handoffArgs
+		if json.Unmarshal(call.Input, &h) == nil {
+			// a successful handoff ends this run after the step
+			agentkit.ToolWrites(ctx, handoffChannel.Set(h))
+			agentkit.ToolEnd(ctx)
+		}
+	}
 	if err != nil || hr == nil {
 		return res, err
 	}
