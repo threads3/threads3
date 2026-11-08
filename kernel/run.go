@@ -923,6 +923,9 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 			if err := r.putResult(context.WithoutCancel(ctx), cp, t.ID, res, tc.hooks); err != nil {
 				return nil, nil, err
 			}
+			for _, fn := range tc.after {
+				fn()
+			}
 			// results with OnCommit hooks or interrupt answers are never cached
 			// (their domain writes and human input belong to this task)
 			if ckey != "" && len(tc.hooks) == 0 && len(tc.resumes) == 0 {

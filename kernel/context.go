@@ -34,6 +34,7 @@ type taskCtx struct {
 	begin     func(info json.RawMessage) error
 	began     bool
 	hooks     []any
+	after     []func()
 }
 
 // OnCommit registers fn to run inside the transaction that records the
@@ -46,6 +47,18 @@ func OnCommit[Tx any](ctx context.Context, fn func(ctx context.Context, tx Tx) e
 	if tc, ok := ctx.Value(taskCtxKey{}).(*taskCtx); ok {
 		tc.mu.Lock()
 		tc.hooks = append(tc.hooks, fn)
+		tc.mu.Unlock()
+	}
+}
+
+// AfterCommit registers fn to run once the running task's outcome is
+// recorded (after its OnCommit transaction committed): notify watchers of
+// rows the task wrote. It never runs for a failed, retried or interrupted
+// attempt, and does not run again when the result is replayed.
+func AfterCommit(ctx context.Context, fn func()) {
+	if tc, ok := ctx.Value(taskCtxKey{}).(*taskCtx); ok {
+		tc.mu.Lock()
+		tc.after = append(tc.after, fn)
 		tc.mu.Unlock()
 	}
 }
