@@ -1,0 +1,153 @@
+package runtime
+
+import (
+	"context"
+	"io"
+	"sync"
+	"time"
+
+	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/schema"
+)
+
+// engineModel is the model the agentkit loop calls (design 23 R4): the
+// definition's primary plus its fallback chain with the engine's retry
+// policy, capability-gap skips, refusal fallback / OnRefusal, provisional
+// message.delta events and model-io capture — callTurn's model call.
+type engineModel struct {
+	e       *Engine
+	def     agent.Definition
+	primary model.Model
+}
+
+func (m engineModel) Info() model.Info                 { return m.primary.Info() }
+func (m engineModel) Capabilities() model.Capabilities { return m.primary.Capabilities() }
+
+func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
+	e, def := m.e, m.def
+	ar, _ := kernel.ContextAs[agentRun](ctx)
+	type candidate struct {
+		name string
+		m    model.Model
+		skip string
+	}
+	names := append([]string{def.Model}, def.FallbackModels...)
+	var cands []candidate
+	for i, n := range names {
+		cm := m.primary
+		if i > 0 {
+			var err error
+			if cm, err = e.resolveModel(n); err != nil {
+				cands = append(cands, candidate{name: n, skip: err.Error()})
+				continue
+			}
+		}
+		skip := ""
+		if i > 0 {
+			skip = capabilityGap(cm, req, 0)
+		}
+		cands = append(cands, candidate{name: n, m: cm, skip: skip})
+	}
+	later := func(i int) bool {
+		for _, c := range cands[i+1:] {
+			if c.skip == "" {
+				return true
+			}
+		}
+		return false
+	}
+	ioCtx, capt := e.modelIOCapture(ctx, def)
+	used := m.primary
+	defer func() {
+		info := used.Info()
+		e.saveModelIO(ar.scope, ar.taskID, ar.runID, "turn", "", info.Provider+"/"+info.Model, capt)
+	}()
+	var msg *schema.Message
+	var callErr error
+	var lastFailed, reason string
+	streamed := false
+	start := e.now()
+	usedName := def.Model
+	for i, c := range cands {
+		if c.skip != "" {
+			lastFailed, reason = c.name, c.skip
+			continue
+		}
+		if i > 0 {
+			e.recordEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventModelFallback,
+				Data: eventData(struct {
+					From   string `json:"from"`
+					To     string `json:"to"`
+					Reason string `json:"reason"`
+				}{lastFailed, c.name, reason})})
+		}
+		var got *schema.Message
+		callErr = model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
+			st, err := c.m.Stream(ctx, req)
+			if err != nil {
+				return err
+			}
+			got, err = model.Collect(st, func(ev model.StreamEvent) {
+				streamed = true
+				e.publishEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID,
+					Type: schema.EventMessageDelta, Provisional: true, Data: eventData(ev)})
+			})
+			return err
+		})
+		if callErr == nil {
+			msg, used, usedName = got, c.m, c.name
+			if got != nil && got.StopReason == schema.StopRefusal && later(i) {
+				lastFailed, reason = c.name, "model refused"
+				continue
+			}
+			break
+		}
+		if streamed || !fallbackable(callErr) {
+			break
+		}
+		lastFailed, reason = c.name, callErr.Error()
+	}
+	if msg != nil && msg.StopReason == schema.StopRefusal && def.OnRefusal == "fail" {
+		return nil, refusalErr(msg)
+	}
+	if msg == nil {
+		if callErr == nil {
+			callErr = schema.Errorf(schema.CodeInvalidOutput, "model returned no message")
+		}
+		return nil, callErr
+	}
+	tm := turnMeta{model: used.Info().Provider + "/" + used.Info().Model, start: start, duration: e.now().Sub(start)}
+	if usedName != def.Model {
+		tm.fbFrom, tm.fbReason = def.Model, reason
+	}
+	turnMetas.Store(ar.runID, tm)
+	return &doneStream{msg: msg}, nil
+}
+
+// turnMeta is what message.completed reports about a run's latest model
+// call (one call at a time per run), taken by projectStep.
+type turnMeta struct {
+	model, fbFrom, fbReason string
+	start                   time.Time
+	duration                time.Duration
+}
+
+var turnMetas sync.Map // run id → turnMeta
+
+// doneStream replays a collected message as its message_done event.
+type doneStream struct {
+	msg  *schema.Message
+	sent bool
+}
+
+func (s *doneStream) Recv() (model.StreamEvent, error) {
+	if s.sent {
+		return model.StreamEvent{}, io.EOF
+	}
+	s.sent = true
+	return model.StreamEvent{Type: model.EventMessageDone, Message: s.msg}, nil
+}
+
+func (s *doneStream) Close() error { return nil }
