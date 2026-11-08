@@ -195,3 +195,39 @@ func toolOf(name, out string) tool.Tool {
 	return tool.Func(tool.Spec{Name: name, Version: "1", Effect: tool.EffectReadOnly, Description: name},
 		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult(out, false), nil })
 }
+
+func TestFilesystemAskRule(t *testing.T) {
+	for _, approve := range []bool{true, false} {
+		m := fake.New(fake.Config{Steps: []fake.Step{
+			call("w1", "write_file", `{"file_path":"/prod/config.yaml","content":"x: 1"}`),
+			call("w2", "write_file", `{"file_path":"/tmp/scratch","content":"y"}`),
+			text("done"),
+		}})
+		b := deep.FilesystemBackend(t.TempDir())
+		a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(b),
+			deep.WithPermissions(deep.AskFor([]deep.Operation{deep.OpWrite}, "/prod/**")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+		if err != nil || len(res.Interrupts) != 1 {
+			t.Fatalf("expected one approval pause: %v %d", err, len(res.Interrupts))
+		}
+		res, err = a.Invoke(ctx, "t", agentkit.Decide(res, func(agentkit.ApprovalRequest) agentkit.Decision {
+			if approve {
+				return agentkit.Decision{Type: agentkit.Approve}
+			}
+			return agentkit.Decision{Type: agentkit.Reject, Message: "not on prod"}
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Read(ctx, "/tmp/scratch"); err != nil || len(res.Interrupts) != 0 {
+			t.Fatalf("an unmatched write must not wait: %v %d", err, len(res.Interrupts))
+		}
+		_, rerr := b.Read(ctx, "/prod/config.yaml")
+		if approve != (rerr == nil) {
+			t.Fatalf("approve=%v read err=%v (%q)", approve, rerr, toolText(res, "w1"))
+		}
+	}
+}

@@ -605,7 +605,7 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 	ctx, rt := a.runtime(ctx)
 	u := toolCallArg.Get(s)
 	call := &ToolCall{ID: u.ID, Name: u.Name, Input: u.Input, Tool: a.byName[u.Name], State: s, Runtime: rt}
-	tc := &toolCtx{state: s}
+	tc := &toolCtx{state: s, callID: u.ID}
 	ctx = context.WithValue(ctx, toolCtxKey{}, tc)
 	handler := a.toolHandler()
 	tc.nested = func(ctx context.Context, name string, input json.RawMessage) (tool.Result, error) {
