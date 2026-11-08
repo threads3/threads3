@@ -32,6 +32,7 @@ func (m engineModel) Capabilities() model.Capabilities { return m.primary.Capabi
 func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
 	e, def := m.e, m.def
 	ar, _ := kernel.ContextAs[agentRun](ctx)
+	req = m.requestEdits(ctx, ar, req)
 	type candidate struct {
 		name string
 		m    model.Model
@@ -133,6 +134,32 @@ func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stre
 	}
 	turnMetas.Store(ar.runID, tm)
 	return &doneStream{msg: msg}, nil
+}
+
+// requestEdits applies the engine's request-only adjustments to a copy of
+// req (callTurn's): stall notes on repeated tool results, the near-budget
+// nudge, the structured-output nudge and the model profiles. All are
+// derived from history, so recovery sends the same request.
+func (m engineModel) requestEdits(ctx context.Context, ar agentRun, req *model.Request) *model.Request {
+	cp := *req
+	cp.Messages = make([]schema.Message, len(req.Messages))
+	for i, msg := range req.Messages {
+		msg.Content = append([]schema.Block(nil), msg.Content...)
+		cp.Messages[i] = msg
+	}
+	markRepeatedToolResults(cp.Messages)
+	var run store.RunRecord
+	if err := m.e.readTx(ctx, func(tx store.Tx) (err error) { run, err = tx.Runs().Get(ctx, ar.scope, ar.runID); return }); err == nil {
+		appendBudgetNudge(cp.Messages, m.def.Budget.MaxTurns, run.Turn)
+	}
+	if o := m.def.Output; o != nil {
+		if n := len(cp.Messages); n > 0 && cp.Messages[n-1].Role == schema.RoleAssistant && !hasToolUse(&cp.Messages[n-1]) {
+			cp.Messages = append(cp.Messages, schema.Message{Role: schema.RoleUser, CreatedAt: m.e.now(),
+				Content: []schema.Block{{Type: schema.BlockText, Text: "[threads3] Call " + o.Name + " with your final answer."}}})
+		}
+	}
+	applyProfiles(m.e.cfg.ModelProfiles, m.primary, &cp)
+	return &cp
 }
 
 // turnMeta is what message.completed reports about a run's latest model
