@@ -29,6 +29,8 @@ type Commit struct {
 	// Call and Result are set for a tool step.
 	Call   *ToolUse
 	Result *tool.Result
+	// Denied: a middleware refused the call (DenyTool).
+	Denied bool
 }
 
 // WithCommit projects every model and tool step into the host's own

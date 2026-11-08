@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/threads3/framework/agentkit"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -299,15 +300,15 @@ func TestConfigExternalValidationAndBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got govern.ExternalConfig
-	chain := c.Build(govern.BuildEnv{External: func(ec govern.ExternalConfig) (runtime.Middleware, error) {
+	chain := c.BuildAgentkit(govern.BuildEnv{External: func(ec govern.ExternalConfig) (agentkit.Middleware, error) {
 		got = ec
-		return &remote.Middleware{Spec: remote.Spec{ID: ec.ID, Revision: ec.Revision, Hooks: []string{remote.HookAfterAgent}}}, nil
+		return (&remote.Middleware{Spec: remote.Spec{ID: ec.ID, Revision: ec.Revision, Hooks: []string{remote.HookAfterAgent}}}).Agentkit(), nil
 	}})
 	if len(chain) != 2 || chain[0].Name() != "risk" || got.Revision != 2 || string(got.Config) != `{"k":1}` {
 		t.Fatalf("chain=%v ext=%+v", chain, got)
 	}
 	// without a resolver the externals are skipped
-	if chain := c.Build(govern.BuildEnv{}); len(chain) != 1 {
+	if chain := c.BuildAgentkit(govern.BuildEnv{}); len(chain) != 1 {
 		t.Fatalf("no resolver: %v", chain)
 	}
 }

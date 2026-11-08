@@ -162,6 +162,20 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 			s.Add(mw)
 		}
 	}
+	// external middleware (the host resolves and grants them)
+	if env.External != nil {
+		for _, ec := range c.External {
+			mw, err := env.External(ec)
+			if err != nil || mw == nil {
+				continue
+			}
+			if ec.Place != nil {
+				s.AddAt(agentkit.Placement{Phase: agentkit.Phase(ec.Place.Phase), After: ec.Place.After, Before: ec.Place.Before}, mw)
+			} else {
+				s.Add(mw)
+			}
+		}
+	}
 	return s
 }
 
@@ -193,17 +207,9 @@ var builtinPlacement = map[string]agentkit.Placement{
 	"run_notify":          {Phase: agentkit.PhaseObserve},
 }
 
-// BuildExtensions builds only the config's external entries (still
-// runtime middleware): with BuildAgentkit for the built-ins, the
-// engine runs the whole governed chain.
-func (c Config) BuildExtensions(env BuildEnv) []runtime.Middleware {
-	only := c
-	only.KeywordReply, only.ModelLimit, only.CompactTool, only.ToolSelector, only.TruncateArgs = nil, nil, nil, nil, nil
-	only.ClearToolResults, only.UnsupportedContent, only.ToolLimit, only.ToolRetry, only.Rubric = nil, nil, nil, nil, nil
-	only.ReplyCheck, only.ReplyRedact, only.PII, only.ToolSearch, only.RunNotify = nil, nil, nil, nil, nil
-	only.Custom = nil
-	return only.Build(env)
-}
+// BuildExtensions is empty: every configured middleware is agentkit
+// middleware now (kept for source compatibility).
+func (c Config) BuildExtensions(BuildEnv) []runtime.Middleware { return nil }
 
 // Chain is a config built for the engine: the built-ins as agentkit
 // middleware (Config.AgentMiddleware / DefinitionAgentMiddleware) and the

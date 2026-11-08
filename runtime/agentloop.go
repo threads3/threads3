@@ -555,6 +555,9 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		}
 	}
 	if c.Node == "tools" && c.Call != nil && c.Result != nil {
+		if c.Denied {
+			deniedCalls.Store(c.Call.ID, true)
+		}
 		if err := e.recordCallTx(ctx, tx, cur, *c.Call, *c.Result); err != nil {
 			return err
 		}
