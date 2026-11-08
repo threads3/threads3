@@ -389,3 +389,22 @@ func TestCompiledAndFuncSubAgents(t *testing.T) {
 		t.Fatalf("%q %q calls=%d", toolText(res, "t1"), toolText(res, "t2"), calls)
 	}
 }
+
+// A sub-agent can have its own file permissions.
+func TestSubAgentPermissions(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{call("w", "write_file", `{"file_path":"/notes.md","content":"x"}`), text("tried")}})
+	m := fake.New(fake.Config{Steps: []fake.Step{call("t1", "task", `{"description":"write notes","subagent_type":"reader"}`), text("done")}})
+	b := deep.FilesystemBackend(t.TempDir())
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithSubAgents(deep.SubAgent{
+		Name: "reader", Description: "reads only", Model: child,
+		Permissions: []deep.Permission{deep.Deny([]deep.Operation{deep.OpWrite}, "/**")}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Read(ctx, "/notes.md"); err == nil {
+		t.Fatal("the read-only sub-agent wrote a file")
+	}
+}

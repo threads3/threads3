@@ -338,9 +338,22 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		if tools == nil {
 			tools = cfg.tools
 		}
-		stack := append([]agentkit.Middleware{TodoList(), cfg.filesystem(), prebuilt.Summarization(summaryFor(cfg.summary, sm))}, s.Middleware...)
-		if len(cfg.interruptOn) > 0 {
-			stack = append(stack, agentkit.HumanInTheLoop(cfg.interruptOn))
+		fsMW := cfg.filesystem()
+		if s.Permissions != nil {
+			fc := FilesystemConfig{Backend: cfg.backend, Tools: cfg.fileTools}
+			if cfg.fsCfg != nil {
+				fc = *cfg.fsCfg
+			}
+			fc.Permissions = s.Permissions
+			fsMW = Filesystem(fc)
+		}
+		stack := append([]agentkit.Middleware{TodoList(), fsMW, prebuilt.Summarization(summaryFor(cfg.summary, sm))}, s.Middleware...)
+		interrupt := cfg.interruptOn
+		if s.InterruptOn != nil {
+			interrupt = s.InterruptOn
+		}
+		if len(interrupt) > 0 {
+			stack = append(stack, agentkit.HumanInTheLoop(interrupt))
 		}
 		return agentkit.New(sm, agentkit.WithName(s.Name), agentkit.WithSystemPrompt(s.SystemPrompt), agentkit.WithTools(tools...),
 			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv))
