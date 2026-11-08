@@ -73,17 +73,17 @@ type Engine struct {
 // New opens the engine: it performs crash recovery (epoch bump, re-queue of
 // non-terminal runs, dispatching-call reconciliation) and starts the
 // scheduler.
-// forceAgentkitLoop is set only by tests (THREADS3_TEST_AGENTKIT_LOOP=1,
-// SetForceAgentkitLoop) to run every engine on the agentkit loop.
-var forceAgentkitLoop bool
+// forceLegacyLoop is set only by tests (THREADS3_TEST_LEGACY_LOOP=1,
+// SetForceLegacyLoop) to run every engine on the legacy loop.
+var forceLegacyLoop bool
 
-// SetForceAgentkitLoop runs every engine created afterwards on the
-// agentkit loop (test suites of other packages; not for production).
-func SetForceAgentkitLoop(on bool) { forceAgentkitLoop = on }
+// SetForceLegacyLoop runs every engine created afterwards on the legacy
+// kernel turn loop (test suites of other packages; not for production).
+func SetForceLegacyLoop(on bool) { forceLegacyLoop = on }
 
 func New(ctx context.Context, cfg Config) (*Engine, error) {
-	if forceAgentkitLoop {
-		cfg.AgentkitLoop = true
+	if forceLegacyLoop {
+		cfg.LegacyTurnLoop = true
 	}
 	if cfg.Store == nil {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "store required")

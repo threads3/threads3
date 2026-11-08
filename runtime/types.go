@@ -98,10 +98,12 @@ type Config struct {
 	// Deprecated: agent runs always use the kernel turn loop; KernelLoop
 	// is ignored and kept only for source compatibility.
 	KernelLoop bool
-	// AgentkitLoop runs agent runs on the agentkit turn loop (design 23
-	// R4). It passes the runtime, PostgreSQL, MySQL and upgrade suites and
-	// becomes the default once the middleware suite passes on it too.
+	// Deprecated: agent runs use the agentkit turn loop (design 23 R4);
+	// AgentkitLoop is ignored and kept for source compatibility.
 	AgentkitLoop bool
+	// LegacyTurnLoop runs agent runs on the previous kernel turn loop.
+	// Temporary escape hatch; removed together with that loop.
+	LegacyTurnLoop bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).
 	DefaultSandbox sandbox.Mode

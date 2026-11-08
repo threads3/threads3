@@ -75,7 +75,7 @@ func (e *Engine) worker(scope, runID string) {
 	// activity marks when the worker started holding the run; each
 	// decision/boundary transaction folds elapsed time into
 	// RunRecord.ActiveTime so queued and waiting time never counts.
-	if e.cfg.AgentkitLoop {
+	if !e.cfg.LegacyTurnLoop {
 		e.agentkitWorker(ctx, scope, runID)
 		return
 	}
