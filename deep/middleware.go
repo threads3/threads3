@@ -100,6 +100,11 @@ type SubAgent struct {
 	Model model.Model
 	// Middleware is added to the sub-agent's default stack.
 	Middleware []agentkit.Middleware
+	// Permissions replace the main agent's file permission rules for this
+	// sub-agent (nil = inherit); InterruptOn replaces its approval rules
+	// (nil = inherit, empty map = none).
+	Permissions []Permission
+	InterruptOn map[string]agentkit.InterruptConfig
 	// Agent is a ready-made sub-agent (an agentkit or deep agent with its
 	// own stack, Deep Agents' CompiledSubAgent); Model, Tools and
 	// Middleware are then ignored. It must use a durable checkpointer for
