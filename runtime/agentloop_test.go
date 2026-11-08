@@ -99,3 +99,38 @@ func TestAgentkitLoopApprovals(t *testing.T) {
 		})
 	}
 }
+
+// A steer sent while a tool runs reaches the next model call on the
+// agentkit path, once, and the input is marked applied.
+func TestAgentkitLoopSteer(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	slow := funcTool("slow", tool.EffectReadOnly, func(context.Context, tool.Call) (tool.Result, error) {
+		close(started)
+		<-release
+		return tool.TextResult("ok", false), nil
+	})
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: toolMsg("c1", "slow", json.RawMessage(`{}`))}, {Message: textMsg("done")}}})
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake", AgentkitLoop: true,
+		Models: map[string]model.Model{"fake": m}, Tools: regWith(t, slow), Workdir: t.TempDir(), Retry: fastRetry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("slow"), Input: runtime.TextInput("go")})
+	<-started
+	if err := e.Steer(context.Background(), runtime.SteerInput{RunID: ref.RunID, InputID: "s1", Content: runtime.TextInput("ALSO THIS")}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	raw, _ := json.Marshal(m.Requests()[1].Messages)
+	if strings.Count(string(raw), "ALSO THIS") != 1 {
+		t.Fatalf("second request: %s", raw)
+	}
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if strings.Count(fmt.Sprint(viewMessages(v)), "ALSO THIS") != 1 {
+		t.Fatal("steer not stored once")
+	}
+	assertProtocolValid(t, viewMessages(v))
+}

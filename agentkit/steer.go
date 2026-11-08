@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/kvstore"
 	"github.com/threads3/framework/schema"
 )
@@ -142,30 +143,51 @@ type steering struct{ q SteerQueue }
 
 func (steering) Name() string { return "steering" }
 
+// steerApplied lists the queued inputs already folded into the thread.
+var steerApplied = kernel.NewReducedChannel("steer_applied", kernel.Append[string])
+
+func (steering) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{steerApplied} }
+
 func (s steering) BeforeModel(ctx context.Context, c *Context) error {
 	pending, err := s.q.Pending(ctx, c.Thread)
 	if err != nil || len(pending) == 0 {
 		return err
 	}
+	msgs := c.Messages()
 	have := map[string]bool{}
-	for _, m := range c.Messages() {
+	for _, id := range steerApplied.Get(c.State) {
+		have[id] = true
+	}
+	for _, m := range msgs {
 		have[m.ID] = true
 	}
 	var add []schema.Message
-	var done []string
+	var done, ids []string
 	for _, m := range pending {
 		if have[m.ID] {
 			done = append(done, m.ID) // already in the thread: drop from the queue
 		} else {
 			add = append(add, m)
+			ids = append(ids, m.ID)
 		}
 	}
 	if len(done) > 0 {
 		_ = s.q.Ack(ctx, c.Thread, done)
 	}
-	if len(add) > 0 {
-		c.Write(Messages.Set(add))
+	if len(add) == 0 {
+		return nil
 	}
+	// keep roles alternating: input after a user message (tool results)
+	// joins that message
+	if n := len(msgs); n > 0 && msgs[n-1].Role == schema.RoleUser {
+		last := msgs[n-1]
+		last.Content = slices.Clone(last.Content)
+		for _, m := range add {
+			last.Content = append(last.Content, m.Content...)
+		}
+		add = []schema.Message{last}
+	}
+	c.Write(Messages.Set(add), steerApplied.Set(ids))
 	return nil
 }
 
