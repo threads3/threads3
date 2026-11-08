@@ -114,5 +114,58 @@ func (c Config) BuildAgentkit(env BuildEnv) []agentkit.Middleware {
 			out[i] = agentkit.Restrict(perms, mw)
 		}
 	}
-	return out
+	// the built-ins' phases and order constraints (middleware/placement.go),
+	// moved by Places like the runtime chain
+	s := agentkit.NewStack()
+	for _, mw := range out {
+		p := builtinPlacement[mw.Name()]
+		if pl, ok := c.Places[mw.Name()]; ok {
+			if pl.Phase != 0 {
+				p.Phase = agentkit.Phase(pl.Phase)
+			}
+			if pl.After != nil {
+				p.After = pl.After
+			}
+			if pl.Before != nil {
+				p.Before = pl.Before
+			}
+		}
+		s.AddAt(p, mw)
+	}
+	built, err := s.Build()
+	if err != nil {
+		return s.Entries()
+	}
+	return built
+}
+
+// builtinPlacement mirrors middleware/placement.go for the agentkit
+// built-ins (keys = middleware names).
+var builtinPlacement = map[string]agentkit.Placement{
+	"keyword_reply":       {Phase: agentkit.PhaseGuard},
+	"model_limit":         {Phase: agentkit.PhaseBudget},
+	"compact_tool":        {Phase: agentkit.PhaseCapability},
+	"tool_selector":       {Phase: agentkit.PhaseContext},
+	"truncate_args":       {Phase: agentkit.PhaseContext, After: []string{"tool_selector"}},
+	"clear_tool_results":  {Phase: agentkit.PhaseContext, After: []string{"truncate_args"}},
+	"unsupported_content": {Phase: agentkit.PhaseContext, After: []string{"clear_tool_results"}},
+	"tool_search":         {Phase: agentkit.PhaseContext, After: []string{"tool_selector"}},
+	"tool_limit":          {Phase: agentkit.PhaseTool},
+	"tool_retry":          {Phase: agentkit.PhaseTool, After: []string{"tool_limit"}},
+	"rubric":              {Phase: agentkit.PhaseShape},
+	"reply_check":         {Phase: agentkit.PhaseShape, After: []string{"rubric"}},
+	"reply_redact":        {Phase: agentkit.PhaseShape, After: []string{"reply_check", "rubric"}},
+	"pii":                 {Phase: agentkit.PhaseShape, After: []string{"reply_redact", "reply_check", "rubric"}},
+	"run_notify":          {Phase: agentkit.PhaseObserve},
+}
+
+// BuildExtensions builds only the config's custom and external entries
+// (still runtime middleware): with BuildAgentkit for the built-ins, the
+// engine runs the whole governed chain.
+func (c Config) BuildExtensions(env BuildEnv) []runtime.Middleware {
+	only := c
+	only.KeywordReply, only.ModelLimit, only.CompactTool, only.ToolSelector, only.TruncateArgs = nil, nil, nil, nil, nil
+	only.ClearToolResults, only.UnsupportedContent, only.ToolLimit, only.ToolRetry, only.Rubric = nil, nil, nil, nil, nil
+	only.ReplyCheck, only.ReplyRedact, only.PII, only.ToolSearch, only.RunNotify = nil, nil, nil, nil, nil
+	return only.Build(env)
 }

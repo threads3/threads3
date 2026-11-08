@@ -111,8 +111,8 @@ func failModeOf(mw Middleware) FailMode {
 // unknown targets, ambiguous names and contradictions.
 //
 //	chain, err := agentkit.NewStack(defaults...).
-//		Replace("context_editing", mine).
-//		InsertAfter("tool_call_limit", audit).
+//		Replace("clear_tool_results", mine).
+//		InsertAfter("tool_limit", audit).
 //		Remove("tool_retry").
 //		Build()
 type Stack struct {

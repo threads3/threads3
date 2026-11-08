@@ -233,7 +233,7 @@ type callLimit struct{ limit int }
 // calls (LangChain's ModelCallLimitMiddleware with exit_behavior=end).
 func ModelCallLimit(limit int) Middleware { return callLimit{limit} }
 
-func (callLimit) Name() string                  { return "model_call_limit" }
+func (callLimit) Name() string                  { return "model_limit" }
 func (callLimit) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{modelCalls} }
 func (m callLimit) BeforeModel(_ context.Context, c *Context) error {
 	if modelCalls.Get(c.State) >= m.limit {
