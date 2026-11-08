@@ -148,14 +148,15 @@ var steerApplied = kernel.NewReducedChannel("steer_applied", kernel.Append[strin
 
 func (steering) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{steerApplied} }
 
-func (s steering) BeforeModel(ctx context.Context, c *Context) error {
-	pending, err := s.q.Pending(ctx, c.Thread)
+// fold returns the writes that add the queued messages not yet in msgs
+// (nil when none): input after a user message joins it (alternation).
+func (s steering) fold(ctx context.Context, thread string, msgs []schema.Message, applied []string) ([]kernel.Write, []schema.Message, error) {
+	pending, err := s.q.Pending(ctx, thread)
 	if err != nil || len(pending) == 0 {
-		return err
+		return nil, nil, err
 	}
-	msgs := c.Messages()
 	have := map[string]bool{}
-	for _, id := range steerApplied.Get(c.State) {
+	for _, id := range applied {
 		have[id] = true
 	}
 	for _, m := range msgs {
@@ -172,13 +173,11 @@ func (s steering) BeforeModel(ctx context.Context, c *Context) error {
 		}
 	}
 	if len(done) > 0 {
-		_ = s.q.Ack(ctx, c.Thread, done)
+		_ = s.q.Ack(ctx, thread, done)
 	}
 	if len(add) == 0 {
-		return nil
+		return nil, nil, nil
 	}
-	// keep roles alternating: input after a user message (tool results)
-	// joins that message
 	if n := len(msgs); n > 0 && msgs[n-1].Role == schema.RoleUser {
 		last := msgs[n-1]
 		last.Content = slices.Clone(last.Content)
@@ -187,8 +186,74 @@ func (s steering) BeforeModel(ctx context.Context, c *Context) error {
 		}
 		add = []schema.Message{last}
 	}
-	c.Write(Messages.Set(add), steerApplied.Set(ids))
-	return nil
+	return []kernel.Write{Messages.Set(add), steerApplied.Set(ids)}, add, nil
 }
 
-var _ BeforeModelHook = steering{}
+func (s steering) BeforeModel(ctx context.Context, c *Context) error {
+	ws, _, err := s.fold(ctx, c.Thread, c.Messages(), steerApplied.Get(c.State))
+	c.Write(ws...)
+	return err
+}
+
+// maxSteerRestarts bounds how often one model call is redone for input
+// that arrived while it ran.
+const maxSteerRestarts = 3
+
+// WrapModelCall redoes the call when input arrived while the model was
+// answering (the engine's steer during a model call): the reply is
+// discarded and the model answers again with the input folded in.
+func (s steering) WrapModelCall(ctx context.Context, r *ModelRequest, next ModelHandler) (*ModelResponse, error) {
+	thread := ""
+	if r.Runtime != nil {
+		thread = r.Runtime.Thread
+	}
+	applied := steerApplied.Get(r.State)
+	var extra []kernel.Write
+	cur := r
+	for i := 0; ; i++ {
+		resp, err := next(ctx, cur)
+		if err != nil || resp == nil || i >= maxSteerRestarts {
+			return withWrites(resp, extra), err
+		}
+		ws, added, ferr := s.fold(ctx, thread, cur.Messages, applied)
+		if ferr != nil || len(ws) == 0 {
+			return withWrites(resp, extra), ferr
+		}
+		for _, id := range written[string](ws, steerApplied.Name()) {
+			applied = append(applied, id)
+		}
+		extra = append(extra, ws...)
+		cp := *cur
+		cp.Messages = mergeByID(cur.Messages, added)
+		cur = &cp
+	}
+}
+
+// withWrites prepends ws to resp's writes (they describe the context the
+// reply answers, so they apply before it).
+func withWrites(resp *ModelResponse, ws []kernel.Write) *ModelResponse {
+	if resp == nil || len(ws) == 0 {
+		return resp
+	}
+	out := *resp
+	out.Writes = append(slices.Clone(ws), resp.Writes...)
+	return &out
+}
+
+// mergeByID replaces messages with the same id and appends new ones.
+func mergeByID(msgs, upd []schema.Message) []schema.Message {
+	out := slices.Clone(msgs)
+	for _, m := range upd {
+		if i := slices.IndexFunc(out, func(o schema.Message) bool { return o.ID == m.ID }); i >= 0 {
+			out[i] = m
+		} else {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+var (
+	_ BeforeModelHook   = steering{}
+	_ WrapModelCallHook = steering{}
+)

@@ -497,7 +497,11 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 	// a wrapper's writes describe the context the reply was produced from
 	// (e.g. a history fold), so they apply before the reply is appended
 	ws := append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))
-	a.project(ctx, Commit{Thread: rt.Thread, Node: "model", Messages: []schema.Message{msg}, Writes: ws})
+	// messages a wrapper added for the reply's context (steered input) are
+	// projected before the reply
+	before, _ := appended(resp.Writes)
+	a.project(ctx, Commit{Thread: rt.Thread, Node: "model", Messages: append(before, msg), Writes: ws,
+		Steered: written[string](resp.Writes, steerApplied.Name())})
 	cmd := kernel.Update(ws...)
 	return cmd, a.jump(cmd, resp.Jump, s.With(ws...))
 }
