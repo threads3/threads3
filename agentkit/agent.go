@@ -488,12 +488,17 @@ func normalizeReply(m schema.Message) schema.Message {
 type delta struct {
 	Agent   string          `json:"agent_delta"`
 	Path    []string        `json:"path,omitempty"`
+	Tasks   []string        `json:"tasks,omitempty"`
 	Kind    string          `json:"kind"`
 	Text    string          `json:"text,omitempty"`
 	Message *schema.Message `json:"message,omitempty"`
 }
 
-const kindMessage = "message"
+const (
+	kindMessage       = "message"
+	kindSubagentStart = "subagent_start"
+	kindSubagentEnd   = "subagent_end"
+)
 
 func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse, error) {
 	st := r.Settings
@@ -712,6 +717,10 @@ const (
 	EventInterrupt EventKind = "interrupt"
 	// EventCustom carries tool and middleware events.
 	EventCustom EventKind = "custom"
+	// EventSubagentStart / EventSubagentEnd mark a sub-agent task (Text is
+	// its description / final report; Path and Tasks name it).
+	EventSubagentStart EventKind = "subagent_start"
+	EventSubagentEnd   EventKind = "subagent_end"
 )
 
 // Event is one agent stream item.
@@ -719,8 +728,11 @@ type Event struct {
 	Kind EventKind
 	// Agent is the agent that produced the event; Path is the chain of
 	// sub-agents below the streamed one (empty = the streamed agent).
-	Agent      string
-	Path       []string
+	Agent string
+	Path  []string
+	// Tasks is parallel to Path: the id of each sub-agent task (the call
+	// that started it), telling parallel runs of one sub-agent apart.
+	Tasks      []string
 	Node       string
 	Text       string
 	Message    *schema.Message
@@ -760,12 +772,16 @@ func (a *Agent) convert(ev kernel.Event) []Event {
 		if json.Unmarshal(ev.Value, &d) != nil || d.Agent == "" {
 			return []Event{{Kind: EventCustom, Agent: a.cfg.name, Node: ev.Node, Custom: ev.Value}}
 		}
-		out := Event{Kind: EventText, Agent: d.Agent, Path: d.Path, Node: ev.Node, Text: d.Text, Message: d.Message}
+		out := Event{Kind: EventText, Agent: d.Agent, Path: d.Path, Tasks: d.Tasks, Node: ev.Node, Text: d.Text, Message: d.Message}
 		switch d.Kind {
 		case model.EventThinkingDelta:
 			out.Kind = EventThinking
 		case kindMessage:
 			out.Kind = EventMessage
+		case kindSubagentStart:
+			out.Kind = EventSubagentStart
+		case kindSubagentEnd:
+			out.Kind = EventSubagentEnd
 		}
 		return []Event{out}
 	case kernel.EventUpdates:
@@ -788,13 +804,16 @@ func (a *Agent) convert(ev kernel.Event) []Event {
 	return nil
 }
 
-// Forward re-emits an event of sub-agent child (text, thinking, messages)
-// into the stream of the agent whose tool is running (LangGraph's subgraph
-// streaming): it arrives with Path = [child, …deeper]. Call it from a tool
-// while ranging over the child's Stream; other kinds are dropped (the
-// child keeps them in its own thread).
-func Forward(ctx context.Context, child string, ev Event) {
-	d := delta{Agent: ev.Agent, Path: append([]string{child}, ev.Path...), Text: ev.Text, Message: ev.Message}
+// Forward re-emits an event of sub-agent child (text, thinking, messages,
+// sub-agent lifecycle) into the stream of the agent whose tool is running
+// (LangGraph's subgraph streaming): it arrives with Path = [child,
+// …deeper]. Call it from a tool while ranging over the child's Stream;
+// other kinds are dropped (the child keeps them in its own thread).
+func Forward(ctx context.Context, child string, ev Event) { ForwardTask(ctx, child, "", ev) }
+
+// ForwardTask is Forward naming the task (Event.Tasks) the child runs.
+func ForwardTask(ctx context.Context, child, task string, ev Event) {
+	d := delta{Agent: ev.Agent, Path: append([]string{child}, ev.Path...), Tasks: append([]string{task}, ev.Tasks...), Text: ev.Text, Message: ev.Message}
 	switch ev.Kind {
 	case EventText:
 		d.Kind = model.EventTextDelta
@@ -802,8 +821,22 @@ func Forward(ctx context.Context, child string, ev Event) {
 		d.Kind = model.EventThinkingDelta
 	case EventMessage:
 		d.Kind = kindMessage
+	case EventSubagentStart:
+		d.Kind = kindSubagentStart
+	case EventSubagentEnd:
+		d.Kind = kindSubagentEnd
 	default:
 		return
+	}
+	kernel.Emit(ctx, d)
+}
+
+// SubagentLifecycle streams the start (text = description) or end (text
+// = final report) of sub-agent task under child.
+func SubagentLifecycle(ctx context.Context, child, task string, end bool, text string) {
+	d := delta{Agent: child, Path: []string{child}, Tasks: []string{task}, Kind: kindSubagentStart, Text: text}
+	if end {
+		d.Kind = kindSubagentEnd
 	}
 	kernel.Emit(ctx, d)
 }
