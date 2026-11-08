@@ -411,7 +411,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	if len(cfg.interruptOn) > 0 {
 		tail = append(tail, agentkit.HumanInTheLoop(cfg.interruptOn))
 	}
-	tail = append(tail, prebuilt.ModelRefusal(true))
+	tail = append(tail, prebuilt.UnsupportedContent(), prebuilt.ModelRefusal(true))
 	stack = mergeByName(stack, tail)
 
 	out.Middleware = stack
