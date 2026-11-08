@@ -22,8 +22,7 @@ import (
 
 // Engine runs agent definitions against a store.
 type Engine struct {
-	loopState // the kernel turn loop (kernelloop.go)
-	wfState   // graph runs as kernel workflows (Config.KernelWorkflows)
+	wfState // graph runs as kernel workflows (Config.KernelWorkflows)
 	// skillCat is the current skill catalog (Config.Skills, swapped by SetSkills)
 	skillCat atomic.Pointer[skills.Catalog]
 	mwMu     sync.RWMutex // guards cfg.Middleware (SetMiddleware)
@@ -73,18 +72,7 @@ type Engine struct {
 // New opens the engine: it performs crash recovery (epoch bump, re-queue of
 // non-terminal runs, dispatching-call reconciliation) and starts the
 // scheduler.
-// forceLegacyLoop is set only by tests (THREADS3_TEST_LEGACY_LOOP=1,
-// SetForceLegacyLoop) to run every engine on the legacy loop.
-var forceLegacyLoop bool
-
-// SetForceLegacyLoop runs every engine created afterwards on the legacy
-// kernel turn loop (test suites of other packages; not for production).
-func SetForceLegacyLoop(on bool) { forceLegacyLoop = on }
-
 func New(ctx context.Context, cfg Config) (*Engine, error) {
-	if forceLegacyLoop {
-		cfg.LegacyTurnLoop = true
-	}
 	if cfg.Store == nil {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "store required")
 	}
@@ -128,12 +116,6 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.initWorkflows()
-	e.loopSaver = newTurnSaver(e.store)
-	loop, err := e.buildLoop()
-	if err != nil {
-		return nil, err
-	}
-	e.loop = loop
 	// The process manager owns background-process leases under
 	// <stateDir>/procs; without a state dir there is nowhere durable to
 	// put logs, so background mode reports capability_missing.

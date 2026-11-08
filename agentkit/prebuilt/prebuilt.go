@@ -61,17 +61,6 @@ func textOf(blocks []schema.Block) string {
 	return b.String()
 }
 
-func lastUserText(msgs []schema.Message) string {
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == schema.RoleUser {
-			if t := textOf(msgs[i].Content); t != "" {
-				return t
-			}
-		}
-	}
-	return ""
-}
-
 // estimateTokens is a rough size of messages (4 bytes per token).
 func estimateTokens(system string, msgs []schema.Message) int {
 	n := len(system)

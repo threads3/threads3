@@ -103,20 +103,6 @@ func (e *Engine) consecutiveHandoffs(scope, runID string) int {
 	return n
 }
 
-// handoffIn returns the batch's successful handoff call (the last one).
-func handoffIn(batch []store.CallRecord) (handoffArgs, bool) {
-	var h handoffArgs
-	ok := false
-	for _, c := range batch {
-		if c.Name == handoffName && c.Status == store.CallSucceeded {
-			if json.Unmarshal(c.Input, &h) == nil {
-				ok = true
-			}
-		}
-	}
-	return h, ok
-}
-
 // handoffTx finalizes run as handed off and creates the target agent's
 // run on the same task (it continues the conversation).
 func (e *Engine) handoffTx(ctx context.Context, tx store.Tx, run *store.RunRecord, h handoffArgs, fx *finalizeEffects) error {

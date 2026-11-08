@@ -1072,10 +1072,13 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 	if err := tx.Runs().Update(ctx, run, run.Version); err != nil {
 		return err
 	}
-	// a model reply kept for a resumed commit (kernelloop.go) dies with the run
+	// the run's agentkit thread (and a reply the previous turn loop kept
+	// for a resumed commit) die with the run
 	if run.Definition.Graph == "" {
-		if err := tx.Kernel().DeleteThread(ctx, loopSaverScope, loopThread(run.Scope, run.ID)); err != nil {
-			return err
+		for _, th := range [][2]string{{agentSaverScope, run.Scope + "/" + run.ID}, {"kernel-loop", run.Scope + "/" + run.ID}} {
+			if err := tx.Kernel().DeleteThread(ctx, th[0], th[1]); err != nil {
+				return err
+			}
 		}
 	}
 
