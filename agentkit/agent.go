@@ -853,6 +853,9 @@ type Event struct {
 // Events forwarded by sub-agents running in parallel arrive interleaved,
 // each tagged with its Agent and Path.
 func (a *Agent) Stream(ctx context.Context, thread string, in Input, opts ...InvokeOption) iter.Seq2[Event, error] {
+	if thread == "" {
+		thread = id.New("thread") // a new thread, like Invoke
+	}
 	return func(yield func(Event, error) bool) {
 		for ev, err := range a.r.Events(ctx, threadConfig(thread, opts), in) {
 			if err != nil {
