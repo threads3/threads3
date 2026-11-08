@@ -333,3 +333,28 @@ func TestStreamByTask(t *testing.T) {
 		t.Fatalf("starts=%v ends=%v msgs=%v", starts, ends, msgs)
 	}
 }
+
+// A forked sub-agent sees the conversation; a response schema gets a
+// validated JSON answer (sent back once when it does not match).
+func TestTaskForkAndResponseSchema(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{text(`not json`), text(`{"score": 7}`)}})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"rate the plan","subagent_type":"critic","fork":true,"response_schema":{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}}}}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{Name: "critic", Description: "rates", Model: child}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("SECRET-PLAN-42: ship on Monday"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "t1"); got != `{"score":7}` {
+		t.Fatalf("structured answer %q", got)
+	}
+	first := child.Requests()[0].Messages[0].Content[0].Text
+	if !strings.Contains(first, "SECRET-PLAN-42") || !strings.Contains(first, "<forked_context>") {
+		t.Fatalf("fork context missing: %q", first)
+	}
+}

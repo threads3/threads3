@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/threads3/framework/schema"
 	"io/fs"
 	"os"
 	"path"
@@ -110,14 +111,62 @@ type subAgents struct {
 }
 
 type taskIn struct {
-	Description  string `json:"description" desc:"the complete task for the sub-agent: it sees nothing else"`
+	Description  string `json:"description" desc:"the complete task for the sub-agent: it sees nothing else unless fork is set"`
 	SubagentType string `json:"subagent_type" desc:"which sub-agent to use"`
+	// Fork gives the sub-agent the conversation so far (Deep Agents'
+	// forked sub-agents) instead of a fresh context.
+	Fork bool `json:"fork,omitempty" desc:"start the sub-agent with the conversation so far"`
+	// ResponseSchema asks for a JSON object matching this JSON Schema.
+	ResponseSchema json.RawMessage `json:"response_schema,omitempty" desc:"JSON Schema the sub-agent's answer must match (a JSON object)"`
+}
+
+// maxSchemaRetries bounds the sends back of a sub-agent answer that does
+// not match its response schema.
+const maxSchemaRetries = 2
+
+// taskPrompt is the sub-agent's first message: the task, plus the
+// parent's conversation when forked and the response schema.
+func taskPrompt(ctx context.Context, in taskIn) string {
+	var b strings.Builder
+	if in.Fork {
+		if st, ok := agentkit.ToolState(ctx); ok {
+			b.WriteString("<forked_context>\n")
+			for _, m := range agentkit.Messages.Get(st) {
+				for _, bl := range m.Content {
+					if bl.Type == schema.BlockText && strings.TrimSpace(bl.Text) != "" {
+						fmt.Fprintf(&b, "%s: %s\n", m.Role, bl.Text)
+					}
+				}
+			}
+			b.WriteString("</forked_context>\n\n")
+		}
+	}
+	b.WriteString(in.Description)
+	if len(in.ResponseSchema) > 0 {
+		fmt.Fprintf(&b, "\n\nAnswer with only a JSON object (no prose, no code fence) matching this JSON Schema:\n%s", in.ResponseSchema)
+	}
+	return b.String()
+}
+
+// checkAnswer validates a structured answer against its schema; it
+// returns the canonical JSON or why it does not match.
+func checkAnswer(text string, sch json.RawMessage) (string, error) {
+	t := strings.TrimSpace(text)
+	t = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(t, "```json"), "```"), "```")
+	t = strings.TrimSpace(t)
+	if err := tool.Validate(tool.Spec{Name: "answer", InputSchema: sch}, json.RawMessage(t)); err != nil {
+		return "", err
+	}
+	var v any
+	_ = json.Unmarshal([]byte(t), &v)
+	out, _ := json.Marshal(v)
+	return string(out), nil
 }
 
 func (s *subAgents) Name() string { return NameSubAgents }
 
 func (s *subAgents) SystemPrompt(kernel.State) string {
-	return "## Sub-agents\nUse `task` to hand an isolated, self-contained piece of work to a sub-agent (it starts with a fresh context and returns one report). Run independent tasks in parallel by calling `task` several times in one turn. Available:\n" + strings.Join(s.descs, "\n")
+	return "## Sub-agents\nUse `task` to hand an isolated, self-contained piece of work to a sub-agent (it starts with a fresh context — or with this conversation when you set fork — and returns one report; set response_schema for a JSON answer). Run independent tasks in parallel by calling `task` several times in one turn. Available:\n" + strings.Join(s.descs, "\n")
 }
 
 func (s *subAgents) Tools() []tool.Tool {
@@ -150,7 +199,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		switch {
 		case errors.Is(err, kernel.ErrNoThread):
 			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, false, in.Description)
-			if err := drive(agentkit.Prompt(in.Description)); err != nil {
+			if err := drive(agentkit.Prompt(taskPrompt(ctx, in))); err != nil {
 				return tool.Result{}, err
 			}
 			continue
@@ -183,10 +232,36 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			}
 		default:
 			res := &agentkit.Result{Messages: agentkit.Messages.Get(snap.State)}
-			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, res.Text())
-			return tool.TextResult(res.Text(), false), nil
+			text := res.Text()
+			if len(in.ResponseSchema) > 0 {
+				out, verr := checkAnswer(text, in.ResponseSchema)
+				if verr != nil {
+					// sends back so far: the user turns after the first
+					if tries := countUserTurns(res.Messages) - 1; tries < maxSchemaRetries {
+						if err := drive(agentkit.Prompt("Your answer does not match the response schema: " + verr.Error() + ". Reply with only the corrected JSON object.")); err != nil {
+							return tool.Result{}, err
+						}
+						continue
+					}
+					agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, text)
+					return tool.TextResult("the sub-agent's answer does not match the response schema: "+verr.Error()+"\n"+text, true), nil
+				}
+				text = out
+			}
+			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, text)
+			return tool.TextResult(text, false), nil
 		}
 	}
+}
+
+func countUserTurns(msgs []schema.Message) int {
+	n := 0
+	for _, m := range msgs {
+		if m.Role == schema.RoleUser && slices.ContainsFunc(m.Content, func(b schema.Block) bool { return b.Type == schema.BlockText }) {
+			n++
+		}
+	}
+	return n
 }
 
 func (s *subAgents) names() []string {
