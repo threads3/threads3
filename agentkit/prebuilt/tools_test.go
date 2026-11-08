@@ -165,3 +165,20 @@ func TestToolMiddlewareContracts(t *testing.T) {
 		t.Run(mw.Name(), func(t *testing.T) { mwtest.Check(t, mw) })
 	}
 }
+
+func TestBudgetWrapsUp(t *testing.T) {
+	var runs atomic.Int32
+	lookup := counted("lookup", tool.EffectReadOnly, &runs, func(int32) (tool.Result, error) { return tool.TextResult("x", false), nil })
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"a", "lookup", `{}`}), calls([3]string{"b", "lookup", `{}`}), text("done so far: two lookups; remaining: the rest")}})
+	a, _ := agentkit.New(m, agentkit.WithTools(lookup), agentkit.WithMiddleware(prebuilt.Budget(prebuilt.BudgetConfig{MaxTurns: 2})))
+	got, err := a.Run(ctx, "go")
+	if err != nil || runs.Load() != 2 || !strings.HasPrefix(got, "done so far") {
+		t.Fatalf("%q %v runs=%d", got, err, runs.Load())
+	}
+	last := m.Requests()[2]
+	if len(last.Tools) != 0 || !strings.Contains(reqText(last), "budget for this task is exhausted") {
+		t.Fatal("wrap-up call has tools or no note")
+	}
+	mwtest.Check(t, prebuilt.Budget(prebuilt.BudgetConfig{MaxTurns: 1}))
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -301,5 +302,65 @@ func ModelCallLimit(cfg ModelCallLimitConfig) agentkit.Middleware {
 		c.Write(agentkit.Messages.Set([]schema.Message{m}))
 		c.JumpTo(agentkit.JumpEnd)
 		return nil
+	})
+}
+
+// ——— Budget ———
+
+// BudgetConfig bounds one run (since the last user input); 0 = no bound.
+type BudgetConfig struct {
+	MaxTurns        int           // model calls
+	MaxInputTokens  int           // summed over the run's replies (input + cache)
+	MaxOutputTokens int           // output + reasoning
+	MaxDuration     time.Duration // wall time since the user input
+}
+
+const wrapUpPrompt = "[budget] The budget for this task is exhausted. Do not call tools. Reply with a short summary: what was done, what remains, and how to continue."
+
+// Budget enforces per-run budgets like the engine: once one is exhausted
+// the model gets one tool-free wrap-up call (what was done, what remains)
+// and the run ends. Usage is read from the run's stored replies, so the
+// decision is the same when a thread is recovered.
+func Budget(cfg BudgetConfig) agentkit.Middleware {
+	return agentkit.WrapModelCall("budget", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+		msgs := r.Messages
+		from := runStart(msgs)
+		turns, in, out := 0, 0, 0
+		for _, m := range msgs[from:] {
+			if m.Role != schema.RoleAssistant {
+				continue
+			}
+			turns++
+			if u := m.Usage; u != nil {
+				in += int(u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens)
+				out += int(u.OutputTokens + u.ReasoningTokens)
+			}
+		}
+		why := ""
+		switch {
+		case cfg.MaxTurns > 0 && turns >= cfg.MaxTurns:
+			why = fmt.Sprintf("max_turns %d reached", cfg.MaxTurns)
+		case cfg.MaxInputTokens > 0 && in >= cfg.MaxInputTokens:
+			why = fmt.Sprintf("max_input_tokens %d exceeded", cfg.MaxInputTokens)
+		case cfg.MaxOutputTokens > 0 && out >= cfg.MaxOutputTokens:
+			why = fmt.Sprintf("max_output_tokens %d exceeded", cfg.MaxOutputTokens)
+		case cfg.MaxDuration > 0 && len(msgs) > from && !msgs[from].CreatedAt.IsZero() && time.Since(msgs[from].CreatedAt) >= cfg.MaxDuration:
+			why = fmt.Sprintf("max_duration %s exceeded", cfg.MaxDuration)
+		}
+		if why == "" {
+			return next(ctx, r)
+		}
+		agentkit.EmitNote(ctx, agentkit.Note{Middleware: "budget", Hook: "wrap_model_call", Note: "budget exhausted: " + why + "; wrap-up turn"})
+		cp := *r
+		cp.Tools, cp.ToolChoice = nil, "none"
+		cp.Messages = append(slices.Clone(r.Messages), schema.Message{ID: "budget-wrapup", Role: schema.RoleUser,
+			Content: []schema.Block{{Type: schema.BlockText, Text: wrapUpPrompt}}})
+		resp, err := next(ctx, &cp)
+		if err != nil || resp == nil {
+			return resp, err
+		}
+		o := *resp
+		o.Jump = agentkit.JumpEnd
+		return &o, nil
 	})
 }
