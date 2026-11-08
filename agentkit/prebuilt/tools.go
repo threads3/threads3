@@ -33,10 +33,10 @@ type ToolCallLimitConfig struct {
 // Counting replays the thread's tool calls in order, so parallel calls in
 // one reply and recovered threads count exactly.
 func ToolCallLimit(cfg ToolCallLimitConfig) agentkit.Middleware {
-	return agentkit.WrapToolCall("tool_call_limit", func(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+	return agentkit.WrapToolCall("tool_limit", func(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
 		msgs := agentkit.Messages.Get(c.State)
 		if blocked, scope, n, used := replayLimits(msgs, cfg, c.ID, c.Name); blocked {
-			agentkit.EmitNote(ctx, agentkit.Note{Middleware: "tool_call_limit", Hook: "wrap_tool_call",
+			agentkit.EmitNote(ctx, agentkit.Note{Middleware: "tool_limit", Hook: "wrap_tool_call",
 				Note: fmt.Sprintf("%s blocked: %d/%d calls in %s", c.Name, used, n, scope)})
 			return tool.TextResult(fmt.Sprintf("tool call limit reached: %s may be called at most %d times in %s. "+
 				"Do not call it again; finish the task with the information you already have.", c.Name, n, scope), true), nil
@@ -263,46 +263,57 @@ func isPause(err error) bool { return kernel.IsInterrupt(err) }
 
 // ——— ModelCallLimit ———
 
-// ModelCallLimitConfig caps model calls per thread and per run (0 = no
-// cap); Message is the answer once a cap is reached.
+// ModelCallLimitConfig caps model calls per thread (with the engine: per
+// task, the counter is task-level state) and per run (0 = no cap);
+// Message is the answer once a cap is reached.
 type ModelCallLimitConfig struct {
 	Thread, Run int
 	Message     string
 }
 
+// modelCalls counts model calls (deltas, summed).
+var modelCalls = kernel.NewReducedChannel("model_limit_calls", func(old, upd int) int { return old + upd })
+
+type modelCallLimit struct{ cfg ModelCallLimitConfig }
+
 // ModelCallLimit ends the run with Message instead of calling the model
 // once a cap is reached (LangChain's ModelCallLimitMiddleware, exit "end").
-// Calls are counted as the assistant replies in the thread, so the count
-// survives recovery without a counter.
-func ModelCallLimit(cfg ModelCallLimitConfig) agentkit.Middleware {
-	return agentkit.BeforeModel("model_call_limit", func(_ context.Context, c *agentkit.Context) error {
-		msgs := c.Messages()
-		thread, run := 0, 0
-		from := runStart(msgs)
-		for i, m := range msgs {
-			if m.Role == schema.RoleAssistant {
-				thread++
-				if i >= from {
-					run++
-				}
-			}
+// The thread count is a counter channel; the run count is the assistant
+// replies since the last user input.
+func ModelCallLimit(cfg ModelCallLimitConfig) agentkit.Middleware { return modelCallLimit{cfg} }
+
+func (modelCallLimit) Name() string                  { return "model_limit" }
+func (modelCallLimit) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{modelCalls} }
+func (modelCallLimit) Placement() agentkit.Placement {
+	return agentkit.Placement{Phase: agentkit.PhaseBudget}
+}
+func (modelCallLimit) FailMode() agentkit.FailMode { return agentkit.FailClosed }
+
+func (l modelCallLimit) BeforeModel(_ context.Context, c *agentkit.Context) error {
+	msgs := c.Messages()
+	run := 0
+	for _, m := range msgs[runStart(msgs):] {
+		if m.Role == schema.RoleAssistant {
+			run++
 		}
-		if (cfg.Thread <= 0 || thread < cfg.Thread) && (cfg.Run <= 0 || run < cfg.Run) {
-			return nil
-		}
-		msg := cfg.Message
-		if msg == "" {
-			msg = "Stopped: the model call limit was reached."
-		}
-		id := "model-call-limit"
-		if len(msgs) > 0 {
-			id += "-" + msgs[len(msgs)-1].ID
-		}
-		m := schema.Message{ID: id, Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: msg}}}
-		c.Write(agentkit.Messages.Set([]schema.Message{m}))
-		c.JumpTo(agentkit.JumpEnd)
+	}
+	thread := modelCalls.Get(c.State)
+	if (l.cfg.Thread <= 0 || thread < l.cfg.Thread) && (l.cfg.Run <= 0 || run < l.cfg.Run) {
+		c.Write(modelCalls.Set(1))
 		return nil
-	})
+	}
+	msg := l.cfg.Message
+	if msg == "" {
+		msg = fmt.Sprintf("本次会话的模型调用次数已达上限（%d 次），请开启新会话继续。", max(l.cfg.Thread, l.cfg.Run))
+	}
+	id := "model-limit"
+	if len(msgs) > 0 {
+		id += "-" + msgs[len(msgs)-1].ID
+	}
+	m := schema.Message{ID: id, Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: msg}}}
+	c.Write(agentkit.Messages.Set([]schema.Message{m}))
+	c.JumpTo(agentkit.JumpEnd)
+	return nil
 }
 
 // ——— Budget ———

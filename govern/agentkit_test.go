@@ -65,7 +65,7 @@ func TestBuildAgentkitCoversCatalog(t *testing.T) {
 	for _, mw := range cfg.BuildAgentkit(env) {
 		got[mw.Name()] = true
 	}
-	alias := map[string]string{"tool_limit": "tool_call_limit", "clear_tool_results": "context_editing", "model_limit": "model_call_limit"}
+	alias := map[string]string{"tool_limit": "tool_limit", "clear_tool_results": "clear_tool_results", "model_limit": "model_limit"}
 	for _, e := range govern.Catalog() {
 		name := e.Key
 		if a, ok := alias[name]; ok {

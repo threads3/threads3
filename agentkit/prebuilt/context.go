@@ -61,7 +61,7 @@ func ContextEditing(cfg ContextEditingConfig) agentkit.Middleware {
 	if cfg.Keep <= 0 {
 		cfg.Keep = 3
 	}
-	return agentkit.WrapModelCall("context_editing", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+	return agentkit.WrapModelCall("clear_tool_results", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 		before := estimateTokens(r.System, r.Messages)
 		if before <= trigger(r.Model, cfg.Trigger, cfg.TriggerFraction, 60000) {
 			return next(ctx, r)
@@ -102,7 +102,7 @@ func ContextEditing(cfg ContextEditingConfig) agentkit.Middleware {
 		}
 		cp := *r
 		cp.Messages = msgs
-		agentkit.EmitNote(ctx, agentkit.Note{Middleware: "context_editing", Hook: "wrap_model_call",
+		agentkit.EmitNote(ctx, agentkit.Note{Middleware: "clear_tool_results", Hook: "wrap_model_call",
 			Note: fmt.Sprintf("cleared %d older tool result(s): ~%d → ~%d tokens", cleared, before, estimateTokens(cp.System, msgs))})
 		return next(ctx, &cp)
 	})
