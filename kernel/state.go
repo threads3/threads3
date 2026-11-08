@@ -74,7 +74,8 @@ func (r *Runnable) snapshot(ctx context.Context, cp *checkpoint.Checkpoint) (*Sn
 // UpdateState writes to the thread at cfg as if node asNode had returned
 // ws (LangGraph's update_state): reducers apply, and the next tasks follow
 // asNode's edges (asNode "" keeps the checkpoint's scheduled nodes). On a
-// past checkpoint this forks the thread. Returns the new checkpoint.
+// past checkpoint this forks the thread; on a thread without checkpoints
+// (and asNode set) it starts the thread. Returns the new checkpoint.
 func (r *Runnable) UpdateState(ctx context.Context, cfg Config, asNode string, ws ...Write) (Config, error) {
 	lctx, release, err := r.acquire(ctx, cfg.ThreadID)
 	if err != nil {
@@ -87,10 +88,14 @@ func (r *Runnable) UpdateState(ctx context.Context, cfg Config, asNode string, w
 
 func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, ws ...Write) (Config, error) {
 	base, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
-	if err != nil {
-		if errors.Is(err, checkpoint.ErrNotFound) {
-			return Config{}, ErrNoThread
-		}
+	switch {
+	case errors.Is(err, checkpoint.ErrNotFound) && cfg.CheckpointID == "" && asNode != "":
+		// a new thread starting as if asNode had run (seed a thread from
+		// state kept elsewhere)
+		base, err = &checkpoint.Checkpoint{ThreadID: cfg.ThreadID, Step: -1}, nil
+	case errors.Is(err, checkpoint.ErrNotFound):
+		return Config{}, ErrNoThread
+	case err != nil:
 		return Config{}, err
 	}
 	if asNode != "" && asNode != START && r.g.nodes[asNode] == nil {
