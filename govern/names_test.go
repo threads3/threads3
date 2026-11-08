@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/agentkit"
 )
 
 func TestCheckNames(t *testing.T) {
 	reg := func(name, built string) {
-		Register(CustomEntry{Name: name, Build: func(json.RawMessage, BuildEnv) (runtime.Middleware, error) {
-			return runtime.BeforeModel(built, func(context.Context, *runtime.ModelCall) error { return nil }), nil
+		Register(CustomEntry{Name: name, Build: func(json.RawMessage, BuildEnv) (agentkit.Middleware, error) {
+			return agentkit.BeforeModel(built, func(context.Context, *agentkit.Context) error { return nil }), nil
 		}})
 		t.Cleanup(func() { Unregister(name) })
 	}

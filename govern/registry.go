@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/agentkit"
 	"sort"
 	"sync"
 
@@ -22,8 +23,8 @@ type CustomEntry struct {
 	Default     json.RawMessage `json:"default,omitempty"`
 	// Permissions the middleware exercises through the engine (checked
 	// against a config's grant, see Config.CheckPermissions).
-	Permissions []runtime.Permission                                                `json:"permissions,omitempty"`
-	Build       func(raw json.RawMessage, env BuildEnv) (runtime.Middleware, error) `json:"-"`
+	Permissions []runtime.Permission                                                 `json:"permissions,omitempty"`
+	Build       func(raw json.RawMessage, env BuildEnv) (agentkit.Middleware, error) `json:"-"`
 }
 
 // CustomConfig is one declarative invocation of a registered custom middleware.
@@ -61,7 +62,7 @@ func Register(e CustomEntry) {
 
 // RegisterTyped registers a typed custom middleware whose JSON config is
 // strictly decoded into Cfg before calling build.
-func RegisterTyped[Cfg any](name, title, hook, desc string, defaultCfg Cfg, caps []string, build func(cfg Cfg, env BuildEnv) (runtime.Middleware, error)) {
+func RegisterTyped[Cfg any](name, title, hook, desc string, defaultCfg Cfg, caps []string, build func(cfg Cfg, env BuildEnv) (agentkit.Middleware, error)) {
 	dflt, _ := json.Marshal(defaultCfg)
 	Register(CustomEntry{
 		Name:        name,
@@ -70,7 +71,7 @@ func RegisterTyped[Cfg any](name, title, hook, desc string, defaultCfg Cfg, caps
 		Description: desc,
 		Caps:        caps,
 		Default:     dflt,
-		Build: func(raw json.RawMessage, env BuildEnv) (runtime.Middleware, error) {
+		Build: func(raw json.RawMessage, env BuildEnv) (agentkit.Middleware, error) {
 			cfg := defaultCfg
 			if len(bytes.TrimSpace(raw)) > 0 {
 				dec := json.NewDecoder(bytes.NewReader(raw))

@@ -3,6 +3,7 @@ package middleware_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/threads3/framework/agentkit"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -598,15 +599,22 @@ func TestFuncMiddlewareAndRegisteredCustomConfig(t *testing.T) {
 		Suffix string `json:"suffix"`
 	}
 	govern.RegisterTyped("reply_tag", "回复尾注", "after_model", "在最终回复末尾追加固定尾注", tagCfg{Suffix: " [verified]"}, []string{"自定义扩展"},
-		func(cfg tagCfg, _ govern.BuildEnv) (runtime.Middleware, error) {
-			return runtime.AfterModel("reply_tag", func(ctx context.Context, c *runtime.ModelCall, msg *schema.Message) error {
+		func(cfg tagCfg, _ govern.BuildEnv) (agentkit.Middleware, error) {
+			return agentkit.WrapModelCall("reply_tag", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+				resp, err := next(ctx, r)
+				if err != nil || resp == nil || resp.Message == nil {
+					return resp, err
+				}
+				msg := *resp.Message
+				msg.Content = append([]schema.Block(nil), msg.Content...)
 				for i, b := range msg.Content {
 					if b.Type == schema.BlockText {
 						msg.Content[i].Text += cfg.Suffix
 					}
 				}
-				c.Note("reply_tag", "appended suffix "+cfg.Suffix)
-				return nil
+				out := *resp
+				out.Message = &msg
+				return &out, nil
 			}), nil
 		})
 	defer govern.Unregister("reply_tag")
@@ -626,13 +634,15 @@ func TestFuncMiddlewareAndRegisteredCustomConfig(t *testing.T) {
 	}
 
 	var beforeRan bool
+	chain := cfg.BuildChain(govern.BuildEnv{})
 	mws := append([]runtime.Middleware{
 		runtime.BeforeModel("header_inject", func(ctx context.Context, c *runtime.ModelCall) error {
 			beforeRan = true
 			return nil
 		}),
-	}, cfg.Build(govern.BuildEnv{})...)
+	}, chain.Runtime...)
 	v := newEnv(t, mws, nil, text("hello"))
+	v.e.SetAgentMiddleware(chain.Agent)
 	rv := v.run(t)
 	if !beforeRan || rv.Record.Result != "hello [custom-ok]" {
 		t.Fatalf("beforeRan=%v result=%q", beforeRan, rv.Record.Result)

@@ -456,6 +456,9 @@ func (c Config) Validate() error {
 		if _, err := c.BuildChecked(BuildEnv{}); err != nil {
 			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
 		}
+		if _, err := c.agentStack(BuildEnv{}).Build(); err != nil {
+			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
+		}
 	}
 	if s := c.ToolSelector; s != nil {
 		if s.Threshold < 0 || s.Threshold > 500 || s.Max < 0 || s.Max > 100 {
@@ -619,18 +622,7 @@ func (c Config) Stack(env BuildEnv) *middleware.Stack {
 			s.Add(mw)
 		}
 	}
-	for _, cc := range c.Custom {
-		if entry, ok := Lookup(cc.Name); ok {
-			if mw, err := entry.Build(cc.Config, env); err == nil && mw != nil {
-				mw = runtime.Grant(env.Permissions, mw)[0]
-				if cc.Place != nil {
-					s.AddAt(*cc.Place, mw)
-				} else {
-					s.Add(mw)
-				}
-			}
-		}
-	}
+	// custom entries are agentkit middleware: BuildAgentkit
 	if env.External != nil {
 		for _, ec := range c.External {
 			mw, err := env.External(ec)
