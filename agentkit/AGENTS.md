@@ -29,3 +29,4 @@ LangChain `create_agent` on the kernel. Read `../kernel/AGENTS.md` first. Design
 - Stream views (`stream.go`): `Only(stream, kinds...)`, `ToolCalls(stream)` (tool_use blocks of streamed assistant messages with agent/path/tasks), `Tee(stream, n, buffer)` (one run, n channels of `StreamItem` for concurrent consumers, backpressure); with deep's `ByTask` for per-sub-agent views.
 - `prebuilt.ModelRateLimit(*RateLimiter{Rate, Burst})`: token bucket shared across agents, waits before every model call (ctx cancels the wait).
 - `InterruptConfig.When(c)`: conditional approval — only calls it returns true for pause.
+- `CurrentToolCall(ctx)`: id of the running tool call.

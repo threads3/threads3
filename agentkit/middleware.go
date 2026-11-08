@@ -246,6 +246,7 @@ func DynamicPrompt(name string, fn func(s kernel.State) string) Middleware {
 type toolCtxKey struct{}
 
 type toolCtx struct {
+	callID string
 	state  kernel.State
 	writes []kernel.Write
 	end    bool
@@ -253,6 +254,16 @@ type toolCtx struct {
 	mu     sync.Mutex
 	calls  int
 	nested func(ctx context.Context, name string, input json.RawMessage) (tool.Result, error)
+}
+
+// CurrentToolCall is the id of the tool call ctx runs in (ok = inside an
+// agent tool), e.g. to key an approval request.
+func CurrentToolCall(ctx context.Context) (string, bool) {
+	tc, ok := ctx.Value(toolCtxKey{}).(*toolCtx)
+	if !ok || tc.callID == "" {
+		return "", false
+	}
+	return tc.callID, true
 }
 
 // ErrOutsideTool: CallTool was called outside an agent tool.
