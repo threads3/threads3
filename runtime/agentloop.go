@@ -2,6 +2,8 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -55,6 +57,36 @@ func (engineBudget) Channels() []kernel.ChannelDef {
 // compacted marks a step that replaced the thread's messages with the
 // context compactNow already wrote to the tables (projection skips it).
 var compacted = kernel.NewChannel[int64]("engine_compacted")
+
+// chainInfoFor describes a definition's whole chain: the runtime
+// middleware, then the agentkit middleware (one digest over both).
+func (e *Engine) chainInfoFor(def agent.Definition) (ChainInfo, bool) {
+	mws, _ := e.chainFor(def)
+	ak := append([]agentkit.Middleware(nil), e.cfg.AgentMiddleware...)
+	if e.cfg.DefinitionAgentMiddleware != nil {
+		ak = append(ak, e.cfg.DefinitionAgentMiddleware(def)...)
+	}
+	if len(mws) == 0 && len(ak) == 0 {
+		return ChainInfo{}, false
+	}
+	info := DescribeChain(mws)
+	if len(ak) > 0 {
+		ai := agentkit.DescribeChain(ak)
+		for _, ae := range ai.Entries {
+			ce := ChainEntry{Name: ae.Name, Type: ae.Type, Hooks: ae.Hooks, Phase: Phase(ae.Phase), Fail: ae.Fail, Tools: ae.Tools,
+				ConfigDigest: ae.ConfigDigest, Restricted: ae.Restricted}
+			for _, p := range ae.Permissions {
+				ce.Permissions = append(ce.Permissions, Permission(p))
+			}
+			info.Entries = append(info.Entries, ce)
+		}
+		info.Warnings = append(info.Warnings, ai.Warnings...)
+		raw, _ := json.Marshal(info.Entries)
+		sum := sha256.Sum256(raw)
+		info.Digest = "sha256:" + hex.EncodeToString(sum[:])
+	}
+	return info, true
+}
 
 // activeContext reads the run and its active messages.
 func (e *Engine) activeContext(ctx context.Context, ar agentRun) (store.RunRecord, []store.MessageRecord, error) {
@@ -570,8 +602,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		cur.Turn++
 		if cur.Turn == 1 {
 			// committed with the first turn: exactly once per run
-			if mws, _ := e.chainFor(cur.Definition); len(mws) > 0 {
-				info := DescribeChain(mws)
+			if info, ok := e.chainInfoFor(cur.Definition); ok {
 				e.logLint(info.Warnings)
 				e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMiddlewareChain, Data: eventData(info)})
 			}
