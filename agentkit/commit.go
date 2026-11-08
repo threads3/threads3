@@ -100,3 +100,10 @@ func Emit(ctx context.Context, v any) {
 	}
 	kernel.Emit(ctx, v)
 }
+
+// WithToolWrapper replaces each tool a middleware provides with wrap(t)
+// (a host running tools through its own dispatch: the engine records,
+// guards and reconciles them).
+func WithToolWrapper(wrap func(tool.Tool) tool.Tool) Option {
+	return func(c *config) error { c.wrapTool = wrap; return nil }
+}

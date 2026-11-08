@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit"
@@ -232,5 +234,51 @@ func TestGraphModelNodeRunsAgentkitWrappers(t *testing.T) {
 	rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded)
 	if strings.Contains(rec.Result, "secret") || !strings.Contains(rec.Result, "***") {
 		t.Fatalf("graph model reply not redacted: %q", rec.Result)
+	}
+}
+
+// toolProviderMW offers its tools like deep's stack does.
+type toolProviderMW []tool.Tool
+
+func (toolProviderMW) Name() string         { return "provider" }
+func (t toolProviderMW) Tools() []tool.Tool { return t }
+
+// A side-effecting tool an agentkit middleware provides runs through the
+// engine's dispatch: a crash mid-call ends in reconciliation, not a re-run.
+func TestMiddlewareToolsGetDispatchRecordsAndReconciliation(t *testing.T) {
+	var runs atomic.Int32
+	started := make(chan struct{}, 1)
+	exec := funcTool("deploy", tool.EffectExec, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		runs.Add(1)
+		started <- struct{}{}
+		<-ctx.Done()
+		return tool.Result{}, ctx.Err()
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: toolMsg("d1", "deploy", json.RawMessage(`{}`))}, {Message: textMsg("done")}}})
+	st := testStore(t)
+	cfg := runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm}, Tools: regWith(t),
+		Workdir: t.TempDir(), Retry: fastRetry(), AgentMiddleware: []agentkit.Middleware{toolProviderMW{exec}}}
+	e1, err := runtime.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, _ := e1.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef(), Input: runtime.TextInput("ship it")})
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deploy never started")
+	}
+	e1.Close()
+	e2, err := runtime.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e2.Close()
+	v, err := e2.Wait(waitCtx(t), ref.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Record.Status != store.RunWaiting || v.Record.WaitReason != store.WaitReconcile || runs.Load() != 1 {
+		t.Fatalf("run %s/%s runs=%d calls=%+v", v.Record.Status, v.Record.WaitReason, runs.Load(), v.Calls)
 	}
 }

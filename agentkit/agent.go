@@ -65,6 +65,7 @@ type config struct {
 	batch         func([]ToolUse) int
 	models        func(string) (model.Model, bool)
 	observer      func(context.Context, any)
+	wrapTool      func(tool.Tool) tool.Tool
 	output        *outputSpec
 	channels      []kernel.ChannelDef
 }
@@ -197,6 +198,9 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		if tp, ok := mw.(ToolProvider); ok {
 			took = true
 			for _, t := range tp.Tools() {
+				if a.cfg.wrapTool != nil {
+					t = a.cfg.wrapTool(t)
+				}
 				if err := addTool(t); err != nil {
 					return nil, err
 				}
