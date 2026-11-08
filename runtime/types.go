@@ -98,6 +98,10 @@ type Config struct {
 	// Deprecated: agent runs always use the kernel turn loop; KernelLoop
 	// is ignored and kept only for source compatibility.
 	KernelLoop bool
+	// AgentkitLoop runs agent runs on the agentkit turn loop (design 23
+	// R4, under construction: approvals, steer, sub-agents and the
+	// engine middleware chain are not wired yet).
+	AgentkitLoop bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).
 	DefaultSandbox sandbox.Mode
