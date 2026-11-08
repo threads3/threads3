@@ -201,27 +201,44 @@ func TruncateArgs(cfg TruncateArgsConfig) agentkit.Middleware {
 
 const omittedImageNote = "[image omitted: the current model does not accept images]"
 
-// UnsupportedContent replaces image blocks in the request with a note when
-// the model does not accept images (Deep Agents' UnsupportedContent).
+const omittedDocNote = "[document omitted: the current model does not accept documents; read it as text instead]"
+
+// UnsupportedContent replaces image (and document) blocks in the request
+// with a note when the model does not accept them (Deep Agents'
+// UnsupportedContent). The stored history keeps the originals.
 func UnsupportedContent() agentkit.Middleware {
 	return agentkit.WrapModelCall("unsupported_content", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-		if r.Model == nil || r.Model.Capabilities().Images {
+		if r.Model == nil {
 			return next(ctx, r)
+		}
+		caps := r.Model.Capabilities()
+		if caps.Images && caps.Documents {
+			return next(ctx, r)
+		}
+		swap := func(b schema.Block) (schema.Block, bool) {
+			switch {
+			case b.Type == schema.BlockImage && !caps.Images:
+				return schema.Block{Type: schema.BlockText, Text: omittedImageNote}, true
+			case b.Type == schema.BlockDocument && !caps.Documents:
+				return schema.Block{Type: schema.BlockText, Text: omittedDocNote}, true
+			}
+			return b, false
 		}
 		msgs := cloneMessages(r.Messages)
 		replaced := 0
 		for i := range msgs {
 			for j, b := range msgs[i].Content {
-				switch b.Type {
-				case schema.BlockImage:
-					msgs[i].Content[j] = schema.Block{Type: schema.BlockText, Text: omittedImageNote}
+				if nb, ok := swap(b); ok {
+					msgs[i].Content[j] = nb
 					replaced++
-				case schema.BlockToolResult:
+					continue
+				}
+				if b.Type == schema.BlockToolResult {
 					sub := append([]schema.Block(nil), b.Content...)
 					hit := false
 					for k, s := range sub {
-						if s.Type == schema.BlockImage {
-							sub[k] = schema.Block{Type: schema.BlockText, Text: omittedImageNote}
+						if nb, ok := swap(s); ok {
+							sub[k] = nb
 							replaced++
 							hit = true
 						}
