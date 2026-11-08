@@ -35,6 +35,50 @@ type taskCtx struct {
 	began     bool
 	hooks     []any
 	after     []func()
+	journal   map[string]json.RawMessage
+	record    func(key string, value json.RawMessage) error
+}
+
+type journalRec struct {
+	Key   string          `json:"key"`
+	Value json.RawMessage `json:"value"`
+}
+
+// Journal runs one sub-step of the running task at most once: fn's
+// result is recorded durably under key, and a re-run of the task (after
+// an interrupt, a retry or a crash) gets the recorded result instead of
+// calling fn again — LangGraph's functional-API task durability, for
+// nodes that do several side effects (a script calling tools). A failing
+// fn records nothing. Keys must be stable across re-runs (e.g. a counter
+// of the node's own calls).
+func Journal(ctx context.Context, key string, fn func() (json.RawMessage, error)) (json.RawMessage, error) {
+	tc, ok := ctx.Value(taskCtxKey{}).(*taskCtx)
+	if !ok {
+		return fn()
+	}
+	tc.mu.Lock()
+	v, done := tc.journal[key]
+	tc.mu.Unlock()
+	if done {
+		return v, nil
+	}
+	v, err := fn()
+	if err != nil {
+		return nil, err
+	}
+	if v == nil {
+		v = json.RawMessage("null")
+	}
+	if err := tc.record(key, v); err != nil {
+		return nil, err
+	}
+	tc.mu.Lock()
+	if tc.journal == nil {
+		tc.journal = map[string]json.RawMessage{}
+	}
+	tc.journal[key] = v
+	tc.mu.Unlock()
+	return v, nil
 }
 
 // OnCommit registers fn to run inside the transaction that records the

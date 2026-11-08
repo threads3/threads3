@@ -62,6 +62,9 @@ const (
 	KindAbandoned = "abandoned"
 	// KindReconcile is a human verdict on an unknown outcome.
 	KindReconcile = "reconcile"
+	// KindJournal records the result of one sub-step of a task
+	// (kernel.Journal): {"key": ..., "value": ...}.
+	KindJournal = "journal"
 )
 
 // Record is a pending write attached to a checkpoint: the outcome of one of
