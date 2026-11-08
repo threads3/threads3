@@ -25,6 +25,8 @@ type runEnd struct {
 	Output json.RawMessage  `json:"output,omitempty"`
 	Error  *store.ErrorInfo `json:"error,omitempty"`
 	Result string           `json:"result,omitempty"`
+	// Finalized: the engine already ended the run (nothing to commit).
+	Finalized bool `json:"finalized,omitempty"`
 }
 
 var (

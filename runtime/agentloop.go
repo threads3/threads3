@@ -46,7 +46,62 @@ var budgetHit = kernel.NewChannel[string]("engine_budget_hit")
 type engineBudget struct{ e *Engine }
 
 func (engineBudget) Name() string                  { return "engine_budget" }
-func (engineBudget) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{budgetHit} }
+func (engineBudget) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{budgetHit, compacted} }
+
+// compacted marks a step that replaced the thread's messages with the
+// context compactNow already wrote to the tables (projection skips it).
+var compacted = kernel.NewChannel[int64]("engine_compacted")
+
+// compact runs the engine's context compaction when the active context
+// is near the model's window: compactNow commits the summary and the new
+// context start; the thread then continues from the tables' context.
+// ended reports that the run was finalized (compaction impossible/failed).
+func (b engineBudget) compact(ctx context.Context, ar agentRun, c *agentkit.Context, run store.RunRecord) (ended bool, err error) {
+	e := b.e
+	m, err := e.resolveModel(run.Definition.Model)
+	if err != nil {
+		return false, err
+	}
+	var msgs []store.MessageRecord
+	if err := e.readTx(ctx, func(tx store.Tx) (err error) { msgs, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); return }); err != nil {
+		return false, err
+	}
+	var active []store.MessageRecord
+	for _, mr := range msgs {
+		if mr.Seq >= run.ContextStartSeq {
+			active = append(active, mr)
+		}
+	}
+	est := e.estimateContext(ctx, ar.scope, ar.runID, active)
+	if !compactionNeeded(est, int64(run.Definition.MaxOutputTokens), int64(m.Capabilities().MaxContext)) {
+		return false, nil
+	}
+	activity := e.now()
+	if ar.activity != nil {
+		activity = *ar.activity
+	}
+	if e.compactNow(ctx, ar.scope, ar.runID, run.Version, run, active, m, est, &activity) {
+		return true, nil
+	}
+	var cur store.RunRecord
+	if err := e.readTx(ctx, func(tx store.Tx) (err error) {
+		if cur, err = tx.Runs().Get(ctx, ar.scope, ar.runID); err != nil {
+			return err
+		}
+		msgs, err = e.msgs(tx).List(ctx, ar.scope, ar.runID)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	hist := []schema.Message{{ID: agentkit.RemoveAll}}
+	for _, mr := range msgs {
+		if mr.Seq >= cur.ContextStartSeq {
+			hist = append(hist, mr.Message)
+		}
+	}
+	c.Write(agentkit.Messages.Set(hist), compacted.Set(cur.ContextStartSeq))
+	return false, nil
+}
 
 func (b engineBudget) BeforeModel(ctx context.Context, c *agentkit.Context) error {
 	ar, ok := kernel.ContextAs[agentRun](ctx)
@@ -64,6 +119,14 @@ func (b engineBudget) BeforeModel(ctx context.Context, c *agentkit.Context) erro
 		c.Write(budgetHit.Set(msg))
 		c.JumpTo(agentkit.JumpEnd)
 		return nil
+	}
+	ended, err := b.compact(ctx, ar, c, run)
+	if err != nil {
+		return err
+	}
+	if ended {
+		c.Write(runEndChannel.Set(runEnd{Finalized: true}))
+		c.JumpTo(agentkit.JumpEnd)
 	}
 	return nil
 }
@@ -171,6 +234,12 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	if !ok {
 		return errors.New("runtime: agentkit step without its run")
 	}
+	for _, w := range c.Writes {
+		if w.Channel == compacted.Name() {
+			// compactNow wrote the rows; the thread only caught up
+			c.Messages, c.Replaced = nil, false
+		}
+	}
 	if e.cfg.EventSink != nil {
 		// events reach the sink after the step commits (afterStep)
 		buf := &[]schema.Event{}
@@ -225,6 +294,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventInputApplied,
 			Data: eventData(inputData{InputID: inputID, Mode: store.InputSteer})})
 	}
+	replyModel, replySeq := "", int64(0)
 	var stored []store.MessageRecord
 	if c.Node == "tools" && c.Call != nil {
 		// results of one reply's calls share the user message after it
@@ -262,9 +332,11 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			return err
 		}
 		if c.Node == "model" && msg.Role == schema.RoleAssistant {
+			replySeq = seq
 			md := messageData{MessageID: msg.ID, Seq: seq, StopReason: msg.StopReason, Usage: msg.Usage}
 			if v, ok := turnMetas.LoadAndDelete(ar.runID); ok {
 				tm := v.(turnMeta)
+				replyModel = tm.model
 				md.Model, md.StartedAt, md.DurationMS = tm.model, tm.start.UTC().Format(time.RFC3339Nano), tm.duration.Milliseconds()
 				md.FallbackFrom, md.FallbackReason = tm.fbFrom, tm.fbReason
 			}
@@ -308,6 +380,12 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			cur.Usage.ReasoningTokens += m.Usage.ReasoningTokens
 		}
 		cur.Turn++
+		// the context manifest of this model call
+		if err := tx.Manifests().Insert(ctx, &store.ManifestRecord{Scope: ar.scope, RunID: ar.runID, Turn: cur.Turn, Kind: "model",
+			Model: replyModel, ContextStartSeq: cur.ContextStartSeq, LastSeq: replySeq - 1, MessageCount: int(max(0, replySeq-cur.ContextStartSeq)),
+			ActualInputTokens: actualInput(m.Usage), StrategyVersion: compactStrategyVersion, CreatedAt: e.now()}); err != nil {
+			return err
+		}
 	}
 	cur.UpdatedAt = e.now()
 	return tx.Runs().Update(ctx, &cur, cur.Version)
@@ -584,6 +662,9 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 			return e.handoffTx(ctx, tx, &cur, h, &fx)
 		}
 		if end, ok := runEndChannel.Lookup(res.State); ok {
+			if end.Finalized {
+				return nil // the run already ended (compaction)
+			}
 			if end.Error != nil {
 				return e.finalizeTx(ctx, tx, &cur, store.RunFailed, end.Result, end.Error, &fx)
 			}
