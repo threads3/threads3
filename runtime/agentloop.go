@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
@@ -202,6 +203,71 @@ func (s engineSteer) Pending(ctx context.Context, thread string) ([]schema.Messa
 func (engineSteer) Ack(context.Context, string, []string) error { return nil }
 
 // agentFor builds the agentkit agent of a run's definition.
+// taskStateScope keeps the channels of a task's agentkit middleware
+// between its runs (one thread per run; agentkit middleware state is
+// task-level like the runtime chain's), keyed <scope>/<task> → channel.
+const taskStateScope = "agent-task-state"
+
+// carriedChannels are the state channels the run's agentkit middleware
+// declare (AgentMiddleware / DefinitionAgentMiddleware).
+func (e *Engine) carriedChannels(def agent.Definition) []string {
+	mws := append([]agentkit.Middleware(nil), e.cfg.AgentMiddleware...)
+	if e.cfg.DefinitionAgentMiddleware != nil {
+		mws = append(mws, e.cfg.DefinitionAgentMiddleware(def)...)
+	}
+	var out []string
+	for _, m := range mws {
+		if cp, ok := m.(agentkit.ChannelProvider); ok {
+			for _, ch := range cp.Channels() {
+				if !slices.Contains(out, ch.Name()) {
+					out = append(out, ch.Name())
+				}
+			}
+		}
+	}
+	return out
+}
+
+// loadTaskState returns the carried channel values of the run's task as
+// writes seeding a new thread.
+func (e *Engine) loadTaskState(ctx context.Context, run store.RunRecord) ([]kernel.Write, error) {
+	names := e.carriedChannels(run.Definition)
+	if len(names) == 0 {
+		return nil, nil
+	}
+	var out []kernel.Write
+	err := e.readTx(ctx, func(tx store.Tx) error {
+		for _, n := range names {
+			rec, err := tx.Kernel().KVGet(ctx, taskStateScope, run.Scope+"/"+run.TaskID, n)
+			if schema.CodeOf(err) == schema.CodeNotFound {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			out = append(out, kernel.Write{Channel: n, Value: rec.Value})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// saveTaskStateTx keeps the carried channels of a thread for the task's
+// next run.
+func (e *Engine) saveTaskStateTx(ctx context.Context, tx store.Tx, run store.RunRecord, s kernel.State) error {
+	for _, n := range e.carriedChannels(run.Definition) {
+		v, ok := s.Raw(n)
+		if !ok {
+			continue
+		}
+		if err := tx.Kernel().KVPut(ctx, &store.KVRecord{Scope: taskStateScope, Namespace: run.Scope + "/" + run.TaskID, Key: n,
+			Value: v, Vector: json.RawMessage("null"), UpdatedAt: e.now()}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	def := run.Definition
 	m, err := e.resolveModel(def.Model)
@@ -800,14 +866,22 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 				hist = append(hist, mr.Message)
 			}
 		}
+		// agentkit middleware state carried over from the task's earlier runs
+		carried, err := e.loadTaskState(ctx, run)
+		if err != nil {
+			e.failRun(scope, runID, err)
+			return
+		}
+		seed := append([]kernel.Write{agentkit.Messages.Set(hist)}, carried...)
 		if n := len(hist); n > 0 && hist[n-1].Role == schema.RoleAssistant && len(agentkit.PendingToolUses(hist)) > 0 {
-			if _, err := a.Graph().UpdateState(ctx, kernel.Thread(thread), "model", agentkit.Messages.Set(hist)); err != nil {
+			if _, err := a.Graph().UpdateState(ctx, kernel.Thread(thread), "model", seed...); err != nil {
 				e.failRun(scope, runID, err)
 				return
 			}
 		} else {
-			in = kernel.Values(agentkit.Messages.Set(hist))
+			in = kernel.Values(seed...)
 		}
+
 	}
 	activity := e.now()
 	ctx = WithPrincipal(ctx, run.Principal) // tools act for the run's principal
@@ -860,6 +934,9 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitApproval, fmt.Sprintf("%d call(s) await approval", len(res.Interrupts)))
 			cur.UpdatedAt = e.now()
 			return tx.Runs().Update(ctx, &cur, cur.Version)
+		}
+		if err := e.saveTaskStateTx(ctx, tx, cur, res.State); err != nil {
+			return err
 		}
 		if h, ok := handoffChannel.Lookup(res.State); ok {
 			return e.handoffTx(ctx, tx, &cur, h, &fx)
