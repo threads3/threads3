@@ -19,7 +19,7 @@ func TestStreamViews(t *testing.T) {
 		return a
 	}
 	var names []string
-	for tc, err := range agentkit.ToolCalls(newAgent().Stream(ctx, "t", agentkit.Prompt("go"))) {
+	for tc, err := range agentkit.ToolCalls(newAgent().Stream(ctx, "", agentkit.Prompt("go"))) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,12 +28,12 @@ func TestStreamViews(t *testing.T) {
 	if len(names) != 1 || names[0] != "look" {
 		t.Fatalf("tool calls %v", names)
 	}
-	for ev, err := range agentkit.Only(newAgent().Stream(ctx, "t", agentkit.Prompt("go")), agentkit.EventMessage) {
+	for ev, err := range agentkit.Only(newAgent().Stream(ctx, "", agentkit.Prompt("go")), agentkit.EventMessage) {
 		if err != nil || ev.Kind != agentkit.EventMessage {
 			t.Fatalf("%v %v", ev.Kind, err)
 		}
 	}
-	chs := agentkit.Tee(newAgent().Stream(ctx, "t", agentkit.Prompt("go")), 2, 4)
+	chs := agentkit.Tee(newAgent().Stream(ctx, "", agentkit.Prompt("go")), 2, 4)
 	var wg sync.WaitGroup
 	counts := make([]int, 2)
 	for i, ch := range chs {
