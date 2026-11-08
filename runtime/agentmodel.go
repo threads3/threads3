@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sync"
 	"time"
@@ -162,19 +163,31 @@ func (s *doneStream) Close() error { return nil }
 // engineTool runs a registry tool through the engine's runTool on the
 // agentkit loop: timeouts, hidden state paths, sandbox, workdir, remote
 // environments, process leases, tool events and panic recovery are the
-// engine's own.
+// engine's own. The tool is resolved by name at every use, so tools
+// registered or removed while a run is live take effect at once.
 type engineTool struct {
-	e   *Engine
-	def agent.Definition
-	t   tool.Tool
+	e    *Engine
+	def  agent.Definition
+	name string
 }
 
-func (t engineTool) Spec() tool.Spec { return t.t.Spec() }
+func (t engineTool) Spec() tool.Spec {
+	if rt, ok := t.e.tools.Get(t.name); ok {
+		return rt.Spec()
+	}
+	return tool.Spec{Name: t.name}
+}
+
+func (t engineTool) registered() bool { _, ok := t.e.tools.Get(t.name); return ok }
 
 func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	rt, ok := t.e.tools.Get(t.name)
+	if !ok {
+		return *errResult(fmt.Sprintf("unknown tool %q", t.name)), nil
+	}
 	ar, _ := kernel.ContextAs[agentRun](ctx)
-	rec := store.CallRecord{Scope: ar.scope, RunID: ar.runID, CallID: c.CallID, Name: t.t.Spec().Name, Input: c.Input}
-	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, t.t, rec, 1)
+	rec := store.CallRecord{Scope: ar.scope, RunID: ar.runID, CallID: c.CallID, Name: t.name, Input: c.Input}
+	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, rt, rec, 1)
 	if res == nil {
 		return tool.TextResult("tool returned no result", true), nil
 	}

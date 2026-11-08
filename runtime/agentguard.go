@@ -31,16 +31,19 @@ var deniedCalls sync.Map
 
 func (g toolGuard) Name() string { return "engine_tool_guard" }
 
+// WrapModelCall offers the tools registered right now (and only read-only
+// ones in plan mode).
 func (g toolGuard) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	if g.def.Policy.Mode != policy.ModePlan {
-		return next(ctx, r)
-	}
 	cp := *r
 	cp.Tools = nil
 	for _, t := range r.Tools {
-		if t.Spec().Effect == tool.EffectReadOnly {
-			cp.Tools = append(cp.Tools, t)
+		if et, ok := t.(engineTool); ok && !et.registered() {
+			continue
 		}
+		if g.def.Policy.Mode == policy.ModePlan && t.Spec().Effect != tool.EffectReadOnly {
+			continue
+		}
+		cp.Tools = append(cp.Tools, t)
 	}
 	return next(ctx, &cp)
 }
@@ -51,8 +54,8 @@ func (g toolGuard) deny(id, text string) (tool.Result, error) {
 }
 
 func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
-	if c.Tool == nil {
-		return next(ctx, c)
+	if et, ok := c.Tool.(engineTool); c.Tool == nil || (ok && !et.registered()) {
+		return next(ctx, c) // unknown: the tool reports it
 	}
 	ar, _ := kernel.ContextAs[agentRun](ctx)
 	spec := c.Tool.Spec()

@@ -114,9 +114,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	}
 	var tools []tool.Tool
 	for _, n := range def.Tools {
-		if t, ok := e.tools.Get(n); ok {
-			tools = append(tools, engineTool{e: e, def: def, t: t})
-		}
+		tools = append(tools, engineTool{e: e, def: def, name: n})
 	}
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}}
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
