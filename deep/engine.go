@@ -2,6 +2,7 @@ package deep
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -32,6 +33,9 @@ type EngineSpec struct {
 	Memory []string `json:"memory,omitempty"`
 	// FileTools limits the filesystem tools offered (empty = all).
 	FileTools []string `json:"file_tools,omitempty"`
+	// Remote names EngineHost.Remote sub-agents this agent may delegate
+	// background tasks to.
+	Remote []string `json:"remote,omitempty"`
 }
 
 // EngineSubAgent is a declarative sub-agent.
@@ -53,6 +57,14 @@ type EngineHost struct {
 	Tools []tool.Tool
 	// Options are applied to every harness (backend, permissions, ...).
 	Options []Option
+	// Wake starts a new turn on an engine task when a remote background
+	// task finished (local.Open: an enqueued run on the same task, whose
+	// first model call carries the notification). nil = report on the
+	// next user turn only.
+	Wake func(ctx context.Context, def agent.Definition, taskID string)
+	// Remote are remote async sub-agents offered to every deep definition
+	// (by name in EngineSpec.Remote).
+	Remote map[string]RemoteSubAgent
 
 	mu    sync.Mutex
 	cache map[string]*Harness
@@ -125,6 +137,17 @@ func (h *EngineHost) harness(def agent.Definition, raw json.RawMessage) (*Harnes
 	}
 	if len(spec.FileTools) > 0 {
 		opts = append(opts, WithFileTools(spec.FileTools...))
+	}
+	for _, n := range spec.Remote {
+		r, ok := h.Remote[n]
+		if !ok {
+			return nil, fmt.Errorf("deep: %s: unknown remote sub-agent %q", ExtDeep, n)
+		}
+		opts = append(opts, WithRemoteSubAgents(r))
+	}
+	if h.Wake != nil {
+		wake := h.Wake
+		opts = append(opts, WithWake(func(ctx context.Context, taskID string) { wake(ctx, def, taskID) }, 0))
 	}
 	hs, err := NewHarness(m, opts...)
 	if err != nil {

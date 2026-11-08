@@ -14,12 +14,14 @@
 package deep
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"path"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/agentkit/prebuilt"
@@ -60,6 +62,8 @@ type config struct {
 	subagents   []SubAgent
 	async       []AsyncSubAgent
 	remote      []RemoteSubAgent
+	wake        func(ctx context.Context, taskID string)
+	wakePoll    time.Duration
 	kv          kvstore.Store
 	interp      *InterpreterConfig
 	noGeneral   bool
@@ -352,6 +356,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
 	async := newAsyncSubAgents()
+	async.wake, async.wakePoll = cfg.wake, cfg.wakePoll
 	for _, r := range cfg.remote {
 		if r.Name == "" || r.Agent == nil || async.remote[r.Name] != nil {
 			out.Close()

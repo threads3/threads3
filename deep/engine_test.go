@@ -172,3 +172,62 @@ func TestRemoteAsyncSubAgentOverA2A(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// On the engine, a finished remote task wakes the idle supervisor: a new
+// run on its task carries the notification without a user message.
+func TestRemoteTaskWakesTheSupervisorOnTheEngine(t *testing.T) {
+	remote, _ := deepEngine(t, fake.Step{Message: &schema.Message{ID: "r-end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: "remote report"}}}})
+	srv := a2a.New(a2a.Config{Engine: remote, Agent: agent.Definition{Name: "analyst", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}},
+		Name: "analyst", Description: "remote analyst", URL: "http://x/a2a/v1"})
+	ts := httptest.NewServer(server.New(server.Config{Engine: remote, Token: "tok", A2A: srv}))
+	t.Cleanup(ts.Close)
+
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		engineCall("s1", "start_async_task", `{"description":"analyse the market","subagent_type":"analyst"}`),
+		{Message: &schema.Message{ID: "p1", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "started"}}}},
+		{Message: &schema.Message{ID: "p2", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "the report is in"}}}},
+	}})
+	var e *runtime.Engine
+	host := &deep.EngineHost{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents"),
+		Remote: map[string]deep.RemoteSubAgent{"analyst": {Name: "analyst", Description: "remote analyst",
+			Agent: a2a.RemoteTasks{C: &a2a.Client{URL: ts.URL + "/a2a/v1", Token: "tok"}}}},
+		Wake: func(ctx context.Context, def agent.Definition, taskID string) {
+			_, _ = e.Submit(ctx, runtime.SubmitRequest{TaskID: taskID, Definition: def, Multitask: runtime.MultitaskEnqueue, Input: runtime.TextInput("[update]")})
+		}}
+	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}, DefinitionAgentMiddleware: host.Middleware})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	def := agent.Definition{Name: "boss", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{"no_general_purpose":true,"remote":["analyst"]}`)}}
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("start it")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		runs, _ := e.RunsOfTask(context.Background(), ref.TaskID)
+		if len(runs) >= 2 {
+			last := runs[len(runs)-1]
+			if last.Status == store.RunSucceeded {
+				reqs := fm.Requests()
+				if !strings.Contains(fmt.Sprint(reqs[len(reqs)-1].Messages), "remote report") {
+					t.Fatalf("woken run lacks the notification: %v", reqs[len(reqs)-1].Messages)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("supervisor not woken: %d runs", len(runs))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
