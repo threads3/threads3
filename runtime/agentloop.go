@@ -55,6 +55,34 @@ func (engineBudget) Channels() []kernel.ChannelDef {
 // context compactNow already wrote to the tables (projection skips it).
 var compacted = kernel.NewChannel[int64]("engine_compacted")
 
+// activeContext reads the run and its active messages.
+func (e *Engine) activeContext(ctx context.Context, ar agentRun) (store.RunRecord, []store.MessageRecord, error) {
+	var run store.RunRecord
+	var msgs []store.MessageRecord
+	err := e.readTx(ctx, func(tx store.Tx) (err error) {
+		if run, err = tx.Runs().Get(ctx, ar.scope, ar.runID); err != nil {
+			return err
+		}
+		msgs, err = e.msgs(tx).List(ctx, ar.scope, ar.runID)
+		return err
+	})
+	var active []store.MessageRecord
+	for _, mr := range msgs {
+		if mr.Seq >= run.ContextStartSeq {
+			active = append(active, mr)
+		}
+	}
+	return run, active, err
+}
+
+func historyOf(active []store.MessageRecord) []HistoryMessage {
+	out := make([]HistoryMessage, len(active))
+	for i, mr := range active {
+		out[i] = HistoryMessage{Seq: mr.Seq, Message: mr.Message}
+	}
+	return out
+}
+
 // compact runs the engine's context compaction when the active context
 // is near the model's window: compactNow commits the summary and the new
 // context start; the thread then continues from the tables' context.
@@ -182,23 +210,32 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	}
 	// the definition's tools plus those its middleware bundles (memory,
 	// skills, task...), all resolved per use and run through runTool
-	chain := e.middlewareFor(def)
+	chain, suppressed := e.chainFor(def)
 	var tools []tool.Tool
 	seen := map[string]bool{}
 	add := func(n string) {
-		if !seen[n] {
+		if !seen[n] && !suppressed[n] {
 			seen[n] = true
 			tools = append(tools, engineTool{e: e, def: def, name: n})
 		}
 	}
+	// registry tools the definition grants in registry order (as the
+	// engine offers them), then those its middleware bundles, then names
+	// nothing provides (they answer "unknown tool")
+	grant := map[string]bool{}
 	for _, n := range def.Tools {
-		add(n)
+		grant[n] = true
 		if n == "task" {
-			add("task_output")
+			grant["task_output"] = true
 		}
 	}
 	if len(def.Handoffs) > 0 {
-		add(handoffName)
+		grant[handoffName] = true
+	}
+	for _, d := range e.tools.Defs() {
+		if grant[d.Name] {
+			add(d.Name)
+		}
 	}
 	for _, m := range chain {
 		if mt, ok := Unwrap(m).(MiddlewareTools); ok {
@@ -206,6 +243,15 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 				add(t.Spec().Name)
 			}
 		}
+	}
+	for _, n := range def.Tools {
+		add(n)
+	}
+	if grant["task_output"] {
+		add("task_output")
+	}
+	if grant[handoffName] {
+		add(handoffName)
 	}
 	if def.Output != nil {
 		tools = append(tools, outputTool{def.Output})
@@ -216,11 +262,44 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		// middleware) on the engine's task-level state; wrap_tool_call runs
 		// in runTool
 		mws = append(mws, AsAgentkit(chain, AgentkitOptions{Scope: run.Scope, Definition: def,
-			Models: func(n string) (model.Model, bool) { m, err := e.resolveModel(n); return m, err == nil },
+			Models: func(n string) (model.Model, bool) {
+				rm, err := e.resolveModel(n)
+				if err != nil {
+					return nil, false
+				}
+				// the routed model leads; the definition's chain stays behind it
+				return engineModel{e: e, def: def, primary: rm, routed: n}, true
+			},
 			LoadState: func(ctx context.Context) *State {
 				ar, _ := kernel.ContextAs[agentRun](ctx)
 				return e.loadState(ctx, ar.scope, ar.taskID, ar.runID)
 			}, NoToolWrap: true, NoTools: true, Hosted: true,
+			History: func(ctx context.Context) []HistoryMessage {
+				ar, _ := kernel.ContextAs[agentRun](ctx)
+				_, active, _ := e.activeContext(ctx, ar)
+				return historyOf(active)
+			},
+			HistoryEdit: func(ctx context.Context, c *ModelCall) ([]schema.Message, bool, error) {
+				ar, _ := kernel.ContextAs[agentRun](ctx)
+				run, active, err := e.activeContext(ctx, ar)
+				if err != nil {
+					return nil, false, err
+				}
+				activity := e.now()
+				if ar.activity != nil {
+					activity = *ar.activity
+				}
+				exit, applied := e.applyHistoryEdit(ctx, ar.scope, ar.runID, run.Version, run, active, chain, c, &activity)
+				if exit || !applied {
+					return nil, exit, nil
+				}
+				_, active, err = e.activeContext(ctx, ar)
+				var out []schema.Message
+				for _, mr := range active {
+					out = append(out, mr.Message)
+				}
+				return out, false, err
+			},
 			Resolve: func(n string) (tool.Tool, bool) {
 				if _, ok := e.toolFor(def, n); ok {
 					return engineTool{e: e, def: def, name: n}, true
@@ -268,8 +347,14 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	}
 	for _, w := range c.Writes {
 		if w.Channel == compacted.Name() {
-			// compactNow wrote the rows; the thread only caught up
-			c.Messages, c.Replaced = nil, false
+			// the engine already wrote the folded context; the thread only
+			// caught up (a model step keeps its reply)
+			if c.Node == "model" && len(c.Messages) > 0 {
+				c.Messages = c.Messages[len(c.Messages)-1:]
+			} else {
+				c.Messages = nil
+			}
+			c.Replaced = false
 		}
 	}
 	if e.cfg.EventSink != nil {
@@ -700,6 +785,10 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		return // closing: the run stays for recovery
 	}
 	if err != nil {
+		if errors.Is(err, errRunEnded) {
+			e.publishRunEvents(scope, runID)
+			return
+		}
 		if ctx.Err() != nil {
 			e.cancelRun(scope, runID)
 			return
