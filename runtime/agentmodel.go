@@ -10,6 +10,7 @@ import (
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
 )
 
 // engineModel is the model the agentkit loop calls (design 23 R4): the
@@ -117,6 +118,11 @@ func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stre
 			callErr = schema.Errorf(schema.CodeInvalidOutput, "model returned no message")
 		}
 		return nil, callErr
+	}
+	// empty, malformed, duplicated or already taken call ids are replaced
+	// before the reply is stored
+	if err := e.readTx(ctx, func(tx store.Tx) error { return e.normalizeToolUseIDs(ctx, tx, msg) }); err != nil {
+		return nil, err
 	}
 	tm := turnMeta{model: used.Info().Provider + "/" + used.Info().Model, start: start, duration: e.now().Sub(start)}
 	if usedName != def.Model {
