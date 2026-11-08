@@ -3,7 +3,9 @@ package agentkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"sync"
 
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
@@ -248,6 +250,27 @@ type toolCtx struct {
 	writes []kernel.Write
 	end    bool
 	denied bool
+	mu     sync.Mutex
+	calls  int
+	nested func(ctx context.Context, name string, input json.RawMessage) (tool.Result, error)
+}
+
+// ErrOutsideTool: CallTool was called outside an agent tool.
+var ErrOutsideTool = errors.New("agentkit: CallTool outside an agent tool")
+
+// CallTool calls one of the agent's tools from inside a running tool (a
+// script, a planner) as a nested call `<call>-j<n>`: through the whole
+// wrap_tool_call chain — limits, guards, human-in-the-loop approvals —
+// and journaled (kernel.Journal), so when an approval pauses the outer
+// call and it runs again, the nested calls that already finished answer
+// from the journal instead of running twice. Outside an agent tool it
+// fails.
+func CallTool(ctx context.Context, name string, input json.RawMessage) (tool.Result, error) {
+	tc, ok := ctx.Value(toolCtxKey{}).(*toolCtx)
+	if !ok || tc.nested == nil {
+		return tool.Result{}, ErrOutsideTool
+	}
+	return tc.nested(ctx, name, input)
 }
 
 // DenyTool marks the running tool call as refused (by policy, a guard, a
