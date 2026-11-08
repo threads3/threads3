@@ -73,9 +73,13 @@ type Engine struct {
 // New opens the engine: it performs crash recovery (epoch bump, re-queue of
 // non-terminal runs, dispatching-call reconciliation) and starts the
 // scheduler.
-// forceAgentkitLoop is set only by the package's tests
-// (THREADS3_TEST_AGENTKIT_LOOP=1) to run every engine on the agentkit loop.
+// forceAgentkitLoop is set only by tests (THREADS3_TEST_AGENTKIT_LOOP=1,
+// SetForceAgentkitLoop) to run every engine on the agentkit loop.
 var forceAgentkitLoop bool
+
+// SetForceAgentkitLoop runs every engine created afterwards on the
+// agentkit loop (test suites of other packages; not for production).
+func SetForceAgentkitLoop(on bool) { forceAgentkitLoop = on }
 
 func New(ctx context.Context, cfg Config) (*Engine, error) {
 	if forceAgentkitLoop {
