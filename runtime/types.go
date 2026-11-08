@@ -101,9 +101,6 @@ type Config struct {
 	// Deprecated: agent runs use the agentkit turn loop (design 23 R4);
 	// AgentkitLoop is ignored and kept for source compatibility.
 	AgentkitLoop bool
-	// LegacyTurnLoop runs agent runs on the previous kernel turn loop.
-	// Temporary escape hatch; removed together with that loop.
-	LegacyTurnLoop bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).
 	DefaultSandbox sandbox.Mode

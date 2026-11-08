@@ -53,16 +53,6 @@ func (c *ModelCall) fail(m Middleware, err error) {
 	}
 }
 
-// prepareToolCalls runs the prepare_tool_call hooks over msg's tool_use
-// blocks, rewriting their inputs in place. st is the turn's state (its
-// writes commit with the turn). It returns the run error of a fail-closed
-// hook.
-func (e *Engine) prepareToolCalls(ctx context.Context, mws []Middleware, scope, taskID, runID string, msg *schema.Message, st *State) error {
-	var notes []MiddlewareNote
-	defer func() { e.recordMiddlewareNotes(scope, taskID, runID, notes) }()
-	return prepareCalls(ctx, mws, func(name string) tool.Spec { return e.specIn(mws, name) }, scope, taskID, runID, msg, st, &notes)
-}
-
 // prepareCalls runs the prepare_tool_call hooks of mws over msg (specOf
 // resolves a tool's spec for the hooks), appending their notes.
 func prepareCalls(ctx context.Context, mws []Middleware, specOf func(string) tool.Spec, scope, taskID, runID string, msg *schema.Message, st *State, notesOut *[]MiddlewareNote) error {
@@ -165,26 +155,6 @@ func bundledTool(mws []Middleware, name string) (tool.Tool, Middleware) {
 		}
 	}
 	return nil, nil
-}
-
-// middlewareToolDefs returns the ToolDefs contributed by mws.
-func middlewareToolDefs(mws []Middleware, planOnly bool, have map[string]bool) []model.ToolDef {
-	var out []model.ToolDef
-	for _, m := range mws {
-		mt, ok := Unwrap(m).(MiddlewareTools)
-		if !ok {
-			continue
-		}
-		for _, t := range mt.Tools() {
-			s := t.Spec()
-			if have[s.Name] || (planOnly && s.Effect != tool.EffectReadOnly) {
-				continue
-			}
-			have[s.Name] = true
-			out = append(out, model.ToolDef{Name: s.Name, Description: s.Description, InputSchema: s.InputSchema})
-		}
-	}
-	return out
 }
 
 func (e *Engine) middlewareFor(def agent.Definition) []Middleware {
