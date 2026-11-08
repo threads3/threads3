@@ -305,6 +305,10 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 			TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking}),
 		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep), agentkit.WithoutEffectGuard(),
 		agentkit.WithObserver(e.observe),
+		// tools agentkit middleware provide (deep's file tools, execute,
+		// task, ...) run through the engine's dispatch like registry tools:
+		// dispatching records, unknown-outcome reconciliation, offload
+		agentkit.WithToolWrapper(func(t tool.Tool) tool.Tool { return engineTool{e: e, def: def, name: t.Spec().Name} }),
 		// a routed model leads the definition's fallback chain
 		agentkit.WithModels(func(n string) (model.Model, bool) {
 			rm, err := e.resolveModel(n)
