@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/threads3/framework/a2a"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/server"
 	"io"
 	"net/http"
@@ -125,5 +127,48 @@ func TestEngineServesDeepAgentDefinitions(t *testing.T) {
 	}
 	if !strings.Contains(req.System, "critic") {
 		t.Fatalf("sub-agents not described in the prompt: %.300s", req.System)
+	}
+}
+
+// A deep agent delegates a background task to a remote agent served over
+// A2A; the result is reported on its next turn.
+func TestRemoteAsyncSubAgentOverA2A(t *testing.T) {
+	remote, _ := deepEngine(t, fake.Step{Message: &schema.Message{ID: "r-end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: "remote report"}}}})
+	srv := a2a.New(a2a.Config{Engine: remote, Agent: agent.Definition{Name: "analyst", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto}},
+		Name: "analyst", Description: "remote analyst", URL: "http://x/a2a/v1"})
+	ts := httptest.NewServer(server.New(server.Config{Engine: remote, Token: "tok", A2A: srv}))
+	t.Cleanup(ts.Close)
+
+	steps := []fake.Step{engineCall("s1", "start_async_task", `{"description":"analyse the market","subagent_type":"analyst"}`)}
+	for i := 0; i < 120; i++ {
+		steps = append(steps, fake.Step{Message: &schema.Message{ID: fmt.Sprint("a", i), Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+			Content: []schema.Block{{Type: schema.BlockText, Text: "ok"}}}})
+	}
+	m := fake.New(fake.Config{Steps: steps})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithRemoteSubAgents(deep.RemoteSubAgent{
+		Name: "analyst", Description: "remote analyst", Agent: a2a.RemoteTasks{C: &a2a.Client{URL: ts.URL + "/a2a/v1", Token: "tok"}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := a.Invoke(ctx, "boss", agentkit.Prompt("start it")); err != nil {
+		t.Fatal(err)
+	}
+	// the remote task finishes; the next turn carries the notification
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := a.Invoke(ctx, "boss", agentkit.Prompt("any news?")); err != nil {
+			t.Fatal(err)
+		}
+		reqs := m.Requests()
+		last := reqs[len(reqs)-1]
+		if strings.Contains(fmt.Sprint(last.Messages), "remote report") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no notification: %v", last.Messages)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }

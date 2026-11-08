@@ -59,6 +59,7 @@ type config struct {
 	middleware  []agentkit.Middleware
 	subagents   []SubAgent
 	async       []AsyncSubAgent
+	remote      []RemoteSubAgent
 	kv          kvstore.Store
 	interp      *InterpreterConfig
 	noGeneral   bool
@@ -351,6 +352,14 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
 	async := newAsyncSubAgents()
+	for _, r := range cfg.remote {
+		if r.Name == "" || r.Agent == nil || async.remote[r.Name] != nil {
+			out.Close()
+			return cfg, nil, nil, fmt.Errorf("deep: remote sub-agent %q is unnamed, has no agent or is defined twice", r.Name)
+		}
+		async.remote[r.Name] = r.Agent
+		async.descs = append(async.descs, fmt.Sprintf("- %s (remote): %s", r.Name, r.Description))
+	}
 	for _, s := range cfg.async {
 		if s.Name == "" || async.agents[s.Name] != nil {
 			out.Close()
@@ -374,7 +383,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		core = append(core, subs)
 	}
 	core = append(core, prebuilt.Summarization(summaryFor(cfg.summary, m)))
-	if len(async.agents) > 0 {
+	if len(async.agents)+len(async.remote) > 0 {
 		core = append(core, async)
 	}
 	if cfg.interp != nil {

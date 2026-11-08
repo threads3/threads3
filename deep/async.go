@@ -44,7 +44,35 @@ type AsyncTask struct {
 var (
 	asyncTasks    = kernel.NewChannel[map[string]string]("async_tasks")
 	asyncNotified = kernel.NewReducedChannel("async_notified", kernel.Append[string])
+	// asyncRemote maps a task id to its remote task (RemoteAgent)
+	asyncRemote = kernel.NewChannel[map[string]string]("async_remote")
 )
+
+// RemoteAgent runs background tasks in another service (Deep Agents'
+// remote async sub-agents over Agent Protocol / A2A; a2a.RemoteAgent
+// adapts an A2A client). Statuses are the Task* constants.
+type RemoteAgent interface {
+	// Start begins a task; key is stable for one start (idempotency).
+	Start(ctx context.Context, key, text string) (taskID string, err error)
+	Status(ctx context.Context, taskID string) (status, result string, err error)
+	// Update sends new instructions; it may continue under a new task id.
+	Update(ctx context.Context, taskID, text string) (newTaskID string, err error)
+	Cancel(ctx context.Context, taskID string) error
+}
+
+// RemoteSubAgent is an async sub-agent served by a RemoteAgent.
+type RemoteSubAgent struct {
+	Name        string
+	Description string
+	Agent       RemoteAgent
+}
+
+// WithRemoteSubAgents adds async sub-agents that run in other services:
+// start / check / update / cancel / list work as for local ones, and
+// finished tasks are reported on the supervisor's next turn.
+func WithRemoteSubAgents(rs ...RemoteSubAgent) Option {
+	return func(c *config) error { c.remote = append(c.remote, rs...); return nil }
+}
 
 // job is a task running in this process.
 type job struct {
@@ -56,13 +84,14 @@ type job struct {
 
 type asyncSubAgents struct {
 	agents map[string]*agentkit.Agent
+	remote map[string]RemoteAgent
 	descs  []string
 	mu     sync.Mutex
 	jobs   map[string]*job // task id = child thread
 }
 
 func newAsyncSubAgents() *asyncSubAgents {
-	return &asyncSubAgents{agents: map[string]*agentkit.Agent{}, jobs: map[string]*job{}}
+	return &asyncSubAgents{agents: map[string]*agentkit.Agent{}, remote: map[string]RemoteAgent{}, jobs: map[string]*job{}}
 }
 
 // NameAsyncSubAgents names the async sub-agent middleware.
@@ -70,7 +99,7 @@ const NameAsyncSubAgents = "async_subagents"
 
 func (s *asyncSubAgents) Name() string { return NameAsyncSubAgents }
 func (s *asyncSubAgents) Channels() []kernel.ChannelDef {
-	return []kernel.ChannelDef{asyncTasks, asyncNotified}
+	return []kernel.ChannelDef{asyncTasks, asyncNotified, asyncRemote}
 }
 
 func (s *asyncSubAgents) SystemPrompt(kernel.State) string {
@@ -113,9 +142,19 @@ func (s *asyncSubAgents) start(ctx context.Context, agent, thread string, in age
 	}()
 }
 
-// status reports a task: live from this process, else from its thread.
-func (s *asyncSubAgents) status(ctx context.Context, id, agent string) AsyncTask {
+// status reports a task: from its remote service, live from this
+// process, else from its thread.
+func (s *asyncSubAgents) status(ctx context.Context, st kernel.State, id, agent string) AsyncTask {
 	t := AsyncTask{ID: id, Agent: agent}
+	if ra := s.remote[agent]; ra != nil {
+		rid := asyncRemote.Get(st)[id]
+		status, result, err := ra.Status(ctx, rid)
+		if err != nil {
+			status, result = TaskRunning, "" // unreachable: try again later
+		}
+		t.Status, t.Result = status, result
+		return t
+	}
 	s.mu.Lock()
 	j := s.jobs[id]
 	if j != nil {
@@ -165,9 +204,18 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 		TaskID  string `json:"task_id"`
 		Message string `json:"message" desc:"new instructions"`
 	}
-	tracked := func(ctx context.Context) map[string]string {
+	state := func(ctx context.Context) kernel.State {
 		st, _ := agentkit.ToolState(ctx)
-		return asyncTasks.Get(st)
+		return st
+	}
+	tracked := func(ctx context.Context) map[string]string { return asyncTasks.Get(state(ctx)) }
+	setRemote := func(ctx context.Context, id, rid string) {
+		m := maps.Clone(asyncRemote.Get(state(ctx)))
+		if m == nil {
+			m = map[string]string{}
+		}
+		m[id] = rid
+		agentkit.ToolWrites(ctx, asyncRemote.Set(m))
 	}
 	lookup := func(ctx context.Context, id string) (string, bool) {
 		agent, ok := tracked(ctx)[id]
@@ -177,12 +225,23 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 		tool.Typed(tool.Spec{Name: "start_async_task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true,
 			Description: "Start a background task with a sub-agent; returns its task id at once."},
 			func(ctx context.Context, c tool.Call, in startIn) (tool.Result, error) {
-				if s.agents[in.SubagentType] == nil {
-					return tool.TextResult(fmt.Sprintf("unknown subagent_type %q; available: %s", in.SubagentType, strings.Join(slices.Sorted(maps.Keys(s.agents)), ", ")), true), nil
+				ra := s.remote[in.SubagentType]
+				if s.agents[in.SubagentType] == nil && ra == nil {
+					names := append(slices.Collect(maps.Keys(s.agents)), slices.Collect(maps.Keys(s.remote))...)
+					slices.Sort(names)
+					return tool.TextResult(fmt.Sprintf("unknown subagent_type %q; available: %s", in.SubagentType, strings.Join(names, ", ")), true), nil
 				}
 				// the call id names the task: a re-run of this call finds it
 				id := c.TaskID + "/async/" + c.CallID
-				if _, err := s.agents[in.SubagentType].State(ctx, id); errors.Is(err, kernel.ErrNoThread) {
+				if ra != nil {
+					if _, ok := asyncRemote.Get(state(ctx))[id]; !ok {
+						rid, err := ra.Start(ctx, id, in.Description)
+						if err != nil {
+							return tool.TextResult("could not start the remote task: "+err.Error(), true), nil
+						}
+						setRemote(ctx, id, rid)
+					}
+				} else if _, err := s.agents[in.SubagentType].State(ctx, id); errors.Is(err, kernel.ErrNoThread) {
 					s.mu.Lock()
 					running := s.jobs[id] != nil
 					s.mu.Unlock()
@@ -204,7 +263,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 				if !ok {
 					return tool.TextResult("unknown task "+in.TaskID, true), nil
 				}
-				return tool.TextResult(taskLine(s.status(ctx, in.TaskID, agent)), false), nil
+				return tool.TextResult(taskLine(s.status(ctx, state(ctx), in.TaskID, agent)), false), nil
 			}),
 		tool.Typed(tool.Spec{Name: "update_async_task", Version: "1", Effect: tool.EffectExternalWrite,
 			Description: "Send new instructions to a background task; its current run stops and it continues with its history plus the message."},
@@ -213,13 +272,30 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 				if !ok {
 					return tool.TextResult("unknown task "+in.TaskID, true), nil
 				}
-				s.start(ctx, agent, in.TaskID, agentkit.Prompt(in.Message))
+				if ra := s.remote[agent]; ra != nil {
+					rid, err := ra.Update(ctx, asyncRemote.Get(state(ctx))[in.TaskID], in.Message)
+					if err != nil {
+						return tool.TextResult("could not update the remote task: "+err.Error(), true), nil
+					}
+					setRemote(ctx, in.TaskID, rid)
+					// a new round: report it when it finishes
+					agentkit.ToolWrites(ctx, asyncNotified.Set([]string{"-" + in.TaskID}))
+				} else {
+					s.start(ctx, agent, in.TaskID, agentkit.Prompt(in.Message))
+				}
 				return tool.TextResult("updated task "+in.TaskID+": running", false), nil
 			}),
 		tool.Typed(tool.Spec{Name: "cancel_async_task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true, Description: "Stop a background task."},
 			func(ctx context.Context, _ tool.Call, in idIn) (tool.Result, error) {
-				if _, ok := lookup(ctx, in.TaskID); !ok {
+				agent, ok := lookup(ctx, in.TaskID)
+				if !ok {
 					return tool.TextResult("unknown task "+in.TaskID, true), nil
+				}
+				if ra := s.remote[agent]; ra != nil {
+					if err := ra.Cancel(ctx, asyncRemote.Get(state(ctx))[in.TaskID]); err != nil {
+						return tool.TextResult("could not cancel the remote task: "+err.Error(), true), nil
+					}
+					return tool.TextResult("cancelled task "+in.TaskID, false), nil
 				}
 				s.mu.Lock()
 				j := s.jobs[in.TaskID]
@@ -242,12 +318,27 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 				}
 				var lines []string
 				for _, id := range slices.Sorted(maps.Keys(tasks)) {
-					t := s.status(ctx, id, tasks[id])
+					t := s.status(ctx, state(ctx), id, tasks[id])
 					lines = append(lines, fmt.Sprintf("task %s (%s): %s", t.ID, t.Agent, t.Status))
 				}
 				return tool.TextResult(strings.Join(lines, "\n"), false), nil
 			}),
 	}
+}
+
+// reported: id's last outcome was reported ("-id" after it = updated
+// since, report again).
+func reported(notified []string, id string) bool {
+	last, reset := -1, -1
+	for i, n := range notified {
+		switch n {
+		case id:
+			last = i
+		case "-" + id:
+			reset = i
+		}
+	}
+	return last >= 0 && reset < last
 }
 
 func closed() chan struct{} {
@@ -264,10 +355,10 @@ func (s *asyncSubAgents) BeforeAgent(ctx context.Context, c *agentkit.Context) e
 	var done []string
 	var lines []string
 	for _, id := range slices.Sorted(maps.Keys(tasks)) {
-		if slices.Contains(notified, id) {
+		if reported(notified, id) {
 			continue
 		}
-		t := s.status(ctx, id, tasks[id])
+		t := s.status(ctx, c.State, id, tasks[id])
 		if t.Status == TaskRunning {
 			continue
 		}
