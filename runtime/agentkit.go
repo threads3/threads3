@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -40,6 +41,12 @@ type AgentkitOptions struct {
 	// timings).
 	Notes  func(ctx context.Context, notes []MiddlewareNote)
 	Timing func(ctx context.Context, c *ModelCall)
+	// History, when set, is what ModelCall.History() returns (the host's
+	// stored active context with its seqs); HistoryEdit commits a proposed
+	// edit and returns the new context (nil = rejected; the note is on the
+	// call), or exit when the run ended (fail-closed rejection).
+	History     func(ctx context.Context) []HistoryMessage
+	HistoryEdit func(ctx context.Context, c *ModelCall) (folded []schema.Message, exit bool, err error)
 	// Resolve turns a tool a hook added to the request (unrestricted host
 	// code may grant tools) into a tool; nil = such additions are dropped.
 	Resolve func(name string) (tool.Tool, bool)
@@ -130,6 +137,9 @@ func (a *chainAdapter) AfterAgent(ctx context.Context, c *agentkit.Context) erro
 	return nil
 }
 
+// errRunEnded stops a thread whose run the host already finalized.
+var errRunEnded = errors.New("runtime: the run already ended")
+
 func emitNotes(ctx context.Context, notes []MiddlewareNote) {
 	if len(notes) > 0 {
 		kernel.Emit(ctx, map[string]any{"middleware_notes": notes})
@@ -175,8 +185,12 @@ func (a *chainAdapter) WrapModelCall(ctx context.Context, req *agentkit.ModelReq
 				}
 				return out
 			}}
-		for i, m := range msgs {
-			c.history = append(c.history, HistoryMessage{Seq: int64(i + 1), Message: m})
+		if a.opt.History != nil {
+			c.history = a.opt.History(ctx)
+		} else {
+			for i, m := range msgs {
+				c.history = append(c.history, HistoryMessage{Seq: int64(i + 1), Message: m})
+			}
 		}
 		runBeforeModel(ctx, a.mws, c, turn == 1)
 		if a.opt.Timing != nil {
@@ -185,6 +199,26 @@ func (a *chainAdapter) WrapModelCall(ctx context.Context, req *agentkit.ModelReq
 		return c
 	}
 	c := prepare()
+	if c.edit != nil && c.failed == nil && a.opt.HistoryEdit != nil {
+		folded, exit, err := a.opt.HistoryEdit(ctx, c)
+		switch {
+		case err != nil:
+			return nil, err
+		case exit:
+			notes = append(notes, c.notes...)
+			c.notes = nil
+			return nil, errRunEnded
+		case folded != nil:
+			// the host committed the fold; the thread catches up and the
+			// turn is prepared again on it
+			notes = append(notes, c.notes...)
+			msgs = folded
+			extra = append(extra, agentkit.Messages.Set(append([]schema.Message{{ID: agentkit.RemoveAll}}, folded...)), compacted.Set(1))
+			st = a.state(ctx, req.State)
+			c = prepare()
+		}
+		c.edit = nil
+	}
 	if c.edit != nil && c.failed == nil {
 		folded, err := a.applyEdit(msgs, *c.edit)
 		if err != nil {

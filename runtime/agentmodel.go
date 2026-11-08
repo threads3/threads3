@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sync"
 	"time"
 
@@ -25,6 +26,9 @@ type engineModel struct {
 	e       *Engine
 	def     agent.Definition
 	primary model.Model
+	// routed names a model a middleware routed the call to (UseModel): it
+	// leads the chain
+	routed string
 }
 
 func (m engineModel) Info() model.Info                 { return m.primary.Info() }
@@ -40,6 +44,9 @@ func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stre
 		skip string
 	}
 	names := append([]string{def.Model}, def.FallbackModels...)
+	if m.routed != "" && m.routed != def.Model {
+		names = append([]string{m.routed}, slices.DeleteFunc(names, func(n string) bool { return n == m.routed })...)
+	}
 	var cands []candidate
 	for i, n := range names {
 		cm := m.primary
@@ -130,8 +137,8 @@ func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stre
 		return nil, err
 	}
 	tm := turnMeta{model: used.Info().Provider + "/" + used.Info().Model, start: start, duration: e.now().Sub(start)}
-	if usedName != def.Model {
-		tm.fbFrom, tm.fbReason = def.Model, reason
+	if usedName != names[0] {
+		tm.fbFrom, tm.fbReason = names[0], reason
 	}
 	turnMetas.Store(ar.runID, tm)
 	return &doneStream{msg: msg}, nil
