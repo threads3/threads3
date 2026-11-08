@@ -266,6 +266,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	if cur.OwnerEpoch != e.epoch {
 		return schema.Errorf(schema.CodeStateConflict, "run %s is owned by another engine", ar.runID)
 	}
+	before := cur
 	for _, w := range c.Writes {
 		if w.Channel == outputNudged.Name() {
 			var name string
@@ -400,7 +401,39 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		}
 	}
 	cur.UpdatedAt = e.now()
-	return tx.Runs().Update(ctx, &cur, cur.Version)
+	return e.updateRunTx(ctx, tx, &cur, before)
+}
+
+// updateRunTx writes the step's changes to the run row; when a parallel
+// step committed first (version conflict) it re-reads the row and applies
+// the same deltas again (READ COMMITTED stores see the newer row).
+func (e *Engine) updateRunTx(ctx context.Context, tx store.Tx, cur *store.RunRecord, before store.RunRecord) error {
+	for try := 0; ; try++ {
+		err := tx.Runs().Update(ctx, cur, cur.Version)
+		if err == nil || schema.CodeOf(err) != schema.CodeStateConflict || try >= 5 {
+			return err
+		}
+		fresh, gerr := tx.Runs().Get(ctx, cur.Scope, cur.ID)
+		if gerr != nil {
+			return gerr
+		}
+		if fresh.OwnerEpoch != e.epoch {
+			return err
+		}
+		fresh.Turn += cur.Turn - before.Turn
+		fresh.ActiveTime += cur.ActiveTime - before.ActiveTime
+		fresh.Usage.InputTokens += cur.Usage.InputTokens - before.Usage.InputTokens
+		fresh.Usage.OutputTokens += cur.Usage.OutputTokens - before.Usage.OutputTokens
+		fresh.Usage.CacheReadTokens += cur.Usage.CacheReadTokens - before.Usage.CacheReadTokens
+		fresh.Usage.CacheWriteTokens += cur.Usage.CacheWriteTokens - before.Usage.CacheWriteTokens
+		fresh.Usage.ReasoningTokens += cur.Usage.ReasoningTokens - before.Usage.ReasoningTokens
+		fresh.Usage.Known = fresh.Usage.Known && cur.Usage.Known
+		if cur.ContextStartSeq != before.ContextStartSeq {
+			fresh.ContextStartSeq = cur.ContextStartSeq
+		}
+		fresh.UpdatedAt = cur.UpdatedAt
+		*cur = fresh
+	}
 }
 
 // recordCallTx keeps the tool_calls row of a finished call (created here,

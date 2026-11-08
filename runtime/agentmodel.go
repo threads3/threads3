@@ -268,6 +268,19 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 	if t.e.cfg.Blobs != nil {
 		res.Content = t.e.offloadBlocks(ctx, res.Content)
 	}
+	// the outcome is durable before the step commits: a step that has to
+	// run again answers from the record (toolGuard) instead of executing
+	// the call twice
+	status := store.CallSucceeded
+	if res.IsError {
+		status = store.CallFailed
+	}
+	if err := t.e.transactRetry(context.WithoutCancel(ctx), func() {}, func(tx store.Tx) error {
+		_, err := tx.Calls().SaveResult(ctx, ar.scope, c.CallID, rec.Attempt, res, status, "")
+		return err
+	}); err != nil {
+		return tool.Result{}, err
+	}
 	return *res, nil
 }
 
