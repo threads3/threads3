@@ -30,6 +30,8 @@ type AgentkitOptions struct {
 	LoadState func(ctx context.Context) *State
 	// NoToolWrap skips wrap_tool_call (the host's tool executor runs it).
 	NoToolWrap bool
+	// NoTools leaves the chain's bundled tools to the host.
+	NoTools bool
 }
 
 // Kernel channels of the adapted chain.
@@ -73,6 +75,9 @@ func (a *chainAdapter) Name() string { return "runtime_chain" }
 func (a *chainAdapter) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{mwState, mwTurn} }
 
 func (a *chainAdapter) Tools() []tool.Tool {
+	if a.opt.NoTools {
+		return nil
+	}
 	var out []tool.Tool
 	seen := map[string]bool{}
 	for _, m := range a.mws {

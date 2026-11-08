@@ -114,15 +114,32 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	if err != nil {
 		return nil, err
 	}
+	// the definition's tools plus those its middleware bundles (memory,
+	// skills, task...), all resolved per use and run through runTool
+	chain := e.middlewareFor(def)
 	var tools []tool.Tool
+	seen := map[string]bool{}
+	add := func(n string) {
+		if !seen[n] {
+			seen[n] = true
+			tools = append(tools, engineTool{e: e, def: def, name: n})
+		}
+	}
 	for _, n := range def.Tools {
-		tools = append(tools, engineTool{e: e, def: def, name: n})
+		add(n)
+	}
+	for _, m := range chain {
+		if mt, ok := Unwrap(m).(MiddlewareTools); ok {
+			for _, t := range mt.Tools() {
+				add(t.Spec().Name)
+			}
+		}
 	}
 	if def.Output != nil {
 		tools = append(tools, outputTool{def.Output})
 	}
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}, engineOutput{e: e, def: def}}
-	if chain := e.middlewareFor(def); len(chain) > 0 {
+	if len(chain) > 0 {
 		// the definition's runtime middleware (govern config, external
 		// middleware) on the engine's task-level state; wrap_tool_call runs
 		// in runTool
@@ -131,7 +148,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 			LoadState: func(ctx context.Context) *State {
 				ar, _ := kernel.ContextAs[agentRun](ctx)
 				return e.loadState(ctx, ar.scope, ar.taskID, ar.runID)
-			}, NoToolWrap: true}))
+			}, NoToolWrap: true, NoTools: true}))
 	}
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
@@ -478,6 +495,7 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		}
 	}
 	activity := e.now()
+	ctx = WithPrincipal(ctx, run.Principal) // tools act for the run's principal
 	inv := agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID, activity: &activity})
 	res, err := a.Invoke(ctx, thread, in, inv)
 	// a step whose transaction conflicted was not recorded: run it again
