@@ -10,6 +10,7 @@ import (
 	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -83,6 +84,9 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		}
 	}
 	if c.Node == "tools" && c.Call != nil && c.Result != nil {
+		if err := e.recordCallTx(ctx, tx, cur, *c.Call, *c.Result); err != nil {
+			return err
+		}
 		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolCompleted,
 			Data: eventData(toolData{CallID: c.Call.ID, Name: c.Call.Name, IsError: c.Result.IsError})})
 	}
@@ -98,6 +102,106 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	}
 	cur.UpdatedAt = e.now()
 	return tx.Runs().Update(ctx, &cur, cur.Version)
+}
+
+// recordCallTx keeps the tool_calls row of a finished call (created here,
+// or the approval row's call settled).
+func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRecord, u agentkit.ToolUse, res tool.Result) error {
+	status := store.CallSucceeded
+	if res.IsError {
+		status = store.CallFailed
+	}
+	call, err := tx.Calls().Get(ctx, run.Scope, u.ID)
+	if err == nil {
+		if call.Status == store.CallDenied {
+			return nil // the reviewer's denial stays the record
+		}
+		call.Status, call.Result, call.UpdatedAt = status, &res, e.now()
+		return tx.Calls().Update(ctx, &call)
+	}
+	if schema.CodeOf(err) != schema.CodeNotFound {
+		return err
+	}
+	rec := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, CallID: u.ID, Name: u.Name, Input: u.Input,
+		ArgsHash: hashJSON(u.Input), Status: status, Attempt: 1, Result: &res, UpdatedAt: e.now()}
+	if t, ok := e.tools.Get(u.Name); ok {
+		rec.Effect, rec.Idempotent = t.Spec().Effect, t.Spec().Idempotent
+	}
+	return tx.Calls().Insert(ctx, &rec)
+}
+
+// parkApprovalsTx turns the thread's approval interrupts into the
+// engine's pending call + approval rows (so Decide, pending lists and
+// approval TTLs work unchanged).
+func (e *Engine) parkApprovalsTx(ctx context.Context, tx store.Tx, run store.RunRecord, reqs map[string]agentkit.ApprovalRequest) error {
+	ttl := run.Definition.Policy.ApprovalTTL
+	if ttl <= 0 {
+		ttl = policy.DefaultApprovalTTL
+	}
+	for _, req := range reqs {
+		if _, err := tx.Calls().Get(ctx, run.Scope, req.CallID); err == nil {
+			continue
+		} else if schema.CodeOf(err) != schema.CodeNotFound {
+			return err
+		}
+		call := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, CallID: req.CallID, Name: req.Tool, Input: req.Args,
+			ArgsHash: hashJSON(req.Args), Status: store.CallAwaitingApproval, Attempt: 1, UpdatedAt: e.now()}
+		if t, ok := e.tools.Get(req.Tool); ok {
+			call.Effect, call.Idempotent = t.Spec().Effect, t.Spec().Idempotent
+		}
+		if err := tx.Calls().Insert(ctx, &call); err != nil {
+			return err
+		}
+		expires := e.now().Add(ttl)
+		if err := tx.Approvals().Create(ctx, &store.ApprovalRecord{Scope: run.Scope, CallID: call.CallID, RunID: run.ID,
+			ArgsHash: call.ArgsHash, Decision: store.ApprovalPending, Version: 1, ExpiresAt: &expires}); err != nil {
+			return err
+		}
+		e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Type: schema.EventToolProposed,
+			Data: eventData(toolData{CallID: call.CallID, Name: call.Name})})
+		e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Type: schema.EventApprovalRequested,
+			Data: eventData(approvalData{CallID: call.CallID, Name: call.Name, Reason: req.Description})})
+	}
+	return nil
+}
+
+// decisionsFor answers a thread's pending approvals from the settled call
+// rows (approved → approve, with the reviewer's edit; denied → reject with
+// the stored denial); ok is false while any is still undecided.
+func (e *Engine) decisionsFor(ctx context.Context, scope string, interrupts []kernel.PendingInterrupt) (agentkit.Input, bool, error) {
+	var err error
+	ok := true
+	in := agentkit.Decide(&agentkit.Result{Interrupts: interrupts}, func(req agentkit.ApprovalRequest) agentkit.Decision {
+		var call store.CallRecord
+		if rerr := e.readTx(ctx, func(tx store.Tx) (gerr error) { call, gerr = tx.Calls().Get(ctx, scope, req.CallID); return }); rerr != nil {
+			err, ok = rerr, false
+			return agentkit.Decision{}
+		}
+		switch call.Status {
+		case store.CallPrepared, store.CallSucceeded, store.CallFailed:
+			if call.Note == noteEditedByReviewer {
+				return agentkit.Decision{Type: agentkit.Edit, Args: call.Input}
+			}
+			return agentkit.Decision{Type: agentkit.Approve}
+		case store.CallDenied:
+			msg := ""
+			if call.Result != nil {
+				msg = textOfResult(*call.Result)
+			}
+			return agentkit.Decision{Type: agentkit.Reject, Message: msg}
+		}
+		ok = false
+		return agentkit.Decision{}
+	})
+	return in, ok && err == nil, err
+}
+
+func textOfResult(r tool.Result) string {
+	var b []byte
+	for _, bl := range r.Content {
+		b = append(b, bl.Text...)
+	}
+	return string(b)
 }
 
 // agentkitWorker drives a claimed agent run on its agentkit thread.
@@ -121,7 +225,17 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 	}
 	thread := scope + "/" + runID
 	in := agentkit.Continue()
-	if _, err := a.State(ctx, thread); errors.Is(err, kernel.ErrNoThread) {
+	snap, serr := a.State(ctx, thread)
+	if serr == nil && len(snap.Interrupts) > 0 {
+		var ready bool
+		if in, ready, err = e.decisionsFor(ctx, scope, snap.Interrupts); err != nil || !ready {
+			if err != nil {
+				e.failRun(scope, runID, err)
+			}
+			return
+		}
+	}
+	if errors.Is(serr, kernel.ErrNoThread) {
 		// a new thread starts from the run's active context in the tables
 		var hist []schema.Message
 		for _, mr := range msgs {
@@ -152,6 +266,9 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		}
 		cur.ActiveTime += time.Since(start)
 		if res.Interrupted() {
+			if err := e.parkApprovalsTx(ctx, tx, cur, agentkit.Requests(res)); err != nil {
+				return err
+			}
 			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitApproval, fmt.Sprintf("%d call(s) await approval", len(res.Interrupts)))
 			cur.UpdatedAt = e.now()
 			return tx.Runs().Update(ctx, &cur, cur.Version)
