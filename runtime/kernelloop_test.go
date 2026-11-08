@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 // The kernel turn loop runs a tool-calling run to the same end state, and
 // it is really the kernel graph doing it.
 func TestKernelLoopDrivesRuns(t *testing.T) {
+	skipOnAgentkitLoop(t)
 	st := testStore(t)
 	ran := 0
 	reg := regWith(t, funcTool("look", tool.EffectReadOnly, func(context.Context, tool.Call) (tool.Result, error) {
@@ -97,6 +99,7 @@ func closeBeforeCommit(t *testing.T, st store.Store, m model.Model) (runtime.Con
 // A worker that stops between the model call and its commit leaves the
 // reply in the store; the next worker commits it without a second call.
 func TestKernelLoopResumesRecordedReply(t *testing.T) {
+	skipOnAgentkitLoop(t)
 	st := testStore(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("first")}, {Message: textMsg("second")}}})
 	cfg, ref := closeBeforeCommit(t, st, m)
@@ -120,6 +123,7 @@ func TestKernelLoopResumesRecordedReply(t *testing.T) {
 // A recorded reply answers the context it was produced from: input that
 // arrived since (a steer) discards it and the turn is asked again.
 func TestKernelLoopDiscardsStaleReply(t *testing.T) {
+	skipOnAgentkitLoop(t)
 	st := testStore(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("first")}, {Message: textMsg("second")}}})
 	cfg, ref := closeBeforeCommit(t, st, m)
@@ -185,5 +189,13 @@ func TestKernelWorkflowsDriveGraphRuns(t *testing.T) {
 	})
 	if n < 3 {
 		t.Fatalf("kernel checkpoints in the store = %d", n)
+	}
+}
+
+// skipOnAgentkitLoop skips tests of the kernel turn loop's internals when
+// the suite runs on the agentkit loop.
+func skipOnAgentkitLoop(t *testing.T) {
+	if os.Getenv("THREADS3_TEST_AGENTKIT_LOOP") == "1" {
+		t.Skip("kernel turn loop internals")
 	}
 }
