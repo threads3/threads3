@@ -22,6 +22,7 @@ import (
 type Runnable struct {
 	g             *Graph
 	saver         checkpoint.Saver
+	dc            *decodeCache // decoded values of cloneable channels
 	before, after map[string]bool
 	limit         int
 	workers       int
@@ -402,7 +403,7 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		if cp, err = r.inputCheckpoint(ctx, cfg.ThreadID, base, in.writes); err != nil {
 			return nil, err
 		}
-		emit(Event{Kind: EventValues, Step: cp.Step, State: State{values: cp.Values}})
+		emit(Event{Kind: EventValues, Step: cp.Step, State: State{cache: r.dc, values: cp.Values}})
 	case base == nil:
 		return nil, ErrNoThread
 	default:
@@ -416,10 +417,10 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 
 	for steps := 0; ; steps++ {
 		if len(cp.Next) == 0 {
-			return &Result{State: State{values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step}, nil
+			return &Result{State: State{cache: r.dc, values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step}, nil
 		}
 		if steps >= r.limit {
-			return &Result{State: State{values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step}, ErrRecursionLimit
+			return &Result{State: State{cache: r.dc, values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step}, ErrRecursionLimit
 		}
 		recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
 		if err != nil {
@@ -459,7 +460,7 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		if err != nil {
 			return nil, err
 		}
-		emit(Event{Kind: EventValues, Step: next.Step, State: State{values: next.Values}})
+		emit(Event{Kind: EventValues, Step: next.Step, State: State{cache: r.dc, values: next.Values}})
 		cp = next
 		if len(cp.Next) > 0 && slices.ContainsFunc(v.ran, func(n string) bool { return r.after[n] }) {
 			rec := interruptRec{When: "after"}
@@ -640,7 +641,7 @@ func (v view) list(cp *checkpoint.Checkpoint) []PendingInterrupt {
 }
 
 func (r *Runnable) paused(cp *checkpoint.Checkpoint, v view, emit func(Event)) *Result {
-	res := &Result{State: State{values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step, Interrupts: v.list(cp)}
+	res := &Result{State: State{cache: r.dc, values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step, Interrupts: v.list(cp)}
 	emit(Event{Kind: EventInterrupt, Step: cp.Step, Interrupts: res.Interrupts})
 	return res
 }
@@ -757,7 +758,7 @@ func (r *Runnable) inputCheckpoint(ctx context.Context, thread string, base *che
 	if err != nil {
 		return nil, err
 	}
-	next, err := r.schedule(step, []ranTask{{node: START}}, State{values: vals})
+	next, err := r.schedule(step, []ranTask{{node: START}}, State{cache: r.dc, values: vals})
 	if err != nil {
 		return nil, err
 	}
@@ -782,7 +783,7 @@ func (r *Runnable) apply(vals map[string]json.RawMessage, groups [][]checkpoint.
 				return nil, fmt.Errorf("%w: channel %q written twice in one step without a reducer", ErrInvalidUpdate, w.Channel)
 			}
 			old, has := out[w.Channel]
-			nv, err := ch.reduce(old, has, w.Value)
+			nv, err := ch.reduce(r.dc, old, has, w.Value)
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrInvalidUpdate, err)
 			}
@@ -951,7 +952,7 @@ type taskAnswers struct {
 
 func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, ans taskAnswers, emit func(Event)) (*taskResult, *interruptRec, error) {
 	n := r.g.nodes[t.Node]
-	st := State{values: cp.Values}
+	st := State{cache: r.dc, values: cp.Values}
 	if len(t.Writes) > 0 {
 		st = st.With(fromCk(t.Writes)...)
 	}
@@ -1092,7 +1093,7 @@ func (r *Runnable) commit(ctx context.Context, cp *checkpoint.Checkpoint, v *vie
 	if err != nil {
 		return nil, err
 	}
-	next, err := r.schedule(cp.Step+1, ran, State{values: vals})
+	next, err := r.schedule(cp.Step+1, ran, State{cache: r.dc, values: vals})
 	if err != nil {
 		return nil, err
 	}

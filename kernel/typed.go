@@ -255,7 +255,7 @@ func (c *reflectChannel) check() error {
 	return nil
 }
 
-func (c *reflectChannel) reduce(old json.RawMessage, has bool, upd json.RawMessage) (json.RawMessage, error) {
+func (c *reflectChannel) reduce(_ *decodeCache, old json.RawMessage, has bool, upd json.RawMessage) (json.RawMessage, error) {
 	if c.mode == "" {
 		return upd, nil
 	}

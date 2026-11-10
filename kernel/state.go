@@ -64,7 +64,7 @@ func (r *Runnable) snapshot(ctx context.Context, cp *checkpoint.Checkpoint) (*Sn
 		return nil, err
 	}
 	s := &Snapshot{ThreadID: cp.ThreadID, CheckpointID: cp.ID, ParentID: cp.ParentID, Step: cp.Step, Source: cp.Source,
-		State: State{values: cp.Values}, Interrupts: viewOf(recs).list(cp), CreatedAt: cp.CreatedAt}
+		State: State{cache: r.dc, values: cp.Values}, Interrupts: viewOf(recs).list(cp), CreatedAt: cp.CreatedAt}
 	for _, t := range cp.Next {
 		s.Next = append(s.Next, t.Node)
 	}
@@ -116,7 +116,7 @@ func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, w
 			t.ID = fmt.Sprintf("%d:%s:%d", step, t.Node, i)
 			next = append(next, t)
 		}
-	} else if next, err = r.schedule(step, []ranTask{{node: asNode}}, State{values: vals}); err != nil {
+	} else if next, err = r.schedule(step, []ranTask{{node: asNode}}, State{cache: r.dc, values: vals}); err != nil {
 		return Config{}, err
 	}
 	cp := checkpoint.Checkpoint{ThreadID: cfg.ThreadID, ID: id.New("ckpt"), ParentID: base.ID, Step: step, Source: checkpoint.SourceUpdate,
