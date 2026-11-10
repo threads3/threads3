@@ -161,9 +161,20 @@ func (s *Saver) Put(ctx context.Context, cp checkpoint.Checkpoint) error {
 	})
 }
 
+// read runs a read-only fn in a read transaction when the store has one
+// (SQLite: no write lock, so reads do not queue behind writers).
+func (s *Saver) read(ctx context.Context, fn func(store.Tx) error) error {
+	if r, ok := s.st.(interface {
+		Read(ctx context.Context, fn func(store.Tx) error) error
+	}); ok {
+		return r.Read(ctx, fn)
+	}
+	return s.st.Transact(ctx, fn)
+}
+
 func (s *Saver) Get(ctx context.Context, threadID, id string) (*checkpoint.Checkpoint, error) {
 	var rec store.KernelCheckpointRecord
-	err := s.st.Transact(ctx, func(tx store.Tx) (err error) {
+	err := s.read(ctx, func(tx store.Tx) (err error) {
 		rec, err = tx.Kernel().GetCheckpoint(ctx, s.scope, threadID, id)
 		return err
 	})
@@ -179,7 +190,7 @@ func (s *Saver) Get(ctx context.Context, threadID, id string) (*checkpoint.Check
 
 func (s *Saver) List(ctx context.Context, threadID string, limit int) ([]checkpoint.Checkpoint, error) {
 	var recs []store.KernelCheckpointRecord
-	if err := s.st.Transact(ctx, func(tx store.Tx) (err error) {
+	if err := s.read(ctx, func(tx store.Tx) (err error) {
 		recs, err = tx.Kernel().ListCheckpoints(ctx, s.scope, threadID, limit)
 		return err
 	}); err != nil {
@@ -200,6 +211,15 @@ func (s *Saver) PutRecord(ctx context.Context, threadID, checkpointID string, r 
 
 // PutRecordWith stores r and runs hooks (each a Hook) in one transaction.
 func (s *Saver) PutRecordWith(ctx context.Context, threadID, checkpointID string, r checkpoint.Record, hooks []any) error {
+	return s.putStep(ctx, threadID, checkpointID, r, hooks, nil)
+}
+
+// PutStep implements checkpoint.StepCommitter.
+func (s *Saver) PutStep(ctx context.Context, threadID, checkpointID string, r checkpoint.Record, hooks []any, next checkpoint.Checkpoint) error {
+	return s.putStep(ctx, threadID, checkpointID, r, hooks, &next)
+}
+
+func (s *Saver) putStep(ctx context.Context, threadID, checkpointID string, r checkpoint.Record, hooks []any, next *checkpoint.Checkpoint) error {
 	fns := make([]Hook, len(hooks))
 	for i, h := range hooks {
 		fn, ok := h.(Hook)
@@ -207,6 +227,13 @@ func (s *Saver) PutRecordWith(ctx context.Context, threadID, checkpointID string
 			return fmt.Errorf("storesaver: OnCommit hook %T is not a func(context.Context, store.Tx) error", h)
 		}
 		fns[i] = fn
+	}
+	var body []byte
+	if next != nil {
+		var err error
+		if body, err = json.Marshal(next); err != nil {
+			return err
+		}
 	}
 	return s.st.Transact(ctx, func(tx store.Tx) error {
 		if err := s.fence(ctx, tx, threadID); err != nil {
@@ -220,13 +247,16 @@ func (s *Saver) PutRecordWith(ctx context.Context, threadID, checkpointID string
 				return err
 			}
 		}
-		return nil
+		if next == nil {
+			return nil
+		}
+		return tx.Kernel().PutCheckpoint(ctx, &store.KernelCheckpointRecord{Scope: s.scope, ThreadID: next.ThreadID, ID: next.ID, Body: body})
 	})
 }
 
 func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]checkpoint.Record, error) {
 	var recs []store.KernelRecord
-	if err := s.st.Transact(ctx, func(tx store.Tx) (err error) {
+	if err := s.read(ctx, func(tx store.Tx) (err error) {
 		recs, err = tx.Kernel().Records(ctx, s.scope, threadID, checkpointID)
 		return err
 	}); err != nil {

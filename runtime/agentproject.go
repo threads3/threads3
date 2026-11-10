@@ -351,21 +351,32 @@ func proposes(m schema.Message, callID string) bool {
 // from inside another recorded call (<call>-j<n>, js_eval code) goes to
 // nestedTurn after the nested calls already recorded.
 func (e *Engine) callPlace(ctx context.Context, tx store.Tx, run store.RunRecord, callID string) (turn, idx int, err error) {
-	// the proposing reply is in the active context
-	msgs, err := e.msgs(tx).ListFrom(ctx, run.Scope, run.ID, run.ContextStartSeq)
+	// the proposing reply is in the active context, nearly always one of
+	// its last messages (the reply, or the reply before its results): look
+	// there first, then in the whole active context
+	next, err := e.msgs(tx).NextSeq(ctx, run.Scope, run.ID)
 	if err != nil {
 		return 0, 0, err
 	}
-	for i := len(msgs) - 1; i >= 0; i-- {
-		n := 0
-		for _, b := range msgs[i].Message.Content {
-			if b.Type != schema.BlockToolUse {
-				continue
+	for _, from := range []int64{max(run.ContextStartSeq, next-4), run.ContextStartSeq} {
+		msgs, err := e.msgs(tx).ListFrom(ctx, run.Scope, run.ID, from)
+		if err != nil {
+			return 0, 0, err
+		}
+		for i := len(msgs) - 1; i >= 0; i-- {
+			n := 0
+			for _, b := range msgs[i].Message.Content {
+				if b.Type != schema.BlockToolUse {
+					continue
+				}
+				if b.ToolCallID == callID {
+					return run.Turn, n, nil
+				}
+				n++
 			}
-			if b.ToolCallID == callID {
-				return run.Turn, n, nil
-			}
-			n++
+		}
+		if from == run.ContextStartSeq {
+			break
 		}
 	}
 	if !strings.Contains(callID, "-j") {
