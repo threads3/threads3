@@ -1034,5 +1034,9 @@ func (a *Agent) State(ctx context.Context, thread string) (*kernel.Snapshot, err
 // UpdateState).
 func (a *Agent) Graph() *kernel.Runnable { return a.r }
 
+// Mermaid renders the agent's kernel graph (the middleware hook nodes
+// included) as a Mermaid flowchart; see kernel.Graph.Mermaid.
+func (a *Agent) Mermaid() string { return a.r.Mermaid() }
+
 // Name is the agent's name.
 func (a *Agent) Name() string { return a.cfg.name }
