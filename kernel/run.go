@@ -356,7 +356,12 @@ func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		return nil, err
 	}
 	defer release()
+	lctx, lazy := r.withLazy(lctx)
 	res, err := r.stream(lctx, cfg, in, fn)
+	// held steps are stored before the thread is released
+	if ferr := lazy.flush(context.WithoutCancel(lctx)); ferr != nil && err == nil {
+		err = ferr
+	}
 	return res, leaseErr(lctx, err)
 }
 
@@ -428,7 +433,7 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		}
 		var recs []checkpoint.Record
 		if !fresh {
-			if recs, err = r.saver.Records(ctx, cp.ThreadID, cp.ID); err != nil {
+			if recs, err = r.sv(ctx).Records(ctx, cp.ThreadID, cp.ID); err != nil {
 				return nil, err
 			}
 		}
@@ -437,7 +442,7 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 			if !loaded {
 				return r.paused(cp, v, emit), nil
 			}
-			if err := r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{Kind: checkpoint.KindResume, Data: json.RawMessage(`null`)}); err != nil {
+			if err := r.sv(ctx).PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{Kind: checkpoint.KindResume, Data: json.RawMessage(`null`)}); err != nil {
 				return nil, err
 			}
 		} else if v.static == nil && slices.ContainsFunc(cp.Next, func(t checkpoint.Task) bool { return !t.Deferred && r.before[t.Node] }) {
@@ -505,6 +510,9 @@ type pendingStep struct {
 	raw    json.RawMessage
 	hooks  []any
 	after  []func()
+	// noop: no writes, hooks or callbacks — the step may be held
+	// (lazySaver) until the invocation's next write
+	noop bool
 }
 
 func viewOf(recs []checkpoint.Record) view {
@@ -668,7 +676,7 @@ func (r *Runnable) putRec(ctx context.Context, cp *checkpoint.Checkpoint, taskID
 	if err != nil {
 		return err
 	}
-	return r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: taskID, Kind: kind, Data: raw})
+	return r.sv(ctx).PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: taskID, Kind: kind, Data: raw})
 }
 
 // putResult records a task result, with the task's OnCommit hooks in the
@@ -677,19 +685,18 @@ func (r *Runnable) putResult(ctx context.Context, cp *checkpoint.Checkpoint, tas
 	if len(hooks) == 0 {
 		return r.putRec(ctx, cp, taskID, checkpoint.KindResult, res)
 	}
-	c, ok := r.saver.(checkpoint.Committer)
-	if !ok {
+	if _, ok := r.saver.(checkpoint.Committer); !ok {
 		return fmt.Errorf("kernel: task %s used OnCommit but the checkpointer has no transactions", taskID)
 	}
 	raw, err := json.Marshal(res)
 	if err != nil {
 		return err
 	}
-	return c.PutRecordWith(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: taskID, Kind: checkpoint.KindResult, Data: raw}, hooks)
+	return r.sv(ctx).(checkpoint.Committer).PutRecordWith(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: taskID, Kind: checkpoint.KindResult, Data: raw}, hooks)
 }
 
 func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, in *Input) error {
-	recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
+	recs, err := r.sv(ctx).Records(ctx, cp.ThreadID, cp.ID)
 	if err != nil {
 		return err
 	}
@@ -749,7 +756,7 @@ func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, i
 			}
 			val = raw
 		}
-		if err := r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: it.TaskID, Kind: kind, Data: val}); err != nil {
+		if err := r.sv(ctx).PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: it.TaskID, Kind: kind, Data: val}); err != nil {
 			return err
 		}
 	}
@@ -1003,7 +1010,7 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 		tc := &taskCtx{info: TaskInfo{ThreadID: cp.ThreadID, CheckpointID: cp.ID, TaskID: t.ID, Node: t.Node, Step: cp.Step, Attempt: attempt},
 			resumes: ans.resumes, keyed: ans.keyed, emit: emit, reconcile: reconcile,
 			begin: func(info json.RawMessage) error {
-				return r.saver.PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindStarted, Data: info})
+				return r.sv(ctx).PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindStarted, Data: info})
 			},
 			journal: ans.journal,
 			record: func(key string, value json.RawMessage) error {
@@ -1013,7 +1020,7 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 		if err != nil && tc.began && ctx.Err() == nil {
 			// a known failure (or a pause) after BeginEffect: close the mark so
 			// the task may run again; a cancellation leaves it unknown
-			if cerr := r.saver.PutRecord(context.WithoutCancel(ctx), cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindAbandoned, Data: json.RawMessage(`null`)}); cerr != nil {
+			if cerr := r.sv(ctx).PutRecord(context.WithoutCancel(ctx), cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindAbandoned, Data: json.RawMessage(`null`)}); cerr != nil {
 				return nil, nil, cerr
 			}
 		}
@@ -1033,7 +1040,8 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 				if err != nil {
 					return nil, nil, err
 				}
-				*ps = pendingStep{taskID: t.ID, raw: raw, hooks: tc.hooks, after: tc.after}
+				*ps = pendingStep{taskID: t.ID, raw: raw, hooks: tc.hooks, after: tc.after,
+					noop: len(res.Writes) == 0 && len(tc.hooks) == 0 && len(tc.after) == 0}
 			} else {
 				// a finished task is recorded even when its step is being cancelled
 				if err := r.putResult(context.WithoutCancel(ctx), cp, t.ID, res, tc.hooks); err != nil {

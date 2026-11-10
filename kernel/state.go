@@ -59,7 +59,7 @@ func (r *Runnable) History(ctx context.Context, threadID string, limit int) ([]S
 }
 
 func (r *Runnable) snapshot(ctx context.Context, cp *checkpoint.Checkpoint) (*Snapshot, error) {
-	recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
+	recs, err := r.sv(ctx).Records(ctx, cp.ThreadID, cp.ID)
 	if err != nil {
 		return nil, err
 	}
