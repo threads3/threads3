@@ -20,6 +20,10 @@ type TaskInfo struct {
 	Step         int
 	// Attempt is 1-based (retries increment it).
 	Attempt int
+	// StepsLeft is how many supersteps the invocation may still run
+	// before ErrRecursionLimit (LangGraph's remaining_steps managed
+	// channel): a node can stop looping early instead of hitting it.
+	StepsLeft int
 }
 
 type taskCtxKey struct{}

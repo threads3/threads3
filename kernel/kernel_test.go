@@ -495,3 +495,26 @@ func TestMemoryCacheEvictsAndExpires(t *testing.T) {
 		t.Fatal("expired entry returned")
 	}
 }
+
+// TaskInfo.StepsLeft counts the supersteps left before ErrRecursionLimit.
+func TestStepsLeft(t *testing.T) {
+	var seen []int
+	g := kernel.New(count).
+		AddNode("n", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			info, _ := kernel.Info(ctx)
+			seen = append(seen, info.StepsLeft)
+			return kernel.Goto("n"), nil
+		}).
+		AddEdge(kernel.START, "n")
+	r, err := g.Compile(kernel.WithRecursionLimit(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.Invoke(context.Background(), kernel.Thread("sl"), kernel.Values())
+	if !errors.Is(err, kernel.ErrRecursionLimit) {
+		t.Fatalf("err %v", err)
+	}
+	if !slices.Equal(seen, []int{3, 2, 1}) {
+		t.Fatalf("StepsLeft %v", seen)
+	}
+}

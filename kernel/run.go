@@ -414,7 +414,7 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		fresh = true
 		emit(Event{Kind: EventValues, Step: cp.Step, State: State{cache: r.dc, values: cp.Values}})
 	case base == nil:
-		return nil, ErrNoThread
+		return nil, fmt.Errorf("thread %q: %w", cfg.ThreadID, ErrNoThread)
 	default:
 		cp, loaded = base, true
 		if in != nil {
@@ -455,7 +455,7 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		}
 		loaded = false
 
-		if err := r.runTasks(ctx, cp, &v, emit); err != nil {
+		if err := r.runTasks(ctx, cp, &v, emit, r.limit-steps); err != nil {
 			if emitErr != nil {
 				return nil, emitErr
 			}
@@ -703,7 +703,7 @@ func (r *Runnable) applyResume(ctx context.Context, cp *checkpoint.Checkpoint, i
 	v := viewOf(recs)
 	pending := v.list(cp)
 	if len(pending) == 0 {
-		return ErrNoInterrupt
+		return fmt.Errorf("thread %q: %w", cp.ThreadID, ErrNoInterrupt)
 	}
 	dynamic := 0
 	for _, it := range pending {
@@ -911,7 +911,7 @@ func (r *Runnable) finishTasks(step int, out []checkpoint.Task) []checkpoint.Tas
 // most r.workers at a time) and records each outcome as it ends. The first
 // failure cancels the step's other tasks (errgroup-style); outcomes that
 // were already recorded stay.
-func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *view, emit func(Event)) error {
+func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *view, emit func(Event), left int) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	var sem chan struct{}
@@ -933,7 +933,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 		ps = &pendingStep{}
 	}
 	for _, t := range todo {
-		answers := taskAnswers{resumes: v.resumes[t.ID], keyed: v.keyed[t.ID], reconcile: v.reconcile[t.ID], journal: v.journal[t.ID]}
+		answers := taskAnswers{resumes: v.resumes[t.ID], keyed: v.keyed[t.ID], reconcile: v.reconcile[t.ID], journal: v.journal[t.ID], left: left}
 		wg.Go(func() {
 			if sem != nil {
 				select {
@@ -976,6 +976,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 // taskAnswers is what a task's earlier attempts left it: answers to its
 // pauses (ordered and keyed), a reconcile verdict and journaled sub-steps.
 type taskAnswers struct {
+	left      int // supersteps left before ErrRecursionLimit (TaskInfo.StepsLeft)
 	resumes   []json.RawMessage
 	keyed     map[string]json.RawMessage
 	reconcile *Reconcile
@@ -1007,7 +1008,7 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 		wait = 500 * time.Millisecond
 	}
 	for attempt := 1; ; attempt++ {
-		tc := &taskCtx{info: TaskInfo{ThreadID: cp.ThreadID, CheckpointID: cp.ID, TaskID: t.ID, Node: t.Node, Step: cp.Step, Attempt: attempt},
+		tc := &taskCtx{info: TaskInfo{ThreadID: cp.ThreadID, CheckpointID: cp.ID, TaskID: t.ID, Node: t.Node, Step: cp.Step, Attempt: attempt, StepsLeft: ans.left},
 			resumes: ans.resumes, keyed: ans.keyed, emit: emit, reconcile: reconcile,
 			begin: func(info json.RawMessage) error {
 				return r.sv(ctx).PutRecord(ctx, cp.ThreadID, cp.ID, checkpoint.Record{TaskID: t.ID, Kind: checkpoint.KindStarted, Data: info})
