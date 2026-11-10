@@ -188,9 +188,30 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		stored = nil
 	}
 	if c.Node != "tools" && !c.Replaced {
-		// input may join a message of the active context (the thread's)
-		if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, cur.ContextStartSeq); err != nil {
-			return err
+		// input may join a message of the active context (the thread's).
+		// A model reply is always new (agentkit renames a reused id), and
+		// input joins the last messages: read the tail, and the whole
+		// active context only for a message the tail does not have
+		need := c.Messages
+		if c.Node == "model" && len(need) > 0 {
+			need = need[:len(need)-1]
+		}
+		if len(need) > 0 {
+			next, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
+			if err != nil {
+				return err
+			}
+			if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, max(cur.ContextStartSeq, next-4)); err != nil {
+				return err
+			}
+			missing := slices.ContainsFunc(need, func(m schema.Message) bool {
+				return !slices.ContainsFunc(stored, func(r store.MessageRecord) bool { return r.Message.ID == m.ID })
+			})
+			if missing && next-4 > cur.ContextStartSeq {
+				if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, cur.ContextStartSeq); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	for _, msg := range c.Messages {
