@@ -92,9 +92,10 @@ type ModelInfo struct {
 
 // Pricing is a model's price in USD per million tokens.
 type Pricing struct {
-	InputPerMTok     float64 `json:"input_per_mtok"`
-	OutputPerMTok    float64 `json:"output_per_mtok"`
-	CacheReadPerMTok float64 `json:"cache_read_per_mtok"`
+	InputPerMTok      float64 `json:"input_per_mtok"`
+	OutputPerMTok     float64 `json:"output_per_mtok"`
+	CacheReadPerMTok  float64 `json:"cache_read_per_mtok"`
+	CacheWritePerMTok float64 `json:"cache_write_per_mtok,omitempty"`
 }
 
 // catalogEntry is one element of the --model-catalog JSON file. Keys are
