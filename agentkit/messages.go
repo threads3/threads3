@@ -21,7 +21,72 @@ const RemoveAll = "__remove_all__"
 // replaces it in place, RemoveAll resets, and consecutive tool-result
 // messages merge into one user message (providers want every result of
 // one assistant turn together).
-var Messages = kernel.NewReducedChannel("messages", AddMessages)
+var Messages = kernel.NewReducedChannel("messages", AddMessages).
+	WithClone(cloneMessages).WithAppendTail(appendOnly)
+
+// cloneMessages copies msgs down to their blocks (and nested tool-result
+// blocks), so a reader changing a message or a block of its copy leaves
+// the shared decoded state untouched. Byte slices and maps inside blocks
+// (Input, Data, ProviderMeta) stay shared: they are never edited in place.
+func cloneMessages(msgs []schema.Message) []schema.Message {
+	if msgs == nil {
+		return nil
+	}
+	// one allocation for every block (a long thread has thousands)
+	n := 0
+	for _, m := range msgs {
+		n += countBlocks(m.Content)
+	}
+	pool := make([]schema.Block, 0, n)
+	out := make([]schema.Message, len(msgs))
+	for i, m := range msgs {
+		m.Content, pool = cloneBlocks(m.Content, pool)
+		out[i] = m
+	}
+	return out
+}
+
+func countBlocks(bs []schema.Block) int {
+	n := len(bs)
+	for _, b := range bs {
+		n += countBlocks(b.Content)
+	}
+	return n
+}
+
+// cloneBlocks copies bs into pool (capacity reserved by the caller) and
+// returns the copy (full slice expression: appending to it reallocates)
+// and the rest of the pool.
+func cloneBlocks(bs []schema.Block, pool []schema.Block) ([]schema.Block, []schema.Block) {
+	if bs == nil {
+		return nil, pool
+	}
+	start := len(pool)
+	pool = append(pool, bs...)
+	out := pool[start:len(pool):len(pool)]
+	for i := range out {
+		out[i].Content, pool = cloneBlocks(out[i].Content, pool)
+	}
+	return out, pool
+}
+
+// appendOnly reports when AddMessages(old, update) only appends update
+// (no RemoveAll, no replaced ID, no tool-result merge).
+func appendOnly(old, update []schema.Message) (res, add []schema.Message, ok bool) {
+	last := schema.Message{}
+	if n := len(old); n > 0 {
+		last = old[n-1]
+	}
+	for i, m := range update {
+		if m.ID == RemoveAll || (m.ID != "" && (slices.ContainsFunc(old, func(o schema.Message) bool { return o.ID == m.ID }) ||
+			slices.ContainsFunc(update[:i], func(o schema.Message) bool { return o.ID == m.ID }))) ||
+			(onlyToolResults(m) && onlyToolResults(last)) {
+			return nil, nil, false
+		}
+		last = m
+	}
+	return append(slices.Clip(old), update...), update, true
+}
 
 // AddMessages is the Messages reducer.
 func AddMessages(old, update []schema.Message) []schema.Message {

@@ -252,7 +252,7 @@ func (g *Graph) Compile(opts ...CompileOption) (*Runnable, error) {
 			}
 		}
 	}
-	r := &Runnable{g: g, limit: 25}
+	r := &Runnable{g: g, limit: 25, dc: newDecodeCache()}
 	for _, o := range opts {
 		o(r)
 	}

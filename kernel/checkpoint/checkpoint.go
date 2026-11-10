@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 )
@@ -231,9 +232,34 @@ func (m *Memory) DeleteCheckpoints(_ context.Context, threadID string, ids []str
 	return nil
 }
 
+// clone copies cp so the caller and the store share nothing (a
+// structural copy: a JSON round trip of every value was the costliest part
+// of a long in-memory thread).
 func clone(cp Checkpoint) Checkpoint {
-	b, _ := json.Marshal(cp)
-	var out Checkpoint
-	_ = json.Unmarshal(b, &out)
+	out := cp
+	out.Values = cloneRaw(cp.Values)
+	out.Appended = cloneRaw(cp.Appended)
+	out.Same = slices.Clone(cp.Same)
+	if cp.Next != nil {
+		out.Next = make([]Task, len(cp.Next))
+		for i, t := range cp.Next {
+			t.Writes = slices.Clone(t.Writes)
+			for j := range t.Writes {
+				t.Writes[j].Value = slices.Clone(t.Writes[j].Value)
+			}
+			out.Next[i] = t
+		}
+	}
+	return out
+}
+
+func cloneRaw(m map[string]json.RawMessage) map[string]json.RawMessage {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]json.RawMessage, len(m))
+	for k, v := range m {
+		out[k] = slices.Clone(v)
+	}
 	return out
 }

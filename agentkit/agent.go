@@ -403,7 +403,7 @@ func (a *Agent) route(s kernel.State) []kernel.Send {
 
 func (a *Agent) toolSends(s kernel.State) []kernel.Send {
 	var out []kernel.Send
-	pending := PendingToolUses(Messages.Get(s))
+	pending := PendingToolUses(Messages.Shared(s)) // read-only scan
 	if a.cfg.batch != nil && len(pending) > 0 {
 		pending = pending[:max(1, min(len(pending), a.cfg.batch(pending)))]
 	}
@@ -542,7 +542,8 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 	// a reply is a new message: a provider reusing an id (fixed-id
 	// gateways, proxies) must not make it replace a stored one (Messages
 	// replaces by id) — the earlier reply and its tool calls would vanish
-	if slices.ContainsFunc(append(Messages.Get(s), before...), func(m schema.Message) bool { return m.ID == msg.ID }) {
+	taken := func(m schema.Message) bool { return m.ID == msg.ID }
+	if slices.ContainsFunc(Messages.Shared(s), taken) || slices.ContainsFunc(before, taken) {
 		msg.ID = id.New("msg")
 	}
 	// a wrapper's writes describe the context the reply was produced from
