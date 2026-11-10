@@ -189,7 +189,7 @@ func (e *Engine) listenLoop(n store.Notifier, listening *atomic.Bool) {
 				sc, watched := e.subScope[c.RunID]
 				e.subsMu.Unlock()
 				if watched && sc == c.Scope {
-					e.publishRunEvents(c.Scope, c.RunID)
+					e.notifyPublish(c.Scope, c.RunID)
 				}
 				e.workMu.Lock()
 				wsc, working := e.workScope[c.RunID]
@@ -248,4 +248,45 @@ func (e *Engine) recoverDead(lv store.Liveness) {
 		e.log.Info("recovered runs of dead engines", "runs", len(runs), "epochs", dead)
 		e.notify()
 	}
+}
+
+// pubPending coalesces notify-triggered publishes of one run.
+type pubPending struct {
+	queued, running atomic.Bool
+}
+
+// notifyPublish fans out the run's new persisted events for a change
+// notification. A run's every committed write notifies, so bursts
+// coalesce: while a read is queued or in flight, more notifications only
+// set the flag and the running publish rereads once.
+func (e *Engine) notifyPublish(scope, runID string) {
+	e.pubMu.Lock()
+	p := e.pubPend[runID]
+	if p == nil {
+		p = &pubPending{}
+		e.pubPend[runID] = p
+	}
+	p.queued.Store(true)
+	if p.running.Load() {
+		e.pubMu.Unlock()
+		return // the running publish re-reads
+	}
+	p.running.Store(true)
+	e.pubMu.Unlock()
+	go func() {
+		for {
+			for p.queued.Swap(false) {
+				e.publishRunEvents(scope, runID)
+			}
+			e.pubMu.Lock()
+			if p.queued.Load() {
+				e.pubMu.Unlock()
+				continue
+			}
+			delete(e.pubPend, runID)
+			p.running.Store(false)
+			e.pubMu.Unlock()
+			return
+		}
+	}()
 }

@@ -54,6 +54,10 @@ type Engine struct {
 	subsMu sync.Mutex
 	subs   map[string][]*subscription // runID -> watchers
 	pubSeq map[string]int64           // runID -> highest persisted seq fanned out
+	// pubPend: runID -> a notify-triggered publish queued or running
+	// (LISTEN/NOTIFY fires per run change; bursts merge into one read)
+	pubMu   sync.Mutex
+	pubPend map[string]*pubPending
 	// subScope: runID -> scope of its watchers (multi-instance: watched runs
 	// executing on other engines are polled for new events)
 	subScope map[string]string
@@ -118,6 +122,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		wake:       make(chan struct{}, 1),
 		subs:       map[string][]*subscription{},
 		pubSeq:     map[string]int64{},
+		pubPend:    map[string]*pubPending{},
 		workCtx:    map[string]*workReg{},
 		usageNoted: map[string]bool{},
 	}
@@ -640,7 +645,11 @@ func (e *Engine) publishEvent(ev *schema.Event) {
 func (e *Engine) publishRunEvents(scope, runID string) {
 	e.subsMu.Lock()
 	after := e.pubSeq[runID]
+	hasSubs := len(e.subs[runID]) > 0
 	e.subsMu.Unlock()
+	if !hasSubs {
+		return // nobody here fans this run out (a later subscriber replays the backlog itself)
+	}
 	evs, err := e.store.ReadEvents(e.ctx, store.EventQuery{Scope: scope, RunID: runID, AfterSeq: after})
 	if err != nil {
 		return
