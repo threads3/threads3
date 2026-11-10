@@ -171,7 +171,12 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	var stored []store.MessageRecord
 	if c.Node == "tools" && c.Call != nil {
 		// results of one reply's calls share the user message after it
-		if stored, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); err != nil {
+		// (only the last two messages matter)
+		next, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
+		if err != nil {
+			return err
+		}
+		if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, next-2); err != nil {
 			return err
 		}
 		if n := len(stored); n >= 2 && onlyResults(stored[n-1].Message) && proposes(stored[n-2].Message, c.Call.ID) && len(c.Messages) == 1 {
@@ -183,7 +188,8 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		stored = nil
 	}
 	if c.Node != "tools" && !c.Replaced {
-		if stored, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); err != nil {
+		// input may join a message of the active context (the thread's)
+		if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, cur.ContextStartSeq); err != nil {
 			return err
 		}
 	}
@@ -345,7 +351,8 @@ func proposes(m schema.Message, callID string) bool {
 // from inside another recorded call (<call>-j<n>, js_eval code) goes to
 // nestedTurn after the nested calls already recorded.
 func (e *Engine) callPlace(ctx context.Context, tx store.Tx, run store.RunRecord, callID string) (turn, idx int, err error) {
-	msgs, err := e.msgs(tx).List(ctx, run.Scope, run.ID)
+	// the proposing reply is in the active context
+	msgs, err := e.msgs(tx).ListFrom(ctx, run.Scope, run.ID, run.ContextStartSeq)
 	if err != nil {
 		return 0, 0, err
 	}

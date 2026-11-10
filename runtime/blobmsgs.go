@@ -39,7 +39,11 @@ func (o offloadMsgs) AppendBlocks(ctx context.Context, scope, runID string, seq 
 }
 
 func (o offloadMsgs) List(ctx context.Context, scope, runID string) ([]store.MessageRecord, error) {
-	ms, err := o.MessageTx.List(ctx, scope, runID)
+	return o.ListFrom(ctx, scope, runID, 0)
+}
+
+func (o offloadMsgs) ListFrom(ctx context.Context, scope, runID string, from int64) ([]store.MessageRecord, error) {
+	ms, err := o.MessageTx.ListFrom(ctx, scope, runID, from)
 	for i := range ms {
 		ms[i].Message.Content = o.e.restoreBlocks(ms[i].Message.Content)
 	}

@@ -176,6 +176,19 @@ func testCRUD(t *testing.T, s store.Store) {
 		if err != nil || seq != 2 {
 			t.Fatalf("NextSeq = %d", seq)
 		}
+		for _, s := range []int64{2, 3} {
+			if err := txx.Messages().Append(ctx, &store.MessageRecord{RunID: "r1", Seq: s, Message: schema.Message{ID: fmt.Sprint("m", s), Role: schema.RoleUser,
+				Content: []schema.Block{{Type: schema.BlockText, Text: fmt.Sprint("t", s)}}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tail, err := txx.Messages().ListFrom(ctx, "s", "r1", 2)
+		if err != nil || len(tail) != 2 || tail[0].Seq != 2 || tail[1].Message.Content[0].Text != "t3" {
+			t.Fatalf("ListFrom: %v %+v", err, tail)
+		}
+		if none, err := txx.Messages().ListFrom(ctx, "s", "r1", 9); err != nil || len(none) != 0 {
+			t.Fatalf("ListFrom past the end: %v %+v", err, none)
+		}
 		return nil
 	})
 	// not found
