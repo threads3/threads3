@@ -398,11 +398,15 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 	}
 	var cp *checkpoint.Checkpoint
 	loaded := false
+	// fresh: cp was written by this invocation just now, so it has no
+	// records yet (the thread is ours: lock held) — no need to read them
+	fresh := false
 	switch {
 	case in != nil && in.resume == nil && in.resumeEach == nil:
 		if cp, err = r.inputCheckpoint(ctx, cfg.ThreadID, base, in.writes); err != nil {
 			return nil, err
 		}
+		fresh = true
 		emit(Event{Kind: EventValues, Step: cp.Step, State: State{cache: r.dc, values: cp.Values}})
 	case base == nil:
 		return nil, ErrNoThread
@@ -422,9 +426,11 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		if steps >= r.limit {
 			return &Result{State: State{cache: r.dc, values: cp.Values}, CheckpointID: cp.ID, Step: cp.Step}, ErrRecursionLimit
 		}
-		recs, err := r.saver.Records(ctx, cp.ThreadID, cp.ID)
-		if err != nil {
-			return nil, err
+		var recs []checkpoint.Record
+		if !fresh {
+			if recs, err = r.saver.Records(ctx, cp.ThreadID, cp.ID); err != nil {
+				return nil, err
+			}
 		}
 		v := viewOf(recs)
 		if v.static != nil && !v.staticResumed {
@@ -461,7 +467,7 @@ func (r *Runnable) stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 			return nil, err
 		}
 		emit(Event{Kind: EventValues, Step: next.Step, State: State{cache: r.dc, values: next.Values}})
-		cp = next
+		cp, fresh = next, true
 		if len(cp.Next) > 0 && slices.ContainsFunc(v.ran, func(n string) bool { return r.after[n] }) {
 			rec := interruptRec{When: "after"}
 			if err := r.putRec(ctx, cp, "", checkpoint.KindInterrupt, rec); err != nil {
@@ -488,6 +494,17 @@ type view struct {
 	reconcile map[string]*Reconcile
 	// journal: sub-step results per task (Journal)
 	journal map[string]map[string]json.RawMessage
+	// step: the result of a step's only task, not stored yet — commit
+	// stores it with the next checkpoint (checkpoint.StepCommitter)
+	step *pendingStep
+}
+
+// pendingStep is a finished task whose result record waits for commit.
+type pendingStep struct {
+	taskID string
+	raw    json.RawMessage
+	hooks  []any
+	after  []func()
 }
 
 func viewOf(recs []checkpoint.Record) view {
@@ -903,6 +920,11 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 			todo = append(todo, t)
 		}
 	}
+	// a step's only task: its result is stored with the next checkpoint
+	var ps *pendingStep
+	if _, ok := r.saver.(checkpoint.StepCommitter); ok && len(todo) == 1 && len(cp.Next) == 1 {
+		ps = &pendingStep{}
+	}
 	for _, t := range todo {
 		answers := taskAnswers{resumes: v.resumes[t.ID], keyed: v.keyed[t.ID], reconcile: v.reconcile[t.ID], journal: v.journal[t.ID]}
 		wg.Go(func() {
@@ -917,7 +939,7 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 			if rc, _ := ctx.Value(runCtxKey{}).(*runCtx); rc != nil && rc.debug {
 				emit(Event{Kind: EventTask, Step: cp.Step, Node: t.Node, TaskID: t.ID})
 			}
-			res, ir, err := r.runTask(ctx, cp, t, answers, emit)
+			res, ir, err := r.runTask(ctx, cp, t, answers, emit, ps)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -935,6 +957,9 @@ func (r *Runnable) runTasks(ctx context.Context, cp *checkpoint.Checkpoint, v *v
 		})
 	}
 	wg.Wait()
+	if ps != nil && ps.taskID != "" {
+		v.step = ps
+	}
 	if firstErr == nil && context.Cause(ctx) != nil {
 		return context.Cause(ctx) // the run was cancelled while tasks waited for a slot
 	}
@@ -950,7 +975,7 @@ type taskAnswers struct {
 	journal   map[string]json.RawMessage
 }
 
-func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, ans taskAnswers, emit func(Event)) (*taskResult, *interruptRec, error) {
+func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t checkpoint.Task, ans taskAnswers, emit func(Event), ps *pendingStep) (*taskResult, *interruptRec, error) {
 	n := r.g.nodes[t.Node]
 	st := State{cache: r.dc, values: cp.Values}
 	if len(t.Writes) > 0 {
@@ -1002,12 +1027,21 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 			if err != nil {
 				return nil, nil, &NodeError{Node: t.Node, Err: err}
 			}
-			// a finished task is recorded even when its step is being cancelled
-			if err := r.putResult(context.WithoutCancel(ctx), cp, t.ID, res, tc.hooks); err != nil {
-				return nil, nil, err
-			}
-			for _, fn := range tc.after {
-				fn()
+			if ps != nil {
+				// recorded by commit, with the next checkpoint
+				raw, err := json.Marshal(res)
+				if err != nil {
+					return nil, nil, err
+				}
+				*ps = pendingStep{taskID: t.ID, raw: raw, hooks: tc.hooks, after: tc.after}
+			} else {
+				// a finished task is recorded even when its step is being cancelled
+				if err := r.putResult(context.WithoutCancel(ctx), cp, t.ID, res, tc.hooks); err != nil {
+					return nil, nil, err
+				}
+				for _, fn := range tc.after {
+					fn()
+				}
 			}
 			// results with OnCommit hooks or interrupt answers are never cached
 			// (their domain writes and human input belong to this task)
@@ -1108,5 +1142,15 @@ func (r *Runnable) commit(ctx context.Context, cp *checkpoint.Checkpoint, v *vie
 		next = r.finishTasks(cp.Step+1, next)
 	}
 	n := &checkpoint.Checkpoint{ThreadID: cp.ThreadID, ID: id.New("ckpt"), ParentID: cp.ID, Step: cp.Step + 1, Source: checkpoint.SourceLoop, Values: vals, Next: next, CreatedAt: time.Now().UTC()}
+	if ps := v.step; ps != nil {
+		v.step = nil
+		if err := r.putCheckpointWith(context.WithoutCancel(ctx), n, cp, ps); err != nil {
+			return nil, err
+		}
+		for _, fn := range ps.after {
+			fn()
+		}
+		return n, nil
+	}
 	return n, r.putCheckpoint(ctx, n, cp)
 }

@@ -2,6 +2,7 @@ package storesaver_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"sync/atomic"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/store"
 )
@@ -177,5 +179,34 @@ func TestRenewalNoticesTakeover(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("takeover not noticed")
+	}
+}
+
+// PutStep stores a result record and the next checkpoint together: a
+// failing OnCommit hook leaves neither.
+func TestPutStepIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	s := storesaver.New(openStore(t), "s", storesaver.WithoutLeases())
+	if err := s.Put(ctx, checkpoint.Checkpoint{ThreadID: "t", ID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	rec := checkpoint.Record{TaskID: "1:n:0", Kind: checkpoint.KindResult, Data: json.RawMessage(`{}`)}
+	fail := storesaver.Hook(func(context.Context, store.Tx) error { return errors.New("projection failed") })
+	if err := s.PutStep(ctx, "t", "c1", rec, []any{fail}, checkpoint.Checkpoint{ThreadID: "t", ID: "c2", ParentID: "c1"}); err == nil {
+		t.Fatal("a failing hook was ignored")
+	}
+	if recs, _ := s.Records(ctx, "t", "c1"); len(recs) != 0 {
+		t.Fatalf("record kept after a failed step: %+v", recs)
+	}
+	if cp, _ := s.Get(ctx, "t", ""); cp == nil || cp.ID != "c1" {
+		t.Fatalf("next checkpoint kept after a failed step: %+v", cp)
+	}
+	if err := s.PutStep(ctx, "t", "c1", rec, nil, checkpoint.Checkpoint{ThreadID: "t", ID: "c2", ParentID: "c1"}); err != nil {
+		t.Fatal(err)
+	}
+	recs, _ := s.Records(ctx, "t", "c1")
+	cp, _ := s.Get(ctx, "t", "")
+	if len(recs) != 1 || cp == nil || cp.ID != "c2" {
+		t.Fatalf("records %+v latest %+v", recs, cp)
 	}
 }

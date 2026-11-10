@@ -78,6 +78,12 @@ func (c *fullCache) put(thread, id string, e fullEntry) {
 // putCheckpoint stores cp (full values) as a delta against base (the full
 // checkpoint it follows; nil or another thread = stored in full).
 func (r *Runnable) putCheckpoint(ctx context.Context, cp *checkpoint.Checkpoint, base *checkpoint.Checkpoint) error {
+	return r.putCheckpointWith(ctx, cp, base, nil)
+}
+
+// putCheckpointWith stores cp; with ps, in one transaction with the
+// result record of base's only task (checkpoint.StepCommitter).
+func (r *Runnable) putCheckpointWith(ctx context.Context, cp *checkpoint.Checkpoint, base *checkpoint.Checkpoint, ps *pendingStep) error {
 	stored := *cp
 	stored.Base, stored.Depth, stored.Same, stored.Appended = "", 0, nil, nil
 	if base != nil && base.ID != "" && base.ThreadID == cp.ThreadID {
@@ -90,7 +96,14 @@ func (r *Runnable) putCheckpoint(ctx context.Context, cp *checkpoint.Checkpoint,
 			stored.Base, stored.Depth = base.ID, depth+1
 		}
 	}
-	if err := r.saver.Put(ctx, stored); err != nil {
+	var err error
+	if ps != nil {
+		rec := checkpoint.Record{TaskID: ps.taskID, Kind: checkpoint.KindResult, Data: ps.raw}
+		err = r.saver.(checkpoint.StepCommitter).PutStep(ctx, base.ThreadID, base.ID, rec, ps.hooks, stored)
+	} else {
+		err = r.saver.Put(ctx, stored)
+	}
+	if err != nil {
 		return err
 	}
 	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: cp.Values, depth: stored.Depth})
