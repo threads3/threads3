@@ -130,6 +130,20 @@ func Run(t *testing.T, open func(t *testing.T, index *kvstore.Index) kvstore.Sto
 		if err != nil || !slices.Equal(keys(got), []string{"1"}) || got[0].Score != 1 {
 			t.Fatalf("keyword: %+v %v", got, err)
 		}
+		// case, LIKE metacharacters and CJK agree with the in-process ranking
+		_ = st.Put(ctx, []string{"u"}, "3", map[string]any{"text": "Ships 100% PIZZA_BOX 披萨"})
+		if got, _ = st.Search(ctx, kvstore.Query{Prefix: []string{"u"}, Query: "pizza_box"}); !slices.Equal(keys(got), []string{"3"}) {
+			t.Fatalf("underscore / case: %v", keys(got))
+		}
+		if got, _ = st.Search(ctx, kvstore.Query{Prefix: []string{"u"}, Query: "100%"}); !slices.Equal(keys(got), []string{"3"}) {
+			t.Fatalf("percent: %v", keys(got))
+		}
+		if got, _ = st.Search(ctx, kvstore.Query{Prefix: []string{"u"}, Query: "披萨"}); !slices.Equal(keys(got), []string{"3"}) {
+			t.Fatalf("cjk: %v", keys(got))
+		}
+		if got, _ = st.Search(ctx, kvstore.Query{Prefix: []string{"u"}, Query: "p_zza"}); len(got) != 0 {
+			t.Fatalf("_ must not be a wildcard: %v", keys(got))
+		}
 	})
 	t.Run("SemanticSearch", func(t *testing.T) {
 		emb := &Embedder{}

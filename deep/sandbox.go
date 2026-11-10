@@ -145,6 +145,24 @@ func (s *Sandboxes) List(ctx context.Context, dir string, recursive bool) ([]Fil
 	return sb.List(ctx, dir, recursive)
 }
 
+// Grep searches in the sandbox when it can (one command, not a read per
+// file); secrets in matched lines are masked like command output.
+func (s *Sandboxes) Grep(ctx context.Context, q GrepQuery) ([]GrepMatch, error) {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return nil, err
+	}
+	g, ok := sb.(Grepper)
+	if !ok {
+		return nil, ErrUnsupported
+	}
+	ms, err := g.Grep(ctx, q)
+	for i := range ms {
+		ms[i].Text = maskSecrets(s.cfg.Secrets, ms[i].Text)
+	}
+	return ms, err
+}
+
 // Execute runs command with the secrets in its environment; their values
 // are masked in the output.
 func (s *Sandboxes) Execute(ctx context.Context, command string, timeout time.Duration) (ExecResult, error) {

@@ -3,6 +3,8 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/threads3/framework/internal/kernelsql"
@@ -103,6 +105,28 @@ func (t kernelTx) DeleteThread(ctx context.Context, scope, threadID string) erro
 	return err
 }
 
+func (t kernelTx) DeleteThreadTree(ctx context.Context, scope, threadID string) error {
+	n := len([]rune(threadID)) + 1
+	for _, table := range []string{"kernel_records", "kernel_checkpoints", "kernel_leases"} {
+		if _, err := t.q.Exec(ctx, `DELETE FROM `+table+` WHERE scope=$1 AND (thread_id=$2 OR substr(thread_id, 1, $3)=$4)`,
+			scope, threadID, n, threadID+"/"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t kernelTx) DeleteCheckpoints(ctx context.Context, scope, threadID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := t.q.Exec(ctx, `DELETE FROM kernel_records WHERE scope=$1 AND thread_id=$2 AND checkpoint_id = ANY($3)`, scope, threadID, ids); err != nil {
+		return err
+	}
+	_, err := t.q.Exec(ctx, `DELETE FROM kernel_checkpoints WHERE scope=$1 AND thread_id=$2 AND id = ANY($3)`, scope, threadID, ids)
+	return err
+}
+
 func (t kernelTx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
 	tag, err := t.q.Exec(ctx,
 		`INSERT INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES ($1,$2,$3,$4)
@@ -128,6 +152,17 @@ func (t kernelTx) ReleaseLease(ctx context.Context, scope, threadID, owner strin
 }
 
 func (t kernelTx) KVPut(ctx context.Context, r *store.KVRecord) error {
+	if t.vec {
+		var emb any // the JSON vector doubles as pgvector text; anything else = no embedding
+		if v := strings.TrimSpace(string(r.Vector)); strings.HasPrefix(v, "[") && v != "[]" {
+			emb = v
+		}
+		_, err := t.q.Exec(ctx,
+			`INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms, embedding) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::vector)
+			 ON CONFLICT (scope, namespace, item_key) DO UPDATE SET value=EXCLUDED.value, index_text=EXCLUDED.index_text, vector=EXCLUDED.vector, updated_ms=EXCLUDED.updated_ms, embedding=EXCLUDED.embedding`,
+			r.Scope, r.Namespace, r.Key, string(r.Value), r.IndexText, string(r.Vector), r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli(), emb)
+		return err
+	}
 	_, err := t.q.Exec(ctx,
 		`INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		 ON CONFLICT (scope, namespace, item_key) DO UPDATE SET value=EXCLUDED.value, index_text=EXCLUDED.index_text, vector=EXCLUDED.vector, updated_ms=EXCLUDED.updated_ms`,
@@ -152,12 +187,8 @@ func (t kernelTx) KVDelete(ctx context.Context, scope, namespace, key string) er
 	return err
 }
 
-func (t kernelTx) KVList(ctx context.Context, scope, prefix string) ([]store.KVRecord, error) {
-	q, args := `SELECT `+kvCols+` FROM kernel_store WHERE scope=$1`, []any{scope}
-	if prefix != "" {
-		q += ` AND (namespace=$2 OR substr(namespace, 1, $3)=$4)`
-		args = append(args, prefix, len([]rune(prefix))+1, prefix+"/")
-	}
+func (t kernelTx) KVList(ctx context.Context, scope, prefix string, lq store.KVListQuery) ([]store.KVRecord, error) {
+	q, args := kernelsql.KVListSQL(scope, prefix, lq, func(n int) string { return "$" + strconv.Itoa(n) }, t.vec)
 	rows, err := t.q.Query(ctx, q, args...)
 	if err != nil {
 		return nil, err

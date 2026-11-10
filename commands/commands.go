@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/threads3/framework/internal/frontmatter"
 )
 
 // Command is one named template.
@@ -110,66 +112,18 @@ func collect(root, dir, scope string, res *Result, out []Command) []Command {
 			res.Warnings = append(res.Warnings, fmt.Sprintf("跳过非法命令名 %s", rel))
 			continue
 		}
-		body, err := os.ReadFile(p)
+		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		cmd := Command{Name: strings.Join(parts, ":"), Scope: scope, Path: p}
-		txt := string(body)
-		if fm := frontmatter(txt); fm != "" {
-			cmd.Description = fmField(fm, "description")
-			cmd.ArgumentHint = fmField(fm, "argument-hint")
-		}
-		cmd.Body = stripFrontmatter(txt)
+		fm, body := frontmatter.Split(string(data))
+		cmd.Description = frontmatter.Field(fm, "description")
+		cmd.ArgumentHint = frontmatter.Field(fm, "argument-hint")
+		cmd.Body = strings.TrimLeft(body, "\r\n")
 		out = append(out, cmd)
 	}
 	return out
-}
-
-// frontmatter returns the text between the first two "---" lines, or "".
-func frontmatter(body string) string {
-	if !strings.HasPrefix(body, "---") {
-		return ""
-	}
-	rest := body[3:]
-	if strings.HasPrefix(rest, "\r\n") {
-		rest = rest[2:]
-	} else if strings.HasPrefix(rest, "\n") {
-		rest = rest[1:]
-	} else {
-		return ""
-	}
-	idx := strings.Index(rest, "\n---")
-	if idx < 0 {
-		return ""
-	}
-	return rest[:idx]
-}
-
-func stripFrontmatter(body string) string {
-	fm := frontmatter(body)
-	if fm == "" {
-		return body
-	}
-	// locate the second "---" delimiter: body = "---\n" + fm + "\n---" + rest
-	idx := strings.Index(body[3:], "\n---") + 3
-	end := idx + 4 // past "\n---"
-	if end < len(body) && body[end] == '\r' {
-		end++
-	}
-	if end < len(body) && body[end] == '\n' {
-		end++
-	}
-	return strings.TrimLeft(body[end:], "\r\n")
-}
-
-func fmField(fm, key string) string {
-	for _, line := range strings.Split(fm, "\n") {
-		if strings.HasPrefix(line, key+":") {
-			return strings.TrimSpace(strings.TrimPrefix(line, key+":"))
-		}
-	}
-	return ""
 }
 
 // Expand renders the command's body for args: $ARGUMENTS → the whole

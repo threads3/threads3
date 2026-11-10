@@ -36,7 +36,7 @@ var nonRetryable = map[schema.Code]bool{
 // execNodeWithPolicy runs one node with its effective retry policy and
 // per-attempt timeout (n must already be graph.Effective). A tool node's
 // retry dispatches a fresh call, an agent node's spawns a fresh child run.
-func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
+func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	attempts := 1
 	if n.Kind.Retryable() {
 		attempts = n.Retry.Attempts()
@@ -66,7 +66,7 @@ func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, ru
 			actx, cancel = context.WithTimeout(ctx, timeout)
 		}
 		actx = context.WithValue(actx, graphAttemptKey{}, attempt)
-		oc = e.execNestedNode(actx, scope, runID, run, g, n, state, step, depth)
+		oc = e.execLeafNode(actx, scope, runID, run, g, n, state, step)
 		timedOut := timeout > 0 && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		cancel()
 		if timedOut && oc.park != store.WaitApproval && oc.park != store.WaitInput && oc.park != store.WaitChild {
@@ -101,22 +101,4 @@ func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, ru
 		case <-time.After(delay):
 		}
 	}
-}
-
-// errorValue is what an OnError route writes into its state key.
-func errorValue(node string, err *store.ErrorInfo) json.RawMessage {
-	b, _ := json.Marshal(map[string]string{"node": node, "code": string(err.Code), "message": err.Message})
-	return b
-}
-
-// routeError applies a failed node's OnError route to state and returns
-// the next node ("" = END).
-func routeError(r *graph.ErrorRoute, node string, err *store.ErrorInfo, state map[string]json.RawMessage) string {
-	if r.Key != "" {
-		state[r.Key] = errorValue(node, err)
-	}
-	if r.To == graph.END {
-		return ""
-	}
-	return r.To
 }

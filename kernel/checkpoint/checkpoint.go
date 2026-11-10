@@ -23,6 +23,9 @@ type Task struct {
 	ID     string  `json:"id"`
 	Node   string  `json:"node"`
 	Writes []Write `json:"writes,omitempty"`
+	// Deferred: a deferred node's task held back while other tasks are
+	// pending (it does not run in this step; it carries to the next).
+	Deferred bool `json:"deferred,omitempty"`
 }
 
 // Sources of a checkpoint.
@@ -43,6 +46,15 @@ type Checkpoint struct {
 	Values    map[string]json.RawMessage `json:"values"`
 	Next      []Task                     `json:"next,omitempty"`
 	CreatedAt time.Time                  `json:"created_at"`
+	// Delta encoding (written by the kernel, stored as is by savers):
+	// with Base set, Values holds only the channels that changed since
+	// checkpoint Base, Same names the unchanged ones and Appended the
+	// list channels that only grew (the JSON array of the new items).
+	// Depth counts the hops to a full checkpoint.
+	Base     string                     `json:"base,omitempty"`
+	Depth    int                        `json:"depth,omitempty"`
+	Same     []string                   `json:"same,omitempty"`
+	Appended map[string]json.RawMessage `json:"appended,omitempty"`
 }
 
 // Record kinds.
@@ -54,6 +66,9 @@ const (
 	KindInterrupt = "interrupt"
 	// KindResume is a resume value for an interrupted task.
 	KindResume = "resume"
+	// KindResumeKeyed is the answer to a keyed pause (kernel.InterruptFor):
+	// {key, value}.
+	KindResumeKeyed = "resume_keyed"
 	// KindStarted marks a task entering a non-idempotent side effect
 	// (kernel.BeginEffect); without a later result or KindAbandoned the
 	// outcome is unknown.
@@ -90,6 +105,13 @@ type Saver interface {
 	Records(ctx context.Context, threadID, checkpointID string) ([]Record, error)
 	// DeleteThread removes a thread's checkpoints and records.
 	DeleteThread(ctx context.Context, threadID string) error
+}
+
+// Pruner is an optional Saver capability: it deletes some of a thread's
+// checkpoints with their records (kernel Runnable.Prune keeps the ones
+// later checkpoints are encoded against).
+type Pruner interface {
+	DeleteCheckpoints(ctx context.Context, threadID string, ids []string) error
 }
 
 // Committer is an optional Saver capability: it stores a record and runs
@@ -187,6 +209,25 @@ func (m *Memory) DeleteThread(_ context.Context, threadID string) error {
 		delete(m.records, threadID+"\x00"+cp.ID)
 	}
 	delete(m.threads, threadID)
+	return nil
+}
+
+// DeleteCheckpoints implements Pruner.
+func (m *Memory) DeleteCheckpoints(_ context.Context, threadID string, ids []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	drop := map[string]bool{}
+	for _, id := range ids {
+		drop[id] = true
+		delete(m.records, threadID+"\x00"+id)
+	}
+	cps := m.threads[threadID][:0:0]
+	for _, cp := range m.threads[threadID] {
+		if !drop[cp.ID] {
+			cps = append(cps, cp)
+		}
+	}
+	m.threads[threadID] = cps
 	return nil
 }
 

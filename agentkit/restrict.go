@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/model"
 	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
@@ -17,6 +17,24 @@ import (
 // Permission is a power a restricted middleware needs beyond editing the
 // model request and its own state channels.
 type Permission string
+
+// Permissions is a grant (nil = unrestricted).
+type Permissions []Permission
+
+// Has reports whether p is granted.
+func (ps Permissions) Has(p Permission) bool { return ps == nil || slices.Contains(ps, p) }
+
+// Missing returns the permissions of need not in the set, sorted.
+func (ps Permissions) Missing(need []Permission) []Permission {
+	var out []Permission
+	for _, p := range need {
+		if !ps.Has(p) && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 const (
 	// PermFinish: end the loop (JumpEnd, or a wrap_model_call answering

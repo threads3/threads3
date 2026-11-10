@@ -8,10 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/otel"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,13 +16,17 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/blob"
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/instructions"
+	"github.com/threads3/framework/integrations/otel"
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/internal/configdir"
 	"github.com/threads3/framework/internal/flock"
+	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/mcp"
 	"github.com/threads3/framework/mcp/mcptool"
 	"github.com/threads3/framework/memory"
@@ -80,7 +80,7 @@ type Config struct {
 	// engines on one PostgreSQL store; no Guard then).
 	MultiInstance bool
 	// FileMounts route absolute path prefixes of the coding file tools to
-	// non-workspace backends (coding.ToolsWith); only with Coding.
+	// non-workspace backends (deep.CodingTools); only with Coding.
 	FileMounts []coding.Mount
 	// Interpreter is forwarded to runtime.Config.Interpreter (the js_eval tool).
 	Interpreter *runtime.InterpreterConfig
@@ -164,6 +164,7 @@ type Client struct {
 	mcpLog     func(string, ...any)
 	skills     *skills.Catalog
 	stopSkills func()
+	deepHost   *deep.EngineHost
 	ws, cfgDir string
 	stateDir   string
 	noInstr    bool
@@ -235,10 +236,11 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Blobs != nil {
 		blobs = cfg.Blobs
 	}
+	var mounts []coding.Mount
 	if cfg.Coding {
 		// offloaded tool output is readable as /results/<sha>.txt
-		mounts := append([]coding.Mount{runtime.ResultsMount(st, blobs)}, cfg.FileMounts...)
-		for _, t := range coding.ToolsWith(mounts...) {
+		mounts = append([]coding.Mount{runtime.ResultsMount(st, blobs)}, cfg.FileMounts...)
+		for _, t := range deep.CodingTools(mounts...) {
 			reg.Register(t)
 		}
 		for _, t := range webtools.Tools(webtools.Config{
@@ -389,7 +391,9 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	// deep agents (definitions with deep.ExtDeep) run with the deep
 	// harness; sub-agent threads live in the same store
 	var eng *runtime.Engine
-	deepHost := &deep.EngineHost{Saver: storesaver.New(st, "deep-subagents"), Models: func(n string) (model.Model, error) {
+	const deepScope = "deep-subagents"
+	rcfg.SubThreadScopes = append(rcfg.SubThreadScopes, deepScope)
+	deepHost := &deep.EngineHost{Saver: storesaver.New(st, deepScope), Models: func(n string) (model.Model, error) {
 		if eng == nil {
 			return nil, errors.New("local: engine not open")
 		}
@@ -401,7 +405,9 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			_, _ = eng.Submit(ctx, runtime.SubmitRequest{TaskID: taskID, Definition: def, Multitask: runtime.MultitaskEnqueue,
 				Input: runtime.TextInput("[background task update: see the notification]")})
 		}
-	}, Remote: cfg.RemoteSubAgents}
+	}, Remote: cfg.RemoteSubAgents, Children: func(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) tool.Result {
+		return eng.RunChildTask(ctx, c, child, prompt, desc, key)
+	}, Background: engineRuns{&eng}}
 	hostMW := cfg.DefinitionAgentMiddleware
 	rcfg.DefinitionAgentMiddleware = func(def agent.Definition) []agentkit.Middleware {
 		out := deepHost.Middleware(def)
@@ -429,6 +435,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{
 		otel:       otelEx,
 		stopSkills: stopSkills,
+		deepHost:   deepHost,
 		Engine:     e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
 		hooksRes: hookRes, hookLines: hookLines,
@@ -447,7 +454,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 // kill_process) that the engine registers.
 func CodingToolNames() []string {
 	var names []string
-	for _, t := range coding.Tools() {
+	for _, t := range deep.CodingTools() {
 		names = append(names, t.Spec().Name)
 	}
 	return append(names, "bash_output", "kill_process", "task", "skill",
@@ -699,6 +706,7 @@ func (c *Client) Close() error {
 		defer c.otel.Close()
 	}
 	err := c.Engine.Close()
+	c.deepHost.Close()
 	for _, s := range c.mcpServers {
 		s.Close()
 	}
@@ -711,4 +719,23 @@ func (c *Client) Close() error {
 		err = sterr
 	}
 	return err
+}
+
+// engineRuns serves deep background tasks as engine child runs.
+type engineRuns struct{ e **runtime.Engine }
+
+func (r engineRuns) Start(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) (string, error) {
+	return (*r.e).StartChildTask(ctx, c, child, prompt, desc, key)
+}
+
+func (r engineRuns) Status(ctx context.Context, scope, runID string) (string, string, error) {
+	return (*r.e).ChildTaskStatus(ctx, scope, runID)
+}
+
+func (r engineRuns) Update(ctx context.Context, scope, runID, text string) (string, error) {
+	return (*r.e).UpdateChildTask(ctx, scope, runID, text)
+}
+
+func (r engineRuns) Cancel(ctx context.Context, scope, runID string) error {
+	return (*r.e).Cancel(runtime.WithScope(ctx, scope), runID)
 }

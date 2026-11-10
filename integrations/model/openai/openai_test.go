@@ -574,3 +574,16 @@ func TestSamplingParams(t *testing.T) {
 		t.Fatalf("responses: %s", b)
 	}
 }
+
+func TestAudioParts(t *testing.T) {
+	wav := schema.Block{Type: schema.BlockAudio, MediaType: "audio/wav", Data: []byte("RIFF"), Name: "a.wav"}
+	if p := New(Config{Audio: true}).contentPart(wav); p["type"] != "input_audio" || p["input_audio"].(map[string]any)["format"] != "wav" {
+		t.Fatalf("audio part: %v", p)
+	}
+	if p := New(Config{}).contentPart(wav); p["type"] != "text" || !strings.Contains(p["text"].(string), "omitted") {
+		t.Fatalf("audio without support: %v", p)
+	}
+	if p := New(Config{Audio: true}).contentPart(schema.Block{Type: schema.BlockVideo, MediaType: "video/mp4"}); p["type"] != "text" {
+		t.Fatalf("video: %v", p)
+	}
+}

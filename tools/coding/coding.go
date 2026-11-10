@@ -4,20 +4,23 @@ package coding
 
 import (
 	"bytes"
-	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"regexp"
 	"strings"
 
+	"github.com/threads3/framework/backend"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
-// Tools returns the full built-in coding tool set.
-func Tools() []tool.Tool { return ToolsWith() }
+// ShellTools are the engine's non-file coding tools: bash (incl.
+// run_in_background) and todo_write. The file tools (read_file,
+// write_file, edit_file, list_dir, glob, grep) are deep.CodingFileTools
+// over Workspace; deep.CodingTools returns the whole set.
+func ShellTools() []tool.Tool { return []tool.Tool{bashTool{}, todoWrite{}} }
 
 // resolvePath maps a model-supplied path onto the workspace: it is joined
 // with workdir, cleaned and resolved through symlinks; anything escaping
@@ -74,13 +77,6 @@ func evalDeep(p string) (string, error) {
 	return filepath.Join(append([]string{resolved}, tail...)...), nil
 }
 
-// arg decodes a call input.
-func arg[T any](c tool.Call) (T, error) {
-	var v T
-	err := json.Unmarshal(c.Input, &v)
-	return v, err
-}
-
 func text(s string) tool.Result { return tool.TextResult(s, false) }
 func errf(format string, a ...any) tool.Result {
 	return tool.TextResult(fmt.Sprintf(format, a...), true)
@@ -93,50 +89,6 @@ const (
 )
 
 // --- read_file --------------------------------------------------------------
-
-type readFile struct{ m mounts }
-
-type readArgs struct {
-	Path   string `json:"path"`
-	Offset int    `json:"offset"` // 1-based start line
-	Limit  int    `json:"limit"`
-}
-
-func (t readFile) Spec() tool.Spec {
-	return t.m.spec(tool.Spec{
-		Name: "read_file", Version: "1", Effect: tool.EffectReadOnly,
-		Description: "Read a file with line numbers (cat -n style).",
-		InputSchema: json.RawMessage(`{
-			"type":"object",
-			"properties":{
-				"path":{"type":"string"},
-				"offset":{"type":"integer","minimum":1},
-				"limit":{"type":"integer","minimum":1}
-			},
-			"required":["path"],
-			"additionalProperties":false
-		}`),
-	})
-}
-
-func (t readFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
-	a, err := arg[readArgs](c)
-	if err != nil {
-		return errf("bad input: %v", err), nil
-	}
-	if m, name, ok := t.m.match(a.Path); ok {
-		return vRead(ctx, c, m, a.Path, name, a), nil
-	}
-	p, err := resolveCall(c, a.Path, false)
-	if err != nil {
-		return errf("%v", err), nil
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return errf("read %s: %v", a.Path, err), nil
-	}
-	return FormatRead(data, a.Path, a.Offset, a.Limit), nil
-}
 
 // maxPDFBytes caps a PDF read_file passes to the model as a document.
 const maxPDFBytes = 10 << 20
@@ -165,7 +117,17 @@ func FormatRead(data []byte, path string, offset, limit int) tool.Result {
 			{Type: schema.BlockDocument, MediaType: "application/pdf", Data: data, Name: filepath.Base(path)},
 		}}
 	}
-	if isBinary(data) {
+	if t, mt := detectAV(data); mt != "" {
+		if len(data) > maxPDFBytes {
+			return errf("%s is %s larger than %d MiB (%d bytes)", path, mt, maxPDFBytes>>20, len(data))
+		}
+		// models that take audio / video natively get it; others a note
+		return tool.Result{Content: []schema.Block{
+			{Type: schema.BlockText, Text: fmt.Sprintf("read %s %s (%s, %d bytes)", t, path, mt, len(data))},
+			{Type: t, MediaType: mt, Data: data, Name: filepath.Base(path)},
+		}}
+	}
+	if IsBinary(data) {
 		return errf("%s is a binary file", path)
 	}
 	if offset <= 0 {
@@ -186,7 +148,7 @@ func FormatRead(data []byte, path string, offset, limit int) tool.Result {
 	for i := offset; i <= end; i++ {
 		line := lines[i-1]
 		if len(line) > lineMax {
-			line = runeHead(line, lineMax) + "... [truncated]"
+			line = clip.Bytes(line, lineMax) + "... [truncated]"
 		}
 		fmt.Fprintf(&buf, "%6d\t%s\n", i, line)
 	}
@@ -196,143 +158,14 @@ func FormatRead(data []byte, path string, offset, limit int) tool.Result {
 	return text(buf.String())
 }
 
-func isBinary(data []byte) bool {
-	n := len(data)
-	if n > 8192 {
-		n = 8192
-	}
-	return bytes.IndexByte(data[:n], 0) >= 0
+// IsBinary reports whether data looks binary (a NUL in the first 8 KiB).
+func IsBinary(data []byte) bool {
+	return bytes.IndexByte(data[:min(len(data), 8192)], 0) >= 0
 }
 
 // --- write_file -------------------------------------------------------------
 
-type writeFile struct{ m mounts }
-
-type writeArgs struct {
-	Path    string `json:"path"`
-	Content string `json:"content"`
-}
-
-func (t writeFile) Spec() tool.Spec {
-	return t.m.spec(tool.Spec{
-		Name: "write_file", Version: "1", Effect: tool.EffectWorkspaceWrite,
-		Description: "Write a file atomically, creating parent directories.",
-		InputSchema: json.RawMessage(`{
-			"type":"object",
-			"properties":{
-				"path":{"type":"string"},
-				"content":{"type":"string"}
-			},
-			"required":["path","content"],
-			"additionalProperties":false
-		}`),
-	})
-}
-
-func (t writeFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
-	a, err := arg[writeArgs](c)
-	if err != nil {
-		return errf("bad input: %v", err), nil
-	}
-	if m, name, ok := t.m.match(a.Path); ok {
-		return vWrite(ctx, c, m, a.Path, name, a.Content), nil
-	}
-	p, err := resolveCall(c, a.Path, true)
-	if err != nil {
-		return errf("%v", err), nil
-	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		return errf("mkdir: %v", err), nil
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".threads3-write-*")
-	if err != nil {
-		return errf("temp: %v", err), nil
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.WriteString(a.Content); err != nil {
-		tmp.Close()
-		return errf("write: %v", err), nil
-	}
-	if err := tmp.Close(); err != nil {
-		return errf("close: %v", err), nil
-	}
-	if err := os.Rename(tmpName, p); err != nil {
-		return errf("rename: %v", err), nil
-	}
-	return text(fmt.Sprintf("wrote %s (%d bytes)", a.Path, len(a.Content))), nil
-}
-
 // --- edit_file --------------------------------------------------------------
-
-type editFile struct{ m mounts }
-
-type editArgs struct {
-	Path       string `json:"path"`
-	OldString  string `json:"old_string"`
-	NewString  string `json:"new_string"`
-	ReplaceAll bool   `json:"replace_all"`
-}
-
-func (t editFile) Spec() tool.Spec {
-	return t.m.spec(tool.Spec{
-		Name: "edit_file", Version: "1", Effect: tool.EffectWorkspaceWrite,
-		Description: "Replace old_string with new_string; old_string must occur exactly once unless replace_all.",
-		InputSchema: json.RawMessage(`{
-			"type":"object",
-			"properties":{
-				"path":{"type":"string"},
-				"old_string":{"type":"string"},
-				"new_string":{"type":"string"},
-				"replace_all":{"type":"boolean"}
-			},
-			"required":["path","old_string","new_string"],
-			"additionalProperties":false
-		}`),
-	})
-}
-
-func (t editFile) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
-	a, err := arg[editArgs](c)
-	if err != nil {
-		return errf("bad input: %v", err), nil
-	}
-	if m, name, ok := t.m.match(a.Path); ok {
-		return vEdit(ctx, c, m, a.Path, name, a), nil
-	}
-	p, err := resolveCall(c, a.Path, true)
-	if err != nil {
-		return errf("%v", err), nil
-	}
-	if a.OldString == "" {
-		return errf("old_string must not be empty"), nil
-	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return errf("read %s: %v", a.Path, err), nil
-	}
-	out, n, bad := ApplyEdit(data, a.Path, a.OldString, a.NewString, a.ReplaceAll)
-	if bad != nil {
-		return *bad, nil
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(p), ".threads3-edit-*")
-	if err != nil {
-		return errf("temp: %v", err), nil
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(out); err != nil {
-		tmp.Close()
-		return errf("write: %v", err), nil
-	}
-	if err := tmp.Close(); err != nil {
-		return errf("close: %v", err), nil
-	}
-	if err := os.Rename(tmpName, p); err != nil {
-		return errf("rename: %v", err), nil
-	}
-	return text(fmt.Sprintf("edited %s (%d replacement(s))", a.Path, n)), nil
-}
 
 // ApplyEdit performs edit_file's replacement on data: the new content and
 // the replacement count, or the error result the tool returns.
@@ -358,154 +191,7 @@ func ApplyEdit(data []byte, path, old, repl string, all bool) ([]byte, int, *too
 
 // --- list_dir ---------------------------------------------------------------
 
-type listDir struct{ m mounts }
-
-type listArgs struct {
-	Path string `json:"path"`
-}
-
-func (t listDir) Spec() tool.Spec {
-	return t.m.spec(tool.Spec{
-		Name: "list_dir", Version: "1", Effect: tool.EffectReadOnly,
-		Description: "List a directory's entries (dirs first).",
-		InputSchema: json.RawMessage(`{
-			"type":"object",
-			"properties":{"path":{"type":"string"}},
-			"required":["path"],
-			"additionalProperties":false
-		}`),
-	})
-}
-
-func (t listDir) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
-	a, err := arg[listArgs](c)
-	if err != nil {
-		return errf("bad input: %v", err), nil
-	}
-	if a.Path == "" {
-		a.Path = "."
-	}
-	if m, name, ok := t.m.match(a.Path); ok {
-		return vList(ctx, c, m, a.Path, name), nil
-	}
-	p, err := resolveCall(c, a.Path, false)
-	if err != nil {
-		return errf("%v", err), nil
-	}
-	entries, err := os.ReadDir(p)
-	if err != nil {
-		return errf("read dir: %v", err), nil
-	}
-	var dirs, files []string
-	hid := newHidden(c)
-	for _, en := range entries {
-		if hid.deniedEntry(filepath.Join(p, en.Name()), en) {
-			continue
-		}
-		if en.IsDir() {
-			dirs = append(dirs, en.Name()+"/")
-		} else {
-			fi, _ := en.Info()
-			files = append(files, fmt.Sprintf("%s\t%d", en.Name(), fi.Size()))
-		}
-	}
-	sort.Strings(dirs)
-	sort.Strings(files)
-	var buf bytes.Buffer
-	for _, d := range dirs {
-		buf.WriteString(d + "\n")
-	}
-	for _, f := range files {
-		buf.WriteString(f + "\n")
-	}
-	return text(buf.String()), nil
-}
-
 // --- glob -------------------------------------------------------------------
-
-type globTool struct{ m mounts }
-
-type globArgs struct {
-	Pattern string `json:"pattern"`
-	Path    string `json:"path"` // base dir, default workdir
-}
-
-func (t globTool) Spec() tool.Spec {
-	return t.m.spec(tool.Spec{
-		Name: "glob", Version: "1", Effect: tool.EffectReadOnly,
-		Description: "Find files matching a glob pattern; supports ** for any depth.",
-		InputSchema: json.RawMessage(`{
-			"type":"object",
-			"properties":{
-				"pattern":{"type":"string"},
-				"path":{"type":"string"}
-			},
-			"required":["pattern"],
-			"additionalProperties":false
-		}`),
-	})
-}
-
-func (t globTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
-	a, err := arg[globArgs](c)
-	if err != nil {
-		return errf("bad input: %v", err), nil
-	}
-	if m, name, ok := t.m.match(a.Path); ok {
-		return vGlob(ctx, c, m, name, a.Pattern), nil
-	}
-	base := c.Workdir
-	if a.Path != "" {
-		p, err := resolveCall(c, a.Path, false)
-		if err != nil {
-			return errf("%v", err), nil
-		}
-		base = p
-	}
-	matches, err := globWalk(base, a.Pattern, newHidden(c))
-	if err != nil {
-		return errf("glob: %v", err), nil
-	}
-	var buf bytes.Buffer
-	for _, m := range matches {
-		rel, _ := filepath.Rel(c.Workdir, m)
-		buf.WriteString(rel + "\n")
-	}
-	if len(matches) == 0 {
-		return text("(no matches)\n"), nil
-	}
-	return text(buf.String()), nil
-}
-
-// globWalk matches pattern against paths under base; "**" spans directories.
-func globWalk(base, pattern string, hid hidden) ([]string, error) {
-	parts := strings.Split(filepath.ToSlash(pattern), "/")
-	var out []string
-	err := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if hid.deniedEntry(p, d) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(base, p)
-		if err != nil || rel == "." {
-			return nil
-		}
-		if matchGlob(parts, strings.Split(filepath.ToSlash(rel), "/")) && !d.IsDir() {
-			out = append(out, p)
-		}
-		return nil
-	})
-	sort.Strings(out)
-	return out, err
-}
 
 // matchGlob matches path segments against pattern segments with ** support.
 func matchGlob(pat, segs []string) bool {
@@ -536,114 +222,21 @@ func pathMatch(pat, name string) (bool, error) {
 
 // --- grep -------------------------------------------------------------------
 
-type grepTool struct{ m mounts }
+// IgnoredDirs are skipped by content and file searches below the searched
+// directory (VCS metadata, dependencies, caches, the engine state dir).
+var IgnoredDirs = backend.IgnoredDirs
 
-type grepArgs struct {
-	Pattern string `json:"pattern"`
-	Path    string `json:"path"`
-	Glob    string `json:"glob"`
-}
-
-func (t grepTool) Spec() tool.Spec {
-	return t.m.spec(tool.Spec{
-		Name: "grep", Version: "1", Effect: tool.EffectReadOnly,
-		Description: "Search file contents with a Go regular expression.",
-		InputSchema: json.RawMessage(`{
-			"type":"object",
-			"properties":{
-				"pattern":{"type":"string"},
-				"path":{"type":"string"},
-				"glob":{"type":"string"}
-			},
-			"required":["pattern"],
-			"additionalProperties":false
-		}`),
-	})
-}
-
-const grepMaxResults = 200
-
-var skipDirs = map[string]bool{".git": true, "node_modules": true, ".threads3": true}
-
-func (t grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
-	a, err := arg[grepArgs](c)
-	if err != nil {
-		return errf("bad input: %v", err), nil
+// MatchLines calls fn for each line of text data matching re (1-based
+// line numbers) until fn returns false; binary data has no lines.
+func MatchLines(data []byte, re *regexp.Regexp, fn func(line int, text string) bool) {
+	if IsBinary(data) {
+		return
 	}
-	if m, name, ok := t.m.match(a.Path); ok {
-		return vGrep(ctx, c, m, name, a), nil
+	for i, line := range strings.Split(string(data), "\n") {
+		if re.MatchString(line) && !fn(i+1, line) {
+			return
+		}
 	}
-	re, err := compileGrep(a.Pattern)
-	if err != nil {
-		return errf("bad pattern: %v", err), nil
-	}
-	base := c.Workdir
-	if a.Path != "" {
-		p, err := resolveCall(c, a.Path, false)
-		if err != nil {
-			return errf("%v", err), nil
-		}
-		base = p
-	}
-	var buf bytes.Buffer
-	n := 0
-	truncated := false
-	hid := newHidden(c)
-	walkErr := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if truncated {
-			return filepath.SkipAll
-		}
-		if hid.deniedEntry(p, d) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			if skipDirs[d.Name()] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if a.Glob != "" {
-			ok, _ := filepath.Match(a.Glob, d.Name())
-			if !ok {
-				return nil
-			}
-		}
-		data, err := os.ReadFile(p)
-		if err != nil || isBinary(data) {
-			return nil
-		}
-		rel, _ := filepath.Rel(c.Workdir, p)
-		for i, line := range strings.Split(string(data), "\n") {
-			if re.MatchString(line) {
-				if len(line) > 300 {
-					line = runeHead(line, 300) + "..."
-				}
-				fmt.Fprintf(&buf, "%s:%d:%s\n", rel, i+1, line)
-				n++
-				if n >= grepMaxResults {
-					truncated = true
-					return filepath.SkipAll
-				}
-			}
-		}
-		return nil
-	})
-	if walkErr != nil {
-		return errf("walk: %v", walkErr), nil
-	}
-	if truncated {
-		buf.WriteString(fmt.Sprintf("... [truncated at %d results]\n", grepMaxResults))
-	}
-	if n == 0 {
-		return text("(no matches)\n"), nil
-	}
-	return text(buf.String()), nil
 }
 
 // MatchGlob reports whether the slash-separated relative path matches the
@@ -651,6 +244,28 @@ func (t grepTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 // remote executors.
 func MatchGlob(pattern, rel string) bool {
 	return matchGlob(strings.Split(filepath.ToSlash(pattern), "/"), strings.Split(filepath.ToSlash(rel), "/"))
+}
+
+// detectAV recognizes audio and video files by their content.
+func detectAV(data []byte) (schema.BlockType, string) {
+	switch {
+	case len(data) < 12:
+	case bytes.HasPrefix(data, []byte("RIFF")) && string(data[8:12]) == "WAVE":
+		return schema.BlockAudio, "audio/wav"
+	case bytes.HasPrefix(data, []byte("ID3")) || data[0] == 0xff && data[1]&0xe0 == 0xe0:
+		return schema.BlockAudio, "audio/mpeg"
+	case bytes.HasPrefix(data, []byte("OggS")):
+		return schema.BlockAudio, "audio/ogg"
+	case bytes.HasPrefix(data, []byte("fLaC")):
+		return schema.BlockAudio, "audio/flac"
+	case string(data[4:8]) == "ftyp" && (string(data[8:11]) == "M4A"):
+		return schema.BlockAudio, "audio/mp4"
+	case string(data[4:8]) == "ftyp":
+		return schema.BlockVideo, "video/mp4"
+	case bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3}):
+		return schema.BlockVideo, "video/webm"
+	}
+	return "", ""
 }
 
 func detectImageMediaType(p string, data []byte) string {

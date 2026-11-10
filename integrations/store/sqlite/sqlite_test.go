@@ -78,7 +78,7 @@ func TestNewerSchemaRefused(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	db := s2.write
+	db := s2.Writer()
 	if _, err := db.Exec(`UPDATE meta SET schema_version = schema_version + 100`); err != nil {
 		t.Fatalf("bump: %v", err)
 	}

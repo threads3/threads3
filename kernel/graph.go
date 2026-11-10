@@ -79,12 +79,20 @@ type NodeOption func(*nodeSpec)
 // WithRetry sets a node's retry policy.
 func WithRetry(p RetryPolicy) NodeOption { return func(n *nodeSpec) { n.retry = p } }
 
+// WithDefer makes the node wait until no other task is pending anywhere in
+// the graph (LangGraph's defer=True): a fan-in node reached by branches of
+// different lengths runs once, after the last of them. A Send to it is a
+// task of its own and waits the same way.
+func WithDefer() NodeOption { return func(n *nodeSpec) { n.deferred = true } }
+
 type nodeSpec struct {
 	name  string
 	fn    Node
 	retry RetryPolicy
 	sub   *subgraphSpec // AddSubgraph
 	cache *CachePolicy
+	// deferred: WithDefer
+	deferred bool
 }
 
 type branch struct {

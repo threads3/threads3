@@ -28,6 +28,7 @@ type taskCtx struct {
 	info      TaskInfo
 	mu        sync.Mutex
 	resumes   []json.RawMessage
+	keyed     map[string]json.RawMessage // InterruptFor answers by key
 	next      int
 	emit      func(Event)
 	reconcile *Reconcile
@@ -208,11 +209,17 @@ func Info(ctx context.Context) (TaskInfo, bool) {
 
 type interruptErr struct {
 	index  int
+	key    string
 	value  json.RawMessage
 	nested []PendingInterrupt
 }
 
-func (e *interruptErr) Error() string { return fmt.Sprintf("kernel: interrupted (#%d)", e.index) }
+func (e *interruptErr) Error() string {
+	if e.key != "" {
+		return fmt.Sprintf("kernel: interrupted (%s)", e.key)
+	}
+	return fmt.Sprintf("kernel: interrupted (#%d)", e.index)
+}
 
 // Interrupt pauses the thread for a human (LangGraph's interrupt()): the
 // first time it returns an error the node must return as is; the thread
@@ -240,8 +247,43 @@ func Interrupt(ctx context.Context, value any) (json.RawMessage, error) {
 
 // InterruptAs is Interrupt decoding the resume value into T.
 func InterruptAs[T any](ctx context.Context, value any) (T, error) {
+	return decodeResume[T](Interrupt(ctx, value))
+}
+
+// InterruptFor is Interrupt matched by key instead of by order: the
+// answer given to the pause keyed key is returned to every later
+// InterruptFor(key) of the task. A node whose pauses may be skipped when
+// it runs again — sub-steps answered from the Journal, calls a host
+// answers from its own records — keys each pause by a stable id (e.g. the
+// tool call id), so an answer always reaches the pause it was given for.
+func InterruptFor(ctx context.Context, key string, value any) (json.RawMessage, error) {
+	tc, ok := ctx.Value(taskCtxKey{}).(*taskCtx)
+	if !ok {
+		return nil, fmt.Errorf("kernel: Interrupt called outside a node")
+	}
+	if key == "" {
+		return nil, fmt.Errorf("kernel: InterruptFor needs a key")
+	}
+	tc.mu.Lock()
+	v, done := tc.keyed[key]
+	tc.mu.Unlock()
+	if done {
+		return v, nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("kernel: interrupt value: %w", err)
+	}
+	return nil, &interruptErr{index: -1, key: key, value: raw}
+}
+
+// InterruptForAs is InterruptFor decoding the resume value into T.
+func InterruptForAs[T any](ctx context.Context, key string, value any) (T, error) {
+	return decodeResume[T](InterruptFor(ctx, key, value))
+}
+
+func decodeResume[T any](raw json.RawMessage, err error) (T, error) {
 	var out T
-	raw, err := Interrupt(ctx, value)
 	if err != nil {
 		return out, err
 	}

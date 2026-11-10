@@ -52,7 +52,7 @@ func TestCommitProjectsStepsAtomically(t *testing.T) {
 	}
 	var n int
 	st.Transact(ctx, func(tx store.Tx) error {
-		recs, err := tx.Kernel().KVList(ctx, "proj", "steps")
+		recs, err := tx.Kernel().KVList(ctx, "proj", "steps", store.KVListQuery{})
 		n = len(recs)
 		return err
 	})

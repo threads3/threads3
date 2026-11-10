@@ -3,7 +3,11 @@
 // +1500 per image. Tool-use input and tool-result content count too.
 package tokens
 
-import "github.com/threads3/framework/schema"
+import (
+	"encoding/json"
+
+	"github.com/threads3/framework/schema"
+)
 
 // Text estimates the token count of a UTF-8 string.
 func Text(s string) int64 {
@@ -27,6 +31,8 @@ func Blocks(bs []schema.Block) int64 {
 			n += Text(b.Text) + Text(b.Thinking) + Text(b.Redacted)
 		case schema.BlockImage:
 			n += 1500
+		case schema.BlockAudio, schema.BlockVideo:
+			n += 1000 + int64(len(b.Data))/100 // providers bill by duration; bytes are a rough proxy
 		case schema.BlockDocument:
 			n += 1500 + int64(len(b.Data))/50 // PDFs: text + a page image each, roughly
 		case schema.BlockToolUse:
@@ -48,4 +54,9 @@ func Messages(ms []schema.Message) int64 {
 		n += Message(m)
 	}
 	return n
+}
+
+// Tool estimates one tool definition as sent to a model.
+func Tool(name, description string, inputSchema json.RawMessage) int64 {
+	return Text(name) + Text(description) + Text(string(inputSchema)) + 8
 }

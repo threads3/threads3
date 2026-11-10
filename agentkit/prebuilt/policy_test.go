@@ -11,6 +11,7 @@ import (
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
@@ -36,7 +37,7 @@ func TestPolicyModesRulesAndApproval(t *testing.T) {
 	if err != nil || res.Text() != "done" || writes.Load() != 1 {
 		t.Fatalf("%v %q writes=%d", err, res.Text(), writes.Load())
 	}
-	if rs := results(res); !strings.Contains(textOf(rs[2].Content), "denied by policy") {
+	if rs := results(res); !strings.Contains(schema.Text(rs[2].Content), "denied by policy") {
 		t.Fatalf("rm: %+v", rs[2])
 	}
 }
@@ -47,7 +48,7 @@ func TestPolicyPlanModeAndReject(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"a", "save", `{}`}), text("ok")}})
 	a, _ := agentkit.New(m, agentkit.WithTools(write), agentkit.WithMiddleware(prebuilt.Policy(prebuilt.PolicyConfig{Policy: policy.Config{Mode: policy.ModePlan}})))
 	res, _ := a.Invoke(ctx, "", agentkit.Prompt("go"))
-	if n.Load() != 0 || !strings.Contains(textOf(results(res)[0].Content), "plan mode") {
+	if n.Load() != 0 || !strings.Contains(schema.Text(results(res)[0].Content), "plan mode") {
 		t.Fatalf("plan: %+v", results(res))
 	}
 	m2 := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"a", "save", `{}`}), text("ok")}})
@@ -56,7 +57,7 @@ func TestPolicyPlanModeAndReject(t *testing.T) {
 	res, _ = b.Invoke(ctx, "t", agentkit.Decide(res, func(agentkit.ApprovalRequest) agentkit.Decision {
 		return agentkit.Decision{Type: agentkit.Reject, Message: "not now"}
 	}))
-	if n.Load() != 0 || !strings.Contains(textOf(results(res)[0].Content), "not now") {
+	if n.Load() != 0 || !strings.Contains(schema.Text(results(res)[0].Content), "not now") {
 		t.Fatalf("reject: %+v", results(res))
 	}
 }
@@ -86,7 +87,7 @@ func TestHooksDenyAndRedact(t *testing.T) {
 		t.Fatal(err)
 	}
 	rs := results(res)
-	if strings.Contains(textOf(rs[0].Content), "secret-42") || !strings.Contains(textOf(rs[1].Content), "no deleting") || n.Load() != 1 {
+	if strings.Contains(schema.Text(rs[0].Content), "secret-42") || !strings.Contains(schema.Text(rs[1].Content), "no deleting") || n.Load() != 1 {
 		t.Fatalf("results %+v ran=%d", rs, n.Load())
 	}
 }

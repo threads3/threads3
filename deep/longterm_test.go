@@ -66,8 +66,8 @@ func TestLongTermMemoryScopes(t *testing.T) {
 		return u.user
 	}})
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		call("w1", "memory_write", `{"content":"Alice prefers tea","scope":"user"}`),
-		call("w2", "memory_write", `{"content":"The office opens at 9","scope":"agent"}`),
+		call("w1", "memory_write", `{"content":"Alice prefers tea","kind":"user"}`),
+		call("w2", "memory_write", `{"content":"The office opens at 9","kind":"agent"}`),
 		text("saved"),
 		text("hello bob"),
 	}})
@@ -107,7 +107,7 @@ func TestConsolidateSavesDurableFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	cm := fake.New(fake.Config{Steps: []fake.Step{
-		call("w", "memory_write", `{"content":"Prefers green tea","scope":"user"}`),
+		call("w", "memory_write", `{"content":"Prefers green tea","kind":"user"}`),
 		text("saved 1 memory"),
 	}})
 	sum, err := deep.Consolidate(ctx, a, deep.ConsolidateConfig{Model: cm, Memory: mw, Context: userCtx{"alice"}}, "c1")

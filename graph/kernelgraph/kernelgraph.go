@@ -27,6 +27,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/threads3/framework/graph"
@@ -112,10 +113,12 @@ type Options struct {
 	Cache Cache
 	// Hooks observe node executions (root and nested).
 	Hooks Hooks
-	// ExecAll hands every node kind to Exec as is (no retry, timeout,
-	// cache or nested threads here): the host executes nodes whole and the
-	// workflow only routes, folds and counts visits (the engine driver).
-	ExecAll bool
+	// ExecLeaves hands every node kind but parallel / subgraph / map to
+	// Exec as is (no retry, timeout or cache here: the host applies its own
+	// node policy); composite nodes still run their children as nested
+	// threads, whose nodes reach Exec and the Hooks the same way (the
+	// engine driver).
+	ExecLeaves bool
 	// Validate, when set, checks the graph with graph.Validate against
 	// this registry first (its Funcs default to Options.Funcs).
 	Validate *graph.Registry
@@ -441,9 +444,17 @@ func fold(g graph.Graph, n graph.Node, st map[string]json.RawMessage, out json.R
 
 // exec runs one node (leaf kinds with retry and timeout).
 func (w *Workflow) exec(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
-	if w.opt.ExecAll {
+	switch n.Kind {
+	case graph.KindParallel:
+		return w.parallel(ctx, name, n, st)
+	case graph.KindSubgraph:
+		return w.subgraph(ctx, name, n, st)
+	case graph.KindMap:
+		return w.mapItems(ctx, name, n, st)
+	}
+	if w.opt.ExecLeaves {
 		if w.opt.Exec == nil {
-			return nil, fmt.Errorf("kernelgraph: ExecAll without an Executor")
+			return nil, fmt.Errorf("kernelgraph: ExecLeaves without an Executor")
 		}
 		return w.opt.Exec.Execute(ctx, w.g, name, n, copyState(st))
 	}
@@ -456,12 +467,6 @@ func (w *Workflow) exec(ctx context.Context, name string, n graph.Node, st map[s
 			}
 		}
 		return kernel.Interrupt(ctx, Pause{Node: name, Prompt: prompt})
-	case graph.KindParallel:
-		return w.parallel(ctx, name, n, st)
-	case graph.KindSubgraph:
-		return w.subgraph(ctx, name, n, st)
-	case graph.KindMap:
-		return w.mapItems(ctx, name, n, st)
 	}
 	key, cacheable := w.cacheKey(n, st)
 	if cacheable {
@@ -639,11 +644,17 @@ func runNested(ctx context.Context, kids []*nested, conc int) error {
 	} else {
 		sem := make(chan struct{}, conc)
 		var wg sync.WaitGroup
+		var failed atomic.Bool
 		for _, k := range kids {
 			wg.Go(func() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				k.drive(ctx)
+				if failed.Load() || ctx.Err() != nil {
+					return // an earlier child failed: start no more
+				}
+				if k.drive(ctx); k.err != nil {
+					failed.Store(true)
+				}
 			})
 		}
 		wg.Wait()
@@ -738,20 +749,24 @@ func (w *Workflow) subgraph(ctx context.Context, name string, n graph.Node, st m
 }
 
 func (w *Workflow) mapItems(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
+	bad := func(e *MapError) error {
+		e.Node, e.Items = name, n.Items
+		return &NodeError{Node: name, Code: "invalid_input", Err: e}
+	}
 	raw, ok := graph.Get(st, n.Items)
 	if !ok {
-		return nil, fmt.Errorf("map %s: state %q has no value", name, n.Items)
+		return nil, bad(&MapError{Kind: MapMissing})
 	}
 	var items []json.RawMessage
 	if err := json.Unmarshal(raw, &items); err != nil {
-		return nil, fmt.Errorf("map %s: state %q is not an array", name, n.Items)
+		return nil, bad(&MapError{Kind: MapNotArray})
 	}
 	limit := n.MaxItems
 	if limit <= 0 {
 		limit = graph.DefaultMapMaxItems
 	}
 	if len(items) > limit {
-		return nil, fmt.Errorf("map %s: %d items exceed the limit %d", name, len(items), limit)
+		return nil, bad(&MapError{Kind: MapTooMany, Count: len(items), Limit: limit})
 	}
 	wf, _, err := w.child(n.Graph)
 	if err != nil {
@@ -772,6 +787,20 @@ func (w *Workflow) mapItems(ctx context.Context, name string, n graph.Node, st m
 			thread: fmt.Sprintf("%s/m:%s:%d", w.parent(ctx), name, i), start: cs})
 	}
 	if err := runNested(ctx, kids, max(n.Concurrency, 1)); err != nil {
+		for i, k := range kids {
+			if k.err == nil || kernel.IsInterrupt(k.err) || ctx.Err() != nil {
+				continue
+			}
+			code, msg := "failed", k.err.Error()
+			var ne *NodeError
+			if errors.As(k.err, &ne) {
+				code = ne.Code
+				if ne.Err != nil {
+					msg = ne.Err.Error()
+				}
+			}
+			return nil, &NodeError{Node: name, Code: code, Err: &MapError{Kind: MapItem, Node: name, Items: n.Items, Index: i, Message: msg, Err: k.err}}
+		}
 		return nil, err
 	}
 	outs := make([]json.RawMessage, len(kids))
@@ -791,3 +820,36 @@ func copyState(in map[string]json.RawMessage) map[string]json.RawMessage {
 	}
 	return out
 }
+
+// Map failure kinds (MapError.Kind).
+const (
+	MapMissing  = "missing"   // the items state value is absent
+	MapNotArray = "not_array" // it is not a JSON array
+	MapTooMany  = "too_many"  // more items than MaxItems
+	MapItem     = "item"      // one item's child graph failed
+)
+
+// MapError describes a map node failure (hosts render their own wording).
+type MapError struct {
+	Kind         string
+	Node, Items  string
+	Count, Limit int
+	// Index (0-based) and Message of the failing item, Err its error.
+	Index   int
+	Message string
+	Err     error
+}
+
+func (e *MapError) Error() string {
+	switch e.Kind {
+	case MapMissing:
+		return fmt.Sprintf("map %s: state %q has no value", e.Node, e.Items)
+	case MapNotArray:
+		return fmt.Sprintf("map %s: state %q is not an array", e.Node, e.Items)
+	case MapTooMany:
+		return fmt.Sprintf("map %s: %d items exceed the limit %d", e.Node, e.Count, e.Limit)
+	}
+	return fmt.Sprintf("map %s: item %d failed: %s", e.Node, e.Index+1, e.Message)
+}
+
+func (e *MapError) Unwrap() error { return e.Err }

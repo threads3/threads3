@@ -31,7 +31,7 @@ func (s Snapshot) Config() Config { return Config{ThreadID: s.ThreadID, Checkpoi
 
 // GetState returns the thread at cfg (latest unless CheckpointID is set).
 func (r *Runnable) GetState(ctx context.Context, cfg Config) (*Snapshot, error) {
-	cp, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
+	cp, err := r.getCheckpoint(ctx, cfg.ThreadID, cfg.CheckpointID)
 	if err != nil {
 		if errors.Is(err, checkpoint.ErrNotFound) {
 			return nil, ErrNoThread
@@ -43,7 +43,7 @@ func (r *Runnable) GetState(ctx context.Context, cfg Config) (*Snapshot, error) 
 
 // History lists the thread's checkpoints, newest first (limit 0 = all).
 func (r *Runnable) History(ctx context.Context, threadID string, limit int) ([]Snapshot, error) {
-	cps, err := r.saver.List(ctx, threadID, limit)
+	cps, err := r.listCheckpoints(ctx, threadID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -87,7 +87,7 @@ func (r *Runnable) UpdateState(ctx context.Context, cfg Config, asNode string, w
 }
 
 func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, ws ...Write) (Config, error) {
-	base, err := r.saver.Get(ctx, cfg.ThreadID, cfg.CheckpointID)
+	base, err := r.getCheckpoint(ctx, cfg.ThreadID, cfg.CheckpointID)
 	switch {
 	case errors.Is(err, checkpoint.ErrNotFound) && cfg.CheckpointID == "" && asNode != "":
 		// a new thread starting as if asNode had run (seed a thread from
@@ -121,7 +121,7 @@ func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, w
 	}
 	cp := checkpoint.Checkpoint{ThreadID: cfg.ThreadID, ID: id.New("ckpt"), ParentID: base.ID, Step: step, Source: checkpoint.SourceUpdate,
 		Values: vals, Next: next, CreatedAt: time.Now().UTC()}
-	if err := r.saver.Put(ctx, cp); err != nil {
+	if err := r.putCheckpoint(ctx, &cp, base); err != nil {
 		return Config{}, err
 	}
 	return Config{ThreadID: cfg.ThreadID, CheckpointID: cp.ID}, nil

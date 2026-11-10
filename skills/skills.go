@@ -17,6 +17,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/threads3/framework/internal/frontmatter"
 )
 
 // Skill is one catalog entry.
@@ -177,7 +179,7 @@ func parseSkill(dirname, dir string, data []byte) Skill {
 	sk := Skill{Name: dirname, Dir: dir}
 	sum := sha256.Sum256(data)
 	sk.Digest = hex.EncodeToString(sum[:])
-	fm := frontmatter(string(data))
+	fm, _ := frontmatter.Split(string(data))
 	for _, line := range strings.Split(fm, "\n") {
 		key, val, ok := strings.Cut(line, ":")
 		if !ok {
@@ -228,27 +230,6 @@ func (c *Catalog) For(agentName string) *Catalog {
 		}
 	}
 	return out
-}
-
-// frontmatter returns the text between the first two "---" lines, or ""
-// when the file has no frontmatter.
-func frontmatter(body string) string {
-	if !strings.HasPrefix(body, "---") {
-		return ""
-	}
-	rest := body[3:]
-	if strings.HasPrefix(rest, "\r\n") {
-		rest = rest[2:]
-	} else if strings.HasPrefix(rest, "\n") {
-		rest = rest[1:]
-	} else {
-		return ""
-	}
-	idx := strings.Index(rest, "\n---")
-	if idx < 0 {
-		return ""
-	}
-	return rest[:idx]
 }
 
 // Body returns the full SKILL.md contents (frontmatter included).

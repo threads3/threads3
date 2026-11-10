@@ -261,6 +261,9 @@ type Store struct {
 	// liveMu guards the lazy engine_epochs DDL (liveness.go)
 	liveMu  sync.Mutex
 	liveDDL bool
+	// vec: pgvector is available and kernel_store has its embedding
+	// column (semantic kernel store search runs in the database)
+	vec bool
 }
 
 var _ store.Store = (*Store)(nil)
@@ -291,7 +294,37 @@ func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*Store, error) {
 		s.Close()
 		return nil, err
 	}
+	s.vec = s.enableVectors(ctx)
 	return s, nil
+}
+
+// VectorSearch reports whether kernel store semantic search runs in the
+// database (pgvector).
+func (s *Store) VectorSearch() bool { return s.vec }
+
+// enableVectors adds kernel_store.embedding (pgvector, no fixed
+// dimensions) when the extension is installed or can be created; without
+// it semantic search ranks in process as on the other stores. Rows written
+// before get their embedding from the stored JSON vector.
+func (s *Store) enableVectors(ctx context.Context) bool {
+	if _, err := s.pool.Exec(ctx, `CREATE EXTENSION IF NOT EXISTS vector`); err != nil {
+		var ok bool
+		if s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')`).Scan(&ok) != nil || !ok {
+			return false
+		}
+	}
+	var has bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'kernel_store' AND column_name = 'embedding')`).Scan(&has); err != nil {
+		return false
+	}
+	if !has {
+		if _, err := s.pool.Exec(ctx, `ALTER TABLE kernel_store ADD COLUMN IF NOT EXISTS embedding vector`); err != nil {
+			return false
+		}
+		_, _ = s.pool.Exec(ctx, `UPDATE kernel_store SET embedding = vector::vector WHERE vector LIKE '[%' AND embedding IS NULL`)
+	}
+	return true
 }
 
 // migrate applies outstanding numbered migrations inside one transaction
@@ -370,7 +403,7 @@ func (s *Store) transactOnce(ctx context.Context, fn func(store.Tx) error) error
 	if err != nil {
 		return err
 	}
-	if err := fn(&sqlTx{q: tx}); err != nil {
+	if err := fn(&sqlTx{q: tx, vec: s.vec}); err != nil {
 		tx.Rollback(ctx)
 		return err
 	}
@@ -391,7 +424,7 @@ func (s *Store) Read(ctx context.Context, fn func(store.Tx) error) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	return fn(&sqlTx{q: tx})
+	return fn(&sqlTx{q: tx, vec: s.vec})
 }
 
 // ReadRun loads a run record.
@@ -497,8 +530,9 @@ type querier interface {
 
 // sqlTx implements store.Tx over a querier.
 type sqlTx struct {
-	q  querier
-	sp uint64 // savepoint counter
+	q   querier
+	sp  uint64 // savepoint counter
+	vec bool   // Store.vec
 }
 
 // Savepoint implements store.Savepointer: fn runs inside a savepoint so

@@ -45,7 +45,7 @@ func TestContextEditingClearsOldResultsInRequestsOnly(t *testing.T) {
 		t.Fatalf("last request clears: %d", strings.Count(last, "earlier tool output cleared"))
 	}
 	for _, b := range results(res) {
-		if strings.Contains(textOf(b.Content), "cleared") {
+		if strings.Contains(schema.Text(b.Content), "cleared") {
 			t.Fatal("stored thread was edited")
 		}
 	}

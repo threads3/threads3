@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/internal/apierr"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/internal/sse"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -293,6 +294,8 @@ func mapBlock(b schema.Block) map[string]any {
 			}
 		}
 		return m
+	case schema.BlockAudio, schema.BlockVideo:
+		return map[string]any{"type": "text", "text": b.Omitted()}
 	case schema.BlockDocument:
 		m := map[string]any{"type": "document", "source": map[string]any{
 			"type": "base64", "media_type": b.MediaType, "data": base64.StdEncoding.EncodeToString(b.Data)}}
@@ -580,7 +583,7 @@ func (s *stream) onBlockStop(data string) {
 	var v any
 	if err := json.Unmarshal(raw, &v); err != nil {
 		s.err = schema.Wrap(err, schema.CodeInvalidOutput,
-			"tool_use input is not valid JSON: %s", truncate(string(raw), 200))
+			"tool_use input is not valid JSON: %s", clip.Bytes(string(raw), 200))
 		return
 	}
 	b.Input = json.RawMessage(raw)
@@ -686,11 +689,4 @@ func mapStopReason(r string) string {
 	default:
 		return r
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
 }

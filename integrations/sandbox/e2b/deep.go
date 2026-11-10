@@ -156,6 +156,49 @@ func (b *deepBox) List(ctx context.Context, dir string, recursive bool) ([]deep.
 	return out, nil
 }
 
+// grepCommand is the sandbox grep both E2B integrations run: Perl regexps
+// (closest to the tools' RE2), recursive, binary files and the shared
+// ignored directories skipped, "path:line:text" lines, at most max (0 =
+// all). glob filters by base name (its last element).
+func grepCommand(pattern, target, glob string, max int) string {
+	cmd := "grep -rnIP --color=never"
+	for _, d := range deep.IgnoredDirs {
+		cmd += " --exclude-dir=" + shQuote(d)
+	}
+	if glob != "" {
+		cmd += " --include=" + shQuote(glob[strings.LastIndex(glob, "/")+1:])
+	}
+	cmd += " -e " + shQuote(pattern) + " -- " + shQuote(target)
+	if max > 0 {
+		cmd += fmt.Sprintf(" | head -n %d", max)
+	}
+	return cmd
+}
+
+// Grep runs one grep in the sandbox ("path:line:text" per match).
+func (b *deepBox) Grep(ctx context.Context, q deep.GrepQuery) ([]deep.GrepMatch, error) {
+	cmd := grepCommand(q.Pattern, b.abs(q.Dir), q.Glob, q.Max)
+	res, err := b.sh(ctx, "test -e "+shQuote(b.abs(q.Dir))+" || exit 0; "+cmd, 2*time.Minute)
+	if err != nil {
+		return nil, err
+	}
+	if res.ExitCode > 1 { // 1 = no match
+		return nil, fmt.Errorf("e2b: grep: %s", strings.TrimSpace(res.Output))
+	}
+	var out []deep.GrepMatch
+	for _, line := range strings.Split(strings.TrimRight(res.Output, "\n"), "\n") {
+		file, rest, ok := strings.Cut(line, ":")
+		num, text, ok2 := strings.Cut(rest, ":")
+		n, err := strconv.Atoi(num)
+		if !ok || !ok2 || err != nil {
+			continue
+		}
+		rel := strings.TrimPrefix(file, b.p.root())
+		out = append(out, deep.GrepMatch{Path: path.Clean("/" + rel), Line: n, Text: text})
+	}
+	return out, nil
+}
+
 func (b *deepBox) Execute(ctx context.Context, command string, timeout time.Duration) (deep.ExecResult, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Minute

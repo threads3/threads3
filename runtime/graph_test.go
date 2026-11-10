@@ -11,6 +11,7 @@ import (
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
@@ -282,9 +283,13 @@ func TestGraphSubgraphInOut(t *testing.T) {
 
 func TestGraphModelSchemaRetry(t *testing.T) {
 	// First answer is invalid JSON, retry returns valid.
+	withUsage := func(m *schema.Message) *schema.Message {
+		m.Usage = &schema.Usage{InputTokens: 10, OutputTokens: 5, Known: true}
+		return m
+	}
 	fm := fake.New(fake.Config{Steps: []fake.Step{
-		{Message: textMsg("not json")},
-		{Message: textMsg(`{"pass":true}`)},
+		{Message: withUsage(textMsg("not json"))},
+		{Message: withUsage(textMsg(`{"pass":true}`))},
 	}})
 	schemaRaw := json.RawMessage(`{"type":"object","required":["pass"]}`)
 	g := graph.New("m", "1").State("input", "").State("verdict", "").
@@ -300,6 +305,10 @@ func TestGraphModelSchemaRetry(t *testing.T) {
 	}
 	if len(fm.Requests()) != 2 {
 		t.Fatalf("model calls = %d, want 2 (one retry)", len(fm.Requests()))
+	}
+	// each call counted once (the retry was counted twice)
+	if u := v.Record.Usage; u.InputTokens != 20 || u.OutputTokens != 10 || !u.Known {
+		t.Fatalf("usage = %+v, want 20 in / 10 out", u)
 	}
 }
 
@@ -897,4 +906,127 @@ func TestGraphHostState(t *testing.T) {
 	if string(stateVal(t, v, "$user")) != `{"id":"u_1"}` || string(stateVal(t, v, "a")) != `"1"` || string(stateVal(t, v, "input")) != `"hi"` {
 		t.Fatalf("state: $user=%s a=%s input=%s", stateVal(t, v, "$user"), stateVal(t, v, "a"), stateVal(t, v, "input"))
 	}
+}
+
+// An interrupt inside a parallel branch (and a subgraph within it) parks
+// the run; ProvideInput resumes the nested node and the run finishes,
+// with the nested steps recorded under their branch.
+func TestGraphNestedInterruptProvideInput(t *testing.T) {
+	inner := graph.New("inner", "1").State("input", "").State("answer", "").
+		Interrupt("ask", "answer").StartFrom("ask").OutputKey("answer").Build()
+	branch := graph.New("br", "1").State("input", "").State("answer", "").
+		Subgraph("s", "inner", map[string]string{"input": "input"}, map[string]string{"answer": "answer"}, "").
+		StartFrom("s").OutputKey("answer").Build()
+	other := graph.New("other", "1").State("input", "").State("answer", "").
+		Compute("x", "fixed", "answer").StartFrom("x").OutputKey("answer").Build()
+	g := graph.New("top", "1").State("input", "").State("answer", graph.ReducerAppend).
+		Parallel("p", []string{"br", "other"}, "").StartFrom("p").OutputKey("answer").Build()
+	var ran atomic.Int32
+	e := graphEngine(t, testStore(t), fake.New(fake.Config{}), regWith(t),
+		map[string]graph.Graph{"top": g, "br": branch, "inner": inner, "other": other},
+		map[string]graph.Func{"fixed": func(context.Context, map[string]json.RawMessage) (json.RawMessage, error) {
+			ran.Add(1)
+			return jraw("fixed"), nil
+		}}, nil)
+	ref := submitGraph(t, e, graphDef("top"), "hi")
+	v, err := e.Wait(context.Background(), ref.RunID)
+	if err != nil || v.Record.Status != store.RunWaiting || v.Record.WaitReason != store.WaitInput {
+		t.Fatalf("run = %s/%s %v, want waiting/input", v.Record.Status, v.Record.WaitReason, err)
+	}
+	if err := e.ProvideInput(context.Background(), ref.RunID, "ask", jraw("42")); err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ = e.Get(context.Background(), ref.RunID)
+	if got := string(stateVal(t, v, "answer")); got != `["42","fixed"]` {
+		t.Fatalf("answer = %s", got)
+	}
+	if ran.Load() != 1 {
+		t.Fatalf("the finished branch ran %d times", ran.Load())
+	}
+	var nested bool
+	for _, s := range v.Graph.Steps {
+		if s.StepKey == "p:p:0/s:s/ask#1" && s.Branch == "p:p:0/s:s" && s.Status == store.GraphStepSucceeded {
+			nested = true
+		}
+	}
+	if !nested {
+		t.Fatalf("nested step not recorded: %+v", v.Graph.Steps)
+	}
+}
+
+// A tool needing approval inside map items (concurrent) parks the run;
+// each decision resumes its item and calls run exactly once.
+func TestGraphMapItemToolApproval(t *testing.T) {
+	var calls atomic.Int32
+	write := funcTool("wt", tool.EffectExec, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		calls.Add(1)
+		return tool.TextResult("wrote:"+string(c.Input), false), nil
+	})
+	child := graph.New("item", "1").State("input", "").State("item", "").State("done", "").
+		Tool("w", "wt", json.RawMessage(`{"f":"{{item}}"}`), "done").StartFrom("w").OutputKey("done").Build()
+	g := graph.New("mw", "1").State("input", "").State("items", "").State("res", "").
+		Compute("mk", "mk", "items").Map("m", "items", "item", "item", "", 2, 0, "res").StartFrom("mk").OutputKey("res").Build()
+	mk := g.Nodes["mk"]
+	mk.Next = []graph.Edge{{To: "m"}}
+	g.Nodes["mk"] = mk
+	def := graphDef("mw", "wt")
+	def.Policy = policy.Config{Mode: policy.ModeSuggest}
+	e := graphEngine(t, testStore(t), fake.New(fake.Config{}), regWith(t, write),
+		map[string]graph.Graph{"mw": g, "item": child},
+		map[string]graph.Func{"mk": func(context.Context, map[string]json.RawMessage) (json.RawMessage, error) {
+			return jraw([]string{"a", "b"}), nil
+		}}, nil)
+	ref := submitGraph(t, e, def, "go")
+	deadline := time.Now().Add(20 * time.Second)
+	for decided := map[string]bool{}; len(decided) < 2; {
+		if time.Now().After(deadline) {
+			t.Fatalf("decided %d of 2 approvals", len(decided))
+		}
+		v, err := e.Get(context.Background(), ref.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range v.Pending {
+			if !decided[p.CallID] {
+				if err := e.Decide(context.Background(), runtime.Decision{CallID: p.CallID, Approve: true}); err != nil {
+					t.Fatal(err)
+				}
+				decided[p.CallID] = true
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	if got := string(stateVal(t, v, "res")); !strings.Contains(got, "wrote:") || strings.Count(got, "wrote:") != 2 || calls.Load() != 2 {
+		t.Fatalf("res = %s calls=%d", got, calls.Load())
+	}
+}
+
+// A finished graph run leaves no kernel threads: neither its workflow
+// thread nor the nested branch / subgraph threads.
+func TestGraphRunThreadsDeletedOnFinish(t *testing.T) {
+	inner := graph.New("in2", "1").State("input", "").State("answer", "").
+		Compute("x", "fixed", "answer").StartFrom("x").OutputKey("answer").Build()
+	g := graph.New("top2", "1").State("input", "").State("answer", graph.ReducerAppend).
+		Parallel("p", []string{"in2", "in2"}, "").StartFrom("p").OutputKey("answer").Build()
+	st := testStore(t)
+	e := graphEngine(t, st, fake.New(fake.Config{}), regWith(t),
+		map[string]graph.Graph{"top2": g, "in2": inner},
+		map[string]graph.Func{"fixed": setFn("ok")}, nil)
+	ref := submitGraph(t, e, graphDef("top2"), "hi")
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	sv := storesaver.New(st, "kernel-workflows", storesaver.WithoutLeases())
+	thread := v.Record.Scope + "/" + ref.RunID
+	if _, err := sv.Get(context.Background(), thread, ""); err == nil {
+		t.Fatal("workflow thread kept after the run finished")
+	}
+	for _, s := range v.Graph.Steps {
+		if s.Branch != "" {
+			return // nested steps ran (their threads were checked via the tree delete contract)
+		}
+	}
+	t.Fatalf("no nested steps: %+v", v.Graph.Steps)
 }

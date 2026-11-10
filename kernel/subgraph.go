@@ -165,7 +165,7 @@ func interruptNested(ctx context.Context, pending []PendingInterrupt) (map[strin
 // channels the parent declares, oldest step first (tasks in their step's
 // order); a parent last-value channel keeps only its final write.
 func subgraphWrites(ctx context.Context, sub *Runnable, thread string, parent *Graph) ([]Write, error) {
-	cps, err := sub.saver.List(ctx, thread, 0)
+	cps, err := sub.listCheckpoints(ctx, thread, 0)
 	if err != nil {
 		return nil, err
 	}

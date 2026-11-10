@@ -2,8 +2,11 @@ package deep_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -14,7 +17,9 @@ import (
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/kernel/kvstore"
 	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
+	"github.com/threads3/framework/tools/coding"
 )
 
 func paths(fs []deep.FileInfo) []string {
@@ -229,5 +234,185 @@ func TestFilesystemAskRule(t *testing.T) {
 		if approve != (rerr == nil) {
 			t.Fatalf("approve=%v read err=%v (%q)", approve, rerr, toolText(res, "w1"))
 		}
+	}
+}
+
+// grepBackend searches itself and records it.
+type grepBackend struct {
+	deep.Backend
+	queries []deep.GrepQuery
+}
+
+func (g *grepBackend) Grep(_ context.Context, q deep.GrepQuery) ([]deep.GrepMatch, error) {
+	g.queries = append(g.queries, q)
+	return []deep.GrepMatch{{Path: "/b.go", Line: 2, Text: "needle"}, {Path: "/a.go", Line: 1, Text: "needle"},
+		{Path: "/node_modules/x.go", Line: 1, Text: "needle"}}, nil
+}
+
+// grep skips dependency directories, delegates to a searching backend
+// (also through a composite route) and caps long outputs.
+func TestGrepIgnoresDelegatesAndCaps(t *testing.T) {
+	mem := deep.FilesystemBackend(t.TempDir())
+	ctx := context.Background()
+	for _, p := range []string{"/src/a.go", "/node_modules/dep/x.go", "/.git/HEAD"} {
+		if err := mem.Write(ctx, p, []byte("needle\n")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var many strings.Builder
+	for range 600 {
+		many.WriteString("needle\n")
+	}
+	_ = mem.Write(ctx, "/src/many.txt", []byte(many.String()))
+	gb := &grepBackend{Backend: deep.StoreBackend(kvstore.NewMemory(nil), deep.PerAgent)}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("g1", "grep", `{"pattern":"needle"}`),
+		call("g2", "grep", `{"pattern":"needle","path":"/node_modules"}`),
+		call("g3", "grep", `{"pattern":"needle","output_mode":"content","path":"/src"}`),
+		call("g4", "grep", `{"pattern":"needle","path":"/remote"}`),
+		call("gl", "glob", `{"pattern":"**/*.go"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithBackend(deep.CompositeBackend(mem, map[string]deep.Backend{"/remote/": gb})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "g1"); got != "/src/a.go\n/src/many.txt" {
+		t.Fatalf("ignored dirs: %q", got)
+	}
+	if got := toolText(res, "g2"); got != "/node_modules/dep/x.go" {
+		t.Fatalf("searching an ignored dir directly: %q", got)
+	}
+	if got := toolText(res, "g3"); strings.Count(got, "\n") != 500 || !strings.Contains(got, "… 101 more matching lines") {
+		t.Fatalf("cap: %d lines, tail %q", strings.Count(got, "\n"), got[len(got)-80:])
+	}
+	if got := toolText(res, "g4"); got != "/a.go\n/b.go" || len(gb.queries) != 1 || gb.queries[0].Dir != "/remote" {
+		t.Fatalf("delegated: %q %+v", got, gb.queries)
+	}
+	if got := toolText(res, "gl"); got != "/src/a.go" {
+		t.Fatalf("glob: %q", got)
+	}
+}
+
+// Two changes of one file in the same turn: the second is refused (they
+// would run in parallel and one would be lost); the next turn may retry.
+func TestSameTurnWritesOfOneFile(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{ID: "m1", Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "w1", ToolName: "write_file", Input: json.RawMessage(`{"file_path":"/a.md","content":"one"}`)},
+			{Type: schema.BlockToolUse, ToolCallID: "w2", ToolName: "edit_file", Input: json.RawMessage(`{"file_path":"a.md","old_string":"one","new_string":"two"}`)},
+			{Type: schema.BlockToolUse, ToolCallID: "w3", ToolName: "write_file", Input: json.RawMessage(`{"file_path":"/b.md","content":"b"}`)},
+		}}},
+		call("w4", "edit_file", `{"file_path":"/a.md","old_string":"one","new_string":"two"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "w2"), "also changed by call w1") || strings.Contains(toolText(res, "w3"), "also changed") {
+		t.Fatalf("w2 %q w3 %q", toolText(res, "w2"), toolText(res, "w3"))
+	}
+	if got := deep.Files.Get(res.State)["/a.md"]; got == nil || got.Content != "two" {
+		t.Fatalf("a.md: %+v", got)
+	}
+}
+
+// A summary keeps its sources: the folded messages are written to
+// /conversation_history/ and the summary message points there.
+func TestSummaryArchivesHistory(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("first done"), text("SUMMARY"), text("second done")}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 50, KeepMessages: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("the first task: remember the codeword ZEBRA")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt(strings.Repeat("now the second task, a long one. ", 4)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var archived string
+	for p, f := range deep.Files.Get(res.State) {
+		if strings.HasPrefix(p, "/conversation_history/") && f != nil {
+			archived = p
+			if !strings.Contains(f.Content, "ZEBRA") || !strings.Contains(f.Content, "first done") {
+				t.Fatalf("archive %s: %q", p, f.Content)
+			}
+		}
+	}
+	reqs := m.Requests()
+	last := reqs[len(reqs)-1]
+	if archived == "" || !strings.Contains(last.Messages[0].Content[0].Text, "SUMMARY") || !strings.Contains(last.Messages[0].Content[0].Text, archived) {
+		t.Fatalf("archive %q, first request message %+v", archived, last.Messages[0])
+	}
+}
+
+// DialectCoding offers the same tools under the engine's coding names.
+func TestCodingDialect(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"path":"/a.md","content":"hi"}`),
+		call("l", "list_dir", `{"path":"/"}`),
+		call("r", "read_file", `{"path":"/a.md"}`),
+		text("ok"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "r"), "hi") || !strings.HasPrefix(toolText(res, "l"), "a.md\t") {
+		t.Fatalf("read %q ls %q", toolText(res, "r"), toolText(res, "l"))
+	}
+	var names []string
+	for _, d := range m.Requests()[0].Tools {
+		names = append(names, d.Name)
+	}
+	if slices.Contains(names, "ls") || !slices.Contains(names, "list_dir") {
+		t.Fatalf("tools: %v", names)
+	}
+}
+
+// The unified file tools over the engine's workspace backend, in the
+// coding dialect: relative paths land in the workdir.
+func TestWorkspaceBackendCodingDialect(t *testing.T) {
+	dir := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"path":"src/a.go","content":"package a"}`),
+		call("g", "grep", `{"pattern":"package"}`),
+		call("b", "glob", `{"pattern":"*.go","path":"src"}`),
+		text("ok"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
+		deep.WithBackend(coding.Workspace()), deep.WithAgentOptions(agentkit.WithWorkdir(dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "src", "a.go")); err != nil || string(b) != "package a" {
+		t.Fatalf("file on disk: %q %v (%q)", b, err, toolText(res, "w"))
+	}
+	if got := toolText(res, "g"); got != "src/a.go:1:package a" {
+		t.Fatalf("grep: %q", got)
+	}
+	if got := toolText(res, "b"); got != "src/a.go" {
+		t.Fatalf("glob: %q", got)
 	}
 }

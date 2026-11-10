@@ -5,19 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/threads3/framework/schema"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing/fstest"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/tool"
 	"github.com/threads3/framework/tools/coding"
@@ -47,7 +48,7 @@ func TodoList() agentkit.Middleware { return todoList{} }
 
 func (todoList) Name() string { return NameTodoList }
 
-func (todoList) Tools() []tool.Tool { return pick(coding.ToolsWith(), "todo_write") }
+func (todoList) Tools() []tool.Tool { return pick(coding.ShellTools(), "todo_write") }
 
 func (todoList) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{Todos} }
 
@@ -119,7 +120,21 @@ type SubAgent struct {
 // GeneralPurpose is the name of the default sub-agent.
 const GeneralPurpose = "general-purpose"
 
+// SubAgentRunner runs a task() sub-agent somewhere else than a child
+// thread of this process (the engine: as its own child run, with a run
+// record, approvals, budget and recovery). handled false = run it here.
+type SubAgentRunner func(ctx context.Context, c tool.Call, t TaskRequest) (res tool.Result, handled bool)
+
+// TaskRequest is one task() call for a SubAgentRunner: Prompt is the
+// sub-agent's first message (forked context included); a ResponseSchema
+// answer must be a JSON object matching it.
+type TaskRequest struct {
+	Agent, Prompt, Description string
+	ResponseSchema             json.RawMessage
+}
+
 type subAgents struct {
+	runner SubAgentRunner
 	agents map[string]*agentkit.Agent
 	funcs  map[string]func(ctx context.Context, thread, prompt string) (string, error)
 	descs  []string
@@ -193,6 +208,12 @@ func (s *subAgents) Tools() []tool.Tool {
 // resume) continues the same child instead of starting over, and the
 // child's approval pauses surface as this call's interrupt.
 func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Result, error) {
+	if s.runner != nil {
+		prompt := taskPrompt(ctx, taskIn{Description: in.Description, Fork: in.Fork}) // the host enforces the schema
+		if res, ok := s.runner(ctx, c, TaskRequest{Agent: in.SubagentType, Prompt: prompt, Description: in.Description, ResponseSchema: in.ResponseSchema}); ok {
+			return res, nil
+		}
+	}
 	if fn := s.funcs[in.SubagentType]; fn != nil {
 		thread := c.TaskID + "/task/" + c.CallID
 		agentkit.SubagentLifecycle(ctx, in.SubagentType, c.CallID, false, in.Description)
@@ -322,6 +343,15 @@ type skillsMW struct {
 	dirs []string
 	b    Backend
 	host *skills.Catalog // dirs found on the local disk
+
+	mu    sync.Mutex
+	cache map[string]skillsCache // per caller and dir
+}
+
+// skillsCache is a backend dir's catalog and the listing it was read from.
+type skillsCache struct {
+	stamp string
+	cat   *skills.Catalog
 }
 
 // Skills offers SKILL.md skills (Deep Agents' skills): each dir holds
@@ -352,22 +382,55 @@ func (s *skillsMW) catalog(ctx context.Context) *skills.Catalog {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
 			continue
 		}
-		dir := cleanPath(d)
-		files, err := s.b.List(ctx, dir, true)
-		if err != nil {
-			continue
+		if cat := s.backendDir(ctx, cleanPath(d)); cat != nil {
+			cats = append(cats, cat)
 		}
-		mfs := fstest.MapFS{}
-		for _, f := range files {
-			if strings.HasSuffix(f.Path, "/SKILL.md") {
-				if data, err := s.b.Read(ctx, f.Path); err == nil {
-					mfs[strings.TrimPrefix(f.Path, strings.TrimSuffix(dir, "/")+"/")] = &fstest.MapFile{Data: data}
-				}
-			}
-		}
-		cats = append(cats, skills.LoadFS(mfs))
 	}
 	return skills.Merge(cats...)
+}
+
+// backendDir loads the skills under dir from the backend. The SKILL.md
+// files are read again only when the listing changed (paths, sizes,
+// modification times), so a model call costs one listing, not a read per
+// skill.
+func (s *skillsMW) backendDir(ctx context.Context, dir string) *skills.Catalog {
+	files, err := s.b.List(ctx, dir, true)
+	if err != nil {
+		return nil
+	}
+	files = slices.DeleteFunc(files, func(f FileInfo) bool { return !strings.HasSuffix(f.Path, "/SKILL.md") })
+	var stamp strings.Builder
+	cacheable := true
+	for _, f := range files {
+		cacheable = cacheable && !f.ModTime.IsZero()
+		fmt.Fprintf(&stamp, "%s\x00%d\x00%d\n", f.Path, f.Size, f.ModTime.UnixNano())
+	}
+	key := dir
+	if rt := agentkit.RuntimeOf(ctx); rt != nil {
+		key = rt.Agent + "\x00" + rt.Thread + "\x00" + dir
+	}
+	s.mu.Lock()
+	c, ok := s.cache[key]
+	s.mu.Unlock()
+	if ok && cacheable && c.stamp == stamp.String() {
+		return c.cat
+	}
+	mfs := fstest.MapFS{}
+	for _, f := range files {
+		if data, err := s.b.Read(ctx, f.Path); err == nil {
+			mfs[strings.TrimPrefix(f.Path, strings.TrimSuffix(dir, "/")+"/")] = &fstest.MapFile{Data: data}
+		}
+	}
+	cat := skills.LoadFS(mfs)
+	if cacheable {
+		s.mu.Lock()
+		if s.cache == nil || len(s.cache) > 1024 {
+			s.cache = map[string]skillsCache{}
+		}
+		s.cache[key] = skillsCache{stamp: stamp.String(), cat: cat}
+		s.mu.Unlock()
+	}
+	return cat
 }
 
 func (s *skillsMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {

@@ -14,13 +14,13 @@ import (
 	"github.com/threads3/framework/sandbox"
 )
 
-// DefaultMaxTurns bounds the model-call loop when MaxTurns is zero.
+// DefaultMaxTurns bounds the model-call loop when Budget.MaxTurns is zero.
 const DefaultMaxTurns = 50
 
 // Budget bounds a run's consumption. Zero fields mean "no limit" except
 // MaxTurns, which defaults to DefaultMaxTurns via Normalize.
 type Budget struct {
-	// MaxTurns caps model calls; supersedes the legacy Definition.MaxTurns.
+	// MaxTurns caps model calls.
 	MaxTurns int `json:"max_turns,omitempty"`
 	// MaxInputTokens bounds cumulative input-side tokens (input plus
 	// cache-read/cache-write).
@@ -43,9 +43,7 @@ type Definition struct {
 	Model        string   `json:"model,omitempty"` // "" selects the default model
 	// FallbackModels names up to three registered models tried in order
 	// when the primary's call fails retryably before any content streamed.
-	FallbackModels []string `json:"fallback_models,omitempty"`
-	// MaxTurns is the legacy turns cap; Budget.MaxTurns supersedes it.
-	MaxTurns        int             `json:"max_turns,omitempty"`
+	FallbackModels  []string        `json:"fallback_models,omitempty"`
 	MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
 	Thinking        *model.Thinking `json:"thinking,omitempty"`
 	// Sampling (nil = the model's default). Adapters drop them where the
@@ -109,17 +107,12 @@ type OutputSpec struct {
 // OutputName is the default synthetic-tool name.
 const OutputName = "final_answer"
 
-// Normalize returns a copy of d with defaults applied: the legacy
-// MaxTurns folds into Budget.MaxTurns (which then defaults to
-// DefaultMaxTurns) and is mirrored back so old readers still work.
+// Normalize returns a copy of d with defaults applied (Budget.MaxTurns
+// defaults to DefaultMaxTurns).
 func (d Definition) Normalize() Definition {
-	if d.Budget.MaxTurns <= 0 {
-		d.Budget.MaxTurns = d.MaxTurns
-	}
 	if d.Budget.MaxTurns <= 0 {
 		d.Budget.MaxTurns = DefaultMaxTurns
 	}
-	d.MaxTurns = d.Budget.MaxTurns
 	if d.Output != nil && d.Output.Name == "" {
 		d.Output.Name = OutputName
 	}
@@ -162,8 +155,8 @@ func (d Definition) Digest() string {
 		SandboxNetwork  bool            `json:"sandbox_network,omitempty"`
 		Graph           string          `json:"graph,omitempty"`
 		Environment     string          `json:"environment,omitempty"`
-		// omitempty keeps the digest of definitions without these
-		// fields identical to earlier releases.
+		// omitempty: adding an optional field must not change existing
+		// digests (stored runs and content-addressed graph names use them).
 		SubAgents  []string                   `json:"sub_agents,omitempty"`
 		Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
 		Workdir    string                     `json:"workdir,omitempty"`

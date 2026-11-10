@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -18,7 +19,7 @@ import (
 func lastUserInput(msgs []schema.Message) (string, string) {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if isUserInput(msgs[i]) {
-			if t := strings.TrimSpace(textOf(msgs[i].Content)); t != "" {
+			if t := strings.TrimSpace(schema.Text(msgs[i].Content)); t != "" {
 				return msgs[i].ID, t
 			}
 		}
@@ -26,12 +27,10 @@ func lastUserInput(msgs []schema.Message) (string, string) {
 	return "", ""
 }
 
-func clip(s string, n int) string {
+// firstLine is s's first line, at most n runes.
+func firstLine(s string, n int) string {
 	s, _, _ = strings.Cut(s, "\n")
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "…"
-	}
-	return s
+	return clip.Ellipsis(s, n)
 }
 
 // ——— LLMToolSelector ———
@@ -121,7 +120,7 @@ func (s *toolSelector) pick(ctx context.Context, r *agentkit.ModelRequest, q str
 	var list strings.Builder
 	for _, t := range r.Tools {
 		sp := t.Spec()
-		fmt.Fprintf(&list, "- %s: %s\n", sp.Name, clip(sp.Description, 160))
+		fmt.Fprintf(&list, "- %s: %s\n", sp.Name, firstLine(sp.Description, 160))
 	}
 	m := s.cfg.Model
 	if m == nil {
@@ -139,7 +138,7 @@ func (s *toolSelector) pick(ctx context.Context, r *agentkit.ModelRequest, q str
 	if err != nil {
 		return nil, err
 	}
-	raw := textOf(msg.Content)
+	raw := schema.Text(msg.Content)
 	if i, j := strings.Index(raw, "["), strings.LastIndex(raw, "]"); i >= 0 && j > i {
 		raw = raw[i : j+1]
 	}
@@ -212,7 +211,7 @@ func (t *toolSearch) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest
 			kept = append(kept, tl)
 			continue
 		}
-		deferred = append(deferred, deferredTool{sp.Name, clip(sp.Description, 200)})
+		deferred = append(deferred, deferredTool{sp.Name, firstLine(sp.Description, 200)})
 	}
 	if len(deferred) == 0 {
 		return next(ctx, r)

@@ -8,16 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/threads3/framework/agentkit"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/internal/tokens"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -206,17 +205,13 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 	if n.Model != "" {
 		modelName = n.Model
 	}
-	// the node's own model plus the agent's fallback chain — each
-	// candidate gets its own retry; capability gaps skip a fallback.
-	var candModels []model.Model
-	for _, name := range append([]string{modelName}, run.Definition.FallbackModels...) {
-		cm, _ := e.resolveModel(name) // unresolved: nil, skipped
-		candModels = append(candModels, cm)
-	}
-	m := candModels[0]
-	if m == nil {
+	// the node's own model plus the agent's fallback chain (callChain, as
+	// in agent turns)
+	m, merr := e.resolveModel(modelName)
+	if merr != nil {
 		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, "model "+modelName+" is not registered")}
 	}
+	names := append([]string{modelName}, run.Definition.FallbackModels...)
 	prompt, err := graph.RenderString(n.Prompt, state)
 	if err != nil {
 		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
@@ -255,53 +250,18 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			info := served.Info()
 			e.saveModelIO(scope, run.TaskID, runID, "graph", step.Node, info.Provider+"/"+info.Model, capt)
 		}()
-		cands := candModels
 		stream := func(cctx context.Context, rq *model.Request) (*schema.Message, error) {
-			var got *schema.Message
-			var err error
-			streamed := false
-			for ci, cm := range cands {
-				// capability gaps rule out candidates other than the
-				// node's primary (as in agent turns)
-				if cm == nil || (cm.Info() != m.Info() && capabilityGap(cm, rq, tokens.Messages(rq.Messages)) != "") {
-					continue
-				}
-				var st model.Stream
-				got, err = nil, nil
-				st, err = cm.Stream(cctx, rq)
-				if err != nil {
-					if !fallbackable(err) || ci == len(cands)-1 {
-						return nil, err
-					}
-					continue
-				}
-				got, err = model.Collect(st, func(model.StreamEvent) { streamed = true })
-				if err == nil {
-					served = cm
-					if got != nil && got.StopReason == schema.StopRefusal && ci < len(cands)-1 {
-						continue // a refusal tries the next model
-					}
-				}
-				if err == nil || streamed || !fallbackable(err) {
-					break
-				}
-			}
-			if err == nil && got != nil && got.StopReason == schema.StopRefusal && run.Definition.OnRefusal == "fail" {
-				return nil, refusalErr(got)
-			}
-			return got, err
+			res, err := e.callChain(cctx, rq, chainCall{names: names, primary: m, onRefusal: run.Definition.OnRefusal,
+				onFallback: func(from, to, reason string) { e.recordFallback(scope, run.TaskID, runID, from, to, reason) }})
+			served = res.used
+			return res.msg, err
 		}
-		msg, err := e.graphModelMiddleware(ioCtx, run, step, req, m, &cands, stream)
+		msg, err := e.agentWrapModel(run, m, stream)(ioCtx, req)
 		if err == nil && msg != nil && msg.Usage != nil {
 			if usage == nil {
 				usage = &schema.Usage{Known: true}
 			}
-			usage.InputTokens += msg.Usage.InputTokens
-			usage.OutputTokens += msg.Usage.OutputTokens
-			usage.CacheReadTokens += msg.Usage.CacheReadTokens
-			usage.CacheWriteTokens += msg.Usage.CacheWriteTokens
-			usage.ReasoningTokens += msg.Usage.ReasoningTokens
-			usage.Known = usage.Known && msg.Usage.Known
+			usage.Add(msg.Usage)
 		}
 		return msg, err
 	}
@@ -318,7 +278,7 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 	oc.usage = usage
 	text := messageText(msg)
 	if sch == nil {
-		oc.out = graphModelOutput(text)
+		oc.out = graph.ModelOutput(text)
 		return oc
 	}
 	for attempt := 0; ; attempt++ {
@@ -340,39 +300,16 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			return nodeOutcome{usage: oc.usage, model: oc.model,
 				err: errInfo(schema.CodeProviderUnavailable, err.Error())}
 		}
-		if msg != nil && msg.Usage != nil && usage != nil {
-			usage.InputTokens += msg.Usage.InputTokens
-			usage.OutputTokens += msg.Usage.OutputTokens
-		}
 		oc.model = servedName()
 		text = messageText(msg)
 	}
-}
-
-// graphModelOutput keeps parseable JSON as a raw value; plain text is
-// wrapped as a JSON string.
-func graphModelOutput(text string) json.RawMessage {
-	trimmed := strings.TrimSpace(text)
-	var v any
-	if json.Unmarshal([]byte(trimmed), &v) == nil {
-		b, _ := json.Marshal(v)
-		return b
-	}
-	b, _ := json.Marshal(text)
-	return b
 }
 
 func messageText(m *schema.Message) string {
 	if m == nil {
 		return ""
 	}
-	var b strings.Builder
-	for _, blk := range m.Content {
-		if blk.Type == schema.BlockText {
-			b.WriteString(blk.Text)
-		}
-	}
-	return b.String()
+	return schema.Text(m.Content)
 }
 
 var graphSchemaCache sync.Map // raw schema -> *jsonschema.Schema
@@ -508,254 +445,6 @@ func (e *Engine) appendToolEvent(scope, runID, taskID, typ string, data any) {
 
 // --- parallel / subgraph ----------------------------------------------------
 
-// execGraphParallelAt runs each branch graph concurrently (≤4) inside
-// its own "p:<node>:<i>" branch prefix on a copy of the parent state.
-// Completed branch outputs merge into the parent state keys named by
-// each branch graph's Output field (Validate requires a non-last
-// reducer when branches collide).
-func (e *Engine) execGraphParallelAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
-	type branchResult struct {
-		out  json.RawMessage
-		park string
-		err  *store.ErrorInfo
-	}
-	results := make([]branchResult, len(n.Branches))
-	sem := make(chan struct{}, 4) // at most four branches run at once
-	var wg sync.WaitGroup
-	for i, bname := range n.Branches {
-		wg.Add(1)
-		go func(i int, bname string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			bg, err := e.graphByName(bname)
-			if err != nil {
-				results[i].err = errInfo(schema.CodeInternal, err.Error())
-				return
-			}
-			branch := stepKey(step.Branch, fmt.Sprintf("p:%s:%d", step.Node, i))
-			bstate := copyState(state)
-			park, einfo := e.execGraphSeq(ctx, scope, runID, bg, bstate, branch, depth+1)
-			if einfo != nil {
-				results[i].err = einfo
-				return
-			}
-			if park != "" {
-				results[i].park = park
-				return
-			}
-			if v, ok := bstate[bg.Output]; ok {
-				results[i].out = v
-			}
-		}(i, bname)
-	}
-	wg.Wait()
-	park := ""
-	// The node output is one {key: value} map per branch, in branch
-	// order; the commit folds each through the key's reducer so
-	// colliding keys merge instead of overwriting.
-	folds := make([]map[string]json.RawMessage, 0, len(results))
-	for i, r := range results {
-		if r.err != nil {
-			return nodeOutcome{err: r.err}
-		}
-		if r.park != "" {
-			park = r.park
-		}
-		if r.out != nil {
-			bg, _ := e.graphByName(n.Branches[i])
-			folds = append(folds, map[string]json.RawMessage{bg.Output: r.out})
-		}
-	}
-	if park != "" {
-		return nodeOutcome{park: park}
-	}
-	b, _ := json.Marshal(folds)
-	return nodeOutcome{out: b}
-}
-
-// execGraphSubgraphAt runs another graph inside "s:<node>" with a
-// state initialized from InMap; at END, OutMap entries fold child
-// values back into the mapped parent keys.
-func (e *Engine) execGraphSubgraphAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
-	sg, err := e.graphByName(n.Graph)
-	if err != nil {
-		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
-	}
-	child := map[string]json.RawMessage{}
-	for pk, ck := range n.InMap {
-		if v, ok := graph.Get(state, pk); ok {
-			child[ck] = v
-		}
-	}
-	// Record the child init for replay observability.
-	if len(step.Input) == 0 {
-		if b, merr := json.Marshal(child); merr == nil {
-			step.Input = b
-			_ = e.transact(context.Background(), func(tx store.Tx) error {
-				return tx.Graph().UpdateStep(context.Background(), step)
-			})
-		}
-	}
-	branch := stepKey(step.Branch, "s:"+step.Node)
-	park, einfo := e.execGraphSeq(ctx, scope, runID, sg, child, branch, depth+1)
-	if einfo != nil {
-		return nodeOutcome{err: einfo}
-	}
-	if park != "" {
-		return nodeOutcome{park: park}
-	}
-	folds := map[string]json.RawMessage{}
-	for ck, pk := range n.OutMap {
-		if v, ok := child[ck]; ok {
-			folds[pk] = v
-		}
-	}
-	b, _ := json.Marshal(folds)
-	return nodeOutcome{out: b}
-}
-
-// execGraphMapAt runs the node's child graph once per element of the Items
-// array (at most Concurrency at a time). Every item is its own branch with a
-// deterministic step prefix, so after a crash finished items replay their
-// recorded steps and running ones resume. The output is the array of the child
-// graph's Output value per item, in item order.
-func (e *Engine) execGraphMapAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
-	raw, ok := graph.Get(state, n.Items)
-	if !ok {
-		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, fmt.Sprintf("迭代：变量 %q 没有值", n.Items))}
-	}
-	var items []json.RawMessage
-	if err := json.Unmarshal(raw, &items); err != nil {
-		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, fmt.Sprintf("迭代：变量 %q 不是数组", n.Items))}
-	}
-	max := n.MaxItems
-	if max <= 0 {
-		max = graph.DefaultMapMaxItems
-	}
-	if len(items) > max {
-		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, fmt.Sprintf("迭代：共 %d 项，超过上限 %d", len(items), max))}
-	}
-	cg, err := e.graphByName(n.Graph)
-	if err != nil {
-		return nodeOutcome{err: errInfo(schema.CodeInternal, err.Error())}
-	}
-	conc := n.Concurrency
-	if conc <= 0 {
-		conc = 1
-	}
-	itemKey := n.ItemKeyOrDefault()
-	type itemResult struct {
-		out  json.RawMessage
-		park string
-		err  *store.ErrorInfo
-		ran  bool
-	}
-	results := make([]itemResult, len(items))
-	var failed atomic.Bool
-	runItem := func(i int) {
-		if failed.Load() || ctx.Err() != nil {
-			return // an earlier item failed (or the run ended): do not start more
-		}
-		cstate := copyState(state)
-		cstate[itemKey] = items[i]
-		if n.IndexKey != "" {
-			cstate[n.IndexKey], _ = json.Marshal(i)
-		}
-		branch := stepKey(step.Branch, fmt.Sprintf("m:%s#%d:%d", step.Node, step.Iteration, i))
-		park, einfo := e.execGraphSeq(ctx, scope, runID, cg, cstate, branch, depth+1)
-		results[i].ran = true
-		switch {
-		case einfo != nil:
-			results[i].err = einfo
-			failed.Store(true)
-		case park != "":
-			results[i].park = park
-		default:
-			if v, ok := cstate[cg.Output]; ok {
-				results[i].out = v
-			}
-		}
-	}
-	var wg sync.WaitGroup
-	if conc == 1 {
-		for i := range items { // in order, stopping at the first failure
-			runItem(i)
-		}
-	} else {
-		sem := make(chan struct{}, conc)
-		for i := range items {
-			wg.Add(1)
-			go func(i int) {
-				defer wg.Done()
-				sem <- struct{}{}
-				defer func() { <-sem }()
-				runItem(i)
-			}(i)
-		}
-	}
-	wg.Wait()
-	park := ""
-	outs := make([]json.RawMessage, len(items))
-	for i, r := range results {
-		if r.err != nil {
-			return nodeOutcome{err: errInfo(r.err.Code, fmt.Sprintf("迭代第 %d 项失败：%s", i+1, r.err.Message))}
-		}
-		if r.park != "" {
-			park = r.park
-		}
-		if r.out != nil {
-			outs[i] = r.out
-		} else {
-			outs[i] = json.RawMessage("null")
-		}
-	}
-	if ctx.Err() != nil {
-		return nodeOutcome{err: errInfo(schema.CodeCancelled, "cancelled")}
-	}
-	if park != "" {
-		return nodeOutcome{park: park}
-	}
-	b, _ := json.Marshal(outs)
-	return nodeOutcome{out: b}
-}
-
-// --- usage ------------------------------------------------------------------
-
-// foldGraphUsage adds a nested model node's usage to the run and
-// records the manifest (kind=graph).
-func (e *Engine) foldGraphUsage(scope, runID string, stepSeq int64, modelName string, u *schema.Usage) {
-	_ = e.transactRetry(context.Background(), func() {}, func(tx store.Tx) error {
-		run, err := tx.Runs().Get(context.Background(), scope, runID)
-		if err != nil {
-			return err
-		}
-		run.Usage.InputTokens += u.InputTokens
-		run.Usage.OutputTokens += u.OutputTokens
-		run.Usage.CacheReadTokens += u.CacheReadTokens
-		run.Usage.CacheWriteTokens += u.CacheWriteTokens
-		run.Usage.ReasoningTokens += u.ReasoningTokens
-		run.Usage.Known = run.Usage.Known && u.Known
-		run.UpdatedAt = e.now()
-		if err := tx.Runs().Update(context.Background(), &run, run.Version); err != nil {
-			return err
-		}
-		return tx.Manifests().Insert(context.Background(), &store.ManifestRecord{
-			Scope: scope, RunID: runID, Turn: int(-stepSeq), Kind: "graph",
-			Model: modelName, ActualInputTokens: u.InputTokens,
-			StrategyVersion: compactStrategyVersion,
-			CreatedAt:       e.now(),
-		})
-	})
-}
-
-// graphModelMiddleware runs a graph model node's call through the agent's
-// middleware like an agent turn: before_model (request edits, finish,
-// model routing — permission-checked), wrap_model_call around the call and
-// after_model (edits, send-back ≤ maxModelRetries, fail-closed failures
-// fail the node). before_agent does not run (a node is not an agent run),
-// there is no history to fold, and state writes are not committed (graph
-// steps commit their own outputs).
 // agentWrapModel runs the definition's agentkit wrap_model_call hooks
 // around a graph model node's call (request and reply shaping: PII,
 // reply checks, redaction, ...). A node has no thread state, no tools and
@@ -796,9 +485,4 @@ func (e *Engine) agentWrapModel(run store.RunRecord, m model.Model, stream func(
 		}
 		return resp.Message, nil
 	}
-}
-
-func (e *Engine) graphModelMiddleware(ctx context.Context, run store.RunRecord, step *store.GraphStepRecord, req *model.Request, m model.Model,
-	cands *[]model.Model, stream func(context.Context, *model.Request) (*schema.Message, error)) (*schema.Message, error) {
-	return e.agentWrapModel(run, m, stream)(ctx, req)
 }

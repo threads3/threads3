@@ -22,7 +22,7 @@ import (
 
 // Engine runs agent definitions against a store.
 type Engine struct {
-	wfState // graph runs as kernel workflows (Config.KernelWorkflows)
+	wfState // graph runs as kernel workflows
 	// skillCat is the current skill catalog (Config.Skills, swapped by SetSkills)
 	skillCat atomic.Pointer[skills.Catalog]
 	mwMu     sync.RWMutex // guards cfg.Middleware (SetMiddleware)
@@ -156,7 +156,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			}
 		}
 		if cfg.Memory != nil {
-			for _, t := range []tool.Tool{newMemoryWriteTool(cfg.Memory), newMemorySearchTool(cfg.Memory), newMemoryDeleteTool(cfg.Memory)} {
+			for _, t := range memoryTools(cfg.Memory) {
 				reg.Register(t)
 			}
 		}
@@ -665,11 +665,20 @@ func (e *Engine) markUsageUnknown(runID string) bool {
 // worker took the same run over must not remove the newer registration.
 type workReg struct{ cancel context.CancelFunc }
 
+// registerWork makes cancel the run's current in-flight work. A worker
+// this engine still runs for the run is superseded and stopped: the run
+// was re-queued under it (a cancel or interrupt from another engine) and
+// claimed again before the old worker noticed — left registered-over, it
+// could never be cancelled and would block Close.
 func (e *Engine) registerWork(runID string, cancel context.CancelFunc) *workReg {
 	r := &workReg{cancel: cancel}
 	e.workMu.Lock()
+	old := e.workCtx[runID]
 	e.workCtx[runID] = r
 	e.workMu.Unlock()
+	if old != nil {
+		old.cancel()
+	}
 	return r
 }
 

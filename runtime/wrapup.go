@@ -3,10 +3,13 @@ package runtime
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/threads3/framework/internal/clip"
+	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -89,14 +92,7 @@ func (e *Engine) wrapUpTurn(ctx context.Context, scope, runID string, version in
 				Data: eventData(messageData{MessageID: reply.ID, Seq: seq,
 					StopReason: reply.StopReason}),
 			})
-			if u := reply.Usage; u != nil {
-				cur.Usage.InputTokens += u.InputTokens
-				cur.Usage.OutputTokens += u.OutputTokens
-				cur.Usage.CacheReadTokens += u.CacheReadTokens
-				cur.Usage.CacheWriteTokens += u.CacheWriteTokens
-				cur.Usage.ReasoningTokens += u.ReasoningTokens
-			}
-			cur.Usage.Known = cur.Usage.Known && reply.Usage != nil && reply.Usage.Known
+			cur.Usage.Add(reply.Usage)
 			cur.Turn++
 		}
 		return e.finalizeTx(ctx, tx, &cur, store.RunFailed, summary,
@@ -200,8 +196,10 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 	out := *reply
 	out.Content = kept
 	out.StopReason = schema.StopEndTurn
-	if out.ID == "" {
-		out.ID = "msg_wrapup"
+	// a new message: never an id already stored (a provider reusing ids,
+	// an earlier wrap-up), or seeding a later thread would merge them
+	if out.ID == "" || slices.ContainsFunc(msgs, func(m store.MessageRecord) bool { return m.Message.ID == out.ID }) {
+		out.ID = id.New("msg")
 	}
 	var final strings.Builder
 	for _, b := range out.Content {
@@ -232,7 +230,7 @@ func flattenToolHistory(msgs []schema.Message) []schema.Message {
 				}
 			case schema.BlockToolUse:
 				blocks = append(blocks, schema.Block{Type: schema.BlockText,
-					Text: "[tool call " + b.ToolName + " " + truncateRunes(string(b.Input), 300) + "]"})
+					Text: "[tool call " + b.ToolName + " " + clip.Ellipsis(string(b.Input), 300) + "]"})
 			case schema.BlockToolResult:
 				var t strings.Builder
 				for _, c := range b.Content {
@@ -243,8 +241,8 @@ func flattenToolHistory(msgs []schema.Message) []schema.Message {
 					label = "[tool error"
 				}
 				blocks = append(blocks, schema.Block{Type: schema.BlockText,
-					Text: label + "]\n" + truncateRunes(t.String(), resultMax)})
-			case schema.BlockImage, schema.BlockDocument:
+					Text: label + "]\n" + clip.Ellipsis(t.String(), resultMax)})
+			case schema.BlockImage, schema.BlockDocument, schema.BlockAudio, schema.BlockVideo:
 				blocks = append(blocks, b)
 			}
 		}
@@ -269,14 +267,6 @@ func looksLikeToolCall(s string) bool {
 		}
 	}
 	return false
-}
-
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
 }
 
 // fallbackSummary is the runtime-built status used when the wrap-up
@@ -319,7 +309,7 @@ func fallbackSummary(reason string, msgs []store.MessageRecord, calls []store.Ca
 			}
 		}
 		if s := strings.TrimSpace(t.String()); s != "" {
-			b.WriteString(" Last agent note: " + truncateRunes(s, 600))
+			b.WriteString(" Last agent note: " + clip.Ellipsis(s, 600))
 			break
 		}
 	}

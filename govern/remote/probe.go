@@ -8,6 +8,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
@@ -16,14 +18,14 @@ import (
 
 // ProbeResult is one debugging call (§7.2 debug).
 type ProbeResult struct {
-	Hook      string               `json:"hook"`
-	Request   json.RawMessage      `json:"request"`
-	Response  string               `json:"response,omitempty"`
-	Decision  json.RawMessage      `json:"decision,omitempty"`
-	Required  []runtime.Permission `json:"required_permissions,omitempty"`
-	Missing   []runtime.Permission `json:"missing_permissions,omitempty"`
-	LatencyMS int64                `json:"latency_ms"`
-	Error     string               `json:"error,omitempty"`
+	Hook      string                `json:"hook"`
+	Request   json.RawMessage       `json:"request"`
+	Response  string                `json:"response,omitempty"`
+	Decision  json.RawMessage       `json:"decision,omitempty"`
+	Required  []agentkit.Permission `json:"required_permissions,omitempty"`
+	Missing   []agentkit.Permission `json:"missing_permissions,omitempty"`
+	LatencyMS int64                 `json:"latency_ms"`
+	Error     string                `json:"error,omitempty"`
 }
 
 // sampleCall is the model call the samples are built from.
@@ -80,58 +82,58 @@ func (m *Middleware) SampleData(hook string) map[string]any {
 
 // decisionFor returns an empty decision of hook and the permissions a
 // decoded one needs.
-func decisionFor(hook string) (any, func() []runtime.Permission) {
+func decisionFor(hook string) (any, func() []agentkit.Permission) {
 	switch hook {
 	case HookBeforeAgent, HookBeforeModel:
 		d := &modelDecision{}
-		return d, func() []runtime.Permission {
-			var out []runtime.Permission
+		return d, func() []agentkit.Permission {
+			var out []agentkit.Permission
 			if d.Finish != nil {
-				out = append(out, runtime.PermFinishRun)
+				out = append(out, agentkit.PermFinish)
 			}
 			if d.RouteModel != "" {
-				out = append(out, runtime.PermRouteModel)
+				out = append(out, agentkit.PermRouteModel)
 			}
 			if d.FoldHistory != nil {
-				out = append(out, runtime.PermHistoryEdit)
+				out = append(out, agentkit.PermHistoryEdit)
 			}
 			return out
 		}
 	case HookAfterModel:
 		d := &replyDecision{}
-		return d, func() []runtime.Permission {
-			var out []runtime.Permission
+		return d, func() []agentkit.Permission {
+			var out []agentkit.Permission
 			if d.Verdict == "retry" {
-				out = append(out, runtime.PermRejectReply)
+				out = append(out, agentkit.PermRejectReply)
 			}
 			if d.ReplaceText != nil {
-				out = append(out, runtime.PermEditReply)
+				out = append(out, agentkit.PermEditReply)
 			}
 			return out
 		}
 	case HookPrepareToolCall:
 		d := &inputDecision{}
-		return d, func() []runtime.Permission {
+		return d, func() []agentkit.Permission {
 			if len(d.Input) > 0 {
-				return []runtime.Permission{runtime.PermPrepareInput}
+				return []agentkit.Permission{agentkit.PermPrepareToolInput}
 			}
 			return nil
 		}
 	case HookBeforeToolCall:
-		return &guardDecision{}, func() []runtime.Permission { return nil }
+		return &guardDecision{}, func() []agentkit.Permission { return nil }
 	case HookAfterToolCall:
-		return &resultDecision{}, func() []runtime.Permission { return nil }
+		return &resultDecision{}, func() []agentkit.Permission { return nil }
 	case HookAfterAgent:
-		return &struct{}{}, func() []runtime.Permission { return []runtime.Permission{runtime.PermNetwork} }
+		return &struct{}{}, func() []agentkit.Permission { return []agentkit.Permission{agentkit.PermNetwork} }
 	}
-	return &struct{}{}, func() []runtime.Permission { return nil }
+	return &struct{}{}, func() []agentkit.Permission { return nil }
 }
 
 // Probe calls the service once for hook with data (nil = the sample),
 // marked as a simulation, and reports the request sent, the response, the
 // decoded decision and the permissions it would need against perms.
 // Nothing is applied and no breaker is touched.
-func (m *Middleware) Probe(ctx context.Context, hook string, data map[string]any, perms runtime.Permissions) ProbeResult {
+func (m *Middleware) Probe(ctx context.Context, hook string, data map[string]any, perms agentkit.Permissions) ProbeResult {
 	res := ProbeResult{Hook: hook}
 	if !slices.Contains(SupportedHooks, hook) {
 		res.Error = fmt.Sprintf("钩子 %q 不支持", hook)
@@ -168,7 +170,7 @@ func (m *Middleware) Probe(ctx context.Context, hook string, data map[string]any
 	start := time.Now()
 	body, err := m.Call(cctx, req)
 	res.LatencyMS = time.Since(start).Milliseconds()
-	res.Response = clip(string(body), MaxResponse)
+	res.Response = clip.Runes(string(body), MaxResponse)
 	if err != nil {
 		res.Error = err.Error()
 		return res
@@ -196,7 +198,7 @@ type CheckItem struct {
 // envelope and decision, permissions within perms, the latency budget,
 // the same decision for the same delivery, and — for a proposed history
 // fold — no new fold on the folded history.
-func (m *Middleware) Conformance(ctx context.Context, perms runtime.Permissions) []CheckItem {
+func (m *Middleware) Conformance(ctx context.Context, perms agentkit.Permissions) []CheckItem {
 	var out []CheckItem
 	add := func(hook, check string, ok bool, detail string) {
 		out = append(out, CheckItem{Hook: hook, Check: check, OK: ok, Detail: detail})

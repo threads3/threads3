@@ -7,20 +7,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/model"
-
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
 )
 
 // A background command dying at startup reports an IsError with its
 // output; a healthy one still reports "started".
 func TestBgStartEarlyDeath(t *testing.T) {
 	var bashT tool.Tool
-	for _, tt := range coding.Tools() {
+	for _, tt := range deep.CodingTools() {
 		if tt.Spec().Name == "bash" {
 			bashT = tt
 		}

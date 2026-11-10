@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
@@ -25,7 +26,6 @@ import (
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
 )
 
 var procIDRe = regexp.MustCompile(`proc_[a-f0-9]+`)
@@ -108,7 +108,7 @@ func codingEngine(t *testing.T, st store.Store, m model.Model) *runtime.Engine {
 	cfg := runtime.Config{
 		Store: st, DefaultModel: "fake",
 		Models:   map[string]model.Model{"fake": m},
-		Tools:    regWith(t, coding.Tools()...),
+		Tools:    regWith(t, deep.CodingTools()...),
 		Workdir:  t.TempDir(),
 		StateDir: t.TempDir(),
 		Retry:    fastRetry(),
@@ -295,7 +295,7 @@ func TestProcsCleanupOnFailAndCancel(t *testing.T) {
 	cfg2 := runtime.Config{
 		Store: st2, DefaultModel: "fake",
 		Models:  map[string]model.Model{"fake": fm2},
-		Tools:   regWith(t, append(coding.Tools(), block)...),
+		Tools:   regWith(t, append(deep.CodingTools(), block)...),
 		Workdir: t.TempDir(), StateDir: t.TempDir(), Retry: fastRetry(),
 	}
 	e2, err := runtime.New(context.Background(), cfg2)

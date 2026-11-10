@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/internal/tokens"
 	"github.com/threads3/framework/model"
@@ -23,17 +24,9 @@ const (
 	verbatimCapTokens = 8000
 )
 
-// compactPrompt is the fixed instruction for the compaction call. It
-// asks for six sections and verbatim user instructions.
-const compactPrompt = `You are compacting the conversation history of an autonomous agent run.
-Summarize the conversation into EXACTLY these six sections:
-1. Goal — what the user is trying to accomplish.
-2. User constraints and instructions — preserved VERBATIM, do not paraphrase.
-3. Completed work — what has already been done.
-4. File changes — files created, modified or deleted, with key details.
-5. Open tasks and unresolved items — what remains to be done.
-6. Key facts and evidence — important observations with their sources (file paths, command output, docs).
-Be concise and factual. Output only the summary.`
+// compactPrompt is the shared compaction instruction (six sections,
+// user instructions verbatim) — the same one deep's summarization uses.
+const compactPrompt = prebuilt.CompactionPrompt
 
 // compactDirective is appended to the compaction request so the model
 // summarizes instead of continuing the task (its last message is usually
@@ -353,14 +346,7 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 		cur.ContextStartSeq = firstSeq
 		// The compaction call consumes a turn and counts toward token
 		// budgets like a normal call.
-		if cmsg.Usage != nil {
-			cur.Usage.InputTokens += cmsg.Usage.InputTokens
-			cur.Usage.OutputTokens += cmsg.Usage.OutputTokens
-			cur.Usage.CacheReadTokens += cmsg.Usage.CacheReadTokens
-			cur.Usage.CacheWriteTokens += cmsg.Usage.CacheWriteTokens
-			cur.Usage.ReasoningTokens += cmsg.Usage.ReasoningTokens
-		}
-		cur.Usage.Known = cur.Usage.Known && cmsg.Usage != nil && cmsg.Usage.Known
+		cur.Usage.Add(cmsg.Usage)
 		cur.Turn++
 		cur.UpdatedAt = e.now()
 		info := m.Info()

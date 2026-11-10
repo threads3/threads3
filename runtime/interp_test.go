@@ -281,3 +281,45 @@ func TestInterpreterApprovalSuspends(t *testing.T) {
 	}
 	assertProtocolValid(t, viewMessages(v))
 }
+
+// Nested call records of several js_eval calls in one run get their own
+// (turn, idx) keys: none collides with another or with a top-level call.
+func TestInterpreterNestedRecordsPerRun(t *testing.T) {
+	writes := 0
+	write := funcTool("write_note", tool.EffectExternalWrite, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		writes++
+		return tool.TextResult("written", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: jsMsg("c1", `return await tools.writeNote({});`)},
+		{Message: jsMsg("c2", `await tools.writeNote({}); return await tools.writeNote({});`)},
+		{Message: textMsg("done")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t, write), Workdir: t.TempDir(), Retry: fastRetry(),
+		Interpreter: &runtime.InterpreterConfig{Tools: []string{"*"}, Timeout: 3 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.Close() })
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: autoDef("js_eval", "write_note"), Input: runtime.TextInput("go")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	v, _ := e.Get(context.Background(), ref.RunID)
+	ids := map[string]bool{}
+	for _, c := range v.Calls {
+		ids[c.CallID] = c.Status == store.CallSucceeded
+	}
+	for _, id := range []string{"c1", "c1-j1", "c2", "c2-j1", "c2-j2"} {
+		if !ids[id] {
+			t.Fatalf("call %s missing or not succeeded: %+v", id, v.Calls)
+		}
+	}
+	if writes != 3 || !strings.Contains(jsResult(t, v, "c2"), `"written"`) {
+		t.Fatalf("writes=%d c2=%q", writes, jsResult(t, v, "c2"))
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/threads3/framework/blob"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -125,29 +126,6 @@ func trimRuneEdges(s string) string {
 	return s[start:end]
 }
 
-// runeHead keeps the first n bytes of s without splitting a rune.
-func runeHead(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
-// runeTail keeps the last n bytes of s without splitting a rune.
-func runeTail(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	start := len(s) - n
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
-}
-
 // offloadResult writes oversized text blocks to the blob store and
 // replaces them with head+marker+tail, returning the refs to register.
 // It runs BEFORE the database transaction that persists the result.
@@ -166,8 +144,8 @@ func (e *Engine) offloadResult(ctx context.Context, res *tool.Result) []string {
 				"err", err)
 			continue
 		}
-		head := runeHead(b.Text, offloadKeep)
-		tail := runeTail(b.Text, offloadKeep)
+		head := clip.Bytes(b.Text, offloadKeep)
+		tail := clip.Tail(b.Text, offloadKeep)
 		omitted := len(b.Text) - len(head) - len(tail)
 		how := "use read_blob to page through it"
 		if e.cfg.ResultsMount {

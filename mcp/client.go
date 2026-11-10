@@ -29,6 +29,9 @@ type ServerConfig struct {
 	Env     map[string]string `json:"env,omitempty"`
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
+	// Auth authorizes HTTP requests (OAuth, per-user tokens); nil = the
+	// static Headers only.
+	Auth Authenticator `json:"-"`
 
 	// Effect is the default effect for this server's tools; unset means
 	// external_write (fail-safe for remote write-capable tools).
@@ -349,7 +352,7 @@ func (s *Server) dialHTTP(ctx context.Context, opts Options) (*conn, error) {
 		extra.Set(k, v)
 	}
 	tr := &httpTransport{
-		url: s.cfg.URL, hc: hc, extra: extra,
+		url: s.cfg.URL, hc: hc, extra: extra, auth: s.cfg.Auth,
 		era: EraModern, version: ProtoModern,
 		origin: u.Host, logf: s.logf,
 	}

@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -21,7 +20,7 @@ import (
 // engineModel is the model the agentkit loop calls (design 23 R4): the
 // definition's primary plus its fallback chain with the engine's retry
 // policy, capability-gap skips, refusal fallback / OnRefusal, provisional
-// message.delta events and model-io capture — callTurn's model call.
+// message.delta events and model-io capture (callChain).
 type engineModel struct {
 	e       *Engine
 	def     agent.Definition
@@ -38,114 +37,39 @@ func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stre
 	e, def := m.e, m.def
 	ar, _ := kernel.ContextAs[agentRun](ctx)
 	req = m.requestEdits(ctx, ar, req)
-	type candidate struct {
-		name string
-		m    model.Model
-		skip string
-	}
 	names := append([]string{def.Model}, def.FallbackModels...)
 	if m.routed != "" && m.routed != def.Model {
 		names = append([]string{m.routed}, slices.DeleteFunc(names, func(n string) bool { return n == m.routed })...)
 	}
-	var cands []candidate
-	for i, n := range names {
-		cm := m.primary
-		if i > 0 {
-			var err error
-			if cm, err = e.resolveModel(n); err != nil {
-				cands = append(cands, candidate{name: n, skip: err.Error()})
-				continue
-			}
-		}
-		skip := ""
-		if i > 0 {
-			skip = capabilityGap(cm, req, 0)
-		}
-		cands = append(cands, candidate{name: n, m: cm, skip: skip})
-	}
-	later := func(i int) bool {
-		for _, c := range cands[i+1:] {
-			if c.skip == "" {
-				return true
-			}
-		}
-		return false
-	}
 	ioCtx, capt := e.modelIOCapture(ctx, def)
-	used := m.primary
-	defer func() {
-		info := used.Info()
-		e.saveModelIO(ar.scope, ar.taskID, ar.runID, "turn", "", info.Provider+"/"+info.Model, capt)
-	}()
-	var msg *schema.Message
-	var callErr error
-	var lastFailed, reason string
-	streamed := false
 	start := e.now()
-	usedName := def.Model
-	for i, c := range cands {
-		if c.skip != "" {
-			lastFailed, reason = c.name, c.skip
-			continue
-		}
-		if i > 0 {
-			e.recordEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventModelFallback,
-				Data: eventData(struct {
-					From   string `json:"from"`
-					To     string `json:"to"`
-					Reason string `json:"reason"`
-				}{lastFailed, c.name, reason})})
-		}
-		var got *schema.Message
-		callErr = model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
-			st, err := c.m.Stream(ctx, req)
-			if err != nil {
-				return err
-			}
-			got, err = model.Collect(st, func(ev model.StreamEvent) {
-				streamed = true
-				e.publishEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID,
-					Type: schema.EventMessageDelta, Provisional: true, Data: eventData(ev)})
-			})
-			return err
-		})
-		if callErr == nil {
-			msg, used, usedName = got, c.m, c.name
-			if got != nil && got.StopReason == schema.StopRefusal && later(i) {
-				lastFailed, reason = c.name, "model refused"
-				continue
-			}
-			break
-		}
-		if streamed || !fallbackable(callErr) {
-			break
-		}
-		lastFailed, reason = c.name, callErr.Error()
+	res, err := e.callChain(ioCtx, req, chainCall{names: names, primary: m.primary, onRefusal: def.OnRefusal,
+		onDelta: func(ev model.StreamEvent) {
+			e.publishEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID,
+				Type: schema.EventMessageDelta, Provisional: true, Data: eventData(ev)})
+		},
+		onFallback: func(from, to, reason string) { e.recordFallback(ar.scope, ar.taskID, ar.runID, from, to, reason) }})
+	info := res.used.Info()
+	e.saveModelIO(ar.scope, ar.taskID, ar.runID, "turn", "", info.Provider+"/"+info.Model, capt)
+	if err != nil {
+		return nil, err
 	}
-	if msg != nil && msg.StopReason == schema.StopRefusal && def.OnRefusal == "fail" {
-		return nil, refusalErr(msg)
-	}
-	if msg == nil {
-		if callErr == nil {
-			callErr = schema.Errorf(schema.CodeInvalidOutput, "model returned no message")
-		}
-		return nil, callErr
-	}
+	msg := res.msg
 	// empty, malformed, duplicated or already taken call ids are replaced
 	// before the reply is stored
 	if err := e.readTx(ctx, func(tx store.Tx) error { return e.normalizeToolUseIDs(ctx, tx, msg) }); err != nil {
 		return nil, err
 	}
-	tm := turnMeta{model: used.Info().Provider + "/" + used.Info().Model, start: start, duration: e.now().Sub(start)}
-	if usedName != names[0] {
-		tm.fbFrom, tm.fbReason = names[0], reason
+	tm := turnMeta{model: info.Provider + "/" + info.Model, start: start, duration: e.now().Sub(start)}
+	if res.usedName != names[0] {
+		tm.fbFrom, tm.fbReason = names[0], res.reason
 	}
 	turnMetas.Store(ar.runID, tm)
 	return &doneStream{msg: msg}, nil
 }
 
 // requestEdits applies the engine's request-only adjustments to a copy of
-// req (callTurn's): stall notes on repeated tool results, the near-budget
+// req: stall notes on repeated tool results, the near-budget
 // nudge, the structured-output nudge and the model profiles. All are
 // derived from history, so recovery sends the same request.
 func (m engineModel) requestEdits(ctx context.Context, ar agentRun, req *model.Request) *model.Request {
@@ -240,19 +164,12 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 	if ctx.Err() != nil || t.e.ctx.Err() != nil {
 		return tool.Result{}, context.Cause(ctx)
 	}
-	res, _ := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, rt, rec, rec.Attempt)
-	if _, parked := interpSuspended.LoadAndDelete(callStateKey(c.CallID, rec.Attempt)); parked {
-		// js_eval waits for a nested approval (parkInterpTx): the thread
-		// pauses; once the approvals are settled the call runs again and
-		// earlier nested calls answer from their records
-		// earlier pauses of this call were answered (their resume values
-		// are consumed in order); the next one pauses the thread
-		for i := 0; i < 1000; i++ {
-			if _, err := kernel.InterruptAs[bool](ctx, map[string]string{"interp_suspended": c.CallID}); err != nil {
-				return tool.Result{}, err
-			}
-		}
-		return tool.Result{}, errors.New("runtime: js_eval suspended too often")
+	res, _, pause := t.e.runTool(ctx, ar.taskID, ar.scope, t.def, rt, rec, rec.Attempt)
+	if pause != nil {
+		// a call the tool made waits for a person (js_eval's bridged
+		// calls): the thread pauses, the call stays dispatching and runs
+		// again once answered
+		return tool.Result{}, pause
 	}
 	if t.e.ctx.Err() != nil || ctx.Err() != nil {
 		// stopped mid-call (engine closing, run cancelled): the outcome is
@@ -261,7 +178,7 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 	}
 	// state written by wrap_tool_call middleware and the tool commits with
 	// the step (projected as middleware.state events)
-	if v, ok := callState.LoadAndDelete(callStateKey(c.CallID, 1)); ok {
+	if v, ok := callState.LoadAndDelete(callStateKey(c.CallID, rec.Attempt)); ok {
 		agentkit.ToolWrites(ctx, mwState.Set(v.([]StateWrite)))
 	}
 	if res == nil {
@@ -306,11 +223,11 @@ func (e *Engine) markDispatching(ctx context.Context, ar agentRun, c tool.Call, 
 		case err == nil:
 			rec = cur
 		case schema.CodeOf(err) == schema.CodeNotFound:
-			idx, ierr := e.callIdx(ctx, tx, ar.scope, ar.runID, c.CallID)
+			turn, idx, ierr := e.callPlace(ctx, tx, run, c.CallID)
 			if ierr != nil {
 				return ierr
 			}
-			rec = store.CallRecord{Scope: ar.scope, RunID: ar.runID, Turn: run.Turn, Idx: idx, CallID: c.CallID, Name: spec.Name,
+			rec = store.CallRecord{Scope: ar.scope, RunID: ar.runID, Turn: turn, Idx: idx, CallID: c.CallID, Name: spec.Name,
 				Input: c.Input, ArgsHash: hashJSON(c.Input), Effect: spec.Effect, Idempotent: spec.Idempotent, Status: store.CallPrepared}
 			if err := tx.Calls().Insert(ctx, &rec); err != nil {
 				return err

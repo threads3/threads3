@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/model"
@@ -24,7 +25,6 @@ import (
 	"github.com/threads3/framework/server"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
 )
 
 const userToken = "user-token"
@@ -51,7 +51,7 @@ func newFixture(t *testing.T, steps []fake.Step) *fixture {
 	}
 	t.Cleanup(func() { st.Close() })
 	toolReg := tool.NewRegistry()
-	for _, tl := range coding.Tools() {
+	for _, tl := range deep.CodingTools() {
 		toolReg.Register(tl)
 	}
 	sws := t.TempDir()
@@ -176,7 +176,7 @@ func TestRemoteEndToEnd(t *testing.T) {
 	})
 	devID, tok := f.createDevice("laptop")
 	dws := t.TempDir()
-	f.startDevice(tok, dws, coding.Tools())
+	f.startDevice(tok, dws, deep.CodingTools())
 
 	code, out := f.req("POST", "/v1/runs", userToken, map[string]any{
 		"agent": "coding", "input": "go", "environment": devID})
@@ -338,7 +338,7 @@ func TestDeviceAuth(t *testing.T) {
 		"agent": "coding", "input": "go", "environment": "dev_nope"}); code != 404 {
 		t.Fatalf("unknown environment: %d %v", code, out)
 	}
-	_, _, done := f.startDevice(tok, t.TempDir(), coding.Tools())
+	_, _, done := f.startDevice(tok, t.TempDir(), deep.CodingTools())
 	if code, _ := f.req("DELETE", "/v1/devices/"+devID, userToken, nil); code != 200 {
 		t.Fatalf("delete: %d", code)
 	}

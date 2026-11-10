@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/middleware"
-	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/tool"
 )
 
@@ -14,12 +14,12 @@ import (
 // APIs: the single source of names, hook points, permissions and the
 // configuration schema (derived from the Go type).
 type CatalogEntry struct {
-	Key         string               `json:"key"` // Config JSON key
-	Title       string               `json:"title"`
-	Description string               `json:"description"`
-	Hook        string               `json:"hook"`
-	Requires    []runtime.Permission `json:"requires,omitempty"`
-	Schema      json.RawMessage      `json:"schema"`
+	Key         string                `json:"key"` // Config JSON key
+	Title       string                `json:"title"`
+	Description string                `json:"description"`
+	Hook        string                `json:"hook"`
+	Requires    []agentkit.Permission `json:"requires,omitempty"`
+	Schema      json.RawMessage       `json:"schema"`
 }
 
 var catalogText = map[string][3]string{ // key → title, hook, description
@@ -42,7 +42,7 @@ var catalogText = map[string][3]string{ // key → title, hook, description
 
 // Catalog lists the built-in middleware in Config field order.
 func Catalog() []CatalogEntry {
-	req := map[string][]runtime.Permission{
+	req := map[string][]agentkit.Permission{
 		"keyword_reply": middleware.KeywordReply{}.Requires(), "model_limit": middleware.ModelLimit{}.Requires(), "reply_check": middleware.ReplyCheck{}.Requires(),
 		"rubric": (&middleware.Rubric{}).Requires(), "reply_redact": middleware.ReplyRedact{}.Requires(), "compact_tool": middleware.CompactTool{}.Requires(),
 		"run_notify": middleware.RunNotify{}.Requires(), "pii": middleware.PII{}.Requires(),

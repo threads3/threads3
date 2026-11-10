@@ -239,6 +239,16 @@ func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]c
 	return out, nil
 }
 
+// DeleteCheckpoints implements checkpoint.Pruner.
+func (s *Saver) DeleteCheckpoints(ctx context.Context, threadID string, ids []string) error {
+	return s.st.Transact(ctx, func(tx store.Tx) error {
+		if err := s.fence(ctx, tx, threadID); err != nil {
+			return err
+		}
+		return tx.Kernel().DeleteCheckpoints(ctx, s.scope, threadID, ids)
+	})
+}
+
 func (s *Saver) DeleteThread(ctx context.Context, threadID string) error {
 	return s.st.Transact(ctx, func(tx store.Tx) error {
 		if err := s.fence(ctx, tx, threadID); err != nil {

@@ -304,7 +304,7 @@ export THREADS3_DATABASE_URL="postgres://user@host/db"   # DSN 只从环境变�
 
 ## 人工核对（M2b）
 
-- 崩溃恢复把 dispatching 中的非幂等写调用标记为 `unknown`；`ResolveOperation` 支持五种动作：`requery`（调 `RecoverableTool.Reconcile`）、`confirm_applied`（需 note，结果记 `[user_asserted] <note>`）、`confirm_not_applied`（重置 prepared 重执行）、`authorize_retry`（需 `risk_acknowledged`）、`abandon`（记 `operation abandoned by user; effect unknown`）。旧别名 `retry`/`mark_failed`/`mark_succeeded` 保留映射。
+- 崩溃恢复把 dispatching 中的非幂等写调用标记为 `unknown`；`ResolveOperation` 支持五种动作：`requery`（调 `RecoverableTool.Reconcile`）、`confirm_applied`（需 note，结果记 `[user_asserted] <note>`）、`confirm_not_applied`（重置 prepared 重执行）、`authorize_retry`（需 `risk_acknowledged`）、`abandon`（记 `operation abandoned by user; effect unknown`）。
 - 每次核对写入 `reconciliations` 表（scope/call_id/seq/action/actor/note/source/request_id），按 `(scope, request_id)` 幂等去重（重复提交返回首次结果），并发出 `tool.reconciled` 事件；历史经 `GET /v1/tool-calls/{id}/reconciliations` 与 RunView 暴露。scope 隔离严格生效。
 
 ## MCP（M2b）

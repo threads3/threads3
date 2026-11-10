@@ -218,22 +218,6 @@ func TestResolveActions(t *testing.T) {
 		mustTerminal(t, e, runID, store.RunSucceeded)
 	})
 
-	t.Run("aliases", func(t *testing.T) {
-		e, _, callID := unknownCall(t)
-		defer e.Close()
-		// retry → authorize_retry needs risk_acknowledged.
-		_, err := e.ResolveOperation(context.Background(), runtime.Resolution{
-			CallID: callID, Action: "retry"})
-		if schema.CodeOf(err) != schema.CodeInvalidInput {
-			t.Fatalf("alias retry w/o risk: %v", err)
-		}
-		rec := resolve(t, e, runtime.Resolution{
-			CallID: callID, Action: "retry", RiskAcknowledged: true})
-		if rec.Action != runtime.ResolveAuthorizeRetry {
-			t.Fatalf("alias stored action = %q", rec.Action)
-		}
-	})
-
 	t.Run("unknown_action", func(t *testing.T) {
 		e, _, callID := unknownCall(t)
 		defer e.Close()

@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/agentkit"
 	"sort"
 	"sync"
 
-	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/agentkit"
 )
 
 // CustomEntry registers a user-defined Go middleware factory so it can
@@ -23,7 +22,7 @@ type CustomEntry struct {
 	Default     json.RawMessage `json:"default,omitempty"`
 	// Permissions the middleware exercises through the engine (checked
 	// against a config's grant, see Config.CheckPermissions).
-	Permissions []runtime.Permission                                                 `json:"permissions,omitempty"`
+	Permissions []agentkit.Permission                                                `json:"permissions,omitempty"`
 	Build       func(raw json.RawMessage, env BuildEnv) (agentkit.Middleware, error) `json:"-"`
 }
 
@@ -33,7 +32,7 @@ type CustomConfig struct {
 	Config json.RawMessage `json:"config,omitempty"`
 	// Place overrides the middleware's own placement in the chain
 	// (phase + after/before names); nil keeps it (unplaced = last).
-	Place *runtime.Placement `json:"place,omitempty"`
+	Place *agentkit.Placement `json:"place,omitempty"`
 }
 
 var (

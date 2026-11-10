@@ -219,9 +219,7 @@ func (s steering) WrapModelCall(ctx context.Context, r *ModelRequest, next Model
 		if ferr != nil || len(ws) == 0 {
 			return withWrites(resp, extra), ferr
 		}
-		for _, id := range written[string](ws, steerApplied.Name()) {
-			applied = append(applied, id)
-		}
+		applied = append(applied, written[string](ws, steerApplied.Name())...)
 		extra = append(extra, ws...)
 		cp := *cur
 		cp.Messages = mergeByID(cur.Messages, added)

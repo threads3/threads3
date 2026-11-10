@@ -1,9 +1,11 @@
 package deep_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/threads3/framework/agentkit"
@@ -52,5 +54,37 @@ func TestMemoryAndSkillsFromDisk(t *testing.T) {
 	sys := m.Requests()[0].System
 	if !strings.Contains(sys, "disk memory") || !strings.Contains(sys, "- x: disk skill") {
 		t.Fatalf("system: %q", sys)
+	}
+}
+
+// countingBackend counts reads per path.
+type countingBackend struct {
+	deep.Backend
+	mu    sync.Mutex
+	reads map[string]int
+}
+
+func (c *countingBackend) Read(ctx context.Context, p string) ([]byte, error) {
+	c.mu.Lock()
+	c.reads[p]++
+	c.mu.Unlock()
+	return c.Backend.Read(ctx, p)
+}
+
+// Backend skills are read once while their listing is unchanged.
+func TestBackendSkillsAreCached(t *testing.T) {
+	fsb := deep.FilesystemBackend(t.TempDir())
+	_ = fsb.Write(ctx, "/skills/x/SKILL.md", []byte("---\nname: x\ndescription: cached skill\n---\nbody"))
+	b := &countingBackend{Backend: fsb, reads: map[string]int{}}
+	m := fake.New(fake.Config{Steps: []fake.Step{call("l", "ls", `{}`), call("l2", "ls", `{}`), text("ok")}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithSkills("/skills"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Run(ctx, "q"); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.reads["/skills/x/SKILL.md"]; n != 1 || !strings.Contains(m.Requests()[2].System, "cached skill") {
+		t.Fatalf("SKILL.md read %d times", n)
 	}
 }

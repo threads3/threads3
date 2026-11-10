@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/internal/apierr"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/internal/sse"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -156,6 +157,8 @@ func (c *Client) responsesUserItems(m schema.Message) []any {
 		case schema.BlockText:
 			parts = append(parts, map[string]any{
 				"type": "input_text", "text": b.Text})
+		case schema.BlockAudio, schema.BlockVideo:
+			parts = append(parts, map[string]any{"type": "input_text", "text": b.Omitted()})
 		case schema.BlockDocument:
 			if !c.cfg.Documents {
 				parts = append(parts, map[string]any{"type": "input_text", "text": documentNote(b)})
@@ -555,7 +558,7 @@ func (s *responsesStream) finalize() bool {
 			if err := json.Unmarshal(raw, &v); err != nil {
 				s.err = schema.Wrap(err, schema.CodeInvalidOutput,
 					"function_call arguments are not valid JSON: %s",
-					truncate(string(raw), 200))
+					clip.Bytes(string(raw), 200))
 				return true
 			}
 			blocks = append(blocks, schema.Block{

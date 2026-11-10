@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/agentkit"
 	"maps"
 	"net/url"
 	"path"
@@ -15,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/govern/remote"
 	"github.com/threads3/framework/middleware"
 	"github.com/threads3/framework/model"
@@ -54,7 +54,7 @@ type Config struct {
 	// Places moves built-in entries in the chain (key → placement; unset
 	// fields keep the built-in's own phase and constraints); the default is
 	// the documented fixed order above.
-	Places map[string]runtime.Placement `json:"places,omitempty"`
+	Places map[string]agentkit.Placement `json:"places,omitempty"`
 }
 
 // DefaultInherit is what sub-agents inherit when SubagentInherit is unset:
@@ -132,7 +132,7 @@ type ExternalConfig struct {
 	// Config is sent to the service with every request.
 	Config json.RawMessage `json:"config,omitempty"`
 	// Place overrides the registration's chain position.
-	Place *runtime.Placement `json:"place,omitempty"`
+	Place *agentkit.Placement `json:"place,omitempty"`
 	// Revision pins the registration revision the agent was compiled
 	// against (0 = the current one).
 	Revision int `json:"revision,omitempty"`
@@ -167,7 +167,7 @@ type BuildEnv struct {
 	// (nil = unrestricted). Use the trust tier of the config's source:
 	// PermsProject for a repository file, PermsTenant for
 	// a platform member's agent config.
-	Permissions runtime.Permissions
+	Permissions agentkit.Permissions
 }
 
 // RubricConfig configures the self-evaluation rubric middleware.
@@ -541,9 +541,9 @@ func (c Config) Stack(env BuildEnv) *agentkit.Stack { return c.agentStack(env) }
 
 // Requirements lists what each configured middleware exercises through
 // the engine, by name (only middleware that needs something).
-func (c Config) Requirements() map[string][]runtime.Permission {
-	out := map[string][]runtime.Permission{}
-	add := func(set bool, name string, ps ...runtime.Permission) {
+func (c Config) Requirements() map[string][]agentkit.Permission {
+	out := map[string][]agentkit.Permission{}
+	add := func(set bool, name string, ps ...agentkit.Permission) {
 		if set && len(ps) > 0 {
 			out[name] = append(out[name], ps...)
 		}
@@ -568,7 +568,7 @@ func (c Config) Requirements() map[string][]runtime.Permission {
 // than perms grants (nil perms = unrestricted: always nil). Hosts call it
 // when a config from a restricted source is saved, so the refusal is an
 // error message instead of a silent "permission denied" at run time.
-func (c Config) CheckPermissions(perms runtime.Permissions) error {
+func (c Config) CheckPermissions(perms agentkit.Permissions) error {
 	if perms == nil {
 		return nil
 	}
@@ -589,10 +589,10 @@ func (c Config) CheckPermissions(perms runtime.Permissions) error {
 	return fmt.Errorf("中间件权限不足（此配置来源未授予）：%s", strings.Join(bad, "；"))
 }
 
-var validPhases = map[runtime.Phase]bool{runtime.PhaseDefault: true, runtime.PhaseGuard: true, runtime.PhaseBudget: true,
-	runtime.PhaseCapability: true, runtime.PhaseContext: true, runtime.PhaseTool: true, runtime.PhaseShape: true, runtime.PhaseObserve: true}
+var validPhases = map[agentkit.Phase]bool{agentkit.PhaseDefault: true, agentkit.PhaseGuard: true, agentkit.PhaseBudget: true,
+	agentkit.PhaseCapability: true, agentkit.PhaseContext: true, agentkit.PhaseTool: true, agentkit.PhaseShape: true, agentkit.PhaseObserve: true}
 
-func checkPlacement(name string, p *runtime.Placement) error {
+func checkPlacement(name string, p *agentkit.Placement) error {
 	if p == nil {
 		return nil
 	}

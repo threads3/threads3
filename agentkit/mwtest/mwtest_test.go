@@ -9,6 +9,7 @@ import (
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/agentkit/mwtest"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
@@ -19,8 +20,8 @@ func TestBuiltinsPass(t *testing.T) {
 		agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"*": {}}),
 		agentkit.ModelFallback(fake.New(fake.Config{})),
 		agentkit.ModelRetry(2, time.Millisecond),
-		agentkit.ModelCallLimit(3),
-		agentkit.Restrict(nil, agentkit.ModelCallLimit(1)),
+		prebuilt.ModelCallLimit(prebuilt.ModelCallLimitConfig{Thread: 3}),
+		agentkit.Restrict(nil, prebuilt.ModelCallLimit(prebuilt.ModelCallLimitConfig{Thread: 1})),
 	} {
 		t.Run(mw.Name(), func(t *testing.T) { mwtest.Check(t, mw) })
 	}

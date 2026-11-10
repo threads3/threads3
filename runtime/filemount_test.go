@@ -5,6 +5,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
@@ -30,7 +31,7 @@ func (r *recordingRemote) Execute(_ context.Context, _, _ string, spec tool.Spec
 // (design 21 T3) and sends everything else to the device.
 func TestFileMountsStayLocalInRemoteRuns(t *testing.T) {
 	mem := &coding.MemoryBackend{}
-	reg := regWith(t, coding.ToolsWith(coding.Mount{Prefix: "/task/", Backend: mem})...)
+	reg := regWith(t, deep.CodingTools(coding.Mount{Prefix: "/task/", Backend: mem})...)
 	fm := fake.New(fake.Config{Steps: []fake.Step{
 		{Message: toolMsg("c1", "write_file", []byte(`{"path":"/task/a.md","content":"hi"}`))},
 		{Message: toolMsg("c2", "write_file", []byte(`{"path":"b.md","content":"there"}`))},

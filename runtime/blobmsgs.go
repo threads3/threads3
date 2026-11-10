@@ -46,7 +46,7 @@ func (o offloadMsgs) List(ctx context.Context, scope, runID string) ([]store.Mes
 	return ms, err
 }
 
-func media(b schema.Block) bool { return b.Type == schema.BlockImage || b.Type == schema.BlockDocument }
+func media(b schema.Block) bool { return b.IsMedia() }
 
 // offloadBlocks returns blocks with large media moved to the blob store
 // (copy-on-write; a failed Put keeps the bytes inline).

@@ -1,0 +1,226 @@
+package coding
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/threads3/framework/backend"
+	"github.com/threads3/framework/tool"
+)
+
+// Workspace is the engine's file space as a backend.Backend for the
+// unified file tools: each operation resolves against the running call
+// (tool.CallFrom) like the coding tools — paths are absolute workdir paths
+// (the coding dialect joins relative ones; listings return such paths),
+// anything else escapes the workspace; symlinks and ".." cannot leave it,
+// and the call's hidden paths (the engine state dir) are refused or left
+// out of listings. Without a call in ctx every operation fails.
+func Workspace() backend.Backend { return workspace{} }
+
+type workspace struct{}
+
+var errNoCall = errors.New("workspace backend: no tool call in context")
+
+// real maps a virtual path onto the call's workspace.
+func (workspace) real(ctx context.Context, p string, write bool) (string, tool.Call, error) {
+	c, ok := tool.CallFrom(ctx)
+	if !ok || c.Workdir == "" {
+		return "", c, errNoCall
+	}
+	p = backend.Clean(p)
+	root := filepath.Clean(c.Workdir)
+	full := filepath.FromSlash(p)
+	if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
+		// like the coding tools: an absolute path must lie in the workspace
+		return "", c, fmt.Errorf("path %q escapes workspace (relative paths are resolved against %s)", p, c.Workdir)
+	}
+	r, err := resolveCall(c, full, write)
+	return r, c, err
+}
+
+// virtual is the backend path of a real one: the workdir-joined path
+// (symlinks in the workdir itself kept as configured), so listings name
+// files the way callers address them.
+func virtual(c tool.Call, real string) string {
+	root, err := evalDeep(c.Workdir)
+	if err != nil {
+		root = c.Workdir
+	}
+	rel, err := filepath.Rel(root, real)
+	if err != nil {
+		return filepath.ToSlash(real)
+	}
+	return backend.Clean(filepath.ToSlash(filepath.Join(c.Workdir, rel)))
+}
+
+func (w workspace) Read(ctx context.Context, p string) ([]byte, error) {
+	r, _, err := w.real(ctx, p, false)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(r)
+}
+
+func (w workspace) Write(ctx context.Context, p string, data []byte) error {
+	r, _, err := w.real(ctx, p, true)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(r), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(r), ".t3-write-*")
+	if err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmp.Name())
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if st, err := os.Stat(r); err == nil {
+		_ = os.Chmod(tmp.Name(), st.Mode().Perm())
+	}
+	return os.Rename(tmp.Name(), r)
+}
+
+func (w workspace) Delete(ctx context.Context, p string) error {
+	r, c, err := w.real(ctx, p, true)
+	if err != nil {
+		return err
+	}
+	if root, rerr := evalDeep(c.Workdir); rerr == nil && r == root {
+		return errors.New("workspace backend: refusing to delete the workspace root")
+	}
+	return os.RemoveAll(r)
+}
+
+func (w workspace) List(ctx context.Context, dir string, recursive bool) ([]backend.FileInfo, error) {
+	r, c, err := w.real(ctx, dir, false)
+	if err != nil {
+		return nil, err
+	}
+	hid := newHidden(c)
+	var out []backend.FileInfo
+	if !recursive {
+		entries, err := os.ReadDir(r)
+		if err != nil {
+			return nil, err
+		}
+		for _, d := range entries {
+			p := filepath.Join(r, d.Name())
+			if hid.deniedEntry(p, d) {
+				continue
+			}
+			fi := backend.FileInfo{Path: virtual(c, p), IsDir: d.IsDir()}
+			if info, err := d.Info(); err == nil {
+				fi.Size, fi.ModTime = info.Size(), info.ModTime()
+			}
+			out = append(out, fi)
+		}
+		return out, nil
+	}
+	err = filepath.WalkDir(r, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p == r {
+				return err // the searched directory itself
+			}
+			return nil
+		}
+		if hid.deniedEntry(p, d) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			if p != r && slices.Contains(IgnoredDirs, d.Name()) {
+				return filepath.SkipDir // the tools skip them anyway: do not walk dependencies
+			}
+			return nil
+		}
+		fi := backend.FileInfo{Path: virtual(c, p)}
+		if info, err := d.Info(); err == nil {
+			fi.Size, fi.ModTime = info.Size(), info.ModTime()
+		}
+		out = append(out, fi)
+		return nil
+	})
+	return out, err
+}
+
+var _ backend.Backend = workspace{}
+
+// WorkspaceWith is Workspace with mounts routed by prefix (the file tools'
+// ToolsWith mounts: /task/, /results/, …) — the unified file tools then
+// see the same file space as the coding tools.
+func WorkspaceWith(ms ...Mount) backend.Backend {
+	if len(ms) == 0 {
+		return Workspace()
+	}
+	routes := map[string]backend.Backend{}
+	for _, m := range ms {
+		routes[strings.TrimSuffix(backend.Clean(m.Prefix), "/")] = mountBackend{m}
+	}
+	return backend.Composite(Workspace(), routes)
+}
+
+// mountBackend serves one Mount as a backend.Backend (names relative to
+// its prefix, namespaced by the call in ctx; no delete).
+type mountBackend struct{ m Mount }
+
+func (b mountBackend) name(p string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(backend.Clean(p), strings.TrimSuffix(b.m.Prefix, "/")), "/")
+}
+
+func (b mountBackend) Read(ctx context.Context, p string) ([]byte, error) {
+	c, ok := tool.CallFrom(ctx)
+	if !ok {
+		return nil, errNoCall
+	}
+	return b.m.Backend.Read(ctx, c, b.name(p))
+}
+
+func (b mountBackend) Write(ctx context.Context, p string, data []byte) error {
+	c, ok := tool.CallFrom(ctx)
+	if !ok {
+		return errNoCall
+	}
+	return b.m.Backend.Update(ctx, c, b.name(p), func([]byte, bool) ([]byte, error) { return data, nil })
+}
+
+func (mountBackend) Delete(context.Context, string) error { return backend.ErrUnsupported }
+
+func (b mountBackend) List(ctx context.Context, dir string, recursive bool) ([]backend.FileInfo, error) {
+	c, ok := tool.CallFrom(ctx)
+	if !ok {
+		return nil, errNoCall
+	}
+	prefix := b.name(dir)
+	if prefix != "" {
+		prefix += "/"
+	}
+	files, err := b.m.Backend.List(ctx, c, prefix)
+	if err != nil {
+		return nil, err
+	}
+	root := strings.TrimSuffix(backend.Clean(b.m.Prefix), "/")
+	out := make([]backend.FileInfo, 0, len(files))
+	for _, f := range files {
+		out = append(out, backend.FileInfo{Path: root + "/" + f.Name, Size: f.Size})
+	}
+	if !recursive {
+		out = backend.Children(out, backend.Clean(dir))
+	}
+	return out, nil
+}

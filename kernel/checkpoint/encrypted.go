@@ -1,0 +1,239 @@
+package checkpoint
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// encPrefix marks an encrypted value (a JSON string "enc:v1:<base64>").
+const encPrefix = "enc:v1:"
+
+// Encrypted wraps s so that every channel value, task write and record a
+// thread persists is sealed with AES-256-GCM under key (32 bytes) —
+// LangGraph's EncryptedSerializer. Thread ids, checkpoint ids, steps and
+// node names stay readable (they key the storage). Values written before
+// encryption was enabled still read (plain JSON passes through). The
+// wrapper keeps s's capabilities (Committer, Locker, Pruner).
+func Encrypted(s Saver, key []byte) (Saver, error) {
+	if len(key) != 32 {
+		return nil, fmt.Errorf("checkpoint: encryption key must be 32 bytes, got %d", len(key))
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	e := &encSaver{s: s, aead: aead}
+	c, isC := s.(Committer)
+	l, isL := s.(Locker)
+	p, isP := s.(Pruner)
+	ec, el, ep := encCommitter{e, c}, encLocker{l}, encPruner{p}
+	switch {
+	case isC && isL && isP:
+		return struct {
+			*encSaver
+			encCommitter
+			encLocker
+			encPruner
+		}{e, ec, el, ep}, nil
+	case isC && isL:
+		return struct {
+			*encSaver
+			encCommitter
+			encLocker
+		}{e, ec, el}, nil
+	case isC && isP:
+		return struct {
+			*encSaver
+			encCommitter
+			encPruner
+		}{e, ec, ep}, nil
+	case isL && isP:
+		return struct {
+			*encSaver
+			encLocker
+			encPruner
+		}{e, el, ep}, nil
+	case isC:
+		return struct {
+			*encSaver
+			encCommitter
+		}{e, ec}, nil
+	case isL:
+		return struct {
+			*encSaver
+			encLocker
+		}{e, el}, nil
+	case isP:
+		return struct {
+			*encSaver
+			encPruner
+		}{e, ep}, nil
+	}
+	return e, nil
+}
+
+type encSaver struct {
+	s    Saver
+	aead cipher.AEAD
+}
+
+func (e *encSaver) seal(v json.RawMessage) (json.RawMessage, error) {
+	if v == nil {
+		return nil, nil
+	}
+	nonce := make([]byte, e.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	out := e.aead.Seal(nonce, nonce, v, nil)
+	return json.Marshal(encPrefix + base64.StdEncoding.EncodeToString(out))
+}
+
+func (e *encSaver) open(v json.RawMessage) (json.RawMessage, error) {
+	var s string
+	if len(v) == 0 || v[0] != '"' || json.Unmarshal(v, &s) != nil || !strings.HasPrefix(s, encPrefix) {
+		return v, nil // plain (written before encryption)
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, encPrefix))
+	n := e.aead.NonceSize()
+	if err != nil || len(raw) < n {
+		return nil, errors.New("checkpoint: corrupt encrypted value")
+	}
+	plain, err := e.aead.Open(nil, raw[:n], raw[n:], nil)
+	if err != nil {
+		return nil, errors.New("checkpoint: cannot decrypt (wrong key?)")
+	}
+	return plain, nil
+}
+
+func (e *encSaver) mapValues(m map[string]json.RawMessage, f func(json.RawMessage) (json.RawMessage, error)) (map[string]json.RawMessage, error) {
+	if m == nil {
+		return nil, nil
+	}
+	out := make(map[string]json.RawMessage, len(m))
+	for k, v := range m {
+		x, err := f(v)
+		if err != nil {
+			return nil, err
+		}
+		out[k] = x
+	}
+	return out, nil
+}
+
+func (e *encSaver) checkpoint(cp Checkpoint, f func(json.RawMessage) (json.RawMessage, error)) (Checkpoint, error) {
+	var err error
+	if cp.Values, err = e.mapValues(cp.Values, f); err != nil {
+		return cp, err
+	}
+	if cp.Appended, err = e.mapValues(cp.Appended, f); err != nil {
+		return cp, err
+	}
+	next := make([]Task, len(cp.Next))
+	for i, t := range cp.Next {
+		ws := make([]Write, len(t.Writes))
+		for j, w := range t.Writes {
+			if w.Value, err = f(w.Value); err != nil {
+				return cp, err
+			}
+			ws[j] = w
+		}
+		t.Writes = ws
+		next[i] = t
+	}
+	if cp.Next != nil {
+		cp.Next = next
+	}
+	return cp, nil
+}
+
+func (e *encSaver) Put(ctx context.Context, cp Checkpoint) error {
+	sealed, err := e.checkpoint(cp, e.seal)
+	if err != nil {
+		return err
+	}
+	return e.s.Put(ctx, sealed)
+}
+
+func (e *encSaver) Get(ctx context.Context, threadID, id string) (*Checkpoint, error) {
+	cp, err := e.s.Get(ctx, threadID, id)
+	if err != nil {
+		return nil, err
+	}
+	out, err := e.checkpoint(*cp, e.open)
+	return &out, err
+}
+
+func (e *encSaver) List(ctx context.Context, threadID string, limit int) ([]Checkpoint, error) {
+	cps, err := e.s.List(ctx, threadID, limit)
+	if err != nil {
+		return nil, err
+	}
+	for i := range cps {
+		if cps[i], err = e.checkpoint(cps[i], e.open); err != nil {
+			return nil, err
+		}
+	}
+	return cps, nil
+}
+
+func (e *encSaver) PutRecord(ctx context.Context, threadID, checkpointID string, r Record) error {
+	var err error
+	if r.Data, err = e.seal(r.Data); err != nil {
+		return err
+	}
+	return e.s.PutRecord(ctx, threadID, checkpointID, r)
+}
+
+func (e *encSaver) Records(ctx context.Context, threadID, checkpointID string) ([]Record, error) {
+	recs, err := e.s.Records(ctx, threadID, checkpointID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range recs {
+		if recs[i].Data, err = e.open(recs[i].Data); err != nil {
+			return nil, err
+		}
+	}
+	return recs, nil
+}
+
+func (e *encSaver) DeleteThread(ctx context.Context, threadID string) error {
+	return e.s.DeleteThread(ctx, threadID)
+}
+
+type encCommitter struct {
+	e *encSaver
+	c Committer
+}
+
+func (x encCommitter) PutRecordWith(ctx context.Context, threadID, checkpointID string, r Record, hooks []any) error {
+	var err error
+	if r.Data, err = x.e.seal(r.Data); err != nil {
+		return err
+	}
+	return x.c.PutRecordWith(ctx, threadID, checkpointID, r, hooks)
+}
+
+type encLocker struct{ l Locker }
+
+func (x encLocker) LockThread(ctx context.Context, threadID string, wait bool) (context.Context, func(), error) {
+	return x.l.LockThread(ctx, threadID, wait)
+}
+
+type encPruner struct{ p Pruner }
+
+func (x encPruner) DeleteCheckpoints(ctx context.Context, threadID string, ids []string) error {
+	return x.p.DeleteCheckpoints(ctx, threadID, ids)
+}

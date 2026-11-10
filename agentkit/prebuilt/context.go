@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/threads3/framework/agentkit"
@@ -62,7 +63,7 @@ func ContextEditing(cfg ContextEditingConfig) agentkit.Middleware {
 		cfg.Keep = 3
 	}
 	return agentkit.WrapModelCall("clear_tool_results", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-		before := estimateTokens(r.System, r.Messages)
+		before := estimateTokens(r, r.Messages)
 		if before <= trigger(r.Model, cfg.Trigger, cfg.TriggerFraction, 60000) {
 			return next(ctx, r)
 		}
@@ -91,7 +92,7 @@ func ContextEditing(cfg ContextEditingConfig) agentkit.Middleware {
 			}
 			repl := clearedNote
 			if cfg.PreviewLines > 0 {
-				repl = headTailPreview(textOf(b.Content), cfg.PreviewLines)
+				repl = headTailPreview(schema.Text(b.Content), cfg.PreviewLines)
 			}
 			b.Content = []schema.Block{{Type: schema.BlockText, Text: repl}}
 			msgs[p.m].Content[p.b] = b
@@ -103,7 +104,7 @@ func ContextEditing(cfg ContextEditingConfig) agentkit.Middleware {
 		cp := *r
 		cp.Messages = msgs
 		agentkit.EmitNote(ctx, agentkit.Note{Middleware: "clear_tool_results", Hook: "wrap_model_call",
-			Note: fmt.Sprintf("cleared %d older tool result(s): ~%d → ~%d tokens", cleared, before, estimateTokens(cp.System, msgs))})
+			Note: fmt.Sprintf("cleared %d older tool result(s): ~%d → ~%d tokens", cleared, before, estimateTokens(&cp, msgs))})
 		return next(ctx, &cp)
 	})
 }
@@ -140,6 +141,11 @@ type TruncateArgsConfig struct {
 	TriggerFraction float64 // of the model's context window
 	Keep            int     // recent messages untouched, default 6
 	MaxChars        int     // per string argument, default 1500
+	// Tools limits the clipping to these tools' calls (empty = all).
+	Tools []string
+	// Suffix marks a clipped argument (default "...(truncated to save
+	// context)").
+	Suffix string
 }
 
 const argTruncSuffix = "...(truncated to save context)"
@@ -154,8 +160,11 @@ func TruncateArgs(cfg TruncateArgsConfig) agentkit.Middleware {
 	if cfg.MaxChars <= 0 {
 		cfg.MaxChars = 1500
 	}
+	if cfg.Suffix == "" {
+		cfg.Suffix = argTruncSuffix
+	}
 	return agentkit.WrapModelCall("truncate_args", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-		if len(r.Messages) <= cfg.Keep || estimateTokens(r.System, r.Messages) <= trigger(r.Model, cfg.Trigger, cfg.TriggerFraction, 30000) {
+		if len(r.Messages) <= cfg.Keep || estimateTokens(r, r.Messages) <= trigger(r.Model, cfg.Trigger, cfg.TriggerFraction, 30000) {
 			return next(ctx, r)
 		}
 		msgs := cloneMessages(r.Messages)
@@ -165,7 +174,7 @@ func TruncateArgs(cfg TruncateArgsConfig) agentkit.Middleware {
 				continue
 			}
 			for bi, bl := range msgs[mi].Content {
-				if bl.Type != schema.BlockToolUse || len(bl.Input) <= cfg.MaxChars {
+				if bl.Type != schema.BlockToolUse || len(bl.Input) <= cfg.MaxChars || (len(cfg.Tools) > 0 && !slices.Contains(cfg.Tools, bl.ToolName)) {
 					continue
 				}
 				var obj map[string]any
@@ -174,9 +183,9 @@ func TruncateArgs(cfg TruncateArgsConfig) agentkit.Middleware {
 				}
 				changed := false
 				for k, v := range obj {
-					if s, ok := v.(string); ok && !strings.HasSuffix(s, argTruncSuffix) {
+					if s, ok := v.(string); ok && !strings.HasSuffix(s, cfg.Suffix) {
 						if rs := []rune(s); len(rs) > cfg.MaxChars {
-							obj[k] = string(rs[:cfg.MaxChars]) + argTruncSuffix
+							obj[k] = string(rs[:cfg.MaxChars]) + cfg.Suffix
 							changed = true
 							clipped++
 						}
@@ -203,7 +212,7 @@ const omittedImageNote = "[image omitted: the current model does not accept imag
 
 const omittedDocNote = "[document omitted: the current model does not accept documents; read it as text instead]"
 
-// UnsupportedContent replaces image (and document) blocks in the request
+// UnsupportedContent replaces image, document, audio and video blocks in the request
 // with a note when the model does not accept them (Deep Agents'
 // UnsupportedContent). The stored history keeps the originals.
 func UnsupportedContent() agentkit.Middleware {
@@ -212,7 +221,7 @@ func UnsupportedContent() agentkit.Middleware {
 			return next(ctx, r)
 		}
 		caps := r.Model.Capabilities()
-		if caps.Images && caps.Documents {
+		if caps.Images && caps.Documents && caps.Audio && caps.Video {
 			return next(ctx, r)
 		}
 		swap := func(b schema.Block) (schema.Block, bool) {
@@ -221,6 +230,8 @@ func UnsupportedContent() agentkit.Middleware {
 				return schema.Block{Type: schema.BlockText, Text: omittedImageNote}, true
 			case b.Type == schema.BlockDocument && !caps.Documents:
 				return schema.Block{Type: schema.BlockText, Text: omittedDocNote}, true
+			case b.IsMedia() && !caps.Accepts(b.Type):
+				return schema.Block{Type: schema.BlockText, Text: b.Omitted()}, true
 			}
 			return b, false
 		}
@@ -294,18 +305,40 @@ type SummarizationConfig struct {
 	KeepMessages int
 	// Prompt is the summarizer's system prompt.
 	Prompt string
+	// Archive, when set, keeps the messages a new summary replaces (those
+	// not archived before, in order) somewhere the agent can read them
+	// again — Deep Agents' /conversation_history/ files. name is stable
+	// for the summary (re-runs write the same archive); the returned
+	// reference (e.g. a path) is named in the summary message and writes
+	// commit with the model reply. An error keeps the summary unarchived.
+	Archive func(ctx context.Context, r *agentkit.ModelRequest, name string, msgs []schema.Message) (ref string, writes []kernel.Write, err error)
 }
 
 // summary is the stored fold: Summary replaces the messages up to and
-// including Through (a message ID) in requests.
+// including Through (a message ID) in requests; Archived lists where the
+// replaced messages were kept (SummarizationConfig.Archive).
 type summary struct {
-	Through string `json:"through"`
-	Summary string `json:"summary"`
+	Through  string   `json:"through"`
+	Summary  string   `json:"summary"`
+	Archived []string `json:"archived,omitempty"`
 }
 
 var summaryChannel = kernel.NewChannel[summary]("summarization")
 
-const defaultSummaryPrompt = "Summarize the conversation so far for yourself, to continue the task without it: the user's intent and constraints, decisions made, facts and results learned, files and artifacts created or changed, open questions and the next steps. Be complete but concise."
+const defaultSummaryPrompt = CompactionPrompt
+
+// CompactionPrompt is the summarization instruction shared by
+// Summarization and the engine's persisted compaction: six fixed sections,
+// user instructions kept verbatim.
+const CompactionPrompt = `You are compacting the conversation history of an autonomous agent run.
+Summarize the conversation into EXACTLY these six sections:
+1. Goal — what the user is trying to accomplish.
+2. User constraints and instructions — preserved VERBATIM, do not paraphrase.
+3. Completed work — what has already been done.
+4. File changes — files created, modified or deleted, with key details.
+5. Open tasks and unresolved items — what remains to be done.
+6. Key facts and evidence — important observations with their sources (file paths, command output, docs).
+Be concise and factual. Output only the summary.`
 
 type summarization struct {
 	cfg SummarizationConfig
@@ -343,21 +376,24 @@ func fold(msgs []schema.Message, sm summary) []schema.Message {
 	}
 	for i, m := range msgs {
 		if m.ID == sm.Through {
-			return append([]schema.Message{summaryMessage(sm.Summary)}, msgs[i+1:]...)
+			return append([]schema.Message{summaryMessage(sm)}, msgs[i+1:]...)
 		}
 	}
 	return msgs
 }
 
-func summaryMessage(text string) schema.Message {
-	return schema.Message{ID: "summary", Role: schema.RoleUser,
-		Content: []schema.Block{{Type: schema.BlockText, Text: "[Summary of the earlier conversation]\n" + text}}}
+func summaryMessage(sm summary) schema.Message {
+	text := "[Summary of the earlier conversation]\n" + sm.Summary
+	if len(sm.Archived) > 0 {
+		text += "\n\n(The summarized messages are kept in full in " + strings.Join(sm.Archived, ", ") + "; read or grep them when you need details.)"
+	}
+	return schema.Message{ID: "summary", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: text}}}
 }
 
 func (s *summarization) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 	prev, _ := summaryChannel.Lookup(r.State)
 	limit := trigger(r.Model, s.cfg.Trigger, s.cfg.TriggerFraction, 170000)
-	sm, folded, err := s.maybeSummarize(ctx, r, prev, limit, false)
+	sm, folded, archived, err := s.maybeSummarize(ctx, r, prev, limit, false)
 	if err != nil {
 		return nil, err
 	}
@@ -365,27 +401,29 @@ func (s *summarization) WrapModelCall(ctx context.Context, r *agentkit.ModelRequ
 	cp.Messages = folded
 	resp, err := next(ctx, &cp)
 	if err != nil && schema.CodeOf(err) == schema.CodeContextOverflow {
-		if sm, folded, err = s.maybeSummarize(ctx, r, sm, limit, true); err != nil {
+		var more []kernel.Write
+		if sm, folded, more, err = s.maybeSummarize(ctx, r, sm, limit, true); err != nil {
 			return nil, err
 		}
+		archived = append(archived, more...)
 		cp.Messages = folded
 		resp, err = next(ctx, &cp)
 	}
-	if err != nil || resp == nil || sm == prev {
+	if err != nil || resp == nil || sm.Through == prev.Through && sm.Summary == prev.Summary {
 		return resp, err
 	}
 	out := *resp
-	out.Writes = append(append([]kernel.Write(nil), resp.Writes...), summaryChannel.Set(sm))
+	out.Writes = append(append(append([]kernel.Write(nil), resp.Writes...), archived...), summaryChannel.Set(sm))
 	return &out, nil
 }
 
 // maybeSummarize returns the summary to use and the folded messages;
 // a new summary is written when the folded request is over limit (or
 // force), covering everything but the recent tail.
-func (s *summarization) maybeSummarize(ctx context.Context, r *agentkit.ModelRequest, sm summary, limit int, force bool) (summary, []schema.Message, error) {
+func (s *summarization) maybeSummarize(ctx context.Context, r *agentkit.ModelRequest, sm summary, limit int, force bool) (summary, []schema.Message, []kernel.Write, error) {
 	folded := fold(r.Messages, sm)
-	if !force && estimateTokens(r.System, folded) <= limit {
-		return sm, folded, nil
+	if !force && estimateTokens(r, folded) <= limit {
+		return sm, folded, nil, nil
 	}
 	keep := int(float64(limit) * s.cfg.KeepFraction)
 	if force {
@@ -393,7 +431,7 @@ func (s *summarization) maybeSummarize(ctx context.Context, r *agentkit.ModelReq
 	}
 	cut := s.cut(r.Messages, keep)
 	if cut <= 0 || r.Messages[cut-1].ID == sm.Through {
-		return sm, folded, nil
+		return sm, folded, nil, nil
 	}
 	old := fold(r.Messages[:cut], sm)
 	m := s.cfg.Model
@@ -404,15 +442,51 @@ func (s *summarization) maybeSummarize(ctx context.Context, r *agentkit.ModelReq
 	st, err := m.Stream(ctx, &model.Request{System: s.cfg.Prompt, ToolChoice: "none",
 		Messages: []schema.Message{agentkit.UserText(string(transcript))}})
 	if err != nil {
-		return sm, folded, fmt.Errorf("summarization: %w", err)
+		return sm, folded, nil, fmt.Errorf("summarization: %w", err)
 	}
 	reply, err := model.Collect(st, nil)
 	if err != nil {
-		return sm, folded, fmt.Errorf("summarization: %w", err)
+		return sm, folded, nil, fmt.Errorf("summarization: %w", err)
 	}
-	next := summary{Through: r.Messages[cut-1].ID, Summary: textOf(reply.Content)}
+	next := summary{Through: r.Messages[cut-1].ID, Summary: schema.Text(reply.Content), Archived: slices.Clone(sm.Archived)}
+	var writes []kernel.Write
+	if s.cfg.Archive != nil {
+		from := 0 // messages after the previous summary
+		for i, m := range r.Messages[:cut] {
+			if m.ID == sm.Through {
+				from = i + 1
+			}
+		}
+		ref, ws, err := s.cfg.Archive(ctx, r, fmt.Sprintf("%03d-%s", len(next.Archived)+1, next.Through), r.Messages[from:cut])
+		if err == nil && ref != "" {
+			next.Archived, writes = append(next.Archived, ref), ws
+		}
+	}
 	agentkit.EmitNote(ctx, agentkit.Note{Middleware: "summarization", Hook: "wrap_model_call", Note: fmt.Sprintf("summarized %d message(s)", cut)})
-	return next, fold(r.Messages, next), nil
+	return next, fold(r.Messages, next), writes, nil
+}
+
+// Transcript renders messages as Markdown (archived conversation
+// history): each message under its role, tool calls with their input,
+// tool results with their text.
+func Transcript(msgs []schema.Message) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "## %s\n\n", m.Role)
+		for _, bl := range m.Content {
+			switch bl.Type {
+			case schema.BlockText:
+				b.WriteString(bl.Text + "\n\n")
+			case schema.BlockToolUse:
+				fmt.Fprintf(&b, "[tool call %s %s] %s\n\n", bl.ToolName, bl.ToolCallID, bl.Input)
+			case schema.BlockToolResult:
+				fmt.Fprintf(&b, "[tool result %s] %s\n\n", bl.ToolCallID, schema.Text(bl.Content)+bl.Text)
+			case schema.BlockImage, schema.BlockDocument, schema.BlockAudio, schema.BlockVideo:
+				fmt.Fprintf(&b, "[%s]\n\n", bl.Type)
+			}
+		}
+	}
+	return b.String()
 }
 
 // cut is the number of leading messages to summarize: everything but a
@@ -420,7 +494,7 @@ func (s *summarization) maybeSummarize(ctx context.Context, r *agentkit.ModelReq
 // input so tool calls stay with their results.
 func (s *summarization) cut(msgs []schema.Message, keepTokens int) int {
 	i := len(msgs)
-	for i > 0 && (len(msgs)-i < s.cfg.KeepMessages || estimateTokens("", msgs[i:]) < keepTokens) {
+	for i > 0 && (len(msgs)-i < s.cfg.KeepMessages || estimateTokens(nil, msgs[i:]) < keepTokens) {
 		i--
 	}
 	for i > 0 && !isUserInput(msgs[i]) {

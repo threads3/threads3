@@ -75,7 +75,7 @@ a, _ := agentkit.New(m,
 	agentkit.WithOutput[Forecast](), // structured answer: agentkit.Output[Forecast](res)
 	agentkit.WithMiddleware(
 		agentkit.ModelFallback(backupModel),
-		agentkit.ModelCallLimit(20),
+		prebuilt.ModelCallLimit(prebuilt.ModelCallLimitConfig{Thread: 20}),
 		agentkit.BeforeModel("log", func(ctx context.Context, c *agentkit.Context) error {
 			slog.Info("model call", "messages", len(c.Messages()))
 			return nil
@@ -103,7 +103,7 @@ Prebuilt middleware lives in `agentkit/prebuilt`, named after LangChain's built-
 
 | LangChain | agentkit |
 |---|---|
-| ToolCallLimit, ModelCallLimit | `prebuilt.ToolCallLimit`, `prebuilt.ModelCallLimit` (also `agentkit.ModelCallLimit`) |
+| ToolCallLimit, ModelCallLimit | `prebuilt.ToolCallLimit`, `prebuilt.ModelCallLimit` |
 | ToolRetry, ModelRetry, ModelFallback | `prebuilt.ToolRetry`, `agentkit.ModelRetry`, `agentkit.ModelFallback` |
 | Tool error handling, ModelRefusal | `prebuilt.ToolError`, `prebuilt.ModelRefusal` |
 | Summarization, ContextEditing | `prebuilt.Summarization` (request-only, stored fold), `prebuilt.ContextEditing`, `prebuilt.TruncateArgs`, `prebuilt.CompactTool` |

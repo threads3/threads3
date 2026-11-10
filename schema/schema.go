@@ -5,6 +5,8 @@ package schema
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"time"
 )
 
@@ -24,6 +26,8 @@ const (
 	BlockText             BlockType = "text"
 	BlockImage            BlockType = "image"
 	BlockDocument         BlockType = "document"
+	BlockAudio            BlockType = "audio"
+	BlockVideo            BlockType = "video"
 	BlockThinking         BlockType = "thinking"
 	BlockRedactedThinking BlockType = "redacted_thinking"
 	BlockToolUse          BlockType = "tool_use"
@@ -45,6 +49,7 @@ const (
 //	text:              Text
 //	image:             MediaType + Data, or URL
 //	document:          MediaType (application/pdf) + Data, Name (file name)
+//	audio, video:      MediaType + Data, Name (file name)
 //	thinking:          Thinking + Signature (Signature must round-trip verbatim)
 //	redacted_thinking: Redacted
 //	tool_use:          ToolCallID + ToolName + Input
@@ -100,6 +105,21 @@ type Usage struct {
 	// Known is false when the provider did not report usage; the counters
 	// must then be treated as unknown rather than zero.
 	Known bool `json:"known"`
+}
+
+// Add folds o into u: the counters are summed and Known stays true only
+// while every part was known (nil = a call that reported no usage).
+func (u *Usage) Add(o *Usage) {
+	if o == nil {
+		u.Known = false
+		return
+	}
+	u.InputTokens += o.InputTokens
+	u.OutputTokens += o.OutputTokens
+	u.CacheReadTokens += o.CacheReadTokens
+	u.CacheWriteTokens += o.CacheWriteTokens
+	u.ReasoningTokens += o.ReasoningTokens
+	u.Known = u.Known && o.Known
 }
 
 // Event types emitted by the runtime.
@@ -179,4 +199,35 @@ type Event struct {
 	// is the chain of call ids from the watched run down to RunID; never
 	// persisted.
 	Path []string `json:"path,omitempty"`
+}
+
+// Text joins the text of the text blocks (other blocks are skipped).
+func Text(blocks []Block) string {
+	var b strings.Builder
+	for _, bl := range blocks {
+		if bl.Type == BlockText {
+			b.WriteString(bl.Text)
+		}
+	}
+	return b.String()
+}
+
+// IsMedia reports a block carrying binary media (image, document, audio,
+// video).
+func (b Block) IsMedia() bool {
+	switch b.Type {
+	case BlockImage, BlockDocument, BlockAudio, BlockVideo:
+		return true
+	}
+	return false
+}
+
+// Omitted is the text that stands in for a media block a model cannot
+// take.
+func (b Block) Omitted() string {
+	name := b.Name
+	if name == "" {
+		name = b.MediaType
+	}
+	return fmt.Sprintf("[%s %s (%d bytes) omitted: the current model does not accept %s input]", b.Type, name, len(b.Data), b.Type)
 }

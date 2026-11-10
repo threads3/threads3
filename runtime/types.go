@@ -6,15 +6,14 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"github.com/threads3/framework/agentkit"
-
-	"github.com/threads3/framework/hooks"
 	"log/slog"
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/blob"
 	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/instructions"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
@@ -89,6 +88,10 @@ type Config struct {
 	// middleware.applied events.
 	AgentMiddleware           []agentkit.Middleware
 	DefinitionAgentMiddleware func(def agent.Definition) []agentkit.Middleware
+	// SubThreadScopes are kernel store scopes where agentkit middleware
+	// keeps sub-agent threads of a run's thread (`<scope>/<run>/task/…`,
+	// deep's task): they are deleted when the run finalizes.
+	SubThreadScopes []string
 	// InheritDefinition, when set, adjusts a sub-agent's definition from
 	// its parent's after the engine tightened it (task tool and graph
 	// agent nodes) — e.g. to carry the parent's guard middleware config
@@ -99,12 +102,6 @@ type Config struct {
 	// call (nil: off); RecordModelIO selects the runs (nil: all).
 	ModelIO       *modelio.Store
 	RecordModelIO func(def agent.Definition) bool
-	// Deprecated: agent runs always use the kernel turn loop; KernelLoop
-	// is ignored and kept only for source compatibility.
-	KernelLoop bool
-	// Deprecated: agent runs use the agentkit turn loop (design 23 R4);
-	// AgentkitLoop is ignored and kept for source compatibility.
-	AgentkitLoop bool
 	// DefaultSandbox is the sandbox of definitions that leave Sandbox
 	// empty; "" keeps the historical meaning (no sandbox).
 	DefaultSandbox sandbox.Mode
@@ -371,17 +368,10 @@ const (
 	ResolveAbandon = "abandon"
 )
 
-// resolveAliases maps the pre-M2b action names to their canonical form.
-var resolveAliases = map[string]string{
-	"retry":          ResolveAuthorizeRetry,
-	"mark_failed":    ResolveAbandon,
-	"mark_succeeded": ResolveConfirmApplied,
-}
-
 // Resolution resolves an unknown-effect call after a crash.
 type Resolution struct {
 	CallID string
-	// Action is one of the Resolve* constants (or a legacy alias).
+	// Action is one of the Resolve* constants.
 	Action string
 	// Note carries the user's declaration; required for
 	// confirm_applied and confirm_not_applied.

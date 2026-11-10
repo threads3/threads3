@@ -10,7 +10,6 @@ import (
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
@@ -36,15 +35,23 @@ func (e *Engine) worker(scope, runID string) {
 
 	// Graph-driven runs skip the agent turn loop entirely.
 	var def agent.Definition
+	cancelled := false
 	if err := e.readTx(ctx, func(tx store.Tx) error {
 		run, err := tx.Runs().Get(ctx, scope, runID)
 		if err != nil {
 			return err
 		}
-		def = run.Definition
+		def, cancelled = run.Definition, run.CancelRequested
 		return nil
 	}); err != nil {
 		e.log.Error("worker def", "run", runID, "err", err)
+		return
+	}
+	if cancelled {
+		// Cancel re-queued the run for its next boundary: this claim is it.
+		// Nothing runs again (a pending tool call would execute after the
+		// cancel, here or on another engine).
+		e.cancelRun(scope, runID)
 		return
 	}
 	if def.Graph != "" {
@@ -216,60 +223,4 @@ func (e *Engine) cancelRun(scope, runID string) {
 	})
 	e.applyFinalizeEffects(&fx)
 	e.publishRunEvents(scope, runID)
-}
-
-// fallbackable reports whether a failed model call may try the next
-// fallback: retryable errors (rate_limited, overloaded, timeouts,
-// provider/model unavailable) and capability_missing (an unregistered
-// name). Invalid-input and auth errors never fall back — they would fail
-// identically or mask a misconfiguration.
-// refusalErr is the model_refused failure for a refusal reply.
-func refusalErr(msg *schema.Message) error {
-	var b strings.Builder
-	for _, blk := range msg.Content {
-		if blk.Type == schema.BlockText {
-			b.WriteString(blk.Text)
-		}
-	}
-	t := strings.TrimSpace(b.String())
-	if r := []rune(t); len(r) > 200 {
-		t = string(r[:200]) + "…"
-	}
-	if t == "" {
-		return schema.Errorf(schema.CodeModelRefused, "the model refused to answer")
-	}
-	return schema.Errorf(schema.CodeModelRefused, "the model refused to answer: %s", t)
-}
-
-func fallbackable(err error) bool {
-	if err == nil {
-		return false
-	}
-	if schema.IsRetryable(err) {
-		return true
-	}
-	return schema.CodeOf(err) == schema.CodeCapabilityMissing
-}
-
-// capabilityGap returns "" when m can serve req, else the reason it
-// cannot (a fallback candidate is then skipped).
-func capabilityGap(m model.Model, req *model.Request, est int64) string {
-	caps := m.Capabilities()
-	for _, mr := range req.Messages {
-		for _, b := range mr.Content {
-			if b.Type == schema.BlockImage && !caps.Images {
-				return "no vision support"
-			}
-			if b.Type == schema.BlockDocument && !caps.Documents {
-				return "no document (PDF) support"
-			}
-		}
-	}
-	if len(req.Tools) > 0 && !caps.Tools {
-		return "no tool use"
-	}
-	if caps.MaxContext > 0 && est > int64(caps.MaxContext) {
-		return "context too small"
-	}
-	return ""
 }

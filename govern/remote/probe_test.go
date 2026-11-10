@@ -6,9 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/govern/remote"
-	"github.com/threads3/framework/runtime"
 )
 
 func TestProbeReportsRequestDecisionAndPermissions(t *testing.T) {
@@ -16,7 +16,7 @@ func TestProbeReportsRequestDecisionAndPermissions(t *testing.T) {
 	m := &remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel}, Scope: remote.DataScope{Messages: "last_turn"}}, Call: s.call}
 	p := m.Probe(context.Background(), remote.HookBeforeModel, nil, govern.PermsTenant)
 	if p.Error != "" || !strings.Contains(string(p.Request), `"simulation":true`) || !strings.Contains(string(p.Request), "A1024") ||
-		len(p.Required) != 1 || p.Required[0] != runtime.PermRouteModel || len(p.Missing) != 1 {
+		len(p.Required) != 1 || p.Required[0] != agentkit.PermRouteModel || len(p.Missing) != 1 {
 		t.Fatalf("probe %+v", p)
 	}
 	bad := &svc{byHook: func(r *remote.Request) string { return `{"verdict":"maybe"}` }}

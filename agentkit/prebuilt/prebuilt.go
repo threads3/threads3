@@ -17,8 +17,9 @@ package prebuilt
 import (
 	"path"
 	"slices"
-	"strings"
 
+	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/internal/tokens"
 	"github.com/threads3/framework/schema"
 )
 
@@ -51,23 +52,17 @@ func runStart(msgs []schema.Message) int {
 	return 0
 }
 
-func textOf(blocks []schema.Block) string {
-	var b strings.Builder
-	for _, bl := range blocks {
-		if bl.Type == schema.BlockText {
-			b.WriteString(bl.Text)
+// estimateTokens sizes a request (system prompt, tool definitions and
+// msgs; r nil = msgs only) with the shared estimator (internal/tokens:
+// ASCII bytes / 4, one token per other rune, fixed sizes for media).
+func estimateTokens(r *agentkit.ModelRequest, msgs []schema.Message) int {
+	n := tokens.Messages(msgs)
+	if r != nil {
+		n += tokens.Text(r.System)
+		for _, t := range r.Tools {
+			sp := t.Spec()
+			n += tokens.Tool(sp.Name, sp.Description, sp.InputSchema)
 		}
 	}
-	return b.String()
-}
-
-// estimateTokens is a rough size of messages (4 bytes per token).
-func estimateTokens(system string, msgs []schema.Message) int {
-	n := len(system)
-	for _, m := range msgs {
-		for _, b := range m.Content {
-			n += len(b.Text) + len(b.Input) + len(textOf(b.Content)) + 16
-		}
-	}
-	return n / 4
+	return int(n)
 }

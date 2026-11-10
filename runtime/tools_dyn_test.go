@@ -3,13 +3,13 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
-	"github.com/threads3/framework/schema"
 	"sync/atomic"
 	"testing"
 
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )

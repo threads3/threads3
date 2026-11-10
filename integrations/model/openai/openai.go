@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/internal/apierr"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/internal/sse"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -35,6 +36,10 @@ type Config struct {
 	// Documents: the endpoint accepts PDF "file" content parts (OpenAI,
 	// OpenRouter); otherwise a document becomes a short text note.
 	Documents bool
+	// Audio: the endpoint accepts input_audio parts (wav / mp3; OpenAI's
+	// audio models); otherwise audio becomes a note. Video is never sent
+	// (Chat Completions has no video input).
+	Audio bool
 	// StructuredOutput: the endpoint accepts response_format json_schema
 	// (OpenAI; many compatible providers do not — off by default).
 	StructuredOutput bool
@@ -89,6 +94,7 @@ func (c *Client) Capabilities() model.Capabilities {
 		Thinking:      true, // reasoning_effort / reasoning_content
 		Images:        true,
 		Documents:     c.cfg.Documents,
+		Audio:         c.cfg.Audio,
 		MaxContext:    c.cfg.MaxContext,
 
 		StructuredOutput: c.cfg.StructuredOutput,
@@ -249,7 +255,7 @@ func (c *Client) mapUserMessage(m schema.Message) []map[string]any {
 				"content":      flattenContent(b.Content),
 			})
 			for _, sub := range b.Content {
-				if sub.Type == schema.BlockImage || sub.Type == schema.BlockDocument {
+				if sub.IsMedia() {
 					if p := c.contentPart(sub); p != nil {
 						parts = append(parts, p)
 					}
@@ -324,6 +330,14 @@ func (c *Client) contentPart(b schema.Block) map[string]any {
 		}
 		return map[string]any{"type": "file", "file": map[string]any{"filename": name,
 			"file_data": "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data)}}
+	case schema.BlockAudio:
+		format := map[string]string{"audio/wav": "wav", "audio/x-wav": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3"}[b.MediaType]
+		if !c.cfg.Audio || format == "" {
+			return map[string]any{"type": "text", "text": b.Omitted()}
+		}
+		return map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": base64.StdEncoding.EncodeToString(b.Data), "format": format}}
+	case schema.BlockVideo:
+		return map[string]any{"type": "text", "text": b.Omitted()}
 	case schema.BlockText:
 		return map[string]any{"type": "text", "text": b.Text}
 	case schema.BlockImage:
@@ -352,8 +366,10 @@ func flattenContent(blocks []schema.Block) string {
 		switch {
 		case b.Text != "":
 			buf.WriteString(b.Text)
-		case b.Type == schema.BlockDocument:
-			fmt.Fprintf(&buf, "[document %s, %d bytes — attached below]", b.Name, len(b.Data))
+		case b.Type == schema.BlockDocument, b.Type == schema.BlockAudio:
+			fmt.Fprintf(&buf, "[%s %s, %d bytes — attached below]", b.Type, b.Name, len(b.Data))
+		case b.Type == schema.BlockVideo:
+			buf.WriteString(b.Omitted())
 		case b.Type == schema.BlockImage:
 			if b.URL != "" {
 				fmt.Fprintf(&buf, "[image %s]", b.URL)
@@ -618,7 +634,7 @@ func (s *stream) finalize() bool {
 		if err := json.Unmarshal(raw, &v); err != nil {
 			s.err = schema.Wrap(err, schema.CodeInvalidOutput,
 				"tool_call arguments are not valid JSON: %s",
-				truncate(string(raw), 200))
+				clip.Bytes(string(raw), 200))
 			return true
 		}
 		blocks = append(blocks, schema.Block{
@@ -670,11 +686,4 @@ func mapFinishReason(r string) string {
 	default:
 		return r
 	}
-}
-
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
 }

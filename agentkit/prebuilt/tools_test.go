@@ -86,17 +86,9 @@ func TestToolCallLimitCountsInOrder(t *testing.T) {
 		func(context.Context, *agentkit.ToolCall) (tool.Result, error) {
 			return tool.TextResult("ran", false), nil
 		})
-	if !out.IsError || !strings.Contains(textOf(out.Content), "conversation") {
+	if !out.IsError || !strings.Contains(schema.Text(out.Content), "conversation") {
 		t.Fatalf("thread limit: %+v", out)
 	}
-}
-
-func textOf(bs []schema.Block) string {
-	var s string
-	for _, b := range bs {
-		s += b.Text
-	}
-	return s
 }
 
 func TestToolRetryAndError(t *testing.T) {
@@ -117,7 +109,7 @@ func TestToolRetryAndError(t *testing.T) {
 		t.Fatalf("%v flaky=%d write=%d", err, flaky.Load(), write.Load())
 	}
 	rs := results(res)
-	if rs[0].IsError || !rs[1].IsError || textOf(rs[1].Content) != "custom: boom" {
+	if rs[0].IsError || !rs[1].IsError || schema.Text(rs[1].Content) != "custom: boom" {
 		t.Fatalf("results: %+v", rs)
 	}
 }
@@ -150,7 +142,7 @@ func TestToolEmulator(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"a", "send_mail", `{"to":"x"}`}), text("done")}})
 	a, _ := agentkit.New(m, agentkit.WithTools(send), agentkit.WithMiddleware(prebuilt.ToolEmulator(emu, "send_*")))
 	res, err := a.Invoke(ctx, "", agentkit.Prompt("go"))
-	if err != nil || runs.Load() != 0 || textOf(results(res)[0].Content) != "message queued (emulated)" {
+	if err != nil || runs.Load() != 0 || schema.Text(results(res)[0].Content) != "message queued (emulated)" {
 		t.Fatalf("%v runs=%d", err, runs.Load())
 	}
 }

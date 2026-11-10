@@ -73,14 +73,21 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 	if err := tx.Runs().Update(ctx, run, run.Version); err != nil {
 		return err
 	}
-	// the run's agentkit thread (and a reply the previous turn loop kept
-	// for a resumed commit) die with the run
+	// the run's kernel threads die with it: the agentkit thread, or the
+	// workflow thread with its nested branch / subgraph / map threads (the
+	// run view keeps steps and the graph checkpoint in the domain tables)
+	thread := run.Scope + "/" + run.ID
 	if run.Definition.Graph == "" {
-		for _, th := range [][2]string{{agentSaverScope, run.Scope + "/" + run.ID}, {"kernel-loop", run.Scope + "/" + run.ID}} {
-			if err := tx.Kernel().DeleteThread(ctx, th[0], th[1]); err != nil {
+		if err := tx.Kernel().DeleteThread(ctx, agentSaverScope, thread); err != nil {
+			return err
+		}
+		for _, scope := range e.cfg.SubThreadScopes {
+			if err := tx.Kernel().DeleteThreadTree(ctx, scope, thread+"/task"); err != nil {
 				return err
 			}
 		}
+	} else if err := tx.Kernel().DeleteThreadTree(ctx, wfSaverScope, thread); err != nil {
+		return err
 	}
 
 	// A graph run that ends leaves no step running or waiting: whatever was

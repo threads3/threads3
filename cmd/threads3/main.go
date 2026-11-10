@@ -17,10 +17,10 @@ import (
 	"strings"
 	"sync"
 	"syscall"
-	"unicode/utf8"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/client"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
@@ -475,7 +475,7 @@ func callSummary(be Backend, runID, callID string) string {
 	}
 	for _, c := range v.Calls {
 		if c.CallID == callID {
-			return c.Name + ": " + truncate(string(c.Input), 120)
+			return c.Name + ": " + clip.Ellipsis(string(c.Input), 120)
 		}
 	}
 	return callID
@@ -497,9 +497,9 @@ func resultSummary(be Backend, runID, callID string, isErr bool) string {
 		}
 		s := strings.TrimSpace(sb.String())
 		if isErr {
-			return "✗ " + truncate(s, 300)
+			return "✗ " + clip.Ellipsis(s, 300)
 		}
-		return truncate(s, 300)
+		return clip.Ellipsis(s, 300)
 	}
 	return "(done)"
 }
@@ -515,7 +515,7 @@ func (s *sessionUI) promptApprovals(runID, prefix string) {
 		summary := ap.CallID
 		for _, c := range v.Calls {
 			if c.CallID == ap.CallID {
-				summary = c.Name + " " + truncate(string(c.Input), 80)
+				summary = c.Name + " " + clip.Ellipsis(string(c.Input), 80)
 			}
 		}
 		fmt.Printf("%sApprove %s? [y/N] ", prefix, summary)
@@ -621,7 +621,7 @@ func runsLs(ctx context.Context, be Backend) {
 	}
 	fmt.Printf("%-14s %-10s %-8s %s\n", "run_id", "status", "turns", "result")
 	for _, r := range runs {
-		fmt.Printf("%-14s %-10s %-8d %s\n", r.ID, r.Status, r.Turn, truncate(r.Result, 60))
+		fmt.Printf("%-14s %-10s %-8d %s\n", r.ID, r.Status, r.Turn, clip.Ellipsis(r.Result, 60))
 	}
 }
 
@@ -633,13 +633,4 @@ func runsShow(ctx context.Context, be Backend, runID string) {
 	}
 	b, _ := json.MarshalIndent(v, "", "  ")
 	fmt.Println(string(b))
-}
-
-// truncate shortens s to n runes without splitting UTF-8 sequences.
-func truncate(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:n]) + "…"
 }

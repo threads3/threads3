@@ -95,3 +95,68 @@ func TestAsyncSubAgentCancelAndList(t *testing.T) {
 		t.Fatalf("%v list=%q", err, toolText(res, "l"))
 	}
 }
+
+// A finished local task wakes the idle supervisor's task.
+func TestLocalAsyncTaskWakesTheSupervisor(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{text("DONE")}})
+	sup := fake.New(fake.Config{Steps: []fake.Step{
+		call("s", "start_async_task", `{"description":"do it","subagent_type":"worker"}`), text("started"),
+	}})
+	woken := make(chan string, 1)
+	a, err := deep.New(sup, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithAsyncSubAgents(deep.AsyncSubAgent{Name: "worker", Description: "works", Model: child}),
+		deep.WithWake(func(_ context.Context, task string) { woken <- task }, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "sup", agentkit.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case task := <-woken:
+		if task != "sup" {
+			t.Fatalf("woke %q", task)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("supervisor not woken")
+	}
+}
+
+// Local and remote tasks share one path: updating a finished local task
+// starts a new round whose result is reported again.
+func TestLocalAsyncTaskUpdateIsReportedAgain(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{text("FIRST REPORT"), text("SECOND REPORT")}})
+	sup := fake.New(fake.Config{Steps: []fake.Step{
+		call("s", "start_async_task", `{"description":"do it","subagent_type":"worker"}`), text("started"),
+		text("got the first"),
+		call("u", "update_async_task", `{"task_id":"t/async/s","message":"again"}`), text("updated"),
+		text("got the second"),
+	}})
+	a, err := deep.New(sup, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithAsyncSubAgents(deep.AsyncSubAgent{Name: "worker", Description: "works", Model: child}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(child.Requests()) == 1 })
+	time.Sleep(50 * time.Millisecond)
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("status?")); err != nil {
+		t.Fatal(err)
+	}
+	if !reqHas(sup.Requests()[len(sup.Requests())-1], "FIRST REPORT") {
+		t.Fatal("first result not reported")
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("do it again")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(child.Requests()) == 2 })
+	time.Sleep(50 * time.Millisecond)
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("and now?")); err != nil {
+		t.Fatal(err)
+	}
+	if !reqHas(sup.Requests()[len(sup.Requests())-1], "SECOND REPORT") {
+		t.Fatal("the updated task's result was not reported")
+	}
+}

@@ -46,6 +46,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Kernel", func(t *testing.T) { checkpointtest.Run(t, storesaver.New(f(t), "s1")) })
 	t.Run("KernelCommitHooks", func(t *testing.T) { testKernelCommitHooks(t, f(t)) })
 	t.Run("KernelLeases", func(t *testing.T) { testKernelLeases(t, f(t)) })
+	t.Run("KernelDeletes", func(t *testing.T) { testKernelDeletes(t, f(t)) })
 	t.Run("KernelStore", func(t *testing.T) {
 		kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index) kvstore.Store { return storekv.New(f(t), "s1", index) })
 	})
@@ -894,5 +895,45 @@ func testKernelCommitHooks(t *testing.T, s store.Store) {
 	}
 	if _, err := storesaver.New(s, "s2").Get(ctx, "th", ""); err != checkpoint.ErrNotFound {
 		t.Fatalf("other scope sees the thread: %v", err)
+	}
+}
+
+// testKernelDeletes: DeleteThreadTree takes a thread and the ones named
+// below it (and nothing that merely shares a prefix); DeleteCheckpoints
+// drops chosen checkpoints with their records.
+func testKernelDeletes(t *testing.T, s store.Store) {
+	ctx := context.Background()
+	sv := storesaver.New(s, "s1", storesaver.WithoutLeases())
+	put := func(thread, id string) {
+		if err := sv.Put(ctx, checkpoint.Checkpoint{ThreadID: thread, ID: id, Values: map[string]json.RawMessage{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, th := range []string{"r", "r/a", "r/a/b", "rx", "r_"} {
+		put(th, "c-"+th)
+	}
+	if err := s.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().DeleteThreadTree(ctx, "s1", "r") }); err != nil {
+		t.Fatal(err)
+	}
+	for th, want := range map[string]bool{"r": false, "r/a": false, "r/a/b": false, "rx": true, "r_": true} {
+		if _, err := sv.Get(ctx, th, ""); (err == nil) != want {
+			t.Fatalf("thread %s present=%v, want %v", th, err == nil, want)
+		}
+	}
+	for _, id := range []string{"c1", "c2", "c3"} {
+		put("p", id)
+	}
+	if err := sv.PutRecord(ctx, "p", "c1", checkpoint.Record{TaskID: "t", Kind: checkpoint.KindResult, Data: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().DeleteCheckpoints(ctx, "s1", "p", []string{"c1", "c2"}) }); err != nil {
+		t.Fatal(err)
+	}
+	cps, err := sv.List(ctx, "p", 0)
+	if err != nil || len(cps) != 1 || cps[0].ID != "c3" {
+		t.Fatalf("after prune: %+v %v", cps, err)
+	}
+	if recs, _ := sv.Records(ctx, "p", "c1"); len(recs) != 0 {
+		t.Fatalf("records of a deleted checkpoint: %v", recs)
 	}
 }

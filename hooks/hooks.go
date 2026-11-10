@@ -12,15 +12,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
-	"os/exec"
-	"path"
-	"syscall"
-
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/internal/trustpin"
 )
 
@@ -216,9 +216,8 @@ func Run(ctx context.Context, h Hook, event string, in Input) Outcome {
 	)
 	payload, _ := json.Marshal(in)
 	cmd.Stdin = bytes.NewReader(payload)
-	var so, se bytes.Buffer
-	cmd.Stdout = &capWriter{w: &so, max: ioCap}
-	cmd.Stderr = &capWriter{w: &se, max: ioCap}
+	so, se := clip.NewWriter(ioCap), clip.NewWriter(ioCap)
+	cmd.Stdout, cmd.Stderr = so, se
 	if err := cmd.Start(); err != nil {
 		return Outcome{Err: err}
 	}
@@ -266,23 +265,6 @@ func Run(ctx context.Context, h Hook, event string, in Input) Outcome {
 		}
 	}
 	return out
-}
-
-// capWriter truncates at max bytes.
-type capWriter struct {
-	w   *bytes.Buffer
-	max int
-}
-
-func (c *capWriter) Write(p []byte) (int, error) {
-	room := c.max - c.w.Len()
-	if room <= 0 {
-		return len(p), nil
-	}
-	if len(p) > room {
-		p = p[:room]
-	}
-	return c.w.Write(p)
 }
 
 // Match reports whether the glob matcher covers the tool name

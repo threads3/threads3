@@ -192,7 +192,7 @@ func TestRefuseNewerSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.write.Exec(
+	if _, err := st.Writer().Exec(
 		`UPDATE meta SET schema_version = ? WHERE id = 1`, SchemaVersion+10); err != nil {
 		t.Fatal(err)
 	}

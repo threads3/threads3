@@ -1,4 +1,4 @@
-package coding
+package deep_test
 
 import (
 	"context"
@@ -8,13 +8,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/tool"
+	"github.com/threads3/framework/tools/coding"
 )
 
 func TestMountedBackend(t *testing.T) {
-	dir := ws(t)
-	mem := &MemoryBackend{Namespace: func(c tool.Call) string { return c.TaskID }}
-	tools := ToolsWith(Mount{Prefix: "/task/", Backend: mem})
+	dir := cWS(t)
+	mem := &coding.MemoryBackend{Namespace: func(c tool.Call) string { return c.TaskID }}
+	tools := deep.CodingTools(coding.Mount{Prefix: "/task/", Backend: mem})
 	do := func(task, name, input string) (string, bool) {
 		t.Helper()
 		for _, tt := range tools {
@@ -59,13 +61,13 @@ func TestMountedBackend(t *testing.T) {
 		t.Fatalf("edit miss: %q", out)
 	}
 	do("a", "write_file", `{"path":"/task/top.txt","content":"x"}`)
-	if out, _ := do("a", "list_dir", `{"path":"/task"}`); out != "notes/\ntop.txt\t1\n" {
+	if out, _ := do("a", "list_dir", `{"path":"/task"}`); strings.TrimSpace(out) != "notes/\ntop.txt\t1" {
 		t.Fatalf("list: %q", out)
 	}
-	if out, _ := do("a", "glob", `{"pattern":"**/*.md","path":"/task/"}`); out != "/task/notes/todo.md\n" {
+	if out, _ := do("a", "glob", `{"pattern":"**/*.md","path":"/task/"}`); strings.TrimSpace(out) != "/task/notes/todo.md" {
 		t.Fatalf("glob: %q", out)
 	}
-	if out, _ := do("a", "grep", `{"pattern":"needle","path":"/task"}`); out != "/task/notes/todo.md:2:two needle\n" {
+	if out, _ := do("a", "grep", `{"pattern":"needle","path":"/task"}`); strings.TrimSpace(out) != "/task/notes/todo.md:2:two needle" {
 		t.Fatalf("grep: %q", out)
 	}
 	// unmounted paths still reach the workspace
@@ -79,7 +81,7 @@ func TestMountedBackend(t *testing.T) {
 	if !lr.RunsLocally(json.RawMessage(`{"path":"/task/x"}`)) || lr.RunsLocally(json.RawMessage(`{"path":"x"}`)) {
 		t.Fatal("RunsLocally")
 	}
-	if Tools()[0].(tool.LocalRouter).RunsLocally(json.RawMessage(`{"path":"/task/x"}`)) {
+	if deep.CodingTools()[0].(tool.LocalRouter).RunsLocally(json.RawMessage(`{"path":"/task/x"}`)) {
 		t.Fatal("no mounts must never run locally")
 	}
 }

@@ -75,7 +75,7 @@ func policyWrap(cfg PolicyConfig) func(context.Context, *agentkit.ToolCall, agen
 			return tool.TextResult(policyDenied(cfg.Policy.Mode, c.Name), true), nil
 		}
 		allowed := []agentkit.DecisionType{agentkit.Approve, agentkit.Edit, agentkit.Reject}
-		d, err := kernel.InterruptAs[agentkit.Decision](ctx, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
+		d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "policy:"+c.ID, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
 			Description: fmt.Sprintf("%s (%s) needs approval", c.Name, spec.Effect), Allowed: allowed})
 		if err != nil {
 			return tool.Result{}, err
@@ -135,7 +135,7 @@ func Hooks(r HookRunner, workdir string) agentkit.Middleware {
 			}
 			return tool.TextResult("tool call denied: "+reason, true), nil
 		case hooks.DecAsk:
-			d, err := kernel.InterruptAs[agentkit.Decision](ctx, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
+			d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "hook:"+c.ID, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
 				Description: "hook: " + pre.Reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Reject}})
 			if err != nil {
 				return tool.Result{}, err
@@ -160,4 +160,4 @@ func Hooks(r HookRunner, workdir string) agentkit.Middleware {
 	})
 }
 
-func resultText(r tool.Result) string { return textOf(r.Content) }
+func resultText(r tool.Result) string { return schema.Text(r.Content) }

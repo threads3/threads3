@@ -258,7 +258,7 @@ func TestCloseBeforeExecution(t *testing.T) {
 // TestCrashDispatching is T05: a crash right after a workspace_write call is
 // marked dispatching leaves it unknown and parks the run in
 // waiting(reconcile); a read_only call in the same batch is re-executed
-// automatically; ResolveOperation(mark_failed) lets the run finish.
+// automatically; ResolveOperation(abandon) lets the run finish.
 func TestCrashDispatching(t *testing.T) {
 	var writeExec, readExec atomic.Int32
 	dispatched := make(chan string, 4)
