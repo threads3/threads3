@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/threads3/framework/graph"
+	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -93,6 +95,11 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	}
 	if cfg.Sandbox == nil {
 		cfg.Sandbox = sandbox.Default()
+	}
+	if k := cfg.CheckpointKey; k != nil {
+		if _, err := checkpoint.Encrypted(checkpoint.NewMemory(), k); err != nil {
+			return nil, schema.Errorf(schema.CodeInvalidInput, "%v", err)
+		}
 	}
 	if cfg.MaxSubagentDepth <= 0 {
 		cfg.MaxSubagentDepth = 1
@@ -233,6 +240,16 @@ func (e *Engine) readTx(ctx context.Context, fn func(store.Tx) error) error {
 		return rt.Read(ctx, fn)
 	}
 	return e.store.Transact(ctx, fn)
+}
+
+// saver is the engine's kernel checkpointer for scope (one thread per
+// run, fenced by run claims: no leases), sealed with CheckpointKey.
+func (e *Engine) saver(scope string) checkpoint.Saver {
+	s := checkpoint.Saver(storesaver.New(e.store, scope, storesaver.WithoutLeases()))
+	if e.cfg.CheckpointKey != nil {
+		s, _ = checkpoint.Encrypted(s, e.cfg.CheckpointKey) // key checked at New
+	}
+	return s
 }
 
 // now returns the configured time.

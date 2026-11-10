@@ -11,7 +11,7 @@ import (
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/graph/kernelgraph"
 	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
@@ -479,10 +479,10 @@ const wfSaverScope = "kernel-workflows"
 // wfState is the engine's workflow-driver state.
 type wfState struct {
 	workflows sync.Map // graph name@digest → *kernelgraph.Workflow
-	wfSaver   *storesaver.Saver
+	wfSaver   checkpoint.Saver
 }
 
 func (e *Engine) initWorkflows() {
 	// run claims and OwnerEpoch fencing already serialize a run's thread
-	e.wfSaver = storesaver.New(e.store, wfSaverScope, storesaver.WithoutLeases())
+	e.wfSaver = e.saver(wfSaverScope)
 }

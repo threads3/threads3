@@ -26,6 +26,7 @@ import (
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/internal/configdir"
 	"github.com/threads3/framework/internal/flock"
+	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/mcp"
 	"github.com/threads3/framework/mcp/mcptool"
@@ -84,6 +85,9 @@ type Config struct {
 	FileMounts []coding.Mount
 	// Interpreter is forwarded to runtime.Config.Interpreter (the js_eval tool).
 	Interpreter *runtime.InterpreterConfig
+	// CheckpointKey (32 bytes) seals kernel checkpoints (engine runs and
+	// deep sub-agent threads); see runtime.Config.CheckpointKey.
+	CheckpointKey []byte
 	// NodeCache is forwarded to runtime.Config.NodeCache (graph node cache).
 	NodeCache runtime.NodeCache
 	// MemoryEmbed, when set, makes memory search semantic (keyword +
@@ -330,6 +334,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Guard:                     cfg.Guard,
 		MultiInstance:             cfg.MultiInstance,
 		Interpreter:               cfg.Interpreter,
+		CheckpointKey:             cfg.CheckpointKey,
 		NodeCache:                 cfg.NodeCache,
 		ModelProfiles:             cfg.ModelProfiles,
 		SubAgents:                 cfg.SubAgents,
@@ -393,7 +398,13 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	var eng *runtime.Engine
 	const deepScope = "deep-subagents"
 	rcfg.SubThreadScopes = append(rcfg.SubThreadScopes, deepScope)
-	deepHost := &deep.EngineHost{Saver: storesaver.New(st, deepScope), Models: func(n string) (model.Model, error) {
+	var deepSaver checkpoint.Saver = storesaver.New(st, deepScope)
+	if cfg.CheckpointKey != nil {
+		if deepSaver, err = checkpoint.Encrypted(deepSaver, cfg.CheckpointKey); err != nil {
+			return nil, err
+		}
+	}
+	deepHost := &deep.EngineHost{Saver: deepSaver, Models: func(n string) (model.Model, error) {
 		if eng == nil {
 			return nil, errors.New("local: engine not open")
 		}

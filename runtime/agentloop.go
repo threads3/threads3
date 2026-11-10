@@ -14,7 +14,6 @@ import (
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/schema"
@@ -247,7 +246,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	mws = append(mws, offerRecorder{}) // innermost: sees the final request
 	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
-		agentkit.WithCheckpointer(storesaver.New(e.store, agentSaverScope, storesaver.WithoutLeases())),
+		agentkit.WithCheckpointer(e.saver(agentSaverScope)),
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
 			TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking}),
 		agentkit.WithSteering(engineSteer{e}), agentkit.WithCommit(e.projectStep), agentkit.WithoutEffectGuard(),
