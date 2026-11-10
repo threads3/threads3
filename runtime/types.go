@@ -187,6 +187,11 @@ type Config struct {
 	// remote environments are unavailable.
 	Remote RemoteExecutor
 
+	// CheckpointKey (32 bytes) seals the engine's kernel checkpoints and
+	// records (agent and workflow threads) with AES-256-GCM
+	// (checkpoint.Encrypted); nil stores them as plain JSON.
+	CheckpointKey []byte
+
 	// testHooks is reserved for tests (crash simulation); see hooks_test.
 	testHooks *testHooks
 }
