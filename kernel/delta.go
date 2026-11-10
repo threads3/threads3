@@ -97,11 +97,18 @@ func (r *Runnable) putCheckpointWith(ctx context.Context, cp *checkpoint.Checkpo
 		}
 	}
 	var err error
-	if ps != nil {
-		rec := checkpoint.Record{TaskID: ps.taskID, Kind: checkpoint.KindResult, Data: ps.raw}
-		err = r.saver.(checkpoint.StepCommitter).PutStep(ctx, base.ThreadID, base.ID, rec, ps.hooks, stored)
-	} else {
-		err = r.saver.Put(ctx, stored)
+	sv := r.sv(ctx)
+	switch {
+	case ps == nil:
+		err = sv.Put(ctx, stored)
+	default:
+		step := checkpoint.StepWrite{ThreadID: base.ThreadID, CheckpointID: base.ID,
+			Record: &checkpoint.Record{TaskID: ps.taskID, Kind: checkpoint.KindResult, Data: ps.raw}, Hooks: ps.hooks, Next: &stored}
+		if l, ok := sv.(*lazySaver); ok && ps.noop {
+			l.hold(step)
+		} else {
+			err = sv.(checkpoint.StepCommitter).PutSteps(ctx, []checkpoint.StepWrite{step})
+		}
 	}
 	if err != nil {
 		return err
@@ -163,7 +170,7 @@ func unappend(old, items json.RawMessage) json.RawMessage {
 
 // getCheckpoint loads a checkpoint with its full values.
 func (r *Runnable) getCheckpoint(ctx context.Context, thread, id string) (*checkpoint.Checkpoint, error) {
-	cp, err := r.saver.Get(ctx, thread, id)
+	cp, err := r.sv(ctx).Get(ctx, thread, id)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +179,7 @@ func (r *Runnable) getCheckpoint(ctx context.Context, thread, id string) (*check
 
 // listCheckpoints lists a thread's checkpoints with full values.
 func (r *Runnable) listCheckpoints(ctx context.Context, thread string, limit int) ([]checkpoint.Checkpoint, error) {
-	cps, err := r.saver.List(ctx, thread, limit)
+	cps, err := r.sv(ctx).List(ctx, thread, limit)
 	if err != nil {
 		return nil, err
 	}

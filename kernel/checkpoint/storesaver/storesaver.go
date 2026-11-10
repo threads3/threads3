@@ -211,47 +211,69 @@ func (s *Saver) PutRecord(ctx context.Context, threadID, checkpointID string, r 
 
 // PutRecordWith stores r and runs hooks (each a Hook) in one transaction.
 func (s *Saver) PutRecordWith(ctx context.Context, threadID, checkpointID string, r checkpoint.Record, hooks []any) error {
-	return s.putStep(ctx, threadID, checkpointID, r, hooks, nil)
+	return s.PutSteps(ctx, []checkpoint.StepWrite{{ThreadID: threadID, CheckpointID: checkpointID, Record: &r, Hooks: hooks}})
 }
 
-// PutStep implements checkpoint.StepCommitter.
-func (s *Saver) PutStep(ctx context.Context, threadID, checkpointID string, r checkpoint.Record, hooks []any, next checkpoint.Checkpoint) error {
-	return s.putStep(ctx, threadID, checkpointID, r, hooks, &next)
-}
-
-func (s *Saver) putStep(ctx context.Context, threadID, checkpointID string, r checkpoint.Record, hooks []any, next *checkpoint.Checkpoint) error {
-	fns := make([]Hook, len(hooks))
-	for i, h := range hooks {
-		fn, ok := h.(Hook)
-		if !ok {
-			return fmt.Errorf("storesaver: OnCommit hook %T is not a func(context.Context, store.Tx) error", h)
-		}
-		fns[i] = fn
+// PutSteps implements checkpoint.StepCommitter: one transaction, steps in
+// order, each thread fenced once.
+func (s *Saver) PutSteps(ctx context.Context, steps []checkpoint.StepWrite) error {
+	type prepared struct {
+		fns  []Hook
+		body []byte
 	}
-	var body []byte
-	if next != nil {
-		var err error
-		if body, err = json.Marshal(next); err != nil {
-			return err
+	prep := make([]prepared, len(steps))
+	for i, st := range steps {
+		for _, h := range st.Hooks {
+			fn, ok := h.(Hook)
+			if !ok {
+				return fmt.Errorf("storesaver: OnCommit hook %T is not a func(context.Context, store.Tx) error", h)
+			}
+			prep[i].fns = append(prep[i].fns, fn)
+		}
+		if st.Next != nil {
+			b, err := json.Marshal(st.Next)
+			if err != nil {
+				return err
+			}
+			prep[i].body = b
 		}
 	}
 	return s.st.Transact(ctx, func(tx store.Tx) error {
-		if err := s.fence(ctx, tx, threadID); err != nil {
-			return err
-		}
-		if err := tx.Kernel().PutRecord(ctx, s.scope, threadID, checkpointID, store.KernelRecord{TaskID: r.TaskID, Kind: r.Kind, Data: r.Data}); err != nil {
-			return err
-		}
-		for _, fn := range fns {
-			if err := fn(ctx, tx); err != nil {
-				return err
+		fenced := map[string]bool{}
+		for i, st := range steps {
+			for _, th := range []string{st.ThreadID, nextThread(st)} {
+				if th != "" && !fenced[th] {
+					if err := s.fence(ctx, tx, th); err != nil {
+						return err
+					}
+					fenced[th] = true
+				}
+			}
+			if r := st.Record; r != nil {
+				if err := tx.Kernel().PutRecord(ctx, s.scope, st.ThreadID, st.CheckpointID, store.KernelRecord{TaskID: r.TaskID, Kind: r.Kind, Data: r.Data}); err != nil {
+					return err
+				}
+			}
+			for _, fn := range prep[i].fns {
+				if err := fn(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if st.Next != nil {
+				if err := tx.Kernel().PutCheckpoint(ctx, &store.KernelCheckpointRecord{Scope: s.scope, ThreadID: st.Next.ThreadID, ID: st.Next.ID, Body: prep[i].body}); err != nil {
+					return err
+				}
 			}
 		}
-		if next == nil {
-			return nil
-		}
-		return tx.Kernel().PutCheckpoint(ctx, &store.KernelCheckpointRecord{Scope: s.scope, ThreadID: next.ThreadID, ID: next.ID, Body: body})
+		return nil
 	})
+}
+
+func nextThread(st checkpoint.StepWrite) string {
+	if st.Next == nil {
+		return ""
+	}
+	return st.Next.ThreadID
 }
 
 func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]checkpoint.Record, error) {

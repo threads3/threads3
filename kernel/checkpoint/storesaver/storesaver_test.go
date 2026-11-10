@@ -182,7 +182,7 @@ func TestRenewalNoticesTakeover(t *testing.T) {
 	}
 }
 
-// PutStep stores a result record and the next checkpoint together: a
+// PutSteps stores a result record and the next checkpoint together: a
 // failing OnCommit hook leaves neither.
 func TestPutStepIsAtomic(t *testing.T) {
 	ctx := context.Background()
@@ -192,7 +192,7 @@ func TestPutStepIsAtomic(t *testing.T) {
 	}
 	rec := checkpoint.Record{TaskID: "1:n:0", Kind: checkpoint.KindResult, Data: json.RawMessage(`{}`)}
 	fail := storesaver.Hook(func(context.Context, store.Tx) error { return errors.New("projection failed") })
-	if err := s.PutStep(ctx, "t", "c1", rec, []any{fail}, checkpoint.Checkpoint{ThreadID: "t", ID: "c2", ParentID: "c1"}); err == nil {
+	if err := s.PutSteps(ctx, []checkpoint.StepWrite{{ThreadID: "t", CheckpointID: "c1", Record: &rec, Hooks: []any{fail}, Next: &checkpoint.Checkpoint{ThreadID: "t", ID: "c2", ParentID: "c1"}}}); err == nil {
 		t.Fatal("a failing hook was ignored")
 	}
 	if recs, _ := s.Records(ctx, "t", "c1"); len(recs) != 0 {
@@ -201,12 +201,55 @@ func TestPutStepIsAtomic(t *testing.T) {
 	if cp, _ := s.Get(ctx, "t", ""); cp == nil || cp.ID != "c1" {
 		t.Fatalf("next checkpoint kept after a failed step: %+v", cp)
 	}
-	if err := s.PutStep(ctx, "t", "c1", rec, nil, checkpoint.Checkpoint{ThreadID: "t", ID: "c2", ParentID: "c1"}); err != nil {
+	if err := s.PutSteps(ctx, []checkpoint.StepWrite{{ThreadID: "t", CheckpointID: "c1", Record: &rec, Next: &checkpoint.Checkpoint{ThreadID: "t", ID: "c2", ParentID: "c1"}}}); err != nil {
 		t.Fatal(err)
 	}
 	recs, _ := s.Records(ctx, "t", "c1")
 	cp, _ := s.Get(ctx, "t", "")
 	if len(recs) != 1 || cp == nil || cp.ID != "c2" {
 		t.Fatalf("records %+v latest %+v", recs, cp)
+	}
+}
+
+// Steps that changed nothing are held and stored with the next write, or
+// when the invocation ends — an error included: the thread's history is
+// complete and Continue resumes at the failed step.
+func TestHeldStepsAreStored(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t)
+	var bRuns atomic.Int32
+	fail := true
+	g := kernel.New(out).
+		AddNode("noop1", func(context.Context, kernel.State) (*kernel.Command, error) { return nil, nil }).
+		AddNode("noop2", func(context.Context, kernel.State) (*kernel.Command, error) { return nil, nil }).
+		AddNode("b", func(context.Context, kernel.State) (*kernel.Command, error) {
+			bRuns.Add(1)
+			if fail {
+				return nil, errors.New("b failed")
+			}
+			return kernel.Update(out.Set([]string{"b"})), nil
+		}).
+		AddEdge(kernel.START, "noop1").AddEdge("noop1", "noop2").AddEdge("noop2", "b")
+	r, err := g.Compile(kernel.WithCheckpointer(storesaver.New(st, "s")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Invoke(ctx, kernel.Thread("t"), kernel.Values()); err == nil {
+		t.Fatal("b's failure was lost")
+	}
+	// a fresh Runnable (another process) sees the held steps
+	r2, _ := g.Compile(kernel.WithCheckpointer(storesaver.New(st, "s")))
+	snap, err := r2.GetState(ctx, kernel.Thread("t"))
+	if err != nil || len(snap.Next) != 1 || snap.Next[0] != "b" {
+		t.Fatalf("after the failure the thread should wait at b: %+v %v", snap, err)
+	}
+	hist, _ := r2.History(ctx, "t", 0)
+	if len(hist) != 3 { // input (→ noop1), after noop1 (→ noop2), after noop2 (→ b)
+		t.Fatalf("history has %d checkpoints, want 3", len(hist))
+	}
+	fail = false
+	res, err := r2.Invoke(ctx, kernel.Thread("t"), nil)
+	if err != nil || len(out.Get(res.State)) != 1 || bRuns.Load() != 2 {
+		t.Fatalf("continue: %v %+v b runs %d", err, out.Get(res.State), bRuns.Load())
 	}
 }

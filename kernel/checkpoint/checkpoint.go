@@ -124,13 +124,24 @@ type Committer interface {
 	PutRecordWith(ctx context.Context, threadID, checkpointID string, r Record, hooks []any) error
 }
 
-// StepCommitter is an optional Saver capability: a step's only result
-// (with its OnCommit hooks) and the checkpoint that step produces are
-// stored in one transaction — half the writes of a one-task step. A crash
-// before it leaves neither, so the task runs again, as after a crash
-// before the result was recorded.
+// StepCommitter is an optional Saver capability: several steps — each a
+// result record of a checkpoint (with its OnCommit hooks) and/or the next
+// checkpoint — stored in one transaction, in order. The kernel stores a
+// one-task step's result with the checkpoint it produces, and steps that
+// changed nothing together with the next step that does. A crash before
+// it leaves none of them, so those tasks run again, as after a crash
+// before their results were recorded.
 type StepCommitter interface {
-	PutStep(ctx context.Context, threadID, checkpointID string, r Record, hooks []any, next Checkpoint) error
+	PutSteps(ctx context.Context, steps []StepWrite) error
+}
+
+// StepWrite is one step of StepCommitter.PutSteps.
+type StepWrite struct {
+	ThreadID     string
+	CheckpointID string      // the checkpoint Record belongs to
+	Record       *Record     // nil: none
+	Hooks        []any       // OnCommit hooks, run after Record
+	Next         *Checkpoint // nil: none
 }
 
 // Locker is an optional Saver capability: a thread lock that holds across
