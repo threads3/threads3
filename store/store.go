@@ -295,6 +295,12 @@ type KernelTx interface {
 	Records(ctx context.Context, scope, threadID, checkpointID string) ([]KernelRecord, error)
 	// DeleteThread removes a thread's checkpoints and records.
 	DeleteThread(ctx context.Context, scope, threadID string) error
+	// DeleteThreadTree removes threadID and every thread named below it
+	// ("<threadID>/…": nested workflow threads, sub-agent threads).
+	DeleteThreadTree(ctx context.Context, scope, threadID string) error
+	// DeleteCheckpoints removes some of a thread's checkpoints and their
+	// records (history pruning).
+	DeleteCheckpoints(ctx context.Context, scope, threadID string, ids []string) error
 	// Lease takes or renews the thread's lease for owner until now+ttl:
 	// true when the thread had no lease, an expired one (before now) or
 	// one of owner's; false when another owner holds it. Times come from
@@ -314,8 +320,22 @@ type KernelTx interface {
 	// KVDelete removes an item (absent is not an error).
 	KVDelete(ctx context.Context, scope, namespace, key string) error
 	// KVList returns the items whose namespace is prefix or below it
-	// (prefix "" = all of scope), in no particular order.
-	KVList(ctx context.Context, scope, prefix string) ([]KVRecord, error)
+	// (prefix "" = all of scope), narrowed by q in the database.
+	KVList(ctx context.Context, scope, prefix string, q KVListQuery) ([]KVRecord, error)
+}
+
+// KVListQuery narrows KVList: only items whose lower-cased index text
+// contains one of Words (none = all); with Limit > 0 the newest
+// (updated) first, Offset skipped, at most Limit (else no particular
+// order); NoVectors leaves Vector empty. Near (with Limit) asks for the
+// Limit items whose embedding is closest (cosine) to it — honored by
+// stores with vector search (PostgreSQL + pgvector), ignored by others
+// (which then return every candidate; callers rank in process).
+type KVListQuery struct {
+	Words         []string
+	Limit, Offset int
+	NoVectors     bool
+	Near          []float32
 }
 
 // KVRecord is one long-term store item: Namespace is the labels joined

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -267,32 +268,7 @@ func (e *Engine) resolveChild(scope, name string, parent agent.Definition) (agen
 		child = named
 	}
 
-	child.Policy = policy.Stricter(parent.Policy, child.Policy)
-	child.Sandbox = sandbox.Stricter(parent.Sandbox, child.Sandbox)
-	child.SandboxNetwork = child.SandboxNetwork && parent.SandboxNetwork
-	child.Tools = intersect(child.Tools, parent.Tools)
-	if len(child.Skills) == 0 {
-		child.Skills = parent.Skills // a skill-restricted parent restricts its sub-agents
-	}
-	// The child inherits the parent's budget; unspecified model/output
-	// settings also fall back to the parent.
-	child.Budget = parent.Budget
-	if child.Model == "" {
-		child.Model = parent.Model
-	}
-	if child.MaxOutputTokens == 0 {
-		child.MaxOutputTokens = parent.MaxOutputTokens
-	}
-	if child.Thinking == nil {
-		child.Thinking = parent.Thinking
-	}
-	if child.Temperature == nil && child.TopP == nil {
-		child.Temperature, child.TopP = parent.Temperature, parent.TopP
-	}
-	// A child acts on the same machine and in the same directory as its parent.
-	child.Environment = parent.Environment
-	child.Workdir = parent.Workdir
-	return child, nil
+	return tightenChild(parent, child, true), nil
 }
 
 // allowlistedChild resolves a collaborator named by the parent's
@@ -497,4 +473,126 @@ func (e *Engine) taskOutputTool() tool.Tool {
 		}
 		return tool.TextResult(view.Record.Result, false), nil
 	})
+}
+
+// tightenChild applies the parent's limits to a child definition: policy
+// and sandbox only tighten, network needs both, the budget, environment
+// and workdir are the parent's, unset model settings fall back to it;
+// with ownTools the child's tools are cut to the parent's.
+func tightenChild(parent, child agent.Definition, ownTools bool) agent.Definition {
+	child.Policy = policy.Stricter(parent.Policy, child.Policy)
+	child.Sandbox = sandbox.Stricter(parent.Sandbox, child.Sandbox)
+	child.SandboxNetwork = child.SandboxNetwork && parent.SandboxNetwork
+	if ownTools {
+		child.Tools = intersect(child.Tools, parent.Tools)
+	}
+	if len(child.Skills) == 0 {
+		child.Skills = parent.Skills // a skill-restricted parent restricts its sub-agents
+	}
+	// The child inherits the parent's budget; unspecified model/output
+	// settings also fall back to the parent.
+	child.Budget = parent.Budget
+	if child.Model == "" {
+		child.Model = parent.Model
+	}
+	if child.MaxOutputTokens == 0 {
+		child.MaxOutputTokens = parent.MaxOutputTokens
+	}
+	if child.Thinking == nil {
+		child.Thinking = parent.Thinking
+	}
+	if child.Temperature == nil && child.TopP == nil {
+		child.Temperature, child.TopP = parent.Temperature, parent.TopP
+	}
+	// A child acts on the same machine and in the same directory as its parent.
+	child.Environment = parent.Environment
+	child.Workdir = parent.Workdir
+	return child
+}
+
+// RunChildTask runs child as a sub-agent run of the call's run (a harness
+// sub-agent — deep's task — served as an engine child run: its record,
+// events, approvals, budget and recovery are the engine's) and waits for
+// it. The child is tightened against the parent like the task tool's;
+// key fixes its identity, so a re-dispatch attaches to the same child.
+func (e *Engine) RunChildTask(ctx context.Context, c tool.Call, child agent.Definition, prompt, description, key string) tool.Result {
+	runID, err := e.StartChildTask(ctx, c, child, prompt, description, key)
+	if err != nil {
+		return tool.TextResult(err.Error(), true)
+	}
+	return e.awaitTask(ctx, c, runID)
+}
+
+// StartChildTask starts child like RunChildTask without waiting (a
+// harness' background task: deep's start_async_task served as an engine
+// child run) and returns the child run id.
+func (e *Engine) StartChildTask(ctx context.Context, c tool.Call, child agent.Definition, prompt, description, key string) (string, error) {
+	if depth, err := e.runDepth(c.Scope, c.RunID); err != nil || depth+1 > e.cfg.MaxSubagentDepth {
+		return "", fmt.Errorf("sub-agent depth limit %d reached", e.cfg.MaxSubagentDepth)
+	}
+	parent, err := e.runDefinition(c.Scope, c.RunID)
+	if err != nil {
+		return "", fmt.Errorf("parent definition: %w", err)
+	}
+	child = tightenChild(parent, child, false)
+	if e.cfg.InheritDefinition != nil {
+		child = e.cfg.InheritDefinition(parent, child)
+	}
+	sum := sha256.Sum256([]byte(key))
+	ref, err := e.Submit(WithScope(context.Background(), c.Scope), SubmitRequest{
+		RequestID: "task:" + key, TaskID: "task_" + hex.EncodeToString(sum[:])[:16],
+		Definition: child, Input: TextInput(prompt), ParentRunID: c.RunID, ParentCallID: c.CallID})
+	if err != nil {
+		return "", fmt.Errorf("spawn sub-agent: %w", err)
+	}
+	if c.Emit != nil {
+		c.Emit(schema.EventChildStarted, childStartedData{CallID: c.CallID, ChildRunID: ref.RunID,
+			ChildTaskID: ref.TaskID, Agent: child.Name, Description: description})
+	}
+	e.notify()
+	return ref.RunID, nil
+}
+
+// ChildTaskStatus reports a child run as a background task: running
+// (queued / running / draining), waiting, succeeded with its result,
+// failed with its error, or cancelled.
+func (e *Engine) ChildTaskStatus(ctx context.Context, scope, runID string) (status, result string, err error) {
+	v, err := e.Get(WithScope(ctx, scope), runID)
+	if err != nil {
+		return "", "", err
+	}
+	r := v.Record
+	switch r.Status {
+	case store.RunSucceeded:
+		return r.Status, r.Result, nil
+	case store.RunFailed:
+		msg := ""
+		if r.Error != nil {
+			msg = r.Error.Message
+		}
+		return r.Status, msg, nil
+	}
+	return r.Status, "", nil
+}
+
+// UpdateChildTask sends new instructions to a child task: steered into
+// its active run, else a new run on the child's task continuing its
+// conversation; it returns the run that carries them.
+func (e *Engine) UpdateChildTask(ctx context.Context, scope, runID, text string) (string, error) {
+	sctx := WithScope(ctx, scope)
+	v, err := e.Get(sctx, runID)
+	if err != nil {
+		return "", err
+	}
+	if !store.TerminalRun(v.Record.Status) {
+		if err := e.Steer(sctx, SteerInput{RunID: runID, InputID: id.New("in"), Content: TextInput(text)}); err == nil {
+			return runID, nil
+		}
+	}
+	ref, err := e.Submit(sctx, SubmitRequest{TaskID: v.Record.TaskID, Definition: v.Record.Definition, Input: TextInput(text),
+		ParentRunID: v.Record.ParentRunID, ParentCallID: v.Record.ParentCallID})
+	if err != nil {
+		return "", err
+	}
+	return ref.RunID, nil
 }

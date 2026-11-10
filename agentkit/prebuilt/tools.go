@@ -167,7 +167,7 @@ func ToolRetry(cfg ToolRetryConfig) agentkit.Middleware {
 		}
 		for i := 0; ; i++ {
 			res, err := next(ctx, c)
-			retryable := (err != nil && !isPause(err)) || (res.IsError && (cfg.OnAnyError || transientRe.MatchString(textOf(res.Content))))
+			retryable := (err != nil && !isPause(err)) || (res.IsError && (cfg.OnAnyError || transientRe.MatchString(schema.Text(res.Content))))
 			if !retryable || i >= cfg.MaxRetries || ctx.Err() != nil {
 				if i > 0 {
 					agentkit.EmitNote(ctx, agentkit.Note{Middleware: "tool_retry", Hook: "wrap_tool_call", Note: fmt.Sprintf("%s retried %d time(s)", c.Name, i)})
@@ -223,7 +223,7 @@ func ModelRefusal(keepAnswer bool) agentkit.Middleware {
 			out.Jump = agentkit.JumpEnd
 			return &out, nil
 		}
-		return nil, fmt.Errorf("%w: %s", ErrModelRefused, strings.TrimSpace(textOf(resp.Message.Content)))
+		return nil, fmt.Errorf("%w: %s", ErrModelRefused, strings.TrimSpace(schema.Text(resp.Message.Content)))
 	})
 }
 
@@ -258,7 +258,7 @@ func ToolEmulator(m model.Model, tools ...string) agentkit.Middleware {
 			return tool.TextResult("tool emulator: "+err.Error(), true), nil
 		}
 		agentkit.EmitNote(ctx, agentkit.Note{Middleware: "tool_emulator", Hook: "wrap_tool_call", Note: "emulated " + c.Name + " (the tool did not run)"})
-		return tool.TextResult(textOf(msg.Content), false), nil
+		return tool.TextResult(schema.Text(msg.Content), false), nil
 	})
 }
 
@@ -307,7 +307,7 @@ func (l modelCallLimit) BeforeModel(_ context.Context, c *agentkit.Context) erro
 	}
 	msg := l.cfg.Message
 	if msg == "" {
-		msg = fmt.Sprintf("本次会话的模型调用次数已达上限（%d 次），请开启新会话继续。", max(l.cfg.Thread, l.cfg.Run))
+		msg = fmt.Sprintf("Stopped: the model call limit (%d) was reached.", max(l.cfg.Thread, l.cfg.Run))
 	}
 	id := "model-limit"
 	if len(msgs) > 0 {

@@ -1039,6 +1039,7 @@ type usageRow struct {
 	InputTokens  int64          `json:"input_tokens"`
 	OutputTokens int64          `json:"output_tokens"`
 	CacheRead    int64          `json:"cache_read_tokens"`
+	CacheWrite   int64          `json:"cache_write_tokens"`
 	Reasoning    int64          `json:"reasoning_tokens"`
 	UsageUnknown int            `json:"usage_unknown_runs"`
 	ActiveTimeMS int64          `json:"active_time_ms"`
@@ -1118,6 +1119,7 @@ func (s *srv) getUsage(w http.ResponseWriter, r *http.Request) {
 				b.InputTokens += run.Usage.InputTokens
 				b.OutputTokens += run.Usage.OutputTokens
 				b.CacheReadTokens += run.Usage.CacheReadTokens
+				b.CacheWriteTokens += run.Usage.CacheWriteTokens
 				b.ReasoningTokens += run.Usage.ReasoningTokens
 				b.ActiveTimeMS += run.ActiveTime.Milliseconds()
 			}
@@ -1134,6 +1136,7 @@ func (s *srv) getUsage(w http.ResponseWriter, r *http.Request) {
 			x.InputTokens += run.Usage.InputTokens
 			x.OutputTokens += run.Usage.OutputTokens
 			x.CacheRead += run.Usage.CacheReadTokens
+			x.CacheWrite += run.Usage.CacheWriteTokens
 			x.Reasoning += run.Usage.ReasoningTokens
 			x.ActiveTimeMS += run.ActiveTime.Milliseconds()
 			if !run.Usage.Known {
@@ -1155,16 +1158,17 @@ func (s *srv) getUsage(w http.ResponseWriter, r *http.Request) {
 
 // usageBucket is one point of the usage time series.
 type usageBucket struct {
-	Start           time.Time `json:"start"`
-	Runs            int       `json:"runs"`
-	Succeeded       int       `json:"succeeded"`
-	Failed          int       `json:"failed"`
-	Cancelled       int       `json:"cancelled"`
-	InputTokens     int64     `json:"input_tokens"`
-	OutputTokens    int64     `json:"output_tokens"`
-	CacheReadTokens int64     `json:"cache_read_tokens"`
-	ReasoningTokens int64     `json:"reasoning_tokens"`
-	ActiveTimeMS    int64     `json:"active_time_ms"`
+	Start            time.Time `json:"start"`
+	Runs             int       `json:"runs"`
+	Succeeded        int       `json:"succeeded"`
+	Failed           int       `json:"failed"`
+	Cancelled        int       `json:"cancelled"`
+	InputTokens      int64     `json:"input_tokens"`
+	OutputTokens     int64     `json:"output_tokens"`
+	CacheReadTokens  int64     `json:"cache_read_tokens"`
+	CacheWriteTokens int64     `json:"cache_write_tokens"`
+	ReasoningTokens  int64     `json:"reasoning_tokens"`
+	ActiveTimeMS     int64     `json:"active_time_ms"`
 }
 
 // listModelIO lists the run's raw model exchanges (from its model.io

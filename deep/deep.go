@@ -17,8 +17,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/threads3/framework/mcp"
-	"github.com/threads3/framework/mcp/mcptool"
 	"io"
 	"path"
 	"path/filepath"
@@ -27,13 +25,17 @@ import (
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/agentkit/prebuilt"
+	"github.com/threads3/framework/backend"
 	"github.com/threads3/framework/integrations/model/provider"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/sqlite"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/kernel/kvstore"
+	"github.com/threads3/framework/mcp"
+	"github.com/threads3/framework/mcp/mcptool"
 	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
@@ -81,6 +83,10 @@ type config struct {
 	stateDir    string
 	inMemory    bool
 	summary     SummarizationConfig
+	noSummary   bool
+	without     []string
+	runner      SubAgentRunner
+	dialect     string
 	extra       []agentkit.Option
 }
 
@@ -140,6 +146,22 @@ func WithPermissions(rules ...Permission) Option {
 	return func(c *config) error { c.permissions = append(c.permissions, rules...); return nil }
 }
 
+// WithSubAgentRunner runs task() sub-agents through r (falling back to
+// child threads for those r does not handle).
+func WithSubAgentRunner(r SubAgentRunner) Option {
+	return func(c *config) error { c.runner = r; return nil }
+}
+
+// WithoutMiddleware drops built-in middleware by name (never the
+// filesystem): a host providing todos or sub-agents itself.
+func WithoutMiddleware(names ...string) Option {
+	return func(c *config) error { c.without = append(c.without, names...); return nil }
+}
+
+// WithFileToolDialect names the file tools and their arguments
+// (DialectDeepAgents default, DialectCoding = the engine's coding names).
+func WithFileToolDialect(d string) Option { return func(c *config) error { c.dialect = d; return nil } }
+
 // WithFileTools restricts the file tools offered (read_file is always
 // kept; see FileTools).
 func WithFileTools(names ...string) Option {
@@ -154,9 +176,13 @@ func WithFilesystem(fc FilesystemConfig) Option {
 
 func (c *config) filesystem() agentkit.Middleware {
 	if c.fsCfg != nil {
-		return Filesystem(*c.fsCfg)
+		fc := *c.fsCfg
+		if fc.Dialect == "" {
+			fc.Dialect = c.dialect
+		}
+		return Filesystem(fc)
 	}
-	return Filesystem(FilesystemConfig{Backend: c.backend, Tools: c.fileTools, Permissions: c.permissions})
+	return Filesystem(FilesystemConfig{Backend: c.backend, Tools: c.fileTools, Permissions: c.permissions, Dialect: c.dialect})
 }
 
 // WithInterruptOn pauses these tools (names or globs) for approval.
@@ -238,6 +264,10 @@ func WithSummarization(s SummarizationConfig) Option {
 	return func(c *config) error { c.summary = s; return nil }
 }
 
+// WithoutSummarization leaves the main agent's context management to the
+// host (the engine compacts every run itself); sub-agents keep theirs.
+func WithoutSummarization() Option { return func(c *config) error { c.noSummary = true; return nil } }
+
 // WithAgentOptions passes agentkit options through (WithOutput[T],
 // WithWorkdir, WithSandbox, WithMaxSteps, WithChannels, ...).
 func WithAgentOptions(opts ...agentkit.Option) Option {
@@ -280,6 +310,12 @@ func (h *Harness) Close() error {
 	return h.closer.Close()
 }
 
+// DefaultHistoryLimit is how many checkpoints a deep agent keeps per
+// thread (older ones are pruned after each invocation; the conversation
+// itself is in the latest checkpoint). Override with
+// WithAgentOptions(agentkit.WithHistoryLimit(n)), 0 = keep all.
+const DefaultHistoryLimit = 256
+
 // New builds a deep agent around m.
 func New(m model.Model, opts ...Option) (*Agent, error) {
 	cfg, h, saver, err := buildHarness(m, opts...)
@@ -288,7 +324,8 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	}
 	out := &Agent{closer: h.closer}
 	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
-		agentkit.WithMiddleware(h.Middleware...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv)}, cfg.extra...)
+		agentkit.WithMiddleware(h.Middleware...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv),
+		agentkit.WithHistoryLimit(DefaultHistoryLimit)}, cfg.extra...)
 	a, err := agentkit.New(m, aopts...)
 	if err != nil {
 		out.Close()
@@ -360,7 +397,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		closers = append(closers, s.Close)
 	}
 
-	subs := &subAgents{agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
+	subs := &subAgents{runner: cfg.runner, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
 	specs := slices.Clone(cfg.subagents)
 	prof := ProfileFor(m)
 	if !cfg.noGeneral && !prof.NoGeneralPurpose && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
@@ -381,7 +418,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		}
 		fsMW := cfg.filesystem()
 		if s.Permissions != nil {
-			fc := FilesystemConfig{Backend: cfg.backend, Tools: cfg.fileTools}
+			fc := FilesystemConfig{Backend: cfg.backend, Tools: cfg.fileTools, Dialect: cfg.dialect}
 			if cfg.fsCfg != nil {
 				fc = *cfg.fsCfg
 			}
@@ -397,7 +434,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			stack = append(stack, agentkit.HumanInTheLoop(interrupt))
 		}
 		return agentkit.New(sm, agentkit.WithName(s.Name), agentkit.WithSystemPrompt(s.SystemPrompt), agentkit.WithTools(tools...),
-			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv))
+			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv), agentkit.WithHistoryLimit(DefaultHistoryLimit))
 	}
 	for _, s := range specs {
 		if s.Run != nil && s.Name != "" && subs.funcs[s.Name] == nil && subs.agents[s.Name] == nil {
@@ -417,14 +454,13 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		subs.agents[s.Name] = sa
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
-	async := newAsyncSubAgents()
-	async.wake, async.wakePoll = cfg.wake, cfg.wakePoll
+	async := newAsyncSubAgents(cfg.wake, cfg.wakePoll)
 	for _, r := range cfg.remote {
-		if r.Name == "" || r.Agent == nil || async.remote[r.Name] != nil {
+		if r.Name == "" || r.Agent == nil || async.agents[r.Name] != nil {
 			out.Close()
 			return cfg, nil, nil, fmt.Errorf("deep: remote sub-agent %q is unnamed, has no agent or is defined twice", r.Name)
 		}
-		async.remote[r.Name] = r.Agent
+		async.agents[r.Name] = r.Agent
 		async.descs = append(async.descs, fmt.Sprintf("- %s (remote): %s", r.Name, r.Description))
 	}
 	for _, s := range cfg.async {
@@ -437,7 +473,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			out.Close()
 			return cfg, nil, nil, fmt.Errorf("deep: async sub-agent %s: %w", s.Name, err)
 		}
-		async.agents[s.Name] = sa
+		async.addLocal(s.Name, sa)
 		async.descs = append(async.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
 
@@ -449,8 +485,21 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	if len(subs.agents)+len(subs.funcs) > 0 {
 		core = append(core, subs)
 	}
-	core = append(core, prebuilt.Summarization(summaryFor(cfg.summary, m)))
-	if len(async.agents)+len(async.remote) > 0 {
+	if !cfg.noSummary {
+		// context management (Deep Agents' compression, done earlier and
+		// losslessly first): old write/edit contents become pointers to
+		// the files, then old messages fold into a summary whose sources
+		// stay readable under /conversation_history/; the agent may also
+		// compact on its own between tasks
+		sc := summaryFor(cfg.summary, m)
+		if sc.Archive == nil {
+			sc.Archive = historyArchive(cfg.fsBackend())
+		}
+		core = append(core, prebuilt.TruncateArgs(prebuilt.TruncateArgsConfig{TriggerFraction: 0.5, MaxChars: 2000,
+			Tools: []string{ToolWriteFile, ToolEditFile}, Suffix: "…(truncated: the file has the full content)"}),
+			prebuilt.Summarization(sc), prebuilt.CompactTool())
+	}
+	if len(async.agents) > 0 {
 		core = append(core, async)
 	}
 	if cfg.interp != nil {
@@ -462,6 +511,9 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		core = append(core, newInterpreter(*cfg.interp, bridged, cfg.needsApproval, ts))
 	}
 	stack := applyProfile(prof, mergeByName(core, cfg.middleware))
+	stack = slices.DeleteFunc(stack, func(mw agentkit.Middleware) bool {
+		return mw.Name() != NameFilesystem && slices.Contains(cfg.without, mw.Name())
+	})
 	var tail []agentkit.Middleware
 	if len(cfg.skills) > 0 {
 		tail = append(tail, Skills(cfg.fsBackend(), cfg.skills...))
@@ -499,6 +551,25 @@ func (c *config) needsApproval(name string) bool {
 		}
 	}
 	return false
+}
+
+// historyArchive keeps summarized messages as Markdown files under
+// /conversation_history/ in the agent's file backend.
+func historyArchive(b Backend) func(context.Context, *agentkit.ModelRequest, string, []schema.Message) (string, []kernel.Write, error) {
+	return func(ctx context.Context, _ *agentkit.ModelRequest, name string, msgs []schema.Message) (string, []kernel.Write, error) {
+		p := "/conversation_history/" + label(name) + ".md"
+		text := prebuilt.Transcript(msgs)
+		if inState(b, p) { // no tool call to write through: commit with the reply
+			return p, []kernel.Write{Files.Set(map[string]*FileData{p: {Content: text, Modified: time.Now().UTC()}})}, nil
+		}
+		return p, nil, b.Write(ctx, p, []byte(text))
+	}
+}
+
+// inState reports whether p is kept in the thread state.
+func inState(b Backend, p string) bool {
+	_, ok := backend.Route(b, p).(stateBackend)
+	return ok
 }
 
 // summaryFor fills the summarizer model (the agent's own by default).

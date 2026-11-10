@@ -5,17 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"time"
-	"unicode/utf8"
 
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/tool"
 )
-
-func compileGrep(pat string) (*regexp.Regexp, error) {
-	return regexp.Compile(pat)
-}
 
 // --- bash ---------------------------------------------------------------------
 
@@ -136,9 +131,9 @@ func (bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	out.close()
 	if len(output) > maxOutBytes {
 		half := maxOutBytes / 2
-		output = runeHead(output, half) +
+		output = clip.Bytes(output, half) +
 			fmt.Sprintf("\n... [%d bytes truncated] ...\n", len(output)-maxOutBytes) +
-			runeTail(output, half)
+			clip.Tail(output, half)
 	}
 	exitCode := 0
 	if werr != nil {
@@ -154,27 +149,4 @@ func (bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	}
 	// Non-zero exit is information for the model, not a tool failure.
 	return res, nil
-}
-
-// runeHead keeps the first n bytes of s without splitting a rune.
-func runeHead(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
-}
-
-// runeTail keeps the last n bytes of s without splitting a rune.
-func runeTail(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	start := len(s) - n
-	for start < len(s) && !utf8.RuneStart(s[start]) {
-		start++
-	}
-	return s[start:]
 }

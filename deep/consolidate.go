@@ -11,7 +11,7 @@ import (
 	"github.com/threads3/framework/schema"
 )
 
-const consolidatorPrompt = `You maintain an assistant's long-term memory. Read the conversations below and save only durable, reusable facts with memory_write: user preferences and facts about the user (scope "user"), and lessons, conventions or facts that help with every user (scope "agent"). Search first (memory_search) and do not save duplicates; delete memories the conversations prove wrong (memory_delete). Never save secrets, one-off details or the conversation itself. Reply with a one-line summary of what changed.`
+const consolidatorPrompt = `You maintain an assistant's long-term memory. Read the conversations below and save only durable, reusable facts with memory_write: user preferences and facts about the user (kind "user"), and lessons, conventions or facts that help with every user (kind "agent"). Search first (memory_search) and do not save duplicates; delete memories the conversations prove wrong (memory_delete). Never save secrets, one-off details or the conversation itself. Reply with a one-line summary of what changed.`
 
 // ConsolidateConfig configures Consolidate.
 type ConsolidateConfig struct {

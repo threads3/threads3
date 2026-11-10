@@ -86,7 +86,7 @@ func (e *Engine) History(ctx context.Context, runID string) ([]HistoryPoint, err
 					if text == "" && strings.TrimSpace(b.Text) != "" {
 						text = b.Text
 					}
-				case schema.BlockImage, schema.BlockDocument:
+				case schema.BlockImage, schema.BlockDocument, schema.BlockAudio, schema.BlockVideo:
 					image = true
 				}
 			}

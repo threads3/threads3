@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -72,7 +73,7 @@ func (e *Engine) historySearchTool() tool.Tool {
 						}
 						t := b.Text
 						if len(t) > 1500 {
-							t = runeHead(t, 1500) + "…"
+							t = clip.Bytes(t, 1500) + "…"
 						}
 						entries = append(entries, memory.Entry{ID: r.TaskID, Kind: string(m.Message.Role), Content: t, CreatedAt: r.CreatedAt})
 					}

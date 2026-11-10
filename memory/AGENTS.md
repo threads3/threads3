@@ -1,6 +1,6 @@
 # framework memory — agent notes
 
-Moved from `framework/runtime/AGENTS.md` (read `framework/AGENTS.md` first). Store types in `memory/`, tools and injection in `runtime/memtools.go`, `historysearch.go`, `consolidate.go`.
+Moved from `framework/runtime/AGENTS.md` (read `framework/AGENTS.md` first). Store types in `memory/`; the memory tools and the `<memories>` block are `memory.Tools(ToolsConfig{Store, Kinds, Access})` / `memory.Block` (`tools.go`), each host deciding per call what may be written, seen and deleted (`memory.Access`: engine `runtime/memtools.go`, deep `longterm.go`); `historysearch.go`, `consolidate.go` in runtime.
 
 - Agent-private memory (design 21 T3): `memory_write kind=agent` stores kind `agent:<name>` (`memory.AgentKind`, ≤32 chars — long names become prefix~hash for MySQL's VARCHAR(32); `memory.Router` routes it to the project store); `memory_search` over-fetches and drops other agents' namespaces (`visibleMemories`), `memory_delete` answers "not found" for them, the first-run `<memories>` block adds the run's own agent entries. Memory search tokenizes CJK runs into bigrams. Tests: `mem_test.go` `TestAgentPrivateMemory`, `memory/memory_ns_test.go`.
 - Semantic memory (design 21 T3): `memory.Semantic{Store, Embed}` fuses keyword hits and embedding cosine (RRF), entry vectors cached by content (≤4096), any embed failure → keyword search; `local.Config.MemoryEmbed` wraps the default memory with it. Test: `memory/memory_ns_test.go` `TestSemanticSearch`.

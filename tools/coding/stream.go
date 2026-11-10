@@ -2,11 +2,12 @@ package coding
 
 import (
 	"bytes"
+	"fmt"
 	"sync"
 	"time"
 	"unicode/utf8"
 
-	"fmt"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
@@ -163,9 +164,9 @@ func (o *OutputStream) Close() { o.w.close() }
 func BashResult(output string, exitCode int, timedOut bool, timeout time.Duration) tool.Result {
 	if len(output) > maxOutBytes {
 		half := maxOutBytes / 2
-		output = runeHead(output, half) +
+		output = clip.Bytes(output, half) +
 			fmt.Sprintf("\n... [%d bytes truncated] ...\n", len(output)-maxOutBytes) +
-			runeTail(output, half)
+			clip.Tail(output, half)
 	}
 	if timedOut {
 		return tool.TextResult(fmt.Sprintf("%s\n[timed out after %s]", output, timeout), true)

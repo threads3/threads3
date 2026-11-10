@@ -5,16 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/threads3/framework/hooks"
-	"github.com/threads3/framework/model"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -196,6 +197,15 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	caps, host, suppressed := e.capabilities(def)
 	var tools []tool.Tool
 	seen := map[string]bool{}
+	// names the middleware bundles join through it (agentkit refuses a tool
+	// twice); toolFor decides which implementation answers
+	for _, m := range append(slices.Clone(caps), host...) {
+		if tp, ok := m.(agentkit.ToolProvider); ok {
+			for _, t := range tp.Tools() {
+				seen[t.Spec().Name] = true
+			}
+		}
+	}
 	add := func(n string) {
 		if !seen[n] && !suppressed[n] {
 			seen[n] = true
@@ -284,11 +294,11 @@ func (e *Engine) parkApprovalsTx(ctx context.Context, tx store.Tx, run store.Run
 		} else if schema.CodeOf(err) != schema.CodeNotFound {
 			return err
 		}
-		idx, err := e.callIdx(ctx, tx, run.Scope, run.ID, req.CallID)
+		turn, idx, err := e.callPlace(ctx, tx, run, req.CallID)
 		if err != nil {
 			return err
 		}
-		call := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, Idx: idx, CallID: req.CallID, Name: req.Tool, Input: req.Args,
+		call := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: turn, Idx: idx, CallID: req.CallID, Name: req.Tool, Input: req.Args,
 			ArgsHash: hashJSON(req.Args), Status: store.CallAwaitingApproval, Attempt: 1, UpdatedAt: e.now()}
 		if t, ok := e.tools.Get(req.Tool); ok {
 			call.Effect, call.Idempotent = t.Spec().Effect, t.Spec().Idempotent
@@ -318,7 +328,9 @@ func (e *Engine) decisionsFor(ctx context.Context, scope string, interrupts []ke
 	for _, it := range interrupts {
 		req, ok := reqs[it.ID]
 		if !ok {
-			answers[it.ID] = true // a parked js_eval: its approvals are settled
+			// not an approval: a js_eval call an earlier version parked on its
+			// nested approvals, all settled now — it runs again
+			answers[it.ID] = true
 			continue
 		}
 		var call store.CallRecord
@@ -529,6 +541,12 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		cur, err := tx.Runs().Get(ctx, scope, runID)
 		if err != nil {
 			return err
+		}
+		switch {
+		case store.TerminalRun(cur.Status):
+			return nil // finalized while this worker ran (a cancel taken by another worker)
+		case cur.CancelRequested:
+			return e.finalizeTx(ctx, tx, &cur, store.RunCancelled, "", nil, &fx)
 		}
 		e.accActive(&cur, &activity)
 		if res.Interrupted() {

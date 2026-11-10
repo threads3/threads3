@@ -22,6 +22,7 @@ type httpTransport struct {
 	url    string
 	hc     *http.Client
 	extra  http.Header // operator-configured headers (secrets live here)
+	auth   Authenticator
 	era    Era
 	origin string
 
@@ -115,12 +116,13 @@ func (t *httpTransport) post(ctx context.Context, msg any, method string, params
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	req.Header = h
-	resp, err := t.hc.Do(req)
+	resp, err := t.do(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
+		if err == nil {
+			req.Header = h.Clone()
+		}
+		return req, err
+	})
 	if err != nil {
 		return nil, nil, 0, err
 	}
@@ -155,6 +157,28 @@ func (t *httpTransport) post(ctx context.Context, msg any, method string, params
 		return nil, resp.Header, resp.StatusCode, err
 	}
 	return msg2, resp.Header, resp.StatusCode, nil
+}
+
+// do sends a request built by mk, authorized by t.auth; a 401 the
+// authenticator can answer (a refreshed or new token) is sent once more.
+func (t *httpTransport) do(ctx context.Context, mk func() (*http.Request, error)) (*http.Response, error) {
+	for try := 0; ; try++ {
+		req, err := mk()
+		if err != nil {
+			return nil, err
+		}
+		if t.auth != nil {
+			if err := t.auth.Authorize(ctx, req); err != nil {
+				return nil, fmt.Errorf("mcp http: authorize: %w", err)
+			}
+		}
+		resp, err := t.hc.Do(req)
+		if err != nil || resp.StatusCode != http.StatusUnauthorized || t.auth == nil || try > 0 || !t.auth.Unauthorized(ctx, resp) {
+			return resp, err
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+	}
 }
 
 func requestID(msg any) json.RawMessage {
@@ -277,15 +301,20 @@ func (t *httpTransport) close() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, t.url, nil)
-	if err != nil {
-		return nil
-	}
-	req.Header.Set("Mcp-Session-Id", sid)
-	if t.version != "" {
-		req.Header.Set("MCP-Protocol-Version", t.version)
-	}
-	resp, err := t.hc.Do(req)
+	resp, err := t.do(ctx, func() (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, t.url, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, vs := range t.extra {
+			req.Header[k] = vs
+		}
+		req.Header.Set("Mcp-Session-Id", sid)
+		if t.version != "" {
+			req.Header.Set("MCP-Protocol-Version", t.version)
+		}
+		return req, nil
+	})
 	if err == nil {
 		resp.Body.Close()
 	}

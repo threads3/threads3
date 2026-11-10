@@ -68,19 +68,19 @@ func TestDigestDeterministic(t *testing.T) {
 func TestNormalizeDefaults(t *testing.T) {
 	d := Definition{Name: "x"}
 	n := d.Normalize()
-	if n.MaxTurns != DefaultMaxTurns {
-		t.Fatalf("max_turns = %d", n.MaxTurns)
+	if n.Budget.MaxTurns != DefaultMaxTurns {
+		t.Fatalf("max_turns = %d", n.Budget.MaxTurns)
 	}
-	if d.MaxTurns != 0 {
+	if d.Budget.MaxTurns != 0 {
 		t.Fatal("receiver mutated")
 	}
 	// Explicit value preserved.
-	if (Definition{MaxTurns: 7}).Normalize().MaxTurns != 7 {
+	if (Definition{Budget: Budget{MaxTurns: 7}}).Normalize().Budget.MaxTurns != 7 {
 		t.Fatal("explicit MaxTurns lost")
 	}
 	// MaxTurns 0 and 50 digest identically.
 	a := Definition{Name: "x"}
-	b := Definition{Name: "x", MaxTurns: DefaultMaxTurns}
+	b := Definition{Name: "x", Budget: Budget{MaxTurns: DefaultMaxTurns}}
 	if a.Digest() != b.Digest() {
 		t.Fatal("default should not change digest")
 	}

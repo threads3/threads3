@@ -1,0 +1,68 @@
+package coding
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/threads3/framework/tool"
+)
+
+func TestWorkspaceBackend(t *testing.T) {
+	root := t.TempDir()
+	state := filepath.Join(root, ".threads3")
+	_ = os.MkdirAll(state, 0o755)
+	_ = os.WriteFile(filepath.Join(state, "server.token"), []byte("secret"), 0o600)
+	ctx := tool.WithCall(context.Background(), tool.Call{Workdir: root, HiddenPaths: []string{state}})
+	w := Workspace()
+	if err := w.Write(ctx, filepath.Join(root, "src/a.go"), []byte("package a")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := w.Read(ctx, filepath.Join(root, "src/a.go")); err != nil || string(b) != "package a" {
+		t.Fatalf("read via the real path: %q %v", b, err)
+	}
+	if _, err := w.Read(ctx, filepath.Join(state, "server.token")); err == nil {
+		t.Fatal("hidden state dir readable")
+	}
+	if _, err := w.Read(ctx, "/../../etc/passwd"); err == nil {
+		t.Fatal("escaped the workspace")
+	}
+	files, err := w.List(ctx, root, true)
+	if err != nil || len(files) != 1 || files[0].Path != filepath.ToSlash(filepath.Join(root, "src", "a.go")) {
+		t.Fatalf("list: %+v %v", files, err)
+	}
+	if err := w.Delete(ctx, root); err == nil {
+		t.Fatal("deleted the workspace root")
+	}
+	if _, err := Workspace().Read(context.Background(), filepath.Join(root, "src/a.go")); err == nil {
+		t.Fatal("worked without a call")
+	}
+}
+
+func TestWorkspaceWithMounts(t *testing.T) {
+	root := t.TempDir()
+	ctx := tool.WithCall(context.Background(), tool.Call{Workdir: root, Scope: "s", TaskID: "t1"})
+	w := WorkspaceWith(Mount{Prefix: "/task/", Backend: &MemoryBackend{}})
+	if err := w.Write(ctx, "/task/notes/a.md", []byte("hi")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Write(ctx, filepath.Join(root, "src/b.go"), []byte("package b")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := w.Read(ctx, "/task/notes/a.md"); err != nil || string(b) != "hi" {
+		t.Fatalf("mount read: %q %v", b, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "task")); err == nil {
+		t.Fatal("mounted write landed in the workspace")
+	}
+	top, err := w.List(ctx, "/task", false)
+	if err != nil || len(top) != 1 || top[0].Path != "/task/notes" || !top[0].IsDir {
+		t.Fatalf("mount listing: %+v %v", top, err)
+	}
+	ws, _ := w.List(ctx, root, true)
+	mounted, _ := w.List(ctx, "/task", true)
+	if len(ws) != 1 || len(mounted) != 1 {
+		t.Fatalf("recursive listings: %+v %+v", ws, mounted)
+	}
+}

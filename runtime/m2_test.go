@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/instructions"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
@@ -22,7 +23,6 @@ import (
 	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
 )
 
 // routingModel routes model calls by the last user text so a single
@@ -805,7 +805,7 @@ func TestToolTimeoutSemantics(t *testing.T) {
 	// bash self-caps at 600s; its Spec timeout must exceed the cap so
 	// model-requested long timeouts aren't cut at the 120s default.
 	var bashSpec tool.Spec
-	for _, bt := range coding.Tools() {
+	for _, bt := range deep.CodingTools() {
 		if bt.Spec().Name == "bash" {
 			bashSpec = bt.Spec()
 		}

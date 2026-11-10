@@ -516,3 +516,15 @@ func sortedNodes(m map[string]Node) []string {
 	sort.Strings(out)
 	return out
 }
+
+// ModelOutput is a model node's output: the reply parsed as JSON when it
+// is JSON, else the reply as a JSON string.
+func ModelOutput(text string) json.RawMessage {
+	var v any
+	if json.Unmarshal([]byte(strings.TrimSpace(text)), &v) == nil {
+		b, _ := json.Marshal(v)
+		return b
+	}
+	b, _ := json.Marshal(text)
+	return b
+}

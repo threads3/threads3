@@ -23,16 +23,16 @@ import (
 	"github.com/threads3/framework/tool"
 )
 
-// With AgentkitLoop a tool-calling run ends the same way, and its messages
+// A tool-calling run ends the same way, and its messages
 // and events land in the domain tables.
-func TestAgentkitLoopRunsAndProjects(t *testing.T) {
+func TestAgentRunProjects(t *testing.T) {
 	ran := 0
 	reg := regWith(t, funcTool("look", tool.EffectReadOnly, func(context.Context, tool.Call) (tool.Result, error) {
 		ran++
 		return tool.TextResult("seen", false), nil
 	}))
 	m := fake.New(fake.Config{Steps: []fake.Step{{Message: toolMsg("c1", "look", json.RawMessage(`{}`))}, {Message: textMsg("done")}}})
-	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake", AgentkitLoop: true,
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": m}, Tools: reg, Workdir: t.TempDir(), Retry: fastRetry()})
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestAgentkitLoopRunsAndProjects(t *testing.T) {
 
 func agentkitEngine(t *testing.T, steps []fake.Step, tools ...tool.Tool) *runtime.Engine {
 	t.Helper()
-	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake", AgentkitLoop: true,
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fake.New(fake.Config{Steps: steps})}, Tools: regWith(t, tools...), Workdir: t.TempDir(), Retry: fastRetry()})
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func agentkitEngine(t *testing.T, steps []fake.Step, tools ...tool.Tool) *runtim
 // Approvals on the agentkit path use the engine's rows and Decide: the
 // run parks waiting/approval with a pending call, and each verdict
 // (approve, edit, reject with a reason) resumes the thread.
-func TestAgentkitLoopApprovals(t *testing.T) {
+func TestAgentRunApprovals(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		d    runtime.Decision
@@ -111,7 +111,7 @@ func TestAgentkitLoopApprovals(t *testing.T) {
 
 // A steer sent while a tool runs reaches the next model call on the
 // agentkit path, once, and the input is marked applied.
-func TestAgentkitLoopSteer(t *testing.T) {
+func TestAgentRunSteer(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	slow := funcTool("slow", tool.EffectReadOnly, func(context.Context, tool.Call) (tool.Result, error) {
@@ -120,7 +120,7 @@ func TestAgentkitLoopSteer(t *testing.T) {
 		return tool.TextResult("ok", false), nil
 	})
 	m := fake.New(fake.Config{Steps: []fake.Step{{Message: toolMsg("c1", "slow", json.RawMessage(`{}`))}, {Message: textMsg("done")}}})
-	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake", AgentkitLoop: true,
+	e, err := runtime.New(context.Background(), runtime.Config{Store: testStore(t), DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": m}, Tools: regWith(t, slow), Workdir: t.TempDir(), Retry: fastRetry()})
 	if err != nil {
 		t.Fatal(err)

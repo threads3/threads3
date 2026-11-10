@@ -725,7 +725,7 @@ func (e *Engine) AppendExchange(ctx context.Context, scope, taskID, agentName st
 			return err
 		}
 		ref = RunRef{TaskID: taskID, RunID: run.ID}
-		return e.finalizeTx(ctx, tx, &run, store.RunSucceeded, blockText(assistant), nil, &fx)
+		return e.finalizeTx(ctx, tx, &run, store.RunSucceeded, schema.Text(assistant), nil, &fx)
 	})
 	if err != nil {
 		return RunRef{}, err
@@ -733,16 +733,6 @@ func (e *Engine) AppendExchange(ctx context.Context, scope, taskID, agentName st
 	e.applyFinalizeEffects(&fx)
 	e.publishRunEvents(scope, ref.RunID)
 	return ref, nil
-}
-
-func blockText(blocks []schema.Block) string {
-	var b strings.Builder
-	for _, bl := range blocks {
-		if bl.Type == schema.BlockText {
-			b.WriteString(bl.Text)
-		}
-	}
-	return b.String()
 }
 
 // noteEditedByReviewer marks a call whose arguments a reviewer changed:

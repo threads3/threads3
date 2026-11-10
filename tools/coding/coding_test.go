@@ -10,8 +10,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-
-	"github.com/threads3/framework/schema"
 	"time"
 
 	"github.com/threads3/framework/sandbox"
@@ -38,7 +36,7 @@ func call(dir, input string) tool.Call {
 }
 
 func get(name string) tool.Tool {
-	for _, tt := range Tools() {
+	for _, tt := range ShellTools() {
 		if tt.Spec().Name == name {
 			return tt
 		}
@@ -57,111 +55,6 @@ func run(t *testing.T, name, dir, input string) tool.Result {
 		t.Fatalf("%s execute: %v", name, err)
 	}
 	return res
-}
-
-func TestToolsRegistered(t *testing.T) {
-	want := []string{"read_file", "write_file", "edit_file", "list_dir",
-		"glob", "grep", "bash", "todo_write"}
-	if got := Tools(); len(got) != len(want) {
-		t.Fatalf("tools = %d", len(got))
-	}
-	for _, n := range want {
-		if get(n) == nil {
-			t.Fatalf("missing %s", n)
-		}
-	}
-}
-
-func TestReadFile(t *testing.T) {
-	dir := ws(t)
-	res := run(t, "read_file", dir, `{"path":"hello.txt"}`)
-	if res.IsError {
-		t.Fatalf("err: %s", res.Content[0].Text)
-	}
-	if !strings.Contains(res.Content[0].Text, "1\tl1") {
-		t.Fatalf("numbered output: %q", res.Content[0].Text)
-	}
-	// offset+limit
-	res = run(t, "read_file", dir, `{"path":"hello.txt","offset":2,"limit":1}`)
-	if !strings.Contains(res.Content[0].Text, "l2") ||
-		strings.Contains(res.Content[0].Text, "l3") {
-		t.Fatalf("offset/limit: %q", res.Content[0].Text)
-	}
-}
-
-func TestPathEscape(t *testing.T) {
-	dir := ws(t)
-	for _, p := range []string{"../x.txt", "..\\x.txt", "/etc/passwd"} {
-		res := run(t, "read_file", dir,
-			`{"path":"`+strings.ReplaceAll(p, `\`, `\\`)+`"}`)
-		if !res.IsError {
-			t.Fatalf("escape %q not rejected", p)
-		}
-	}
-}
-
-func TestSymlinkEscape(t *testing.T) {
-	dir := ws(t)
-	outside := t.TempDir()
-	secret := filepath.Join(outside, "secret.txt")
-	os.WriteFile(secret, []byte("top secret"), 0o644)
-	link := filepath.Join(dir, "link.txt")
-	if err := os.Symlink(secret, link); err != nil {
-		t.Skip("symlink not permitted")
-	}
-	res := run(t, "read_file", dir, `{"path":"link.txt"}`)
-	if !res.IsError {
-		t.Fatal("symlink escape not rejected")
-	}
-}
-
-func TestWriteAndEdit(t *testing.T) {
-	dir := ws(t)
-	res := run(t, "write_file", dir,
-		`{"path":"a/b/new.txt","content":"hello world"}`)
-	if res.IsError {
-		t.Fatalf("write: %s", res.Content[0].Text)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "a/b/new.txt")); string(b) != "hello world" {
-		t.Fatal("content mismatch")
-	}
-	// edit unique
-	run(t, "write_file", dir, `{"path":"e.txt","content":"foo bar foo"}`)
-	res = run(t, "edit_file", dir,
-		`{"path":"e.txt","old_string":"foo","new_string":"baz"}`)
-	if !res.IsError {
-		t.Fatal("non-unique old_string should fail")
-	}
-	res = run(t, "edit_file", dir,
-		`{"path":"e.txt","old_string":"foo","new_string":"baz","replace_all":true}`)
-	if res.IsError {
-		t.Fatalf("replace_all: %s", res.Content[0].Text)
-	}
-	if b, _ := os.ReadFile(filepath.Join(dir, "e.txt")); string(b) != "baz bar baz" {
-		t.Fatalf("content = %q", b)
-	}
-}
-
-func TestListGlobGrep(t *testing.T) {
-	dir := ws(t)
-	res := run(t, "list_dir", dir, `{"path":"."}`)
-	if !strings.Contains(res.Content[0].Text, "hello.txt") ||
-		!strings.Contains(res.Content[0].Text, "sub/") {
-		t.Fatalf("list: %q", res.Content[0].Text)
-	}
-	res = run(t, "glob", dir, `{"pattern":"**/*.go"}`)
-	if !strings.Contains(res.Content[0].Text, "deep.go") {
-		t.Fatalf("glob: %q", res.Content[0].Text)
-	}
-	res = run(t, "grep", dir, `{"pattern":"needle"}`)
-	if !strings.Contains(res.Content[0].Text, "deep.go:2") {
-		t.Fatalf("grep: %q", res.Content[0].Text)
-	}
-	// glob filter
-	res = run(t, "grep", dir, `{"pattern":"needle","glob":"*.txt"}`)
-	if strings.Contains(res.Content[0].Text, "deep.go") {
-		t.Fatalf("glob filter ignored: %q", res.Content[0].Text)
-	}
 }
 
 func TestBash(t *testing.T) {
@@ -210,15 +103,6 @@ func TestTodoWrite(t *testing.T) {
 	if !res.IsError {
 		t.Fatal("bad status accepted")
 	}
-}
-
-// --- sandbox integration ----------------------------------------------------
-
-type fakeSandbox struct{ available bool }
-
-func (f fakeSandbox) Available() bool { return f.available }
-func (f fakeSandbox) Wrap(ctx context.Context, s sandbox.Spec, argv []string) (*exec.Cmd, error) {
-	return nil, fmt.Errorf("should not be called")
 }
 
 // A requested-but-unavailable sandbox fails closed (no trusted-local
@@ -285,17 +169,14 @@ func TestBashSandboxedReal(t *testing.T) {
 	}
 }
 
-func TestReadFileImageBlock(t *testing.T) {
-	png := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0}
-	res := FormatRead(png, "shot.png", 0, 0)
-	if res.IsError || len(res.Content) != 2 || res.Content[1].Type != schema.BlockImage || res.Content[1].MediaType != "image/png" {
-		t.Fatalf("unexpected image read result: %+v", res)
-	}
+type fakeSandbox struct{ available bool }
+
+func (f fakeSandbox) Available() bool { return f.available }
+func (f fakeSandbox) Wrap(ctx context.Context, s sandbox.Spec, argv []string) (*exec.Cmd, error) {
+	return nil, fmt.Errorf("should not be called")
 }
 
-func TestReadFilePDFDocument(t *testing.T) {
-	res := FormatRead([]byte("%PDF-1.7\n%\xe2\xe3\xcf\xd3"), "dir/report.pdf", 0, 0)
-	if res.IsError || len(res.Content) != 2 || res.Content[1].Type != schema.BlockDocument || res.Content[1].Name != "report.pdf" || res.Content[1].MediaType != "application/pdf" {
-		t.Fatalf("pdf read: %+v", res)
-	}
-}
+// A requested-but-unavailable sandbox fails closed (no trusted-local
+// fallback); a nil spec means trusted-local execution.
+
+func in(m map[string]any) string { b, _ := json.Marshal(m); return string(b) }

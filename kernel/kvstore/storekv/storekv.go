@@ -6,9 +6,11 @@
 //	st, _ := postgres.Open(ctx, dsn)
 //	r, _ := g.Compile(kernel.WithStore(storekv.New(st, "tenant-a", nil)))
 //
-// Search loads the items under the query's namespace prefix and ranks them
-// in process (vectors are stored as JSON): fine for per-user or per-agent
-// namespaces, not for millions of items under one prefix.
+// Search narrows in the database (paging when there is neither query nor
+// filter, the query's words for keyword ranking) and ranks the candidates
+// in process; semantic search (vectors stored as JSON) ranks every item
+// under the prefix: fine for per-user or per-agent namespaces, not for
+// millions of items under one prefix.
 package storekv
 
 import (
@@ -16,6 +18,8 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/threads3/framework/kernel/kvstore"
 	"github.com/threads3/framework/schema"
@@ -94,16 +98,49 @@ func (s *Store) Delete(ctx context.Context, namespace []string, key string) erro
 	return s.st.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().KVDelete(ctx, s.scope, join(namespace), key) })
 }
 
-func (s *Store) list(ctx context.Context, prefix []string) (recs []store.KVRecord, err error) {
+func (s *Store) list(ctx context.Context, prefix []string, lq store.KVListQuery) (recs []store.KVRecord, err error) {
 	err = s.st.Transact(ctx, func(tx store.Tx) error {
-		recs, err = tx.Kernel().KVList(ctx, s.scope, join(prefix))
+		recs, err = tx.Kernel().KVList(ctx, s.scope, join(prefix), lq)
 		return err
 	})
 	return recs, err
 }
 
 func (s *Store) Search(ctx context.Context, q kvstore.Query) ([]kvstore.Item, error) {
-	recs, err := s.list(ctx, q.Prefix)
+	var embed kvstore.Embedder
+	if s.index != nil {
+		embed = s.index.Embed
+	}
+	lq := store.KVListQuery{NoVectors: q.Query == "" || embed == nil}
+	switch {
+	case q.Query == "" && len(q.Filter) == 0:
+		// plain listing: the database pages, newest first
+		lq.Limit, lq.Offset = q.Limit, q.Offset
+		if lq.Limit <= 0 {
+			lq.Limit = 10
+		}
+		q.Offset = 0
+	case q.Query != "" && embed == nil:
+		// keyword ranking scores only items containing a query word
+		lq.Words = pushdownWords(q.Query)
+	case q.Query != "" && len(q.Filter) == 0:
+		// semantic: stores with vector search return the nearest items
+		// only (others every candidate); ranking stays in process, on the
+		// query vector computed once
+		out, err := embed.Embed(ctx, []string{q.Query})
+		if err != nil {
+			return nil, err
+		}
+		if len(out) == 1 {
+			limit := q.Limit
+			if limit <= 0 {
+				limit = 10
+			}
+			lq.Near, lq.Limit = out[0], max((q.Offset+limit)*4, 50)
+			embed = fixedEmbedder(out[0])
+		}
+	}
+	recs, err := s.list(ctx, q.Prefix, lq)
 	if err != nil {
 		return nil, err
 	}
@@ -114,15 +151,25 @@ func (s *Store) Search(ctx context.Context, q kvstore.Query) ([]kvstore.Item, er
 		items[i], texts[i] = item(r), r.IndexText
 		_ = json.Unmarshal(r.Vector, &vecs[i])
 	}
-	var embed kvstore.Embedder
-	if s.index != nil {
-		embed = s.index.Embed
-	}
 	return kvstore.Page(ctx, q, items, texts, vecs, embed)
 }
 
+// pushdownWords are the query's words when the database's lower() agrees
+// with Go's on them (ASCII or caseless letters), else none (no narrowing).
+func pushdownWords(query string) []string {
+	words := strings.Fields(strings.ToLower(query))
+	for _, w := range words {
+		for _, r := range w {
+			if r >= utf8.RuneSelf && unicode.ToUpper(r) != r {
+				return nil
+			}
+		}
+	}
+	return words
+}
+
 func (s *Store) ListNamespaces(ctx context.Context, prefix []string, maxDepth int) ([][]string, error) {
-	recs, err := s.list(ctx, prefix)
+	recs, err := s.list(ctx, prefix, store.KVListQuery{NoVectors: true})
 	if err != nil {
 		return nil, err
 	}
@@ -131,4 +178,11 @@ func (s *Store) ListNamespaces(ctx context.Context, prefix []string, maxDepth in
 		all[i] = strings.Split(r.Namespace, "/")
 	}
 	return kvstore.Namespaces(all, prefix, maxDepth), nil
+}
+
+// fixedEmbedder answers with a vector computed already.
+type fixedEmbedder []float32
+
+func (f fixedEmbedder) Embed(context.Context, []string) ([][]float32, error) {
+	return [][]float32{f}, nil
 }

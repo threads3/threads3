@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/threads3/framework/model"
 	"slices"
 	"strings"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/hooks"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
@@ -55,9 +56,9 @@ func (a *akRemote) Placement() agentkit.Placement {
 
 func (a *akRemote) FailMode() agentkit.FailMode {
 	switch a.m.Spec.Fail {
-	case runtime.FailOpen:
+	case agentkit.FailOpen:
 		return agentkit.FailOpen
-	case runtime.FailClosed:
+	case agentkit.FailClosed:
 		return agentkit.FailClosed
 	}
 	return agentkit.FailDefault
@@ -307,7 +308,7 @@ func (a *akRemote) afterModel(ctx context.Context, r *agentkit.ModelRequest, t i
 		if feedback = strings.TrimSpace(dec.Feedback); feedback == "" {
 			return msg, "", errors.New("retry 缺少 feedback")
 		}
-		feedback = clip(feedback, 2000)
+		feedback = clip.Runes(feedback, 2000)
 	default:
 		return msg, "", fmt.Errorf("verdict %q 不合法（accept / retry）", dec.Verdict)
 	}
@@ -317,7 +318,7 @@ func (a *akRemote) afterModel(ctx context.Context, r *agentkit.ModelRequest, t i
 		for _, b := range msg.Content {
 			if b.Type == schema.BlockText {
 				if !replaced {
-					out = append(out, schema.Block{Type: schema.BlockText, Text: clip(*dec.ReplaceText, 64<<10)})
+					out = append(out, schema.Block{Type: schema.BlockText, Text: clip.Runes(*dec.ReplaceText, 64<<10)})
 					replaced = true
 				}
 				continue
@@ -325,7 +326,7 @@ func (a *akRemote) afterModel(ctx context.Context, r *agentkit.ModelRequest, t i
 			out = append(out, b)
 		}
 		if !replaced {
-			out = append([]schema.Block{{Type: schema.BlockText, Text: clip(*dec.ReplaceText, 64<<10)}}, out...)
+			out = append([]schema.Block{{Type: schema.BlockText, Text: clip.Runes(*dec.ReplaceText, 64<<10)}}, out...)
 		}
 		msg.Content = out
 	}
@@ -363,7 +364,7 @@ func (a *akRemote) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 			agentkit.DenyTool(ctx)
 			return tool.TextResult("tool call blocked by hook: "+pre.Reason, true), nil
 		case hooks.DecAsk:
-			d, err := kernel.InterruptAs[agentkit.Decision](ctx, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: call.Input,
+			d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "remote:"+c.ID, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: call.Input,
 				Description: "hook: " + pre.Reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Reject}})
 			if err != nil {
 				return tool.Result{}, err

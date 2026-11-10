@@ -2,6 +2,7 @@ package govern
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/threads3/framework/agentkit"
@@ -48,7 +49,11 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 		out = append(out, prebuilt.KeywordReply(rules...))
 	}
 	if l := c.ModelLimit; l != nil && l.PerTask > 0 {
-		out = append(out, prebuilt.ModelCallLimit(prebuilt.ModelCallLimitConfig{Thread: l.PerTask, Message: l.Message}))
+		msg := l.Message
+		if msg == "" {
+			msg = fmt.Sprintf("本次会话的模型调用次数已达上限（%d 次），请开启新会话继续。", l.PerTask)
+		}
+		out = append(out, prebuilt.ModelCallLimit(prebuilt.ModelCallLimitConfig{Thread: l.PerTask, Message: msg}))
 	}
 	if c.CompactTool != nil {
 		out = append(out, prebuilt.CompactTool())
@@ -184,7 +189,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 	return s
 }
 
-func agentPerms(ps runtime.Permissions) []agentkit.Permission {
+func agentPerms(ps agentkit.Permissions) []agentkit.Permission {
 	out := make([]agentkit.Permission, len(ps))
 	for i, p := range ps {
 		out[i] = agentkit.Permission(p)

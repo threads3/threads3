@@ -95,7 +95,7 @@ func (x Std) model(ctx context.Context, n graph.Node, st map[string]json.RawMess
 		return nil, err
 	}
 	if len(n.Schema) == 0 {
-		return jsonOrString(text), nil
+		return graph.ModelOutput(text), nil
 	}
 	spec := tool.Spec{Name: "node_output", InputSchema: n.Schema}
 	for attempt := 0; ; attempt++ {
@@ -105,7 +105,7 @@ func (x Std) model(ctx context.Context, n graph.Node, st map[string]json.RawMess
 			verr = tool.Validate(spec, json.RawMessage(trimmed))
 		}
 		if verr == nil {
-			return jsonOrString(trimmed), nil
+			return graph.ModelOutput(trimmed), nil
 		}
 		if attempt >= 1 {
 			return nil, fmt.Errorf("model output failed schema validation: %w", verr)
@@ -146,7 +146,7 @@ func (x Std) tool(ctx context.Context, node string, n graph.Node, st map[string]
 	if res.IsError {
 		return nil, fmt.Errorf("tool %s: %s", n.Tool, text)
 	}
-	return jsonOrString(text), nil
+	return graph.ModelOutput(text), nil
 }
 
 func (x Std) agent(ctx context.Context, node string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
@@ -201,18 +201,6 @@ func (x Std) agent(ctx context.Context, node string, n graph.Node, st map[string
 			}
 		}
 	}
-}
-
-// jsonOrString keeps JSON text as its value, anything else as a string.
-func jsonOrString(text string) json.RawMessage {
-	trimmed := strings.TrimSpace(text)
-	var v any
-	if json.Unmarshal([]byte(trimmed), &v) == nil {
-		b, _ := json.Marshal(v)
-		return b
-	}
-	b, _ := json.Marshal(text)
-	return b
 }
 
 func resultText(r tool.Result) string {

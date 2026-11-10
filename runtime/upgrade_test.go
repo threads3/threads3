@@ -110,6 +110,11 @@ func TestUpgradeFromFixture(t *testing.T) {
 		t.Fatalf("open the old database: %v", err)
 	}
 	t.Cleanup(func() { st.Close() })
+	// the fixture's pending approval carries the expiry it was recorded
+	// with: keep it pending however old the fixture is
+	if _, err := st.Writer().Exec(`UPDATE approvals SET expires_at = '2999-01-01T00:00:00.000000000Z'`); err != nil {
+		t.Fatal(err)
+	}
 	var ran atomic.Int32
 	e := upgradeEngine(t, st, []fake.Step{{Message: textMsg("after approval")}}, &ran)
 	ctx := context.Background()

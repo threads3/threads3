@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -15,17 +16,18 @@ import (
 	"github.com/threads3/framework/store"
 )
 
-// Workflow runs on the kernel (deep replacement D2): with
-// Config.KernelWorkflows a graph run is a compiled kernelgraph workflow
+// Workflow runs on the kernel: a graph run is a compiled kernelgraph workflow
 // whose thread lives in the engine store. The workflow routes, folds state
-// and counts visits; each root node is executed whole by the engine
-// (execNodeWithPolicy: retry/timeout/cache, nested steps, tools with
-// approvals, child agents) and the hooks keep the engine's records: the
-// root step log and events (BeforeNode), and — committed with the node's
-// kernel outcome through OnCommit — the step result + state snapshot, the
-// graph checkpoint (RunView), usage and active time (AfterNode). A park
-// (approval, child, input) is a kernel interrupt; a re-queued run resumes
-// it and the node re-runs, finding its step resolved or resuming it.
+// and counts visits, and runs parallel branches, subgraphs and map items
+// as nested kernel threads; every other node — at the root or nested — is
+// executed by the engine (execNodeWithPolicy: retry/timeout/cache, tools
+// with approvals, child agents, interrupts). The hooks keep the engine's
+// records: the step log and events (BeforeNode), and — committed with the
+// node's kernel outcome through OnCommit — the step result, usage and, for
+// root steps, the state snapshot, the graph checkpoint (RunView) and active
+// time (AfterNode). A park (approval, child, input) is a kernel interrupt
+// (nested ones surface on their composite node); a re-queued run resumes
+// them and the node re-runs, finding its step resolved or resuming it.
 
 type wfDriverKey struct{}
 
@@ -52,7 +54,7 @@ func (e *Engine) workflowFor(g graph.Graph) (*kernelgraph.Workflow, error) {
 		Funcs:        e.cfg.Funcs,
 		Graphs:       func(name string) (graph.Graph, bool) { gg, err := e.graphByName(name); return gg, err == nil },
 		Exec:         wfExec{},
-		ExecAll:      true,
+		ExecLeaves:   true,
 		Checkpointer: e.wfSaver,
 		Hooks:        kernelgraph.Hooks{BeforeNode: wfBefore, AfterNode: wfAfter},
 	})
@@ -63,12 +65,21 @@ func (e *Engine) workflowFor(g graph.Graph) (*kernelgraph.Workflow, error) {
 	return actual.(*kernelgraph.Workflow), nil
 }
 
-// kernelWorkflowWorker drives one claimed graph run.
-func (e *Engine) kernelWorkflowWorker(ctx context.Context, scope, runID string) {
+// graphWorker drives one claimed graph run (a Definition naming a graph);
+// graph runs share the engine's events, approvals, budgets, cancellation
+// and crash recovery with agent turns.
+func (e *Engine) graphWorker(ctx context.Context, scope, runID string) {
 	activity := e.now()
 	d := &wfDriver{e: e, scope: scope, runID: runID, activity: &activity}
 	err := d.run(context.WithValue(ctx, wfDriverKey{}, d))
 	e.publishRunEvents(scope, runID)
+	// a run finalized from inside the workflow (a hook) may have had
+	// kernel writes after finalizeTx dropped its threads: drop them again
+	if run, rerr := e.readRun(context.WithoutCancel(ctx), scope, runID); rerr == nil && store.TerminalRun(run.Status) {
+		_ = e.transact(context.WithoutCancel(ctx), func(tx store.Tx) error {
+			return tx.Kernel().DeleteThreadTree(context.WithoutCancel(ctx), wfSaverScope, scope+"/"+runID)
+		})
+	}
 	if err == nil || errors.Is(err, errWfStop) || e.ctx.Err() != nil || ctx.Err() != nil {
 		return
 	}
@@ -134,30 +145,40 @@ func (d *wfDriver) run(ctx context.Context) error {
 	case len(snap.Interrupts) > 0:
 		// re-queued after a park was resolved (decision, input, child):
 		// the node re-runs and finds its step resolved or resumes it
-		answers := map[string]json.RawMessage{}
-		for _, it := range snap.Interrupts {
-			answers[it.ID] = json.RawMessage(`null`)
-		}
-		res, err = wf.Resume(ctx, thread, answers)
+		res, err = wf.Resume(ctx, thread, kernelgraph.Answer(&kernelgraph.Result{Interrupts: snap.Interrupts}, json.RawMessage(`null`)))
 	case len(snap.Next) > 0:
 		res, err = wf.Continue(ctx, thread)
 	default:
 		res, err = wf.Continue(ctx, thread) // finished: read the final state
 	}
-	if err != nil {
-		var ne *kernelgraph.NodeError
-		switch {
-		case errors.Is(err, errWfStop):
-			return nil
-		case errors.As(err, &ne):
-			return d.finalize(ctx, store.RunFailed, "", &store.ErrorInfo{Code: schema.Code(ne.Code), Message: ne.Err.Error()})
+	for {
+		if err != nil {
+			var ne *kernelgraph.NodeError
+			switch {
+			case errors.Is(err, errWfStop):
+				return nil
+			case errors.As(err, &ne):
+				return d.finalize(ctx, store.RunFailed, "", &store.ErrorInfo{Code: schema.Code(ne.Code), Message: wfErrMessage(ne)})
+			}
+			return err
 		}
-		return err
+		if !res.Interrupted() {
+			return d.finalize(ctx, store.RunSucceeded, graphResult(g, res.State), nil)
+		}
+		// A composite node surfaces its children's pauses one at a time: a
+		// later child may already be resolved (its decision came with an
+		// earlier one's) while the run is still running — answer it now.
+		// A run that parked (waiting) is re-queued by Decide /
+		// ProvideInput / the child.
+		cur, rerr := e.readRun(ctx, d.scope, d.runID)
+		if rerr != nil {
+			return rerr
+		}
+		if cur.Status != store.RunRunning || cur.CancelRequested {
+			return nil
+		}
+		res, err = wf.Resume(ctx, thread, kernelgraph.Answer(res, json.RawMessage(`null`)))
 	}
-	if res.Interrupted() {
-		return nil // parked: Decide / ProvideInput / the child re-queue the run
-	}
-	return d.finalize(ctx, store.RunSucceeded, graphResult(g, res.State), nil)
 }
 
 func (d *wfDriver) finalize(ctx context.Context, status, result string, einfo *store.ErrorInfo) error {
@@ -183,11 +204,14 @@ func (d *wfDriver) finalize(ctx context.Context, status, result string, einfo *s
 }
 
 // wfBefore checks cancel/budget and records the root step (graphBoundary).
-func wfBefore(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, _ map[string]json.RawMessage) error {
+func wfBefore(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, st map[string]json.RawMessage) error {
 	d := driverOf(ctx)
 	e := d.e
 	var fx finalizeEffects
 	stop := false
+	// parallel branches insert steps concurrently: serialize the step seq
+	graphSeqMu.Lock()
+	defer graphSeqMu.Unlock()
 	err := e.transactRetry(ctx, func() { fx, stop = finalizeEffects{}, false }, func(tx store.Tx) error {
 		run, err := tx.Runs().Get(ctx, d.scope, d.runID)
 		if err != nil {
@@ -209,11 +233,11 @@ func wfBefore(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, _ map[s
 		switch {
 		case schema.CodeOf(err) == schema.CodeNotFound:
 			step = store.GraphStepRecord{Scope: d.scope, RunID: d.runID, StepKey: s.Key, Node: s.Node, Iteration: s.Iteration,
-				Status: store.GraphStepRunning, StartedAt: e.now()}
+				Branch: s.Branch, Status: store.GraphStepRunning, StartedAt: e.now(), Input: subgraphInput(n, st)}
 			if err := tx.Graph().InsertStep(ctx, &step); err != nil {
 				return err
 			}
-			e.graphEventTx(tx, run, schema.EventGraphNodeStarted, graphNodeData{Node: s.Node, StepKey: s.Key})
+			e.graphEventTx(tx, run, schema.EventGraphNodeStarted, graphNodeData{Node: s.Node, StepKey: s.Key, Branch: s.Branch})
 		case err != nil:
 			return err
 		case step.Status == store.GraphStepFailed:
@@ -256,11 +280,11 @@ func (wfExec) Execute(ctx context.Context, g graph.Graph, node string, n graph.N
 			}
 			continue
 		}
-		run, err := e.graphRunRecord(ctx, d.scope, d.runID)
+		run, err := e.readRun(ctx, d.scope, d.runID)
 		if err != nil {
 			return nil, err
 		}
-		oc := e.execNodeWithPolicy(ctx, d.scope, d.runID, run, g, g.Effective(node, n), st, &step, 0)
+		oc := e.execNodeWithPolicy(ctx, d.scope, d.runID, run, g, g.Effective(node, n), st, &step)
 		if oc.park != "" {
 			if _, err := kernel.Interrupt(ctx, map[string]string{"park": oc.park, "step": si.Key}); err != nil {
 				return nil, err
@@ -281,7 +305,7 @@ func (wfExec) Execute(ctx context.Context, g graph.Graph, node string, n graph.N
 	}
 }
 
-// wfAfter registers the root commit (graphCommit) with the node's outcome.
+// wfAfter registers the step commit (root: state, checkpoint, active time) with the node's outcome.
 func wfAfter(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, out json.RawMessage, st map[string]json.RawMessage, nodeErr error, next string) error {
 	d := driverOf(ctx)
 	e := d.e
@@ -290,6 +314,10 @@ func wfAfter(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, out json
 		oc = v.(nodeOutcome)
 	}
 	state := copyState(st)
+	if s.Branch != "" {
+		kernel.OnCommit(ctx, func(ctx context.Context, tx store.Tx) error { return e.nestedStepTx(ctx, tx, d, s, out, nodeErr, oc) })
+		return nil
+	}
 	kernel.OnCommit(ctx, func(ctx context.Context, tx store.Tx) error {
 		run, err := tx.Runs().Get(ctx, d.scope, d.runID)
 		if err != nil {
@@ -307,11 +335,7 @@ func wfAfter(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, out json
 		fin := e.now()
 		step.FinishedAt = &fin
 		if nodeErr != nil {
-			msg := nodeErr.Error()
-			var ne *kernelgraph.NodeError
-			if errors.As(nodeErr, &ne) && ne.Err != nil {
-				msg = ne.Err.Error()
-			}
+			msg := wfErrMessage(nodeErr)
 			step.Status, step.Error = store.GraphStepFailed, msg
 			if err := tx.Graph().UpdateStep(ctx, &step); err != nil {
 				return err
@@ -323,18 +347,8 @@ func wfAfter(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, out json
 			if err := tx.Graph().UpdateStep(ctx, &step); err != nil {
 				return err
 			}
-			if u := oc.usage; u != nil {
-				run.Usage.InputTokens += u.InputTokens
-				run.Usage.OutputTokens += u.OutputTokens
-				run.Usage.CacheReadTokens += u.CacheReadTokens
-				run.Usage.CacheWriteTokens += u.CacheWriteTokens
-				run.Usage.ReasoningTokens += u.ReasoningTokens
-				run.Usage.Known = run.Usage.Known && u.Known
-				if err := tx.Manifests().Insert(ctx, &store.ManifestRecord{Scope: d.scope, RunID: d.runID, Turn: int(-step.Seq), Kind: "graph",
-					Model: oc.model, EstTokens: u.InputTokens + u.OutputTokens, ActualInputTokens: u.InputTokens,
-					StrategyVersion: compactStrategyVersion, CreatedAt: e.now()}); err != nil {
-					return err
-				}
+			if err := e.graphUsageTx(ctx, tx, &run, step.Seq, oc); err != nil {
+				return err
 			}
 			e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{Node: s.Node, StepKey: s.Key, Status: store.GraphStepSucceeded})
 		}
@@ -364,9 +378,105 @@ func wfAfter(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, out json
 	return nil
 }
 
+// nestedStepTx records a nested step's outcome (the root step and the
+// graph checkpoint are the composite node's, committed when it ends).
+func (e *Engine) nestedStepTx(ctx context.Context, tx store.Tx, d *wfDriver, s kernelgraph.StepInfo, out json.RawMessage, nodeErr error, oc nodeOutcome) error {
+	run, err := tx.Runs().Get(ctx, d.scope, d.runID)
+	if err != nil {
+		return err
+	}
+	if run.Status != store.RunRunning {
+		return errWfStop
+	}
+	step, err := tx.Graph().GetStep(ctx, d.scope, d.runID, s.Key)
+	if err != nil {
+		return err
+	}
+	fin := e.now()
+	step.FinishedAt = &fin
+	ev := graphNodeData{Node: s.Node, StepKey: s.Key, Branch: s.Branch, Status: store.GraphStepSucceeded}
+	if nodeErr != nil {
+		step.Status, step.Error = store.GraphStepFailed, wfErrMessage(nodeErr)
+		ev.Status, ev.Error = store.GraphStepFailed, step.Error
+	} else {
+		step.Status, step.Output, step.Error = store.GraphStepSucceeded, out, ""
+	}
+	if err := tx.Graph().UpdateStep(ctx, &step); err != nil {
+		return err
+	}
+	// the event append serializes on the run row: re-read it before the
+	// usage update so concurrent branches do not lose a version race
+	e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, ev)
+	if oc.usage == nil {
+		return nil
+	}
+	if run, err = tx.Runs().Get(ctx, d.scope, d.runID); err != nil {
+		return err
+	}
+	if err := e.graphUsageTx(ctx, tx, &run, step.Seq, oc); err != nil {
+		return err
+	}
+	run.UpdatedAt = e.now()
+	return tx.Runs().Update(ctx, &run, run.Version)
+}
+
+// graphUsageTx folds a node's model usage into the run and records its
+// manifest (kind graph).
+func (e *Engine) graphUsageTx(ctx context.Context, tx store.Tx, run *store.RunRecord, stepSeq int64, oc nodeOutcome) error {
+	u := oc.usage
+	if u == nil {
+		return nil
+	}
+	run.Usage.Add(u)
+	return tx.Manifests().Insert(ctx, &store.ManifestRecord{Scope: run.Scope, RunID: run.ID, Turn: int(-stepSeq), Kind: "graph",
+		Model: oc.model, EstTokens: u.InputTokens + u.OutputTokens, ActualInputTokens: u.InputTokens,
+		StrategyVersion: compactStrategyVersion, CreatedAt: e.now()})
+}
+
+// subgraphInput is the child state a subgraph step starts from (recorded
+// on its step for observability), nil for other kinds.
+func subgraphInput(n graph.Node, st map[string]json.RawMessage) json.RawMessage {
+	if n.Kind != graph.KindSubgraph {
+		return nil
+	}
+	child := map[string]json.RawMessage{}
+	for pk, ck := range n.InMap {
+		if v, ok := graph.Get(st, pk); ok {
+			child[ck] = v
+		}
+	}
+	b, _ := json.Marshal(child)
+	return b
+}
+
+// wfErrMessage is the engine's wording of a node failure.
+func wfErrMessage(err error) string {
+	var me *kernelgraph.MapError
+	if errors.As(err, &me) {
+		switch me.Kind {
+		case kernelgraph.MapMissing:
+			return fmt.Sprintf("迭代：变量 %q 没有值", me.Items)
+		case kernelgraph.MapNotArray:
+			return fmt.Sprintf("迭代：变量 %q 不是数组", me.Items)
+		case kernelgraph.MapTooMany:
+			return fmt.Sprintf("迭代：共 %d 项，超过上限 %d", me.Count, me.Limit)
+		case kernelgraph.MapItem:
+			return fmt.Sprintf("迭代第 %d 项失败：%s", me.Index+1, me.Message)
+		}
+	}
+	var ne *kernelgraph.NodeError
+	if errors.As(err, &ne) && ne.Err != nil {
+		return ne.Err.Error()
+	}
+	return err.Error()
+}
+
 var _ kernelgraph.Executor = wfExec{}
 
-// wfState is the engine's workflow-driver state (Config.KernelWorkflows).
+// wfSaverScope holds the workflow threads (deleted when a run finalizes).
+const wfSaverScope = "kernel-workflows"
+
+// wfState is the engine's workflow-driver state.
 type wfState struct {
 	workflows sync.Map // graph name@digest → *kernelgraph.Workflow
 	wfSaver   *storesaver.Saver
@@ -374,5 +484,5 @@ type wfState struct {
 
 func (e *Engine) initWorkflows() {
 	// run claims and OwnerEpoch fencing already serialize a run's thread
-	e.wfSaver = storesaver.New(e.store, "kernel-workflows", storesaver.WithoutLeases())
+	e.wfSaver = storesaver.New(e.store, wfSaverScope, storesaver.WithoutLeases())
 }

@@ -129,7 +129,7 @@ func (s *svc) count(hook string) int {
 	return n
 }
 
-func remoteMW(s *svc, spec remote.Spec, perms runtime.Permissions) []agentkit.Middleware {
+func remoteMW(s *svc, spec remote.Spec, perms agentkit.Permissions) []agentkit.Middleware {
 	spec.ID, spec.Revision = "ext", 1
 	mw := (&remote.Middleware{Spec: spec, Agent: "support", Call: s.call}).Agentkit()
 	if perms != nil {
@@ -190,7 +190,7 @@ func TestFinishRouteAndFoldFollowPermissions(t *testing.T) {
 		t.Fatalf("unapproved routing: %q", rv.Record.Result)
 	}
 	// approved per registration
-	perms := append(append(runtime.Permissions{}, govern.PermsTenant...), runtime.PermRouteModel)
+	perms := append(append(agentkit.Permissions{}, govern.PermsTenant...), agentkit.PermRouteModel)
 	h = newHarness(t, remoteMW(route, remote.Spec{Hooks: []string{remote.HookBeforeModel}}, perms), nil, textStep("from fake"))
 	if rv := h.run(t); rv.Record.Result != "from small" {
 		t.Fatalf("approved routing: %q", rv.Record.Result)
@@ -243,7 +243,7 @@ func TestAfterModelAndPrepareToolCall(t *testing.T) {
 		t.Fatalf("after_model: result=%q reqs=%d", rv.Record.Result, len(reqs))
 	}
 	// without edit_reply the rewrite is undone
-	h = newHarness(t, remoteMW(retry, remote.Spec{Hooks: []string{remote.HookAfterModel}}, runtime.Permissions{runtime.PermRejectReply}), nil,
+	h = newHarness(t, remoteMW(retry, remote.Spec{Hooks: []string{remote.HookAfterModel}}, agentkit.Permissions{agentkit.PermRejectReply}), nil,
 		textStep("可以公开的答案"))
 	if rv := h.run(t); rv.Record.Result != "可以公开的答案" {
 		t.Fatalf("unapproved rewrite: %q", rv.Record.Result)
@@ -252,7 +252,7 @@ func TestAfterModelAndPrepareToolCall(t *testing.T) {
 	var runs atomic.Int32
 	prep := &svc{byHook: func(r *remote.Request) string { return `{"input":{"normalized":true}}` }}
 	spec := remote.Spec{Hooks: []string{remote.HookPrepareToolCall}, Scope: remote.DataScope{ToolInput: true}}
-	perms := append(append(runtime.Permissions{}, govern.PermsTenant...), runtime.PermPrepareInput)
+	perms := append(append(agentkit.Permissions{}, govern.PermsTenant...), agentkit.PermPrepareToolInput)
 	h = newHarness(t, remoteMW(prep, spec, perms), []tool.Tool{pingTool(&runs)}, useStep("c1", "ping", `{"raw":1}`), textStep("done"))
 	rv = h.run(t, "ping")
 	if string(rv.Calls[0].Input) != `{"normalized":true}` {

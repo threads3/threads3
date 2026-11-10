@@ -1,4 +1,4 @@
-package sqlite
+package sqlstore
 
 import (
 	"context"
@@ -48,7 +48,7 @@ func (t taskTx) Ensure(ctx context.Context, scope, id string) (store.TaskRecord,
 		`INSERT INTO tasks (scope, id, dispatch_policy, queue_seq, created_at, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?)`,
 		scope, id, store.DispatchActive, seq, now, now); err != nil {
-		if isConstraint(err) {
+		if t.d.IsConstraint(err) {
 			return t.Get(ctx, scope, id)
 		}
 		return r, err
@@ -131,10 +131,10 @@ func (t runTx) Create(ctx context.Context, rec *store.RunRecord) error {
 		tstr(rec.CreatedAt), tstr(rec.UpdatedAt), ptstr(rec.FinishedAt),
 		jnull(rec.Output), rec.Principal)
 	if err != nil {
-		if isConstraint(err) {
-			// The partial unique index reports "runs.scope, runs.task_id"
-			// (SQLite names columns, not the index).
-			if strings.Contains(err.Error(), "runs.task_id") {
+		if t.d.IsConstraint(err) {
+			// the one-active-run index (SQLite names its columns, MySQL
+			// the key)
+			if strings.Contains(err.Error(), t.d.ActiveRun) {
 				return schema.Errorf(schema.CodeTaskBusy,
 					"task %s already has an active run", rec.TaskID)
 			}
@@ -295,7 +295,7 @@ func (t msgTx) Append(ctx context.Context, rec *store.MessageRecord) error {
 	_, err := t.q.ExecContext(ctx,
 		`INSERT INTO messages (run_id, seq, message_json) VALUES (?, ?, ?)`,
 		rec.RunID, rec.Seq, jmust(rec.Message))
-	if err != nil && isConstraint(err) {
+	if err != nil && t.d.IsConstraint(err) {
 		return schema.Wrap(err, schema.CodeStateConflict, "message seq conflict")
 	}
 	return err
@@ -389,7 +389,7 @@ func (t inputTx) Insert(ctx context.Context, rec *store.InputRecord) (*store.Inp
 	if err == nil {
 		return nil, false, nil
 	}
-	if !isConstraint(err) {
+	if !t.d.IsConstraint(err) {
 		return nil, false, err
 	}
 	existing, gerr := t.get(ctx, rec.Scope, rec.ID)
@@ -471,7 +471,7 @@ func (t callTx) Insert(ctx context.Context, rec *store.CallRecord) error {
 		string(rec.Input), rec.ArgsHash, string(rec.Effect),
 		boolInt(rec.Idempotent), rec.Status, rec.Attempt,
 		resJSON(rec.Result), rec.Note, tstr(rec.UpdatedAt))
-	if err != nil && isConstraint(err) {
+	if err != nil && t.d.IsConstraint(err) {
 		return schema.Wrap(err, schema.CodeStateConflict, "call conflict")
 	}
 	return err
@@ -611,7 +611,7 @@ func (t approvalTx) Create(ctx context.Context, rec *store.ApprovalRecord) error
 		`INSERT INTO approvals (`+approvalCols+`) VALUES (?,?,?,?,?,?,?,?,?)`,
 		rec.Scope, rec.CallID, rec.RunID, rec.ArgsHash, rec.Decision,
 		rec.Actor, rec.Version, ptstr(rec.ExpiresAt), ptstr(rec.DecidedAt))
-	if err != nil && isConstraint(err) {
+	if err != nil && t.d.IsConstraint(err) {
 		return schema.Wrap(err, schema.CodeStateConflict, "approval conflict")
 	}
 	return err
@@ -738,8 +738,8 @@ func (t requestTx) Check(ctx context.Context, scope, route, key string) (store.R
 	var r store.RequestRecord
 	var resp string
 	err := t.q.QueryRowContext(ctx,
-		`SELECT scope, route, key, body_hash, response_json FROM request_keys
-		 WHERE scope = ? AND route = ? AND key = ?`, scope, route, key).
+		`SELECT scope, route, `+t.d.reqKey()+`, body_hash, response_json FROM request_keys
+		 WHERE scope = ? AND route = ? AND `+t.d.reqKey()+` = ?`, scope, route, key).
 		Scan(&r.Scope, &r.Route, &r.Key, &r.BodyHash, &resp)
 	if errors.Is(err, sql.ErrNoRows) {
 		return r, false, nil
@@ -753,10 +753,10 @@ func (t requestTx) Check(ctx context.Context, scope, route, key string) (store.R
 
 func (t requestTx) Put(ctx context.Context, rec *store.RequestRecord) error {
 	_, err := t.q.ExecContext(ctx,
-		`INSERT INTO request_keys (scope, route, key, body_hash, response_json)
+		`INSERT INTO request_keys (scope, route, `+t.d.reqKey()+`, body_hash, response_json)
 		 VALUES (?,?,?,?,?)`,
 		rec.Scope, rec.Route, rec.Key, rec.BodyHash, string(rec.Response))
-	if err != nil && isConstraint(err) {
+	if err != nil && t.d.IsConstraint(err) {
 		return schema.Wrap(err, schema.CodeStateConflict, "request key conflict")
 	}
 	return err

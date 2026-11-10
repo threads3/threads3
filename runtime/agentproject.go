@@ -115,6 +115,10 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	if cur.OwnerEpoch != e.epoch {
 		return schema.Errorf(schema.CodeStateConflict, "run %s is owned by another engine", ar.runID)
 	}
+	if store.TerminalRun(cur.Status) {
+		// finalized while the step ran (a cancel taken by another worker)
+		return errCancelRequested
+	}
 	if cur.CancelRequested && c.Node != "tools" {
 		// cancelled while the step ran: it is not recorded (a finished tool
 		// call keeps its result)
@@ -221,12 +225,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		}
 		if u := c.Result.Usage; u != nil {
 			// a child run's usage (task) folds into this run
-			cur.Usage.InputTokens += u.InputTokens
-			cur.Usage.OutputTokens += u.OutputTokens
-			cur.Usage.CacheReadTokens += u.CacheReadTokens
-			cur.Usage.CacheWriteTokens += u.CacheWriteTokens
-			cur.Usage.ReasoningTokens += u.ReasoningTokens
-			cur.Usage.Known = cur.Usage.Known && u.Known
+			cur.Usage.Add(u)
 		}
 		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolCompleted,
 			Data: eventData(toolData{CallID: c.Call.ID, Name: c.Call.Name, IsError: c.Result.IsError})})
@@ -236,20 +235,13 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	}
 	if c.Node == "model" {
 		m := c.Messages[len(c.Messages)-1]
-		cur.Usage.Known = cur.Usage.Known && m.Usage != nil && m.Usage.Known
+		cur.Usage.Add(m.Usage)
 		if !cur.Usage.Known && e.markUsageUnknown(cur.ID) {
 			// token budgets cannot be checked while usage is unknown: say so once
 			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventBudgetUpdated,
 				Data: eventData(struct {
 					UsageUnknown bool `json:"usage_unknown"`
 				}{true})})
-		}
-		if m.Usage != nil {
-			cur.Usage.InputTokens += m.Usage.InputTokens
-			cur.Usage.OutputTokens += m.Usage.OutputTokens
-			cur.Usage.CacheReadTokens += m.Usage.CacheReadTokens
-			cur.Usage.CacheWriteTokens += m.Usage.CacheWriteTokens
-			cur.Usage.ReasoningTokens += m.Usage.ReasoningTokens
 		}
 		cur.Turn++
 		if cur.Turn == 1 {
@@ -330,11 +322,11 @@ func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRec
 	if schema.CodeOf(err) != schema.CodeNotFound {
 		return err
 	}
-	idx, err := e.callIdx(ctx, tx, run.Scope, run.ID, u.ID)
+	turn, idx, err := e.callPlace(ctx, tx, run, u.ID)
 	if err != nil {
 		return err
 	}
-	rec := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: run.Turn, Idx: idx, CallID: u.ID, Name: u.Name, Input: u.Input,
+	rec := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: turn, Idx: idx, CallID: u.ID, Name: u.Name, Input: u.Input,
 		ArgsHash: hashJSON(u.Input), Status: status, Attempt: 1, Result: &res, UpdatedAt: e.now()}
 	if t, ok := e.tools.Get(u.Name); ok {
 		rec.Effect, rec.Idempotent = t.Spec().Effect, t.Spec().Idempotent
@@ -347,12 +339,15 @@ func proposes(m schema.Message, callID string) bool {
 	return slices.ContainsFunc(m.Content, func(b schema.Block) bool { return b.Type == schema.BlockToolUse && b.ToolCallID == callID })
 }
 
-// callIdx is a call's position among the tool_use blocks of the stored
-// assistant message proposing it (the tool_calls key with run and turn).
-func (e *Engine) callIdx(ctx context.Context, tx store.Tx, scope, runID, callID string) (int, error) {
-	msgs, err := e.msgs(tx).List(ctx, scope, runID)
+// callPlace is a new call record's (turn, idx) key within its run: the
+// run's turn and the call's position among the tool_use blocks of the
+// stored assistant message proposing it (0 when none does); a call made
+// from inside another recorded call (<call>-j<n>, js_eval code) goes to
+// nestedTurn after the nested calls already recorded.
+func (e *Engine) callPlace(ctx context.Context, tx store.Tx, run store.RunRecord, callID string) (turn, idx int, err error) {
+	msgs, err := e.msgs(tx).List(ctx, run.Scope, run.ID)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	for i := len(msgs) - 1; i >= 0; i-- {
 		n := 0
@@ -361,12 +356,31 @@ func (e *Engine) callIdx(ctx context.Context, tx store.Tx, scope, runID, callID 
 				continue
 			}
 			if b.ToolCallID == callID {
-				return n, nil
+				return run.Turn, n, nil
 			}
 			n++
 		}
 	}
-	return 0, nil
+	if !strings.Contains(callID, "-j") {
+		return run.Turn, 0, nil
+	}
+	calls, err := tx.Calls().ListByRun(ctx, run.Scope, run.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	nested := false
+	for _, c := range calls {
+		if strings.HasPrefix(callID, c.CallID+"-j") {
+			nested = true
+		}
+		if c.Turn == nestedTurn && c.Idx >= idx {
+			idx = c.Idx + 1
+		}
+	}
+	if !nested {
+		return run.Turn, 0, nil
+	}
+	return nestedTurn, idx, nil
 }
 
 // afterStep runs once a step committed: the sink gets its events and

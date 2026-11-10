@@ -139,7 +139,7 @@ func PII(cfg PIIConfig) agentkit.Middleware {
 		var count int
 		mask := masker(&count)
 		if in && cfg.Strategy == "block" && len(msgs) > 0 && isUserInput(msgs[len(msgs)-1]) {
-			mask(textOf(msgs[len(msgs)-1].Content))
+			mask(schema.Text(msgs[len(msgs)-1].Content))
 			if count > 0 {
 				agentkit.EmitNote(ctx, agentkit.Note{Middleware: "pii", Hook: "wrap_model_call", Note: fmt.Sprintf("blocked a message with %d personal data value(s)", count)})
 				return finishWith(block), nil
@@ -256,7 +256,7 @@ func sendBack(ctx context.Context, name string, r *agentkit.ModelRequest, next a
 		if fb == "" {
 			return resp, nil
 		}
-		agentkit.EmitNote(ctx, agentkit.Note{Middleware: name, Hook: "wrap_model_call", Note: "reply sent back: " + clip(fb, 200)})
+		agentkit.EmitNote(ctx, agentkit.Note{Middleware: name, Hook: "wrap_model_call", Note: "reply sent back: " + firstLine(fb, 200)})
 		cp.Messages = append(append(slices.Clone(cp.Messages), *resp.Message),
 			stableMessage(schema.RoleUser, fmt.Sprintf("%s-feedback-%d", name, i), "[feedback] Your previous reply was rejected: "+fb+" Write the reply again."))
 	}
@@ -287,7 +287,7 @@ func ReplyCheck(rules ...CheckRule) agentkit.Middleware {
 	}
 	return agentkit.WrapModelCall("reply_check", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 		return sendBack(ctx, "reply_check", r, next, 2, func(_ context.Context, _ *agentkit.ModelRequest, reply *schema.Message) (string, error) {
-			text := textOf(reply.Content)
+			text := schema.Text(reply.Content)
 			for _, c := range cs {
 				if c.re.MatchString(text) == (c.rule.Must == "not_match") {
 					if c.rule.Feedback != "" {
@@ -355,7 +355,7 @@ func plain(m schema.Message) string {
 		case schema.BlockToolUse:
 			parts = append(parts, fmt.Sprintf("tool_use %s(%s)", b.ToolName, string(b.Input)))
 		case schema.BlockToolResult:
-			parts = append(parts, fmt.Sprintf("tool_result(%s): %s", b.ToolCallID, textOf(b.Content)))
+			parts = append(parts, fmt.Sprintf("tool_result(%s): %s", b.ToolCallID, schema.Text(b.Content)))
 		}
 	}
 	return strings.Join(parts, "\n")
@@ -417,7 +417,7 @@ func Rubric(cfg RubricConfig) agentkit.Middleware {
 			if err != nil {
 				return "", fmt.Errorf("rubric grader: %w", err)
 			}
-			txt := textOf(g.Content)
+			txt := schema.Text(g.Content)
 			if i, j := strings.Index(txt, "{"), strings.LastIndex(txt, "}"); i >= 0 && j > i {
 				txt = txt[i : j+1]
 			}
@@ -529,7 +529,7 @@ func RunNotify(send func(ctx context.Context, r RunReport) error) agentkit.Middl
 		answer := ""
 		for i := len(msgs) - 1; i >= 0; i-- {
 			if msgs[i].Role == schema.RoleAssistant {
-				answer = textOf(msgs[i].Content)
+				answer = schema.Text(msgs[i].Content)
 				break
 			}
 		}

@@ -10,9 +10,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
@@ -214,7 +218,7 @@ func TestMiddlewareOrderJumpAndLimit(t *testing.T) {
 
 	// ModelCallLimit: the second input on the thread is stopped before the model.
 	lm := fake.New(fake.Config{Steps: []fake.Step{text("first")}})
-	la, _ := agentkit.New(lm, agentkit.WithMiddleware(agentkit.ModelCallLimit(1)))
+	la, _ := agentkit.New(lm, agentkit.WithMiddleware(prebuilt.ModelCallLimit(prebuilt.ModelCallLimitConfig{Thread: 1})))
 	la.Invoke(ctx, "t", agentkit.Prompt("1"))
 	res, err := la.Invoke(ctx, "t", agentkit.Prompt("2"))
 	if err != nil || !strings.Contains(res.Text(), "limit (1)") || len(lm.Requests()) != 1 {
@@ -312,5 +316,106 @@ func TestHumanInTheLoopWhen(t *testing.T) {
 	res, err := a.Invoke(ctx, "", agentkit.Prompt("go"))
 	if err != nil || len(res.Interrupts) != 1 || len(ran) != 1 {
 		t.Fatalf("%v interrupts=%d ran=%v", err, len(res.Interrupts), ran)
+	}
+}
+
+// WithHistoryLimit prunes old checkpoints after each invocation; the
+// conversation continues intact.
+func TestHistoryLimitPrunes(t *testing.T) {
+	var steps []fake.Step
+	for range 30 {
+		steps = append(steps, text("ok"))
+	}
+	saver := checkpoint.NewMemory()
+	a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), agentkit.WithCheckpointer(saver), agentkit.WithHistoryLimit(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 30 {
+		if _, err := a.Invoke(context.Background(), "t", agentkit.Prompt("hi")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cps, _ := saver.List(context.Background(), "t", 0)
+	if len(cps) > 4+16 {
+		t.Fatalf("%d checkpoints kept", len(cps))
+	}
+	res, err := a.State(context.Background(), "t")
+	if err != nil || len(agentkit.Messages.Get(res.State)) != 60 {
+		t.Fatalf("conversation after pruning: %v", err)
+	}
+}
+
+// A provider reusing a message id across replies: every reply stays its
+// own message (Messages replaces by id, so a reused id would overwrite the
+// earlier reply and orphan its tool results).
+func TestRepeatedReplyIDsKeepEveryReply(t *testing.T) {
+	var runs atomic.Int32
+	withID := func(st fake.Step) fake.Step { st.Message.ID = "same-id"; return st }
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		withID(calls([3]string{"a", "weather", `{"city":"Oslo"}`})),
+		withID(calls([3]string{"b", "weather", `{"city":"Rome"}`})),
+		withID(text("done")),
+	}})
+	a, err := agentkit.New(m, agentkit.WithTools(weatherTool(&runs)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agentkit.Prompt("go"))
+	if err != nil || res.Text() != "done" || runs.Load() != 2 {
+		t.Fatalf("%v %q runs=%d", err, res.Text(), runs.Load())
+	}
+	ids := map[string]bool{}
+	var assistants int
+	for _, msg := range res.Messages {
+		if msg.Role == schema.RoleAssistant {
+			assistants++
+			ids[msg.ID] = true
+		}
+	}
+	if assistants != 3 || len(ids) != 3 {
+		t.Fatalf("assistant replies = %d, distinct ids = %d", assistants, len(ids))
+	}
+}
+
+// midStream streams one text delta, then fails.
+type midStream struct{ sent bool }
+
+func (s *midStream) Recv() (model.StreamEvent, error) {
+	if !s.sent {
+		s.sent = true
+		return model.StreamEvent{Type: model.EventTextDelta, Delta: "partial"}, nil
+	}
+	return model.StreamEvent{}, errors.New("connection reset")
+}
+func (s *midStream) Close() error { return nil }
+
+type midFail struct{ calls atomic.Int32 }
+
+func (m *midFail) Info() model.Info                 { return model.Info{Provider: "x", Model: "mid"} }
+func (m *midFail) Capabilities() model.Capabilities { return model.Capabilities{} }
+func (m *midFail) Stream(context.Context, *model.Request) (model.Stream, error) {
+	m.calls.Add(1)
+	return &midStream{}, nil
+}
+
+// Output already reached the consumer: neither a fallback nor a retry may
+// send it a second answer.
+func TestNoFallbackOrRetryAfterStreamedOutput(t *testing.T) {
+	for name, mw := range map[string]func(model.Model) agentkit.Middleware{
+		"fallback": func(m model.Model) agentkit.Middleware { return agentkit.ModelFallback(m) },
+		"retry":    func(model.Model) agentkit.Middleware { return agentkit.ModelRetry(3, time.Millisecond) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			primary := &midFail{}
+			backup := fake.New(fake.Config{Steps: []fake.Step{text("second answer")}})
+			a, _ := agentkit.New(primary, agentkit.WithMiddleware(mw(backup)))
+			if _, err := a.Run(ctx, "q"); err == nil {
+				t.Fatal("the mid-stream failure was hidden")
+			}
+			if primary.calls.Load() != 1 || len(backup.Requests()) != 0 {
+				t.Fatalf("primary calls=%d backup calls=%d", primary.calls.Load(), len(backup.Requests()))
+			}
+		})
 	}
 }

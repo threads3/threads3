@@ -25,7 +25,11 @@ type Capabilities struct {
 	Images        bool `json:"images"`
 	// Documents: PDF document blocks are sent natively (else adapters
 	// replace them with a short note).
-	Documents  bool `json:"documents,omitempty"`
+	Documents bool `json:"documents,omitempty"`
+	// Audio / Video: audio and video blocks are sent natively (else they
+	// become a note).
+	Audio      bool `json:"audio,omitempty"`
+	Video      bool `json:"video,omitempty"`
 	MaxContext int  `json:"max_context"`
 	MaxOutput  int  `json:"max_output"`
 	// StructuredOutput: the provider constrains a reply to a JSON Schema
@@ -130,4 +134,19 @@ func Collect(s Stream, onDelta func(StreamEvent)) (*schema.Message, error) {
 		}
 	}
 	return nil, schema.Errorf(schema.CodeProviderUnavailable, "stream ended without message_done")
+}
+
+// Accepts reports whether the model takes a media block natively.
+func (c Capabilities) Accepts(t schema.BlockType) bool {
+	switch t {
+	case schema.BlockImage:
+		return c.Images
+	case schema.BlockDocument:
+		return c.Documents
+	case schema.BlockAudio:
+		return c.Audio
+	case schema.BlockVideo:
+		return c.Video
+	}
+	return true
 }

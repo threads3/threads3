@@ -147,7 +147,7 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 	}
 	call := c
 	if dec == policy.DecisionAsk {
-		d, err := kernel.InterruptAs[agentkit.Decision](ctx, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
+		d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "guard:"+c.ID, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
 			Description: reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Edit, agentkit.Reject}})
 		if err != nil {
 			return tool.Result{}, err

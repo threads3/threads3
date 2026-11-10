@@ -210,7 +210,7 @@ func (x *Executor) ensure(ctx context.Context, b *box, scope, task, env string) 
 // Execute implements runtime.RemoteExecutor.
 func (x *Executor) Execute(ctx context.Context, scope, env string, spec tool.Spec, c tool.Call) (tool.Result, error) {
 	if spec.Name == "todo_write" { // pure plan bookkeeping: nothing to run remotely
-		for _, t := range coding.Tools() {
+		for _, t := range coding.ShellTools() {
 			if t.Spec().Name == spec.Name {
 				return t.Execute(ctx, c)
 			}
@@ -445,10 +445,6 @@ func (x *Executor) run(ctx context.Context, sb *Sandbox, name string, c tool.Cal
 		if err != nil {
 			return errRes("bad input: %v", err), nil
 		}
-		cmd := "cd " + shQuote(x.cfg.Workdir) + " && grep -rnIP --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.threads3"
-		if a.Glob != "" {
-			cmd += " --include=" + shQuote(a.Glob)
-		}
 		target := "."
 		if a.Path != "" {
 			target = x.abs(a.Path)
@@ -456,8 +452,7 @@ func (x *Executor) run(ctx context.Context, sb *Sandbox, name string, c tool.Cal
 				target = r
 			}
 		}
-		cmd += " -e " + shQuote(a.Pattern) + " -- " + shQuote(target) + " | head -n 201"
-		lines, _, err := x.lines(ctx, sb, cmd)
+		lines, _, err := x.lines(ctx, sb, "cd "+shQuote(x.cfg.Workdir)+" && "+grepCommand(a.Pattern, target, a.Glob, 201))
 		if err != nil {
 			return tool.Result{}, err
 		}

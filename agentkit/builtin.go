@@ -11,7 +11,6 @@ import (
 
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
@@ -80,7 +79,7 @@ func HumanInTheLoop(rules map[string]InterruptConfig) Middleware {
 		if len(allowed) == 0 {
 			allowed = []DecisionType{Approve, Edit, Reject}
 		}
-		d, err := kernel.InterruptAs[Decision](ctx, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Description: rule.Description, Allowed: allowed})
+		d, err := kernel.InterruptForAs[Decision](ctx, "hitl:"+c.ID, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Description: rule.Description, Allowed: allowed})
 		if err != nil {
 			return tool.Result{}, err
 		}
@@ -187,12 +186,13 @@ func ApproveAll(r *Result) Input {
 }
 
 // ModelFallback tries the fallback models in order when the call fails
-// (LangChain's ModelFallbackMiddleware).
+// (LangChain's ModelFallbackMiddleware) — not after the failed call
+// streamed output.
 func ModelFallback(fallbacks ...model.Model) Middleware {
 	return WrapModelCall("model_fallback", func(ctx context.Context, req *ModelRequest, next ModelHandler) (*ModelResponse, error) {
 		resp, err := next(ctx, req)
 		for _, m := range fallbacks {
-			if err == nil || ctx.Err() != nil {
+			if err == nil || ctx.Err() != nil || streamed(ctx) {
 				break
 			}
 			r := *req
@@ -208,13 +208,14 @@ func ModelFallback(fallbacks ...model.Model) Middleware {
 	})
 }
 
-// ModelRetry retries a failing model call with exponential backoff.
+// ModelRetry retries a failing model call with exponential backoff — not
+// after the failed call streamed output.
 func ModelRetry(attempts int, initial time.Duration) Middleware {
 	return WrapModelCall("model_retry", func(ctx context.Context, req *ModelRequest, next ModelHandler) (*ModelResponse, error) {
 		wait := initial
 		for i := 1; ; i++ {
 			resp, err := next(ctx, req)
-			if err == nil || i >= attempts || ctx.Err() != nil {
+			if err == nil || i >= attempts || ctx.Err() != nil || streamed(ctx) {
 				return resp, err
 			}
 			select {
@@ -227,29 +228,4 @@ func ModelRetry(attempts int, initial time.Duration) Middleware {
 	})
 }
 
-// modelCalls counts model calls per thread (ModelCallLimit).
-var modelCalls = kernel.NewReducedChannel("model_calls", kernel.Sum[int])
-
-type callLimit struct{ limit int }
-
-// ModelCallLimit ends the loop with a note once a thread made limit model
-// calls (LangChain's ModelCallLimitMiddleware with exit_behavior=end).
-func ModelCallLimit(limit int) Middleware { return callLimit{limit} }
-
-func (callLimit) Name() string                  { return "model_limit" }
-func (callLimit) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{modelCalls} }
-func (m callLimit) BeforeModel(_ context.Context, c *Context) error {
-	if modelCalls.Get(c.State) >= m.limit {
-		c.Write(Messages.Set([]schema.Message{AssistantText(fmt.Sprintf("Stopped: the model call limit (%d) was reached.", m.limit))}))
-		c.JumpTo(JumpEnd)
-		return nil
-	}
-	c.Write(modelCalls.Set(1))
-	return nil
-}
-
-var (
-	_ WrapToolCallHook = wrapToolFunc{}
-	_ BeforeModelHook  = callLimit{}
-	_ ChannelProvider  = callLimit{}
-)
+var _ WrapToolCallHook = wrapToolFunc{}

@@ -151,11 +151,6 @@ func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.App
 	if err := tx.Calls().Update(ctx, &call); err != nil {
 		return "", err
 	}
-	if call.Turn == nestedTurn {
-		if err := e.resumeSuspendedTx(ctx, tx, call); err != nil {
-			return "", err
-		}
-	}
 	run, err := tx.Runs().Get(ctx, ap.Scope, ap.RunID)
 	if err != nil {
 		return "", err
@@ -182,12 +177,8 @@ func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.App
 	return run.ID, nil
 }
 
-// normalizeResolution canonicalizes a Resolution's action (legacy
-// aliases) and validates its requirements.
+// normalizeResolution validates a Resolution's action and its requirements.
 func normalizeResolution(res *Resolution) error {
-	if a, ok := resolveAliases[res.Action]; ok {
-		res.Action = a
-	}
 	switch res.Action {
 	case ResolveRequery:
 	case ResolveConfirmApplied, ResolveConfirmNotApplied:

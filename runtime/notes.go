@@ -112,14 +112,27 @@ func (e *Engine) agentMiddlewareFor(def agent.Definition) []agentkit.Middleware 
 // toolFor resolves a tool from the engine registry or from the tools the
 // definition's agentkit middleware bundle (agentkit.ToolProvider).
 func (e *Engine) toolFor(def agent.Definition, name string) (tool.Tool, bool) {
-	if t, ok := e.tools.Get(name); ok {
-		return t, true
-	}
+	// a tool the definition lists is the registry's; otherwise a tool its
+	// middleware bundles wins over a registry tool of the same name (deep's
+	// task, file tools), so a harness never runs the engine's namesake
 	caps, host, suppressed := e.capabilities(def)
+	if slices.Contains(def.Tools, name) {
+		if t, ok := e.tools.Get(name); ok {
+			return t, true
+		}
+	}
 	if suppressed[name] {
 		return nil, false
 	}
-	for _, m := range append(caps, host...) {
+	if t, ok := bundled(append(caps, host...), name); ok {
+		return t, true
+	}
+	return e.tools.Get(name)
+}
+
+// bundled finds a tool the middleware provides.
+func bundled(mws []agentkit.Middleware, name string) (tool.Tool, bool) {
+	for _, m := range mws {
 		if tp, ok := m.(agentkit.ToolProvider); ok {
 			for _, t := range tp.Tools() {
 				if t.Spec().Name == name {

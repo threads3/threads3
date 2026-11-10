@@ -26,9 +26,10 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/hooks"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/runtime"
 )
 
@@ -69,9 +70,9 @@ type Spec struct {
 	Scope    DataScope `json:"data_scope"`
 	// Fail: FailOpen or FailClosed; FailDefault is closed for the tool
 	// guards and open for every other hook.
-	Fail    runtime.FailMode  `json:"-"`
-	Timeout time.Duration     `json:"-"`
-	Place   runtime.Placement `json:"place,omitempty"`
+	Fail    agentkit.FailMode  `json:"-"`
+	Timeout time.Duration      `json:"-"`
+	Place   agentkit.Placement `json:"place,omitempty"`
 	// Frequency thins out before_model / after_model calls.
 	Frequency Frequency `json:"frequency,omitempty"`
 }
@@ -268,20 +269,20 @@ type Middleware struct {
 	Deferred func(req *Request, err error)
 }
 
-func (m *Middleware) Name() string                 { return m.Spec.ID }
-func (m *Middleware) FailMode() runtime.FailMode   { return m.Spec.Fail }
-func (m *Middleware) Placement() runtime.Placement { return m.Spec.Place }
-func (m *Middleware) MarshalJSON() ([]byte, error) { return json.Marshal(m.Spec) }
-func (m *Middleware) hooked(hook string) bool      { return slices.Contains(m.Spec.Hooks, hook) }
+func (m *Middleware) Name() string                  { return m.Spec.ID }
+func (m *Middleware) FailMode() agentkit.FailMode   { return m.Spec.Fail }
+func (m *Middleware) Placement() agentkit.Placement { return m.Spec.Place }
+func (m *Middleware) MarshalJSON() ([]byte, error)  { return json.Marshal(m.Spec) }
+func (m *Middleware) hooked(hook string) bool       { return slices.Contains(m.Spec.Hooks, hook) }
 
 // Hooks lists the declared hooks: the other hook
 // methods are no-ops, so the engine neither reports nor gates on them.
 func (m *Middleware) Hooks() []string { return slices.Clone(m.Spec.Hooks) }
 func (m *Middleware) closed(guard bool) bool {
-	if m.Spec.Fail == runtime.FailDefault {
+	if m.Spec.Fail == agentkit.FailDefault {
 		return guard
 	}
-	return m.Spec.Fail == runtime.FailClosed
+	return m.Spec.Fail == agentkit.FailClosed
 }
 
 // ——— the exchange ———
@@ -372,7 +373,7 @@ func noteOf(body []byte, err error) string {
 	}
 	var env envelope
 	_ = json.Unmarshal(body, &env)
-	return clip(env.Note, MaxNote)
+	return clip.Runes(env.Note, MaxNote)
 }
 
 // recorded is one remembered response.
@@ -450,22 +451,13 @@ func decode(body []byte, dec any) error {
 	return nil
 }
 
-// clip truncates s to n runes.
-func clip(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:n])
-}
-
 // text applies the scope's truncation and reports whether it cut.
 func (m *Middleware) text(s string) (string, bool) {
 	n := m.Spec.Scope.MaxChars
 	if n <= 0 {
 		n = DefaultMaxChar
 	}
-	out := clip(s, n)
+	out := clip.Runes(s, n)
 	return out, out != s
 }
 
@@ -523,7 +515,7 @@ func (m *Middleware) BeforeToolCall(ctx context.Context, c *ToolCall) hooks.PreO
 		out.Traces = []hooks.Trace{m.trace(hooks.EventPreToolUse, took, decision, note, err)}
 		return out
 	}
-	out := hooks.PreOutcome{Reason: clip(dec.Reason, 1024)}
+	out := hooks.PreOutcome{Reason: clip.Runes(dec.Reason, 1024)}
 	switch dec.Verdict {
 	case "deny":
 		out.Decision = hooks.DecDeny
@@ -567,10 +559,10 @@ func (m *Middleware) AfterToolCall(ctx context.Context, c *ToolCall, text string
 		}
 		return out
 	}
-	out := hooks.PostOutcome{Text: dec.Text, Append: clip(dec.Append, 4000), IsError: dec.IsError,
+	out := hooks.PostOutcome{Text: dec.Text, Append: clip.Runes(dec.Append, 4000), IsError: dec.IsError,
 		Traces: []hooks.Trace{m.trace(hooks.EventPostToolUse, took, "", note, nil)}}
 	if out.Text != nil {
-		t := clip(*out.Text, 256<<10)
+		t := clip.Runes(*out.Text, 256<<10)
 		out.Text = &t
 	}
 	return out
@@ -598,9 +590,9 @@ func (m *Middleware) AfterAgent(ctx context.Context, r runtime.AgentResult) erro
 }
 
 // Requires: an after_agent notification sends data out on its own.
-func (m *Middleware) Requires() []runtime.Permission {
+func (m *Middleware) Requires() []agentkit.Permission {
 	if m.hooked(HookAfterAgent) {
-		return []runtime.Permission{runtime.PermNetwork}
+		return []agentkit.Permission{agentkit.PermNetwork}
 	}
 	return nil
 }

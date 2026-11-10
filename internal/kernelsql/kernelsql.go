@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/threads3/framework/schema"
@@ -183,6 +185,29 @@ func (t Tx) DeleteThread(ctx context.Context, scope, threadID string) error {
 	return err
 }
 
+func (t Tx) DeleteThreadTree(ctx context.Context, scope, threadID string) error {
+	n := len([]rune(threadID)) + 1
+	for _, table := range []string{"kernel_records", "kernel_checkpoints", "kernel_leases"} {
+		if _, err := t.Q.ExecContext(ctx, `DELETE FROM `+table+` WHERE scope=? AND (thread_id=? OR substr(thread_id, 1, ?)=?)`,
+			scope, threadID, n, threadID+"/"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t Tx) DeleteCheckpoints(ctx context.Context, scope, threadID string, ids []string) error {
+	for _, id := range ids {
+		if _, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_records WHERE scope=? AND thread_id=? AND checkpoint_id=?`, scope, threadID, id); err != nil {
+			return err
+		}
+		if _, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_checkpoints WHERE scope=? AND thread_id=? AND id=?`, scope, threadID, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (t Tx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
 	exp := now.Add(ttl).UnixMilli()
 	res, err := t.Q.ExecContext(ctx,
@@ -260,12 +285,8 @@ func (t Tx) KVDelete(ctx context.Context, scope, namespace, key string) error {
 	return err
 }
 
-func (t Tx) KVList(ctx context.Context, scope, prefix string) ([]store.KVRecord, error) {
-	q, args := `SELECT `+kvCols+` FROM kernel_store WHERE scope=?`, []any{scope}
-	if prefix != "" {
-		q += ` AND (namespace=? OR substr(namespace, 1, ?)=?)`
-		args = append(args, prefix, len([]rune(prefix))+1, prefix+"/")
-	}
+func (t Tx) KVList(ctx context.Context, scope, prefix string, lq store.KVListQuery) ([]store.KVRecord, error) {
+	q, args := KVListSQL(scope, prefix, lq, func(int) string { return "?" }, false)
 	rows, err := t.Q.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -280,4 +301,52 @@ func (t Tx) KVList(ctx context.Context, scope, prefix string) ([]store.KVRecord,
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// KVListSQL builds the KVList query (columns kvCols) for a placeholder
+// style (ph(n) = the n-th, 1-based); shared with PostgreSQL, which passes
+// near (pgvector available) to order by embedding distance.
+func KVListSQL(scope, prefix string, lq store.KVListQuery, ph func(n int) string, near bool) (string, []any) {
+	args := []any{scope}
+	arg := func(v any) string { args = append(args, v); return ph(len(args)) }
+	cols := kvCols
+	if lq.NoVectors {
+		cols = strings.Replace(cols, "vector", "''", 1)
+	}
+	q := `SELECT ` + cols + ` FROM kernel_store WHERE scope=` + ph(1)
+	if prefix != "" {
+		q += ` AND (namespace=` + arg(prefix) + ` OR substr(namespace, 1, ` + arg(len([]rune(prefix))+1) + `)=` + arg(prefix+"/") + `)`
+	}
+	if len(lq.Words) > 0 {
+		var ors []string
+		for _, w := range lq.Words {
+			esc := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(w))
+			ors = append(ors, `LOWER(index_text) LIKE `+arg("%"+esc+"%")+` ESCAPE '!'`)
+		}
+		q += ` AND (` + strings.Join(ors, " OR ") + `)`
+	}
+	switch {
+	case near && len(lq.Near) > 0 && lq.Limit > 0:
+		v := arg(VectorText(lq.Near))
+		q += ` AND embedding IS NOT NULL AND vector_dims(embedding)=` + strconv.Itoa(len(lq.Near)) +
+			` ORDER BY embedding <=> ` + v + `::vector LIMIT ` + strconv.Itoa(lq.Limit)
+	case len(lq.Near) > 0:
+		// no vector search here: every candidate, ranked by the caller
+	case lq.Limit > 0:
+		q += ` ORDER BY updated_ms DESC LIMIT ` + strconv.Itoa(lq.Limit) + ` OFFSET ` + strconv.Itoa(max(lq.Offset, 0))
+	}
+	return q, args
+}
+
+// VectorText is a vector in pgvector's text form ("[0.1,0.2]", also JSON).
+func VectorText(v []float32) string {
+	b := make([]byte, 0, len(v)*8+2)
+	b = append(b, '[')
+	for i, f := range v {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = strconv.AppendFloat(b, float64(f), 'g', -1, 32)
+	}
+	return string(append(b, ']'))
 }

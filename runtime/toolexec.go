@@ -18,6 +18,7 @@ import (
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/internal/id"
+	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -96,13 +97,8 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 			status = store.CallFailed
 			break
 		}
-		res, status = e.runTool(WithPrincipal(ctx, principal), taskID, scope, def, t, call, attempt)
-	}
-	// js_eval parked on a nested approval: the call already moved to
-	// awaiting_approval in the transaction that created the approval
-	if _, ok := interpSuspended.LoadAndDelete(callStateKey(call.CallID, attempt)); ok {
-		callState.Delete(callStateKey(call.CallID, attempt))
-		return nil
+		// outside an agent thread nothing can pause a tool for a person
+		res, status, _ = e.runTool(WithPrincipal(ctx, principal), taskID, scope, def, t, call, attempt)
 	}
 
 	// If the engine is shutting down, leave the call dispatching — the
@@ -156,8 +152,10 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 // runTool executes the tool under its timeout, recovering panics into
 // is_error results. Spec.Timeout == 0 selects the 120s default;
 // tool.NoTimeout opts out (the tool manages its own bound, e.g. `task`
-// waiting on a child run's budget).
-func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.Definition, t tool.Tool, call store.CallRecord, attempt int) (res *tool.Result, status string) {
+// waiting on a child run's budget). pause is a kernel interrupt the tool
+// returned (a call it made waits for a person, e.g. js_eval's): the call
+// has no outcome yet.
+func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.Definition, t tool.Tool, call store.CallRecord, attempt int) (res *tool.Result, status string, pause error) {
 	spec := t.Spec()
 	if consolidatesOneUser(def) {
 		ctx = context.WithValue(ctx, userMemoryOnlyKey{}, true)
@@ -214,7 +212,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	}
 	workdir, werr := e.runWorkdir(def)
 	if werr != nil && def.Environment == "" {
-		return errResult("workdir unavailable: " + werr.Error()), store.CallFailed
+		return errResult("workdir unavailable: " + werr.Error()), store.CallFailed, nil
 	}
 	mode := def.Sandbox
 	if mode == "" {
@@ -227,7 +225,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	if e.cfg.RequireSandbox && spec.Effect == tool.EffectExec && !remoteCall &&
 		(mode == "" || mode == sandbox.ModeNone) {
 		return errResult("capability_missing: unsandboxed execution is disabled on this server (sandbox " +
-			strconv.Quote(string(mode)) + "); choose a sandbox or start the server with --exec-unsandboxed"), store.CallFailed
+			strconv.Quote(string(mode)) + "); choose a sandbox or start the server with --exec-unsandboxed"), store.CallFailed, nil
 	}
 	var sb *sandbox.Spec
 	if mode != "" && mode != sandbox.ModeNone {
@@ -313,13 +311,17 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		r, err = exec(tctx)
 	}()
 	if res != nil {
-		return res, status
+		return res, status, nil
+	}
+	if kernel.IsInterrupt(err) {
+		callState.Delete(callStateKey(call.CallID, attempt))
+		return nil, "", err
 	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return errResult(fmt.Sprintf("tool timed out after %s", timeout)), store.CallFailed
+			return errResult(fmt.Sprintf("tool timed out after %s", timeout)), store.CallFailed, nil
 		}
-		return errResult(err.Error()), store.CallFailed
+		return errResult(err.Error()), store.CallFailed, nil
 	}
 	if call.Note == noteEditedByReviewer && call.Name != askUserName { // an answer is not an edit
 		// the model proposed other arguments: say what actually ran
@@ -328,9 +330,9 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	}
 	res = &r
 	if r.IsError {
-		return res, store.CallFailed
+		return res, store.CallFailed, nil
 	}
-	return res, store.CallSucceeded
+	return res, store.CallSucceeded, nil
 }
 
 // saveCallResult persists a call outcome and emits tool.completed.
@@ -378,12 +380,7 @@ func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int
 				if rerr != nil {
 					return rerr
 				}
-				run.Usage.InputTokens += res.Usage.InputTokens
-				run.Usage.OutputTokens += res.Usage.OutputTokens
-				run.Usage.CacheReadTokens += res.Usage.CacheReadTokens
-				run.Usage.CacheWriteTokens += res.Usage.CacheWriteTokens
-				run.Usage.ReasoningTokens += res.Usage.ReasoningTokens
-				run.Usage.Known = run.Usage.Known && res.Usage.Known
+				run.Usage.Add(res.Usage)
 				run.UpdatedAt = e.now()
 				uerr := tx.Runs().Update(context.Background(), &run, run.Version)
 				switch {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/threads3/framework/agentkit"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/govern"
 	"github.com/threads3/framework/govern/remote"
 	"github.com/threads3/framework/hooks"
@@ -51,14 +51,14 @@ func toolCall(input string) *remote.ToolCall {
 		Spec: tool.Spec{Name: "bash", Effect: tool.EffectExec}, Input: json.RawMessage(input)}
 }
 
-func mw(s *service, hooksOn []string, scope remote.DataScope, fail runtime.FailMode) *remote.Middleware {
+func mw(s *service, hooksOn []string, scope remote.DataScope, fail agentkit.FailMode) *remote.Middleware {
 	return &remote.Middleware{Spec: remote.Spec{ID: "risk", Revision: 2, Hooks: hooksOn, Scope: scope, Fail: fail},
 		Agent: "support", AgentVersion: 7, Config: json.RawMessage(`{"threshold":0.8}`), Call: s.call}
 }
 
 func TestGuardVerdictsAndScopedData(t *testing.T) {
 	s := &service{resp: reply(`{"verdict":"deny","reason":"rm -rf"}`)}
-	m := mw(s, []string{remote.HookBeforeToolCall}, remote.DataScope{}, runtime.FailDefault)
+	m := mw(s, []string{remote.HookBeforeToolCall}, remote.DataScope{}, agentkit.FailDefault)
 	out := m.BeforeToolCall(context.Background(), toolCall(`{"command":"rm -rf /"}`))
 	if out.Decision != hooks.DecDeny || out.Reason != "rm -rf" || len(out.Traces) != 1 || out.Traces[0].Matcher != "risk" || out.Traces[0].Output != "ok" {
 		t.Fatalf("outcome %+v", out)
@@ -101,7 +101,7 @@ func TestMalformedResponsesFailPerFailMode(t *testing.T) {
 		},
 	} {
 		s := &service{resp: bad}
-		closed := mw(s, []string{remote.HookBeforeToolCall, remote.HookAfterToolCall}, remote.DataScope{}, runtime.FailDefault)
+		closed := mw(s, []string{remote.HookBeforeToolCall, remote.HookAfterToolCall}, remote.DataScope{}, agentkit.FailDefault)
 		if out := closed.BeforeToolCall(context.Background(), toolCall(`{}`)); out.Decision != hooks.DecDeny || out.Traces[0].Err == "" {
 			t.Fatalf("guard default must fail closed: %+v", out)
 		}
@@ -109,7 +109,7 @@ func TestMalformedResponsesFailPerFailMode(t *testing.T) {
 		if post.Text == nil || !strings.Contains(*post.Text, "已被拦截") || !post.IsError {
 			t.Fatalf("after_tool_call must withhold: %+v", post)
 		}
-		open := mw(s, []string{remote.HookBeforeToolCall}, remote.DataScope{}, runtime.FailOpen)
+		open := mw(s, []string{remote.HookBeforeToolCall}, remote.DataScope{}, agentkit.FailOpen)
 		if out := open.BeforeToolCall(context.Background(), toolCall(`{}`)); out.Decision != hooks.DecNone || out.Traces[0].Err == "" {
 			t.Fatalf("fail-open: %+v", out)
 		}
@@ -117,7 +117,7 @@ func TestMalformedResponsesFailPerFailMode(t *testing.T) {
 }
 
 func TestTimeoutAndBreaker(t *testing.T) {
-	m := mw(&service{}, []string{remote.HookBeforeToolCall}, remote.DataScope{}, runtime.FailOpen)
+	m := mw(&service{}, []string{remote.HookBeforeToolCall}, remote.DataScope{}, agentkit.FailOpen)
 	m.Spec.Timeout = 50 * time.Millisecond
 	m.Call = func(ctx context.Context, r *remote.Request) ([]byte, error) {
 		<-ctx.Done()
@@ -131,7 +131,7 @@ func TestTimeoutAndBreaker(t *testing.T) {
 	now := time.Unix(1000, 0)
 	b := &remote.Breaker{Threshold: 3, Cooldown: 30 * time.Second, Now: func() time.Time { return now }}
 	var calls atomic.Int32
-	m = mw(&service{}, []string{remote.HookBeforeToolCall}, remote.DataScope{}, runtime.FailDefault)
+	m = mw(&service{}, []string{remote.HookBeforeToolCall}, remote.DataScope{}, agentkit.FailDefault)
 	m.Breaker = b
 	m.Call = func(ctx context.Context, r *remote.Request) ([]byte, error) {
 		calls.Add(1)
@@ -218,7 +218,7 @@ func TestRemoteMiddlewareInTheEngine(t *testing.T) {
 		}
 	}}
 	m := mw(s, []string{remote.HookBeforeToolCall, remote.HookAfterToolCall, remote.HookAfterAgent},
-		remote.DataScope{ToolInput: true, ToolResult: true}, runtime.FailDefault)
+		remote.DataScope{ToolInput: true, ToolResult: true}, agentkit.FailDefault)
 	toolUse := func(id, input string) fake.Step {
 		return fake.Step{Message: &schema.Message{ID: "m-" + id, Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
 			Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: "lookup", Input: json.RawMessage(input)}}}}

@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync"
 
@@ -12,14 +11,6 @@ import (
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
-
-// graphWorker drives a run whose Definition names a graph as a compiled
-// kernel workflow (kernelworkflow.go). Graph runs share the engine's
-// events, approvals, budgets, cancellation and crash recovery with agent
-// turns.
-func (e *Engine) graphWorker(ctx context.Context, scope, runID string) {
-	e.kernelWorkflowWorker(ctx, scope, runID)
-}
 
 // transactRetry re-runs a retry-safe worker transaction when a version
 // CAS loses to a concurrent run mutation (Cancel/Decide/ProvideInput or
@@ -80,13 +71,6 @@ func graphResult(g graph.Graph, state map[string]json.RawMessage) string {
 		return s
 	}
 	return string(v)
-}
-
-func nodeMaxVisits(n graph.Node) int {
-	if n.MaxVisits <= 0 {
-		return 1
-	}
-	return n.MaxVisits
 }
 
 // graphRegistry resolves names a graph may reference.
@@ -183,47 +167,6 @@ func errInfo(code schema.Code, msg string) *store.ErrorInfo {
 
 // --- commit -----------------------------------------------------------------
 
-// foldNodeOutput merges a node's output into state: regular nodes fold
-// into Out per its reducer; parallel/subgraph outputs are a
-// {parentKey: value} map folded per key.
-func foldNodeOutput(g graph.Graph, n graph.Node, state map[string]json.RawMessage, out json.RawMessage) error {
-	if len(out) == 0 {
-		return nil
-	}
-	if n.Kind == graph.KindParallel {
-		// One {key: value} map per branch, applied in branch order so
-		// colliding keys merge through their reducer.
-		var ms []map[string]json.RawMessage
-		if err := json.Unmarshal(out, &ms); err != nil {
-			return err
-		}
-		for _, m := range ms {
-			for k, v := range m {
-				if err := graph.Apply(state, g.State[k], k, v); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}
-	if n.Kind == graph.KindSubgraph {
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(out, &m); err != nil {
-			return err
-		}
-		for k, v := range m {
-			if err := graph.Apply(state, g.State[k], k, v); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if n.Out == "" {
-		return nil
-	}
-	return graph.Apply(state, g.State[n.Out], n.Out, out)
-}
-
 // graphEventTx appends a graph event inside tx.
 func (e *Engine) graphEventTx(tx store.Tx, run store.RunRecord, typ string, d graphNodeData) {
 	e.appendEventTx(tx, &schema.Event{
@@ -232,133 +175,10 @@ func (e *Engine) graphEventTx(tx store.Tx, run store.RunRecord, typ string, d gr
 	})
 }
 
-// --- nested execution -------------------------------------------------------
-
-// branchPrefix builds the step_key prefix for a node inside a branch:
-// "" at the root, else "<branch>/<node>".
-func stepKey(branch, node string) string {
-	if branch == "" {
-		return node
-	}
-	return branch + "/" + node
-}
-
-// execGraphSeq runs graph g's node chain inside a branch (parallel
-// branch or subgraph) against state. Completed steps replay their
-// recorded outputs; running/waiting steps resume. It returns the wait
-// reason when a nested node parks, or an error; reaching END returns
-// ("", nil).
-func (e *Engine) execGraphSeq(ctx context.Context, scope, runID string, g graph.Graph, state map[string]json.RawMessage, branch string, depth int) (string, *store.ErrorInfo) {
-	if depth > 32 {
-		return "", errInfo(schema.CodeInternal, "graph nesting too deep")
-	}
-	steps, err := e.graphStepsIndex(ctx, scope, runID)
-	if err != nil {
-		return "", errInfo(schema.CodeInternal, err.Error())
-	}
-	run, err := e.graphRunRecord(ctx, scope, runID)
-	if err != nil {
-		return "", errInfo(schema.CodeInternal, err.Error())
-	}
-	cur := g.Start
-	visits := map[string]int{}
-	for cur != "" {
-		n := g.Effective(cur, g.Nodes[cur])
-		pfx := stepKey(branch, cur)
-		// The iteration is this chain's own visit count, so a re-run after a
-		// crash replays recorded steps (succeeded), resumes running/waiting
-		// ones and only then creates new ones.
-		visits[cur]++
-		iter := visits[cur]
-		if max := nodeMaxVisits(n); iter > max {
-			return "", errInfo(schema.CodeBudgetExhausted,
-				fmt.Sprintf("node %s exceeded max visits", cur))
-		}
-		key := pfx + "#" + iterStr(iter)
-		step := steps[key]
-		var oc nodeOutcome
-		switch {
-		case step == nil:
-			rec := &store.GraphStepRecord{
-				Scope: scope, RunID: runID, StepKey: key,
-				Node: cur, Iteration: iter, Branch: branch,
-				Status:    store.GraphStepRunning,
-				StartedAt: e.now(),
-			}
-			if err := e.insertGraphStep(scope, runID, rec); err != nil {
-				return "", errInfo(schema.CodeInternal, err.Error())
-			}
-			step = rec
-			steps[key] = rec
-			oc = e.execNodeWithPolicy(ctx, scope, runID, run, g, n, state, step, depth)
-		case step.Status == store.GraphStepSucceeded:
-			if err := foldNodeOutput(g, n, state, step.Output); err != nil {
-				return "", errInfo(schema.CodeInternal, err.Error())
-			}
-			cur = nextNode(g, n, state)
-			continue
-		case step.Status == store.GraphStepWaiting:
-			return store.WaitInput, nil
-		case step.Status == store.GraphStepFailed:
-			if n.OnError != nil { // replay: the failure was routed
-				cur = routeError(n.OnError, cur, errInfo(schema.CodeInternal, step.Error), state)
-				continue
-			}
-			return "", errInfo(schema.CodeInternal,
-				"graph step failed: "+step.Error)
-		default: // running: resume
-			oc = e.execNodeWithPolicy(ctx, scope, runID, run, g, n, state, step, depth)
-		}
-		if oc.park != "" {
-			return oc.park, nil
-		}
-		if oc.err != nil {
-			if e.ctx.Err() != nil || ctx.Err() != nil {
-				// shutting down or cancelled: leave the step running so a
-				// reopened engine resumes it instead of finding it failed
-				return "", oc.err
-			}
-			e.failGraphStep(scope, runID, run, step, oc.err)
-			if n.OnError != nil {
-				cur = routeError(n.OnError, cur, oc.err, state)
-				continue
-			}
-			return "", oc.err
-		}
-		out := oc.out
-		if len(out) == 0 {
-			out = step.Output
-		}
-		if err := e.completeGraphStep(scope, runID, run, step, out); err != nil {
-			return "", errInfo(schema.CodeInternal, err.Error())
-		}
-		if oc.usage != nil {
-			e.foldGraphUsage(scope, runID, step.Seq, oc.model, oc.usage)
-		}
-		if err := foldNodeOutput(g, n, state, out); err != nil {
-			return "", errInfo(schema.CodeInternal, err.Error())
-		}
-		cur = nextNode(g, n, state)
-	}
-	return "", nil
-}
-
-// nextNode evaluates edges in order; END or no match ends the chain.
-func nextNode(g graph.Graph, n graph.Node, state map[string]json.RawMessage) string {
-	for _, e := range n.Next {
-		if e.When == nil || e.When.Eval(state) {
-			if e.To == graph.END {
-				return ""
-			}
-			return e.To
-		}
-	}
-	return ""
-}
-
-// execNestedNode runs a node inside a branch. It mirrors execGraphNode
-// but operates on the branch state and prefix.
-func (e *Engine) execNestedNode(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord, depth int) nodeOutcome {
+// execLeafNode runs one non-composite node (at the root or inside a
+// parallel branch, subgraph or map item: kernelgraph runs those as nested
+// threads) against its state.
+func (e *Engine) execLeafNode(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	switch n.Kind {
 	case graph.KindCompute:
 		fn := e.cfg.Funcs[n.Func]
@@ -391,12 +211,6 @@ func (e *Engine) execNestedNode(ctx context.Context, scope, runID string, run st
 		return e.parkInterrupt(scope, runID, run, n, state, step)
 	case graph.KindTool:
 		return e.nestedToolCall(ctx, scope, runID, run, n, state, step)
-	case graph.KindParallel:
-		return e.execGraphParallelAt(ctx, scope, runID, run, g, n, state, step, depth)
-	case graph.KindSubgraph:
-		return e.execGraphSubgraphAt(ctx, scope, runID, run, g, n, state, step, depth)
-	case graph.KindMap:
-		return e.execGraphMapAt(ctx, scope, runID, run, g, n, state, step, depth)
 	case graph.KindAgent:
 		return e.execGraphAgentAt(ctx, scope, runID, run, g, n, state, step)
 	case graph.KindModel:
@@ -406,91 +220,9 @@ func (e *Engine) execNestedNode(ctx context.Context, scope, runID string, run st
 		"unknown graph node kind "+string(n.Kind))}
 }
 
-// --- shared step helpers ----------------------------------------------------
-
-var graphSeqMu sync.Mutex // serializes nested step seq allocation
-
-// insertGraphStep records a nested step and emits graph.node_started.
-func (e *Engine) insertGraphStep(scope, runID string, rec *store.GraphStepRecord) error {
-	graphSeqMu.Lock()
-	defer graphSeqMu.Unlock()
-	return e.transact(context.Background(), func(tx store.Tx) error {
-		run, err := tx.Runs().Get(context.Background(), scope, runID)
-		if err != nil {
-			return err
-		}
-		if err := tx.Graph().InsertStep(context.Background(), rec); err != nil {
-			return err
-		}
-		e.graphEventTx(tx, run, schema.EventGraphNodeStarted, graphNodeData{
-			Node: rec.Node, StepKey: rec.StepKey, Branch: rec.Branch})
-		return nil
-	})
-}
-
-// completeGraphStep marks a nested step succeeded and emits
-// graph.node_completed.
-func (e *Engine) completeGraphStep(scope, runID string, run store.RunRecord, step *store.GraphStepRecord, out json.RawMessage) error {
-	fin := e.now()
-	step.Status = store.GraphStepSucceeded
-	step.Output = out
-	step.FinishedAt = &fin
-	return e.transact(context.Background(), func(tx store.Tx) error {
-		if err := tx.Graph().UpdateStep(context.Background(), step); err != nil {
-			return err
-		}
-		e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
-			Node: step.Node, StepKey: step.StepKey, Branch: step.Branch,
-			Status: store.GraphStepSucceeded})
-		return nil
-	})
-}
-
-// failGraphStep marks a nested step failed and emits the event.
-func (e *Engine) failGraphStep(scope, runID string, run store.RunRecord, step *store.GraphStepRecord, einfo *store.ErrorInfo) {
-	fin := e.now()
-	step.Status = store.GraphStepFailed
-	step.Error = einfo.Message
-	step.FinishedAt = &fin
-	_ = e.transact(context.Background(), func(tx store.Tx) error {
-		if err := tx.Graph().UpdateStep(context.Background(), step); err != nil {
-			return err
-		}
-		e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
-			Node: step.Node, StepKey: step.StepKey, Branch: step.Branch,
-			Status: store.GraphStepFailed, Error: einfo.Message})
-		return nil
-	})
-}
-
-func (e *Engine) graphStepsIndex(ctx context.Context, scope, runID string) (map[string]*store.GraphStepRecord, error) {
-	steps := map[string]*store.GraphStepRecord{}
-	err := e.readTx(ctx, func(tx store.Tx) error {
-		list, err := tx.Graph().ListSteps(ctx, scope, runID)
-		if err != nil {
-			return err
-		}
-		for i := range list {
-			steps[list[i].StepKey] = &list[i]
-		}
-		return nil
-	})
-	return steps, err
-}
-
-func (e *Engine) graphRunRecord(ctx context.Context, scope, runID string) (store.RunRecord, error) {
-	var run store.RunRecord
-	err := e.readTx(ctx, func(tx store.Tx) error {
-		var err error
-		run, err = tx.Runs().Get(ctx, scope, runID)
-		return err
-	})
-	return run, err
-}
-
-func iterStr(i int) string {
-	return fmt.Sprintf("%d", i)
-}
+// graphSeqMu serializes step inserts (parallel branches allocate step
+// seqs concurrently).
+var graphSeqMu sync.Mutex
 
 // ExtGraphState is the definition extension carrying host-provided
 // state for a graph run (a JSON object). Only "$"-prefixed keys are taken

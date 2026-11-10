@@ -8,6 +8,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 )
@@ -194,23 +195,25 @@ type UnsupportedContent struct {
 
 // Requires lists the engine permissions each built-in exercises (configs
 // are checked against a grant before they are built).
-func (KeywordReply) Requires() []runtime.Permission {
-	return []runtime.Permission{runtime.PermFinishRun}
+func (KeywordReply) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermFinish}
 }
-func (ModelLimit) Requires() []runtime.Permission { return []runtime.Permission{runtime.PermFinishRun} }
-func (ReplyCheck) Requires() []runtime.Permission {
-	return []runtime.Permission{runtime.PermRejectReply}
+func (ModelLimit) Requires() []agentkit.Permission { return []agentkit.Permission{agentkit.PermFinish} }
+func (ReplyCheck) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermRejectReply}
 }
-func (*Rubric) Requires() []runtime.Permission { return []runtime.Permission{runtime.PermRejectReply} }
-func (ReplyRedact) Requires() []runtime.Permission {
-	return []runtime.Permission{runtime.PermEditReply}
+func (*Rubric) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermRejectReply}
 }
-func (CompactTool) Requires() []runtime.Permission {
-	return []runtime.Permission{runtime.PermHistoryEdit}
+func (ReplyRedact) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermEditReply}
 }
-func (RunNotify) Requires() []runtime.Permission { return []runtime.Permission{runtime.PermNetwork} }
-func (PII) Requires() []runtime.Permission {
-	return []runtime.Permission{runtime.PermEditReply, runtime.PermFinishRun}
+func (CompactTool) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermHistoryEdit}
+}
+func (RunNotify) Requires() []agentkit.Permission { return []agentkit.Permission{agentkit.PermNetwork} }
+func (PII) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermEditReply, agentkit.PermFinish}
 }
 
 // PIITypes are the built-in detector names.

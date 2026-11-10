@@ -5,17 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"maps"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
-	"unicode"
-
-	"github.com/fastschema/qjs"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/internal/interp"
+	"github.com/threads3/framework/internal/jsrt"
 	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
@@ -28,9 +28,12 @@ type InterpreterConfig struct {
 	// pauses the evaluation, which runs again once answered (finished
 	// calls answer from the journal, never twice).
 	Tools []string
-	// Timeout per evaluation (default 20s), MemoryMB (default 64),
-	// MaxCalls tool calls per evaluation (default 100).
+	// Timeout bounds the script's own time per evaluation (default 20s;
+	// tool calls and sub-agents do not count), MaxWall the whole
+	// evaluation (default 30m), MemoryMB the heap (default 64), MaxCalls
+	// the tool calls per evaluation (default 100).
 	Timeout  time.Duration
+	MaxWall  time.Duration
 	MemoryMB int
 	MaxCalls int
 }
@@ -47,45 +50,22 @@ type interpreter struct {
 	subs  *subAgents           // task() targets (nil = none)
 }
 
-const interpMaxOut = 64 << 10
-
 func (in *interpreter) Name() string                  { return NameInterpreter }
 func (in *interpreter) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{interpState} }
 
 func (in *interpreter) SystemPrompt(kernel.State) string {
 	var names []string
-	for _, n := range slices.Sorted(mapsKeys(in.tools)) {
-		names = append(names, "tools."+camel(n))
+	for _, n := range slices.Sorted(maps.Keys(in.tools)) {
+		names = append(names, "tools."+jsrt.Camel(n))
 	}
 	p := "## Code\nUse `eval` to run JavaScript (the body of an async function; `return` a JSON-serializable result, console.log is captured) for loops, batching and data transformation. Intermediate values stay out of your context — return only what you need. `state` is an object kept across eval calls of this conversation. No filesystem or network."
 	if len(names) > 0 {
 		p += " Callable tools (await them, they take one argument object and return text): " + strings.Join(names, ", ") + "."
 	}
 	if in.subs != nil {
-		p += " `await task({description, subagent_type})` runs a sub-agent and returns its report; `Promise.all` runs several at once."
+		p += " `await task({description, subagent_type})` runs a sub-agent and returns its report (one at a time)."
 	}
 	return p
-}
-
-func mapsKeys[V any](m map[string]V) func(func(string) bool) {
-	return func(yield func(string) bool) {
-		for k := range m {
-			if !yield(k) {
-				return
-			}
-		}
-	}
-}
-
-// camel turns snake_case into camelCase (web_search → webSearch).
-func camel(s string) string {
-	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '_' || r == '-' || r == '.' })
-	for i := 1; i < len(parts); i++ {
-		r := []rune(parts[i])
-		r[0] = unicode.ToUpper(r[0])
-		parts[i] = string(r)
-	}
-	return strings.Join(parts, "")
 }
 
 func (in *interpreter) Tools() []tool.Tool {
@@ -100,211 +80,59 @@ func (in *interpreter) Tools() []tool.Tool {
 	}
 	return []tool.Tool{tool.Typed(tool.Spec{Name: "eval", Version: "1", Effect: effect, Idempotent: effect == tool.EffectReadOnly,
 		Description: "Run JavaScript in a sandboxed interpreter (no filesystem or network); returns console output and the returned value."},
-		func(ctx context.Context, c tool.Call, a evalIn) (tool.Result, error) {
-			out, err := in.eval(ctx, c, a.Code)
-			if kernel.IsInterrupt(err) {
-				return tool.Result{}, err // a nested call waits for approval: the eval call pauses
-			}
-			if err != nil {
-				return tool.TextResult(out+err.Error(), true), nil
-			}
-			return tool.TextResult(out, false), nil
-		})}
+		func(ctx context.Context, c tool.Call, a evalIn) (tool.Result, error) { return in.eval(ctx, c, a.Code) })}
 }
 
-type capWriter struct {
-	mu  sync.Mutex
-	buf strings.Builder
-}
-
-func (w *capWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.buf.Len() < interpMaxOut {
-		w.buf.Write(p)
-	}
-	return len(p), nil
-}
-
-func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (out string, err error) {
-	var pause error // a nested call's approval interrupt
-	defer func() {
-		if p := recover(); p != nil {
-			out, err = "", errors.New("error: the evaluation was stopped (time or memory limit)")
-		}
-		if pause != nil {
-			out, err = "", pause
-		}
-	}()
-	scratch, err := os.MkdirTemp("", "deep-eval-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(scratch)
-	rctx, kill := context.WithCancel(context.Background())
-	defer kill()
-	logs := &capWriter{}
-	rt, err := qjs.New(qjs.Option{CWD: scratch, Context: rctx, CloseOnContextDone: true,
-		MemoryLimit: in.cfg.MemoryMB << 20, MaxStackSize: 1 << 20, Stdout: logs, Stderr: logs})
-	if err != nil {
-		return "", fmt.Errorf("interpreter unavailable: %w", err)
-	}
-	defer func() {
-		defer func() { _ = recover() }()
-		rt.Close()
-	}()
-	ectx, cancel := context.WithTimeout(ctx, in.cfg.Timeout)
-	defer cancel()
-	go func() { <-ectx.Done(); kill() }()
-	jc := rt.Context()
-	calls, tasks := 0, 0
-	var mu sync.Mutex
-	jc.SetAsyncFunc("__deep_call", func(this *qjs.This) {
-		args := this.Args()
-		reject := func(e error) { this.Promise().Reject(this.Context().NewError(e)) }
-		if len(args) < 2 {
-			reject(errors.New("bad call"))
-			return
-		}
-		name, input := args[0].String(), json.RawMessage(args[1].String())
-		mu.Lock()
-		calls++
-		n := calls
-		mu.Unlock()
-		if n > in.cfg.MaxCalls {
-			reject(fmt.Errorf("too many tool calls (max %d)", in.cfg.MaxCalls))
-			return
-		}
-		t := in.tools[name]
-		if err := tool.Validate(t.Spec(), input); err != nil {
-			reject(fmt.Errorf("%s: invalid arguments: %v", name, err))
-			return
-		}
-		// through the agent's wrap_tool_call chain (limits, guards,
-		// approvals), journaled: a re-run after an approval answers the
-		// finished calls from the journal
-		res, err := agentkit.CallTool(ectx, name, input)
-		if errors.Is(err, agentkit.ErrOutsideTool) {
-			sub := c
-			sub.CallID, sub.Input = fmt.Sprintf("%s-j%d", c.CallID, n), input
-			sub.IdempotencyKey = c.IdempotencyKey + "/" + sub.CallID
-			res, err = t.Execute(ectx, sub)
-		}
-		if kernel.IsInterrupt(err) {
-			mu.Lock()
-			pause = err
-			mu.Unlock()
-			kill()
-			reject(errors.New("waiting for approval"))
-			return
-		}
-		switch {
-		case err != nil:
-			reject(fmt.Errorf("%s: %v", name, err))
-		case res.IsError:
-			reject(fmt.Errorf("%s: %s", name, resultText(res)))
-		default:
-			this.Promise().Resolve(this.Context().NewString(resultText(res)))
-		}
-	})
-	jc.SetAsyncFunc("__deep_task", func(this *qjs.This) {
-		args := this.Args()
-		if in.subs == nil || len(args) < 1 {
-			this.Promise().Reject(this.Context().NewError(errors.New("task() is not available")))
-			return
-		}
-		var a taskIn
-		if err := json.Unmarshal([]byte(args[0].String()), &a); err != nil || a.Description == "" {
-			this.Promise().Reject(this.Context().NewError(errors.New("task() needs {description, subagent_type}")))
-			return
-		}
-		if a.SubagentType == "" {
-			a.SubagentType = GeneralPurpose
-		}
-		mu.Lock()
-		tasks++
-		n := tasks
-		mu.Unlock()
-		// each task() call has its own child thread, continued on a re-run
-		sub := c
-		sub.CallID = fmt.Sprintf("%s-t%d", c.CallID, n)
-		res, err := in.subs.run(ectx, sub, a)
-		switch {
-		case err != nil:
-			this.Promise().Reject(this.Context().NewError(err))
-		case res.IsError:
-			this.Promise().Reject(this.Context().NewError(errors.New(resultText(res))))
-		default:
-			this.Promise().Resolve(this.Context().NewString(resultText(res)))
-		}
-	})
-	saved := json.RawMessage("{}")
+func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (tool.Result, error) {
+	var saved json.RawMessage
 	if st, ok := agentkit.ToolState(ctx); ok {
-		if v, ok := interpState.Lookup(st); ok && len(v) > 0 {
-			saved = v
-		}
+		saved, _ = interpState.Lookup(st)
 	}
-	var prelude strings.Builder
-	fmt.Fprintf(&prelude, "delete globalThis.std; delete globalThis.os; globalThis.tools = {};\nglobalThis.state = %s;\n", saved)
-	for _, n := range slices.Sorted(mapsKeys(in.tools)) {
-		fmt.Fprintf(&prelude, "tools[%q] = (a) => __deep_call(%q, JSON.stringify(a === undefined ? {} : a));\n", camel(n), n)
+	specs := map[string]tool.Spec{}
+	for n, t := range in.tools {
+		specs[n] = t.Spec()
 	}
-	prelude.WriteString("Object.freeze(globalThis.tools);\nglobalThis.task = (a) => __deep_task(JSON.stringify(typeof a === 'string' ? {description: a} : a));\n")
-	if v, err := jc.Eval("prelude.js", qjs.Code(prelude.String())); err != nil {
-		return "", fmt.Errorf("interpreter setup: %w", err)
-	} else {
-		v.Free()
-	}
-	val, err := jc.Eval("main.js", qjs.Code("(async () => {\n"+code+"\n})().then((r) => r === undefined ? undefined : JSON.stringify(r))"))
-	if err == nil && val.IsPromise() {
-		val, err = val.Await()
-	}
-	prefix := ""
-	if l := strings.TrimRight(logs.buf.String(), "\n"); l != "" {
-		prefix = "console:\n" + l + "\n\n"
-	}
-	if pause != nil {
-		return "", pause
-	}
-	if ectx.Err() != nil {
-		panic("limit")
-	}
+	var tasks atomic.Int32
+	res, err := interp.Eval(ctx, interp.Config{MemoryMB: in.cfg.MemoryMB, Timeout: in.cfg.Timeout, MaxWall: in.cfg.MaxWall, MaxCalls: in.cfg.MaxCalls,
+		Tools: specs, State: saved,
+		Funcs: map[string]jsrt.Func{"__deep_task": {Async: true, Fn: func(ctx context.Context, args []string) (string, error) {
+			if in.subs == nil || len(args) < 1 {
+				return "", errors.New("task() is not available")
+			}
+			var a taskIn
+			if err := json.Unmarshal([]byte(args[0]), &a); err != nil || a.Description == "" {
+				return "", errors.New("task() needs {description, subagent_type}")
+			}
+			if a.SubagentType == "" {
+				a.SubagentType = GeneralPurpose
+			}
+			// each task() call has its own child thread, continued on a re-run
+			sub := c
+			sub.CallID = fmt.Sprintf("%s-t%d", c.CallID, tasks.Add(1))
+			r, err := in.subs.run(ctx, sub, a)
+			switch {
+			case kernel.IsInterrupt(err):
+				return "", jsrt.Stop(err) // the sub-agent waits for a person: the eval call pauses
+			case err != nil:
+				return "", fmt.Errorf("task: %v", err)
+			case r.IsError:
+				return "", fmt.Errorf("task: %s", schema.Text(r.Content))
+			}
+			return schema.Text(r.Content), nil
+		}}},
+		Prelude: "globalThis.task = (a) => __deep_task(JSON.stringify(typeof a === 'string' ? {description: a} : a));\n",
+	}, code)
 	if err != nil {
-		return prefix, fmt.Errorf("error: %v", err)
+		return tool.Result{}, err
 	}
-	defer val.Free()
-	result := "(no return value)"
-	if !val.IsUndefined() {
-		result = val.String()
+	if res.State != nil {
+		agentkit.ToolWrites(ctx, interpState.Set(res.State))
 	}
-	if len(result) > interpMaxOut {
-		result = result[:interpMaxOut] + "…(truncated)"
-	}
-	if sv, err := jc.Eval("state.js", qjs.Code(`JSON.stringify(globalThis.state === undefined ? null : globalThis.state)`)); err == nil {
-		if now := sv.String(); now != string(saved) && len(now) <= interpMaxOut {
-			agentkit.ToolWrites(ctx, interpState.Set(json.RawMessage(now)))
-		}
-		sv.Free()
-	}
-	return prefix + "result:\n" + result, nil
-}
-
-func resultText(r tool.Result) string {
-	var b strings.Builder
-	for _, bl := range r.Content {
-		b.WriteString(bl.Text)
-	}
-	return b.String()
+	return tool.TextResult(res.Text, res.IsError), nil
 }
 
 // newInterpreter resolves the bridged tools.
 func newInterpreter(cfg InterpreterConfig, agentTools []tool.Tool, approval func(string) bool, subs *subAgents) *interpreter {
-	if cfg.Timeout <= 0 {
-		cfg.Timeout = 20 * time.Second
-	}
-	if cfg.MemoryMB <= 0 {
-		cfg.MemoryMB = 64
-	}
 	if cfg.MaxCalls <= 0 {
 		cfg.MaxCalls = 100
 	}

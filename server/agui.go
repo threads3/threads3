@@ -155,7 +155,7 @@ func (m *aguiMapper) event(ev schema.Event) bool {
 			m.send(map[string]any{"type": "TEXT_MESSAGE_END", "messageId": m.live})
 			m.live = ""
 		} else if ok {
-			if text := textOf(msg.Content); text != "" {
+			if text := schema.Text(msg.Content); text != "" {
 				m.send(map[string]any{"type": "TEXT_MESSAGE_START", "messageId": msg.ID, "role": "assistant"})
 				m.send(map[string]any{"type": "TEXT_MESSAGE_CONTENT", "messageId": msg.ID, "delta": text})
 				m.send(map[string]any{"type": "TEXT_MESSAGE_END", "messageId": msg.ID})
@@ -253,20 +253,10 @@ func (m *aguiMapper) result(callID string) string {
 	}
 	for _, c := range v.Calls {
 		if c.CallID == callID && c.Result != nil {
-			return textOf(c.Result.Content)
+			return schema.Text(c.Result.Content)
 		}
 	}
 	return ""
-}
-
-func textOf(bs []schema.Block) string {
-	var b strings.Builder
-	for _, x := range bs {
-		if x.Type == schema.BlockText {
-			b.WriteString(x.Text)
-		}
-	}
-	return b.String()
 }
 
 // postAGUI is the AG-UI input side: a RunAgentInput (threadId, messages,

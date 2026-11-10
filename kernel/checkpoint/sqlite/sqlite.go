@@ -12,9 +12,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/threads3/framework/kernel/checkpoint"
-
 	_ "modernc.org/sqlite"
+
+	"github.com/threads3/framework/kernel/checkpoint"
 )
 
 // Saver stores checkpoints in one SQLite database.
@@ -147,6 +147,24 @@ func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]c
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// DeleteCheckpoints implements checkpoint.Pruner.
+func (s *Saver) DeleteCheckpoints(ctx context.Context, threadID string, ids []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, id := range ids {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kernel_records WHERE thread_id = ? AND checkpoint_id = ?`, threadID, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM kernel_checkpoints WHERE thread_id = ? AND id = ?`, threadID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Saver) DeleteThread(ctx context.Context, threadID string) error {

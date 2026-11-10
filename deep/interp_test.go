@@ -2,7 +2,9 @@ package deep_test
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -83,5 +85,52 @@ func TestInterpreterLimits(t *testing.T) {
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil || !strings.Contains(toolText(res, "e"), "stopped") {
 		t.Fatalf("%v %q", err, toolText(res, "e"))
+	}
+}
+
+// Two calls under approval in one evaluation: the first approved, the
+// second rejected. The re-run answers the first from the journal, so its
+// pause is skipped; the rejection must still reach the second call (an
+// answer matched by order would approve it).
+func TestInterpreterNestedApprovalsReachTheirCalls(t *testing.T) {
+	var mu sync.Mutex
+	sent := map[string]int{}
+	send := tool.Func(tool.Spec{Name: "send_mail", Version: "1", Effect: tool.EffectExternalWrite, Description: "send",
+		InputSchema: json.RawMessage(`{"type":"object","properties":{"to":{"type":"string"}},"required":["to"]}`)},
+		func(_ context.Context, c tool.Call) (tool.Result, error) {
+			var in struct{ To string }
+			_ = json.Unmarshal(c.Input, &in)
+			mu.Lock()
+			sent[in.To]++
+			mu.Unlock()
+			return tool.TextResult("sent "+in.To, false), nil
+		})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("e", "eval", `{"code":"const a = await tools.sendMail({to:'one'}); let b; try { b = await tools.sendMail({to:'two'}); } catch (e) { b = 'refused: ' + e.message; } return [a, b]"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(send),
+		deep.WithInterruptOn("send_mail"), deep.WithInterpreter(deep.InterpreterConfig{Tools: []string{"send_mail"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil || len(res.Interrupts) != 1 {
+		t.Fatalf("first pause: %v %d", err, len(res.Interrupts))
+	}
+	if res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res)); err != nil || len(res.Interrupts) != 1 {
+		t.Fatalf("second pause: %v %d sent=%v", err, len(res.Interrupts), sent)
+	}
+	res, err = a.Invoke(ctx, "t", agentkit.Decide(res, func(agentkit.ApprovalRequest) agentkit.Decision {
+		return agentkit.Decision{Type: agentkit.Reject, Message: "no"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := toolText(res, "e")
+	mu.Lock()
+	defer mu.Unlock()
+	if sent["one"] != 1 || sent["two"] != 0 || !strings.Contains(got, `"sent one"`) || !strings.Contains(got, "refused") {
+		t.Fatalf("sent=%v result=%q", sent, got)
 	}
 }

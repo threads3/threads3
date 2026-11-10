@@ -14,9 +14,9 @@ import (
 	"syscall"
 
 	"github.com/threads3/framework/client"
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/remote"
 	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/tools/coding"
 )
 
 func readToken(path string) string {
@@ -51,7 +51,7 @@ func deviceCmd(args []string) {
 	}
 	d := &remote.Device{
 		Server: *server, Token: readToken(*tokenFile), Workspace: ws,
-		Sandbox: mode, WritableRoots: sandboxRoots(), Tools: coding.Tools(),
+		Sandbox: mode, WritableRoots: sandboxRoots(), Tools: deep.CodingTools(),
 		Logf: func(f string, a ...any) { fmt.Fprintf(os.Stderr, "device: "+f+"\n", a...) },
 	}
 	fmt.Printf("threads3 device | server=%s | workspace=%s | sandbox: %s\n", *server, ws,

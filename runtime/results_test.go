@@ -10,12 +10,12 @@ import (
 	"testing"
 
 	"github.com/threads3/framework/blob"
+	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
 )
 
 // Offloaded tool output is a read-only file under /results/ for the
@@ -35,7 +35,7 @@ func TestResultsMount(t *testing.T) {
 	big := funcTool("big", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
 		return tool.TextResult(content, false), nil
 	})
-	reg := regWith(t, append(coding.ToolsWith(runtime.ResultsMount(st, blobs)), big)...)
+	reg := regWith(t, append(deep.CodingTools(runtime.ResultsMount(st, blobs)), big)...)
 	in := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	fm := fake.New(fake.Config{Steps: []fake.Step{
 		{Message: toolMsg("c1", "big", in(map[string]any{}))},
@@ -76,7 +76,7 @@ func TestResultsMount(t *testing.T) {
 	if !strings.Contains(out["c2"], "  2000\tthe needle is here") || bad["c2"] {
 		t.Fatalf("read_file: %q", out["c2"])
 	}
-	if out["c3"] != path+":2000:the needle is here\n" {
+	if strings.TrimSpace(out["c3"]) != path+":2000:the needle is here" {
 		t.Fatalf("grep: %q", out["c3"])
 	}
 	if !strings.Contains(out["c4"], strings.TrimPrefix(path, "/results/")+"\t") {

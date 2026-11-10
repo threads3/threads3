@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -187,7 +188,7 @@ func (e *Engine) ConsolidateMemory(ctx context.Context, agentName string, opt Co
 				}
 				text := t.String()
 				if len(text) > consolidatePerTask {
-					text = runeTail(text, consolidatePerTask)
+					text = clip.Tail(text, consolidatePerTask)
 				}
 				fmt.Fprintf(&b, "<conversation session=%q finished=%q>\n%s</conversation>\n", r.TaskID, r.FinishedAt.Format(time.RFC3339), text)
 			}

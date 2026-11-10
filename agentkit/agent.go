@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/threads3/framework/internal/id"
@@ -45,6 +46,7 @@ var toolCallArg = kernel.NewChannel[ToolUse]("tool_call")
 type Option func(*config) error
 
 type config struct {
+	history   int // checkpoints kept per thread (0 = all)
 	name      string
 	system    string
 	tools     []tool.Tool
@@ -104,6 +106,12 @@ func WithSandbox(s sandbox.Spec) Option { return func(c *config) error { c.sandb
 
 // WithMaxSteps bounds the graph steps of one Invoke (default 200).
 func WithMaxSteps(n int) Option { return func(c *config) error { c.limit = n; return nil } }
+
+// WithHistoryLimit keeps at most about n checkpoints per thread: after
+// each Invoke / Stream older ones are pruned (kernel Runnable.Prune; the
+// checkpointer must implement checkpoint.Pruner, else nothing is pruned).
+// Time travel reaches back that far; 0 = keep everything (default).
+func WithHistoryLimit(n int) Option { return func(c *config) error { c.history = n; return nil } }
 
 // WithMaxParallelTools bounds how many tool calls of one model turn run at
 // once (default: all in parallel).
@@ -508,6 +516,11 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 	ctx, rt := a.runtime(ctx)
 	req := &ModelRequest{Model: a.model, System: a.systemPrompt(s), Messages: Messages.Get(s), Tools: a.tools,
 		Settings: a.cfg.settings, State: s, Runtime: rt}
+	// one flag per model step: set when an attempt failed after streaming
+	// part of its output, so retry / fallback wrappers do not send a
+	// second answer after it (a finished reply a wrapper rejects, e.g. a
+	// refusal, may still fall back)
+	ctx = context.WithValue(ctx, streamedKey{}, new(atomic.Bool))
 	handler := a.callModel
 	for _, w := range reversed(a.wrapModel) {
 		next := handler
@@ -523,16 +536,32 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 		return nil, errors.New("agentkit: model call returned no message")
 	}
 	msg := normalizeReply(*resp.Message)
-	// a wrapper's writes describe the context the reply was produced from
-	// (e.g. a history fold), so they apply before the reply is appended
-	ws := append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))
 	// messages a wrapper added for the reply's context (steered input) are
 	// projected before the reply
 	before, replaced := appended(resp.Writes)
+	// a reply is a new message: a provider reusing an id (fixed-id
+	// gateways, proxies) must not make it replace a stored one (Messages
+	// replaces by id) — the earlier reply and its tool calls would vanish
+	if slices.ContainsFunc(append(Messages.Get(s), before...), func(m schema.Message) bool { return m.ID == msg.ID }) {
+		msg.ID = id.New("msg")
+	}
+	// a wrapper's writes describe the context the reply was produced from
+	// (e.g. a history fold), so they apply before the reply is appended
+	ws := append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))
 	a.project(ctx, Commit{Thread: rt.Thread, Node: "model", Messages: append(before, msg), Writes: ws, Replaced: replaced,
 		Steered: written[string](resp.Writes, steerApplied.Name())})
 	cmd := kernel.Update(ws...)
 	return cmd, a.jump(cmd, resp.Jump, s.With(ws...))
+}
+
+type streamedKey struct{}
+
+// streamed reports whether a call of the model step ctx belongs to failed
+// after streaming part of its output (text or thinking deltas): the
+// consumer has seen half an answer, trying again would show it a second.
+func streamed(ctx context.Context) bool {
+	f, ok := ctx.Value(streamedKey{}).(*atomic.Bool)
+	return ok && f.Load()
 }
 
 func normalizeReply(m schema.Message) schema.Message {
@@ -589,13 +618,18 @@ func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse,
 	if err != nil {
 		return nil, err
 	}
+	partial := false
 	msg, err := model.Collect(stream, func(ev model.StreamEvent) {
 		switch ev.Type {
 		case model.EventTextDelta, model.EventThinkingDelta:
+			partial = true
 			kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: ev.Type, Text: ev.Delta})
 		}
 	})
 	if err != nil {
+		if f, ok := ctx.Value(streamedKey{}).(*atomic.Bool); ok && partial {
+			f.Store(true)
+		}
 		return nil, err
 	}
 	return &ModelResponse{Message: msg}, nil
@@ -754,11 +788,7 @@ func (r *Result) Usage() schema.Usage {
 			u.Known = false
 			continue
 		}
-		u.InputTokens += m.Usage.InputTokens
-		u.OutputTokens += m.Usage.OutputTokens
-		u.CacheReadTokens += m.Usage.CacheReadTokens
-		u.CacheWriteTokens += m.Usage.CacheWriteTokens
-		u.ReasoningTokens += m.Usage.ReasoningTokens
+		u.Add(m.Usage)
 	}
 	return u
 }
@@ -785,7 +815,21 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input, opts ...Inv
 		thread = id.New("thread")
 	}
 	res, err := a.r.Invoke(ctx, threadConfig(thread, opts), in)
+	if err == nil {
+		a.prune(ctx, thread)
+	}
 	return a.result(thread, res), err
+}
+
+// prune applies WithHistoryLimit (best effort: a failed prune only keeps
+// more history).
+func (a *Agent) prune(ctx context.Context, thread string) {
+	if a.cfg.history <= 0 {
+		return
+	}
+	if _, ok := a.cfg.saver.(checkpoint.Pruner); ok {
+		_, _ = a.r.Prune(context.WithoutCancel(ctx), thread, a.cfg.history)
+	}
 }
 
 // Run is Invoke on a new thread returning the answer text.
@@ -868,6 +912,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input, opts ...Inv
 				}
 			}
 		}
+		a.prune(ctx, thread)
 	}
 }
 
