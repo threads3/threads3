@@ -77,17 +77,19 @@ func (b engineBudget) compact(ctx context.Context, ar agentRun, c *agentkit.Cont
 		return false, err
 	}
 	var msgs []store.MessageRecord
-	if err := e.readTx(ctx, func(tx store.Tx) (err error) { msgs, err = e.msgs(tx).List(ctx, ar.scope, ar.runID); return }); err != nil {
+	window := int64(m.Capabilities().MaxContext)
+	if window <= 0 {
+		return false, nil // no known window: nothing to compact against
+	}
+	if err := e.readTx(ctx, func(tx store.Tx) (err error) {
+		msgs, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, run.ContextStartSeq)
+		return
+	}); err != nil {
 		return false, err
 	}
-	var active []store.MessageRecord
-	for _, mr := range msgs {
-		if mr.Seq >= run.ContextStartSeq {
-			active = append(active, mr)
-		}
-	}
+	active := msgs
 	est := e.estimateContext(ctx, ar.scope, ar.runID, active)
-	if !compactionNeeded(est, int64(run.Definition.MaxOutputTokens), int64(m.Capabilities().MaxContext)) {
+	if !compactionNeeded(est, int64(run.Definition.MaxOutputTokens), window) {
 		return false, nil
 	}
 	activity := e.now()
@@ -102,16 +104,14 @@ func (b engineBudget) compact(ctx context.Context, ar agentRun, c *agentkit.Cont
 		if cur, err = tx.Runs().Get(ctx, ar.scope, ar.runID); err != nil {
 			return err
 		}
-		msgs, err = e.msgs(tx).List(ctx, ar.scope, ar.runID)
+		msgs, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, cur.ContextStartSeq)
 		return err
 	}); err != nil {
 		return false, err
 	}
 	hist := []schema.Message{{ID: agentkit.RemoveAll}}
 	for _, mr := range msgs {
-		if mr.Seq >= cur.ContextStartSeq {
-			hist = append(hist, mr.Message)
-		}
+		hist = append(hist, mr.Message)
 	}
 	c.Write(agentkit.Messages.Set(hist), compacted.Set(cur.ContextStartSeq))
 	return false, nil

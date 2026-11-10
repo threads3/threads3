@@ -328,8 +328,12 @@ func (t msgTx) AppendBlocks(ctx context.Context, scope, runID string, seq int64,
 }
 
 func (t msgTx) List(ctx context.Context, scope, runID string) ([]store.MessageRecord, error) {
+	return t.ListFrom(ctx, scope, runID, 0)
+}
+
+func (t msgTx) ListFrom(ctx context.Context, scope, runID string, from int64) ([]store.MessageRecord, error) {
 	rows, err := t.q.Query(ctx,
-		`SELECT run_id, seq, message_json FROM messages WHERE run_id = $1 ORDER BY seq`, runID)
+		`SELECT run_id, seq, message_json FROM messages WHERE run_id = $1 AND seq >= $2 ORDER BY seq`, runID, from)
 	if err != nil {
 		return nil, err
 	}

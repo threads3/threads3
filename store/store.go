@@ -449,6 +449,9 @@ type MessageTx interface {
 	AppendBlocks(ctx context.Context, scope, runID string, seq int64, blocks []schema.Block) error
 	// List returns the run's messages in seq order.
 	List(ctx context.Context, scope, runID string) ([]MessageRecord, error)
+	// ListFrom returns the run's messages with seq >= from, in seq order
+	// (the active context, or the tail, without reading the whole log).
+	ListFrom(ctx context.Context, scope, runID string, from int64) ([]MessageRecord, error)
 }
 
 // InputTx manages steer/enqueue inputs. (scope, id) is unique.
