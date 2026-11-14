@@ -41,6 +41,9 @@ func (r *Runnable) GetState(ctx context.Context, cfg Config) (*Snapshot, error) 
 	return r.snapshot(ctx, cp)
 }
 
+// Saver is the checkpointer the Runnable stores its threads in.
+func (r *Runnable) Saver() checkpoint.Saver { return r.saver }
+
 // History lists the thread's checkpoints, newest first (limit 0 = all).
 func (r *Runnable) History(ctx context.Context, threadID string, limit int) ([]Snapshot, error) {
 	cps, err := r.listCheckpoints(ctx, threadID, limit)

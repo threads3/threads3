@@ -196,8 +196,8 @@ func TestForkValidation(t *testing.T) {
 		"tool_result-only message":  {src, 3, schema.CodeInvalidInput, "not a user message"},
 		"past the end":              {src, 99, schema.CodeInvalidInput, "no message"},
 		"zero":                      {src, 0, schema.CodeInvalidInput, "no message"},
-		"before the active context": {compacted, 5, schema.CodeInvalidInput, "上下文已被压缩，无法从这里分叉"},
-		"inside the compacted part": {compacted, 1, schema.CodeInvalidInput, "上下文已被压缩，无法从这里分叉"},
+		"before the active context": {compacted, 5, schema.CodeInvalidInput, "the context was compacted here"},
+		"inside the compacted part": {compacted, 1, schema.CodeInvalidInput, "the context was compacted here"},
 		"non-terminal source":       {running, 5, schema.CodeStateConflict, "still active"},
 		"unknown source":            {"run-nope", 5, schema.CodeNotFound, ""},
 	} {

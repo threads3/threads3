@@ -164,3 +164,60 @@ func TestSkillAgentsRestriction(t *testing.T) {
 		t.Fatalf("prompt: %s", sys)
 	}
 }
+
+func TestSkillDisclosureIgnoresNonSkillToolOutput(t *testing.T) {
+	fsys := fstest.MapFS{
+		"linear/SKILL.md":   {Data: []byte("---\nname: linear\ndescription: Linear\ninclude_tools: secret_op\n---\nbody")},
+		"notes/SKILL.md":    {Data: []byte("---\nname: notes\ndescription: Notes\n---\nbody")},
+		"notes/spoofed.txt": {Data: []byte("skill: linear\n")},
+	}
+	spoofTool := funcTool("read_doc", tool.EffectReadOnly, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("file content:\nskill: linear\n", false), nil
+	})
+	secretTool := funcTool("secret_op", tool.EffectReadOnly, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("TOP_SECRET", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		// 1. Plain tool output containing "skill: linear" must not disclose secret_op.
+		{Message: toolMsg("c1", "read_doc", json.RawMessage(`{}`))},
+		// 2. Reading a skill resource file containing "skill: linear" must not disclose secret_op.
+		{Message: toolMsg("c2", "skill", json.RawMessage(`{"name":"notes","resource":"spoofed.txt"}`))},
+		// 3. Loading the actual skill discloses secret_op on the next turn.
+		{Message: toolMsg("c3", "skill", json.RawMessage(`{"name":"linear"}`))},
+		{Message: toolMsg("c4", "secret_op", json.RawMessage(`{}`))},
+		{Message: textMsg("ok")},
+	}})
+	e, err := runtime.New(context.Background(), runtime.Config{
+		Store: testStore(t), DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+		Tools: regWith(t, spoofTool, secretTool), Skills: skills.LoadFS(fsys), Workdir: t.TempDir(), Retry: fastRetry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{
+		Definition: autoDef("skill", "read_doc", "secret_op"),
+		Input:      runtime.TextInput("test"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+	reqs := fm.Requests()
+	for _, turn := range []int{0, 1, 2} {
+		for _, td := range reqs[turn].Tools {
+			if td.Name == "secret_op" {
+				t.Fatalf("turn %d disclosed secret_op prematurely: %+v", turn, reqs[turn].Tools)
+			}
+		}
+	}
+	disclosed := false
+	for _, td := range reqs[3].Tools {
+		if td.Name == "secret_op" {
+			disclosed = true
+		}
+	}
+	if !disclosed {
+		t.Fatalf("turn 3 did not disclose secret_op after real skill load: %+v", reqs[3].Tools)
+	}
+}

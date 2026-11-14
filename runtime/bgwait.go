@@ -62,7 +62,7 @@ func (e *Engine) wakeIfDoneTx(ctx context.Context, tx store.Tx, parent *store.Ru
 		return err
 	}
 	var b strings.Builder
-	b.WriteString("[threads3] The background sub-agents you were waiting for have finished:\n")
+	b.WriteString(prompt(e.cfg.Prompts.SubagentsDone, subagentsDoneNote))
 	for _, c := range cs {
 		if !store.TerminalRun(c.Status) {
 			return nil // still waiting
@@ -88,12 +88,16 @@ func (e *Engine) wakeIfDoneTx(ctx context.Context, tx store.Tx, parent *store.Ru
 	if _, _, err := tx.Inputs().Insert(ctx, rec); err != nil {
 		return err
 	}
-	e.appendEventTx(tx, &schema.Event{
+	if err := e.appendEventTx(tx, &schema.Event{
 		Scope: parent.Scope, TaskID: parent.TaskID, RunID: parent.ID,
 		Type: schema.EventInputAccepted,
 		Data: eventData(inputData{InputID: rec.ID, Mode: store.InputSteer}),
-	})
-	e.setStatusTx(tx, parent, store.RunQueued, "", "")
+	}); err != nil {
+		return err
+	}
+	if err := e.setStatusTx(tx, parent, store.RunQueued, "", ""); err != nil {
+		return err
+	}
 	parent.UpdatedAt = e.now()
 	return tx.Runs().Update(ctx, parent, parent.Version)
 }
@@ -116,7 +120,7 @@ func (e *Engine) sweepSubagentWaits() {
 	}
 	woke := false
 	for _, r := range waiting {
-		_ = e.transact(e.ctx, func(tx store.Tx) error {
+		e.logTx("wake parent", r.ID, e.transact(e.ctx, func(tx store.Tx) error {
 			cur, err := tx.Runs().Get(e.ctx, r.Scope, r.ID)
 			if err != nil {
 				return err
@@ -131,7 +135,7 @@ func (e *Engine) sweepSubagentWaits() {
 			}
 			woke = woke || cur.Status != before
 			return nil
-		})
+		}))
 	}
 	if woke {
 		e.notify()

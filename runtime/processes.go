@@ -149,12 +149,11 @@ func (e *Engine) KillProcess(ctx context.Context, scope, procID string) (string,
 	status := e.procs.kill(rec)
 	run, rerr := e.readRun(ctx, scope, rec.RunID)
 	if rerr == nil {
-		_ = e.transact(ctx, func(tx store.Tx) error {
-			e.appendEventTx(tx, &schema.Event{Scope: scope, TaskID: run.TaskID, RunID: run.ID,
+		e.logTx("emit process.killed", run.ID, e.transact(ctx, func(tx store.Tx) error {
+			return e.appendEventTx(tx, &schema.Event{Scope: scope, TaskID: run.TaskID, RunID: run.ID,
 				Type: schema.EventProcessKilled,
 				Data: eventData(map[string]string{"proc_id": procID, "by": "user"})})
-			return nil
-		})
+		}))
 		e.publishRunEvents(scope, run.ID)
 	}
 	return status, nil
@@ -187,6 +186,43 @@ func (e *Engine) RunsOfTask(ctx context.Context, taskID string) ([]store.RunReco
 		var err error
 		out, err = tx.Runs().ListByTask(ctx, scope, taskID)
 		return err
+	})
+	return out, err
+}
+
+// TaskSummary holds the root-run count and newest root run of a task.
+type TaskSummary struct {
+	Latest store.RunRecord
+	Runs   int
+}
+
+// SummarizeTasks returns the root-run count and latest root run for each
+// taskID in the caller's scope inside a single read transaction.
+func (e *Engine) SummarizeTasks(ctx context.Context, taskIDs []string) (map[string]TaskSummary, error) {
+	if len(taskIDs) == 0 {
+		return nil, nil
+	}
+	scope := ScopeOf(ctx)
+	out := make(map[string]TaskSummary, len(taskIDs))
+	err := e.readTx(ctx, func(tx store.Tx) error {
+		for _, id := range taskIDs {
+			runs, err := tx.Runs().ListByTask(ctx, scope, id)
+			if err != nil {
+				return err
+			}
+			var sum TaskSummary
+			for _, r := range runs {
+				if r.ParentRunID != "" {
+					continue
+				}
+				sum.Latest = r
+				sum.Runs++
+			}
+			if sum.Runs > 0 {
+				out[id] = sum
+			}
+		}
+		return nil
 	})
 	return out, err
 }

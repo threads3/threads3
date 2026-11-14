@@ -2,7 +2,7 @@ package govern
 
 import (
 	"context"
-	"fmt"
+	"github.com/threads3/framework/i18n"
 	"time"
 
 	"github.com/threads3/framework/agentkit"
@@ -51,7 +51,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 	if l := c.ModelLimit; l != nil && l.PerTask > 0 {
 		msg := l.Message
 		if msg == "" {
-			msg = fmt.Sprintf("本次会话的模型调用次数已达上限（%d 次），请开启新会话继续。", l.PerTask)
+			msg = i18n.Sprintf("This conversation reached its model call limit (%d calls). Start a new conversation to continue.", l.PerTask)
 		}
 		out = append(out, prebuilt.ModelCallLimit(prebuilt.ModelCallLimitConfig{Thread: l.PerTask, Message: msg}))
 	}

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -72,6 +73,15 @@ func KVDDL(key, text, opts string) []string {
     updated_ms BIGINT NOT NULL,
     PRIMARY KEY (scope, namespace, item_key)
 )` + opts}
+}
+
+// KVTTLDDL adds the long-term store's expiry columns (schema v2).
+func KVTTLDDL() []string {
+	return []string{
+		`ALTER TABLE kernel_store ADD COLUMN expires_ms BIGINT NOT NULL DEFAULT 0`,
+		`ALTER TABLE kernel_store ADD COLUMN ttl_ms BIGINT NOT NULL DEFAULT 0`,
+		`CREATE INDEX kernel_store_expiry ON kernel_store (scope, expires_ms)`,
+	}
 }
 
 // Tx is store.KernelTx over a Querier; MySQL selects that dialect's
@@ -177,6 +187,28 @@ func (t Tx) Records(ctx context.Context, scope, threadID, checkpointID string) (
 	return out, rows.Err()
 }
 
+// ThreadRecords implements store.KernelThreadRecords.
+func (t Tx) ThreadRecords(ctx context.Context, scope, threadID string) (map[string][]store.KernelRecord, error) {
+	rows, err := t.Q.QueryContext(ctx,
+		`SELECT checkpoint_id, task_id, kind, data FROM kernel_records WHERE scope=? AND thread_id=? ORDER BY checkpoint_id, task_id, seq`,
+		scope, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]store.KernelRecord{}
+	for rows.Next() {
+		var r store.KernelRecord
+		var cp, data string
+		if err := rows.Scan(&cp, &r.TaskID, &r.Kind, &data); err != nil {
+			return nil, err
+		}
+		r.Data = json.RawMessage(data)
+		out[cp] = append(out[cp], r)
+	}
+	return out, rows.Err()
+}
+
 func (t Tx) DeleteThread(ctx context.Context, scope, threadID string) error {
 	if _, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_records WHERE scope=? AND thread_id=?`, scope, threadID); err != nil {
 		return err
@@ -245,28 +277,43 @@ func (t Tx) ReleaseLease(ctx context.Context, scope, threadID, owner string) err
 }
 
 func (t Tx) KVPut(ctx context.Context, r *store.KVRecord) error {
-	q := `INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms) VALUES (?,?,?,?,?,?,?,?)
-		ON CONFLICT (scope, namespace, item_key) DO UPDATE SET value=excluded.value, index_text=excluded.index_text, vector=excluded.vector, updated_ms=excluded.updated_ms`
+	q := `INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms, expires_ms, ttl_ms) VALUES (?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT (scope, namespace, item_key) DO UPDATE SET value=excluded.value, index_text=excluded.index_text, vector=excluded.vector, updated_ms=excluded.updated_ms, expires_ms=excluded.expires_ms, ttl_ms=excluded.ttl_ms`
 	if t.MySQL {
-		q = `INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms) VALUES (?,?,?,?,?,?,?,?)
-		ON DUPLICATE KEY UPDATE value=VALUES(value), index_text=VALUES(index_text), vector=VALUES(vector), updated_ms=VALUES(updated_ms)`
+		q = `INSERT INTO kernel_store (scope, namespace, item_key, value, index_text, vector, created_ms, updated_ms, expires_ms, ttl_ms) VALUES (?,?,?,?,?,?,?,?,?,?)
+		ON DUPLICATE KEY UPDATE value=VALUES(value), index_text=VALUES(index_text), vector=VALUES(vector), updated_ms=VALUES(updated_ms), expires_ms=VALUES(expires_ms), ttl_ms=VALUES(ttl_ms)`
 	}
 	_, err := t.Q.ExecContext(ctx, q, r.Scope, r.Namespace, r.Key, string(r.Value), r.IndexText, string(r.Vector),
-		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli())
+		r.CreatedAt.UnixMilli(), r.UpdatedAt.UnixMilli(), ExpiresMs(r.ExpiresAt), r.TTL.Milliseconds())
 	return err
 }
 
-const kvCols = `namespace, item_key, value, index_text, vector, created_ms, updated_ms`
+// ExpiresMs is the expires_ms column of an expiry (0 = never).
+func ExpiresMs(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.UnixMilli()
+}
 
-// ScanKV reads one kernel_store row (columns kvCols) into r.
+// KVCols are the kernel_store columns ScanKV reads.
+const KVCols = `namespace, item_key, value, index_text, vector, created_ms, updated_ms, expires_ms, ttl_ms`
+
+const kvCols = KVCols
+
+// ScanKV reads one kernel_store row (columns KVCols) into r.
 func ScanKV(scan func(...any) error, r *store.KVRecord) error {
 	var value, vec string
-	var created, updated int64
-	if err := scan(&r.Namespace, &r.Key, &value, &r.IndexText, &vec, &created, &updated); err != nil {
+	var created, updated, expires, ttl int64
+	if err := scan(&r.Namespace, &r.Key, &value, &r.IndexText, &vec, &created, &updated, &expires, &ttl); err != nil {
 		return err
 	}
 	r.Value, r.Vector = json.RawMessage(value), json.RawMessage(vec)
 	r.CreatedAt, r.UpdatedAt = time.UnixMilli(created).UTC(), time.UnixMilli(updated).UTC()
+	r.ExpiresAt, r.TTL = time.Time{}, time.Duration(ttl)*time.Millisecond
+	if expires > 0 {
+		r.ExpiresAt = time.UnixMilli(expires).UTC()
+	}
 	return nil
 }
 
@@ -285,8 +332,26 @@ func (t Tx) KVDelete(ctx context.Context, scope, namespace, key string) error {
 	return err
 }
 
+func (t Tx) KVTouch(ctx context.Context, scope, namespace, key string, expires time.Time) error {
+	_, err := t.Q.ExecContext(ctx, `UPDATE kernel_store SET expires_ms=? WHERE scope=? AND namespace=? AND item_key=?`,
+		ExpiresMs(expires), scope, namespace, key)
+	return err
+}
+
+func (t Tx) KVSweep(ctx context.Context, scope string, now time.Time) (int64, error) {
+	res, err := t.Q.ExecContext(ctx, `DELETE FROM kernel_store WHERE scope=? AND expires_ms>0 AND expires_ms<=?`, scope, now.UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 func (t Tx) KVList(ctx context.Context, scope, prefix string, lq store.KVListQuery) ([]store.KVRecord, error) {
-	q, args := KVListSQL(scope, prefix, lq, func(int) string { return "?" }, false)
+	d := SQLite
+	if t.MySQL {
+		d = MySQL
+	}
+	q, args := KVListSQL(scope, prefix, lq, func(int) string { return "?" }, d, false)
 	rows, err := t.Q.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
@@ -303,10 +368,19 @@ func (t Tx) KVList(ctx context.Context, scope, prefix string, lq store.KVListQue
 	return out, rows.Err()
 }
 
-// KVListSQL builds the KVList query (columns kvCols) for a placeholder
-// style (ph(n) = the n-th, 1-based); shared with PostgreSQL, which passes
-// near (pgvector available) to order by embedding distance.
-func KVListSQL(scope, prefix string, lq store.KVListQuery, ph func(n int) string, near bool) (string, []any) {
+// Dialect selects KVListSQL's JSON filter form.
+type Dialect int
+
+const (
+	SQLite Dialect = iota
+	MySQL
+	Postgres
+)
+
+// KVListSQL builds the KVList query (columns KVCols) for a placeholder
+// style (ph(n) = the n-th, 1-based) and dialect; PostgreSQL passes near
+// (pgvector available) to order by embedding distance.
+func KVListSQL(scope, prefix string, lq store.KVListQuery, ph func(n int) string, d Dialect, near bool) (string, []any) {
 	args := []any{scope}
 	arg := func(v any) string { args = append(args, v); return ph(len(args)) }
 	cols := kvCols
@@ -325,6 +399,10 @@ func KVListSQL(scope, prefix string, lq store.KVListQuery, ph func(n int) string
 		}
 		q += ` AND (` + strings.Join(ors, " OR ") + `)`
 	}
+	if !lq.AliveAt.IsZero() {
+		q += ` AND (expires_ms=0 OR expires_ms>` + arg(lq.AliveAt.UnixMilli()) + `)`
+	}
+	q += filterSQL(lq.Filter, arg, d)
 	switch {
 	case near && len(lq.Near) > 0 && lq.Limit > 0:
 		v := arg(VectorText(lq.Near))
@@ -336,6 +414,57 @@ func KVListSQL(scope, prefix string, lq store.KVListQuery, ph func(n int) string
 		q += ` ORDER BY updated_ms DESC LIMIT ` + strconv.Itoa(lq.Limit) + ` OFFSET ` + strconv.Itoa(max(lq.Offset, 0))
 	}
 	return q, args
+}
+
+// filterSQL narrows to items whose top-level fields equal filter's
+// values: PostgreSQL and MySQL by JSON containment (exact for scalars, a
+// superset for objects and arrays), SQLite by json_extract on scalars
+// (other values and keys with quotes are left to the caller).
+func filterSQL(filter map[string]json.RawMessage, arg func(any) string, d Dialect) string {
+	if len(filter) == 0 {
+		return ""
+	}
+	switch d {
+	case Postgres:
+		raw, err := json.Marshal(filter)
+		if err != nil {
+			return ""
+		}
+		return ` AND value::jsonb @> ` + arg(string(raw)) + `::jsonb`
+	case MySQL:
+		raw, err := json.Marshal(filter)
+		if err != nil {
+			return ""
+		}
+		return ` AND JSON_CONTAINS(value, CAST(` + arg(string(raw)) + ` AS JSON))`
+	}
+	keys := make([]string, 0, len(filter))
+	for k := range filter {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	var out strings.Builder
+	for _, k := range keys {
+		if strings.ContainsAny(k, `"\`) {
+			continue
+		}
+		path := `$."` + k + `"`
+		var v any
+		if json.Unmarshal(filter[k], &v) != nil {
+			continue
+		}
+		switch x := v.(type) {
+		case nil:
+			out.WriteString(` AND json_type(value, ` + arg(path) + `)='null'`)
+		case bool:
+			out.WriteString(` AND json_type(value, ` + arg(path) + `)=` + arg(map[bool]string{true: "true", false: "false"}[x]))
+		case string:
+			out.WriteString(` AND json_type(value, ` + arg(path) + `)='text' AND json_extract(value, ` + arg(path) + `)=` + arg(x))
+		case float64:
+			out.WriteString(` AND json_type(value, ` + arg(path) + `) IN ('integer','real') AND json_extract(value, ` + arg(path) + `)=` + arg(x))
+		}
+	}
+	return out.String()
 }
 
 // VectorText is a vector in pgvector's text form ("[0.1,0.2]", also JSON).

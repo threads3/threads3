@@ -60,11 +60,8 @@ func TestBwrapArgs(t *testing.T) {
 func TestSeatbeltProfile(t *testing.T) {
 	ws := t.TempDir()
 	sd := t.TempDir()
-	p, err := seatbeltProfile(Spec{
+	p := seatbeltProfile(Spec{
 		Mode: ModeWorkspaceWrite, Workspace: ws, DenyWrite: []string{sd}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, want := range []string{
 		"(allow default)", "(deny file-write*)",
 		"(subpath " + sbpl(resolve(ws)) + ")",
@@ -82,7 +79,7 @@ func TestSeatbeltProfile(t *testing.T) {
 		t.Fatal("DenyWrite rule must follow the allow rules")
 	}
 	// Network on → no deny.
-	p2, _ := seatbeltProfile(Spec{Mode: ModeReadOnly, Network: true})
+	p2 := seatbeltProfile(Spec{Mode: ModeReadOnly, Network: true})
 	if strings.Contains(p2, "(deny network*)") {
 		t.Fatal("network-on still denies")
 	}
@@ -255,10 +252,7 @@ func TestStricter(t *testing.T) {
 
 func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 	ws, sd, skills := t.TempDir(), t.TempDir(), t.TempDir()
-	p, err := seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, DenyRead: []string{sd}, AllowRead: []string{skills}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, DenyRead: []string{sd}, AllowRead: []string{skills}})
 	deny := strings.Index(p, "(deny file-read* (subpath "+sbpl(resolve(sd))+"))")
 	allow := strings.Index(p, "(allow file-read* (subpath "+sbpl(resolve(skills))+"))")
 	if deny < 0 || allow < 0 || allow < deny {
@@ -269,7 +263,7 @@ func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 	}
 	// restricted reads: global deny, metadata allowed, then allowlist, then DenyRead and AllowRead last
 	root := t.TempDir()
-	p, _ = seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}, DenyRead: []string{sd}, AllowRead: []string{skills}})
+	p = seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}, DenyRead: []string{sd}, AllowRead: []string{skills}})
 	order := []string{"(deny file-read*)\n", "(allow file-read-metadata)", "(allow file-read* (literal \"/\"))", "(allow file-read* (subpath " + sbpl(resolve("/usr")) + "))",
 		"(allow file-read* (subpath " + sbpl(resolve(root)) + "))", "(allow file-read* (subpath " + sbpl(resolve(ws)) + "))",
 		"(deny file-read* (subpath " + sbpl(resolve(sd)) + "))", "(allow file-read* (subpath " + sbpl(resolve(skills)) + "))"}
@@ -284,11 +278,11 @@ func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 }
 
 func TestSeatbeltNoLocalNetworkHasNoExceptions(t *testing.T) {
-	p, _ := seatbeltProfile(Spec{Mode: ModeReadOnly, NoLocalNetwork: true})
+	p := seatbeltProfile(Spec{Mode: ModeReadOnly, NoLocalNetwork: true})
 	if !strings.Contains(p, "(deny network*)") || strings.Contains(p, "allow network") {
 		t.Fatalf("no exceptions expected:\n%s", p)
 	}
-	p, _ = seatbeltProfile(Spec{Mode: ModeReadOnly})
+	p = seatbeltProfile(Spec{Mode: ModeReadOnly})
 	if !strings.Contains(p, "allow network-outbound (remote ip \"localhost:*\")") {
 		t.Fatalf("the default keeps localhost:\n%s", p)
 	}

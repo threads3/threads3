@@ -2,23 +2,17 @@ package research
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/threads3/framework/tools/web"
 )
 
-// Hit is one search result.
-type Hit struct {
-	Locator string `json:"locator"`
-	Title   string `json:"title"`
-	Snippet string `json:"snippet"`
-}
+// Hit is one search result (shared with the web_search tool).
+type Hit = web.Hit
 
 // Searcher finds candidate sources for a query.
 type Searcher interface {
@@ -111,37 +105,5 @@ type SearXNG struct {
 
 // Search implements Searcher.
 func (s SearXNG) Search(ctx context.Context, query string, limit int) ([]Hit, error) {
-	hc := s.Client
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	u := strings.TrimRight(s.BaseURL, "/") + "/search?format=json&q=" + url.QueryEscape(query)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("searxng: HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Results []struct {
-			URL, Title, Content string
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
-		return nil, err
-	}
-	var hits []Hit
-	for i, r := range out.Results {
-		if limit > 0 && i >= limit {
-			break
-		}
-		hits = append(hits, Hit{Locator: r.URL, Title: r.Title, Snippet: r.Content})
-	}
-	return hits, nil
+	return web.SearXNG{Base: s.BaseURL, Client: s.Client}.Search(ctx, query, limit)
 }

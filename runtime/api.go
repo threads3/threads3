@@ -27,14 +27,23 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 	if req.Fork != nil && req.TaskID != "" {
 		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "submit: a fork starts a new task")
 	}
+	if r := req.Definition.OnRefusal; r != "" && r != "fail" {
+		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "on_refusal must be empty or \"fail\", got %q", r)
+	}
+	if len(req.Principal) > maxPrincipal || len(PrincipalOf(ctx)) > maxPrincipal {
+		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "principal exceeds %d bytes", maxPrincipal)
+	}
 	if f := req.Fork; f != nil && f.Interrupt {
-		// fork from a run still working: stop it first
+		// fork from a run still working: stop it first (only once the
+		// request itself is known to be valid)
 		var active bool
-		_ = e.readTx(ctx, func(tx store.Tx) error {
+		if err := e.readTx(ctx, func(tx store.Tx) error {
 			r, err := tx.Runs().Get(ctx, scope, f.RunID)
 			active = err == nil && !store.TerminalRun(r.Status)
 			return err
-		})
+		}); err != nil {
+			return RunRef{}, err
+		}
 		if active {
 			if err := e.Cancel(ctx, f.RunID); err != nil {
 				return RunRef{}, err
@@ -46,12 +55,6 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 				return RunRef{}, schema.Errorf(schema.CodeStateConflict, "fork: the source run did not stop in time")
 			}
 		}
-	}
-	if r := req.Definition.OnRefusal; r != "" && r != "fail" {
-		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "on_refusal must be empty or \"fail\", got %q", r)
-	}
-	if len(req.Principal) > maxPrincipal || len(PrincipalOf(ctx)) > maxPrincipal {
-		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "principal exceeds %d bytes", maxPrincipal)
 	}
 	if req.Principal != "" {
 		ctx = WithPrincipal(ctx, req.Principal)
@@ -238,7 +241,7 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 	var prefix []schema.Block
 	for _, f := range instrFiles {
 		prefix = append(prefix, schema.Block{
-			Type: schema.BlockText, Text: instructions.Wrap(f)})
+			Type: schema.BlockText, Source: schema.SourceInstructions, Text: instructions.Wrap(f)})
 	}
 	// Middleware seeds (the memory capability's <memories> snapshot, ...)
 	// follow the instruction blocks on a task's first run only.
@@ -349,7 +352,7 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 			return run, err
 		}
 	}
-	e.appendEventTx(tx, &schema.Event{
+	if err := e.appendEventTx(tx, &schema.Event{
 		Scope: scope, TaskID: taskID, RunID: run.ID,
 		Type: schema.EventRunCreated,
 		Data: eventData(struct {
@@ -364,7 +367,9 @@ func (e *Engine) createRunTxFrom(ctx context.Context, tx store.Tx, scope, taskID
 		}{run.Definition.Name, run.DefinitionDigest, run.PreviousRunID,
 			run.ParentRunID, run.ParentCallID, instrs,
 			def.Graph, graphDigest}),
-	})
+	}); err != nil {
+		return run, err
+	}
 	return run, nil
 }
 
@@ -397,18 +402,16 @@ func (e *Engine) Steer(ctx context.Context, in SteerInput) error {
 			Content:     in.Content,
 			CreatedAt:   e.now(),
 		}
-		if existing, dup, err := tx.Inputs().Insert(ctx, rec); err != nil {
+		if _, dup, err := tx.Inputs().Insert(ctx, rec); err != nil {
 			return err
 		} else if dup {
-			_ = existing
-			return nil // idempotent retry
+			return nil // idempotent retry (a different payload is a conflict)
 		}
-		e.appendEventTx(tx, &schema.Event{
+		return e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: run.TaskID, RunID: run.ID,
 			Type: schema.EventInputAccepted,
 			Data: eventData(inputData{InputID: inputID, Mode: store.InputSteer}),
 		})
-		return nil
 	})
 	if err != nil {
 		return err
@@ -456,11 +459,13 @@ func (e *Engine) Enqueue(ctx context.Context, in EnqueueInput) (RunRef, error) {
 		} else if dup {
 			return nil // idempotent retry: keep prior queue position
 		}
-		e.appendEventTx(tx, &schema.Event{
+		if err := e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: in.TaskID,
 			Type: schema.EventInputAccepted,
 			Data: eventData(inputData{InputID: inputID, Mode: store.InputEnqueue}),
-		})
+		}); err != nil {
+			return err
+		}
 		run, err := e.claimEnqueueTx(ctx, tx, scope, in.TaskID, in.Definition)
 		if err != nil {
 			return err
@@ -539,11 +544,13 @@ func (e *Engine) claimEnqueueTx(ctx context.Context, tx store.Tx, scope, taskID 
 		[]string{store.InputQueued, store.InputClaimed}, store.InputApplied); err != nil {
 		return nil, err
 	}
-	e.appendEventTx(tx, &schema.Event{
+	if err := e.appendEventTx(tx, &schema.Event{
 		Scope: scope, TaskID: taskID, RunID: run.ID,
 		Type: schema.EventInputApplied,
 		Data: eventData(inputData{InputID: in.ID, Mode: store.InputEnqueue}),
-	})
+	}); err != nil {
+		return nil, err
+	}
 	return &run, nil
 }
 
@@ -738,3 +745,7 @@ func (e *Engine) AppendExchange(ctx context.Context, scope, taskID, agentName st
 // noteEditedByReviewer marks a call whose arguments a reviewer changed:
 // its result tells the model which arguments actually ran.
 const noteEditedByReviewer = "edited_by_reviewer"
+
+// noteRespondedByReviewer marks a call the reviewer answered in the tool's
+// place (Decision.Respond): its result is the answer, the tool never ran.
+const noteRespondedByReviewer = "responded_by_reviewer"

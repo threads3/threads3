@@ -78,6 +78,18 @@ func WithWake(wake func(ctx context.Context, taskID string), poll time.Duration)
 	return func(c *config) error { c.wake, c.wakePoll = wake, poll; return nil }
 }
 
+// WithMaxRunningTasks bounds the in-process background tasks running at
+// once (default 16); start_async_task refuses more.
+func WithMaxRunningTasks(n int) Option {
+	return func(c *config) error {
+		if n < 1 {
+			return fmt.Errorf("deep: WithMaxRunningTasks(%d): must be at least 1", n)
+		}
+		c.maxRunning = n
+		return nil
+	}
+}
+
 // WithRemoteSubAgents adds async sub-agents that run in other services:
 // start / check / update / cancel / list work as for local ones, and
 // finished tasks are reported on the supervisor's next turn.
@@ -95,9 +107,9 @@ type job struct {
 }
 
 const (
-	// maxRunningTasks bounds the background tasks running at once per
-	// agent; start_async_task refuses more.
-	maxRunningTasks = 16
+	// defaultMaxRunningTasks bounds the background tasks running at once
+	// per agent (WithMaxRunningTasks); start_async_task refuses more.
+	defaultMaxRunningTasks = 16
 	// endedJobTTL: finished jobs are forgotten after this (their thread
 	// still answers check_async_task), cancelled ones are kept.
 	endedJobTTL = time.Hour
@@ -109,6 +121,7 @@ const (
 // supervisor itself.
 type localTasks struct {
 	wake func(ctx context.Context, taskID string)
+	max  int // running tasks at once
 	mu   sync.Mutex
 	jobs map[string]*job // task id = child thread
 }
@@ -151,8 +164,8 @@ func (la localAgent) Start(ctx context.Context, key, text string) (string, error
 	if _, err := la.a.State(ctx, key); !errors.Is(err, kernel.ErrNoThread) || la.tasks.job(key) != nil {
 		return key, nil // started before: a re-run of the call finds it
 	}
-	if la.tasks.running() >= maxRunningTasks {
-		return "", fmt.Errorf("too many background tasks running (max %d): wait for one to finish or cancel one", maxRunningTasks)
+	if la.tasks.running() >= la.tasks.max {
+		return "", fmt.Errorf("too many background tasks running (max %d): wait for one to finish or cancel one", la.tasks.max)
 	}
 	la.start(ctx, key, agentkit.Prompt(text), supervisorOf(ctx))
 	return key, nil
@@ -173,7 +186,7 @@ func (la localAgent) Status(ctx context.Context, id string) (string, string, err
 	case len(snap.Interrupts) > 0:
 		return TaskWaiting, "", nil
 	case len(snap.Next) > 0:
-		if la.tasks.running() < maxRunningTasks {
+		if la.tasks.running() < la.tasks.max {
 			la.start(ctx, id, agentkit.Continue(), "")
 			return TaskRunning, "", nil
 		}
@@ -262,8 +275,11 @@ type asyncSubAgents struct {
 	mu       sync.Mutex
 }
 
-func newAsyncSubAgents(wake func(ctx context.Context, taskID string), poll time.Duration) *asyncSubAgents {
-	return &asyncSubAgents{agents: map[string]RemoteAgent{}, local: &localTasks{wake: wake, jobs: map[string]*job{}}, wake: wake, wakePoll: poll}
+func newAsyncSubAgents(wake func(ctx context.Context, taskID string), poll time.Duration, maxRunning int) *asyncSubAgents {
+	if maxRunning <= 0 {
+		maxRunning = defaultMaxRunningTasks
+	}
+	return &asyncSubAgents{agents: map[string]RemoteAgent{}, local: &localTasks{wake: wake, max: maxRunning, jobs: map[string]*job{}}, wake: wake, wakePoll: poll}
 }
 
 // addLocal registers an in-process async sub-agent.

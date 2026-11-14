@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/i18n"
 	"io"
 	"net/http"
 	"sort"
@@ -355,7 +356,7 @@ func (c *Client) contentPart(b schema.Block) map[string]any {
 
 // documentNote stands in for a document the endpoint cannot take.
 func documentNote(b schema.Block) string {
-	return fmt.Sprintf("[文档 %s（%s，%d 字节）未发送：当前模型不支持文件输入]", b.Name, b.MediaType, len(b.Data))
+	return i18n.Sprintf("[document %s (%s, %d bytes) not sent: this model does not take file input]", b.Name, b.MediaType, len(b.Data))
 }
 
 // flattenContent renders tool_result content blocks as plain text for a

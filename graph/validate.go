@@ -100,6 +100,29 @@ func (g Graph) validateNode(name string, r Registry, stack map[string]bool) erro
 			return fmt.Errorf("%s: unknown model %q", ctx, n.Model)
 		}
 	}
+	if err := g.validateKind(ctx, n, r, stack); err != nil {
+		return err
+	}
+	if n.Out != "" && !g.declared(n.Out) {
+		return fmt.Errorf("%s: out key %q not declared in state", ctx, n.Out)
+	}
+	if (n.Retry != nil || n.Timeout != "") && !n.Kind.Retryable() {
+		return fmt.Errorf("%s: retry and timeout apply to model, tool, compute and agent nodes", ctx)
+	}
+	if n.OnError != nil && n.Kind == KindInterrupt {
+		return fmt.Errorf("%s: interrupt nodes cannot fail (no on_error)", ctx)
+	}
+	if err := g.validatePolicy(ctx, n.Retry, n.Timeout, n.OnError); err != nil {
+		return err
+	}
+	if err := validateCache(ctx, n); err != nil {
+		return err
+	}
+	return g.validateEdges(ctx, n)
+}
+
+// validateKind checks the fields of n's kind (nested graphs recursively).
+func (g Graph) validateKind(ctx string, n Node, r Registry, stack map[string]bool) error {
 	switch n.Kind {
 	case KindAgent:
 		if n.Agent != "" && n.Agent != "general" && !r.Agents[n.Agent] {
@@ -242,21 +265,11 @@ func (g Graph) validateNode(name string, r Registry, stack map[string]bool) erro
 	default:
 		return fmt.Errorf("%s: unknown kind %q", ctx, n.Kind)
 	}
-	if n.Out != "" && !g.declared(n.Out) {
-		return fmt.Errorf("%s: out key %q not declared in state", ctx, n.Out)
-	}
-	if (n.Retry != nil || n.Timeout != "") && !n.Kind.Retryable() {
-		return fmt.Errorf("%s: retry and timeout apply to model, tool, compute and agent nodes", ctx)
-	}
-	if n.OnError != nil && n.Kind == KindInterrupt {
-		return fmt.Errorf("%s: interrupt nodes cannot fail (no on_error)", ctx)
-	}
-	if err := g.validatePolicy(ctx, n.Retry, n.Timeout, n.OnError); err != nil {
-		return err
-	}
-	if err := validateCache(ctx, n); err != nil {
-		return err
-	}
+	return nil
+}
+
+// validateEdges checks n's outgoing edges and their conditions.
+func (g Graph) validateEdges(ctx string, n Node) error {
 	for i, e := range n.Next {
 		if e.To != END {
 			if _, ok := g.Nodes[e.To]; !ok {

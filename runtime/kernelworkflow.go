@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"github.com/threads3/framework/i18n"
 	"sync"
 	"time"
 
@@ -37,6 +37,9 @@ type wfDriver struct {
 	scope, runID string
 	activity     *time.Time
 	outcomes     sync.Map // step key → nodeOutcome (usage/model for AfterNode)
+	// stepMu serializes the run's step inserts (parallel branches allocate
+	// step seqs concurrently; seqs are per run)
+	stepMu sync.Mutex
 }
 
 // errWfStop ends the worker: the run was finalized or parked by a hook.
@@ -76,9 +79,9 @@ func (e *Engine) graphWorker(ctx context.Context, scope, runID string) {
 	// a run finalized from inside the workflow (a hook) may have had
 	// kernel writes after finalizeTx dropped its threads: drop them again
 	if run, rerr := e.readRun(context.WithoutCancel(ctx), scope, runID); rerr == nil && store.TerminalRun(run.Status) {
-		_ = e.transact(context.WithoutCancel(ctx), func(tx store.Tx) error {
+		e.logTx("drop workflow threads", runID, e.transact(context.WithoutCancel(ctx), func(tx store.Tx) error {
 			return tx.Kernel().DeleteThreadTree(context.WithoutCancel(ctx), wfSaverScope, scope+"/"+runID)
-		})
+		}))
 	}
 	if err == nil || errors.Is(err, errWfStop) || e.ctx.Err() != nil || ctx.Err() != nil {
 		return
@@ -210,8 +213,8 @@ func wfBefore(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, st map[
 	var fx finalizeEffects
 	stop := false
 	// parallel branches insert steps concurrently: serialize the step seq
-	graphSeqMu.Lock()
-	defer graphSeqMu.Unlock()
+	d.stepMu.Lock()
+	defer d.stepMu.Unlock()
 	err := e.transactRetry(ctx, func() { fx, stop = finalizeEffects{}, false }, func(tx store.Tx) error {
 		run, err := tx.Runs().Get(ctx, d.scope, d.runID)
 		if err != nil {
@@ -237,7 +240,9 @@ func wfBefore(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, st map[
 			if err := tx.Graph().InsertStep(ctx, &step); err != nil {
 				return err
 			}
-			e.graphEventTx(tx, run, schema.EventGraphNodeStarted, graphNodeData{Node: s.Node, StepKey: s.Key, Branch: s.Branch})
+			if err := e.graphEventTx(tx, run, schema.EventGraphNodeStarted, graphNodeData{Node: s.Node, StepKey: s.Key, Branch: s.Branch}); err != nil {
+				return err
+			}
 		case err != nil:
 			return err
 		case step.Status == store.GraphStepFailed:
@@ -284,7 +289,7 @@ func (wfExec) Execute(ctx context.Context, g graph.Graph, node string, n graph.N
 		if err != nil {
 			return nil, err
 		}
-		oc := e.execNodeWithPolicy(ctx, d.scope, d.runID, run, g, g.Effective(node, n), st, &step)
+		oc := e.execNodeWithPolicy(ctx, d.scope, d.runID, run, g.Effective(node, n), st, &step)
 		if oc.park != "" {
 			if _, err := kernel.Interrupt(ctx, map[string]string{"park": oc.park, "step": si.Key}); err != nil {
 				return nil, err
@@ -340,7 +345,9 @@ func wfAfter(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, out json
 			if err := tx.Graph().UpdateStep(ctx, &step); err != nil {
 				return err
 			}
-			e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{Node: s.Node, StepKey: s.Key, Status: store.GraphStepFailed, Error: msg})
+			if err := e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{Node: s.Node, StepKey: s.Key, Status: store.GraphStepFailed, Error: msg}); err != nil {
+				return err
+			}
 		} else {
 			step.Status, step.Output, step.Error = store.GraphStepSucceeded, out, ""
 			step.State = graphStateSnapshot(state)
@@ -350,7 +357,9 @@ func wfAfter(ctx context.Context, s kernelgraph.StepInfo, n graph.Node, out json
 			if err := e.graphUsageTx(ctx, tx, &run, step.Seq, oc); err != nil {
 				return err
 			}
-			e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{Node: s.Node, StepKey: s.Key, Status: store.GraphStepSucceeded})
+			if err := e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{Node: s.Node, StepKey: s.Key, Status: store.GraphStepSucceeded}); err != nil {
+				return err
+			}
 		}
 		cp, err := tx.Graph().GetCheckpoint(ctx, d.scope, d.runID)
 		if err != nil {
@@ -406,7 +415,9 @@ func (e *Engine) nestedStepTx(ctx context.Context, tx store.Tx, d *wfDriver, s k
 	}
 	// the event append serializes on the run row: re-read it before the
 	// usage update so concurrent branches do not lose a version race
-	e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, ev)
+	if err := e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, ev); err != nil {
+		return err
+	}
 	if oc.usage == nil {
 		return nil
 	}
@@ -455,13 +466,13 @@ func wfErrMessage(err error) string {
 	if errors.As(err, &me) {
 		switch me.Kind {
 		case kernelgraph.MapMissing:
-			return fmt.Sprintf("迭代：变量 %q 没有值", me.Items)
+			return i18n.Sprintf("map: variable %q has no value", me.Items)
 		case kernelgraph.MapNotArray:
-			return fmt.Sprintf("迭代：变量 %q 不是数组", me.Items)
+			return i18n.Sprintf("map: variable %q is not an array", me.Items)
 		case kernelgraph.MapTooMany:
-			return fmt.Sprintf("迭代：共 %d 项，超过上限 %d", me.Count, me.Limit)
+			return i18n.Sprintf("map: %d items, more than the limit of %d", me.Count, me.Limit)
 		case kernelgraph.MapItem:
-			return fmt.Sprintf("迭代第 %d 项失败：%s", me.Index+1, me.Message)
+			return i18n.Sprintf("map item %d failed: %s", me.Index+1, me.Message)
 		}
 	}
 	var ne *kernelgraph.NodeError

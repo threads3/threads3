@@ -22,7 +22,6 @@ import (
 
 	"github.com/threads3/framework/internal/htmltext"
 	"github.com/threads3/framework/netguard"
-	"github.com/threads3/framework/research"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
@@ -35,18 +34,64 @@ type Config struct {
 	ConfigDir    string
 	Client       *http.Client // override (tests); nil → netguard
 	Search       SearchBackend
+	// MaxBytes caps a download (default 5 MiB); MaxChars caps the text
+	// one call returns (default 50000).
+	MaxBytes, MaxChars int
+}
+
+// Hit is one search result.
+type Hit struct {
+	Locator string `json:"locator"`
+	Title   string `json:"title"`
+	Snippet string `json:"snippet"`
 }
 
 // SearchBackend returns title/url/snippet hits for a query.
 type SearchBackend interface {
-	Search(ctx context.Context, query string, limit int) ([]research.Hit, error)
+	Search(ctx context.Context, query string, limit int) ([]Hit, error)
 }
 
-// SearXNG wraps research.SearXNG as a SearchBackend.
-type SearXNG struct{ Base string }
+// SearXNG queries a SearXNG instance's JSON API (Client nil =
+// http.DefaultClient).
+type SearXNG struct {
+	Base   string
+	Client *http.Client
+}
 
-func (s SearXNG) Search(ctx context.Context, query string, limit int) ([]research.Hit, error) {
-	return research.SearXNG{BaseURL: s.Base}.Search(ctx, query, limit)
+func (s SearXNG) Search(ctx context.Context, query string, limit int) ([]Hit, error) {
+	hc := s.Client
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	u := strings.TrimRight(s.Base, "/") + "/search?format=json&q=" + url.QueryEscape(query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("searxng: HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Results []struct {
+			URL, Title, Content string
+		} `json:"results"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	var hits []Hit
+	for i, r := range out.Results {
+		if limit > 0 && i >= limit {
+			break
+		}
+		hits = append(hits, Hit{Locator: r.URL, Title: r.Title, Snippet: r.Content})
+	}
+	return hits, nil
 }
 
 // Brave calls api.search.brave.com (base + client injectable for
@@ -56,7 +101,7 @@ type Brave struct {
 	Client    *http.Client
 }
 
-func (b Brave) Search(ctx context.Context, query string, limit int) ([]research.Hit, error) {
+func (b Brave) Search(ctx context.Context, query string, limit int) ([]Hit, error) {
 	base := b.Base
 	if base == "" {
 		base = "https://api.search.brave.com"
@@ -93,20 +138,24 @@ func (b Brave) Search(ctx context.Context, query string, limit int) ([]research.
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
-	var hits []research.Hit
+	var hits []Hit
 	for _, r := range out.Web.Results {
-		hits = append(hits, research.Hit{Locator: r.URL, Title: r.Title, Snippet: r.Description})
+		hits = append(hits, Hit{Locator: r.URL, Title: r.Title, Snippet: r.Description})
 	}
 	return hits, nil
 }
 
-// Backend picks the configured search backend from env:
-// THREADS3_SEARXNG_URL first, then BRAVE_API_KEY.
-func Backend() SearchBackend {
-	if u := os.Getenv("THREADS3_SEARXNG_URL"); u != "" {
+// Backend picks the search backend from the process environment
+// (BackendFromEnv(os.Getenv)).
+func Backend() SearchBackend { return BackendFromEnv(os.Getenv) }
+
+// BackendFromEnv picks the configured search backend from getenv:
+// THREADS3_SEARXNG_URL first, then BRAVE_API_KEY; nil when neither is set.
+func BackendFromEnv(getenv func(string) string) SearchBackend {
+	if u := getenv("THREADS3_SEARXNG_URL"); u != "" {
 		return SearXNG{Base: u}
 	}
-	if k := os.Getenv("BRAVE_API_KEY"); k != "" {
+	if k := getenv("BRAVE_API_KEY"); k != "" {
 		return Brave{Key: k}
 	}
 	return nil
@@ -214,6 +263,12 @@ func hostOnly(h string) string {
 
 // Tools returns web_fetch (+ web_search when a backend is configured).
 func Tools(cfg Config) []tool.Tool {
+	if cfg.MaxBytes <= 0 {
+		cfg.MaxBytes = maxDownload
+	}
+	if cfg.MaxChars <= 0 {
+		cfg.MaxChars = maxChars
+	}
 	if cfg.Client == nil {
 		cfg.Client = netguard.Client(netguard.Options{
 			AllowPrivate: cfg.AllowPrivate, Timeout: 20 * time.Second})
@@ -260,11 +315,11 @@ func fetchTool(cfg Config, al *allowlist) tool.Tool {
 			}
 			return ""
 		},
-		InputSchema: json.RawMessage(`{"type":"object","properties":{
+		InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{
 			"url":{"type":"string","maxLength":2048},
 			"offset":{"type":"integer","minimum":0},
-			"max_chars":{"type":"integer","minimum":1,"maximum":50000}},
-			"required":["url"],"additionalProperties":false}`),
+			"max_chars":{"type":"integer","minimum":1,"maximum":%d}},
+			"required":["url"],"additionalProperties":false}`, cfg.MaxChars)),
 	}, func(ctx context.Context, c tool.Call) (tool.Result, error) {
 		var in struct {
 			URL      string `json:"url"`
@@ -294,12 +349,12 @@ func fetchTool(cfg Config, al *allowlist) tool.Tool {
 			return tool.TextResult("fetch failed: "+err.Error(), true), nil
 		}
 		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxDownload+1))
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, int64(cfg.MaxBytes)+1))
 		if err != nil {
 			return tool.TextResult("read failed: "+err.Error(), true), nil
 		}
-		if len(raw) > maxDownload {
-			raw = raw[:maxDownload]
+		if len(raw) > cfg.MaxBytes {
+			raw = raw[:cfg.MaxBytes]
 		}
 		ct := strings.ToLower(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
 		var title, text string
@@ -314,10 +369,10 @@ func fetchTool(cfg Config, al *allowlist) tool.Tool {
 				"unsupported content type %q — web_fetch only returns text", ct), true), nil
 		}
 		if in.MaxChars <= 0 {
-			in.MaxChars = defChars
+			in.MaxChars = min(defChars, cfg.MaxChars)
 		}
-		if in.MaxChars > maxChars {
-			in.MaxChars = maxChars
+		if in.MaxChars > cfg.MaxChars {
+			in.MaxChars = cfg.MaxChars
 		}
 		if in.Offset > len(text) {
 			in.Offset = len(text)

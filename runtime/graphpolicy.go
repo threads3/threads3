@@ -36,7 +36,7 @@ var nonRetryable = map[schema.Code]bool{
 // execNodeWithPolicy runs one node with its effective retry policy and
 // per-attempt timeout (n must already be graph.Effective). A tool node's
 // retry dispatches a fresh call, an agent node's spawns a fresh child run.
-func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	attempts := 1
 	if n.Kind.Retryable() {
 		attempts = n.Retry.Attempts()
@@ -66,7 +66,7 @@ func (e *Engine) execNodeWithPolicy(ctx context.Context, scope, runID string, ru
 			actx, cancel = context.WithTimeout(ctx, timeout)
 		}
 		actx = context.WithValue(actx, graphAttemptKey{}, attempt)
-		oc = e.execLeafNode(actx, scope, runID, run, g, n, state, step)
+		oc = e.execLeafNode(actx, scope, runID, run, n, state, step)
 		timedOut := timeout > 0 && errors.Is(actx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 		cancel()
 		if timedOut && oc.park != store.WaitApproval && oc.park != store.WaitInput && oc.park != store.WaitChild {

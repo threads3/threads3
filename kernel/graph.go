@@ -43,6 +43,19 @@ type Command struct {
 	Update []Write
 	Goto   []string
 	Send   []Send
+	// ToParent (LangGraph's graph=Command.PARENT): inside a subgraph, the
+	// command is the parent's — the subgraph ends after this step, and
+	// the subgraph node returns Update (after the subgraph's own writes,
+	// through the parent's channels) and Goto (sibling nodes of the
+	// parent; none = the node's edges). The multi-agent handoff. Send is
+	// not allowed; outside a subgraph it is a node error.
+	ToParent bool
+}
+
+// GotoParent is a Command routing the parent graph to node with writes
+// (a handoff from inside a subgraph).
+func GotoParent(node string, ws ...Write) *Command {
+	return &Command{Update: ws, Goto: []string{node}, ToParent: true}
 }
 
 // Send schedules node with a private view of the state: the current state
@@ -59,7 +72,9 @@ func Update(ws ...Write) *Command { return &Command{Update: ws} }
 // Goto is a Command routing to node (END ends the branch) with writes.
 func Goto(node string, ws ...Write) *Command { return &Command{Update: ws, Goto: []string{node}} }
 
-// RetryPolicy retries a failing node (not an interrupted one).
+// RetryPolicy retries a failing node (not an interrupted one). JSON
+// workflows (package graph) carry their own retry/timeout/cache policies
+// with engine semantics; see graph.RetryPolicy.
 type RetryPolicy struct {
 	// MaxAttempts counts the first try; < 2 disables retries.
 	MaxAttempts int
@@ -111,7 +126,40 @@ type Graph struct {
 	edges    map[string][]string
 	branches map[string][]branch
 	err      error
+	// inputs / outputs: InputChannels / OutputChannels (nil = all)
+	inputs, outputs map[string]bool
 }
+
+// InputChannels limits what the graph takes from its parent when it runs
+// as a subgraph (LangGraph's input_schema): only these channels are
+// copied in; the others start empty (private state).
+func (g *Graph) InputChannels(chs ...ChannelDef) *Graph {
+	g.inputs = g.boundary("input", chs)
+	return g
+}
+
+// OutputChannels limits what the graph hands back to its parent when it
+// runs as a subgraph (LangGraph's output_schema): writes to other
+// channels stay inside, even when the parent declares a channel of the
+// same name.
+func (g *Graph) OutputChannels(chs ...ChannelDef) *Graph {
+	g.outputs = g.boundary("output", chs)
+	return g
+}
+
+func (g *Graph) boundary(what string, chs []ChannelDef) map[string]bool {
+	set := map[string]bool{}
+	for _, c := range chs {
+		if g.channels[c.Name()] == nil {
+			g.fail(fmt.Errorf("kernel: %s channel %q is not declared", what, c.Name()))
+		}
+		set[c.Name()] = true
+	}
+	return set
+}
+
+func (g *Graph) takes(ch string) bool { return g.inputs == nil || g.inputs[ch] }
+func (g *Graph) gives(ch string) bool { return g.outputs == nil || g.outputs[ch] }
 
 // New starts a graph over the given channels.
 func New(channels ...ChannelDef) *Graph {
@@ -172,12 +220,15 @@ func (g *Graph) AddConditionalEdges(from string, route func(State) string, targe
 }
 
 // AddSendEdges fans out after from: each Send becomes a parallel task.
-func (g *Graph) AddSendEdges(from string, send func(State) []Send) *Graph {
+// targets, when given, are the nodes a Send may address (checked at
+// Compile for existence and at run time for membership; Topology draws
+// them).
+func (g *Graph) AddSendEdges(from string, send func(State) []Send, targets ...string) *Graph {
 	if send == nil {
 		g.fail(fmt.Errorf("kernel: send edge from %q has no function", from))
 		return g
 	}
-	g.branches[from] = append(g.branches[from], branch{send: send})
+	g.branches[from] = append(g.branches[from], branch{send: send, targets: targets})
 	return g
 }
 
@@ -262,6 +313,9 @@ func (g *Graph) Compile(opts ...CompileOption) (*Runnable, error) {
 				return nil, fmt.Errorf("%w: interrupt on unknown node %q", ErrInvalidGraph, n)
 			}
 		}
+	}
+	if !r.durability.valid() {
+		return nil, fmt.Errorf("%w: unknown durability %q", ErrInvalidGraph, r.durability)
 	}
 	if r.saver == nil {
 		r.saver = checkpoint.NewMemory()

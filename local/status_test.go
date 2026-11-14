@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +56,7 @@ func TestClientExposesSkillsInstructionsAndMCPStatus(t *testing.T) {
 	if c.ConfigDir() != cfg || c.Workspace() != ws && !strings.HasSuffix(c.Workspace(), filepath.Base(ws)) {
 		t.Fatalf("dirs: %s %s", c.ConfigDir(), c.Workspace())
 	}
-	off, _ := local.Open(context.Background(), local.Config{Workspace: t.TempDir(), Model: fake.New(fake.Config{}), ConfigDir: t.TempDir(), NoInstructions: true, NoMCP: true})
+	off, _ := local.Open(context.Background(), local.Config{Workspace: t.TempDir(), Model: fake.New(fake.Config{}), ConfigDir: t.TempDir(), NoInstructions: true, NoMCP: true, NoHooks: true})
 	defer off.Close()
 	if f, _ := off.Instructions(); len(f) != 0 {
 		t.Fatalf("NoInstructions: %v", f)
@@ -90,7 +91,7 @@ func TestStateDirIsUnreachableForFileToolsAndSandboxedBash(t *testing.T) {
 		{Message: &schema.Message{ID: "end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
 	}})
 	os.WriteFile(filepath.Join(ws, "visible.txt"), []byte("VISIBLE-FILE"), 0o644)
-	c, err := local.Open(context.Background(), local.Config{Workspace: ws, Model: m, ConfigDir: t.TempDir(), NoInstructions: true, NoMCP: true, Coding: true})
+	c, err := local.Open(context.Background(), local.Config{Workspace: ws, Model: m, ConfigDir: t.TempDir(), NoInstructions: true, NoMCP: true, NoHooks: true, Coding: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,5 +126,49 @@ func TestStateDirIsUnreachableForFileToolsAndSandboxedBash(t *testing.T) {
 	}
 	if goruntime.GOOS == "darwin" && strings.Contains(got[1], "TOP-SECRET") {
 		t.Fatalf("sandboxed cat: %q", got[1])
+	}
+}
+
+// hooks.json loaded at Open applies from the first run (not only after
+// ReloadHooks); NoHooks keeps it out independently of NoMCP.
+func TestOpenInstallsUserHooks(t *testing.T) {
+	for _, noHooks := range []bool{false, true} {
+		cfgDir, ws := t.TempDir(), t.TempDir()
+		os.WriteFile(filepath.Join(cfgDir, "hooks.json"), []byte(`{"hooks":{"PreToolUse":[{"matcher":"read_file","command":"exit 2","timeout":5}]}}`), 0o600)
+		os.WriteFile(filepath.Join(ws, "a.txt"), []byte("CONTENT"), 0o644)
+		m := fake.New(fake.Config{Steps: []fake.Step{
+			fakeToolCall("c1", "read_file", `{"path":"a.txt"}`),
+			{Message: &schema.Message{ID: "end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+		}})
+		c, err := local.Open(context.Background(), local.Config{Workspace: ws, Model: m, ConfigDir: cfgDir, NoInstructions: true, NoMCP: true, NoHooks: noHooks, Coding: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err := c.Run(runtime.WithScope(context.Background(), "local"), presets.CodingDefinition(policy.ModeFullAuto, sandbox.ModeNone), "go")
+		c.Close()
+		if err != nil || len(v.Calls) != 1 {
+			t.Fatalf("%v %+v", err, v.Calls)
+		}
+		var text string
+		for _, b := range v.Calls[0].Result.Content {
+			text += b.Text
+		}
+		if blocked := !strings.Contains(text, "CONTENT"); blocked == noHooks {
+			t.Fatalf("noHooks=%v: %q", noHooks, text)
+		}
+	}
+}
+
+// Available drops the preset's tools an instance turned off.
+func TestAvailableFollowsTheRegistry(t *testing.T) {
+	c, err := local.Open(context.Background(), local.Config{Workspace: t.TempDir(), Model: fake.New(fake.Config{}), ConfigDir: t.TempDir(),
+		NoInstructions: true, NoMCP: true, NoHooks: true, NoMemory: true, NoWebTools: true, Coding: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	got := c.Available(local.CodingToolNames())
+	if !slices.Contains(got, "read_file") || slices.Contains(got, "web_fetch") || slices.Contains(got, "memory_write") {
+		t.Fatalf("%v", got)
 	}
 }

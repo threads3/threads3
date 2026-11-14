@@ -68,9 +68,14 @@ type Timing struct {
 	MS         int64  `json:"ms"`
 }
 
+// TimingEvent is the custom stream payload emitted for slow hooks.
+type TimingEvent struct {
+	Timing Timing `json:"hook_timing"`
+}
+
 func emitTiming(ctx context.Context, name, hook string, d time.Duration) {
 	if d >= time.Millisecond {
-		Emit(ctx, map[string]any{"hook_timing": Timing{Middleware: name, Hook: hook, MS: d.Milliseconds()}})
+		Emit(ctx, TimingEvent{Timing: Timing{Middleware: name, Hook: hook, MS: d.Milliseconds()}})
 	}
 }
 
@@ -213,6 +218,12 @@ func (c *configured) Tools() []tool.Tool {
 func (c *configured) SystemPrompt(s kernel.State) string {
 	if pp, ok := c.mw.(PromptProvider); ok {
 		return pp.SystemPrompt(s)
+	}
+	return ""
+}
+func (c *configured) SystemPromptFor(ctx context.Context, s kernel.State, rt *Runtime) string {
+	if p := promptOf(c.mw); p != nil {
+		return p(ctx, s, rt)
 	}
 	return ""
 }

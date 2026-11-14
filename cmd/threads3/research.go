@@ -56,7 +56,7 @@ func researchCmd(args []string) {
 	}
 	cli, err := local.Open(context.Background(), local.Config{
 		Workspace: ws, Model: presets.BuildModel(spec), Coding: true,
-		Tools: research.Tools(rcfg), SandboxRoots: sandboxRoots(),
+		Tools: research.Tools(rcfg), Engine: runtime.Config{SandboxRoots: sandboxRoots()},
 	})
 	if err != nil {
 		fatal(err)

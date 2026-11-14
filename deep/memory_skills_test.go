@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/tool"
 )
 
 // Memory and skills are read from the agent's backend on every call: the
@@ -86,5 +88,79 @@ func TestBackendSkillsAreCached(t *testing.T) {
 	}
 	if n := b.reads["/skills/x/SKILL.md"]; n != 1 || !strings.Contains(m.Requests()[2].System, "cached skill") {
 		t.Fatalf("SKILL.md read %d times", n)
+	}
+}
+
+// Skill tools appear only after their skill was read; a call before is
+// refused; a resolver maps include_tools names to tools at run time.
+func TestSkillToolsAreGatedBySkillReads(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "linear"), 0o755)
+	os.WriteFile(filepath.Join(dir, "linear", "SKILL.md"), []byte("---\nname: linear\ndescription: file issues\nmetadata:\n  include_tools: create_issue linear_mcp\n---\nUse create_issue."), 0o644)
+	var created, resolved int
+	mk := func(name string, n *int) tool.Tool {
+		return tool.Func(tool.Spec{Name: name, Version: "1", Effect: tool.EffectReadOnly, Description: name},
+			func(context.Context, tool.Call) (tool.Result, error) {
+				*n++
+				return tool.TextResult("ok "+name, false), nil
+			})
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("early", "create_issue", `{}`),
+		call("s", "skill", `{"name":"linear"}`),
+		call("late", "create_issue", `{}`),
+		call("mcp", "mcp_linear_list_ab12", `{}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSkills(dir),
+		deep.WithSkillTools(mk("create_issue", &created)),
+		deep.WithSkillToolResolver(func(name string, _ *agentkit.Runtime) []tool.Tool {
+			if name == "linear_mcp" {
+				return []tool.Tool{mk("mcp_linear_list_ab12", &resolved)}
+			}
+			return nil
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("file a bug"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := func(i int) (out []string) {
+		for _, d := range m.Requests()[i].Tools {
+			out = append(out, d.Name)
+		}
+		return out
+	}
+	if slices.Contains(names(0), "create_issue") || slices.Contains(names(0), "mcp_linear_list_ab12") {
+		t.Fatalf("skill tools offered before the read: %v", names(0))
+	}
+	if !slices.Contains(names(2), "create_issue") || !slices.Contains(names(2), "mcp_linear_list_ab12") {
+		t.Fatalf("skill tools missing after the read: %v", names(2))
+	}
+	if !strings.Contains(toolText(res, "early"), "read the skill") || created != 1 || resolved != 1 || !strings.Contains(toolText(res, "mcp"), "ok mcp_linear_list_ab12") {
+		t.Fatalf("early %q created %d resolved %d mcp %q", toolText(res, "early"), created, resolved, toolText(res, "mcp"))
+	}
+}
+
+// Pinned skills are in the prompt without a skill call, until unpinned.
+func TestPinnedSkills(t *testing.T) {
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "skills", "haiku"), 0o755)
+	os.WriteFile(filepath.Join(dir, "skills", "haiku", "SKILL.md"), []byte("---\nname: haiku\ndescription: write haiku\n---\nUse 5-7-5."), 0o644)
+	m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two"), text("three")}})
+	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSkills(filepath.Join(dir, "skills")))
+	if _, err := a.Invoke(ctx, "t", deep.PromptWithSkills("/haiku about rain", "haiku", "nope")); err != nil {
+		t.Fatal(err)
+	}
+	a.Invoke(ctx, "t", agentkit.Prompt("again"))
+	a.Invoke(ctx, "t", deep.PromptWithSkills("plain"))
+	reqs := m.Requests()
+	if !strings.Contains(reqs[0].System, "## Pinned skill: haiku\n") || !strings.Contains(reqs[0].System, "Use 5-7-5.") || strings.Contains(reqs[0].System, "nope") {
+		t.Fatalf("pinned: %q", reqs[0].System)
+	}
+	if !strings.Contains(reqs[1].System, "Pinned skill: haiku") || strings.Contains(reqs[2].System, "Pinned skill") {
+		t.Fatalf("persist / unpin: %q | %q", reqs[1].System, reqs[2].System)
 	}
 }

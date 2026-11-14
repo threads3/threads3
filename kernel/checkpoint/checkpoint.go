@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sort"
 	"sync"
 	"time"
 )
@@ -106,6 +107,41 @@ type Saver interface {
 	Records(ctx context.Context, threadID, checkpointID string) ([]Record, error)
 	// DeleteThread removes a thread's checkpoints and records.
 	DeleteThread(ctx context.Context, threadID string) error
+}
+
+// ThreadLister is an optional Saver capability: the ids of the stored
+// threads, most recently written first (debugging and inspection tools).
+type ThreadLister interface {
+	Threads(ctx context.Context, limit int) ([]string, error)
+}
+
+// ThreadRecorder is an optional Saver capability: every record of a
+// thread in one read, by checkpoint id (each list in insertion order).
+type ThreadRecorder interface {
+	ThreadRecords(ctx context.Context, threadID string) (map[string][]Record, error)
+}
+
+// AllRecords returns every record of a thread by checkpoint id: one read
+// with a ThreadRecorder, else one Records call per listed checkpoint.
+func AllRecords(ctx context.Context, s Saver, threadID string) (map[string][]Record, error) {
+	if tr, ok := s.(ThreadRecorder); ok {
+		return tr.ThreadRecords(ctx, threadID)
+	}
+	cps, err := s.List(ctx, threadID, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]Record, len(cps))
+	for _, cp := range cps {
+		recs, err := s.Records(ctx, threadID, cp.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(recs) > 0 {
+			out[cp.ID] = recs
+		}
+	}
+	return out, nil
 }
 
 // Pruner is an optional Saver capability: it deletes some of a thread's
@@ -223,6 +259,19 @@ func (m *Memory) Records(_ context.Context, threadID, checkpointID string) ([]Re
 	return append([]Record(nil), m.records[threadID+"\x00"+checkpointID]...), nil
 }
 
+// ThreadRecords implements ThreadRecorder.
+func (m *Memory) ThreadRecords(_ context.Context, threadID string) (map[string][]Record, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string][]Record{}
+	for _, cp := range m.threads[threadID] {
+		if recs := m.records[threadID+"\x00"+cp.ID]; len(recs) > 0 {
+			out[cp.ID] = append([]Record(nil), recs...)
+		}
+	}
+	return out, nil
+}
+
 func (m *Memory) DeleteThread(_ context.Context, threadID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -231,6 +280,21 @@ func (m *Memory) DeleteThread(_ context.Context, threadID string) error {
 	}
 	delete(m.threads, threadID)
 	return nil
+}
+
+// Threads implements ThreadLister (Memory keeps no write times: sorted by id).
+func (m *Memory) Threads(_ context.Context, limit int) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, 0, len(m.threads))
+	for id := range m.threads {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 // DeleteCheckpoints implements Pruner.

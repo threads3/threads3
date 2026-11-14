@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
@@ -180,3 +181,11 @@ func (f fakeSandbox) Wrap(ctx context.Context, s sandbox.Spec, argv []string) (*
 // fallback); a nil spec means trusted-local execution.
 
 func in(m map[string]any) string { b, _ := json.Marshal(m); return string(b) }
+
+func TestShellTimeoutConfig(t *testing.T) {
+	b := ShellToolsWith(ShellConfig{DefaultTimeout: time.Second, MaxTimeout: 2 * time.Second})[0]
+	res, err := b.Execute(context.Background(), tool.Call{Input: json.RawMessage(`{"command":"sleep 5","timeout":30}`), Workdir: t.TempDir()})
+	if err != nil || !res.IsError || !strings.Contains(schema.Text(res.Content), "timed out after 2s") {
+		t.Fatalf("%+v %v", res, err)
+	}
+}

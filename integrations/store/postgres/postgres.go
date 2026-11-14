@@ -9,13 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/threads3/framework/internal/kernelsql"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -23,106 +23,16 @@ import (
 
 // SchemaVersion is the current store schema version. Opening a database
 // with a newer version fails with schema.CodeVersionIncompatible.
-const SchemaVersion = 10
+const SchemaVersion = 2
 
-// migrations[v-1] upgrades a database from version v-1 to v. PostgreSQL
-// has no legacy databases: v1 is the full schema (equivalent to the
-// SQLite adapter's v3); v2 adds M2a sub-agent lineage + resources; v3
-// adds M2b long-term memory and reconciliation audit tables; v4 adds
-// M2c graph checkpoints and durable node steps.
-var migrations = [][]string{
-	{schemaDDL},
-	{
-		`ALTER TABLE runs ADD COLUMN parent_run_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE runs ADD COLUMN parent_call_id TEXT NOT NULL DEFAULT ''`,
-		`CREATE TABLE resources (
-    scope TEXT NOT NULL,
-    id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    task_id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    pid BIGINT NOT NULL DEFAULT 0,
-    pgid BIGINT NOT NULL DEFAULT 0,
-    started_at_os TEXT NOT NULL DEFAULT '',
-    command TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL,
-    exit_code INTEGER,
-    log_path TEXT NOT NULL DEFAULT '',
-    read_offset BIGINT NOT NULL DEFAULT 0,
-    created_at TIMESTAMPTZ NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (scope, id)
-)`,
-	},
-	{
-		`CREATE TABLE memories (
-    scope TEXT NOT NULL,
-    id TEXT NOT NULL,
-    kind TEXT NOT NULL,
-    content TEXT NOT NULL,
-    source TEXT NOT NULL DEFAULT '',
-    created_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (scope, id)
-)`,
-		`CREATE TABLE reconciliations (
-    scope TEXT NOT NULL,
-    call_id TEXT NOT NULL,
-    seq BIGINT NOT NULL,
-    action TEXT NOT NULL,
-    actor TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL DEFAULT '',
-    request_id TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (scope, call_id, seq)
-)`,
-		`CREATE UNIQUE INDEX reconciliations_request
-    ON reconciliations (scope, request_id)`,
-	},
-	{
-		`CREATE TABLE graph_checkpoints (
-    scope TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    frontier_json TEXT NOT NULL,
-    state_json TEXT NOT NULL,
-    visits_json TEXT NOT NULL,
-    version BIGINT NOT NULL,
-    updated_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (scope, run_id)
-)`,
-		`CREATE TABLE graph_steps (
-    scope TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    step_key TEXT NOT NULL,
-    node TEXT NOT NULL,
-    iteration BIGINT NOT NULL DEFAULT 1,
-    branch TEXT NOT NULL DEFAULT '',
-    seq BIGINT NOT NULL,
-    status TEXT NOT NULL,
-    call_id TEXT NOT NULL DEFAULT '',
-    child_run_id TEXT NOT NULL DEFAULT '',
-    input_json TEXT,
-    output_json TEXT,
-    error TEXT NOT NULL DEFAULT '',
-    started_at TIMESTAMPTZ NOT NULL,
-    finished_at TIMESTAMPTZ,
-    PRIMARY KEY (scope, run_id, step_key)
-)`,
-		`CREATE UNIQUE INDEX graph_steps_seq ON graph_steps (scope, run_id, seq)`,
-	},
-	{
-		`ALTER TABLE runs ADD COLUMN output_json JSONB`,
-	},
-	{
-		`ALTER TABLE graph_steps ADD COLUMN state_json JSONB`,
-	},
-	{
-		`ALTER TABLE runs ADD COLUMN principal TEXT NOT NULL DEFAULT ''`,
-	},
-	kernelsql.DDL("TEXT", "TEXT", ""),   // v8: kernel threads (checkpoints + records)
-	kernelsql.LeaseDDL("TEXT", ""),      // v9: kernel thread leases
-	kernelsql.KVDDL("TEXT", "TEXT", ""), // v10: kernel long-term store
-}
+// migrations[v-1] upgrades a database from version v-1 to v; v1 is the
+// whole schema.
+var migrations = [][]string{slices.Concat([]string{schemaDDL},
+	kernelsql.DDL("TEXT", "TEXT", ""),
+	kernelsql.LeaseDDL("TEXT", ""),
+	kernelsql.KVDDL("TEXT", "TEXT", "")),
+	// v2: long-term store item expiry (kvstore TTL)
+	kernelsql.KVTTLDDL()}
 
 const schemaDDL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -161,6 +71,10 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at TIMESTAMPTZ NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL,
     finished_at TIMESTAMPTZ,
+    parent_run_id TEXT NOT NULL DEFAULT '',
+    parent_call_id TEXT NOT NULL DEFAULT '',
+    output_json JSONB,
+    principal TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (scope, id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS runs_one_active
@@ -253,6 +167,77 @@ CREATE TABLE IF NOT EXISTS blob_refs (
     created_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (scope, run_id, ref)
 );
+CREATE TABLE resources (
+    scope TEXT NOT NULL,
+    id TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    pid BIGINT NOT NULL DEFAULT 0,
+    pgid BIGINT NOT NULL DEFAULT 0,
+    started_at_os TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    exit_code INTEGER,
+    log_path TEXT NOT NULL DEFAULT '',
+    read_offset BIGINT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (scope, id)
+);
+CREATE TABLE memories (
+    scope TEXT NOT NULL,
+    id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (scope, id)
+);
+CREATE TABLE reconciliations (
+    scope TEXT NOT NULL,
+    call_id TEXT NOT NULL,
+    seq BIGINT NOT NULL,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    request_id TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (scope, call_id, seq)
+);
+CREATE UNIQUE INDEX reconciliations_request
+    ON reconciliations (scope, request_id);
+CREATE TABLE graph_checkpoints (
+    scope TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    frontier_json TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    visits_json TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (scope, run_id)
+);
+CREATE TABLE graph_steps (
+    scope TEXT NOT NULL,
+    run_id TEXT NOT NULL,
+    step_key TEXT NOT NULL,
+    node TEXT NOT NULL,
+    iteration BIGINT NOT NULL DEFAULT 1,
+    branch TEXT NOT NULL DEFAULT '',
+    seq BIGINT NOT NULL,
+    status TEXT NOT NULL,
+    call_id TEXT NOT NULL DEFAULT '',
+    child_run_id TEXT NOT NULL DEFAULT '',
+    input_json TEXT,
+    output_json TEXT,
+    error TEXT NOT NULL DEFAULT '',
+    started_at TIMESTAMPTZ NOT NULL,
+    finished_at TIMESTAMPTZ,
+    state_json JSONB,
+    PRIMARY KEY (scope, run_id, step_key)
+);
+CREATE UNIQUE INDEX graph_steps_seq ON graph_steps (scope, run_id, seq);
 `
 
 // Store is a PostgreSQL-backed store.Store.
@@ -339,10 +324,6 @@ func (s *Store) migrate(ctx context.Context) error {
 			return schema.Errorf(schema.CodeVersionIncompatible,
 				"store schema version %d > supported %d", version, SchemaVersion)
 		}
-	case errors.Is(err, pgx.ErrNoRows):
-		// meta table exists but was never stamped: treat as empty so the
-		// (idempotent) migrations run and the meta row is written.
-		version = 0
 	case isPGCode(err, "42P01"): // undefined_table: empty database
 		version = 0
 	default:
@@ -627,10 +608,17 @@ func jmust(v any) string {
 	return string(b)
 }
 
-func junmarshal(s string, v any) {
-	if s != "" {
-		json.Unmarshal([]byte(s), v)
+// junmarshal decodes a stored JSON column; "" is the zero value. A
+// column that does not decode is corruption and is returned, never
+// silently zeroed.
+func junmarshal(s string, v any) error {
+	if s == "" {
+		return nil
 	}
+	if err := json.Unmarshal([]byte(s), v); err != nil {
+		return fmt.Errorf("stored %T does not decode: %w", v, err)
+	}
+	return nil
 }
 
 // dollars renders "$start,...,$start+n-1" for IN lists.
@@ -696,9 +684,10 @@ func (t graphTx) GetCheckpoint(ctx context.Context, scope, runID string) (store.
 		return r, mapErr(err, "graph checkpoint")
 	}
 	r.Scope, r.RunID = scope, runID
-	_ = json.Unmarshal(frontier, &r.Frontier)
-	_ = json.Unmarshal(state, &r.State)
-	_ = json.Unmarshal(visits, &r.Visits)
+	if err := errors.Join(json.Unmarshal(frontier, &r.Frontier),
+		json.Unmarshal(state, &r.State), json.Unmarshal(visits, &r.Visits)); err != nil {
+		return r, fmt.Errorf("graph checkpoint %s/%s: %w", scope, runID, err)
+	}
 	return r, nil
 }
 

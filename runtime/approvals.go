@@ -10,7 +10,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/hooks"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/sandbox"
@@ -44,6 +46,9 @@ func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 		seen[d.CallID] = true
 		if len(d.Input) > 0 && !d.Approve {
 			return schema.Errorf(schema.CodeInvalidInput, "edited arguments only apply to an approval")
+		}
+		if d.Respond && (d.Approve || strings.TrimSpace(d.Message) == "") {
+			return schema.Errorf(schema.CodeInvalidInput, "a response needs a message and no approval")
 		}
 		if utf8.RuneCountInString(d.Message) > 2000 {
 			return schema.Errorf(schema.CodeInvalidInput, "rejection message too long (max 2000 characters)")
@@ -84,13 +89,17 @@ func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 				wantVersion = d.ExpectedVersion
 			}
 			decision := store.ApprovalDenied
-			if d.Approve {
+			if d.Approve || d.Respond {
 				decision = store.ApprovalApproved
+			}
+			var respond *string
+			if d.Respond {
+				respond = &d.Message
 			}
 			if _, err := tx.Approvals().Decide(ctx, scope, d.CallID, decision, d.Actor, wantVersion, e.now()); err != nil {
 				return err
 			}
-			runID, err := e.settleApprovalTx(ctx, tx, ap, decision, d.Actor, denyText(d.Message), d.Input)
+			runID, err := e.settleApprovalTx(ctx, tx, ap, decision, d.Actor, prebuilt.RejectText(d.Message), d.Input, respond)
 			if err != nil {
 				return err
 			}
@@ -119,25 +128,21 @@ func (e *Engine) DecideBatch(ctx context.Context, ds []Decision) error {
 	return nil
 }
 
-// denyText is the tool result of a user rejection, with the reviewer's
-// reason when given.
-func denyText(msg string) string {
-	if msg = strings.TrimSpace(msg); msg != "" {
-		return "tool call denied by the user: " + msg + "\nDo not retry the same call; follow the user's note or ask how to proceed."
-	}
-	return "tool call denied by the user. Do not retry it or try to achieve the same effect another way; ask the user how to proceed."
-}
-
 // settleApprovalTx applies a resolved approval to its call, emits
 // approval.resolved, and re-queues the run when no approval remains
 // pending. denyText is the tool_result shown to the model on denial.
-func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.ApprovalRecord, decision, actor, denyText string, edited json.RawMessage) (string, error) {
+func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.ApprovalRecord, decision, actor, denyText string, edited json.RawMessage, respond *string) (string, error) {
 	call, err := tx.Calls().Get(ctx, ap.Scope, ap.CallID)
 	if err != nil {
 		return "", err
 	}
 	ad := approvalData{CallID: ap.CallID, Name: call.Name, Decision: decision, Actor: actor}
-	if decision == store.ApprovalApproved {
+	if respond != nil {
+		// answered in the tool's place: settled with the answer, never run
+		res := tool.TextResult(*respond, false)
+		call.Status, call.Result, call.Note = store.CallSucceeded, &res, noteRespondedByReviewer
+		ad.Responded = true
+	} else if decision == store.ApprovalApproved {
 		call.Status = store.CallPrepared
 		if len(edited) > 0 && hashJSON(edited) != call.ArgsHash {
 			ad.Edited, ad.Input, ad.OriginalArgsHash = true, edited, call.ArgsHash
@@ -158,17 +163,21 @@ func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.App
 	if e.cfg.testHooks != nil && e.cfg.testHooks.beforeSettleEvent != nil {
 		e.cfg.testHooks.beforeSettleEvent()
 	}
-	e.appendEventTx(tx, &schema.Event{
+	if err := e.appendEventTx(tx, &schema.Event{
 		Scope: ap.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventApprovalResolved,
 		Data: eventData(ad),
-	})
+	}); err != nil {
+		return "", err
+	}
 	pending, err := tx.Approvals().PendingForRun(ctx, ap.Scope, run.ID)
 	if err != nil {
 		return "", err
 	}
 	if len(pending) == 0 && run.Status == store.RunWaiting && run.WaitReason == store.WaitApproval {
-		e.setStatusTx(tx, &run, store.RunQueued, "", "approvals resolved")
+		if err := e.setStatusTx(tx, &run, store.RunQueued, "", "approvals resolved"); err != nil {
+			return "", err
+		}
 		run.UpdatedAt = e.now()
 		if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
 			return "", err
@@ -306,7 +315,7 @@ func (e *Engine) ResolveOperation(ctx context.Context, res Resolution) (store.Re
 			return schema.Errorf(schema.CodeStateConflict,
 				"call %s status %s is not unknown", res.CallID, call.Status)
 		}
-		e.appendEventTx(tx, &schema.Event{
+		if err := e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: run.TaskID, RunID: run.ID,
 			Type: schema.EventToolReconciled,
 			Data: eventData(map[string]any{
@@ -314,7 +323,9 @@ func (e *Engine) ResolveOperation(ctx context.Context, res Resolution) (store.Re
 				"action": stored.Action, "source": stored.Source,
 				"actor": stored.Actor, "seq": stored.Seq,
 			}),
-		})
+		}); err != nil {
+			return err
+		}
 
 		switch res.Action {
 		case ResolveRequery:
@@ -356,7 +367,9 @@ func (e *Engine) ResolveOperation(ctx context.Context, res Resolution) (store.Re
 			}
 		}
 		if !unknown && run.Status == store.RunWaiting && run.WaitReason == store.WaitReconcile {
-			e.setStatusTx(tx, &run, store.RunQueued, "", "reconciled")
+			if err := e.setStatusTx(tx, &run, store.RunQueued, "", "reconciled"); err != nil {
+				return err
+			}
 			run.UpdatedAt = e.now()
 			return tx.Runs().Update(ctx, &run, run.Version)
 		}
@@ -423,7 +436,7 @@ func (e *Engine) checkEditedInput(ctx context.Context, scope, callID string, inp
 	}
 	if hr := e.hooksFor(run.Definition); hr != nil {
 		if out := hr.Pre(withCallID(ctx, call.CallID), call.Name, canon, run.ID, run.TaskID, e.cfg.Workdir); out.Decision == hooks.DecDeny {
-			return nil, schema.Errorf(schema.CodePolicyDenied, "the edited arguments are blocked by a hook: %s", truncStr(out.Reason, 512))
+			return nil, schema.Errorf(schema.CodePolicyDenied, "the edited arguments are blocked by a hook: %s", clip.Bytes(out.Reason, 512))
 		}
 	}
 	return canon, nil

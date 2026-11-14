@@ -68,8 +68,8 @@ func (e *Engine) historySearchTool() tool.Tool {
 						continue
 					}
 					for _, b := range m.Message.Content {
-						if b.Type != schema.BlockText || strings.HasPrefix(b.Text, "<") {
-							continue // skip injected <memories>/<project_instructions> blocks
+						if b.Type != schema.BlockText || b.IsInjectedContext() || b.Source == schema.SourceHandoff {
+							continue
 						}
 						t := b.Text
 						if len(t) > 1500 {

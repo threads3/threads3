@@ -32,42 +32,130 @@ type Profile struct {
 	Middleware []agentkit.Middleware `json:"-"`
 	// NoGeneralPurpose drops the default general-purpose sub-agent.
 	NoGeneralPurpose bool `json:"no_general_purpose,omitempty"`
+	// BaseSystemPrompt: for the main agent, instructions after the
+	// caller's system prompt; for a declarative sub-agent (whose model
+	// selects the profile), its system prompt instead of the authored one.
+	BaseSystemPrompt string `json:"base_system_prompt,omitempty"`
+	// GeneralPurpose re-describes or re-prompts the general-purpose
+	// sub-agent (its SystemPrompt wins over BaseSystemPrompt there).
+	GeneralPurpose *GeneralPurposeProfile `json:"general_purpose,omitempty"`
+	// Settings are default model parameters (Deep Agents' provider
+	// profiles: temperature, reasoning effort, max tokens, options),
+	// applied per call where the request leaves a field unset.
+	Settings *ProfileSettings `json:"settings,omitempty"`
 }
 
-var (
-	profilesMu sync.RWMutex
-	profiles   = map[string]Profile{}
-)
+// GeneralPurposeProfile tunes the general-purpose sub-agent.
+type GeneralPurposeProfile struct {
+	Description  string `json:"description,omitempty"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+}
 
-// RegisterProfile registers p under "provider" or "provider:model"
+// ProfileSettings are a profile's default model parameters.
+type ProfileSettings struct {
+	MaxOutputTokens int                        `json:"max_output_tokens,omitempty"`
+	Temperature     *float64                   `json:"temperature,omitempty"`
+	TopP            *float64                   `json:"top_p,omitempty"`
+	Thinking        *model.Thinking            `json:"thinking,omitempty"`
+	Options         map[string]json.RawMessage `json:"options,omitempty"`
+}
+
+// merged is s with own's set fields on top.
+func (s *ProfileSettings) merged(own *ProfileSettings) *ProfileSettings {
+	switch {
+	case s == nil:
+		return own
+	case own == nil:
+		return s
+	}
+	out := *s
+	if own.MaxOutputTokens > 0 {
+		out.MaxOutputTokens = own.MaxOutputTokens
+	}
+	if own.Temperature != nil {
+		out.Temperature = own.Temperature
+	}
+	if own.TopP != nil {
+		out.TopP = own.TopP
+	}
+	if own.Thinking != nil {
+		out.Thinking = own.Thinking
+	}
+	out.Options = maps.Clone(s.Options)
+	if out.Options == nil && own.Options != nil {
+		out.Options = map[string]json.RawMessage{}
+	}
+	maps.Copy(out.Options, own.Options)
+	return &out
+}
+
+// fill sets the request's unset parameters from s.
+func (s *ProfileSettings) fill(st *agentkit.ModelSettings) {
+	if s == nil {
+		return
+	}
+	if st.MaxOutputTokens <= 0 {
+		st.MaxOutputTokens = s.MaxOutputTokens
+	}
+	if st.Temperature == nil {
+		st.Temperature = s.Temperature
+	}
+	if st.TopP == nil {
+		st.TopP = s.TopP
+	}
+	if st.Thinking == nil {
+		st.Thinking = s.Thinking
+	}
+	if len(s.Options) > 0 {
+		opts := maps.Clone(s.Options)
+		maps.Copy(opts, st.Options)
+		st.Options = opts
+	}
+}
+
+// Profiles is a profile registry. The package-level functions use one
+// shared by the process; WithProfiles gives an agent its own, so agents
+// of different products in one process do not see each other's.
+type Profiles struct {
+	mu sync.RWMutex
+	m  map[string]Profile
+}
+
+// NewProfiles returns an empty registry.
+func NewProfiles() *Profiles { return &Profiles{m: map[string]Profile{}} }
+
+// defaultProfiles backs RegisterProfile / LoadProfiles / ProfileFor.
+var defaultProfiles = NewProfiles()
+
+// Register registers p under "provider" or "provider:model"
 // (provider as model.Info reports it, e.g. "anthropic:claude-sonnet-4-5").
 // A model's profile is its provider's merged with its own: lists are
 // joined, maps and the suffix of the model profile win per key.
-func RegisterProfile(key string, p Profile) {
-	profilesMu.Lock()
-	defer profilesMu.Unlock()
-	profiles[key] = p
+func (ps *Profiles) Register(key string, p Profile) {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	ps.m[key] = p
 }
 
-// LoadProfiles registers profiles from JSON: {"key": {profile}, ...}.
-func LoadProfiles(r io.Reader) error {
+// Load registers profiles from JSON: {"key": {profile}, ...}.
+func (ps *Profiles) Load(r io.Reader) error {
 	var m map[string]Profile
 	if err := json.NewDecoder(r).Decode(&m); err != nil {
 		return fmt.Errorf("deep: profiles: %w", err)
 	}
 	for k, p := range m {
-		RegisterProfile(k, p)
+		ps.Register(k, p)
 	}
 	return nil
 }
 
-// ProfileFor returns the merged profile for m (zero when none).
-func ProfileFor(m model.Model) Profile {
+// For returns the merged profile for m (zero when none).
+func (ps *Profiles) For(m model.Model) Profile {
 	info := m.Info()
-	profilesMu.RLock()
-	prov, okp := profiles[info.Provider]
-	own, oko := profiles[info.Provider+":"+info.Model]
-	profilesMu.RUnlock()
+	ps.mu.RLock()
+	prov, okp := ps.m[info.Provider]
+	own, oko := ps.m[info.Provider+":"+info.Model]
+	ps.mu.RUnlock()
 	switch {
 	case !okp:
 		return own
@@ -87,11 +175,28 @@ func ProfileFor(m model.Model) Profile {
 	out.ExcludedMiddleware = append(slices.Clone(prov.ExcludedMiddleware), own.ExcludedMiddleware...)
 	out.Middleware = append(slices.Clone(prov.Middleware), own.Middleware...)
 	out.NoGeneralPurpose = prov.NoGeneralPurpose || own.NoGeneralPurpose
+	if own.BaseSystemPrompt != "" {
+		out.BaseSystemPrompt = own.BaseSystemPrompt
+	}
+	if own.GeneralPurpose != nil {
+		out.GeneralPurpose = own.GeneralPurpose
+	}
+	out.Settings = prov.Settings.merged(own.Settings)
 	return out
 }
 
+// RegisterProfile registers p in the process-wide registry (see
+// Profiles.Register).
+func RegisterProfile(key string, p Profile) { defaultProfiles.Register(key, p) }
+
+// LoadProfiles loads JSON profiles into the process-wide registry.
+func LoadProfiles(r io.Reader) error { return defaultProfiles.Load(r) }
+
+// ProfileFor returns m's merged profile from the process-wide registry.
+func ProfileFor(m model.Model) Profile { return defaultProfiles.For(m) }
+
 func (p Profile) empty() bool {
-	return p.PromptSuffix == "" && len(p.ToolDescriptions) == 0 && len(p.ExcludedTools) == 0
+	return p.PromptSuffix == "" && len(p.ToolDescriptions) == 0 && len(p.ExcludedTools) == 0 && p.Settings == nil
 }
 
 // describedTool overrides a tool's description.
@@ -106,6 +211,7 @@ func (t describedTool) Spec() tool.Spec { s := t.Tool.Spec(); s.Description = t.
 func profileMiddleware(p Profile) agentkit.Middleware {
 	return agentkit.WrapModelCall("harness_profile", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 		cp := *r
+		p.Settings.fill(&cp.Settings)
 		if p.PromptSuffix != "" {
 			cp.System = strings.TrimSpace(cp.System + "\n\n" + p.PromptSuffix)
 		}

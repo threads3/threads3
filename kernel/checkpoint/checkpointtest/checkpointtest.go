@@ -64,6 +64,13 @@ func Run(t *testing.T, s checkpoint.Saver) {
 	if recs, _ := s.Records(ctx, "t1", "c1"); len(recs) != 0 {
 		t.Fatalf("records of another checkpoint: %+v", recs)
 	}
+	if err := s.PutRecord(ctx, "t1", "c1", checkpoint.Record{TaskID: "other", Kind: checkpoint.KindResult, Data: json.RawMessage(`"x"`)}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := checkpoint.AllRecords(ctx, s, "t1")
+	if err != nil || len(all) != 2 || len(all["c2"]) != 3 || all["c2"][2].Kind != checkpoint.KindResume || len(all["c1"]) != 1 || string(all["c1"][0].Data) != `"x"` {
+		t.Fatalf("all records = %+v, %v", all, err)
+	}
 
 	if err := s.DeleteThread(ctx, "t1"); err != nil {
 		t.Fatal(err)

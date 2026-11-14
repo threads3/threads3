@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/kernel/kvstore"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
@@ -174,6 +176,35 @@ func TestLocalShellBackendExecutes(t *testing.T) {
 	}
 	if out := toolText(res, "x"); !strings.Contains(out, "hello from") || !strings.Contains(out, "3") {
 		t.Fatalf("execute: %q", out)
+	}
+
+	// the output streams live as tool.output events; read_file windows
+	// a large file through the backend
+	var lines strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&lines, "line %d\n", i+1)
+	}
+	if err := os.WriteFile(filepath.Join(root, "big.log"), []byte(lines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m = fake.New(fake.Config{Steps: []fake.Step{
+		call("x", "execute", `{"command":"echo streamed; sleep 0.6"}`),
+		call("r", "read_file", `{"file_path":"/big.log","offset":4999,"limit":5}`),
+		text("done"),
+	}})
+	a, _ = deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{Mode: sandbox.ModeNone})))
+	var live bool
+	for ev, err := range a.Stream(ctx, "t2", agentkit.Prompt("go")) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		live = live || (ev.Kind == agentkit.EventCustom && strings.Contains(string(ev.Custom), "tool.output") && strings.Contains(string(ev.Custom), "streamed"))
+	}
+	st, _ := a.State(ctx, "t2")
+	res = &agentkit.Result{Messages: agentkit.Messages.Get(st.State)}
+	if out := toolText(res, "r"); !live || !strings.Contains(out, "  4999\tline 4999") || !strings.Contains(out, "  5001\t") || strings.Contains(out, "line 4998") {
+		t.Fatalf("live %v, read: %q", live, out)
 	}
 }
 
@@ -414,5 +445,110 @@ func TestWorkspaceBackendCodingDialect(t *testing.T) {
 	}
 	if got := toolText(res, "b"); got != "src/a.go" {
 		t.Fatalf("glob: %q", got)
+	}
+}
+
+func TestShellRulesCompilePermissions(t *testing.T) {
+	r, skipped := deep.ShellRules([]deep.Permission{
+		deep.Allow(deep.Read, "/secrets/public/**"),
+		deep.Deny(deep.ReadWrite, "/secrets/**"),
+		deep.AskFor(deep.Write, "/config.yaml"),
+		deep.Deny(deep.Read, "/**/*.pem"),
+		deep.Allow(deep.Read, "/secrets/late/**"),
+	})
+	if !slices.Equal(r.DenyRead, []string{"/secrets"}) || !slices.Equal(r.AllowRead, []string{"/secrets/public"}) ||
+		!slices.Equal(r.DenyWrite, []string{"/secrets", "/config.yaml"}) || !slices.Equal(skipped, []string{"/**/*.pem"}) {
+		t.Fatalf("%+v skipped %v", r, skipped)
+	}
+}
+
+// With a sandboxed shell, a denied directory is closed to execute too.
+func TestPermissionsConfineTheShell(t *testing.T) {
+	if !sandbox.Default().Available() {
+		t.Skip("no OS sandbox")
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "secrets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secrets", "key.txt"), []byte("TOPSECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("x", "execute", `{"command":"cat secrets/key.txt; echo done"}`),
+		call("y", "execute", `{"command":"echo hi > secrets/new.txt && echo wrote"}`),
+		text("done"),
+	}})
+	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{})),
+		deep.WithPermissions(deep.Deny(deep.ReadWrite, "/secrets/**")))
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := toolText(res, "x"); strings.Contains(out, "TOPSECRET") || !strings.Contains(out, "done") {
+		t.Fatalf("read through the shell: %q", out)
+	}
+	if out := toolText(res, "y"); strings.Contains(out, "wrote") {
+		t.Fatalf("write through the shell: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(root, "secrets", "new.txt")); err == nil {
+		t.Fatal("the denied directory was written")
+	}
+}
+
+// With binary offload, media leave the message history for the backend
+// and come back for each model call.
+func TestBinaryOffload(t *testing.T) {
+	root := t.TempDir()
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 4096)...)
+	if err := os.WriteFile(filepath.Join(root, "pic.png"), png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Capabilities: model.Capabilities{Tools: true, Images: true},
+		Steps: []fake.Step{call("r", "read_file", `{"file_path":"/pic.png"}`), text("a picture"), text("still")}})
+	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)), deep.WithBinaryOffload(""))
+	userImg := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "see"},
+		{Type: schema.BlockImage, MediaType: "image/png", Data: png}}}
+	if _, err := a.Invoke(ctx, "t", agentkit.UserMessages(userImg)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("again")); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := a.State(ctx, "t")
+	var refs int
+	var walk func([]schema.Block)
+	walk = func(bs []schema.Block) {
+		for _, b := range bs {
+			walk(b.Content)
+			if b.IsMedia() {
+				if len(b.Data) > 0 {
+					t.Fatalf("media still inline in the history: %s ref=%q", b.Type, b.Ref)
+				}
+				refs++
+			}
+		}
+	}
+	for _, msg := range agentkit.Messages.Get(st.State) {
+		walk(msg.Content)
+	}
+	files, _ := os.ReadDir(filepath.Join(root, "blobs"))
+	if refs != 2 || len(files) != 1 { // the same bytes: one blob
+		t.Fatalf("refs %d blobs %d", refs, len(files))
+	}
+	var restored int
+	last := m.Requests()[len(m.Requests())-1]
+	for _, msg := range last.Messages {
+		for _, b := range msg.Content {
+			for _, sub := range append([]schema.Block{b}, b.Content...) {
+				if sub.IsMedia() && len(sub.Data) == len(png) {
+					restored++
+				}
+			}
+		}
+	}
+	if restored != 2 {
+		t.Fatalf("media restored in the request: %d", restored)
 	}
 }

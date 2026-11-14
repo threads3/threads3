@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"github.com/threads3/framework/i18n"
 	"io"
 
 	"github.com/threads3/framework/schema"
@@ -99,7 +100,7 @@ func (e *Engine) restoreBlocks(bs []schema.Block) []schema.Block {
 				continue
 			}
 		}
-		*b = schema.Block{Type: schema.BlockText, Text: "[附件 " + b.Name + " 已不可用：" + b.Ref + "]"}
+		*b = schema.Block{Type: schema.BlockText, Text: i18n.Sprintf("[attachment %s is no longer available: %s]", b.Name, b.Ref)}
 	}
 	return bs
 }

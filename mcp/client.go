@@ -256,7 +256,7 @@ func (s *Server) dialStdio(ctx context.Context, opts Options) (*conn, error) {
 	if errW == nil {
 		errW = io.Discard
 	}
-	tr, err := startStdioProcess(ctx, s.cfg.Command, s.cfg.Args, env, errW)
+	tr, err := startStdioProcess(s.cfg.Command, s.cfg.Args, env, errW)
 	if err != nil {
 		return nil, fmt.Errorf("mcp %s: spawn: %w", s.cfg.Name, err)
 	}
@@ -578,7 +578,7 @@ func (s *Server) CallTool(ctx context.Context, name string, args map[string]any)
 	if rerr != nil {
 		return tool.TextResult(fmt.Sprintf("MCP error %d: %s", rerr.Code, rerr.Message), true), nil
 	}
-	return mapCallResult(s.cfg.Name, name, res)
+	return mapCallResult(s.cfg.Name, res)
 }
 
 // Close shuts the server down (killing a stdio subprocess).

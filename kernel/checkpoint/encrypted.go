@@ -18,9 +18,9 @@ const encPrefix = "enc:v1:"
 // Encrypted wraps s so that every channel value, task write and record a
 // thread persists is sealed with AES-256-GCM under key (32 bytes) —
 // LangGraph's EncryptedSerializer. Thread ids, checkpoint ids, steps and
-// node names stay readable (they key the storage). Values written before
-// encryption was enabled still read (plain JSON passes through). The
-// wrapper keeps s's capabilities (Committer, Locker, Pruner).
+// node names stay readable (they key the storage); a value that is not
+// sealed is refused. The wrapper keeps s's capabilities (Committer,
+// Locker, Pruner).
 func Encrypted(s Saver, key []byte) (Saver, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("checkpoint: encryption key must be 32 bytes, got %d", len(key))
@@ -102,8 +102,11 @@ func (e *encSaver) seal(v json.RawMessage) (json.RawMessage, error) {
 
 func (e *encSaver) open(v json.RawMessage) (json.RawMessage, error) {
 	var s string
-	if len(v) == 0 || v[0] != '"' || json.Unmarshal(v, &s) != nil || !strings.HasPrefix(s, encPrefix) {
-		return v, nil // plain (written before encryption)
+	if len(v) == 0 {
+		return v, nil
+	}
+	if v[0] != '"' || json.Unmarshal(v, &s) != nil || !strings.HasPrefix(s, encPrefix) {
+		return nil, errors.New("checkpoint: value is not encrypted")
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, encPrefix))
 	n := e.aead.NonceSize()
@@ -207,6 +210,22 @@ func (e *encSaver) Records(ctx context.Context, threadID, checkpointID string) (
 		}
 	}
 	return recs, nil
+}
+
+// ThreadRecords implements ThreadRecorder (one read when s has it).
+func (e *encSaver) ThreadRecords(ctx context.Context, threadID string) (map[string][]Record, error) {
+	all, err := AllRecords(ctx, e.s, threadID)
+	if err != nil {
+		return nil, err
+	}
+	for _, recs := range all {
+		for i := range recs {
+			if recs[i].Data, err = e.open(recs[i].Data); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return all, nil
 }
 
 func (e *encSaver) DeleteThread(ctx context.Context, threadID string) error {

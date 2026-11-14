@@ -56,7 +56,9 @@ func (c *Config) SetBeforeCommit(f func(ctx context.Context, runID string)) {
 // committed events.
 func AppendEventInTx(e *Engine, ev schema.Event, fail error) error {
 	return e.transact(context.Background(), func(tx store.Tx) error {
-		e.appendEventTx(tx, &ev)
+		if err := e.appendEventTx(tx, &ev); err != nil {
+			return err
+		}
 		return fail
 	})
 }

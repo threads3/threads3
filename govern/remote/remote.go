@@ -20,8 +20,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"github.com/threads3/framework/i18n"
 	"slices"
 	"strings"
 	"sync"
@@ -104,32 +104,32 @@ type DataScope struct {
 // Validate checks a spec against the protocol.
 func (s Spec) Validate() error {
 	if s.ID == "" {
-		return errors.New("缺少 id")
+		return i18n.Errorf("the id is missing")
 	}
 	if len(s.Hooks) == 0 {
-		return errors.New("至少接入一个钩子")
+		return i18n.Errorf("subscribe to at least one hook")
 	}
 	for _, h := range s.Hooks {
 		if !slices.Contains(SupportedHooks, h) {
-			return fmt.Errorf("钩子 %q 暂不支持（可选：%s）", h, strings.Join(SupportedHooks, "、"))
+			return i18n.Errorf("hook %q is not supported (supported: %s)", h, strings.Join(SupportedHooks, i18n.T(", ")))
 		}
 	}
 	if s.Timeout != 0 && (s.Timeout < MinTimeout || s.Timeout > MaxTimeout) {
-		return fmt.Errorf("超时需在 %d–%d 毫秒之间", MinTimeout.Milliseconds(), MaxTimeout.Milliseconds())
+		return i18n.Errorf("the timeout must be %d–%d ms", MinTimeout.Milliseconds(), MaxTimeout.Milliseconds())
 	}
 	if m := s.Scope.MaxChars; m != 0 && (m < 100 || m > 64000) {
-		return errors.New("文本截断上限需在 100–64000 之间")
+		return i18n.Errorf("the text limit must be 100–64000")
 	}
 	if _, err := messageWindow(s.Scope.Messages); err != nil {
 		return err
 	}
 	for _, p := range s.Scope.MessageParts {
 		if !slices.Contains([]string{"text", "tool_calls", "tool_results", "images"}, p) {
-			return fmt.Errorf("消息部分 %q 不合法（text / tool_calls / tool_results / images）", p)
+			return i18n.Errorf("message part %q is invalid (text / tool_calls / tool_results / images)", p)
 		}
 	}
 	if !slices.Contains([]string{"", "none", "names", "specs"}, s.Scope.Tools) {
-		return errors.New("工具范围只能是 none / names / specs")
+		return i18n.Errorf("the tool scope must be none / names / specs")
 	}
 	return s.Frequency.Validate()
 }
@@ -149,10 +149,10 @@ func (f Frequency) Validate() error {
 	case "", "every", "first":
 	case "every_n":
 		if f.N < 2 || f.N > 50 {
-			return errors.New("every_n 的 n 需在 2–50 之间")
+			return i18n.Errorf("every_n: n must be 2–50")
 		}
 	default:
-		return fmt.Errorf("调用频率 %q 不合法（every / first / every_n）", f.Mode)
+		return i18n.Errorf("frequency %q is invalid (every / first / every_n)", f.Mode)
 	}
 	return nil
 }
@@ -209,7 +209,7 @@ func messageWindow(s string) (int, error) {
 			return n, nil
 		}
 	}
-	return 0, fmt.Errorf("消息范围 %q 不合法（none / last_user / last_turn / window:<1–200> / all）", s)
+	return 0, i18n.Errorf("message scope %q is invalid (none / last_user / last_turn / window:<1–200> / all)", s)
 }
 
 // Request is one protocol request (§4.2); the host marshals it as the
@@ -288,7 +288,7 @@ func (m *Middleware) closed(guard bool) bool {
 // ——— the exchange ———
 
 // ErrBreakerOpen is the failure while the circuit breaker is open.
-var ErrBreakerOpen = errors.New("熔断中：连续失败过多，暂停外呼")
+var ErrBreakerOpen = i18n.Errorf("circuit open: too many consecutive failures, calls paused")
 
 // Delivery is the idempotency id of a request (§4.2): the same
 // registration revision, hook, run, key and data give the same id.
@@ -311,12 +311,12 @@ type envelope struct {
 // state (model hooks), a response already recorded for the same delivery
 // is reused instead of calling again, and a new one is recorded; the
 // record commits with the turn.
-func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key string, data map[string]any, dec any, st *runtime.State) (string, time.Duration, error) {
+func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key string, data map[string]any, dec any, cache *[]recorded) (string, time.Duration, error) {
 	if m.Call == nil {
-		return "", 0, errors.New("未配置外呼")
+		return "", 0, i18n.Errorf("no call configured")
 	}
 	delivery := Delivery(m.Spec, hook, run.RunID, key, data)
-	if body, ok := recall(st, m.Spec.ID, delivery); ok {
+	if body, ok := recall(cache, delivery); ok {
 		err := decode(body, dec)
 		return noteOf(body, err), 0, err
 	}
@@ -333,7 +333,7 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 		timeout = DefaultTimeout
 	}
 	if raw, _ := json.Marshal(req); len(raw) > MaxRequest {
-		return "", 0, errors.New("请求超过 256 KiB，请收窄数据范围（消息窗口或截断上限）")
+		return "", 0, i18n.Errorf("the request is larger than 256 KiB: narrow the data scope (message window or text limit)")
 	}
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -348,7 +348,7 @@ func (m *Middleware) exchange(ctx context.Context, hook string, run RunRef, key 
 	}
 	m.observe(hook, took, err)
 	if err == nil {
-		record(st, m.Spec.ID, delivery, body)
+		record(cache, delivery, body)
 	} else {
 		m.deferFailed(req, err)
 	}
@@ -387,13 +387,11 @@ const (
 	maxRecordedBytes = 48 << 10
 )
 
-func recall(st *runtime.State, id, delivery string) ([]byte, bool) {
-	if st == nil {
+func recall(cache *[]recorded, delivery string) ([]byte, bool) {
+	if cache == nil {
 		return nil, false
 	}
-	var list []recorded
-	st.Get(id, "responses", &list)
-	for _, r := range list {
+	for _, r := range *cache {
 		if r.Delivery == delivery {
 			return r.Body, true
 		}
@@ -401,19 +399,29 @@ func recall(st *runtime.State, id, delivery string) ([]byte, bool) {
 	return nil, false
 }
 
-// record keeps the newest responses within the state's size limits; a
-// response too large to keep is simply not reused.
-func record(st *runtime.State, id, delivery string, body []byte) {
-	if st == nil || len(body) > maxRecordedBytes {
+// record keeps the newest responses within the size limits; a response too
+// large to keep is simply not reused.
+func record(cache *[]recorded, delivery string, body []byte) {
+	if cache == nil || len(body) > maxRecordedBytes {
 		return
 	}
-	var list []recorded
-	st.Get(id, "responses", &list)
-	list = append(list, recorded{delivery, json.RawMessage(body)})
-	for len(list) > maxRecorded || size(list) > maxRecordedBytes {
-		list = list[1:]
+	*cache = mergeRecorded(*cache, []recorded{{Delivery: delivery, Body: json.RawMessage(body)}})
+}
+
+func mergeRecorded(cur, upd []recorded) []recorded {
+	out := make([]recorded, 0, len(cur)+len(upd))
+	out = append(out, cur...)
+	for _, u := range upd {
+		if len(u.Body) > maxRecordedBytes {
+			continue
+		}
+		out = slices.DeleteFunc(out, func(r recorded) bool { return r.Delivery == u.Delivery })
+		out = append(out, u)
 	}
-	_ = st.Set(id, "responses", list)
+	for len(out) > maxRecorded || size(out) > maxRecordedBytes {
+		out = out[1:]
+	}
+	return out
 }
 
 func size(list []recorded) int {
@@ -429,16 +437,16 @@ func size(list []recorded) int {
 // understand never passes as "no change".
 func decode(body []byte, dec any) error {
 	if len(body) > MaxResponse {
-		return errors.New("响应超过 64 KiB")
+		return i18n.Errorf("the response is larger than 64 KiB")
 	}
 	var env envelope
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&env); err != nil {
-		return fmt.Errorf("响应不是合法的协议信封：%v", err)
+		return i18n.Errorf("the response is not a valid protocol envelope: %v", err)
 	}
 	if env.Protocol != Protocol {
-		return fmt.Errorf("响应协议 %q 与请求不一致（应为 %s）", env.Protocol, Protocol)
+		return i18n.Errorf("the response protocol %q does not match the request (want %s)", env.Protocol, Protocol)
 	}
 	if len(bytes.TrimSpace(env.Decision)) == 0 || string(bytes.TrimSpace(env.Decision)) == "null" {
 		return nil
@@ -446,7 +454,7 @@ func decode(body []byte, dec any) error {
 	dd := json.NewDecoder(bytes.NewReader(env.Decision))
 	dd.DisallowUnknownFields()
 	if err := dd.Decode(dec); err != nil {
-		return fmt.Errorf("决定不合法或包含此钩子不允许的字段：%v", err)
+		return i18n.Errorf("the decision is invalid or has fields this hook does not allow: %v", err)
 	}
 	return nil
 }
@@ -503,14 +511,14 @@ func (m *Middleware) BeforeToolCall(ctx context.Context, c *ToolCall) hooks.PreO
 		switch dec.Verdict {
 		case "", "allow", "ask", "deny":
 		default:
-			err = fmt.Errorf("verdict %q 不合法（allow / ask / deny）", dec.Verdict)
+			err = i18n.Errorf("verdict %q is invalid (allow / ask / deny)", dec.Verdict)
 		}
 	}
 	if err != nil {
 		out := hooks.PreOutcome{}
 		decision := ""
 		if m.closed(true) {
-			out.Decision, out.Reason, decision = hooks.DecDeny, "外部中间件 "+m.Spec.ID+" 不可用（"+err.Error()+"），按失败即拦截处理", "deny"
+			out.Decision, out.Reason, decision = hooks.DecDeny, i18n.Sprintf("external middleware %s is unavailable (%s): failing closed", m.Spec.ID, err.Error()), "deny"
 		}
 		out.Traces = []hooks.Trace{m.trace(hooks.EventPreToolUse, took, decision, note, err)}
 		return out
@@ -554,7 +562,7 @@ func (m *Middleware) AfterToolCall(ctx context.Context, c *ToolCall, text string
 	if err != nil {
 		out := hooks.PostOutcome{Traces: []hooks.Trace{m.trace(hooks.EventPostToolUse, took, "", note, err)}}
 		if m.closed(true) {
-			withheld := "[结果已被拦截：外部中间件 " + m.Spec.ID + " 不可用]"
+			withheld := i18n.Sprintf("[result withheld: external middleware %s is unavailable]", m.Spec.ID)
 			out.Text, out.IsError = &withheld, true
 		}
 		return out

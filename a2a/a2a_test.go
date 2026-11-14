@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/a2a"
+	"github.com/threads3/framework/a2ui"
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/integrations/store/sqlite"
@@ -53,6 +54,7 @@ func setupWith(t *testing.T, mode policy.Mode, steps []fake.Step, tune func(*a2a
 	reg := tool.NewRegistry()
 	reg.Register(tool.Func(tool.Spec{Name: "danger", Version: "1", Effect: tool.EffectExternalWrite},
 		func(ctx context.Context, c tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil }))
+	reg.Register(a2ui.Tool())
 	fm := fake.New(fake.Config{Steps: steps})
 	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fm}, Tools: reg, Workdir: t.TempDir(),
@@ -298,5 +300,69 @@ func TestStreaming(t *testing.T) {
 	}
 	if !sawCompleted && events[0].Task.Status.State != a2a.StateCompleted {
 		t.Fatal("no completed status in stream")
+	}
+}
+
+// A2UI over A2A: the card advertises the extension when the agent has
+// render_ui; a message offering a v1.0 renderer gets the rendered UI as an
+// application/a2ui+json DataPart, one that does not gets none; a
+// renderer's action DataPart reaches the agent as the action message.
+func TestA2UIExtension(t *testing.T) {
+	form := `{"version":"1.0","createSurface":{"surfaceId":"pick","catalogId":"` + a2ui.BasicCatalogID + `","components":[` +
+		`{"id":"root","component":"Button","child":"label","action":{"event":{"name":"go"}}},{"id":"label","component":"Text","text":"Go"}]}}`
+	render := &schema.Message{ID: "mr", Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse,
+		ToolCallID: "c1", ToolName: a2ui.ToolName, Input: json.RawMessage(`{"messages":[` + form + `]}`)}}}
+	f := setupWith(t, policy.ModeFullAuto, []fake.Step{{Message: render}, {Message: text("pick one")}, {Message: render}, {Message: text("again")}, {Message: text("thanks")}},
+		func(c *a2a.Config) { c.Agent.Tools = append(c.Agent.Tools, a2ui.ToolName) })
+	resp, _ := http.Get(f.ts.URL + "/.well-known/agent-card.json")
+	var card a2a.AgentCard
+	json.NewDecoder(resp.Body).Decode(&card)
+	resp.Body.Close()
+	if len(card.Capabilities.Extensions) != 1 || card.Capabilities.Extensions[0].URI != a2ui.ExtensionURI {
+		t.Fatalf("card extensions: %+v", card.Capabilities.Extensions)
+	}
+	caps := map[string]any{"metadata": map[string]any{"a2uiRendererCapabilities": map[string]any{"1.0": map[string]any{"supportedCatalogIds": []string{a2ui.BasicCatalogID}}}}}
+	res, e := f.rpc("SendMessage", msg("u1", "show options", caps), "1.0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	tk := taskOf(t, res)
+	var ui *a2a.Part
+	for _, a := range tk.Artifacts {
+		for i := range a.Parts {
+			if a.Parts[i].Metadata["mimeType"] == a2ui.MIMEType {
+				ui = &a.Parts[i]
+			}
+		}
+	}
+	if ui == nil || !strings.Contains(string(ui.Data), `"surfaceId":"pick"`) {
+		t.Fatalf("no A2UI part: %+v", tk.Artifacts)
+	}
+	// another instance (or a restart) answers GetTask the same: the offer
+	// is kept on the stored input
+	srv2 := a2a.New(a2a.Config{Engine: f.e, Agent: agent.Definition{Name: "a2a", Model: "fake", Tools: []string{a2ui.ToolName}}, URL: "http://x/a2a/v1"})
+	ts2 := httptest.NewServer(server.New(server.Config{Engine: f.e, Token: tok, A2A: srv2}))
+	defer ts2.Close()
+	f2 := &fx{t: t, ts: ts2, fm: f.fm, e: f.e}
+	got, e := f2.rpc("GetTask", map[string]any{"id": tk.ID}, "1.0")
+	if e != nil || !strings.Contains(string(got), a2ui.MIMEType) {
+		t.Fatalf("A2UI lost on another instance: %s %+v", got, e)
+	}
+	res, _ = f.rpc("SendMessage", msg("u2", "show again", map[string]any{"contextId": tk.ContextID}), "1.0")
+	for _, a := range taskOf(t, res).Artifacts {
+		if a.ArtifactID == "a2ui" {
+			t.Fatal("A2UI sent to a renderer that did not offer it")
+		}
+	}
+	action := map[string]any{"message": map[string]any{"messageId": "u3", "role": "ROLE_USER", "contextId": tk.ContextID,
+		"parts": []any{map[string]any{"data": []any{map[string]any{"version": "1.0", "action": map[string]any{"name": "go", "surfaceId": "pick",
+			"sourceComponentId": "root", "timestamp": "2026-11-12T10:00:00Z", "context": map[string]any{}}}}, "metadata": map[string]any{"mimeType": a2ui.MIMEType}}}}}
+	if _, e := f.rpc("SendMessage", action, "1.0"); e != nil {
+		t.Fatal(e)
+	}
+	reqs := f.fm.Requests()
+	last := reqs[len(reqs)-1].Messages
+	if got := schema.Text(last[len(last)-1].Content); !strings.HasPrefix(got, "[UI action] go") {
+		t.Fatalf("action as user text: %q", got)
 	}
 }

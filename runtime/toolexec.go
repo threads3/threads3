@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/hooks"
+	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/policy"
@@ -59,13 +61,12 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 		if err := tx.Calls().Update(ctx, &c); err != nil {
 			return err
 		}
-		e.appendEventTx(tx, &schema.Event{
+		return e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: run.TaskID, RunID: run.ID,
 			Type: schema.EventToolStarted,
 			Data: eventData(toolData{CallID: c.CallID, Name: c.Name,
 				Idx: c.Idx, Attempt: attempt}),
 		})
-		return nil
 	})
 	if err != nil {
 		return err
@@ -85,7 +86,7 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 
 	t, _ := e.toolFor(def, call.Name)
 	var res *tool.Result
-	var status, note string
+	var status string
 	switch {
 	case t == nil:
 		res = errResult(fmt.Sprintf("unknown tool %q", call.Name))
@@ -107,8 +108,10 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 	select {
 	case <-ctx.Done():
 		if e.ctx.Err() == nil {
-			e.saveCallResult(scope, runID, taskID, call.CallID, attempt,
-				errResult("cancelled"), store.CallCancelled, "")
+			if err := e.saveCallResult(scope, runID, taskID, call.CallID, attempt,
+				errResult("cancelled"), store.CallCancelled); err != nil {
+				e.log.Error("save cancelled call", "call", call.CallID, "err", err)
+			}
 		}
 		return nil
 	default:
@@ -127,16 +130,7 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 		}
 		po := hr.Post(withCallID(ctx, call.CallID), call.Name, call.Input, runID, taskID,
 			wd, resText, res.IsError)
-		if po.Text != nil {
-			replaceText(res, *po.Text)
-		}
-		if po.Append != "" {
-			res.Content = append(res.Content, schema.Block{
-				Type: schema.BlockText, Text: po.Append})
-		}
-		if po.IsError {
-			res.IsError = true
-		}
+		*res = prebuilt.ApplyPost(*res, po)
 		for _, tr := range po.Traces {
 			tr.CallID = call.CallID
 			evType := schema.EventHookRan
@@ -146,7 +140,7 @@ func (e *Engine) executeOne(ctx context.Context, scope, runID string, call store
 			e.emitEvent(ctx, scope, taskID, runID, evType, eventData(tr))
 		}
 	}
-	return e.saveCallResult(scope, runID, taskID, call.CallID, attempt, res, status, note)
+	return e.saveCallResult(scope, runID, taskID, call.CallID, attempt, res, status)
 }
 
 // runTool executes the tool under its timeout, recovering panics into
@@ -178,13 +172,12 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	emit := func(eventType string, data any) {
 		// Events emitted by tools (e.g. plan.updated) are persisted in
 		// their own transaction.
-		_ = e.transact(context.Background(), func(tx store.Tx) error {
-			e.appendEventTx(tx, &schema.Event{
+		e.logTx("emit "+eventType, call.RunID, e.transact(context.Background(), func(tx store.Tx) error {
+			return e.appendEventTx(tx, &schema.Event{
 				Scope: call.Scope, TaskID: taskID, RunID: call.RunID,
 				Type: eventType, Data: eventData(data),
 			})
-			return nil
-		})
+		}))
 		// fan out now: live views (tool.output) must not wait for the next state commit
 		e.publishRunEvents(call.Scope, call.RunID)
 	}
@@ -274,20 +267,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	}
 	var r tool.Result
 	var err error
-	var st *State
-	if call.Name == interpName && !remoteCall {
-		// js_eval's persistent `state`
-		st = e.loadState(ctx, scope, taskID, call.RunID)
-		tc.State = st.scopedTo(interpName)
-	}
 	func() {
-		// the state writes of the wrappers and the tool commit with the
-		// call's result (saveCallResult)
-		defer func() {
-			if ws := st.takePending(); len(ws) > 0 {
-				callState.Store(callStateKey(call.CallID, attempt), ws)
-			}
-		}()
 		defer func() {
 			if p := recover(); p != nil {
 				res = errResult(fmt.Sprintf("tool %s panicked: %v", call.Name, p))
@@ -314,7 +294,6 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 		return res, status, nil
 	}
 	if kernel.IsInterrupt(err) {
-		callState.Delete(callStateKey(call.CallID, attempt))
 		return nil, "", err
 	}
 	if err != nil {
@@ -326,7 +305,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	if call.Note == noteEditedByReviewer && call.Name != askUserName { // an answer is not an edit
 		// the model proposed other arguments: say what actually ran
 		r.Content = append([]schema.Block{{Type: schema.BlockText,
-			Text: "[the reviewer edited the arguments before approving; this call ran with: " + truncStr(string(call.Input), 2000) + "]\n"}}, r.Content...)
+			Text: "[the reviewer edited the arguments before approving; this call ran with: " + clip.Bytes(string(call.Input), 2000) + "]\n"}}, r.Content...)
 	}
 	res = &r
 	if r.IsError {
@@ -338,16 +317,12 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 // saveCallResult persists a call outcome and emits tool.completed.
 // Oversized text blocks are offloaded to the blob store BEFORE the
 // transaction; their refs register inside it.
-func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int, res *tool.Result, status, note string) error {
+func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int, res *tool.Result, status string) error {
 	refs := e.offloadResult(context.Background(), res)
 	if res != nil && e.cfg.Blobs != nil {
 		// large media (a PDF read_file returned) leave the call record too;
 		// the tool_result message carries the ref and is restored on read
 		res.Content = e.offloadBlocks(context.Background(), res.Content)
-	}
-	var stateWrites []StateWrite
-	if v, ok := callState.LoadAndDelete(callStateKey(callID, attempt)); ok {
-		stateWrites = v.([]StateWrite)
 	}
 	// transactRetry is safe: blob refs register inside the rolled-back
 	// transaction (idempotent by content hash), SaveResult is idempotent
@@ -361,18 +336,18 @@ func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int
 			}
 		}
 		dup, err := tx.Calls().SaveResult(context.Background(), scope, callID,
-			attempt, res, status, note)
+			attempt, res, status, "")
 		if err != nil {
 			return err
 		}
 		if dup {
 			return nil // attempt already consumed (T08)
 		}
-		e.appendStateTx(tx, scope, taskID, runID, stateWrites)
 		// Fold tool-reported usage (e.g. a `task` child's accumulated
 		// usage) into the run so budgets cover the run tree. Concurrent
 		// sibling calls each fold — under READ COMMITTED a CAS loser
 		// simply re-reads the latest committed version and retries.
+
 		if res != nil && res.Usage != nil {
 			folded := false
 			for i := 0; i < 4 && !folded; i++ {
@@ -397,13 +372,12 @@ func (e *Engine) saveCallResult(scope, runID, taskID, callID string, attempt int
 					"folding usage: version keeps moving")
 			}
 		}
-		e.appendEventTx(tx, &schema.Event{
+		return e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: taskID, RunID: runID,
 			Type: schema.EventToolCompleted,
 			Data: eventData(toolData{CallID: callID, Attempt: attempt,
-				IsError: res != nil && res.IsError, Note: note}),
+				IsError: res != nil && res.IsError}),
 		})
-		return nil
 	})
 }
 
@@ -470,33 +444,10 @@ func (m mergedHooks) Post(ctx context.Context, toolName string, input json.RawMe
 	return out
 }
 
-// replaceText swaps every text block of a result for one block holding
-// text (placed where the first text block was); other blocks are kept.
-func replaceText(res *tool.Result, text string) {
-	var out []schema.Block
-	done := false
-	for _, b := range res.Content {
-		if b.Type != schema.BlockText {
-			out = append(out, b)
-			continue
-		}
-		if !done {
-			out = append(out, schema.Block{Type: schema.BlockText, Text: text})
-			done = true
-		}
-	}
-	if !done {
-		out = append(out, schema.Block{Type: schema.BlockText, Text: text})
-	}
-	res.Content = out
-}
-
-// proposeCallTx evaluates policy for one tool call, inserts its record,
-// emits tool.proposed, and registers an approval when the decision is
-// ask (emitting approval.requested). It is the shared policy→approval
-// half of the call pipeline: agent turns invoke it inside the model
-// decision transaction; graph tool nodes invoke it via dispatchCall.
-// The returned call carries its post-decision status.
+// proposeCallTx decides one graph tool-node call (gate, shared with agent
+// turns), inserts its record, emits tool.proposed and, when the decision
+// is ask, registers the approval (approval.requested). The returned call
+// carries its post-decision status.
 func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunRecord, callID, name string, input json.RawMessage, turn, idx int, hk hooks.PreOutcome) (store.CallRecord, bool, error) {
 	call := store.CallRecord{
 		Scope: run.Scope, RunID: run.ID, Turn: turn, Idx: idx,
@@ -504,102 +455,69 @@ func (e *Engine) proposeCallTx(ctx context.Context, tx store.Tx, run *store.RunR
 		Input: input, ArgsHash: hashJSON(input),
 		UpdatedAt: e.now(),
 	}
-	class := ""
+	reason := ""
 	if t, ok := e.toolFor(run.Definition, name); ok {
 		spec := t.Spec()
-		call.Effect = spec.Effect
-		call.Idempotent = spec.Idempotent
-		sandboxed := run.Definition.Sandbox != "" &&
-			run.Definition.Sandbox != sandbox.ModeNone
-		if spec.Classify != nil {
-			class = spec.Classify(input)
-		}
-		dec := policy.Evaluate(run.Definition.Policy, spec, input,
-			policy.Env{Sandboxed: sandboxed})
-		switch {
-		case dec == policy.DecisionDeny:
-			// policy deny keeps its own message
-		case hk.Decision == hooks.DecDeny:
-			// A hook deny wins over allow AND ask: an approval must not
-			// be able to run a call the user's hook blocked.
-			call.Status = store.CallDenied
-			call.Result = errResult("tool call blocked by hook: " +
-				strings.TrimRight(truncStr(hk.Reason, 1024), ".") +
-				". Do not retry it or work around the block; ask the user how to proceed.")
-			dec = ""
-		case hk.Decision == hooks.DecAsk:
-			dec = policy.DecisionAsk
-		}
-		if name == askUserName && call.Status != store.CallDenied {
-			// a question for the person: always waits for them (any mode);
-			// the answer arrives as the approved call's "answer" argument
-			if askAnswered(input) {
-				call.Status = store.CallDenied
-				call.Result = errResult("do not fill \"answer\" yourself — ask the question and wait for the user's answer")
-				dec = ""
-			} else {
-				dec = policy.DecisionAsk
-				class = "question"
-			}
-		}
-		switch dec {
+		call.Effect, call.Idempotent = spec.Effect, spec.Idempotent
+		v := gate(run.Definition, spec, name, input, hk)
+		switch v.Decision {
 		case policy.DecisionAllow:
 			call.Status = store.CallPrepared
 		case policy.DecisionAsk:
-			call.Status = store.CallAwaitingApproval
-		case policy.DecisionDeny:
-			call.Status = store.CallDenied
-			call.Result = errResult(denyMessageFor(run.Definition.Policy.Mode, class))
+			call.Status, reason = store.CallAwaitingApproval, v.Reason
+		default:
+			call.Status, call.Result = store.CallDenied, errResult(v.Deny)
 		}
 	} else {
 		call.Status = store.CallFailed
 		call.Result = errResult(fmt.Sprintf("unknown tool %q", name))
 	}
+	if call.Status == store.CallAwaitingApproval {
+		return call, true, e.requestApprovalTx(ctx, tx, *run, &call, reason)
+	}
 	if err := tx.Calls().Insert(ctx, &call); err != nil {
 		return call, false, err
 	}
-	e.appendEventTx(tx, &schema.Event{
-		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
-		Type: schema.EventToolProposed,
-		Data: eventData(toolData{CallID: call.CallID, Name: call.Name,
-			Idx: idx}),
-	})
-	if call.Status != store.CallAwaitingApproval {
-		return call, false, nil
+	return call, false, e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Type: schema.EventToolProposed,
+		Data: eventData(toolData{CallID: call.CallID, Name: call.Name, Idx: idx})})
+}
+
+// requestApprovalTx inserts a call awaiting approval with its pending
+// approval (expiring after the policy's TTL) and emits tool.proposed +
+// approval.requested — for agent turns (parkApprovalsTx) and graph tool
+// nodes (proposeCallTx) alike.
+func (e *Engine) requestApprovalTx(ctx context.Context, tx store.Tx, run store.RunRecord, call *store.CallRecord, reason string) error {
+	call.Status = store.CallAwaitingApproval
+	if err := tx.Calls().Insert(ctx, call); err != nil {
+		return err
 	}
 	ttl := run.Definition.Policy.ApprovalTTL
 	if ttl <= 0 {
 		ttl = policy.DefaultApprovalTTL
 	}
 	expires := e.now().Add(ttl)
-	if err := tx.Approvals().Create(ctx, &store.ApprovalRecord{
-		Scope: run.Scope, CallID: call.CallID, RunID: run.ID,
-		ArgsHash: call.ArgsHash, Decision: store.ApprovalPending,
-		Version: 1, ExpiresAt: &expires,
-	}); err != nil {
-		return call, false, err
+	if err := tx.Approvals().Create(ctx, &store.ApprovalRecord{Scope: run.Scope, CallID: call.CallID, RunID: run.ID,
+		ArgsHash: call.ArgsHash, Decision: store.ApprovalPending, Version: 1, ExpiresAt: &expires}); err != nil {
+		return err
 	}
-	e.appendEventTx(tx, &schema.Event{
-		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
-		Type: schema.EventApprovalRequested,
-		Data: eventData(approvalData{CallID: call.CallID, Name: call.Name,
-			Reason: func() string {
-				if class == "" && hk.Decision == hooks.DecAsk {
-					return "hook: " + truncStr(hk.Reason, 256)
-				}
-				return classReason(class)
-			}()}),
-	})
-	return call, true, nil
+	if err := e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Type: schema.EventToolProposed,
+		Data: eventData(toolData{CallID: call.CallID, Name: call.Name, Idx: call.Idx})}); err != nil {
+		return err
+	}
+	if err := e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Type: schema.EventApprovalRequested,
+		Data: eventData(approvalData{CallID: call.CallID, Name: call.Name, Reason: reason})}); err != nil {
+		return err
+
+		// dispatchCall drives a graph tool-node call through the pipeline —
+		// gate → approval → mark dispatching → execute → save. It is
+		// resumable: when step.CallID names an existing call it continues from
+		// the call's recorded status; on first dispatch the new call's id is
+		// linked onto the step inside the same transaction. The park return is
+		// a wait reason ("" when the call reached a settled status).
+	}
+	return nil
 }
 
-// dispatchCall drives a graph tool-node call through the shared
-// pipeline — policy → approval → mark dispatching → execute → save —
-// reusing the same proposeCallTx/executeOne path as agent turns. It is
-// resumable: when step.CallID names an existing call it continues from
-// the call's recorded status; on first dispatch the new call's id is
-// linked onto the step inside the same transaction. The park return is
-// a wait reason ("" when the call reached a settled status).
 func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *store.GraphStepRecord, name string, input json.RawMessage, turn int) (store.CallRecord, string, error) {
 	var hk hooks.PreOutcome
 	var traces []hooks.Trace
@@ -634,11 +552,15 @@ func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *st
 				if tr.Err != "" {
 					evType = schema.EventHookError
 				}
-				e.appendEventTx(tx, &schema.Event{
+				if err := e.appendEventTx(tx, &schema.Event{
 					Scope: scope, TaskID: run.TaskID, RunID: runID,
-					Type: evType, Data: eventData(tr)})
+					Type: evType, Data: eventData(tr)}); err != nil {
+
+					// a retried attempt is a new call: idx keeps (turn, idx) unique
+					return err
+				}
 			}
-			// a retried attempt is a new call: idx keeps (turn, idx) unique
+
 			c, ask, err := e.proposeCallTx(ctx, tx, &run, callID, name, input, turn, graphAttempt(ctx)-1, hk)
 			if err != nil {
 				return err
@@ -649,8 +571,10 @@ func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *st
 				return err
 			}
 			if ask {
-				e.setStatusTx(tx, &run, store.RunWaiting, store.WaitApproval,
-					"graph tool call awaits approval")
+				if err := e.setStatusTx(tx, &run, store.RunWaiting, store.WaitApproval,
+					"graph tool call awaits approval"); err != nil {
+					return err
+				}
 				run.UpdatedAt = e.now()
 				if err := tx.Runs().Update(ctx, &run, run.Version); err != nil {
 					return err
@@ -695,45 +619,6 @@ func (e *Engine) dispatchCall(ctx context.Context, scope, runID string, step *st
 		return call, store.WaitReconcile, nil
 	}
 	return call, "", nil
-}
-
-// denyMessage is the tool result of a policy denial.
-func denyMessage(m policy.Mode) string {
-	if m == policy.ModePlan {
-		return "tool call denied by policy: plan mode is read-only; do not retry it, write the plan instead"
-	}
-	return "tool call denied by policy"
-}
-
-// classReason names a policy class in approval events (empty when none).
-func classReason(class string) string {
-	if class == "new_domain" {
-		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain. Do not retry it or work around it."
-	}
-	if class == "query" {
-		return "web search needs the user's approval. Do not retry it or work around it."
-	}
-	if class == "git_discard" {
-		return "discards uncommitted changes"
-	}
-	if class == "question" {
-		return "question for the user: approve with an \"answer\" argument"
-	}
-	return ""
-}
-
-// denyMessageFor gives the deny result for a classified call.
-func denyMessageFor(m policy.Mode, class string) string {
-	if class == "new_domain" {
-		return "web access to a new domain needs the user's approval; ask the user or use an allowed domain. Do not retry it or work around it."
-	}
-	if class == "query" {
-		return "web search needs the user's approval. Do not retry it or work around it."
-	}
-	if class == "git_discard" {
-		return "tool call denied by policy: this command would discard uncommitted changes (git checkout/restore/reset --hard/clean/stash drop). Uncommitted changes may be the user's work. Do not retry it: undo your own edits with edit_file, use git switch to change branches, or ask the user."
-	}
-	return denyMessage(m)
 }
 
 func fileMutationPath(toolName string, input json.RawMessage) string {

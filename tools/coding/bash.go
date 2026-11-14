@@ -14,7 +14,7 @@ import (
 
 // --- bash ---------------------------------------------------------------------
 
-type bashTool struct{}
+type bashTool struct{ cfg ShellConfig }
 
 type bashArgs struct {
 	Command         string `json:"command"`
@@ -51,7 +51,7 @@ const (
 	bashMaxTimeout     = 600 * time.Second
 )
 
-func (bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	var a bashArgs
 	if err := json.Unmarshal(c.Input, &a); err != nil {
 		return errf("bad input: %v", err), nil
@@ -82,12 +82,19 @@ func (bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 		return text(fmt.Sprintf("started background process %s (pid %d); "+
 			"use bash_output to read output and kill_process to stop it", id, pid)), nil
 	}
+	def, maxT := b.cfg.DefaultTimeout, b.cfg.MaxTimeout
+	if def <= 0 {
+		def = bashDefaultTimeout
+	}
+	if maxT <= 0 {
+		maxT = max(bashMaxTimeout, def)
+	}
 	timeout := time.Duration(a.Timeout) * time.Second
 	if timeout <= 0 {
-		timeout = bashDefaultTimeout
+		timeout = def
 	}
-	if timeout > bashMaxTimeout {
-		timeout = bashMaxTimeout
+	if timeout > maxT {
+		timeout = maxT
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

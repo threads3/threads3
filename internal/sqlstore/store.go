@@ -415,10 +415,17 @@ func jmust(v any) string {
 	return string(b)
 }
 
-func junmarshal(s string, v any) {
-	if s != "" {
-		json.Unmarshal([]byte(s), v)
+// junmarshal decodes a stored JSON column; "" is the zero value. A
+// column that does not decode is corruption and is returned, never
+// silently zeroed.
+func junmarshal(s string, v any) error {
+	if s == "" {
+		return nil
 	}
+	if err := json.Unmarshal([]byte(s), v); err != nil {
+		return fmt.Errorf("stored %T does not decode: %w", v, err)
+	}
+	return nil
 }
 
 func inList(ss []string) string {
@@ -645,9 +652,10 @@ func (t graphTx) GetCheckpoint(ctx context.Context, scope, runID string) (store.
 		return r, mapErr(err, "graph checkpoint")
 	}
 	r.Scope, r.RunID, r.UpdatedAt = scope, runID, ptime(updated)
-	_ = json.Unmarshal([]byte(frontier), &r.Frontier)
-	_ = json.Unmarshal([]byte(state), &r.State)
-	_ = json.Unmarshal([]byte(visits), &r.Visits)
+	if err := errors.Join(json.Unmarshal([]byte(frontier), &r.Frontier),
+		json.Unmarshal([]byte(state), &r.State), json.Unmarshal([]byte(visits), &r.Visits)); err != nil {
+		return r, fmt.Errorf("graph checkpoint %s/%s: %w", scope, runID, err)
+	}
 	return r, nil
 }
 

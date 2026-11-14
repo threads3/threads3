@@ -18,11 +18,7 @@ func (seatbelt) Available() bool {
 }
 
 func (seatbelt) Wrap(ctx context.Context, s Spec, argv []string) (*exec.Cmd, error) {
-	profile, err := seatbeltProfile(s)
-	if err != nil {
-		return nil, err
-	}
-	args := append([]string{"-p", profile, "--"}, argv...)
+	args := append([]string{"-p", seatbeltProfile(s), "--"}, argv...)
 	return exec.CommandContext(ctx, "/usr/bin/sandbox-exec", args...), nil
 }
 
@@ -42,7 +38,7 @@ func resolve(p string) string {
 // seatbeltProfile builds the SBPL profile: allow default, deny writes,
 // re-allow workspace/scratch/device paths, deny DenyWrite, and gate the
 // network. Later rules win over earlier ones.
-func seatbeltProfile(s Spec) (string, error) {
+func seatbeltProfile(s Spec) string {
 	var b strings.Builder
 	b.WriteString("(version 1)\n(allow default)\n")
 	// Signal isolation: processes inside the sandbox may only signal each
@@ -111,7 +107,7 @@ func seatbeltProfile(s Spec) (string, error) {
 			`(allow network-inbound (local ip "localhost:*"))` + "\n" +
 			`(allow network-outbound (remote ip "localhost:*"))` + "\n")
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // restrictedSystemRoots are the system locations a process needs to read in

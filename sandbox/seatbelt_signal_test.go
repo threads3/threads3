@@ -21,10 +21,7 @@ func TestSeatbeltSignalIsolation(t *testing.T) {
 	}
 	defer func() { _ = victim.Process.Kill(); _ = victim.Wait() }()
 	pid := victim.Process.Pid
-	prof, err := seatbeltProfile(Spec{Mode: ModeWorkspaceWrite, Workspace: t.TempDir()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	prof := seatbeltProfile(Spec{Mode: ModeWorkspaceWrite, Workspace: t.TempDir()})
 	// foreign pid: denied — the sleep stays alive
 	_, _ = exec.Command("sandbox-exec", "-p", prof, "/bin/bash", "-c",
 		fmt.Sprintf("kill %d", pid)).CombinedOutput()

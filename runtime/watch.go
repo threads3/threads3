@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 )
@@ -251,7 +252,7 @@ func (e *Engine) pendingOfRun(ctx context.Context, tx store.Tx, scope, runID str
 			pa.Input = c.Input
 			if t, ok2 := e.tools.Get(c.Name); ok2 {
 				if sp := t.Spec(); sp.Classify != nil {
-					pa.Reason = classReason(sp.Classify(c.Input))
+					pa.Reason = prebuilt.ClassReason(sp.Classify(c.Input))
 				}
 			}
 		}

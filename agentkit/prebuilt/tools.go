@@ -327,6 +327,9 @@ type BudgetConfig struct {
 	MaxInputTokens  int           // summed over the run's replies (input + cache)
 	MaxOutputTokens int           // output + reasoning
 	MaxDuration     time.Duration // wall time since the user input
+	// WrapUp replaces the wrap-up instruction sent once a budget is
+	// exhausted ("" = the built-in one).
+	WrapUp string
 }
 
 const wrapUpPrompt = "[budget] The budget for this task is exhausted. Do not call tools. Reply with a short summary: what was done, what remains, and how to continue."
@@ -367,8 +370,12 @@ func Budget(cfg BudgetConfig) agentkit.Middleware {
 		agentkit.EmitNote(ctx, agentkit.Note{Middleware: "budget", Hook: "wrap_model_call", Note: "budget exhausted: " + why + "; wrap-up turn"})
 		cp := *r
 		cp.Tools, cp.ToolChoice = nil, "none"
+		wrap := cfg.WrapUp
+		if wrap == "" {
+			wrap = wrapUpPrompt
+		}
 		cp.Messages = append(slices.Clone(r.Messages), schema.Message{ID: "budget-wrapup", Role: schema.RoleUser,
-			Content: []schema.Block{{Type: schema.BlockText, Text: wrapUpPrompt}}})
+			Content: []schema.Block{{Type: schema.BlockText, Text: wrap}}})
 		resp, err := next(ctx, &cp)
 		if err != nil || resp == nil {
 			return resp, err

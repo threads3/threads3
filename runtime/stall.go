@@ -16,7 +16,10 @@ import (
 // markRepeatedToolResults appends a note to any tool_result block whose
 // concatenated text is >= 64 bytes and byte-identical to an earlier
 // tool_result's text. The note goes on the LATER occurrence.
-func markRepeatedToolResults(msgs []schema.Message) {
+func markRepeatedToolResults(msgs []schema.Message, note string) {
+	if note == "" {
+		return
+	}
 	seen := map[string]bool{}
 	for i := range msgs {
 		if msgs[i].Role != schema.RoleUser {
@@ -34,7 +37,7 @@ func markRepeatedToolResults(msgs []schema.Message) {
 					copyBlocks = append([]schema.Block(nil), msgs[i].Content...)
 				}
 				copyBlocks[j].Content = append(append([]schema.Block(nil), b.Content...),
-					schema.Block{Type: schema.BlockText, Text: "[threads3] This result is identical to an earlier tool result in this conversation; nothing has changed. If you are going in circles, stop and report what you found and what is blocking you."})
+					schema.Block{Type: schema.BlockText, Text: note})
 				changed = true
 			}
 			if len(text) >= 64 {
@@ -50,8 +53,8 @@ func markRepeatedToolResults(msgs []schema.Message) {
 // appendBudgetNudge appends the turn-budget reminder to the final
 // message when the run is inside its last turns. remaining counts this
 // turn, matching budgetReason's `run.Turn >= MaxTurns` cutoff.
-func appendBudgetNudge(msgs []schema.Message, maxTurns, turn int) {
-	if maxTurns <= 0 || len(msgs) == 0 {
+func appendBudgetNudge(msgs []schema.Message, maxTurns, turn int, note string) {
+	if maxTurns <= 0 || len(msgs) == 0 || note == "" {
 		return
 	}
 	remaining := maxTurns - turn
@@ -60,8 +63,7 @@ func appendBudgetNudge(msgs []schema.Message, maxTurns, turn int) {
 	}
 	msgs[len(msgs)-1].Content = append(
 		append([]schema.Block(nil), msgs[len(msgs)-1].Content...),
-		schema.Block{Type: schema.BlockText, Text: fmt.Sprintf(
-			"[threads3] Turn budget: %d of %d turns left. If you cannot finish within them, stop calling tools and report what you did, what you found and what is blocking you.", remaining, maxTurns)})
+		schema.Block{Type: schema.BlockText, Text: fmt.Sprintf(note, remaining, maxTurns)})
 }
 
 // toolResultText concatenates a tool_result's text blocks.

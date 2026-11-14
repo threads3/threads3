@@ -2,11 +2,13 @@ package agentkit_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/kernel/kvstore"
 	"github.com/threads3/framework/tool"
 )
@@ -80,5 +82,36 @@ func TestWrapModelCallJumpsToEnd(t *testing.T) {
 	a, _ := agentkit.New(m, agentkit.WithTools(never), agentkit.WithMiddleware(stop))
 	if _, err := a.Invoke(ctx, "", agentkit.Prompt("hi")); err != nil || toolRuns != 0 || len(m.Requests()) != 1 {
 		t.Fatalf("err=%v toolRuns=%d calls=%d", err, toolRuns, len(m.Requests()))
+	}
+}
+
+// A runtime prompt provider builds its section from the invocation's
+// context and store; Restrict and placement wrappers keep it.
+func TestDynamicPromptForSeesRuntime(t *testing.T) {
+	st := kvstore.NewMemory(nil)
+	if err := st.Put(ctx, []string{"alice"}, "lang", map[string]any{"value": "French"}); err != nil {
+		t.Fatal(err)
+	}
+	prompt := agentkit.DynamicPromptFor("locale", func(ctx context.Context, _ kernel.State, rt *agentkit.Runtime) string {
+		u, _ := rt.Context.(userCtx)
+		it, err := rt.Store.Get(ctx, []string{u.ID}, "lang")
+		var v struct{ Value string }
+		if err != nil || json.Unmarshal(it.Value, &v) != nil {
+			return "user " + u.ID
+		}
+		return fmt.Sprintf("user %s speaks %s", u.ID, v.Value)
+	})
+	for _, mw := range []agentkit.Middleware{prompt, agentkit.Restrict(nil, prompt), agentkit.WithPlacement(prompt, agentkit.Placement{Phase: agentkit.PhaseObserve})} {
+		m := fake.New(fake.Config{Steps: []fake.Step{text("bonjour")}})
+		a, err := agentkit.New(m, agentkit.WithStore(st), agentkit.WithMiddleware(mw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Invoke(ctx, "", agentkit.Prompt("hi"), agentkit.WithContext(userCtx{ID: "alice"})); err != nil {
+			t.Fatal(err)
+		}
+		if sys := m.Requests()[0].System; sys != "user alice speaks French" {
+			t.Fatalf("%T: system = %q", mw, sys)
+		}
 	}
 }

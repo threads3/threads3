@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/threads3/framework/agent"
@@ -278,6 +279,12 @@ type KernelRecord struct {
 	Data   json.RawMessage
 }
 
+// KernelThreadRecords is an optional KernelTx capability: every record of
+// a thread by checkpoint id (per task in insertion order) in one query.
+type KernelThreadRecords interface {
+	ThreadRecords(ctx context.Context, scope, threadID string) (map[string][]KernelRecord, error)
+}
+
 // KernelTx persists kernel threads next to the domain tables, so a node
 // can commit its outcome together with domain writes in one transaction.
 type KernelTx interface {
@@ -322,6 +329,12 @@ type KernelTx interface {
 	// KVList returns the items whose namespace is prefix or below it
 	// (prefix "" = all of scope), narrowed by q in the database.
 	KVList(ctx context.Context, scope, prefix string, q KVListQuery) ([]KVRecord, error)
+	// KVTouch moves an item's expiry (TTL refresh on read); absent items
+	// are not an error.
+	KVTouch(ctx context.Context, scope, namespace, key string, expires time.Time) error
+	// KVSweep deletes the items of scope that expired before now and
+	// reports how many.
+	KVSweep(ctx context.Context, scope string, now time.Time) (int64, error)
 }
 
 // KVListQuery narrows KVList: only items whose lower-cased index text
@@ -330,22 +343,48 @@ type KernelTx interface {
 // order); NoVectors leaves Vector empty. Near (with Limit) asks for the
 // Limit items whose embedding is closest (cosine) to it — honored by
 // stores with vector search (PostgreSQL + pgvector), ignored by others
-// (which then return every candidate; callers rank in process).
+// (which then return every candidate; callers rank in process). Filter
+// keeps items whose top-level value fields equal the given JSON values
+// (scalars exactly; objects and arrays may return a superset — callers
+// re-check). AliveAt (non-zero) drops items expired at that time.
 type KVListQuery struct {
 	Words         []string
 	Limit, Offset int
 	NoVectors     bool
 	Near          []float32
+	Filter        map[string]json.RawMessage
+	AliveAt       time.Time
+}
+
+// KVFilterExact reports whether every filter value is a scalar the
+// database compares exactly (so it may page a filtered listing).
+func KVFilterExact(filter map[string]json.RawMessage) bool {
+	for k, raw := range filter {
+		var v any
+		if strings.ContainsAny(k, `"\`) || json.Unmarshal(raw, &v) != nil {
+			return false
+		}
+		switch v.(type) {
+		case nil, bool, string, float64:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // KVRecord is one long-term store item: Namespace is the labels joined
-// by "/", Vector the embedding as a JSON array (or empty).
+// by "/", Vector the embedding as a JSON array (or empty). ExpiresAt
+// (zero = never) and TTL (the lifetime a refresh grants again) are set
+// for items stored with a TTL.
 type KVRecord struct {
 	Scope, Namespace, Key string
 	Value                 json.RawMessage
 	IndexText             string
 	Vector                json.RawMessage
 	CreatedAt, UpdatedAt  time.Time
+	ExpiresAt             time.Time
+	TTL                   time.Duration
 }
 
 // Savepointer is an optional Tx capability for nested savepoints: fn
@@ -728,7 +767,7 @@ type GraphStepRecord struct {
 	Input      json.RawMessage `json:"input"`
 	Output     json.RawMessage `json:"output"`
 	// State is the graph state after the step committed (time travel,
-	// design 21 T1); nil when not recorded (older runs, oversized states).
+	// design 21 T1); nil when not recorded (oversized states).
 	State      json.RawMessage `json:"state,omitempty"`
 	Error      string          `json:"error"`
 	StartedAt  time.Time       `json:"started_at"`

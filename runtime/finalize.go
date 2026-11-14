@@ -54,7 +54,9 @@ func (e *Engine) applyFinalizeEffects(fx *finalizeEffects) {
 // marks the run's running process leases killed — the OS-level reap and
 // child cancelWork happen post-commit via fx.
 func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunRecord, outcome, result string, errInfo *store.ErrorInfo, fx *finalizeEffects) error {
-	e.setStatusTx(tx, run, store.RunDraining, "", "")
+	if err := e.setStatusTx(tx, run, store.RunDraining, "", ""); err != nil {
+		return err
+	}
 	run.CancelRequested = false
 	run.Status = outcome
 	run.Result = result
@@ -62,14 +64,18 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 	fin := e.now()
 	run.FinishedAt = &fin
 	run.UpdatedAt = fin
-	e.appendEventTx(tx, &schema.Event{
+	if err := e.appendEventTx(tx, &schema.Event{
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventRunStateChanged,
 		Data: eventData(stateChangedData{From: store.RunDraining, To: outcome}),
-	})
+	}); err !=
 
-	// Commit the terminal status first: the partial unique index on active
-	// runs must see this run as finished before claiming the next input.
+		// Commit the terminal status first: the partial unique index on active
+		// runs must see this run as finished before claiming the next input.
+		nil {
+		return err
+	}
+
 	if err := tx.Runs().Update(ctx, run, run.Version); err != nil {
 		return err
 	}
@@ -172,20 +178,22 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 	if fx != nil {
 		fx.wake = true
 	}
-
-	e.appendEventTx(tx, &schema.Event{
+	if err := e.appendEventTx(tx, &schema.Event{
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventRunFinished,
 		Data: eventData(runFinishedData{Status: outcome, Result: result,
 			Output: run.Output,
 			Error:  errInfo, Usage: run.Usage, Cleanup: cleanup}),
-	})
+	}); err != nil {
+		return err
+
+		// closeGraphStepsTx marks every step of a finished graph run that is still
+		// running or waiting (top level and nested) as cancelled and emits the same
+		// per-step event a completed step does, so watchers update.
+	}
 	return nil
 }
 
-// closeGraphStepsTx marks every step of a finished graph run that is still
-// running or waiting (top level and nested) as cancelled and emits the same
-// per-step event a completed step does, so watchers update.
 func (e *Engine) closeGraphStepsTx(ctx context.Context, tx store.Tx, run store.RunRecord, outcome string) error {
 	steps, err := tx.Graph().ListSteps(ctx, run.Scope, run.ID)
 	if err != nil {
@@ -207,9 +215,11 @@ func (e *Engine) closeGraphStepsTx(ctx context.Context, tx store.Tx, run store.R
 		if err := tx.Graph().UpdateStep(ctx, &st); err != nil {
 			return err
 		}
-		e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
+		if err := e.graphEventTx(tx, run, schema.EventGraphNodeCompleted, graphNodeData{
 			Node: st.Node, StepKey: st.StepKey, Branch: st.Branch,
-			Status: store.GraphStepCancelled, Error: reason})
+			Status: store.GraphStepCancelled, Error: reason}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

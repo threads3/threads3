@@ -1,6 +1,7 @@
 package deep
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -63,7 +65,7 @@ func (in *interpreter) SystemPrompt(kernel.State) string {
 		p += " Callable tools (await them, they take one argument object and return text): " + strings.Join(names, ", ") + "."
 	}
 	if in.subs != nil {
-		p += " `await task({description, subagent_type})` runs a sub-agent and returns its report (one at a time)."
+		p += " `await task({description, subagentType, responseSchema?})` runs a sub-agent and returns its report (with responseSchema: the parsed object). task() calls started together run in parallel: `await Promise.all(items.map((x) => task({...})))` fans work out."
 	}
 	return p
 }
@@ -95,32 +97,24 @@ func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (tool
 	var tasks atomic.Int32
 	res, err := interp.Eval(ctx, interp.Config{MemoryMB: in.cfg.MemoryMB, Timeout: in.cfg.Timeout, MaxWall: in.cfg.MaxWall, MaxCalls: in.cfg.MaxCalls,
 		Tools: specs, State: saved,
-		Funcs: map[string]jsrt.Func{"__deep_task": {Async: true, Fn: func(ctx context.Context, args []string) (string, error) {
+		Funcs: map[string]jsrt.Func{"__deep_tasks": {Async: true, Fn: func(ctx context.Context, args []string) (string, error) {
 			if in.subs == nil || len(args) < 1 {
 				return "", errors.New("task() is not available")
 			}
-			var a taskIn
-			if err := json.Unmarshal([]byte(args[0]), &a); err != nil || a.Description == "" {
-				return "", errors.New("task() needs {description, subagent_type}")
+			var batch []interpTaskIn
+			if err := json.Unmarshal([]byte(args[0]), &batch); err != nil {
+				return "", errors.New("task() needs {description, subagentType}")
 			}
-			if a.SubagentType == "" {
-				a.SubagentType = GeneralPurpose
+			// call ids in call order (deterministic: a re-run continues the
+			// same child threads), then the batch runs concurrently
+			calls := make([]tool.Call, len(batch))
+			for i := range batch {
+				calls[i] = c
+				calls[i].CallID = fmt.Sprintf("%s-t%d", c.CallID, tasks.Add(1))
 			}
-			// each task() call has its own child thread, continued on a re-run
-			sub := c
-			sub.CallID = fmt.Sprintf("%s-t%d", c.CallID, tasks.Add(1))
-			r, err := in.subs.run(ctx, sub, a)
-			switch {
-			case kernel.IsInterrupt(err):
-				return "", jsrt.Stop(err) // the sub-agent waits for a person: the eval call pauses
-			case err != nil:
-				return "", fmt.Errorf("task: %v", err)
-			case r.IsError:
-				return "", fmt.Errorf("task: %s", schema.Text(r.Content))
-			}
-			return schema.Text(r.Content), nil
+			return in.runTasks(ctx, calls, batch)
 		}}},
-		Prelude: "globalThis.task = (a) => __deep_task(JSON.stringify(typeof a === 'string' ? {description: a} : a));\n",
+		Prelude: taskPrelude,
 	}, code)
 	if err != nil {
 		return tool.Result{}, err
@@ -147,4 +141,95 @@ func newInterpreter(cfg InterpreterConfig, agentTools []tool.Tool, approval func
 		in.tools[sp.Name] = t
 	}
 	return in
+}
+
+// taskPrelude defines task(): calls made before the script next awaits
+// are queued and flushed as one batch (a microtask), so
+// Promise.all(items.map(task)) runs the sub-agents concurrently while a
+// plain `await task(...)` is a batch of one.
+const taskPrelude = `(() => {
+  let queue = [];
+  const flush = async () => {
+    const batch = queue; queue = [];
+    let out;
+    try {
+      out = JSON.parse(await __deep_tasks(JSON.stringify(batch.map((b) => b.spec))));
+    } catch (e) {
+      batch.forEach((b) => b.reject(e));
+      return;
+    }
+    out.forEach((r, i) => {
+      if (r.error !== undefined) batch[i].reject(new Error(r.error));
+      else batch[i].resolve(r.json ? JSON.parse(r.value) : r.value);
+    });
+  };
+  globalThis.task = (a) => new Promise((resolve, reject) => {
+    if (queue.length === 0) Promise.resolve().then(flush);
+    queue.push({spec: typeof a === 'string' ? {description: a} : a, resolve, reject});
+  });
+})();
+`
+
+// interpTaskIn is task()'s argument: Deep Agents' camelCase names, the
+// task tool's snake_case ones accepted too.
+type interpTaskIn struct {
+	Description     string          `json:"description"`
+	SubagentType    string          `json:"subagentType"`
+	SubagentTypeAlt string          `json:"subagent_type"`
+	ResponseSchema  json.RawMessage `json:"responseSchema"`
+	ResponseAlt     json.RawMessage `json:"response_schema"`
+}
+
+// maxParallelTasks bounds the sub-agents one batch runs at once.
+const maxParallelTasks = 4
+
+type taskOutcome struct {
+	Value string `json:"value,omitempty"`
+	JSON  bool   `json:"json,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// runTasks runs a task() batch, at most maxParallelTasks at a time. A
+// sub-agent waiting for a person pauses the eval call (the first such
+// pause, in call order; the others ask again on the re-run, where the
+// finished ones answer from their threads).
+func (in *interpreter) runTasks(ctx context.Context, calls []tool.Call, batch []interpTaskIn) (string, error) {
+	out := make([]taskOutcome, len(batch))
+	pauses := make([]error, len(batch))
+	sem := make(chan struct{}, maxParallelTasks)
+	var wg sync.WaitGroup
+	for i, b := range batch {
+		ti := taskIn{Description: b.Description, SubagentType: cmp.Or(b.SubagentType, b.SubagentTypeAlt, GeneralPurpose),
+			ResponseSchema: b.ResponseSchema}
+		if len(ti.ResponseSchema) == 0 {
+			ti.ResponseSchema = b.ResponseAlt
+		}
+		if ti.Description == "" {
+			out[i].Error = "task() needs {description, subagentType}"
+			continue
+		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			r, err := in.subs.run(ctx, calls[i], ti)
+			switch {
+			case kernel.IsInterrupt(err):
+				pauses[i] = err
+			case err != nil:
+				out[i].Error = "task: " + err.Error()
+			case r.IsError:
+				out[i].Error = "task: " + schema.Text(r.Content)
+			default:
+				out[i] = taskOutcome{Value: schema.Text(r.Content), JSON: len(ti.ResponseSchema) > 0}
+			}
+		})
+	}
+	wg.Wait()
+	for _, p := range pauses {
+		if p != nil {
+			return "", jsrt.Stop(p) // a sub-agent waits for a person: the eval call pauses
+		}
+	}
+	raw, err := json.Marshal(out)
+	return string(raw), err
 }

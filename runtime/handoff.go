@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/i18n"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -20,10 +21,14 @@ const (
 	handoffName = "handoff"
 	// EventRunHandoff records a handoff on both runs {from, to, agent, run_id}.
 	EventRunHandoff = "run.handoff"
-	// handoffPrefix starts the result of a run that handed off.
-	handoffPrefix = "已交接给 "
-	// maxHandoffs bounds consecutive handoffs (one user input).
-	maxHandoffs = 5
+	// handoffPrefix starts the result of a run that handed off (English;
+	// localized with package i18n, see isHandoffResult).
+	handoffPrefix = "Handed off to "
+	// legacyHandoffPrefix is the prefix runs stored before localization.
+	legacyHandoffPrefix = "已交接给 "
+	// defaultMaxHandoffs bounds consecutive handoffs (one user input)
+	// unless Config.MaxHandoffs says otherwise.
+	defaultMaxHandoffs = 5
 )
 
 type handoffArgs struct {
@@ -51,7 +56,11 @@ func (e *Engine) handoffTool() tool.Tool {
 		if _, err := e.handoffTarget(c.Scope, def, a.Agent); err != nil {
 			return tool.TextResult(err.Error(), true), nil
 		}
-		if n := e.consecutiveHandoffs(c.Scope, c.RunID); n >= maxHandoffs {
+		limit := e.cfg.MaxHandoffs
+		if limit <= 0 {
+			limit = defaultMaxHandoffs
+		}
+		if n := e.consecutiveHandoffs(c.Scope, c.RunID); n >= limit {
 			return tool.TextResult(fmt.Sprintf("too many consecutive handoffs (%d): answer the user yourself", n), true), nil
 		}
 		return tool.TextResult("handing off to "+a.Agent+"; end your turn now", false), nil
@@ -93,7 +102,7 @@ func (e *Engine) consecutiveHandoffs(scope, runID string) int {
 			if runs[i].ID == runID {
 				continue
 			}
-			if !strings.HasPrefix(runs[i].Result, handoffPrefix) {
+			if !isHandoffResult(runs[i].Result) {
 				break
 			}
 			n++
@@ -103,6 +112,12 @@ func (e *Engine) consecutiveHandoffs(scope, runID string) int {
 	return n
 }
 
+// isHandoffResult reports whether a run result says the run handed off
+// (in English, the current language or the pre-localization prefix).
+func isHandoffResult(r string) bool {
+	return strings.HasPrefix(r, handoffPrefix) || strings.HasPrefix(r, i18n.T(handoffPrefix)) || strings.HasPrefix(r, legacyHandoffPrefix)
+}
+
 // handoffTx finalizes run as handed off and creates the target agent's
 // run on the same task (it continues the conversation).
 func (e *Engine) handoffTx(ctx context.Context, tx store.Tx, run *store.RunRecord, h handoffArgs, fx *finalizeEffects) error {
@@ -110,21 +125,24 @@ func (e *Engine) handoffTx(ctx context.Context, tx store.Tx, run *store.RunRecor
 	if err != nil {
 		return e.finalizeTx(ctx, tx, run, store.RunFailed, "", errInfo(schema.CodeInvalidInput, err.Error()), fx)
 	}
-	if err := e.finalizeTx(ctx, tx, run, store.RunSucceeded, handoffPrefix+h.Agent, nil, fx); err != nil {
+	if err := e.finalizeTx(ctx, tx, run, store.RunSucceeded, i18n.T(handoffPrefix)+h.Agent, nil, fx); err != nil {
 		return err
 	}
 	note := strings.TrimSpace(h.Message)
-	text := fmt.Sprintf("[对话由 %s 交接给你]", run.Definition.Name)
+	text := i18n.Sprintf("[%s handed this conversation over to you]", run.Definition.Name)
 	if note != "" {
 		text += "\n" + note
 	}
-	next, err := e.createRunTx(ctx, tx, run.Scope, run.TaskID, target, TextInput(text), "", "", nil)
+	in := []schema.Block{{Type: schema.BlockText, Source: schema.SourceHandoff, Text: text}}
+	next, err := e.createRunTx(ctx, tx, run.Scope, run.TaskID, target, in, "", "", nil)
 	if err != nil {
 		return err
 	}
 	data := eventData(map[string]string{"from": run.ID, "to": next.ID, "agent": h.Agent})
 	for _, id := range []string{run.ID, next.ID} {
-		e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: id, Type: EventRunHandoff, Data: data})
+		if err := e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: id, Type: EventRunHandoff, Data: data}); err != nil {
+			return err
+		}
 	}
 	return nil
 }

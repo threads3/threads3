@@ -73,6 +73,25 @@ type ToolProvider interface{ Tools() []tool.Tool }
 // PromptProvider appends a section to the system prompt per model call.
 type PromptProvider interface{ SystemPrompt(s kernel.State) string }
 
+// RuntimePromptProvider is PromptProvider with the call's context and
+// Runtime (LangChain's @dynamic_prompt: per-invocation context such as the
+// user, tenant or locale, and the long-term Store). A middleware having
+// both uses this one.
+type RuntimePromptProvider interface {
+	SystemPromptFor(ctx context.Context, s kernel.State, rt *Runtime) string
+}
+
+// promptOf is mw's prompt section function (nil = none).
+func promptOf(mw Middleware) func(context.Context, kernel.State, *Runtime) string {
+	if p, ok := mw.(RuntimePromptProvider); ok {
+		return p.SystemPromptFor
+	}
+	if p, ok := mw.(PromptProvider); ok {
+		return func(_ context.Context, s kernel.State, _ *Runtime) string { return p.SystemPrompt(s) }
+	}
+	return nil
+}
+
 // ChannelProvider declares state channels the middleware reads and writes.
 type ChannelProvider interface{ Channels() []kernel.ChannelDef }
 
@@ -184,7 +203,22 @@ type (
 		name string
 		fn   func(kernel.State) string
 	}
+	runtimePromptFunc struct {
+		name string
+		fn   func(context.Context, kernel.State, *Runtime) string
+	}
 )
+
+func (m runtimePromptFunc) Name() string { return m.name }
+func (m runtimePromptFunc) SystemPromptFor(ctx context.Context, s kernel.State, rt *Runtime) string {
+	return m.fn(ctx, s, rt)
+}
+
+// DynamicPromptFor appends fn's text to the system prompt per model call;
+// fn gets the call's context and Runtime (Context, Store, Thread).
+func DynamicPromptFor(name string, fn func(ctx context.Context, s kernel.State, rt *Runtime) string) Middleware {
+	return runtimePromptFunc{name, fn}
+}
 
 func (m beforeAgentFunc) Name() string { return m.name }
 func (m beforeModelFunc) Name() string { return m.name }

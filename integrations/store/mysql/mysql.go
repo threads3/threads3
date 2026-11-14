@@ -33,9 +33,8 @@ import (
 	"github.com/threads3/framework/store"
 )
 
-// SchemaVersion is the current store schema version (equivalent to the
-// SQLite adapter's v12 / Postgres v10).
-const SchemaVersion = 7
+// SchemaVersion is the current store schema version.
+const SchemaVersion = 2
 
 const tableOpts = ` ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin`
 
@@ -246,12 +245,13 @@ var schemaDDL = append([]string{
     error TEXT NOT NULL DEFAULT (''),
     started_at VARCHAR(40) NOT NULL,
     finished_at VARCHAR(40),
+    state_json LONGTEXT,
     PRIMARY KEY (scope, run_id, step_key),
     UNIQUE KEY graph_steps_seq (scope, run_id, seq)
 )` + tableOpts,
-}, slices.Concat(kernelsql.DDL(id, "LONGTEXT", tableOpts), // v5: kernel threads
-	kernelsql.LeaseDDL(id, tableOpts),              // v6: kernel thread leases
-	kernelsql.KVDDL(id, "LONGTEXT", tableOpts))...) // v7: kernel long-term store
+}, slices.Concat(kernelsql.DDL(id, "LONGTEXT", tableOpts),
+	kernelsql.LeaseDDL(id, tableOpts),
+	kernelsql.KVDDL(id, "LONGTEXT", tableOpts))...)
 
 // Store is a MySQL-backed store.Store.
 type Store struct {
@@ -320,35 +320,18 @@ func (s *Store) migrate(ctx context.Context) error {
 	default:
 		return err
 	}
-	for _, stmt := range schemaDDL {
-		if _, err := s.Writer().ExecContext(ctx, stmt); err != nil {
-			return fmt.Errorf("mysql schema: %w", err)
-		}
+	stmts := kernelsql.KVTTLDDL() // v2
+	if version == 0 {
+		stmts = append(slices.Clone(schemaDDL), stmts...)
 	}
-	// columns added after v1 (the CREATE TABLE statements above already
-	// carry them; existing tables get them here)
-	for _, c := range []struct {
-		since           int
-		table, col, typ string
-	}{
-		{2, "runs", "output_json", "LONGTEXT"},
-		{3, "graph_steps", "state_json", "LONGTEXT"},
-		{4, "runs", "principal", "VARCHAR(255) NOT NULL DEFAULT ''"},
-	} {
-		if version >= c.since {
-			continue
-		}
-		var n int
-		if err := s.Writer().QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM information_schema.columns
-			 WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?`, c.table, c.col).Scan(&n); err != nil {
-			return fmt.Errorf("mysql schema: %w", err)
-		}
-		if n == 0 {
-			if _, err := s.Writer().ExecContext(ctx,
-				`ALTER TABLE `+c.table+` ADD COLUMN `+c.col+` `+c.typ); err != nil {
-				return fmt.Errorf("mysql schema: %w", err)
+	for _, stmt := range stmts {
+		if _, err := s.Writer().ExecContext(ctx, stmt); err != nil {
+			// DDL is not transactional here: a step an interrupted
+			// migration already applied (duplicate column / index) is done
+			if errors.As(err, &me) && (me.Number == 1060 || me.Number == 1061) {
+				continue
 			}
+			return fmt.Errorf("mysql schema: %w", err)
 		}
 	}
 	_, err = s.Writer().ExecContext(ctx,

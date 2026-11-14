@@ -74,3 +74,47 @@ func mid(name string) string {
 
 // Mermaid renders the compiled graph; see Graph.Mermaid.
 func (r *Runnable) Mermaid() string { return r.g.Mermaid() }
+
+// Topology is the graph's structure for tools that draw it (the
+// inspector): nodes in declaration order between START and END, and edges
+// — static, conditional (a route's possible targets) or send (a dynamic
+// fan-out; To is "" unless AddSendEdges declared its targets).
+type Topology struct {
+	Nodes []string       `json:"nodes"`
+	Edges []TopologyEdge `json:"edges"`
+}
+
+// TopologyEdge is one edge of a Topology.
+type TopologyEdge struct {
+	From string `json:"from"`
+	To   string `json:"to,omitempty"`
+	Kind string `json:"kind"` // static | conditional | send
+}
+
+// Topology returns the graph's structure (START and END included as nodes).
+func (g *Graph) Topology() Topology {
+	t := Topology{Nodes: append(append([]string{START}, g.order...), END)}
+	for _, from := range g.sources() {
+		for _, to := range g.edges[from] {
+			t.Edges = append(t.Edges, TopologyEdge{From: from, To: to, Kind: "static"})
+		}
+		for _, br := range g.branches[from] {
+			if br.send != nil {
+				if len(br.targets) == 0 {
+					t.Edges = append(t.Edges, TopologyEdge{From: from, Kind: "send"})
+				}
+				for _, to := range br.targets {
+					t.Edges = append(t.Edges, TopologyEdge{From: from, To: to, Kind: "send"})
+				}
+				continue
+			}
+			for _, to := range br.targets {
+				t.Edges = append(t.Edges, TopologyEdge{From: from, To: to, Kind: "conditional"})
+			}
+		}
+	}
+	return t
+}
+
+// Topology returns the compiled graph's structure; see Graph.Topology.
+func (r *Runnable) Topology() Topology { return r.g.Topology() }

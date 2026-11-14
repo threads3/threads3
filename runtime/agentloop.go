@@ -2,12 +2,10 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/threads3/framework/agent"
@@ -15,7 +13,6 @@ import (
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -48,8 +45,7 @@ type engineBudget struct{ e *Engine }
 
 func (engineBudget) Name() string { return "engine_budget" }
 func (engineBudget) Channels() []kernel.ChannelDef {
-	// mwState: tools and wrappers write middleware state even without a chain
-	return []kernel.ChannelDef{budgetHit, compacted, mwState}
+	return []kernel.ChannelDef{budgetHit, compacted, interpState}
 }
 
 // compacted marks a step that replaced the thread's messages with the
@@ -89,7 +85,7 @@ func (b engineBudget) compact(ctx context.Context, ar agentRun, c *agentkit.Cont
 	}
 	active := msgs
 	est := e.estimateContext(ctx, ar.scope, ar.runID, active)
-	if !compactionNeeded(est, int64(run.Definition.MaxOutputTokens), window) {
+	if !compactionNeeded(est, int64(run.Definition.MaxOutputTokens), window, e.cfg.CompactAt) {
 		return false, nil
 	}
 	activity := e.now()
@@ -244,7 +240,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}, engineOutput{e: e, def: def}}
 	mws = append(append(mws, caps...), host...)
 	mws = append(mws, offerRecorder{}) // innermost: sees the final request
-	return agentkit.New(engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
+	return agentkit.New(&engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),
 		agentkit.WithCheckpointer(e.saver(agentSaverScope)),
 		agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens, Temperature: def.Temperature,
@@ -261,7 +257,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 			if err != nil {
 				return nil, false
 			}
-			return engineModel{e: e, def: def, primary: rm, routed: n}, true
+			return &engineModel{e: e, def: def, primary: rm, routed: n}, true
 		}),
 		// consecutive read-only calls run together (≤ maxParallelReadOnly),
 		// every other call alone, in reply order — like preparedGroups
@@ -283,10 +279,6 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 // engine's pending call + approval rows (so Decide, pending lists and
 // approval TTLs work unchanged).
 func (e *Engine) parkApprovalsTx(ctx context.Context, tx store.Tx, run store.RunRecord, reqs map[string]agentkit.ApprovalRequest) error {
-	ttl := run.Definition.Policy.ApprovalTTL
-	if ttl <= 0 {
-		ttl = policy.DefaultApprovalTTL
-	}
 	for _, req := range reqs {
 		if _, err := tx.Calls().Get(ctx, run.Scope, req.CallID); err == nil {
 			continue
@@ -298,39 +290,28 @@ func (e *Engine) parkApprovalsTx(ctx context.Context, tx store.Tx, run store.Run
 			return err
 		}
 		call := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: turn, Idx: idx, CallID: req.CallID, Name: req.Tool, Input: req.Args,
-			ArgsHash: hashJSON(req.Args), Status: store.CallAwaitingApproval, Attempt: 1, UpdatedAt: e.now()}
-		if t, ok := e.tools.Get(req.Tool); ok {
+			ArgsHash: hashJSON(req.Args), Attempt: 1, UpdatedAt: e.now()}
+		if t, ok := e.toolFor(run.Definition, req.Tool); ok {
 			call.Effect, call.Idempotent = t.Spec().Effect, t.Spec().Idempotent
 		}
-		if err := tx.Calls().Insert(ctx, &call); err != nil {
+		if err := e.requestApprovalTx(ctx, tx, run, &call, req.Description); err != nil {
 			return err
 		}
-		expires := e.now().Add(ttl)
-		if err := tx.Approvals().Create(ctx, &store.ApprovalRecord{Scope: run.Scope, CallID: call.CallID, RunID: run.ID,
-			ArgsHash: call.ArgsHash, Decision: store.ApprovalPending, Version: 1, ExpiresAt: &expires}); err != nil {
-			return err
-		}
-		e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Type: schema.EventToolProposed,
-			Data: eventData(toolData{CallID: call.CallID, Name: call.Name})})
-		e.appendEventTx(tx, &schema.Event{Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID, Type: schema.EventApprovalRequested,
-			Data: eventData(approvalData{CallID: call.CallID, Name: call.Name, Reason: req.Description})})
 	}
 	return nil
 }
 
 // decisionsFor answers a thread's pending approvals from the settled call
-// rows (approved → approve, with the reviewer's edit; denied → reject with
-// the stored denial); ok is false while any is still undecided.
+// rows (approved → approve, with the reviewer's edit; responded → respond
+// with the answer; denied → reject with the stored denial); ok is false
+// while any is still undecided.
 func (e *Engine) decisionsFor(ctx context.Context, scope string, interrupts []kernel.PendingInterrupt) (agentkit.Input, bool, error) {
 	reqs := agentkit.Requests(&agentkit.Result{Interrupts: interrupts})
 	answers := map[string]any{}
 	for _, it := range interrupts {
 		req, ok := reqs[it.ID]
 		if !ok {
-			// not an approval: a js_eval call an earlier version parked on its
-			// nested approvals, all settled now — it runs again
-			answers[it.ID] = true
-			continue
+			return nil, false, schema.Errorf(schema.CodeInternal, "run thread paused on %s, which is not an approval", it.ID)
 		}
 		var call store.CallRecord
 		if err := e.readTx(ctx, func(tx store.Tx) (gerr error) { call, gerr = tx.Calls().Get(ctx, scope, req.CallID); return }); err != nil {
@@ -338,7 +319,9 @@ func (e *Engine) decisionsFor(ctx context.Context, scope string, interrupts []ke
 		}
 		switch call.Status {
 		case store.CallPrepared, store.CallSucceeded, store.CallFailed:
-			if call.Note == noteEditedByReviewer {
+			if call.Note == noteRespondedByReviewer && call.Result != nil {
+				answers[it.ID] = agentkit.Decision{Type: agentkit.Respond, Message: textOfResult(*call.Result)}
+			} else if call.Note == noteEditedByReviewer {
 				answers[it.ID] = agentkit.Decision{Type: agentkit.Edit, Args: call.Input}
 			} else {
 				answers[it.ID] = agentkit.Decision{Type: agentkit.Approve}
@@ -364,15 +347,6 @@ func textOfResult(r tool.Result) string {
 	return string(b)
 }
 
-// stepSink holds a run's events of the step being committed for the
-// EventSink (the last attempt's buffer wins).
-var stepSink sync.Map // run id → *[]schema.Event
-
-// invokeAgent runs the thread to its next stop.
-func (e *Engine) invokeAgent(ctx context.Context, a *agentkit.Agent, thread string, in agentkit.Input, inv agentkit.InvokeOption, _, _, _ string) (*agentkit.Result, error) {
-	return a.Invoke(ctx, thread, in, inv)
-}
-
 // observe records what middleware emit (agentkit.Emit) as engine events,
 // synchronously: notes → middleware.applied, guard traces → hook.ran /
 // hook.error, hook timings → middleware.timing.
@@ -381,42 +355,35 @@ func (e *Engine) observe(ctx context.Context, v any) {
 	if !ok {
 		return
 	}
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return
-	}
-	var n struct {
-		Note   *agentkit.Note   `json:"middleware_note"`
-		Traces []hooks.Trace    `json:"hook_traces"`
-		Timing *agentkit.Timing `json:"hook_timing"`
-	}
-	if json.Unmarshal(raw, &n) != nil {
-		return
-	}
-	for _, tr := range n.Traces {
-		typ := schema.EventHookRan
-		if tr.Err != "" {
-			typ = schema.EventHookError
+	switch ev := v.(type) {
+	case hooks.TracesEvent:
+		for _, tr := range ev.Traces {
+			typ := schema.EventHookRan
+			if tr.Err != "" {
+				typ = schema.EventHookError
+			}
+			e.emitEvent(ctx, ar.scope, ar.taskID, ar.runID, typ, eventData(tr))
 		}
-		e.emitEvent(ctx, ar.scope, ar.taskID, ar.runID, typ, eventData(tr))
-	}
-	if t := n.Timing; t != nil && !strings.HasPrefix(t.Middleware, "engine_") && t.Middleware != "steering" {
-		// the hook belongs to the model call being prepared: the run's next turn
-		turn := 0
-		_ = e.readTx(ctx, func(tx store.Tx) error {
-			r, err := tx.Runs().Get(ctx, ar.scope, ar.runID)
-			turn = r.Turn + 1
-			return err
-		})
-		e.recordEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMiddlewareTiming,
-			Data: eventData(map[string]any{"turn": turn, "total_ms": t.MS, "slow": []agentkit.Timing{*t}})})
-	}
-	if n.Note != nil {
+	case agentkit.TimingEvent:
+		t := ev.Timing
+		if !strings.HasPrefix(t.Middleware, "engine_") && t.Middleware != "steering" {
+			// the hook belongs to the model call being prepared: the run's next turn
+			turn := 0
+			_ = e.readTx(ctx, func(tx store.Tx) error {
+				r, err := tx.Runs().Get(ctx, ar.scope, ar.runID)
+				turn = r.Turn + 1
+				return err
+			})
+			e.recordEvent(&schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMiddlewareTiming,
+				Data: eventData(map[string]any{"turn": turn, "total_ms": t.MS, "slow": []agentkit.Timing{t}})})
+		}
+	case agentkit.NoteEvent:
+		n := ev.Note
 		decision := DecisionNote
-		if n.Note.Denied != "" {
+		if n.Denied != "" {
 			decision = DecisionDenied
 		}
-		e.recordMiddlewareNotes(ar.scope, ar.taskID, ar.runID, []MiddlewareNote{{Middleware: n.Note.Middleware, Hook: n.Note.Hook, Note: n.Note.Note, Decision: decision}})
+		e.recordMiddlewareNotes(ar.scope, ar.taskID, ar.runID, []MiddlewareNote{{Middleware: n.Middleware, Hook: n.Hook, Note: n.Note, Decision: decision}})
 	}
 }
 
@@ -497,10 +464,10 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 	activity := e.now()
 	ctx = WithPrincipal(ctx, run.Principal) // tools act for the run's principal
 	inv := agentkit.WithContext(agentRun{scope: scope, taskID: run.TaskID, runID: runID, activity: &activity})
-	res, err := e.invokeAgent(ctx, a, thread, in, inv, scope, run.TaskID, runID)
+	res, err := a.Invoke(ctx, thread, in, inv)
 	// a step whose transaction conflicted was not recorded: run it again
 	for try := 0; err != nil && schema.CodeOf(err) == schema.CodeStateConflict && try < 3 && ctx.Err() == nil; try++ {
-		res, err = e.invokeAgent(ctx, a, thread, agentkit.Continue(), inv, scope, run.TaskID, runID)
+		res, err = a.Invoke(ctx, thread, agentkit.Continue(), inv)
 	}
 	if e.ctx.Err() != nil {
 		return // closing: the run stays for recovery
@@ -552,7 +519,9 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 			if err := e.parkApprovalsTx(ctx, tx, cur, agentkit.Requests(res)); err != nil {
 				return err
 			}
-			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitApproval, fmt.Sprintf("%d call(s) await approval", len(res.Interrupts)))
+			if err := e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitApproval, fmt.Sprintf("%d call(s) await approval", len(res.Interrupts))); err != nil {
+				return err
+			}
 			cur.UpdatedAt = e.now()
 			return tx.Runs().Update(ctx, &cur, cur.Version)
 		}
@@ -576,7 +545,9 @@ func (e *Engine) agentkitWorker(ctx context.Context, scope, runID string) {
 		if n, err := activeChildrenTx(ctx, tx, scope, runID); err != nil {
 			return err
 		} else if n > 0 {
-			e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitSubagents, fmt.Sprintf("%d background sub-agent(s) running", n))
+			if err := e.setStatusTx(tx, &cur, store.RunWaiting, store.WaitSubagents, fmt.Sprintf("%d background sub-agent(s) running", n)); err != nil {
+				return err
+			}
 			cur.UpdatedAt = e.now()
 			return tx.Runs().Update(ctx, &cur, cur.Version)
 		}

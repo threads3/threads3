@@ -40,13 +40,13 @@ func TestConformanceFindsNondeterminismAndNonConvergingFolds(t *testing.T) {
 	}}
 	m := &remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel}}, Call: flaky.call}
 	items := m.Conformance(context.Background(), govern.PermsTenant)
-	if failed(items, "同一投递结果一致") == nil {
+	if failed(items, "same delivery, same result") == nil {
 		t.Fatalf("nondeterminism not found: %+v", items)
 	}
 	folder := &svc{byHook: func(r *remote.Request) string { return `{"fold_history":{"through":1,"summary":"s"}}` }}
 	m = &remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel}, Scope: remote.DataScope{Messages: "all"}}, Call: folder.call}
 	items = m.Conformance(context.Background(), govern.PermsTenant)
-	if failed(items, "折叠后不再重复提议") == nil {
+	if failed(items, "no repeated proposal after folding") == nil {
 		t.Fatalf("non-converging fold not found: %+v", items)
 	}
 	good := &svc{byHook: func(r *remote.Request) string { return `{"verdict":"allow"}` }}
@@ -59,7 +59,7 @@ func TestConformanceFindsNondeterminismAndNonConvergingFolds(t *testing.T) {
 	// over-reaching decisions are reported against the grant
 	router := &svc{byHook: func(r *remote.Request) string { return `{"route_model":"x"}` }}
 	m = &remote.Middleware{Spec: remote.Spec{ID: "ext", Hooks: []string{remote.HookBeforeModel}}, Call: router.call}
-	if failed(m.Conformance(context.Background(), govern.PermsTenant), "权限在批准范围内") == nil {
+	if failed(m.Conformance(context.Background(), govern.PermsTenant), "permissions within the approved set") == nil {
 		t.Fatal("permission overreach not found")
 	}
 }

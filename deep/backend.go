@@ -25,6 +25,13 @@ type (
 	GrepQuery  = backend.GrepQuery
 	GrepMatch  = backend.GrepMatch
 	ExecResult = backend.ExecResult
+	// LineReader, StreamExecutor, BatchWriter and BatchReader are the
+	// optional capabilities (windowed reads, live output, batch transfer).
+	LineReader     = backend.LineReader
+	Lines          = backend.Lines
+	StreamExecutor = backend.StreamExecutor
+	BatchWriter    = backend.BatchWriter
+	BatchReader    = backend.BatchReader
 )
 
 var (

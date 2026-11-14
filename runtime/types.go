@@ -156,6 +156,19 @@ type Config struct {
 	// MaxSubagentDepth bounds task-tool nesting; zero defaults to 1
 	// (children cannot spawn grandchildren).
 	MaxSubagentDepth int
+	// MaxHandoffs bounds consecutive handoffs on a task (one user input);
+	// zero defaults to 5.
+	MaxHandoffs int
+	// Prompts override the engine's model-facing instructions and notes.
+	Prompts Prompts
+	// CheckDefinition reports why this instance cannot run a definition
+	// (e.g. a code agent it has not registered); nil = runnable. Listings
+	// show it (Engine.CheckDefinition, GET /v1/agents "unavailable").
+	CheckDefinition func(agent.Definition) error
+	// CompactAt is the share of the model's context window at which the
+	// engine compacts a run's context (0 = 0.85; negative = never, e.g.
+	// when host middleware manages the context).
+	CompactAt float64
 	// Memory is the long-term memory store; when set, the memory_write /
 	// memory_search / memory_delete tools are registered and a
 	// <memories> block is injected into a new task's first run.
@@ -351,6 +364,10 @@ type Decision struct {
 	// Message, with a rejection, tells the model why (design 22 F2,
 	// ≤2000 characters); ignored on approval.
 	Message string
+	// Respond answers the call in the tool's place: Message is its
+	// (successful) result and the tool does not run — for ask-user style
+	// calls (agentkit.Respond). Not with Approve or Input.
+	Respond bool
 }
 
 // Resolution actions for an unknown-effect call.
@@ -500,7 +517,7 @@ type messageData struct {
 	Seq        int64  `json:"seq"`
 	StopReason string `json:"stop_reason,omitempty"`
 	// Timing and accounting of the model call that produced the message
-	// (additive; absent on events written before they existed).
+	// (omitted when unknown).
 	Model      string        `json:"model,omitempty"`
 	StartedAt  string        `json:"started_at,omitempty"`
 	DurationMS int64         `json:"duration_ms,omitempty"`
@@ -529,6 +546,8 @@ type approvalData struct {
 	Edited           bool            `json:"edited,omitempty"`
 	Input            json.RawMessage `json:"input,omitempty"`
 	OriginalArgsHash string          `json:"original_args_hash,omitempty"`
+	// Responded: the reviewer answered in the tool's place.
+	Responded bool `json:"responded,omitempty"`
 }
 
 type cleanupData struct {

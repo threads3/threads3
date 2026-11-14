@@ -5,12 +5,9 @@
 package middleware
 
 import (
-	"context"
 	"time"
 
 	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
 )
 
 // CompactTool is modeled on Deep Agents' SummarizationToolMiddleware: a
@@ -64,17 +61,6 @@ type ClearToolResults struct {
 	Exclude         []string `json:"exclude,omitempty"`          // tool names/globs never cleared
 }
 
-// ToolSelector asks Model which tools matter for the latest user message
-// when the request carries more than Threshold tools, and sends only
-// those (plus Always). The pick is cached per run and user message, so a
-// turn's follow-up calls see the same tools; any failure keeps every tool.
-type ToolSelector struct {
-	Model     model.Model
-	Threshold int      // default 15
-	Max       int      // tools kept; default 8
-	Always    []string // never removed (globs)
-}
-
 // ModelLimit caps model calls per conversation (task): once PerTask calls
 // were made, the next turn ends the run with Message instead of calling
 // the model. The count lives in the durable middleware state, so it
@@ -107,14 +93,6 @@ type ReplyRedact struct {
 type RedactRule struct {
 	Pattern string `json:"pattern"`
 	Replace string `json:"replace,omitempty"`
-}
-
-// RunNotify reports every finished run to URL through Send (the host
-// supplies signing and SSRF-guarded delivery). Failures are recorded on
-// the run, never retried into it.
-type RunNotify struct {
-	URL  string
-	Send func(ctx context.Context, url string, r runtime.AgentResult) error
 }
 
 // ReplyCheck validates the final reply (one without tool calls): a rule
@@ -161,15 +139,6 @@ type PIIPattern struct {
 	Pattern string `json:"pattern"`
 }
 
-// Rubric evaluates the assistant's final reply against Criteria using a
-// grader model (or the active model when Grader is nil) and sends failing
-// replies back for revision with the grader's per-criterion gaps.
-type Rubric struct {
-	Criteria      []string
-	Grader        model.Model
-	MaxIterations int
-}
-
 // ToolSearch defers tools when there are many (compare provider tool
 // search): the model sees tool_search, the Always tools and the ones it
 // loaded earlier in the task; tool_search finds deferred tools by
@@ -202,16 +171,12 @@ func (ModelLimit) Requires() []agentkit.Permission { return []agentkit.Permissio
 func (ReplyCheck) Requires() []agentkit.Permission {
 	return []agentkit.Permission{agentkit.PermRejectReply}
 }
-func (*Rubric) Requires() []agentkit.Permission {
-	return []agentkit.Permission{agentkit.PermRejectReply}
-}
 func (ReplyRedact) Requires() []agentkit.Permission {
 	return []agentkit.Permission{agentkit.PermEditReply}
 }
 func (CompactTool) Requires() []agentkit.Permission {
 	return []agentkit.Permission{agentkit.PermHistoryEdit}
 }
-func (RunNotify) Requires() []agentkit.Permission { return []agentkit.Permission{agentkit.PermNetwork} }
 func (PII) Requires() []agentkit.Permission {
 	return []agentkit.Permission{agentkit.PermEditReply, agentkit.PermFinish}
 }

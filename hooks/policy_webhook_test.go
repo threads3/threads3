@@ -86,10 +86,10 @@ func TestWebhookPreFailures(t *testing.T) {
 			if out.Decision != want {
 				t.Fatalf("%s/on_error=%q: got %v", name, onErr, out.Decision)
 			}
-			if want != DecNone && !strings.HasPrefix(out.Reason, "外部审查服务不可用：") {
+			if want != DecNone && !strings.HasPrefix(out.Reason, "the external review service is unavailable: ") {
 				t.Fatalf("%s: reason %q", name, out.Reason)
 			}
-			if !strings.Contains(out.Traces[0].Output, "webhook 失败") {
+			if !strings.Contains(out.Traces[0].Output, "webhook failed") {
 				t.Fatalf("%s: trace %q", name, out.Traces[0].Output)
 			}
 		}
@@ -127,7 +127,7 @@ func TestWebhookPost(t *testing.T) {
 	// {} = no change
 	s = &whStub{resp: `{}`}
 	out = whRunner(t, s, postWH("")).Post(context.Background(), "read", json.RawMessage(`{}`), "r", "t", "", "ok", false)
-	if out.Text != nil || out.Append != "" || out.IsError || out.Traces[0].Output != "webhook → 无改动" {
+	if out.Text != nil || out.Append != "" || out.IsError || out.Traces[0].Output != "webhook → no change" {
 		t.Fatalf("%+v", out)
 	}
 	// sees the text rewritten by an earlier rule
@@ -187,7 +187,7 @@ func TestWebhookValidate(t *testing.T) {
 		}
 	}
 	five := Policy{Rules: []Rule{preWH(""), preWH(""), postWH(""), postWH(""), preWH("")}}
-	if err := five.Validate(); err == nil || !strings.Contains(err.Error(), "最多 4") {
+	if err := five.Validate(); err == nil || !strings.Contains(err.Error(), "at most 4") {
 		t.Fatalf("5 webhooks: %v", err)
 	}
 	if _, err := ParsePolicy([]byte(`{"rules":[{"event":"pre","action":"webhook","url":"https://a.b","timeout_ms":900,"on_error":"ask"}]}`)); err != nil {

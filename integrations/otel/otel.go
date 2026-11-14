@@ -1,7 +1,8 @@
 // Package otel exports engine events as OTLP/HTTP JSON spans (no OTel SDK —
 // the wire format is written by hand). One trace per run: a root `run` span
 // plus child `model`, `tool`, `approval` and child-run spans assembled from
-// persisted events. Attributes carry names, ids, sizes and token counts only
+// persisted events. Without the engine, Exporter.Middleware traces an
+// agentkit / deep agent directly (GenAI semantic conventions). Attributes carry names, ids, sizes and token counts only
 // — never tool inputs/results or message text.
 package otel
 
@@ -61,23 +62,26 @@ type openSpan struct {
 //	OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
 //	OTEL_EXPORTER_OTLP_HEADERS (k=v,k=v — values are secrets, never logged)
 //	OTEL_SERVICE_NAME (default "threads3")
-func FromEnv(service string) (*Exporter, error) {
-	ep := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+func FromEnv(service string) (*Exporter, error) { return FromEnvFunc(os.Getenv, service) }
+
+// FromEnvFunc is FromEnv reading the variables through getenv.
+func FromEnvFunc(getenv func(string) string, service string) (*Exporter, error) {
+	ep := getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
 	if ep == "" {
-		ep = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+		ep = getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
 	if ep == "" {
 		return nil, nil // disabled
 	}
 	ep = strings.TrimSuffix(ep, "/")
 	if service == "" {
-		service = os.Getenv("OTEL_SERVICE_NAME")
+		service = getenv("OTEL_SERVICE_NAME")
 	}
 	if service == "" {
 		service = "threads3"
 	}
 	var headers map[string]string
-	if hs := os.Getenv("OTEL_EXPORTER_OTLP_HEADERS"); hs != "" {
+	if hs := getenv("OTEL_EXPORTER_OTLP_HEADERS"); hs != "" {
 		headers = map[string]string{}
 		for _, kv := range strings.Split(hs, ",") {
 			kv = strings.TrimSpace(kv)
@@ -108,7 +112,7 @@ func New(endpoint string, headers map[string]string, service string) *Exporter {
 // Sink returns an engine EventSink func: call engine config
 // EventSink = exporter.Sink().
 func (e *Exporter) Sink() func(scope string, ev schema.Event) {
-	return func(scope string, ev schema.Event) { e.event(scope, ev) }
+	return func(_ string, ev schema.Event) { e.event(ev) }
 }
 
 // Dropped counts spans dropped because the send queue was full.
@@ -134,7 +138,7 @@ func (e *Exporter) Close() {
 }
 
 // event translates one engine event into span opens/closes.
-func (e *Exporter) event(scope string, ev schema.Event) {
+func (e *Exporter) event(ev schema.Event) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	tr := e.traces[ev.RunID]
@@ -155,15 +159,26 @@ func (e *Exporter) event(scope string, ev schema.Event) {
 			tr.agent = s
 		}
 	case schema.EventMessageCompleted:
-		key := fmt.Sprintf("model:%v", data["turn"])
-		name := "model"
+		// one span per model call: keyed by the reply's message id
+		key := "model:" + str(data["message_id"])
+		name := "chat"
 		if m, _ := data["model"].(string); m != "" {
-			name = "model " + m
+			name = "chat " + m
 		}
-		attrs := map[string]any{"gen_ai.request.model": data["model"]}
+		attrs := map[string]any{"gen_ai.operation.name": "chat", "gen_ai.request.model": data["model"],
+			"gen_ai.response.id": data["message_id"]}
+		if sr, _ := data["stop_reason"].(string); sr != "" {
+			attrs["gen_ai.response.finish_reasons"] = []string{sr}
+		}
 		if u, _ := data["usage"].(map[string]any); u != nil {
 			attrs["gen_ai.usage.input_tokens"] = u["input_tokens"]
 			attrs["gen_ai.usage.output_tokens"] = u["output_tokens"]
+			if v, ok := u["cache_read_tokens"]; ok {
+				attrs["gen_ai.usage.cache_read.input_tokens"] = v
+			}
+			if v, ok := u["cache_write_tokens"]; ok {
+				attrs["gen_ai.usage.cache_creation.input_tokens"] = v
+			}
 		}
 		if f, _ := data["fallback_from"].(string); f != "" {
 			attrs["threads3.fallback_from"] = f
@@ -174,12 +189,13 @@ func (e *Exporter) event(scope string, ev schema.Event) {
 		e.finish(tr, key, sp)
 	case schema.EventToolProposed:
 		key := "tool:" + str(data["call_id"])
-		name := "tool"
+		name := "execute_tool"
 		if n, _ := data["name"].(string); n != "" {
-			name = "tool " + n
+			name = "execute_tool " + n
 		}
 		tr.open[key] = &openSpan{s: span{TraceID: tr.id, SpanID: spanID(ev.RunID, key), ParentID: tr.rootID,
-			Name: name, Start: at, Attrs: map[string]any{"threads3.tool.name": data["name"], "threads3.tool.effect": data["effect"]}}}
+			Name: name, Start: at, Attrs: map[string]any{"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": data["name"],
+				"gen_ai.tool.call.id": data["call_id"], "threads3.tool.name": data["name"], "threads3.tool.effect": data["effect"]}}}
 	case schema.EventToolCompleted:
 		key := "tool:" + str(data["call_id"])
 		if o := tr.open[key]; o != nil {
@@ -218,6 +234,33 @@ func (e *Exporter) event(scope string, ev schema.Event) {
 		if o := tr.open[key]; o != nil {
 			o.s.End = at
 			e.finish(tr, key, o.s)
+		}
+	case schema.EventGraphNodeStarted:
+		key := "graph:" + str(data["step_key"])
+		tr.open[key] = &openSpan{s: span{TraceID: tr.id, SpanID: spanID(ev.RunID, key), ParentID: tr.rootID,
+			Name: "node " + str(data["node"]), Start: at,
+			Attrs: map[string]any{"threads3.graph.node": data["node"], "threads3.graph.step_key": data["step_key"], "threads3.graph.branch": data["branch"]}}}
+	case schema.EventGraphNodeCompleted:
+		key := "graph:" + str(data["step_key"])
+		o := tr.open[key]
+		if o == nil { // started before the exporter saw the run
+			o = &openSpan{s: span{TraceID: tr.id, SpanID: spanID(ev.RunID, key), ParentID: tr.rootID, Name: "node " + str(data["node"]),
+				Start: at, Attrs: map[string]any{"threads3.graph.node": data["node"], "threads3.graph.step_key": data["step_key"]}}}
+		}
+		o.s.End = at
+		if st, _ := data["status"].(string); st == "failed" {
+			o.s.Status = "error"
+			o.s.Attrs["threads3.graph.error"] = data["error"]
+		}
+		e.finish(tr, key, o.s)
+	case schema.EventContextCompacting:
+		tr.open["compact"] = &openSpan{s: span{TraceID: tr.id, SpanID: spanID(ev.RunID, fmt.Sprintf("compact:%v", data["context_start_seq"])),
+			ParentID: tr.rootID, Name: "context compaction", Start: at, Attrs: map[string]any{"threads3.context.est_tokens": data["est_tokens"]}}}
+	case schema.EventContextCompacted:
+		if o := tr.open["compact"]; o != nil {
+			o.s.End = at
+			o.s.Attrs["threads3.context.est_tokens_after"] = data["est_tokens_after"]
+			e.finish(tr, "compact", o.s)
 		}
 	case schema.EventRunFinished:
 		st, _ := data["status"].(string)
@@ -317,7 +360,14 @@ type span struct {
 	Start, End                      time.Time
 	Status                          string
 	Attrs                           map[string]any
+	Kind                            int // OTLP SpanKind (0 = server, the engine spans)
 }
+
+// OTLP span kinds of the library-mode spans.
+const (
+	kindInternal = 1
+	kindClient   = 3
+)
 
 func traceID(runID string) string {
 	sum := sha256.Sum256([]byte("threads3-trace:" + runID))
@@ -351,12 +401,16 @@ func spansToOTLP(in []span) []any {
 		for k, v := range s.Attrs {
 			attrs = append(attrs, map[string]any{"key": k, "value": attrValue(v)})
 		}
+		kind := s.Kind
+		if kind == 0 {
+			kind = 2 // SPAN_KIND_SERVER
+		}
 		out = append(out, map[string]any{
 			"traceId":           s.TraceID,
 			"spanId":            s.SpanID,
 			"parentSpanId":      s.ParentID,
 			"name":              s.Name,
-			"kind":              2, // SPAN_KIND_SERVER
+			"kind":              kind,
 			"startTimeUnixNano": fmt.Sprint(s.Start.UnixNano()),
 			"endTimeUnixNano":   fmt.Sprint(s.End.UnixNano()),
 			"attributes":        attrs,
@@ -369,10 +423,21 @@ func attrValue(v any) map[string]any {
 	switch x := v.(type) {
 	case string:
 		return map[string]any{"stringValue": x}
-	case int, int64, float64:
+	case int, int64:
 		return map[string]any{"intValue": fmt.Sprint(x)}
+	case float64:
+		if x == float64(int64(x)) { // JSON numbers (token counts) decode as float64
+			return map[string]any{"intValue": fmt.Sprint(int64(x))}
+		}
+		return map[string]any{"doubleValue": x}
 	case bool:
 		return map[string]any{"boolValue": x}
+	case []string:
+		vals := make([]any, len(x))
+		for i, s := range x {
+			vals[i] = map[string]any{"stringValue": s}
+		}
+		return map[string]any{"arrayValue": map[string]any{"values": vals}}
 	}
 	return map[string]any{"stringValue": fmt.Sprint(v)}
 }

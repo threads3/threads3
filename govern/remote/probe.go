@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/i18n"
 	"slices"
 	"time"
 
@@ -34,13 +35,13 @@ func sampleCall() ModelView {
 	msg := func(role schema.Role, blocks ...schema.Block) schema.Message {
 		return schema.Message{Role: role, CreatedAt: at, Content: blocks}
 	}
-	return ModelView{RunID: "run_sample", TaskID: "task_sample", Turn: 2, Model: "default", System: "你是一个客服助手。",
-		Tools: []model.ToolDef{{Name: "lookup_order", Description: "查询订单", InputSchema: json.RawMessage(`{"type":"object"}`)}},
+	return ModelView{RunID: "run_sample", TaskID: "task_sample", Turn: 2, Model: "default", System: "You are a customer support assistant.",
+		Tools: []model.ToolDef{{Name: "lookup_order", Description: "Look up an order", InputSchema: json.RawMessage(`{"type":"object"}`)}},
 		History: []runtime.HistoryMessage{
-			{Seq: 1, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockText, Text: "我的订单 A1024 到哪了？"})},
+			{Seq: 1, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockText, Text: "Where is my order A1024?"})},
 			{Seq: 2, Message: msg(schema.RoleAssistant, schema.Block{Type: schema.BlockToolUse, ToolCallID: "call_1", ToolName: "lookup_order", Input: json.RawMessage(`{"order_id":"A1024"}`)})},
 			{Seq: 3, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockToolResult, ToolCallID: "call_1",
-				Content: []schema.Block{{Type: schema.BlockText, Text: "已发货，预计明天送达，联系电话 13800138000"}}})},
+				Content: []schema.Block{{Type: schema.BlockText, Text: "Shipped, arriving tomorrow; contact phone 13800138000"}}})},
 		}}
 }
 
@@ -56,7 +57,7 @@ func (m *Middleware) SampleData(hook string) map[string]any {
 	case HookBeforeAgent, HookBeforeModel:
 		return m.modelData(sampleCall())
 	case HookAfterModel:
-		data := map[string]any{"turn": 2, "reply": "您的订单已发货，预计明天送达。", "tool_calls": []wireBlock{}}
+		data := map[string]any{"turn": 2, "reply": "Your order has shipped and arrives tomorrow.", "tool_calls": []wireBlock{}}
 		if msgs, _ := m.messagesData(sampleCall().History); m.Spec.Scope.Messages != "" && m.Spec.Scope.Messages != "none" {
 			data["messages"] = msgs
 		}
@@ -67,13 +68,13 @@ func (m *Middleware) SampleData(hook string) map[string]any {
 		data := m.toolData(sampleToolCall())
 		data["is_error"] = false
 		if m.Spec.Scope.ToolResult {
-			data["result"] = "已发货，预计明天送达"
+			data["result"] = "Shipped, arriving tomorrow"
 		}
 		return data
 	case HookAfterAgent:
 		data := map[string]any{"status": "succeeded"}
 		if m.Spec.Scope.RunResult {
-			data["result"] = "您的订单已发货，预计明天送达。"
+			data["result"] = "Your order has shipped and arrives tomorrow."
 		}
 		return data
 	}
@@ -136,7 +137,7 @@ func decisionFor(hook string) (any, func() []agentkit.Permission) {
 func (m *Middleware) Probe(ctx context.Context, hook string, data map[string]any, perms agentkit.Permissions) ProbeResult {
 	res := ProbeResult{Hook: hook}
 	if !slices.Contains(SupportedHooks, hook) {
-		res.Error = fmt.Sprintf("钩子 %q 不支持", hook)
+		res.Error = i18n.Sprintf("hook %q is not supported", hook)
 		return res
 	}
 	if data == nil {
@@ -154,11 +155,11 @@ func (m *Middleware) Probe(ctx context.Context, hook string, data map[string]any
 		Run: RunRef{"run_sample", "task_sample"}, Config: m.Config, Data: data, Simulation: true}
 	res.Request, _ = json.Marshal(req)
 	if len(res.Request) > MaxRequest {
-		res.Error = "请求超过 256 KiB，请收窄数据范围"
+		res.Error = i18n.T("the request is larger than 256 KiB: narrow the data scope")
 		return res
 	}
 	if m.Call == nil {
-		res.Error = "未配置外呼"
+		res.Error = i18n.T("no call configured")
 		return res
 	}
 	timeout := m.Spec.Timeout
@@ -209,15 +210,15 @@ func (m *Middleware) Conformance(ctx context.Context, perms agentkit.Permissions
 	}
 	for _, hook := range m.Spec.Hooks {
 		first := m.Probe(ctx, hook, nil, perms)
-		add(hook, "响应合法", first.Error == "", first.Error)
+		add(hook, i18n.T("valid response"), first.Error == "", first.Error)
 		if first.Error != "" {
 			continue
 		}
-		add(hook, "权限在批准范围内", len(first.Missing) == 0, fmt.Sprint(first.Missing))
-		add(hook, "耗时在超时预算内", time.Duration(first.LatencyMS)*time.Millisecond <= timeout, fmt.Sprintf("%d ms / %d ms", first.LatencyMS, timeout.Milliseconds()))
+		add(hook, i18n.T("permissions within the approved set"), len(first.Missing) == 0, fmt.Sprint(first.Missing))
+		add(hook, i18n.T("latency within the timeout"), time.Duration(first.LatencyMS)*time.Millisecond <= timeout, fmt.Sprintf("%d ms / %d ms", first.LatencyMS, timeout.Milliseconds()))
 		second := m.Probe(ctx, hook, nil, perms)
 		same := second.Error == "" && bytes.Equal(first.Decision, second.Decision)
-		add(hook, "同一投递结果一致", same, map[bool]string{true: "", false: "两次决定不同：" + string(first.Decision) + " / " + string(second.Decision) + second.Error}[same])
+		add(hook, i18n.T("same delivery, same result"), same, map[bool]string{true: "", false: i18n.Sprintf("the two decisions differ: %s / %s", first.Decision, second.Decision) + second.Error}[same])
 		if hook == HookBeforeAgent || hook == HookBeforeModel {
 			var dec modelDecision
 			_ = json.Unmarshal(first.Decision, &dec)
@@ -235,7 +236,7 @@ func (m *Middleware) Conformance(ctx context.Context, perms agentkit.Permissions
 				again := m.Probe(ctx, hook, m.modelData(c), perms)
 				var dec2 modelDecision
 				_ = json.Unmarshal(again.Decision, &dec2)
-				add(hook, "折叠后不再重复提议", again.Error == "" && dec2.FoldHistory == nil, again.Error)
+				add(hook, i18n.T("no repeated proposal after folding"), again.Error == "" && dec2.FoldHistory == nil, again.Error)
 			}
 		}
 	}
@@ -272,7 +273,7 @@ func (m *Middleware) ReplayData(hook string, def ReplayDefinition, history []run
 		return data, nil
 	case HookPrepareToolCall, HookBeforeToolCall, HookAfterToolCall:
 		if call == nil {
-			return nil, fmt.Errorf("这次运行没有可用于 %s 的工具调用", hook)
+			return nil, i18n.Errorf("this run has no tool call usable for %s", hook)
 		}
 		data := m.toolData(call)
 		if hook == HookAfterToolCall {
@@ -294,7 +295,7 @@ func (m *Middleware) ReplayData(hook string, def ReplayDefinition, history []run
 		}
 		return data, nil
 	}
-	return nil, fmt.Errorf("钩子 %q 不支持", hook)
+	return nil, i18n.Errorf("hook %q is not supported", hook)
 }
 
 // ReplayDefinition is the part of a run's definition a replay sends.

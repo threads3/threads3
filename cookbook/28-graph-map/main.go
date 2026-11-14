@@ -16,6 +16,7 @@ import (
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -28,16 +29,19 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Map("each", "items", "worker", "item", "", 2, 0, "results").
 		StartFrom("each").OutputKey("results").Build()
 
+	ws, err := os.MkdirTemp("", "t328-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(ws)
 	cli, err := local.Open(ctx, local.Config{
-		Workspace: os.TempDir(), Model: demo.Model(live),
-		Graphs: map[string]graph.Graph{"mapdemo": main, "worker": worker},
-		Funcs: map[string]graph.Func{
+		Workspace: ws, Model: demo.Model(live), Engine: runtime.Config{Graphs: map[string]graph.Graph{"mapdemo": main, "worker": worker}, Funcs: map[string]graph.Func{
 			"upper": func(ctx context.Context, in map[string]json.RawMessage) (json.RawMessage, error) {
 				var s string
 				_ = json.Unmarshal(in["item"], &s)
 				return json.Marshal(strings.ToUpper(s))
 			},
-		}})
+		}}})
 	if err != nil {
 		return err
 	}

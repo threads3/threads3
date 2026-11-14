@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -119,7 +120,7 @@ func (e *Engine) seedContext(ctx context.Context, def agent.Definition) []schema
 	if block == "" {
 		return nil
 	}
-	return []schema.Block{{Type: schema.BlockText, Text: block}}
+	return []schema.Block{{Type: schema.BlockText, Source: schema.SourceMemory, Text: block}}
 }
 
 // skillsCap is the kernel skills capability.
@@ -200,19 +201,32 @@ func (s skillsCap) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 	return next(ctx, &cp)
 }
 
-// loadedSkills names the skills whose `skill` result is in msgs.
+// loadedSkills names the skills whose primary `skill` tool call succeeded in msgs.
 func loadedSkills(msgs []schema.Message) map[string]bool {
+	calls := map[string]string{}
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			if b.Type != schema.BlockToolUse || b.ToolName != "skill" || b.ToolCallID == "" {
+				continue
+			}
+			var in struct {
+				Name     string `json:"name"`
+				Resource string `json:"resource"`
+			}
+			if json.Unmarshal(b.Input, &in) == nil && in.Name != "" && in.Resource == "" {
+				calls[b.ToolCallID] = in.Name
+			}
+		}
+	}
+	if len(calls) == 0 {
+		return nil
+	}
 	out := map[string]bool{}
 	for _, m := range msgs {
 		for _, b := range m.Content {
-			if b.Type != schema.BlockToolResult {
-				continue
-			}
-			for _, sub := range b.Content {
-				for _, line := range strings.Split(sub.Text, "\n") {
-					if name, ok := strings.CutPrefix(line, "skill: "); ok {
-						out[strings.TrimSpace(name)] = true
-					}
+			if b.Type == schema.BlockToolResult && !b.IsError {
+				if name, ok := calls[b.ToolCallID]; ok {
+					out[name] = true
 				}
 			}
 		}

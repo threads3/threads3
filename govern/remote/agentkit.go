@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/threads3/framework/i18n"
 	"slices"
 	"strings"
 
@@ -28,12 +29,12 @@ import (
 // thread (channel "remote_<id>") and reused. route_model and
 // fold_history need the engine and are noted and ignored here.
 func (m *Middleware) Agentkit() agentkit.Middleware {
-	return &akRemote{m: m, ch: kernel.NewReducedChannel("remote_"+m.Spec.ID, kernel.Append[runtime.StateWrite])}
+	return &akRemote{m: m, ch: kernel.NewReducedChannel("remote_"+m.Spec.ID, mergeRecorded)}
 }
 
 type akRemote struct {
 	m  *Middleware
-	ch kernel.Channel[[]runtime.StateWrite]
+	ch kernel.Channel[[]recorded]
 }
 
 func (a *akRemote) Name() string    { return a.m.Spec.ID }
@@ -139,7 +140,8 @@ func (a *akRemote) modelDataOf(r *agentkit.ModelRequest, t int) map[string]any {
 func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 	m := a.m
 	t := turn(r.Messages)
-	st := runtime.NewState(a.ch.Get(r.State)...)
+	cache := slices.Clone(a.ch.Get(r.State))
+	var added []recorded
 	cp := *r
 	var finish *string
 	var fold []schema.Message // a durable history fold
@@ -148,16 +150,20 @@ func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 			continue
 		}
 		var dec modelDecision
-		n, took, err := m.exchange(ctx, hook, runRef(r.Runtime), fmt.Sprint(t), a.modelDataOf(&cp, t), &dec, st)
+		prevLen := len(cache)
+		n, took, err := m.exchange(ctx, hook, runRef(r.Runtime), fmt.Sprint(t), a.modelDataOf(&cp, t), &dec, &cache)
 		if err != nil {
 			return nil, err
 		}
+		if len(cache) > prevLen {
+			added = append(added, cache[len(cache)-1])
+		}
 		note(ctx, m.Spec.ID, callNote(took, n))
 		if len([]rune(dec.AppendSystem)) > maxAppendSystem {
-			return nil, fmt.Errorf("append_system 超过 %d 字", maxAppendSystem)
+			return nil, i18n.Errorf("append_system is longer than %d characters", maxAppendSystem)
 		}
 		if dec.AppendSystem != "" {
-			block := "<!-- 外部中间件 " + m.Spec.ID + " -->\n" + dec.AppendSystem
+			block := "<!-- external middleware " + m.Spec.ID + " -->\n" + dec.AppendSystem
 			cp.System = strings.TrimSpace(cp.System + "\n\n" + block)
 		}
 		if len(dec.RemoveTools) > 0 {
@@ -185,7 +191,7 @@ func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 		}
 		if f := dec.FoldHistory; f != nil {
 			if strings.TrimSpace(f.Summary) == "" {
-				return nil, errors.New("fold_history 缺少 summary")
+				return nil, i18n.Errorf("fold_history needs a summary")
 			}
 			folded, err := foldHistory(cp.Messages, f.Through, f.Summary)
 			if err != nil {
@@ -204,8 +210,8 @@ func (a *akRemote) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 		if fold != nil {
 			out = append(out, agentkit.Messages.Set(append([]schema.Message{{ID: agentkit.RemoveAll}}, fold...)))
 		}
-		if ws := st.PendingWrites(); len(ws) > 0 {
-			out = append(out, a.ch.Set(ws))
+		if len(added) > 0 {
+			out = append(out, a.ch.Set(added))
 		}
 		return out
 	}
@@ -306,11 +312,11 @@ func (a *akRemote) afterModel(ctx context.Context, r *agentkit.ModelRequest, t i
 	case "", "accept":
 	case "retry":
 		if feedback = strings.TrimSpace(dec.Feedback); feedback == "" {
-			return msg, "", errors.New("retry 缺少 feedback")
+			return msg, "", i18n.Errorf("retry needs feedback")
 		}
 		feedback = clip.Runes(feedback, 2000)
 	default:
-		return msg, "", fmt.Errorf("verdict %q 不合法（accept / retry）", dec.Verdict)
+		return msg, "", i18n.Errorf("verdict %q is invalid (accept / retry)", dec.Verdict)
 	}
 	if dec.ReplaceText != nil {
 		out := make([]schema.Block, 0, len(msg.Content))
@@ -406,7 +412,7 @@ func emitTraces(ctx context.Context, callID string, trs []hooks.Trace) {
 	for i := range trs {
 		trs[i].CallID = callID
 	}
-	agentkit.Emit(ctx, map[string]any{"hook_traces": trs})
+	agentkit.Emit(ctx, hooks.TracesEvent{Traces: trs})
 }
 
 func (a *akRemote) AfterAgent(ctx context.Context, c *agentkit.Context) error {

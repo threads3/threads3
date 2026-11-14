@@ -257,7 +257,7 @@ func (e *Engine) resolveChild(scope, name string, parent agent.Definition) (agen
 			// sub-agent instructions.
 			child = parent
 			child.Name = "general"
-			child.Instructions = subagentInstructions
+			child.Instructions = prompt(e.cfg.Prompts.SubAgent, subagentInstructions)
 			child.Tools = removeName(child.Tools, "task")
 		}
 	} else {
@@ -297,7 +297,7 @@ func (e *Engine) allowlistedChild(scope, name string, parent agent.Definition) (
 		}
 		child = parent
 		child.Name = "general"
-		child.Instructions = subagentInstructions
+		child.Instructions = prompt(e.cfg.Prompts.SubAgent, subagentInstructions)
 		child.Tools = removeName(child.Tools, "task")
 		child.SubAgents = nil
 	}

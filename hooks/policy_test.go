@@ -182,14 +182,14 @@ func TestPolicyValidate(t *testing.T) {
 	}{
 		{"event", Rule{Event: "mid", Action: "deny"}, "event"},
 		{"action for event", Rule{Event: "pre", Action: "redact", Pattern: "x"}, "action"},
-		{"glob", Rule{Event: "pre", Action: "deny", Tools: []string{"[bad"}}, "通配"},
+		{"glob", Rule{Event: "pre", Action: "deny", Tools: []string{"[bad"}}, "glob"},
 		{"effect", Rule{Event: "pre", Action: "deny", Effects: []string{"nuke"}}, "effects"},
-		{"field", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "output.x", Op: "eq"}}}, "字段"},
+		{"field", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "output.x", Op: "eq"}}}, "field"},
 		{"result in pre", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "result", Op: "eq"}}}, "post"},
-		{"operator", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "input.a", Op: "like"}}}, "运算符"},
-		{"cond regex", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "input.a", Op: "regex", Value: "("}}}, "正则"},
+		{"operator", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "input.a", Op: "like"}}}, "operator"},
+		{"cond regex", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "input.a", Op: "regex", Value: "("}}}, "regex"},
 		{"cond regex too long", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "input.a", Op: "regex", Value: strings.Repeat("a", 501)}}}, "500"},
-		{"numeric value", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "input.a", Op: "gt", Value: "abc"}}}, "数字"},
+		{"numeric value", Rule{Event: "pre", Action: "deny", When: []Cond{{Field: "input.a", Op: "gt", Value: "abc"}}}, "number"},
 		{"redact needs pattern", Rule{Event: "post", Action: "redact"}, "pattern"},
 		{"redact bad pattern", Rule{Event: "post", Action: "redact", Pattern: "("}, "pattern"},
 		{"truncate max", Rule{Event: "post", Action: "truncate", Max: 0}, "max"},
@@ -198,7 +198,7 @@ func TestPolicyValidate(t *testing.T) {
 	}
 	for _, c := range bad {
 		err := (Policy{Rules: []Rule{c.rule}}).Validate()
-		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "第 1 条规则") {
+		if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "rule #1") {
 			t.Errorf("%s: err=%v want mention of %q on rule 1", c.name, err, c.want)
 		}
 	}

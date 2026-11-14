@@ -57,6 +57,8 @@ type config struct {
 	limit     int
 	parallel  int
 	multitask kernel.MultitaskStrategy
+	durable   kernel.Durability
+	modelLog  ModelLog
 	store     kvstore.Store
 	settings  ModelSettings
 	steer     SteerQueue
@@ -125,6 +127,14 @@ func WithMultitask(s kernel.MultitaskStrategy) Option {
 	return func(c *config) error { c.multitask = s; return nil }
 }
 
+// WithDurability sets when the agent's steps reach the checkpointer
+// (kernel.DurabilitySync default, Async, Exit). Steps whose projection
+// commits with the host's transaction (WithCommit) are always stored at
+// once.
+func WithDurability(d kernel.Durability) Option {
+	return func(c *config) error { c.durable = d; return nil }
+}
+
 // WithChannels declares extra state channels (custom state schema).
 func WithChannels(chs ...kernel.ChannelDef) Option {
 	return func(c *config) error { c.channels = append(c.channels, chs...); return nil }
@@ -157,7 +167,7 @@ type Agent struct {
 	r         *kernel.Runnable
 	wrapModel []WrapModelCallHook
 	wrapTool  []WrapToolCallHook
-	prompts   []PromptProvider
+	prompts   []func(context.Context, kernel.State, *Runtime) string
 	loopEntry string
 	exit      string
 }
@@ -193,6 +203,10 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	}
 	if a.cfg.steer != nil {
 		a.cfg.mws = append([]Middleware{steering{a.cfg.steer}}, a.cfg.mws...)
+	}
+	if a.cfg.output != nil {
+		// first: its after_model hook runs last, on the final reply
+		a.cfg.mws = append([]Middleware{structuredOutput{a}}, a.cfg.mws...)
 	}
 	channels := []kernel.ChannelDef{Messages, StructuredResponse, toolCallArg}
 	channels = append(channels, a.cfg.channels...)
@@ -232,7 +246,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 			took = true
 			a.wrapTool = append(a.wrapTool, protectedTool{mw: mw, w: w})
 		}
-		if p, ok := mw.(PromptProvider); ok {
+		if p := promptOf(mw); p != nil {
 			took = true
 			a.prompts = append(a.prompts, p)
 		}
@@ -249,21 +263,20 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 			return nil, err
 		}
 	}
-	g, err := a.build(kernel.New(channels...))
-	if err != nil {
-		return nil, err
-	}
+	g := a.build(kernel.New(channels...))
 	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit), kernel.WithMaxConcurrency(a.cfg.parallel),
-		kernel.WithMultitask(a.cfg.multitask)}
+		kernel.WithMultitask(a.cfg.multitask), kernel.WithDurability(a.cfg.durable)}
 	if a.cfg.saver != nil {
 		copts = append(copts, kernel.WithCheckpointer(a.cfg.saver))
 	}
 	if a.cfg.store != nil {
 		copts = append(copts, kernel.WithStore(a.cfg.store))
 	}
-	if a.r, err = g.Compile(copts...); err != nil {
+	r, err := g.Compile(copts...)
+	if err != nil {
 		return nil, err
 	}
+	a.r = r
 	return a, nil
 }
 
@@ -313,7 +326,7 @@ func reversed[T any](xs []T) []T {
 
 // build wires START → before_agent… → [before_model… → model →
 // after_model (reversed)… → tools per call ↺] → after_agent (reversed)… → END.
-func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
+func (a *Agent) build(g *kernel.Graph) *kernel.Graph {
 	baNames, ba := hooksOf[BeforeAgentHook](a.cfg.mws, hookBeforeAgent)
 	bmNames, bm := hooksOf[BeforeModelHook](a.cfg.mws, hookBeforeModel)
 	amNames, am := hooksOf[AfterModelHook](a.cfg.mws, hookAfterModel)
@@ -362,7 +375,7 @@ func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
 		g.AddEdge(last, n)
 		last = n
 	}
-	g.AddSendEdges(last, a.route)
+	g.AddSendEdges(last, a.route, "tools", a.exit) // declared: drawn by Topology, checked at run time
 	g.AddNode("tools", a.toolNode)
 	if a.cfg.batch == nil {
 		g.AddEdge("tools", a.loopEntry)
@@ -387,7 +400,7 @@ func (a *Agent) build(g *kernel.Graph) (*kernel.Graph, error) {
 		}
 		prev = n
 	}
-	return g, nil
+	return g
 }
 
 // route sends every pending tool call to its own tools task, else exits.
@@ -495,13 +508,13 @@ func (a *Agent) jump(cmd *kernel.Command, j Jump, s kernel.State) error {
 	return nil
 }
 
-func (a *Agent) systemPrompt(s kernel.State) string {
+func (a *Agent) systemPrompt(ctx context.Context, s kernel.State, rt *Runtime) string {
 	parts := []string{a.cfg.system}
 	for _, p := range a.prompts {
-		parts = append(parts, p.SystemPrompt(s))
+		parts = append(parts, p(ctx, s, rt))
 	}
 	if a.cfg.output != nil {
-		parts = append(parts, "When you have the final answer, call the `"+a.cfg.output.tool+"` tool with it (and nothing else in that turn).")
+		parts = append(parts, a.outputInstruction(a.native(a.model, a.tools)))
 	}
 	var out []string
 	for _, p := range parts {
@@ -514,8 +527,9 @@ func (a *Agent) systemPrompt(s kernel.State) string {
 
 func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 	ctx, rt := a.runtime(ctx)
-	req := &ModelRequest{Model: a.model, System: a.systemPrompt(s), Messages: Messages.Get(s), Tools: a.tools,
+	req := &ModelRequest{Model: a.model, System: a.systemPrompt(ctx, s, rt), Messages: Messages.Get(s), Tools: a.tools,
 		Settings: a.cfg.settings, State: s, Runtime: rt}
+	a.prepareOutput(req)
 	// one flag per model step: set when an attempt failed after streaming
 	// part of its output, so retry / fallback wrappers do not send a
 	// second answer after it (a finished reply a wrapper rejects, e.g. a
@@ -599,6 +613,10 @@ type delta struct {
 	Kind    string          `json:"kind"`
 	Text    string          `json:"text,omitempty"`
 	Message *schema.Message `json:"message,omitempty"`
+	// tool_call_delta only
+	Index      int    `json:"index,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
+	ToolName   string `json:"tool_name,omitempty"`
 }
 
 const (
@@ -615,6 +633,27 @@ func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse,
 		sp := t.Spec()
 		req.Tools = append(req.Tools, model.ToolDef{Name: sp.Name, Description: sp.Description, InputSchema: sp.InputSchema})
 	}
+	a.restoreOutputTool(r, req)
+	if a.cfg.modelLog != nil {
+		capture := &model.Capture{}
+		ctx = model.WithCapture(ctx, capture)
+		start := time.Now()
+		var resp *ModelResponse
+		var err error
+		defer func() {
+			var msg *schema.Message
+			if resp != nil {
+				msg = resp.Message
+			}
+			a.logModelCall(ctx, r.Model, req, start, msg, err, capture)
+		}()
+		resp, err = a.streamModel(ctx, r, req)
+		return resp, err
+	}
+	return a.streamModel(ctx, r, req)
+}
+
+func (a *Agent) streamModel(ctx context.Context, r *ModelRequest, req *model.Request) (*ModelResponse, error) {
 	stream, err := r.Model.Stream(ctx, req)
 	if err != nil {
 		return nil, err
@@ -625,6 +664,9 @@ func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse,
 		case model.EventTextDelta, model.EventThinkingDelta:
 			partial = true
 			kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: ev.Type, Text: ev.Delta})
+		case model.EventToolCallDelta:
+			// provisional: the finished message's tool_use block is authoritative
+			kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: ev.Type, Text: ev.Delta, Index: ev.Index, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
 		}
 	})
 	if err != nil {
@@ -729,17 +771,6 @@ func guarded(s tool.Spec) bool {
 	return !s.Idempotent && (s.Effect == tool.EffectExec || s.Effect == tool.EffectExternalWrite)
 }
 
-func (a *Agent) respondTool() tool.Tool {
-	o := a.cfg.output
-	return tool.Func(tool.Spec{Name: o.tool, Version: "1", Effect: tool.EffectReadOnly, InputSchema: o.schema,
-		Description: "Return the final structured answer. Call it once, alone, when the task is done."},
-		func(ctx context.Context, c tool.Call) (tool.Result, error) {
-			ToolWrites(ctx, StructuredResponse.Set(c.Input))
-			ToolEnd(ctx)
-			return tool.TextResult("answer recorded", false), nil
-		})
-}
-
 // Input starts or resumes a thread.
 type Input = *kernel.Input
 
@@ -747,7 +778,19 @@ type Input = *kernel.Input
 func Prompt(text string) Input { return kernel.Values(Messages.Set([]schema.Message{UserText(text)})) }
 
 // UserMessages is new input of whole messages (images, documents).
-func UserMessages(msgs ...schema.Message) Input { return kernel.Values(Messages.Set(msgs)) }
+func UserMessages(msgs ...schema.Message) Input {
+	msgs = slices.Clone(msgs)
+	for i := range msgs {
+		// an id lets middleware replace the message later (media offload)
+		if msgs[i].ID == "" {
+			msgs[i].ID = id.New("msg")
+		}
+		if msgs[i].CreatedAt.IsZero() {
+			msgs[i].CreatedAt = time.Now().UTC()
+		}
+	}
+	return kernel.Values(Messages.Set(msgs))
+}
 
 // Resume answers the thread's single pending interrupt.
 func Resume(v any) Input { return kernel.Resume(v) }
@@ -859,6 +902,12 @@ const (
 	// EventText / EventThinking carry model output deltas.
 	EventText     EventKind = "text"
 	EventThinking EventKind = "thinking"
+	// EventToolCallDelta carries a fragment of a tool call's JSON input as
+	// the model writes it (Text = the fragment, ToolCall names the call;
+	// providers send the id and name on the first fragment of a block at
+	// least, so join fragments by ToolCall.Index). Provisional: the tool_use
+	// block of the finished EventMessage is authoritative.
+	EventToolCallDelta EventKind = "tool_call_delta"
 	// EventMessage carries a finished assistant reply or a tool result.
 	EventMessage EventKind = "message"
 	// EventInterrupt carries the pauses waiting for a human.
@@ -886,6 +935,17 @@ type Event struct {
 	Message    *schema.Message
 	Interrupts []kernel.PendingInterrupt
 	Custom     json.RawMessage
+	// ToolCall: EventToolCallDelta only.
+	ToolCall *ToolCallDelta
+}
+
+// ToolCallDelta names the tool call an EventToolCallDelta belongs to: the
+// content block index of the reply, and the call id / tool name when the
+// provider sent them with this fragment.
+type ToolCallDelta struct {
+	Index int
+	ID    string
+	Name  string
 }
 
 // Stream runs the thread as an iterator of events (the run executes in
@@ -928,6 +988,8 @@ func (a *Agent) convert(ev kernel.Event) []Event {
 		switch d.Kind {
 		case model.EventThinkingDelta:
 			out.Kind = EventThinking
+		case model.EventToolCallDelta:
+			out.Kind, out.ToolCall = EventToolCallDelta, &ToolCallDelta{Index: d.Index, ID: d.ToolCallID, Name: d.ToolName}
 		case kindMessage:
 			out.Kind = EventMessage
 		case kindSubagentStart:
@@ -971,6 +1033,11 @@ func ForwardTask(ctx context.Context, child, task string, ev Event) {
 		d.Kind = model.EventTextDelta
 	case EventThinking:
 		d.Kind = model.EventThinkingDelta
+	case EventToolCallDelta:
+		d.Kind = model.EventToolCallDelta
+		if tc := ev.ToolCall; tc != nil {
+			d.Index, d.ToolCallID, d.ToolName = tc.Index, tc.ID, tc.Name
+		}
 	case EventMessage:
 		d.Kind = kindMessage
 	case EventSubagentStart:

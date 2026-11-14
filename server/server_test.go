@@ -687,6 +687,12 @@ func TestAuthAndOrigin(t *testing.T) {
 	if resp2.StatusCode != http.StatusNoContent {
 		t.Fatalf("preflight: %d", resp2.StatusCode)
 	}
+	allowMethods := resp2.Header.Get("Access-Control-Allow-Methods")
+	for _, m := range []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"} {
+		if !strings.Contains(allowMethods, m) {
+			t.Fatalf("preflight missing %s in %q", m, allowMethods)
+		}
+	}
 }
 
 func TestBadRequests(t *testing.T) {

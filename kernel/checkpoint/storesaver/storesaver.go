@@ -291,6 +291,39 @@ func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]c
 	return out, nil
 }
 
+// ThreadRecords implements checkpoint.ThreadRecorder: one query when the
+// store's KernelTx has store.KernelThreadRecords.
+func (s *Saver) ThreadRecords(ctx context.Context, threadID string) (map[string][]checkpoint.Record, error) {
+	out := map[string][]checkpoint.Record{}
+	err := s.read(ctx, func(tx store.Tx) error {
+		k := tx.Kernel()
+		all := map[string][]store.KernelRecord{}
+		if tr, ok := k.(store.KernelThreadRecords); ok {
+			var err error
+			if all, err = tr.ThreadRecords(ctx, s.scope, threadID); err != nil {
+				return err
+			}
+		} else {
+			cps, err := k.ListCheckpoints(ctx, s.scope, threadID, 0)
+			if err != nil {
+				return err
+			}
+			for _, cp := range cps {
+				if all[cp.ID], err = k.Records(ctx, s.scope, threadID, cp.ID); err != nil {
+					return err
+				}
+			}
+		}
+		for id, recs := range all {
+			for _, r := range recs {
+				out[id] = append(out[id], checkpoint.Record{TaskID: r.TaskID, Kind: r.Kind, Data: r.Data})
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 // DeleteCheckpoints implements checkpoint.Pruner.
 func (s *Saver) DeleteCheckpoints(ctx context.Context, threadID string, ids []string) error {
 	return s.st.Transact(ctx, func(tx store.Tx) error {

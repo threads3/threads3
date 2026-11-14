@@ -3,7 +3,7 @@ package govern
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"github.com/threads3/framework/i18n"
 	"sort"
 	"sync"
 
@@ -76,7 +76,7 @@ func RegisterTyped[Cfg any](name, title, hook, desc string, defaultCfg Cfg, caps
 				dec := json.NewDecoder(bytes.NewReader(raw))
 				dec.DisallowUnknownFields()
 				if err := dec.Decode(&cfg); err != nil {
-					return nil, fmt.Errorf("自定义中间件 %q 配置解析失败：%w", name, err)
+					return nil, i18n.Errorf("custom middleware %q config: %w", name, err)
 				}
 			}
 			return build(cfg, env)

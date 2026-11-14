@@ -43,7 +43,7 @@ type rpcOutcome struct {
 
 // startStdioProcess spawns the command and returns the transport before
 // any protocol negotiation (detection happens at the conn level).
-func startStdioProcess(ctx context.Context, command string, args []string, env []string, stderrW io.Writer) (*stdioTransport, error) {
+func startStdioProcess(command string, args []string, env []string, stderrW io.Writer) (*stdioTransport, error) {
 	cmd := exec.Command(command, args...)
 	cmd.Env = env
 	stdin, err := cmd.StdinPipe()

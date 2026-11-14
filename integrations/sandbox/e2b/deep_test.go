@@ -2,6 +2,10 @@ package e2b
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,5 +86,37 @@ func TestDeepProviderGrep(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("command %q lacks %q", got, want)
 		}
+	}
+}
+
+// parseLines agrees with strings.Split semantics on what sed prints.
+func TestParseLines(t *testing.T) {
+	sed := func(content string, from, to int) string {
+		// sed -n 'from,top' | cut: every printed line ends with \n
+		var b strings.Builder
+		ls := strings.SplitAfter(content, "\n")
+		for i, l := range ls {
+			if n := i + 1; n >= from && n <= to && l != "" {
+				b.WriteString(strings.TrimSuffix(l, "\n") + "\n")
+			}
+		}
+		return b.String()
+	}
+	for _, content := range []string{"", "a", "a\n", "a\n\nb", "a\nb\n\n"} {
+		all := strings.Split(content, "\n")
+		for _, w := range [][2]int{{1, 1}, {1, 10}, {2, 2}, {3, 5}} {
+			if w[0] > len(all) {
+				continue
+			}
+			out := "OK\n\n" + strconv.Itoa(strings.Count(content, "\n")+1) + "\n" + sed(content, w[0], w[1])
+			got, err := parseLines(out, w[0], w[1])
+			want := all[w[0]-1 : min(len(all), w[1])]
+			if err != nil || got.Total != len(all) || !slices.Equal(got.Lines, want) {
+				t.Fatalf("%q %v: %+v %v, want %q", content, w, got, err, want)
+			}
+		}
+	}
+	if _, err := parseLines("NOFILE\n", 1, 1); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing: %v", err)
 	}
 }
