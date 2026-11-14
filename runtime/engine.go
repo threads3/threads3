@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/threads3/framework/agent"
 	"log/slog"
 	"path/filepath"
 	"sort"
@@ -29,22 +30,17 @@ type Engine struct {
 	skillCat atomic.Pointer[skills.Catalog]
 	mwMu     sync.RWMutex // guards cfg.Middleware (SetMiddleware)
 	hookMu   sync.RWMutex
-	sinkPend sync.Map // store.Tx → *[]schema.Event awaiting commit (EventSink)
-	// stateCache: per-run middleware.state writes read so far (loadState)
-	stateCache stateCache
-	memCache   *memNodeCache // default NodeCache
+	sinkPend sync.Map  // store.Tx → *[]schema.Event awaiting commit (EventSink)
+	memCache NodeCache // default NodeCache
 
-	cfg      Config
-	store    store.Store
-	modelMu  sync.RWMutex
-	models   map[string]model.Model // guarded by modelMu (SetModel/RemoveModel change it at run time)
-	tools    *tool.Registry
-	workdir  string
-	clock    func() time.Time
-	log      *slog.Logger
-	sem      chan struct{}
-	epoch    int64
-	retryCfg model.RetryConfig
+	cfg     Config
+	store   store.Store
+	modelMu sync.RWMutex
+	models  map[string]model.Model // guarded by modelMu (SetModel/RemoveModel change it at run time)
+	tools   *tool.Registry
+	log     *slog.Logger
+	sem     chan struct{}
+	epoch   int64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -67,12 +63,38 @@ type Engine struct {
 	// workScope: runID -> scope of runs executing here (multi-instance checks)
 	workScope map[string]string
 
-	usageMu    sync.Mutex
-	usageNoted map[string]bool // runID -> budget.updated(usage_unknown) emitted
-
 	procs *procManager // background process leases; nil without StateDir
 
 	linted sync.Map // LintChain warnings already logged
+
+	// values one stage of a run's step hands to a later stage in this
+	// process, keyed by run id (engine-generated, unique across scopes)
+	turnMetas  runHandoff[turnMeta]        // model call → message.completed (projectStep)
+	stepEvents runHandoff[*[]schema.Event] // projectStep → EventSink (afterStep)
+}
+
+// runHandoff passes per-run values between stages of one step; a run's
+// entries are dropped when its work on this engine ends.
+type runHandoff[V any] struct {
+	mu sync.Mutex
+	m  map[string]V
+}
+
+func (h *runHandoff[V]) put(runID string, v V) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.m == nil {
+		h.m = map[string]V{}
+	}
+	h.m[runID] = v
+}
+
+func (h *runHandoff[V]) take(runID string) (V, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	v, ok := h.m[runID]
+	delete(h.m, runID)
+	return v, ok
 }
 
 // New opens the engine: it performs crash recovery (epoch bump, re-queue of
@@ -109,22 +131,18 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		cfg.MaxSubagentDepth = 1
 	}
 	e := &Engine{
-		cfg:        cfg,
-		store:      cfg.Store,
-		models:     copyModels(cfg.Models),
-		tools:      cfg.Tools,
-		workdir:    cfg.Workdir,
-		clock:      cfg.Clock,
-		log:        cfg.Logger,
-		sem:        make(chan struct{}, cfg.MaxActiveRuns),
-		retryCfg:   cfg.Retry,
-		memCache:   newMemNodeCache(1000, time.Now),
-		wake:       make(chan struct{}, 1),
-		subs:       map[string][]*subscription{},
-		pubSeq:     map[string]int64{},
-		pubPend:    map[string]*pubPending{},
-		workCtx:    map[string]*workReg{},
-		usageNoted: map[string]bool{},
+		cfg:      cfg,
+		store:    cfg.Store,
+		models:   copyModels(cfg.Models),
+		tools:    cfg.Tools,
+		log:      cfg.Logger,
+		sem:      make(chan struct{}, cfg.MaxActiveRuns),
+		memCache: NewMemNodeCache(1000),
+		wake:     make(chan struct{}, 1),
+		subs:     map[string][]*subscription{},
+		pubSeq:   map[string]int64{},
+		pubPend:  map[string]*pubPending{},
+		workCtx:  map[string]*workReg{},
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.initWorkflows()
@@ -211,8 +229,8 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	return e, nil
 }
 
-// transact wraps store.Transact using the engine lifetime context so
-// in-flight bookkeeping finishes even if the caller ctx is cancelled.
+// transact wraps store.Transact; with an EventSink the events appended
+// inside the transaction reach it once it commits.
 func (e *Engine) transact(ctx context.Context, fn func(store.Tx) error) error {
 	if e.cfg.EventSink == nil {
 		return e.store.Transact(ctx, fn)
@@ -258,7 +276,7 @@ func (e *Engine) saver(scope string) checkpoint.Saver {
 }
 
 // now returns the configured time.
-func (e *Engine) now() time.Time { return e.clock() }
+func (e *Engine) now() time.Time { return e.cfg.Clock() }
 
 // notify wakes the scheduler.
 func (e *Engine) notify() {
@@ -328,7 +346,7 @@ func (e *Engine) expireApproval(scope, callID string) {
 			return err
 		}
 		runID, err = e.settleApprovalTx(e.ctx, tx, ap, store.ApprovalExpired,
-			"ttl", "nobody approved this call within the approval time limit, so it did not run. Do not retry it; continue without it, or tell the user it needs their approval.", nil)
+			"ttl", "nobody approved this call within the approval time limit, so it did not run. Do not retry it; continue without it, or tell the user it needs their approval.", nil, nil)
 		return err
 	})
 	if err != nil {
@@ -386,11 +404,13 @@ func (e *Engine) claimNext(ctx context.Context) (store.RunRecord, bool, error) {
 			}
 			return err
 		}
-		e.appendEventTx(tx, &schema.Event{
+		if err := e.appendEventTx(tx, &schema.Event{
 			Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 			Type: schema.EventRunStateChanged,
 			Data: eventData(stateChangedData{From: oldStatus, To: store.RunRunning}),
-		})
+		}); err != nil {
+			return err
+		}
 		claimed = run
 		ok = true
 		return nil
@@ -537,12 +557,14 @@ func (e *Engine) recoverRun(ctx context.Context, run store.RunRecord) error {
 				if err := tx.Calls().Update(ctx, &c); err != nil {
 					return err
 				}
-				e.appendEventTx(tx, &schema.Event{
+				if err := e.appendEventTx(tx, &schema.Event{
 					Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 					Type: schema.EventToolCompleted,
 					Data: eventData(toolData{CallID: c.CallID, Name: c.Name,
 						Idx: c.Idx, Attempt: c.Attempt, Note: "reconciled"}),
-				})
+				}); err != nil {
+					return err
+				}
 			default: // unknown
 				c.Status = store.CallUnknown
 				c.UpdatedAt = e.now()
@@ -550,12 +572,14 @@ func (e *Engine) recoverRun(ctx context.Context, run store.RunRecord) error {
 					return err
 				}
 				needsReconcile = true
-				e.appendEventTx(tx, &schema.Event{
+				if err := e.appendEventTx(tx, &schema.Event{
 					Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 					Type: schema.EventToolUnknown,
 					Data: eventData(toolData{CallID: c.CallID, Name: c.Name,
 						Idx: c.Idx, Attempt: c.Attempt}),
-				})
+				}); err != nil {
+					return err
+				}
 			}
 		}
 		fresh, err := tx.Runs().Get(ctx, run.Scope, run.ID)
@@ -563,10 +587,14 @@ func (e *Engine) recoverRun(ctx context.Context, run store.RunRecord) error {
 			return err
 		}
 		if needsReconcile {
-			e.setStatusTx(tx, &fresh, store.RunWaiting, store.WaitReconcile, "")
+			if err := e.setStatusTx(tx, &fresh, store.RunWaiting, store.WaitReconcile, ""); err != nil {
+				return err
+			}
 		} else {
 			fresh.OwnerEpoch = 0
-			e.setStatusTx(tx, &fresh, store.RunQueued, "", "")
+			if err := e.setStatusTx(tx, &fresh, store.RunQueued, "", ""); err != nil {
+				return err
+			}
 		}
 		fresh.UpdatedAt = e.now()
 		return tx.Runs().Update(ctx, &fresh, fresh.Version)
@@ -576,14 +604,14 @@ func (e *Engine) recoverRun(ctx context.Context, run store.RunRecord) error {
 // --- shared tx helpers ------------------------------------------------------
 
 // setStatusTx moves a run to a new status and emits run.state_changed.
-func (e *Engine) setStatusTx(tx store.Tx, run *store.RunRecord, status, waitReason, reason string) {
+func (e *Engine) setStatusTx(tx store.Tx, run *store.RunRecord, status, waitReason, reason string) error {
 	if run.Status == status && run.WaitReason == waitReason {
-		return
+		return nil
 	}
 	from := run.Status
 	run.Status = status
 	run.WaitReason = waitReason
-	e.appendEventTx(tx, &schema.Event{
+	return e.appendEventTx(tx, &schema.Event{
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventRunStateChanged,
 		Data: eventData(stateChangedData{From: from, To: status,
@@ -591,17 +619,16 @@ func (e *Engine) setStatusTx(tx store.Tx, run *store.RunRecord, status, waitReas
 	})
 }
 
-// appendEventTx persists an event inside tx; failures are logged because a
-// lost event must not roll back the surrounding state change. Seq 0
-// indicates a transient failure, which callers treat as non-fatal.
-func (e *Engine) appendEventTx(tx store.Tx, ev *schema.Event) int64 {
+// appendEventTx persists an event inside tx. A failed append fails the
+// transaction: the event log is what watchers, SSE replay and the run
+// view read, so a state change must never commit without its event.
+func (e *Engine) appendEventTx(tx store.Tx, ev *schema.Event) error {
 	if ev.OccurredAt.IsZero() {
 		ev.OccurredAt = e.now()
 	}
 	seq, err := tx.Events().Append(e.ctx, ev)
 	if err != nil {
-		e.log.Error("event append failed", "type", ev.Type, "run", ev.RunID, "err", err)
-		return 0
+		return fmt.Errorf("append %s event: %w", ev.Type, err)
 	}
 	if e.cfg.EventSink != nil {
 		if p, ok := e.sinkPend.Load(tx); ok {
@@ -610,7 +637,7 @@ func (e *Engine) appendEventTx(tx store.Tx, ev *schema.Event) int64 {
 			*p.(*[]schema.Event) = append(*p.(*[]schema.Event), cp)
 		}
 	}
-	return seq
+	return nil
 }
 
 // recordEvent persists ev in its own transaction (out-of-band events that
@@ -618,8 +645,7 @@ func (e *Engine) appendEventTx(tx store.Tx, ev *schema.Event) int64 {
 // it out to live watchers.
 func (e *Engine) recordEvent(ev *schema.Event) {
 	if err := e.transact(e.ctx, func(tx store.Tx) error {
-		e.appendEventTx(tx, ev)
-		return nil
+		return e.appendEventTx(tx, ev)
 	}); err != nil {
 		e.log.Error("event persist failed", "type", ev.Type, "run", ev.RunID, "err", err)
 		return
@@ -674,18 +700,6 @@ func (e *Engine) publishRunEvents(scope, runID string) {
 	}
 }
 
-// markUsageUnknown reports whether this is the first time the run's
-// unknown usage is noted (one budget.updated event per run).
-func (e *Engine) markUsageUnknown(runID string) bool {
-	e.usageMu.Lock()
-	defer e.usageMu.Unlock()
-	if e.usageNoted[runID] {
-		return false
-	}
-	e.usageNoted[runID] = true
-	return true
-}
-
 // workCancel registers/cancels per-run in-flight work contexts.
 // workReg is one worker's registration: a worker that exits after a new
 // worker took the same run over must not remove the newer registration.
@@ -715,6 +729,8 @@ func (e *Engine) unregisterWork(runID string, reg *workReg) {
 	if e.workCtx[runID] == reg {
 		delete(e.workCtx, runID)
 		delete(e.workScope, runID)
+		e.turnMetas.take(runID)
+		e.stepEvents.take(runID)
 	}
 	e.workMu.Unlock()
 }
@@ -788,6 +804,15 @@ func (e *Engine) Closed() bool { return e.ctx.Err() != nil }
 // Tools returns the engine's tool registry, including runtime-provided
 // tools (task, read_blob, …) registered at Open.
 func (e *Engine) Tools() *tool.Registry { return e.tools }
+
+// CheckDefinition reports why this instance cannot run def
+// (Config.CheckDefinition); nil = runnable.
+func (e *Engine) CheckDefinition(def agent.Definition) error {
+	if e.cfg.CheckDefinition == nil {
+		return nil
+	}
+	return e.cfg.CheckDefinition(def)
+}
 
 // SetHooks swaps the tool-hook runner (nil disables); the worker reads
 // it under hookMu so a reload takes effect on the next tool call.

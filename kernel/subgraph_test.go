@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/threads3/framework/kernel"
+	"github.com/threads3/framework/kernel/checkpoint"
 )
 
 var inner = kernel.NewChannel[string]("inner")
@@ -139,6 +141,110 @@ func TestNestedSubgraphParallelInterrupts(t *testing.T) {
 	}
 }
 
+// A subgraph node's Command.ToParent ends the subgraph and routes the
+// parent to a sibling with writes (supervisor handoff); the subgraph's
+// earlier writes reach the parent first.
+func TestSubgraphHandoffToParent(t *testing.T) {
+	var afterRan atomic.Bool
+	agent := kernel.New(log, last).
+		AddNode("work", appendLog("researched")).
+		AddNode("handoff", func(context.Context, kernel.State) (*kernel.Command, error) {
+			return kernel.GotoParent("writer", log.Set([]string{"handoff"}), last.Set("to writer")), nil
+		}).
+		AddNode("after", func(context.Context, kernel.State) (*kernel.Command, error) {
+			afterRan.Store(true)
+			return nil, nil
+		}).
+		AddEdge(kernel.START, "work").AddEdge("work", "handoff").AddEdge("handoff", "after")
+	g := kernel.New(log, last).
+		AddSubgraph("researcher", agent).
+		AddNode("writer", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
+			return kernel.Update(log.Set([]string{"writer got " + last.Get(s)})), nil
+		}).
+		AddNode("glue", appendLog("glue")).
+		AddEdge(kernel.START, "researcher").AddEdge("researcher", "glue").AddEdge("writer", kernel.END)
+	res, err := must(t, g).Invoke(ctx, kernel.Thread("t"), kernel.Values())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := log.Get(res.State); !slices.Equal(got, []string{"researched", "handoff", "writer got to writer"}) || afterRan.Load() {
+		t.Fatalf("log = %v (subgraph continued: %v)", got, afterRan.Load())
+	}
+
+	top := kernel.New(log).AddNode("n", func(context.Context, kernel.State) (*kernel.Command, error) {
+		return kernel.GotoParent("x"), nil
+	}).AddEdge(kernel.START, "n")
+	if _, err := must(t, top).Invoke(ctx, kernel.Thread("t"), kernel.Values()); err == nil || !strings.Contains(err.Error(), "outside a subgraph") {
+		t.Fatalf("top-level ToParent: %v", err)
+	}
+}
+
+// InputChannels / OutputChannels keep a subgraph's private state: only
+// declared channels are copied in and handed back.
+func TestSubgraphInputOutputChannels(t *testing.T) {
+	var sawLast atomic.Value
+	sub := kernel.New(log, last).
+		AddNode("a", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
+			sawLast.Store(last.Get(s))
+			return kernel.Update(log.Set([]string{"from sub"}), last.Set("sub scratch")), nil
+		}).
+		AddEdge(kernel.START, "a").
+		InputChannels(log).OutputChannels(log)
+	g := kernel.New(log, last).
+		AddNode("pre", appendLog("pre")).
+		AddSubgraph("sub", sub).
+		AddEdge(kernel.START, "pre").AddEdge("pre", "sub")
+	res, err := must(t, g).Invoke(ctx, kernel.Thread("t"), kernel.Values())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := log.Get(res.State); !slices.Equal(got, []string{"pre", "from sub"}) || last.Get(res.State) != "pre" || sawLast.Load() != "" {
+		t.Fatalf("log %v last %q sub saw last %q", got, last.Get(res.State), sawLast.Load())
+	}
+	if _, err := kernel.New(log).OutputChannels(last).AddEdge(kernel.START, kernel.END).Compile(); !errors.Is(err, kernel.ErrInvalidGraph) {
+		t.Fatalf("undeclared output channel: %v", err)
+	}
+}
+
+// Collecting a long subgraph's output reads the saver a fixed number of
+// times, not once per step.
+func TestSubgraphOutputReadsAreConstant(t *testing.T) {
+	steps := kernel.New(log, last)
+	prev := kernel.START
+	for i := range 30 {
+		n := "s" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		steps.AddNode(n, appendLog(n)).AddEdge(prev, n)
+		prev = n
+	}
+	cs := &recordCounter{Saver: checkpoint.NewMemory()}
+	g := kernel.New(log, last).AddSubgraph("sub", steps).AddEdge(kernel.START, "sub")
+	r, err := g.Compile(kernel.WithCheckpointer(cs), kernel.WithRecursionLimit(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.Invoke(ctx, kernel.Thread("t"), kernel.Values())
+	if err != nil || len(log.Get(res.State)) != 30 {
+		t.Fatalf("%v %v", err, log.Get(res.State))
+	}
+	if n := cs.reads.Load(); n > 5 {
+		t.Fatalf("%d per-checkpoint Records reads", n)
+	}
+}
+
+type recordCounter struct {
+	checkpoint.Saver
+	reads atomic.Int32
+}
+
+func (c *recordCounter) Records(ctx context.Context, thread, id string) ([]checkpoint.Record, error) {
+	c.reads.Add(1)
+	return c.Saver.Records(ctx, thread, id)
+}
+
+func (c *recordCounter) ThreadRecords(ctx context.Context, thread string) (map[string][]checkpoint.Record, error) {
+	return c.Saver.(checkpoint.ThreadRecorder).ThreadRecords(ctx, thread)
+}
+
 func TestSubgraphCompileErrors(t *testing.T) {
 	bad := kernel.New(log) // no edge from START
 	if _, err := kernel.New(log).AddSubgraph("s", bad).AddEdge(kernel.START, "s").Compile(); !errors.Is(err, kernel.ErrInvalidGraph) {
@@ -188,5 +294,41 @@ func TestSubgraphEventsStream(t *testing.T) {
 	}
 	if !slices.Contains(own, "task:sub") || !slices.Contains(own, "updates:sub") {
 		t.Fatalf("own events %v", own)
+	}
+}
+
+// A subgraph over channels of its own: In and Out map the state; it is
+// still checkpointed and interruptible.
+func TestSubgraphMapped(t *testing.T) {
+	query := kernel.NewChannel[string]("query")
+	answer := kernel.NewChannel[string]("answer")
+	sub := kernel.New(query, answer).
+		AddNode("answer", func(ctx context.Context, s kernel.State) (*kernel.Command, error) {
+			ok, err := kernel.InterruptAs[bool](ctx, "answer "+query.Get(s)+"?")
+			if err != nil {
+				return nil, err
+			}
+			return kernel.Update(answer.Set(fmt.Sprintf("%s: %v", query.Get(s), ok))), nil
+		}).
+		AddEdge(kernel.START, "answer")
+	g := kernel.New(log, last).
+		AddSubgraphMapped("ask", sub, kernel.SubgraphMapping{
+			In:  func(p kernel.State) []kernel.Write { return []kernel.Write{query.Set(last.Get(p))} },
+			Out: func(s kernel.State) []kernel.Write { return []kernel.Write{log.Set([]string{answer.Get(s)})} },
+		}).
+		AddEdge(kernel.START, "ask")
+	r := must(t, g)
+	res, err := r.Invoke(ctx, kernel.Thread("t"), kernel.Values(last.Set("tea")))
+	if err != nil || len(res.Interrupts) != 1 || string(res.Interrupts[0].Value) != `"answer tea?"` {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if res, err = r.Invoke(ctx, kernel.Thread("t"), kernel.Resume(true)); err != nil {
+		t.Fatal(err)
+	}
+	if got := log.Get(res.State); !slices.Equal(got, []string{"tea: true"}) || last.Get(res.State) != "tea" {
+		t.Fatalf("log %v last %q", got, last.Get(res.State))
+	}
+	if _, err := kernel.New(log).AddSubgraphMapped("s", sub, kernel.SubgraphMapping{}).AddEdge(kernel.START, "s").Compile(); !errors.Is(err, kernel.ErrInvalidGraph) {
+		t.Fatalf("no In: %v", err)
 	}
 }

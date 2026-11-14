@@ -82,10 +82,24 @@ func joinBranch(parent, child string) string {
 	return parent + "/" + child
 }
 
-// Cache stores node outputs (runtime.NodeCache has the same shape).
-type Cache interface {
-	Get(ctx context.Context, key string) (json.RawMessage, bool)
-	Put(ctx context.Context, key string, val json.RawMessage, ttl time.Duration)
+// Cache stores node outputs: graph.NodeCache, which runtime.NodeCache
+// also is.
+type Cache = graph.NodeCache
+
+// CacheOf serves graph node outputs from a kernel node-result cache (one
+// LRU and one remote-cache interface for both graph layers; a kernel
+// cache error is a miss).
+func CacheOf(c kernel.Cache) Cache { return kernelCache{c} }
+
+type kernelCache struct{ c kernel.Cache }
+
+func (k kernelCache) Get(ctx context.Context, key string) (json.RawMessage, bool) {
+	v, ok, err := k.c.Get(ctx, key)
+	return v, ok && err == nil
+}
+
+func (k kernelCache) Put(ctx context.Context, key string, val json.RawMessage, ttl time.Duration) {
+	_ = k.c.Put(ctx, key, val, ttl)
 }
 
 // EffectReporter is implemented by Executors that know their tools'
@@ -578,27 +592,27 @@ func (w *Workflow) cacheKey(n graph.Node, st map[string]json.RawMessage) (string
 
 // --- nested graphs ---------------------------------------------------------
 
-func (w *Workflow) child(name string) (*Workflow, graph.Graph, error) {
+func (w *Workflow) child(name string) (*Workflow, error) {
 	if w.opt.Graphs == nil {
-		return nil, graph.Graph{}, fmt.Errorf("graph %q: no Options.Graphs", name)
+		return nil, fmt.Errorf("graph %q: no Options.Graphs", name)
 	}
 	g, ok := w.opt.Graphs(name)
 	if !ok {
-		return nil, graph.Graph{}, fmt.Errorf("unknown graph %q", name)
+		return nil, fmt.Errorf("unknown graph %q", name)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if k := w.kids[name]; k != nil {
-		return k, g, nil
+		return k, nil
 	}
 	opt := w.opt
 	opt.Validate = nil
 	k, err := Compile(g, opt)
 	if err != nil {
-		return nil, g, err
+		return nil, err
 	}
 	w.kids[name] = k
-	return k, g, nil
+	return k, nil
 }
 
 // nested is one child thread of a composite node.
@@ -705,7 +719,7 @@ func (w *Workflow) parent(ctx context.Context) string {
 func (w *Workflow) parallel(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
 	var kids []*nested
 	for i, b := range n.Branches {
-		wf, _, err := w.child(b)
+		wf, err := w.child(b)
 		if err != nil {
 			return nil, err
 		}
@@ -725,7 +739,7 @@ func (w *Workflow) parallel(ctx context.Context, name string, n graph.Node, st m
 }
 
 func (w *Workflow) subgraph(ctx context.Context, name string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {
-	wf, _, err := w.child(n.Graph)
+	wf, err := w.child(n.Graph)
 	if err != nil {
 		return nil, err
 	}
@@ -768,7 +782,7 @@ func (w *Workflow) mapItems(ctx context.Context, name string, n graph.Node, st m
 	if len(items) > limit {
 		return nil, bad(&MapError{Kind: MapTooMany, Count: len(items), Limit: limit})
 	}
-	wf, _, err := w.child(n.Graph)
+	wf, err := w.child(n.Graph)
 	if err != nil {
 		return nil, err
 	}

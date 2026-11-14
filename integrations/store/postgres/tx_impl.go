@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
@@ -129,8 +128,9 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 	if len(outJSON) > 0 {
 		r.Output = json.RawMessage(outJSON)
 	}
-	junmarshal(defJSON, &r.Definition)
-	junmarshal(usageJSON, &r.Usage)
+	if err := errors.Join(junmarshal(defJSON, &r.Definition), junmarshal(usageJSON, &r.Usage)); err != nil {
+		return r, err
+	}
 	if errCode != "" {
 		r.Error = &store.ErrorInfo{Code: schema.Code(errCode), Message: errMsg}
 	}
@@ -345,7 +345,9 @@ func (t msgTx) ListFrom(ctx context.Context, scope, runID string, from int64) ([
 		if err := rows.Scan(&r.RunID, &r.Seq, &js); err != nil {
 			return nil, err
 		}
-		junmarshal(js, &r.Message)
+		if err := junmarshal(js, &r.Message); err != nil {
+			return nil, err
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -367,7 +369,9 @@ func (t inputTx) scanRows(rows pgx.Rows) ([]store.InputRecord, error) {
 			&r.Status, &r.QueueSeq, &r.PayloadHash, &cj, &r.CreatedAt); err != nil {
 			return nil, err
 		}
-		junmarshal(cj, &r.Content)
+		if err := junmarshal(cj, &r.Content); err != nil {
+			return nil, err
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -383,7 +387,9 @@ func (t inputTx) get(ctx context.Context, scope, id string) (store.InputRecord, 
 	if err != nil {
 		return r, mapErr(err, "input "+id)
 	}
-	junmarshal(cj, &r.Content)
+	if err := junmarshal(cj, &r.Content); err != nil {
+		return r, err
+	}
 	return r, nil
 }
 
@@ -513,7 +519,9 @@ func (t callTx) scan(row interface{ Scan(...any) error }) (store.CallRecord, err
 	r.Input = json.RawMessage(input)
 	if res != nil {
 		var tr tool.Result
-		junmarshal(*res, &tr)
+		if err := junmarshal(*res, &tr); err != nil {
+			return r, err
+		}
 		r.Result = &tr
 	}
 	return r, nil
@@ -685,16 +693,22 @@ type eventTx struct{ *sqlTx }
 
 func (t eventTx) Append(ctx context.Context, ev *schema.Event) (int64, error) {
 	// Serialize per-run event allocation on the run row so concurrent
-	// writers cannot pick the same seq.
-	var id string
-	err := t.q.QueryRow(ctx,
-		`SELECT id FROM runs WHERE scope = $1 AND id = $2 FOR UPDATE`,
-		ev.Scope, ev.RunID).Scan(&id)
-	if err != nil {
-		return 0, mapErr(err, "run "+ev.RunID)
+	// writers cannot pick the same seq; task-level events (no run) take a
+	// transaction-scoped advisory lock on their scope instead.
+	if ev.RunID == "" {
+		if _, err := t.q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "threads3-events\n"+ev.Scope); err != nil {
+			return 0, err
+		}
+	} else {
+		var id string
+		if err := t.q.QueryRow(ctx,
+			`SELECT id FROM runs WHERE scope = $1 AND id = $2 FOR UPDATE`,
+			ev.Scope, ev.RunID).Scan(&id); err != nil {
+			return 0, mapErr(err, "run "+ev.RunID)
+		}
 	}
 	var seq int64
-	err = t.q.QueryRow(ctx,
+	err := t.q.QueryRow(ctx,
 		`SELECT COALESCE(MAX(seq), 0) + 1 FROM events WHERE scope = $1 AND run_id = $2`,
 		ev.Scope, ev.RunID).Scan(&seq)
 	if err != nil {
@@ -742,7 +756,9 @@ func (t eventTx) List(ctx context.Context, q store.EventQuery) ([]schema.Event, 
 			return nil, err
 		}
 		var ev schema.Event
-		junmarshal(js, &ev)
+		if err := junmarshal(js, &ev); err != nil {
+			return nil, err
+		}
 		out = append(out, ev)
 	}
 	return out, rows.Err()

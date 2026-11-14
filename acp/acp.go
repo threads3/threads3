@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -357,7 +358,9 @@ func (s *Server) prompt(ctx context.Context, raw json.RawMessage) (any, *rpcErro
 		select {
 		case <-pctx.Done():
 			// session/cancel: stop the run, then answer "cancelled"
-			_ = b.Cancel(context.WithoutCancel(ctx), ref.RunID)
+			if err := b.Cancel(context.WithoutCancel(ctx), ref.RunID); err != nil {
+				slog.Warn("acp: cancel run", "run", ref.RunID, "err", err)
+			}
 			if ctx.Err() == nil {
 				for ev := range ch {
 					if ev.Type == schema.EventRunFinished && len(ev.Path) == 0 {
@@ -517,7 +520,22 @@ func (s *Server) askPermission(ctx context.Context, sess *session, callID, name 
 		}
 		approve = json.Unmarshal(res, &r) == nil && r.Outcome.Outcome == "selected" && r.Outcome.OptionID == "allow-once"
 	}
-	_ = s.backend().Decide(context.WithoutCancel(ctx), runtime.Decision{CallID: callID, Approve: approve, Actor: "acp"})
+	s.decide(ctx, sess, runtime.Decision{CallID: callID, Approve: approve, Actor: "acp"})
+}
+
+// decide records the person's verdict. A failure (expired, decided
+// elsewhere, store down) leaves the approval pending: it is logged and
+// shown in the session instead of vanishing.
+func (s *Server) decide(ctx context.Context, sess *session, d runtime.Decision) {
+	err := s.backend().Decide(context.WithoutCancel(ctx), d)
+	if err == nil {
+		return
+	}
+	slog.Warn("acp: approval not recorded", "call", d.CallID, "err", err)
+	s.notify("session/update", map[string]any{"sessionId": sess.id, "update": map[string]any{
+		"sessionUpdate": "agent_message_chunk",
+		"content":       map[string]any{"type": "text", "text": fmt.Sprintf("\n[approval for %s not recorded: %v]\n", d.CallID, err)},
+	}})
 }
 
 // askQuestion relays an ask_user question: ACP has no free-text prompt, so
@@ -561,7 +579,7 @@ func (s *Server) askQuestion(ctx context.Context, sess *session, runID, callID s
 			}
 		}
 	}
-	_ = s.backend().Decide(context.WithoutCancel(ctx), d)
+	s.decide(ctx, sess, d)
 }
 
 func (s *Server) call(ctx context.Context, runID, callID string) (store.CallRecord, bool) {

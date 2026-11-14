@@ -1,6 +1,8 @@
 package graph
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -8,6 +10,14 @@ import (
 
 // Node fault tolerance (design 22 F1, compare LangGraph RetryPolicy /
 // timeout / error_handler / set_node_defaults).
+//
+// These are the workflow's own policies, not kernel.RetryPolicy /
+// kernel.CachePolicy: kernelgraph runs them inside one kernel node so the
+// engine semantics hold — non-retryable codes (budget, cancel, denied,
+// invalid input, approval), a graph.node_retry event and a fresh call id
+// per attempt, a per-attempt timeout, an on_error route, and a cache key
+// over the node configuration + the state values it reads. Only the
+// cache store is shared with the kernel (NodeCache, kernelgraph.CacheOf).
 
 // RetryPolicy retries a failed node attempt with exponential backoff.
 type RetryPolicy struct {
@@ -160,4 +170,14 @@ func validateCache(ctx string, n Node) error {
 		return fmt.Errorf("%s: cache ttl must be a duration between 1s and 720h", ctx)
 	}
 	return nil
+}
+
+// NodeCache stores graph node outputs for Node.Cache (design 22 F3): the
+// one interface the engine (runtime.NodeCache) and the kernel compiler
+// (kernelgraph.Cache) share. Get misses on expired entries; a cache never
+// fails a run. kernelgraph.CacheOf adapts any kernel.Cache (the kernel's
+// node-result cache, e.g. kernel.NewMemoryCache) to it.
+type NodeCache interface {
+	Get(ctx context.Context, key string) (json.RawMessage, bool)
+	Put(ctx context.Context, key string, val json.RawMessage, ttl time.Duration)
 }

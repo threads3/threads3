@@ -21,6 +21,11 @@ const (
 	Approve DecisionType = "approve"
 	Edit    DecisionType = "edit"
 	Reject  DecisionType = "reject"
+	// Respond answers the call in the tool's place: Message becomes the
+	// tool's (successful) result and the tool does not run — for ask-user
+	// style tools; never use it to deny side effects (opt in through
+	// InterruptConfig.Allowed).
+	Respond DecisionType = "respond"
 	// Applied / Rerun answer an outcome-unknown request (Kind
 	// KindOutcomeUnknown): the call took effect / run it again.
 	Applied DecisionType = "applied"
@@ -38,7 +43,8 @@ type Decision struct {
 	Type DecisionType `json:"type"`
 	// Args replaces the call's input (Edit).
 	Args json.RawMessage `json:"args,omitempty"`
-	// Message is returned to the model (Reject).
+	// Message is returned to the model (Reject: as the reason; Respond:
+	// as the tool's result).
 	Message string `json:"message,omitempty"`
 }
 
@@ -57,7 +63,8 @@ type ApprovalRequest struct {
 	Nested map[string]ApprovalRequest `json:"nested,omitempty"`
 }
 
-// InterruptConfig configures approval for one tool (empty Allowed = all).
+// InterruptConfig configures approval for one tool (empty Allowed =
+// approve, edit, reject; Respond must be listed).
 type InterruptConfig struct {
 	Allowed     []DecisionType
 	Description string
@@ -96,6 +103,8 @@ func HumanInTheLoop(rules map[string]InterruptConfig) Middleware {
 			edited := *c
 			edited.Input = d.Args
 			return next(ctx, &edited)
+		case Respond:
+			return tool.TextResult(d.Message, false), nil
 		default:
 			msg := "The user rejected this tool call."
 			if d.Message != "" {

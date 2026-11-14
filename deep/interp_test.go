@@ -7,10 +7,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/tool"
 )
 
@@ -132,5 +134,43 @@ func TestInterpreterNestedApprovalsReachTheirCalls(t *testing.T) {
 	defer mu.Unlock()
 	if sent["one"] != 1 || sent["two"] != 0 || !strings.Contains(got, `"sent one"`) || !strings.Contains(got, "refused") {
 		t.Fatalf("sent=%v result=%q", sent, got)
+	}
+}
+
+// slowModel counts how many calls are in flight at once.
+type slowModel struct {
+	*fake.Model
+	cur, peak atomic.Int32
+}
+
+func (m *slowModel) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
+	n := m.cur.Add(1)
+	for {
+		p := m.peak.Load()
+		if n <= p || m.peak.CompareAndSwap(p, n) {
+			break
+		}
+	}
+	time.Sleep(150 * time.Millisecond)
+	defer m.cur.Add(-1)
+	return m.Model.Stream(ctx, req)
+}
+
+// task() calls started together run concurrently; responseSchema answers
+// arrive as objects; Deep Agents' camelCase argument names work.
+func TestInterpreterParallelTasksWithSchema(t *testing.T) {
+	child := &slowModel{Model: fake.New(fake.Config{Steps: []fake.Step{text(`{"n":1}`), text(`{"n":1}`), text(`{"n":1}`)}})}
+	code := `const rs = await Promise.all(['A','B','C'].map((x) => task({description: 'count ' + x, subagentType: 'analyst', responseSchema: {type: 'object', properties: {n: {type: 'integer'}}, required: ['n']}}))); return rs.reduce((s, r) => s + r.n, 0)`
+	raw, _ := json.Marshal(map[string]string{"code": code})
+	m := fake.New(fake.Config{Steps: []fake.Step{call("e", "eval", string(raw)), text("done")}})
+	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+		deep.WithSubAgents(deep.SubAgent{Name: "analyst", Description: "analyses", Model: child}),
+		deep.WithInterpreter(deep.InterpreterConfig{}))
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil || !strings.HasSuffix(toolText(res, "e"), "3") {
+		t.Fatalf("%v %q", err, toolText(res, "e"))
+	}
+	if child.peak.Load() < 2 {
+		t.Fatalf("sub-agents ran one at a time (peak %d)", child.peak.Load())
 	}
 }

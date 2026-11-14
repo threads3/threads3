@@ -6,6 +6,7 @@ package commands
 
 import (
 	"fmt"
+	"github.com/threads3/framework/i18n"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -51,7 +52,7 @@ func Load(configDir, workspace string) Result {
 	out = collect(proj, proj, "project", &res, out)
 	for i := base; i < len(out); i++ {
 		if dup := earlier(out[i].Name, out[:i]); dup >= 0 {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("项目命令 %q 覆盖同名用户命令", out[i].Name))
+			res.Warnings = append(res.Warnings, i18n.Sprintf("project command %q overrides the user command of the same name", out[i].Name))
 			out = append(out[:dup], out[dup+1:]...)
 			i--
 		}
@@ -71,7 +72,7 @@ func earlier(name string, xs []Command) int {
 
 func collect(root, dir, scope string, res *Result, out []Command) []Command {
 	if len(out) >= maxCommands {
-		res.Warnings = append(res.Warnings, "命令数量达到上限 100，其余忽略")
+		res.Warnings = append(res.Warnings, i18n.T("100 commands reached: the rest are ignored"))
 		return out
 	}
 	entries, err := os.ReadDir(dir)
@@ -90,12 +91,12 @@ func collect(root, dir, scope string, res *Result, out []Command) []Command {
 		// symlinks escaping the command root are skipped
 		if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			if tgt, err := filepath.EvalSymlinks(p); err != nil || !strings.HasPrefix(tgt+string(filepath.Separator), dir+string(filepath.Separator)) {
-				res.Warnings = append(res.Warnings, fmt.Sprintf("跳过越界符号链接 %s", p))
+				res.Warnings = append(res.Warnings, i18n.Sprintf("skipped symlink %s pointing outside", p))
 				continue
 			}
 		}
 		if st, err := os.Stat(p); err != nil || st.Size() > maxFileSize {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("跳过超限文件 %s（≤32 KiB）", p))
+			res.Warnings = append(res.Warnings, i18n.Sprintf("skipped file %s (larger than 32 KiB)", p))
 			continue
 		}
 		rel, _ := filepath.Rel(root, p)
@@ -109,7 +110,7 @@ func collect(root, dir, scope string, res *Result, out []Command) []Command {
 			}
 		}
 		if !valid {
-			res.Warnings = append(res.Warnings, fmt.Sprintf("跳过非法命令名 %s", rel))
+			res.Warnings = append(res.Warnings, i18n.Sprintf("skipped invalid command name %s", rel))
 			continue
 		}
 		data, err := os.ReadFile(p)

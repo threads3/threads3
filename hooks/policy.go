@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/threads3/framework/i18n"
 	"net/url"
 	"path"
 	"regexp"
@@ -104,7 +105,7 @@ func (r *Rule) matcher(fallback int) string {
 	if r.ID != "" && !strings.HasPrefix(r.ID, "r_") {
 		return r.ID
 	}
-	return fmt.Sprintf("规则 %d", fallback+1)
+	return i18n.Sprintf("rule %d", fallback+1)
 }
 
 // fieldValue resolves a Cond field into a comparable string + exists flag.
@@ -168,48 +169,48 @@ type compiledCond struct {
 }
 
 // eval reports whether the condition holds on (input, result).
-func (c compiledCond) eval(input json.RawMessage, result string) (bool, error) {
+func (c compiledCond) eval(input json.RawMessage, result string) bool {
 	val, ok := fieldValue(c.Field, input, result)
 	switch c.Op {
 	case "exists":
-		return ok, nil
+		return ok
 	case "not_exists":
-		return !ok, nil
+		return !ok
 	}
 	if !ok {
-		return false, nil // missing field: every other op is false
+		return false // missing field: every other op is false
 	}
 	switch c.Op {
 	case "eq":
-		return val == c.Value, nil
+		return val == c.Value
 	case "ne":
-		return val != c.Value, nil
+		return val != c.Value
 	case "contains":
-		return bytes.Contains([]byte(val), []byte(c.Value)), nil
+		return bytes.Contains([]byte(val), []byte(c.Value))
 	case "not_contains":
-		return !bytes.Contains([]byte(val), []byte(c.Value)), nil
+		return !bytes.Contains([]byte(val), []byte(c.Value))
 	case "regex":
-		return c.re != nil && c.re.MatchString(val), nil
+		return c.re != nil && c.re.MatchString(val)
 	case "not_regex":
-		return c.re == nil || !c.re.MatchString(val), nil
+		return c.re == nil || !c.re.MatchString(val)
 	case "gt", "gte", "lt", "lte":
 		f, err1 := strconv.ParseFloat(val, 64)
 		want, err2 := strconv.ParseFloat(c.Value, 64)
 		if err1 != nil || err2 != nil {
-			return false, nil
+			return false
 		}
 		switch c.Op {
 		case "gt":
-			return f > want, nil
+			return f > want
 		case "gte":
-			return f >= want, nil
+			return f >= want
 		case "lt":
-			return f < want, nil
+			return f < want
 		case "lte":
-			return f <= want, nil
+			return f <= want
 		}
 	}
-	return false, nil
+	return false
 }
 
 type compiledRule struct {
@@ -321,8 +322,7 @@ func (pr *PolicyRunner) effect(toolName string) string {
 
 func (r *compiledRule) allConds(input json.RawMessage, result string) bool {
 	for _, c := range r.conds {
-		ok, _ := c.eval(input, result)
-		if !ok {
+		if !c.eval(input, result) {
 			return false
 		}
 	}
@@ -414,10 +414,10 @@ func validEventAction(event, action string) bool {
 }
 
 // Validate checks the rule set; the error names the offending rule/field
-// in user-facing Chinese.
+// (localizable: package i18n).
 func (p Policy) Validate() error {
 	if len(p.Rules) > 32 {
-		return fmt.Errorf("规则过多：最多 32 条（当前 %d）", len(p.Rules))
+		return i18n.Errorf("too many rules: at most 32 (got %d)", len(p.Rules))
 	}
 	var okOps = map[string]bool{
 		"eq": true, "ne": true, "contains": true, "not_contains": true,
@@ -426,87 +426,86 @@ func (p Policy) Validate() error {
 	}
 	webhooks := 0
 	for i, r := range p.Rules {
-		at := fmt.Sprintf("第 %d 条规则", i+1)
+		at := i18n.Sprintf("rule #%d", i+1)
 		if err := validateWebhook(r, at); err != nil {
 			return err
 		}
 		if r.Action == "webhook" {
 			if webhooks++; webhooks > maxWebhookRules {
-				//lint:ignore ST1005 "Webhook" is a proper noun in a user-facing message
-				return fmt.Errorf("Webhook 规则过多：最多 %d 条", maxWebhookRules)
+				return i18n.Errorf("too many webhook rules: at most %d", maxWebhookRules)
 			}
 		}
 		if r.Event != "pre" && r.Event != "post" {
-			return fmt.Errorf("%s：event 必须是 \"pre\" 或 \"post\"（当前 %q）", at, r.Event)
+			return i18n.Errorf("%s: event must be \"pre\" or \"post\" (got %q)", at, r.Event)
 		}
 		if !validEventAction(r.Event, r.Action) {
-			return fmt.Errorf("%s：event=%q 时 action 不合法（%q）", at, r.Event, r.Action)
+			return i18n.Errorf("%s: with event=%q the action is invalid (%q)", at, r.Event, r.Action)
 		}
 		if len(r.Tools) > 16 {
-			return fmt.Errorf("%s：tools 最多 16 项", at)
+			return i18n.Errorf("%s: tools takes at most 16 entries", at)
 		}
 		for _, g := range r.Tools {
 			if len(g) > 128 {
-				return fmt.Errorf("%s：tools 里的通配超过 128 字符", at)
+				return i18n.Errorf("%s: a tools glob is longer than 128 characters", at)
 			}
 			if _, err := path.Match(g, ""); err != nil {
-				return fmt.Errorf("%s：tools 通配 %q 不合法：%w", at, g, err)
+				return i18n.Errorf("%s: tools glob %q is invalid: %w", at, g, err)
 			}
 		}
 		for _, ef := range r.Effects {
 			if !validEffects[ef] {
-				return fmt.Errorf("%s：effects 含未知值 %q（允许 read_only|workspace_write|exec|external_write）", at, ef)
+				return i18n.Errorf("%s: effects has an unknown value %q (allowed: read_only|workspace_write|exec|external_write)", at, ef)
 			}
 		}
 		if len(r.When) > 8 {
-			return fmt.Errorf("%s：when 最多 8 条条件", at)
+			return i18n.Errorf("%s: when takes at most 8 conditions", at)
 		}
 		for _, c := range r.When {
 			if c.Field == "result" {
 				if r.Event != "post" {
-					return fmt.Errorf("%s：result 条件只能用于 post 规则", at)
+					return i18n.Errorf("%s: result conditions only apply to post rules", at)
 				}
 			} else if !condFieldRe.MatchString(c.Field) {
-				return fmt.Errorf("%s：条件字段 %q 必须是 input.x.y 或 result", at, c.Field)
+				return i18n.Errorf("%s: condition field %q must be input.x.y or result", at, c.Field)
 			}
 			if !okOps[c.Op] {
-				return fmt.Errorf("%s：条件运算符 %q 不合法", at, c.Op)
+				return i18n.Errorf("%s: condition operator %q is invalid", at, c.Op)
 			}
 			switch c.Op {
 			case "regex", "not_regex":
 				if len(c.Value) > 500 {
-					return fmt.Errorf("%s：条件正则超过 500 字符", at)
+					return i18n.Errorf("%s: the condition regex is longer than 500 characters", at)
 				}
 				if _, err := regexp.Compile(c.Value); err != nil {
-					return fmt.Errorf("%s：条件正则无法编译：%w", at, err)
+					return i18n.Errorf("%s: the condition regex does not compile: %w", at, err)
 				}
 			case "gt", "gte", "lt", "lte":
 				if _, err := strconv.ParseFloat(c.Value, 64); err != nil {
-					return fmt.Errorf("%s：%s 的值 %q 不是数字", at, c.Op, c.Value)
+					return i18n.Errorf("%s: the value of %s (%q) is not a number", at, c.Op, c.Value)
 				}
 			}
 		}
 		if len(r.Message) > 1024 {
-			return fmt.Errorf("%s：message 超过 1024 字符", at)
+			return i18n.Errorf("%s: message is longer than 1024 characters", at)
 		}
 		switch r.Action {
 		case "redact":
 			if r.Pattern == "" {
-				return fmt.Errorf("%s：redact 需要 pattern", at)
+				return i18n.Errorf("%s: redact needs a pattern", at)
 			}
 			if len(r.Pattern) > 500 {
-				return fmt.Errorf("%s：redact pattern 超过 500 字符", at)
+				return i18n.Errorf("%s: the redact pattern is longer than 500 characters", at)
 			}
 			if _, err := regexp.Compile(r.Pattern); err != nil {
-				return fmt.Errorf("%s：redact pattern 无法编译：%w", at, err)
+				return i18n.Errorf("%s: the redact pattern does not compile: %w", at, err)
 			}
 		case "truncate":
 			if r.Max < 1 || r.Max > 100000 {
-				return fmt.Errorf("%s：truncate 的 max 需在 [1,100000]（当前 %d）", at, r.Max)
+				return i18n.Errorf("%s: truncate max must be in [1,100000] (got %d)", at, r.Max)
 			}
 		case "append":
 			if r.Message == "" {
-				return fmt.Errorf("%s：append 需要 message", at)
+				return i18n.Errorf("%s: append needs a message", at)
 			}
 		}
 	}
@@ -517,31 +516,31 @@ const (
 	maxWebhookRules   = 4
 	defaultWebhookTTL = 5000
 	maxWebhookText    = 256 << 10
-	blockedByWebhook  = "[hook] 结果已被拦截：外部审查服务不可用"
+	blockedByWebhook  = "[hook] result blocked: the external review service is unavailable"
 )
 
 func validateWebhook(r Rule, at string) error {
 	if r.Action != "webhook" {
 		if r.URL != "" || r.TimeoutMS != 0 || r.OnError != "" {
-			return fmt.Errorf("%s：url / timeout_ms / on_error 只能用于 webhook 规则", at)
+			return i18n.Errorf("%s: url / timeout_ms / on_error only apply to webhook rules", at)
 		}
 		return nil
 	}
 	if r.URL == "" {
-		return fmt.Errorf("%s：请填写 Webhook 地址", at)
+		return i18n.Errorf("%s: the webhook URL is required", at)
 	}
 	if len(r.URL) > 2048 {
-		return fmt.Errorf("%s：Webhook 地址超过 2048 字符", at)
+		return i18n.Errorf("%s: the webhook URL is longer than 2048 characters", at)
 	}
 	u, err := url.Parse(r.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return fmt.Errorf("%s：Webhook 地址必须是 http(s):// 开头的完整地址", at)
+		return i18n.Errorf("%s: the webhook URL must be a full http(s):// URL", at)
 	}
 	if u.User != nil {
-		return fmt.Errorf("%s：Webhook 地址不能包含用户名或密码", at)
+		return i18n.Errorf("%s: the webhook URL must not contain a user name or password", at)
 	}
 	if r.TimeoutMS != 0 && (r.TimeoutMS < 500 || r.TimeoutMS > 10000) {
-		return fmt.Errorf("%s：超时需在 500–10000 毫秒之间（当前 %d）", at, r.TimeoutMS)
+		return i18n.Errorf("%s: the timeout must be between 500 and 10000 ms (got %d)", at, r.TimeoutMS)
 	}
 	ok := r.OnError == ""
 	switch r.Event {
@@ -551,7 +550,7 @@ func validateWebhook(r Rule, at string) error {
 		ok = ok || r.OnError == "ignore" || r.OnError == "block"
 	}
 	if !ok {
-		return fmt.Errorf("%s：失败处理 %q 不合法（调用前可选 allow|ask|deny，调用后可选 ignore|block）", at, r.OnError)
+		return i18n.Errorf("%s: on_error %q is invalid (pre: allow|ask|deny, post: ignore|block)", at, r.OnError)
 	}
 	return nil
 }
@@ -565,7 +564,7 @@ func (r *compiledRule) webhookTimeout() time.Duration {
 
 func (pr *PolicyRunner) callWebhook(ctx context.Context, r *compiledRule, p WebhookPayload) ([]byte, error) {
 	if pr.webhook == nil {
-		return nil, fmt.Errorf("webhook 未配置")
+		return nil, i18n.Errorf("webhook not configured")
 	}
 	t := r.webhookTimeout()
 	cctx, cancel := context.WithTimeout(ctx, t)
@@ -594,9 +593,9 @@ func (pr *PolicyRunner) preWebhook(ctx context.Context, r *compiledRule, i int, 
 	}
 	if err == nil {
 		if jerr := json.Unmarshal(body, &resp); jerr != nil {
-			err = fmt.Errorf("响应不是合法 JSON")
+			err = i18n.Errorf("the response is not valid JSON")
 		} else if resp.Decision != "allow" && resp.Decision != "ask" && resp.Decision != "deny" {
-			err = fmt.Errorf("未知的 decision %q", out1024(resp.Decision))
+			err = i18n.Errorf("unknown decision %q", out1024(resp.Decision))
 		}
 	}
 	if err != nil {
@@ -607,15 +606,15 @@ func (pr *PolicyRunner) preWebhook(ctx context.Context, r *compiledRule, i int, 
 		d := map[string]Decision{"allow": DecNone, "ask": DecAsk, "deny": DecDeny}[onErr]
 		reason := ""
 		if d != DecNone {
-			reason = "外部审查服务不可用：" + errText(err)
+			reason = i18n.Sprintf("the external review service is unavailable: %s", errText(err))
 		}
-		return d, reason, fmt.Sprintf("webhook 失败（%s）→ %s", errText(err), onErr)
+		return d, reason, i18n.Sprintf("webhook failed (%s) → %s", errText(err), onErr)
 	}
 	reason := out1024(resp.Reason)
 	d := map[string]Decision{"allow": DecNone, "ask": DecAsk, "deny": DecDeny}[resp.Decision]
 	tr := "webhook → " + resp.Decision
 	if reason != "" {
-		tr += "：" + reason
+		tr += ": " + reason
 	}
 	return d, reason, tr
 }
@@ -636,37 +635,37 @@ func (pr *PolicyRunner) postWebhook(ctx context.Context, r *compiledRule, i int,
 	if err == nil {
 		switch {
 		case json.Unmarshal(body, &resp) != nil:
-			err = fmt.Errorf("响应不是合法 JSON")
+			err = i18n.Errorf("the response is not valid JSON")
 		case resp.Text != nil && len(*resp.Text) > maxWebhookText:
-			err = fmt.Errorf("返回的 text 超过 256 KiB")
+			err = i18n.Errorf("the returned text is larger than 256 KiB")
 		case resp.Text != nil && !utf8.ValidString(*resp.Text):
-			err = fmt.Errorf("返回的 text 不是合法 UTF-8")
+			err = i18n.Errorf("the returned text is not valid UTF-8")
 		case len(resp.Append) > 1024:
-			err = fmt.Errorf("返回的 append 超过 1024 字符")
+			err = i18n.Errorf("the returned append is longer than 1024 characters")
 		}
 	}
 	if err != nil {
 		if r.OnError == "ignore" {
-			return nil, "", false, fmt.Sprintf("webhook 失败（%s）→ ignore", errText(err))
+			return nil, "", false, i18n.Sprintf("webhook failed (%s) → ignore", errText(err))
 		}
-		blocked := blockedByWebhook
-		return &blocked, "", true, fmt.Sprintf("webhook 失败（%s）→ block", errText(err))
+		blocked := i18n.T(blockedByWebhook)
+		return &blocked, "", true, i18n.Sprintf("webhook failed (%s) → block", errText(err))
 	}
 	var parts []string
 	app := ""
 	if resp.Text != nil && *resp.Text != text {
-		parts = append(parts, "改写结果")
+		parts = append(parts, i18n.T("rewrote the result"))
 	}
 	if resp.Append != "" {
 		app = "[hook] " + resp.Append
-		parts = append(parts, "追加提示")
+		parts = append(parts, i18n.T("appended a note"))
 	}
 	if resp.Error {
-		parts = append(parts, "标记为错误")
+		parts = append(parts, i18n.T("marked as an error"))
 	}
-	tr := "webhook → 无改动"
+	tr := i18n.T("webhook → no change")
 	if len(parts) > 0 {
-		tr = "webhook → " + strings.Join(parts, "、")
+		tr = "webhook → " + strings.Join(parts, i18n.T(", "))
 	}
 	return resp.Text, app, resp.Error, tr
 }
@@ -677,7 +676,7 @@ func ParsePolicy(raw []byte) (Policy, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&p); err != nil {
-		return Policy{}, fmt.Errorf("hook 策略 JSON 解析失败：%w", err)
+		return Policy{}, i18n.Errorf("hook policy JSON: %w", err)
 	}
 	if err := p.Validate(); err != nil {
 		return Policy{}, err

@@ -23,8 +23,13 @@ import (
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
+	ws, err := os.MkdirTemp("", "t310-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(ws)
 	cli, err := local.Open(ctx, local.Config{
-		Workspace: os.TempDir(),
+		Workspace: ws,
 		Model:     demo.Model(live, fake.Step{Message: demo.Text("来自内嵌 server 的回答")}),
 		Coding:    true})
 	if err != nil {

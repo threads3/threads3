@@ -114,7 +114,9 @@ func (d Definition) Normalize() Definition {
 		d.Budget.MaxTurns = DefaultMaxTurns
 	}
 	if d.Output != nil && d.Output.Name == "" {
-		d.Output.Name = OutputName
+		o := *d.Output // the caller's spec stays untouched
+		o.Name = OutputName
+		d.Output = &o
 	}
 	// FallbackModels: dedupe, drop the primary, cap at three.
 	if len(d.FallbackModels) > 0 {
@@ -167,6 +169,7 @@ func (d Definition) Digest() string {
 		Temp       *float64                   `json:"temperature,omitempty"`
 		TopP       *float64                   `json:"top_p,omitempty"`
 		Stop       []string                   `json:"stop,omitempty"`
+		Output     *OutputSpec                `json:"output,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -188,6 +191,7 @@ func (d Definition) Digest() string {
 		Temp:            n.Temperature,
 		TopP:            n.TopP,
 		Stop:            n.Stop,
+		Output:          n.Output,
 		Extensions:      n.Extensions,
 		Workdir:         n.Workdir,
 	}

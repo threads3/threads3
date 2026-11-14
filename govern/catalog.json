@@ -1,8 +1,8 @@
 [
   {
     "key": "tool_limit",
-    "title": "工具调用上限",
-    "description": "按工具限制每次运行 / 每个会话的调用次数",
+    "title": "Tool call limit",
+    "description": "Limits calls per tool for each run / conversation",
     "hook": "wrap_tool_call",
     "schema": {
       "type": "object",
@@ -26,8 +26,8 @@
   },
   {
     "key": "tool_retry",
-    "title": "失败自动重试",
-    "description": "只读工具遇到超时、限流、5xx 时自动重试",
+    "title": "Tool retry",
+    "description": "Retries read-only tools on timeouts, rate limits and 5xx",
     "hook": "wrap_tool_call",
     "schema": {
       "type": "object",
@@ -54,8 +54,8 @@
   },
   {
     "key": "clear_tool_results",
-    "title": "清理旧工具输出",
-    "description": "上下文过长时把较早的工具结果缩减为首尾预览",
+    "title": "Clear old tool results",
+    "description": "When the context grows long, shrinks older tool results to a head/tail preview",
     "hook": "before_model",
     "schema": {
       "type": "object",
@@ -85,8 +85,8 @@
   },
   {
     "key": "tool_selector",
-    "title": "智能选工具",
-    "description": "工具很多时每轮先挑出最相关的几个再发给模型",
+    "title": "Tool selector",
+    "description": "With many tools, picks the most relevant ones for each turn before calling the model",
     "hook": "before_model",
     "schema": {
       "type": "object",
@@ -113,8 +113,8 @@
   },
   {
     "key": "tool_search",
-    "title": "按需检索工具",
-    "description": "工具很多时先隐藏一部分，Agent 用 tool_search 按关键词找到后再加载",
+    "title": "Tool search",
+    "description": "With many tools, hides some until the agent finds them by keyword with tool_search",
     "hook": "before_model",
     "schema": {
       "type": "object",
@@ -138,8 +138,8 @@
   },
   {
     "key": "model_limit",
-    "title": "模型调用上限",
-    "description": "一个会话累计调用模型达到上限后直接回复提示语",
+    "title": "Model call limit",
+    "description": "Replies with a message once a conversation reaches its model call limit",
     "hook": "before_model",
     "requires": [
       "finish_run"
@@ -162,8 +162,8 @@
   },
   {
     "key": "keyword_reply",
-    "title": "关键词直接回复",
-    "description": "用户的话匹配规则时直接回复设定的内容，不调用模型",
+    "title": "Keyword reply",
+    "description": "Replies with a fixed text when the user's message matches a rule, without calling the model",
     "hook": "before_agent",
     "requires": [
       "finish_run"
@@ -199,8 +199,8 @@
   },
   {
     "key": "reply_redact",
-    "title": "回复内容遮盖",
-    "description": "把回复里匹配正则的内容替换掉",
+    "title": "Reply redaction",
+    "description": "Replaces what matches a regex in the reply",
     "hook": "after_model",
     "requires": [
       "edit_reply"
@@ -235,8 +235,8 @@
   },
   {
     "key": "pii",
-    "title": "个人信息遮盖",
-    "description": "发给模型的用户消息、工具结果和模型回复里的邮箱、手机号、身份证号、银行卡号、IP 自动遮盖",
+    "title": "PII masking",
+    "description": "Masks emails, phone numbers, ID numbers, bank card numbers and IPs in user messages, tool results and replies",
     "hook": "before_model",
     "requires": [
       "edit_reply",
@@ -292,8 +292,8 @@
   },
   {
     "key": "reply_check",
-    "title": "回复校验",
-    "description": "回复不符合正则要求时退回重写",
+    "title": "Reply check",
+    "description": "Sends the reply back for a rewrite when it does not meet a regex requirement",
     "hook": "after_model",
     "requires": [
       "reject_reply"
@@ -332,8 +332,8 @@
   },
   {
     "key": "rubric",
-    "title": "AI 评分自检（Rubric）",
-    "description": "对照验收标准逐条打分，未通过时退回修订",
+    "title": "Rubric self-check",
+    "description": "Scores the reply against acceptance criteria and sends it back for revision when it fails",
     "hook": "after_model",
     "requires": [
       "reject_reply"
@@ -362,8 +362,8 @@
   },
   {
     "key": "truncate_args",
-    "title": "旧工具入参裁剪",
-    "description": "把旧轮次工具调用里超长的参数截短",
+    "title": "Truncate old tool arguments",
+    "description": "Shortens long arguments of tool calls in older turns",
     "hook": "before_model",
     "schema": {
       "type": "object",
@@ -387,8 +387,8 @@
   },
   {
     "key": "compact_tool",
-    "title": "按需压缩工具",
-    "description": "提供 compact_conversation 工具，让 Agent 主动归档历史",
+    "title": "Compact tool",
+    "description": "Offers the compact_conversation tool so the agent can archive history itself",
     "hook": "before_model",
     "requires": [
       "history_edit"
@@ -406,8 +406,8 @@
   },
   {
     "key": "unsupported_content",
-    "title": "多模态兼容降级",
-    "description": "不支持视觉的模型上把图片块替换为文本说明",
+    "title": "Unsupported content fallback",
+    "description": "Replaces image blocks with a text note for models without vision",
     "hook": "before_model",
     "schema": {
       "type": "object",
@@ -422,8 +422,8 @@
   },
   {
     "key": "run_notify",
-    "title": "运行结束通知",
-    "description": "把运行结果（带签名）推送到你的服务",
+    "title": "Run notification",
+    "description": "Pushes the signed run result to your service",
     "hook": "after_agent",
     "requires": [
       "network"

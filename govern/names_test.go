@@ -20,9 +20,9 @@ func TestCheckNames(t *testing.T) {
 	reg("t_limit", "tool_limit") // builds a middleware named like a built-in
 	for raw, want := range map[string]string{
 		`{"tool_limit":{"per_run":{"x":1}},"custom":[{"name":"t_audit"}],"external":[{"id":"risk"}]}`:  "",
-		`{"tool_limit":{"per_run":{"x":1}},"custom":[{"name":"t_limit"}]}`:                             `"tool_limit" 同时是内置中间件和自定义中间件 t_limit`,
-		`{"reply_check":{"rules":[{"pattern":"a","must":"match"}]},"external":[{"id":"reply_check"}]}`: `"reply_check" 同时是内置中间件和外部中间件`,
-		`{"custom":[{"name":"t_audit"}],"external":[{"id":"t_audit"}]}`:                                `"t_audit" 同时是自定义中间件 t_audit和外部中间件`,
+		`{"tool_limit":{"per_run":{"x":1}},"custom":[{"name":"t_limit"}]}`:                             `"tool_limit" is both a built-in middleware and custom middleware t_limit`,
+		`{"reply_check":{"rules":[{"pattern":"a","must":"match"}]},"external":[{"id":"reply_check"}]}`: `"reply_check" is both a built-in middleware and an external middleware`,
+		`{"custom":[{"name":"t_audit"}],"external":[{"id":"t_audit"}]}`:                                `"t_audit" is both custom middleware t_audit and an external middleware`,
 	} {
 		c, err := Parse([]byte(raw))
 		if err != nil {

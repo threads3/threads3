@@ -38,6 +38,9 @@ func (r *Runnable) withLazy(ctx context.Context) (context.Context, *lazySaver) {
 
 // sv is the saver an invocation writes through: its lazy view, else r's.
 func (r *Runnable) sv(ctx context.Context) checkpoint.Saver {
+	if b, ok := ctx.Value(bufKey{}).(*bufSaver); ok && b.owner == r {
+		return b
+	}
 	if l, ok := ctx.Value(lazyKey{}).(*lazySaver); ok && l.owner == r {
 		return l
 	}

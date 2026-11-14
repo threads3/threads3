@@ -238,8 +238,7 @@ func runAgent(ctx context.Context, t Task, ws, stateDir string, opt Options) (*r
 	}
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws, StateDir: stateDir, Model: opt.Model,
-		Coding: true, NoMCP: true, ConfigDir: cfgDir,
-		SandboxRoots: presets.SandboxRoots(),
+		Coding: true, NoMCP: true, NoHooks: true, ConfigDir: cfgDir, Engine: runtime.Config{SandboxRoots: presets.SandboxRoots()},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)

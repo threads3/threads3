@@ -105,6 +105,9 @@ type AgentInfo struct {
 	Version int    `json:"version,omitempty"`
 	Digest  string `json:"digest"`
 	Builtin bool   `json:"builtin,omitempty"`
+	// Unavailable says why this instance cannot run the agent (e.g. a code
+	// agent it has not registered).
+	Unavailable string `json:"unavailable,omitempty"`
 }
 
 // AgentSource is a dynamic agent catalog. Clients still only reference
@@ -218,7 +221,7 @@ func (s *srv) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Vary", "Origin")
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods",
-				"GET, POST, DELETE, OPTIONS")
+				"GET, POST, PUT, PATCH, DELETE, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers",
 				"Authorization, Content-Type, Idempotency-Key, Last-Event-ID")
 			w.WriteHeader(http.StatusNoContent)
@@ -309,7 +312,7 @@ func (s *srv) originAllowed(origin string) bool {
 
 // --- helpers -----------------------------------------------------------------
 
-func (s *srv) writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) {
+func (s *srv) writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if v != nil {
@@ -327,7 +330,7 @@ func (s *srv) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		msg = se.Message
 	}
 	reqID, _ := r.Context().Value(reqIDKey).(string)
-	s.writeJSON(w, r, statusOf(code), map[string]any{
+	s.writeJSON(w, statusOf(code), map[string]any{
 		"error": map[string]any{
 			"code":      code,
 			"message":   msg,
@@ -461,7 +464,7 @@ func (s *srv) postRun(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusCreated, ref)
+	s.writeJSON(w, http.StatusCreated, ref)
 }
 
 func (s *srv) listRuns(w http.ResponseWriter, r *http.Request) {
@@ -476,7 +479,7 @@ func (s *srv) listRuns(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"runs": runs})
+	s.writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
 func (s *srv) getRun(w http.ResponseWriter, r *http.Request) {
@@ -485,7 +488,7 @@ func (s *srv) getRun(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, v)
+	s.writeJSON(w, http.StatusOK, v)
 }
 
 // getHistory lists a run's fork points (design 21 T1).
@@ -495,7 +498,7 @@ func (s *srv) getHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"points": pts})
+	s.writeJSON(w, http.StatusOK, map[string]any{"points": pts})
 }
 
 func (s *srv) getEvents(w http.ResponseWriter, r *http.Request) {
@@ -520,7 +523,7 @@ func (s *srv) getEvents(w http.ResponseWriter, r *http.Request) {
 			next = ev.Seq
 		}
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{
+	s.writeJSON(w, http.StatusOK, map[string]any{
 		"events": evs, "next_seq": next})
 }
 
@@ -615,7 +618,7 @@ func (s *srv) postRunInput(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusAccepted, map[string]any{"input_id": body.InputID})
+	s.writeJSON(w, http.StatusAccepted, map[string]any{"input_id": body.InputID})
 }
 
 func (s *srv) postCancel(w http.ResponseWriter, r *http.Request) {
@@ -623,7 +626,7 @@ func (s *srv) postCancel(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusAccepted, nil)
+	s.writeJSON(w, http.StatusAccepted, nil)
 }
 
 // postGraphInput supplies a value to a waiting graph interrupt node.
@@ -648,7 +651,7 @@ func (s *srv) postGraphInput(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusAccepted, nil)
+	s.writeJSON(w, http.StatusAccepted, nil)
 }
 
 func (s *srv) postTaskInput(w http.ResponseWriter, r *http.Request) {
@@ -671,7 +674,7 @@ func (s *srv) postTaskInput(w http.ResponseWriter, r *http.Request) {
 	if ref.RunID != "" {
 		resp["run_id"] = ref.RunID
 	}
-	s.writeJSON(w, r, http.StatusAccepted, resp)
+	s.writeJSON(w, http.StatusAccepted, resp)
 }
 
 func (s *srv) postContinue(w http.ResponseWriter, r *http.Request) {
@@ -684,7 +687,7 @@ func (s *srv) postContinue(w http.ResponseWriter, r *http.Request) {
 	if ref.RunID != "" {
 		resp["run_id"] = ref.RunID
 	}
-	s.writeJSON(w, r, http.StatusOK, resp)
+	s.writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *srv) postDecision(w http.ResponseWriter, r *http.Request) {
@@ -694,8 +697,10 @@ func (s *srv) postDecision(w http.ResponseWriter, r *http.Request) {
 		ExpectedArgsHash string `json:"expected_args_hash,omitempty"`
 		// Input: edited arguments to run instead (approve only).
 		Input json.RawMessage `json:"input,omitempty"`
-		// Message: the reviewer's reason (reject only).
+		// Message: the reviewer's reason (reject) or answer (respond).
 		Message string `json:"message,omitempty"`
+		// Respond: answer in the tool's place with Message (it does not run).
+		Respond bool `json:"respond,omitempty"`
 	}
 	if !s.decode(w, r, &body) {
 		return
@@ -703,6 +708,7 @@ func (s *srv) postDecision(w http.ResponseWriter, r *http.Request) {
 	err := s.cfg.Engine.Decide(r.Context(), runtime.Decision{
 		Input:            body.Input,
 		Message:          body.Message,
+		Respond:          body.Respond,
 		CallID:           r.PathValue("call_id"),
 		Approve:          body.Approve,
 		Actor:            actorOf(r),
@@ -713,7 +719,7 @@ func (s *srv) postDecision(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, nil)
+	s.writeJSON(w, http.StatusOK, nil)
 }
 
 func (s *srv) postResolution(w http.ResponseWriter, r *http.Request) {
@@ -738,7 +744,7 @@ func (s *srv) postResolution(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, rec)
+	s.writeJSON(w, http.StatusOK, rec)
 }
 
 func (s *srv) getReconciliations(w http.ResponseWriter, r *http.Request) {
@@ -747,7 +753,7 @@ func (s *srv) getReconciliations(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, recs)
+	s.writeJSON(w, http.StatusOK, recs)
 }
 
 // ownMemory: another principal's user memory is invisible to the caller
@@ -772,7 +778,7 @@ func (s *srv) getMemories(w http.ResponseWriter, r *http.Request) {
 			out = append(out, en)
 		}
 	}
-	s.writeJSON(w, r, http.StatusOK, out)
+	s.writeJSON(w, http.StatusOK, out)
 }
 
 func (s *srv) deleteMemory(w http.ResponseWriter, r *http.Request) {
@@ -789,7 +795,7 @@ func (s *srv) deleteMemory(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, nil)
+	s.writeJSON(w, http.StatusOK, nil)
 }
 
 // postMemory adds an entry {kind, content}: hosts manage org rules
@@ -814,7 +820,7 @@ func (s *srv) postMemory(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusCreated, en)
+	s.writeJSON(w, http.StatusCreated, en)
 }
 
 // postConsolidate starts background memory consolidation (design 22 F6)
@@ -852,17 +858,17 @@ func (s *srv) postConsolidate(w http.ResponseWriter, r *http.Request) {
 	if len(refs) > 0 {
 		out["run_id"], out["task_id"] = refs[0].RunID, refs[0].TaskID
 	}
-	s.writeJSON(w, r, http.StatusOK, out)
+	s.writeJSON(w, http.StatusOK, out)
 }
 
 func (s *srv) getLive(w http.ResponseWriter, r *http.Request) {
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"status": "ok"})
+	s.writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 func (s *srv) getReady(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Engine.Closed() {
 		reqID, _ := r.Context().Value(reqIDKey).(string)
-		s.writeJSON(w, r, http.StatusServiceUnavailable, map[string]any{
+		s.writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": map[string]any{
 				"code":      schema.CodeCancelled,
 				"message":   "engine closed",
@@ -872,7 +878,7 @@ func (s *srv) getReady(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"status": "ok"})
+	s.writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 }
 
 // --- devices ------------------------------------------------------------------
@@ -900,7 +906,7 @@ func (s *srv) postDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusCreated, map[string]any{
+	s.writeJSON(w, http.StatusCreated, map[string]any{
 		"device_id": d.ID, "name": d.Name, "device_token": tok})
 }
 
@@ -916,7 +922,7 @@ func (s *srv) listDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"devices": out})
+	s.writeJSON(w, http.StatusOK, map[string]any{"devices": out})
 }
 
 func (s *srv) deleteDevice(w http.ResponseWriter, r *http.Request) {
@@ -925,7 +931,7 @@ func (s *srv) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, nil)
+	s.writeJSON(w, http.StatusOK, nil)
 }
 
 // --- triggers -----------------------------------------------------------------
@@ -969,7 +975,7 @@ func (s *srv) postTrigger(w http.ResponseWriter, r *http.Request) {
 		out["hook_url"] = "/v1/hooks/" + t.ID
 		out["hook_token"] = tok
 	}
-	s.writeJSON(w, r, http.StatusCreated, out)
+	s.writeJSON(w, http.StatusCreated, out)
 }
 
 func (s *srv) listTriggers(w http.ResponseWriter, r *http.Request) {
@@ -978,7 +984,7 @@ func (s *srv) listTriggers(w http.ResponseWriter, r *http.Request) {
 	for _, t := range s.cfg.Triggers.List(scope) {
 		out = append(out, s.viewTrigger(t))
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"triggers": out})
+	s.writeJSON(w, http.StatusOK, map[string]any{"triggers": out})
 }
 
 func (s *srv) deleteTrigger(w http.ResponseWriter, r *http.Request) {
@@ -987,7 +993,7 @@ func (s *srv) deleteTrigger(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, nil)
+	s.writeJSON(w, http.StatusOK, nil)
 }
 
 // postHook delivers a webhook: X-Threads3-Hook-Token authenticates;
@@ -1008,7 +1014,7 @@ func (s *srv) postHook(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusAccepted, ref)
+	s.writeJSON(w, http.StatusAccepted, ref)
 }
 
 // --- agents & usage -------------------------------------------------------------
@@ -1020,14 +1026,18 @@ func (s *srv) listAgents(w http.ResponseWriter, r *http.Request) {
 		out = s.cfg.AgentSource.List(scope)
 	} else {
 		for name, d := range s.cfg.Agents {
-			out = append(out, AgentInfo{Name: name, Digest: d.Normalize().Digest()})
+			info := AgentInfo{Name: name, Digest: d.Normalize().Digest()}
+			if err := s.cfg.Engine.CheckDefinition(d); err != nil {
+				info.Unavailable = err.Error()
+			}
+			out = append(out, info)
 		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	}
 	if out == nil {
 		out = []AgentInfo{}
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"agents": out})
+	s.writeJSON(w, http.StatusOK, map[string]any{"agents": out})
 }
 
 // usageRow aggregates runs for one (agent, model) pair.
@@ -1153,7 +1163,7 @@ func (s *srv) getUsage(w http.ResponseWriter, r *http.Request) {
 	if step > 0 {
 		resp["series"] = series
 	}
-	s.writeJSON(w, r, http.StatusOK, resp)
+	s.writeJSON(w, http.StatusOK, resp)
 }
 
 // usageBucket is one point of the usage time series.
@@ -1199,7 +1209,7 @@ func (s *srv) listModelIO(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	s.writeJSON(w, r, http.StatusOK, map[string]any{"records": out})
+	s.writeJSON(w, http.StatusOK, map[string]any{"records": out})
 }
 
 // getModelIO returns one raw exchange (request body as sent, streamed
@@ -1210,7 +1220,7 @@ func (s *srv) getModelIO(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, ex)
+	s.writeJSON(w, http.StatusOK, ex)
 }
 
 // postDecisions applies several verdicts atomically ("approve the whole
@@ -1224,6 +1234,7 @@ func (s *srv) postDecisions(w http.ResponseWriter, r *http.Request) {
 			ExpectedArgsHash string          `json:"expected_args_hash,omitempty"`
 			Input            json.RawMessage `json:"input,omitempty"`
 			Message          string          `json:"message,omitempty"`
+			Respond          bool            `json:"respond,omitempty"`
 		} `json:"decisions"`
 	}
 	if !s.decode(w, r, &body) {
@@ -1232,11 +1243,11 @@ func (s *srv) postDecisions(w http.ResponseWriter, r *http.Request) {
 	ds := make([]runtime.Decision, 0, len(body.Decisions))
 	for _, d := range body.Decisions {
 		ds = append(ds, runtime.Decision{CallID: d.CallID, Approve: d.Approve, Actor: actorOf(r),
-			ExpectedVersion: d.ExpectedVersion, ExpectedArgsHash: d.ExpectedArgsHash, Input: d.Input, Message: d.Message})
+			ExpectedVersion: d.ExpectedVersion, ExpectedArgsHash: d.ExpectedArgsHash, Input: d.Input, Message: d.Message, Respond: d.Respond})
 	}
 	if err := s.cfg.Engine.DecideBatch(r.Context(), ds); err != nil {
 		s.writeErr(w, r, err)
 		return
 	}
-	s.writeJSON(w, r, http.StatusOK, nil)
+	s.writeJSON(w, http.StatusOK, nil)
 }

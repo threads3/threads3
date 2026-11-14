@@ -106,7 +106,7 @@ func TestMalformedResponsesFailPerFailMode(t *testing.T) {
 			t.Fatalf("guard default must fail closed: %+v", out)
 		}
 		post := closed.AfterToolCall(context.Background(), toolCall(`{}`), "secret result", false)
-		if post.Text == nil || !strings.Contains(*post.Text, "已被拦截") || !post.IsError {
+		if post.Text == nil || !strings.Contains(*post.Text, "withheld") || !post.IsError {
 			t.Fatalf("after_tool_call must withhold: %+v", post)
 		}
 		open := mw(s, []string{remote.HookBeforeToolCall}, remote.DataScope{}, agentkit.FailOpen)
@@ -144,7 +144,7 @@ func TestTimeoutAndBreaker(t *testing.T) {
 		t.Fatalf("breaker: calls=%d open=%v", calls.Load(), b.Open())
 	}
 	out := m.BeforeToolCall(context.Background(), toolCall(`{}`))
-	if !strings.Contains(out.Traces[0].Err, "熔断") || out.Decision != hooks.DecDeny {
+	if !strings.Contains(out.Traces[0].Err, "circuit open") || out.Decision != hooks.DecDeny {
 		t.Fatalf("open breaker: %+v", out)
 	}
 	// after the cooldown one probe goes out; its failure reopens at once

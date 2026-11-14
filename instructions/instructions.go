@@ -44,12 +44,42 @@ type File struct {
 //     down through each directory to the workspace, outermost first.
 //     Without a git root the workspace itself is the root.
 func Load(workspace, configDir string) ([]File, error) {
+	return LoadWith(workspace, configDir, Options{})
+}
+
+// Options tune LoadWith; zero fields keep Load's behaviour.
+type Options struct {
+	// Names are the file names read in every directory, in order
+	// (default AGENTS.md; e.g. AGENTS.md, CLAUDE.md).
+	Names []string
+	// FileLimit / TotalLimit cap one file / all files in bytes (default
+	// FileLimit / TotalLimit).
+	FileLimit, TotalLimit int
+}
+
+// LoadWith is Load with other file names or caps.
+func LoadWith(workspace, configDir string, o Options) ([]File, error) {
+	names := o.Names
+	if len(names) == 0 {
+		names = []string{"AGENTS.md"}
+	}
+	fileLimit, totalLimit := FileLimit, TotalLimit
+	if o.FileLimit > 0 {
+		fileLimit = o.FileLimit
+	}
+	if o.TotalLimit > 0 {
+		totalLimit = o.TotalLimit
+	}
 	var paths []string
-	if configDir != "" {
-		paths = append(paths, filepath.Join(configDir, "AGENTS.md"))
+	for _, n := range names {
+		if configDir != "" {
+			paths = append(paths, filepath.Join(configDir, n))
+		}
 	}
 	for _, dir := range workspaceChain(workspace) {
-		paths = append(paths, filepath.Join(dir, "AGENTS.md"))
+		for _, n := range names {
+			paths = append(paths, filepath.Join(dir, n))
+		}
 	}
 
 	var out []File
@@ -63,11 +93,11 @@ func Load(workspace, configDir string) ([]File, error) {
 			return nil, err
 		}
 		content := htmlCommentRe.ReplaceAllString(string(data), "")
-		if len(content) > FileLimit {
-			content = content[:FileLimit] + truncationNote
+		if len(content) > fileLimit {
+			content = content[:fileLimit] + truncationNote
 		}
-		if used+len(content) > TotalLimit {
-			remaining := TotalLimit - used
+		if used+len(content) > totalLimit {
+			remaining := totalLimit - used
 			if remaining <= len(truncationNote) {
 				break // no budget left: omit the rest
 			}

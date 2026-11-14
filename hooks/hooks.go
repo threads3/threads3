@@ -289,6 +289,11 @@ type Trace struct {
 	Err        string `json:"error,omitempty"`
 }
 
+// TracesEvent is the custom stream payload carrying hook traces.
+type TracesEvent struct {
+	Traces []Trace `json:"hook_traces"`
+}
+
 // Runner evaluates a loaded hook set against a tool call.
 type Runner struct {
 	pre  []Hook

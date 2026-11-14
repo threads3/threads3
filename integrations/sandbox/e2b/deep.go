@@ -3,6 +3,7 @@ package e2b
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/framework/backend"
 	"github.com/threads3/framework/deep"
 )
 
@@ -200,10 +202,67 @@ func (b *deepBox) Grep(ctx context.Context, q deep.GrepQuery) ([]deep.GrepMatch,
 }
 
 func (b *deepBox) Execute(ctx context.Context, command string, timeout time.Duration) (deep.ExecResult, error) {
+	return b.ExecuteStream(ctx, command, timeout, nil)
+}
+
+// ExecuteStream implements deep.StreamExecutor: envd streams the output.
+func (b *deepBox) ExecuteStream(ctx context.Context, command string, timeout time.Duration, out func([]byte)) (deep.ExecResult, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
 	}
-	return b.sh(ctx, command, timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var all bytes.Buffer
+	res, err := b.p.Client.Exec(ctx, b.sb, command, b.p.root(), func(chunk []byte) {
+		if all.Len() < 1<<20 {
+			all.Write(chunk)
+		}
+		if out != nil {
+			out(chunk)
+		}
+	})
+	return deep.ExecResult{Output: all.String(), ExitCode: res.ExitCode, TimedOut: res.TimedOut}, err
+}
+
+// ReadLines implements deep.LineReader with one command in the sandbox:
+// the head (base64), the line count and the window (sed), lines cut at
+// deep's MaxLine — only the window crosses the network.
+func (b *deepBox) ReadLines(ctx context.Context, p string, offset, limit int) (deep.Lines, error) {
+	end := offset + limit - 1
+	cmd := fmt.Sprintf(`f=%s; [ -f "$f" ] || { echo NOFILE; exit 0; }; echo OK; head -c %d "$f" | base64 | tr -d '\n'; echo; echo $(( $(wc -l < "$f") + 1 )); sed -n '%d,%dp' "$f" | cut -b1-%d`,
+		shQuote(b.abs(p)), backend.HeadSize, offset, end, backend.MaxLine+1)
+	res, err := b.sh(ctx, cmd, 2*time.Minute)
+	if err != nil {
+		return deep.Lines{}, err
+	}
+	if res.ExitCode != 0 {
+		return deep.Lines{}, fmt.Errorf("e2b: read: %s", strings.TrimSpace(res.Output))
+	}
+	return parseLines(res.Output, offset, end)
+}
+
+// parseLines reads ReadLines' command output.
+func parseLines(out string, offset, end int) (deep.Lines, error) {
+	status, rest, _ := strings.Cut(out, "\n")
+	if status == "NOFILE" {
+		return deep.Lines{}, fs.ErrNotExist
+	}
+	head64, rest, _ := strings.Cut(rest, "\n")
+	count, window, _ := strings.Cut(rest, "\n")
+	head, err := base64.StdEncoding.DecodeString(head64)
+	total, err2 := strconv.Atoi(strings.TrimSpace(count))
+	if status != "OK" || err != nil || err2 != nil {
+		return deep.Lines{}, fmt.Errorf("e2b: read: unexpected output")
+	}
+	var lines []string
+	if window = strings.TrimSuffix(window, "\n"); window != "" {
+		lines = strings.Split(window, "\n")
+	}
+	// sed has no line after a final newline; strings.Split has an empty one
+	for want := min(end, total) - offset + 1; len(lines) < want; {
+		lines = append(lines, "")
+	}
+	return deep.Lines{Head: head, Lines: lines, Total: total}, nil
 }
 
 var _ deep.SandboxProvider = (*DeepProvider)(nil)

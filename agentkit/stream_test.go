@@ -48,3 +48,28 @@ func TestStreamViews(t *testing.T) {
 		t.Fatalf("tee counts %v", counts)
 	}
 }
+
+// Tool call input streams as EventToolCallDelta fragments that join into
+// the finished call's input.
+func TestStreamToolCallDeltas(t *testing.T) {
+	look := tool.Func(tool.Spec{Name: "look", Version: "1", Effect: tool.EffectReadOnly, Description: "look"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("seen", false), nil })
+	input := `{"path":"a/very/long/path/to/a/file.txt","line":12}`
+	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"c1", "look", input}), text("done")}})
+	a, _ := agentkit.New(m, agentkit.WithTools(look))
+	var joined string
+	var frags int
+	for ev, err := range agentkit.Only(a.Stream(ctx, "", agentkit.Prompt("go")), agentkit.EventToolCallDelta) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.ToolCall == nil || ev.ToolCall.ID != "c1" || ev.ToolCall.Name != "look" {
+			t.Fatalf("delta %+v", ev.ToolCall)
+		}
+		joined += ev.Text
+		frags++
+	}
+	if joined != input || frags < 3 {
+		t.Fatalf("joined %q in %d fragments", joined, frags)
+	}
+}

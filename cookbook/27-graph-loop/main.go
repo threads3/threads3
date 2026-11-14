@@ -20,6 +20,7 @@ import (
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/store"
 )
 
@@ -34,7 +35,7 @@ func findingsFunc(tag string, delay time.Duration) graph.Func {
 	}
 }
 
-func branchGraph(name, fn string, delay time.Duration) graph.Graph {
+func branchGraph(name, fn string) graph.Graph {
 	return graph.New(name, "1").State("findings", "").
 		Compute("scan", fn, "findings").
 		StartFrom("scan").OutputKey("findings").Build()
@@ -53,20 +54,18 @@ func buildGraphs() map[string]graph.Graph {
 	main.Nodes["confirm"] = n
 	return map[string]graph.Graph{
 		"loop":     main,
-		"branch-a": branchGraph("branch-a", "scan-a", 200*time.Millisecond),
-		"branch-b": branchGraph("branch-b", "scan-b", 400*time.Millisecond),
+		"branch-a": branchGraph("branch-a", "scan-a"),
+		"branch-b": branchGraph("branch-b", "scan-b"),
 	}
 }
 
 func main() {
 	ws := filepath.Join(os.TempDir(), "t3-cookbook-27")
 	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: demo.Model(false),
-		Graphs: buildGraphs(),
-		Funcs: map[string]graph.Func{
+		Workspace: ws, Model: demo.Model(false), Engine: runtime.Config{Graphs: buildGraphs(), Funcs: map[string]graph.Func{
 			"scan-a": findingsFunc("A", 200*time.Millisecond),
 			"scan-b": findingsFunc("B", 400*time.Millisecond),
-		},
+		}},
 	})
 	if err != nil {
 		panic(err)

@@ -18,6 +18,7 @@ import (
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
@@ -108,8 +109,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Model: demo.Model(live,
 			fake.Step{Message: demo.Call("c1", "get_ticket", `{"id":"T-1024"}`)},
 			fake.Step{Message: demo.Text("工单 T-1024 正在处理中。")}),
-		AgentMiddleware: append([]agentkit.Middleware{ticketCapability}, chain.Agent...),
-		Coding:          true,
+		Coding: true, Engine: runtime.Config{AgentMiddleware: append([]agentkit.Middleware{ticketCapability}, chain.Agent...)},
 	})
 	if err != nil {
 		return err

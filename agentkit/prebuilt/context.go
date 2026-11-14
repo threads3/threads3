@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
@@ -163,6 +165,52 @@ func TruncateArgs(cfg TruncateArgsConfig) agentkit.Middleware {
 	if cfg.Suffix == "" {
 		cfg.Suffix = argTruncSuffix
 	}
+	// clipped inputs by content hash: an old call is clipped once, not on
+	// every model call of the thread (nil = nothing to clip)
+	var mu sync.Mutex
+	type clipped struct {
+		raw json.RawMessage
+		n   int
+	}
+	done := map[uint64]clipped{}
+	clip := func(in json.RawMessage) (json.RawMessage, int) {
+		h := fnv.New64a()
+		h.Write(in)
+		key := h.Sum64()
+		mu.Lock()
+		c, ok := done[key]
+		mu.Unlock()
+		if ok {
+			return c.raw, c.n
+		}
+		var out json.RawMessage
+		var obj map[string]any
+		n := 0
+		if json.Unmarshal(in, &obj) == nil {
+			for k, v := range obj {
+				if s, ok := v.(string); ok && !strings.HasSuffix(s, cfg.Suffix) {
+					if rs := []rune(s); len(rs) > cfg.MaxChars {
+						obj[k] = string(rs[:cfg.MaxChars]) + cfg.Suffix
+						n++
+					}
+				}
+			}
+		}
+		if n > 0 {
+			if raw, err := json.Marshal(obj); err == nil {
+				out = raw
+			} else {
+				n = 0
+			}
+		}
+		mu.Lock()
+		if len(done) >= 4096 {
+			clear(done)
+		}
+		done[key] = clipped{out, n}
+		mu.Unlock()
+		return out, n
+	}
 	return agentkit.WrapModelCall("truncate_args", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 		if len(r.Messages) <= cfg.Keep || estimateTokens(r, r.Messages) <= trigger(r.Model, cfg.Trigger, cfg.TriggerFraction, 30000) {
 			return next(ctx, r)
@@ -177,22 +225,9 @@ func TruncateArgs(cfg TruncateArgsConfig) agentkit.Middleware {
 				if bl.Type != schema.BlockToolUse || len(bl.Input) <= cfg.MaxChars || (len(cfg.Tools) > 0 && !slices.Contains(cfg.Tools, bl.ToolName)) {
 					continue
 				}
-				var obj map[string]any
-				if json.Unmarshal(bl.Input, &obj) != nil {
-					continue
-				}
-				changed := false
-				for k, v := range obj {
-					if s, ok := v.(string); ok && !strings.HasSuffix(s, cfg.Suffix) {
-						if rs := []rune(s); len(rs) > cfg.MaxChars {
-							obj[k] = string(rs[:cfg.MaxChars]) + cfg.Suffix
-							changed = true
-							clipped++
-						}
-					}
-				}
-				if raw, err := json.Marshal(obj); changed && err == nil {
+				if raw, n := clip(bl.Input); n > 0 {
 					msgs[mi].Content[bi].Input = raw
+					clipped += n
 				}
 			}
 		}

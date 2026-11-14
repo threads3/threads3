@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 
 	"github.com/threads3/framework/schema"
 )
@@ -42,6 +43,14 @@ type Model interface {
 	Info() Info
 	Capabilities() Capabilities
 	Stream(ctx context.Context, req *Request) (Stream, error)
+}
+
+// TokenEstimator is an optional Model capability: the model's own count
+// of a request's input tokens (its tokenizer). Context management
+// (summarization, clearing, argument truncation) uses it instead of the
+// built-in estimate. Wrap a model to add one.
+type TokenEstimator interface {
+	EstimateTokens(req *Request) int64
 }
 
 // ToolDef advertises a tool to the model.
@@ -149,4 +158,20 @@ func (c Capabilities) Accepts(t schema.BlockType) bool {
 		return c.Video
 	}
 	return true
+}
+
+// Same reports whether a and b represent the same model value without
+// panicking when a concrete implementation holds uncomparable fields.
+func Same(a, b Model) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb {
+		return false
+	}
+	if ta.Comparable() {
+		return a == b
+	}
+	return reflect.DeepEqual(a, b)
 }

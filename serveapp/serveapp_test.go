@@ -3,6 +3,7 @@ package serveapp
 import (
 	"errors"
 	"flag"
+	"github.com/threads3/framework/agent"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,5 +99,21 @@ func TestLoadModelCatalog(t *testing.T) {
 		if _, _, _, err := LoadModelCatalog(path, func(string) string { return "k" }); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+func TestA2AAgentChoice(t *testing.T) {
+	coding, other := agent.Definition{Name: "coding"}, agent.Definition{Name: "support"}
+	if d, name, desc, err := a2aAgent(map[string]agent.Definition{"coding": coding, "support": other}, A2AOptions{}); err != nil || d.Name != "coding" || name != "threads3 coding agent" || desc == "" {
+		t.Fatalf("default: %v %q %q", err, name, desc)
+	}
+	if d, name, _, err := a2aAgent(map[string]agent.Definition{"support": other}, A2AOptions{}); err != nil || d.Name != "support" || name != "support" {
+		t.Fatalf("only agent: %v %q", err, name)
+	}
+	if d, name, desc, _ := a2aAgent(map[string]agent.Definition{"coding": coding, "support": other}, A2AOptions{Agent: "support", Name: "Help", Description: "d"}); d.Name != "support" || name != "Help" || desc != "d" {
+		t.Fatalf("explicit: %q %q", name, desc)
+	}
+	if _, _, _, err := a2aAgent(map[string]agent.Definition{"a": other, "b": other}, A2AOptions{}); err == nil {
+		t.Fatal("ambiguous choice accepted")
 	}
 }

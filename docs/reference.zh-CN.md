@@ -30,7 +30,7 @@ report, _ := agentkit.Output[Report](res) // 配合 deep.WithOutput[Report]() �
 ```
 
 - 并发：同一步的任务（如一次模型回复里的多个工具调用、多个 `task` 子 Agent）并行执行，`agentkit.WithMaxParallelTools(n)` / `kernel.WithMaxConcurrency(n)` 限流，任一失败即取消同步兄弟任务；`a.Batch(ctx, inputs, n)` 并发跑多个输入、结果保序；`Stream` 是 goroutine + 缓冲 channel 的管道，并行子 Agent 的 token 流按 `ev.Path` 标注汇入父流。
-- 声明式工作流（平台画布产出的 `graph.Graph` JSON）可直接编译到 kernel：`kernelgraph.Compile(g, kernelgraph.Options{Funcs, Graphs, Exec})`，支持条件边、循环上限、重试/超时/on_error、parallel/subgraph/map（嵌套线程，可崩溃恢复）与 interrupt。
+- 声明式工作流（平台画布产出的 `graph.Graph` JSON）可直接编译到 kernel：`kernelgraph.Compile(g, kernelgraph.Options{Funcs, Graphs, Exec})`，支持条件边、循环上限、重试/超时/on_error、parallel/subgraph/map（嵌套线程，可崩溃恢复）与 interrupt。分工：代码里写图用 `kernel`（agentkit/deep 也建在它上面），工作流作为数据存储、校验、版本化时用 `graph`；`graph` 的重试/超时/缓存是带引擎语义的工作流策略（每次尝试的事件与新 call id、不可重试错误码、按节点配置+所读状态计算的缓存 key），不复用 `kernel.WithRetry`/`WithCachePolicy`，只共用缓存存储：`kernelgraph.CacheOf(kernel.NewMemoryCache(n))`（或任意 `kernel.Cache`）。
 - 状态可以是普通 struct：`kernel.NewStateGraph[S]()`，字段用 `json` 命名、`reduce:"append|sum|merge"` 声明合并方式。
 - 中间件是“实现哪个接口就参与哪个钩子”：`BeforeModel(ctx, *Context)`、`WrapToolCall(ctx, call, next)`、`Tools()`、`SystemPrompt(state)`、`Channels()`；一次性的用 `agentkit.BeforeModel("name", fn)` 等函数式构造。同名中间件替换 `deep` 的内置项。
 - 线程存储：默认 SQLite 文件；`deep.WithCheckpointer(storesaver.New(store, scope))` 把线程放进 framework 的 store（SQLite/PostgreSQL/MySQL），节点可用 `kernel.OnCommit[store.Tx]` 让业务写入与任务结果同一事务提交。
@@ -45,7 +45,7 @@ report, _ := agentkit.Output[Report](res) // 配合 deep.WithOutput[Report]() �
 
 `agent.Definition.FallbackModels` (≤3, ordered): after the retry policy is exhausted on a retryable/unavailable error — and only before any content streamed — the engine moves to the next candidate (capability-gated: vision/tools/context; skipped reasons recorded). Mid-stream failures surface, never switch. `message.completed`/`model.fallback` events name the actual model + `{from,to,reason}`; crash recovery restarts from the primary.
 
-`integrations/otel` exports OTLP/HTTP JSON traces (stdlib only): `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`. One trace per run — `run <agent>` root + `model`/`tool`/`approval`/`child` spans; privacy-safe attributes (no text); batched (≤512/5s), bounded queue, 429/5xx retry, 5s shutdown flush. Wired through `local.Open`/`serveapp`.
+`integrations/otel` exports OTLP/HTTP JSON traces (stdlib only): `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`), `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME`. One trace per run — `run <agent>` root + `chat <model>` (one per model call) / `execute_tool <name>` / `approval wait` / `child <agent>` / `node <name>` (graph steps) / `context compaction` spans with OpenTelemetry GenAI attributes (`gen_ai.operation.name`, `gen_ai.request.model`, `gen_ai.response.finish_reasons`, `gen_ai.usage.*` incl. cache tokens, `gen_ai.tool.name`/`gen_ai.tool.call.id`); privacy-safe attributes (no text); batched (≤512/5s), bounded queue, 429/5xx retry, 5s shutdown flush. Wired through `local.Open`/`serveapp`. 纯库模式（不经引擎）：`agentkit.WithMiddleware(exp.Middleware())` / `deep.WithMiddleware(...)`，每次运行一个 trace：`invoke_agent <agent>` 根 span + `chat <model>` + `execute_tool <name>`，同样带中间件的子智能体挂在调用它的工具 span 下；属性另含 `gen_ai.provider.name`、`gen_ai.conversation.id`、`gen_ai.agent.name`、`gen_ai.request.temperature/top_p/max_tokens`。
 
 ## 联网访问（web_fetch / web_search）
 
@@ -184,8 +184,8 @@ export ANTHROPIC_API_KEY=...   # 或 OPENAI_API_KEY
 
 | 项 | 说明 |
 |---|---|
-| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `OPENROUTER_API_KEY` | provider 选择：flag 未给时按 key 探测（Anthropic 优先）|
-| `THREADS3_PROVIDER` / `--provider` | 强制 provider（`anthropic`/`openai`/`openrouter`）；其他名字按 OpenAI 兼容协议处理（如 deepseek）|
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY`（或 `GOOGLE_API_KEY`）/ `OPENROUTER_API_KEY` | provider 选择：flag 未给时按 key 探测（Anthropic → OpenAI → Gemini）|
+| `THREADS3_PROVIDER` / `--provider` | 强制 provider（`anthropic`/`openai`/`gemini`/`openrouter`/`ollama`）；其他名字按 OpenAI 兼容协议处理（如 deepseek）；`ollama` 走本机 `OLLAMA_HOST`（默认 http://localhost:11434，无需 key）|
 | `THREADS3_MODEL` / `-m` | 模型名（默认 `claude-sonnet-4-5` / `gpt-5`）|
 | `OPENAI_BASE_URL` / `--base-url` | 兼容服务地址 |
 | `THREADS3_OPENAI_API` / `--openai-api` | `responses`（默认，OpenAI 官方端点）/ `chat`（自定义 base-url 的兼容服务默认）|

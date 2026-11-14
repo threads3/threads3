@@ -21,6 +21,7 @@ import (
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
 )
 
@@ -84,9 +85,7 @@ func main() {
 			fake.Step{Message: text(`{"pass":false,"notes":"missing storage details"}`)},
 			fake.Step{Message: text("report v2: threads3 is a durable Go agent framework " +
 				"with SQLite/Postgres stores, approvals and crash recovery")},
-			fake.Step{Message: text(`{"pass":true,"notes":"complete"}`)}),
-		Graphs: map[string]graph.Graph{"hybrid": buildGraph()},
-		Funcs:  map[string]graph.Func{"normalize": normalize},
+			fake.Step{Message: text(`{"pass":true,"notes":"complete"}`)}), Engine: runtime.Config{Graphs: map[string]graph.Graph{"hybrid": buildGraph()}, Funcs: map[string]graph.Func{"normalize": normalize}},
 	})
 	if err != nil {
 		panic(err)

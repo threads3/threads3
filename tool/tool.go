@@ -47,6 +47,10 @@ type Spec struct {
 	// Policy rules may then match "<tool>:<class>" specifically — a plain
 	// tool-name allow does not unlock the class.
 	Classify func(input json.RawMessage) string `json:"-"`
+	// DeferLoading keeps the tool out of model requests until the model
+	// finds it with tool_search (prebuilt.ToolSearch; LangChain's
+	// defer_loading), however few tools there are.
+	DeferLoading bool `json:"defer_loading,omitempty"`
 }
 
 // NoTimeout opts a tool out of the runtime's default execution bound.
@@ -122,18 +126,6 @@ type Call struct {
 	// Procs launches background processes (bash run_in_background); nil
 	// when the engine has no process manager.
 	Procs ProcessStarter `json:"-"`
-	// State is the task's durable middleware state when the definition's
-	// middleware chain uses state (LangChain's ToolRuntime.state); nil
-	// otherwise and for remote execution. Writes commit with the call's
-	// result. runtime.ToolState gives the typed view.
-	State State `json:"-"`
-}
-
-// State is the middleware state a tool may read and write (implemented
-// by *runtime.State; keys are namespaced by middleware name).
-type State interface {
-	Get(mw, key string, v any) bool
-	Set(mw, key string, v any) error
 }
 
 // Result is a tool's outcome, reported back to the model as a tool_result.

@@ -14,6 +14,7 @@
 package deep
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/threads3/framework/agentkit"
@@ -59,6 +61,8 @@ func (a *Agent) Close() error {
 type Option func(*config) error
 
 type config struct {
+	modelLog    agentkit.ModelLog // also given to sub-agents
+	profiles    *Profiles         // nil = the process-wide registry
 	name        string
 	system      string
 	tools       []tool.Tool
@@ -69,10 +73,14 @@ type config struct {
 	mcp         []mcp.ServerConfig
 	wake        func(ctx context.Context, taskID string)
 	wakePoll    time.Duration
+	maxRunning  int
 	kv          kvstore.Store
 	interp      *InterpreterConfig
 	noGeneral   bool
 	skills      []string
+	blobRoot    string // WithBinaryOffload
+	skillTools  []tool.Tool
+	skillRes    func(string, *agentkit.Runtime) []tool.Tool
 	memory      []string
 	backend     Backend
 	permissions []Permission
@@ -131,6 +139,18 @@ func WithSkills(dirs ...string) Option {
 	return func(c *config) error { c.skills = append(c.skills, dirs...); return nil }
 }
 
+// WithSkillTools adds skill tools: a tool a skill lists in include_tools
+// is offered only after the agent read that skill (SkillsConfig.Tools).
+func WithSkillTools(ts ...tool.Tool) Option {
+	return func(c *config) error { c.skillTools = append(c.skillTools, ts...); return nil }
+}
+
+// WithSkillToolResolver maps the include_tools names of read skills to
+// tools at run time (SkillsConfig.Resolve).
+func WithSkillToolResolver(fn func(name string, rt *agentkit.Runtime) []tool.Tool) Option {
+	return func(c *config) error { c.skillRes = fn; return nil }
+}
+
 // WithMemory injects AGENTS.md-style files into every model call.
 func WithMemory(paths ...string) Option {
 	return func(c *config) error { c.memory = append(c.memory, paths...); return nil }
@@ -138,6 +158,10 @@ func WithMemory(paths ...string) Option {
 
 // WithBackend picks where the file tools keep files (default StateBackend).
 func WithBackend(b Backend) Option { return func(c *config) error { c.backend = b; return nil } }
+
+// WithProfiles uses ps instead of the process-wide profile registry
+// (RegisterProfile), so agents in one process keep separate profiles.
+func WithProfiles(ps *Profiles) Option { return func(c *config) error { c.profiles = ps; return nil } }
 
 // WithPermissions sets filesystem permission rules (first match decides,
 // default allow): e.g. Deny(Write, "/**") for a read-only agent, or
@@ -182,7 +206,16 @@ func (c *config) filesystem() agentkit.Middleware {
 		}
 		return Filesystem(fc)
 	}
-	return Filesystem(FilesystemConfig{Backend: c.backend, Tools: c.fileTools, Permissions: c.permissions, Dialect: c.dialect})
+	return Filesystem(FilesystemConfig{Backend: c.backend, Tools: c.fileTools, Permissions: c.permissions, Dialect: c.dialect,
+		OffloadBinary: c.blobRoot != "", BlobRoot: c.blobRoot})
+}
+
+// WithBinaryOffload keeps images, PDFs, audio and video out of the
+// message history: they are stored under root ("" = /blobs) in the file
+// backend and read back per model call (FilesystemConfig.OffloadBinary).
+// Route root to durable storage when the default backend is StateBackend.
+func WithBinaryOffload(root string) Option {
+	return func(c *config) error { c.blobRoot = cmp.Or(root, "/blobs"); return nil }
 }
 
 // WithInterruptOn pauses these tools (names or globs) for approval.
@@ -250,6 +283,21 @@ func WithKVStore(kv kvstore.Store) Option { return func(c *config) error { c.kv 
 // "double texting" strategies, in the library.
 func WithMultitask(s kernel.MultitaskStrategy) Option {
 	return func(c *config) error { c.extra = append(c.extra, agentkit.WithMultitask(s)); return nil }
+}
+
+// WithModelLog records every model call of the agent and of its
+// sub-agents (their threads are below the parent's, so a log's
+// ModelCalls(thread) lists them with the parent's)
+// (request as sent, reply, raw provider exchanges) — for debugging, e.g.
+// the kernel inspector's Model I/O tab (agentkit.WithModelLog).
+func WithModelLog(l agentkit.ModelLog) Option {
+	return func(c *config) error { c.modelLog = l; c.extra = append(c.extra, agentkit.WithModelLog(l)); return nil }
+}
+
+// WithDurability sets when the agent's steps reach the checkpointer
+// (agentkit.WithDurability).
+func WithDurability(d kernel.Durability) Option {
+	return func(c *config) error { c.extra = append(c.extra, agentkit.WithDurability(d)); return nil }
 }
 
 // WithStateDir puts the default SQLite store at dir/deep.db (default
@@ -399,11 +447,23 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 
 	subs := &subAgents{runner: cfg.runner, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
 	specs := slices.Clone(cfg.subagents)
-	prof := ProfileFor(m)
+	ps := cfg.profiles
+	if ps == nil {
+		ps = defaultProfiles
+	}
+	prof := ps.For(m)
+	if prof.BaseSystemPrompt != "" {
+		cfg.system = strings.TrimSpace(cfg.system + "\n\n" + prof.BaseSystemPrompt)
+		out.System = cfg.system
+	}
 	if !cfg.noGeneral && !prof.NoGeneralPurpose && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
-		specs = append(specs, SubAgent{Name: GeneralPurpose,
+		gp := SubAgent{Name: GeneralPurpose,
 			Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
-			SystemPrompt: "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."})
+			SystemPrompt: "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."}
+		if g := prof.GeneralPurpose; g != nil {
+			gp.Description, gp.SystemPrompt = cmp.Or(g.Description, gp.Description), cmp.Or(g.SystemPrompt, gp.SystemPrompt)
+		}
+		specs = append(specs, gp)
 	}
 	build := func(s SubAgent) (*agentkit.Agent, error) {
 		if s.Agent != nil {
@@ -433,8 +493,20 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		if len(interrupt) > 0 {
 			stack = append(stack, agentkit.HumanInTheLoop(interrupt))
 		}
-		return agentkit.New(sm, agentkit.WithName(s.Name), agentkit.WithSystemPrompt(s.SystemPrompt), agentkit.WithTools(tools...),
-			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv), agentkit.WithHistoryLimit(DefaultHistoryLimit))
+		// the sub-agent's own model selects its profile (Deep Agents
+		// applies harness profiles to declarative sub-agents too)
+		sprof := ps.For(sm)
+		system := s.SystemPrompt
+		if sprof.BaseSystemPrompt != "" && !(s.Name == GeneralPurpose && sprof.GeneralPurpose != nil && sprof.GeneralPurpose.SystemPrompt != "") {
+			system = sprof.BaseSystemPrompt
+		}
+		stack = applyProfile(sprof, stack)
+		sopts := []agentkit.Option{agentkit.WithName(s.Name), agentkit.WithSystemPrompt(system), agentkit.WithTools(tools...),
+			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv), agentkit.WithHistoryLimit(DefaultHistoryLimit)}
+		if cfg.modelLog != nil {
+			sopts = append(sopts, agentkit.WithModelLog(cfg.modelLog))
+		}
+		return agentkit.New(sm, sopts...)
 	}
 	for _, s := range specs {
 		if s.Run != nil && s.Name != "" && subs.funcs[s.Name] == nil && subs.agents[s.Name] == nil {
@@ -454,7 +526,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		subs.agents[s.Name] = sa
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
-	async := newAsyncSubAgents(cfg.wake, cfg.wakePoll)
+	async := newAsyncSubAgents(cfg.wake, cfg.wakePoll, cfg.maxRunning)
 	for _, r := range cfg.remote {
 		if r.Name == "" || r.Agent == nil || async.agents[r.Name] != nil {
 			out.Close()
@@ -516,7 +588,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	})
 	var tail []agentkit.Middleware
 	if len(cfg.skills) > 0 {
-		tail = append(tail, Skills(cfg.fsBackend(), cfg.skills...))
+		tail = append(tail, SkillsWith(SkillsConfig{Backend: cfg.fsBackend(), Dirs: cfg.skills, Tools: cfg.skillTools, Resolve: cfg.skillRes}))
 	}
 	tail = append(tail, prebuilt.PromptCaching("5m"))
 	if len(cfg.memory) > 0 {

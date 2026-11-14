@@ -81,7 +81,7 @@ func (e *Engine) callChain(ctx context.Context, req *model.Request, c chainCall)
 			c.onFallback(lastFailed, cd.name, res.reason)
 		}
 		var got *schema.Message
-		callErr = model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+		callErr = model.Retry(ctx, e.cfg.Retry, func(ctx context.Context) error {
 			st, err := cd.m.Stream(ctx, req)
 			if err != nil {
 				return err

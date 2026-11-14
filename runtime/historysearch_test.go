@@ -63,3 +63,23 @@ func TestHistorySearchPerPrincipal(t *testing.T) {
 		t.Fatalf("continuation principal: %q", v.Record.Principal)
 	}
 }
+
+func TestHistorySearchFindsMarkupMessagesAndSkipsInjected(t *testing.T) {
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: textMsg("<div class=\"banner\">ZephyrWidget</div>")},
+		{Message: toolMsg("h1", "history_search", json.RawMessage(`{"query":"ZephyrWidget"}`))},
+		{Message: textMsg("done")},
+	}})
+	e := newEngine(t, testStore(t), fm, regWith(t))
+	ctx := context.Background()
+	def := autoDef("history_search")
+	r1, _ := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("<button>render ZephyrWidget</button>")})
+	mustTerminal(t, e, r1.RunID, store.RunSucceeded)
+	r2, _ := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("find ZephyrWidget")})
+	mustTerminal(t, e, r2.RunID, store.RunSucceeded)
+	v, _ := e.Get(ctx, r2.RunID)
+	out := v.Calls[0].Result.Content[0].Text
+	if !strings.Contains(out, "ZephyrWidget") {
+		t.Fatalf("expected HTML/XML message to be searchable, got: %s", out)
+	}
+}

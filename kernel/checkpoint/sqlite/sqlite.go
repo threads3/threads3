@@ -120,6 +120,27 @@ func (s *Saver) List(ctx context.Context, threadID string, limit int) ([]checkpo
 	return out, rows.Err()
 }
 
+// Threads implements checkpoint.ThreadLister: most recently written first.
+func (s *Saver) Threads(ctx context.Context, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = -1
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT thread_id FROM kernel_checkpoints GROUP BY thread_id ORDER BY MAX(seq) DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (s *Saver) PutRecord(ctx context.Context, threadID, checkpointID string, r checkpoint.Record) error {
 	data := string(r.Data)
 	if data == "" {
@@ -145,6 +166,26 @@ func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]c
 		}
 		r.Data = json.RawMessage(data)
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ThreadRecords implements checkpoint.ThreadRecorder.
+func (s *Saver) ThreadRecords(ctx context.Context, threadID string) (map[string][]checkpoint.Record, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT checkpoint_id, task_id, kind, data FROM kernel_records WHERE thread_id = ? ORDER BY seq`, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]checkpoint.Record{}
+	for rows.Next() {
+		var r checkpoint.Record
+		var cp, data string
+		if err := rows.Scan(&cp, &r.TaskID, &r.Kind, &data); err != nil {
+			return nil, err
+		}
+		r.Data = json.RawMessage(data)
+		out[cp] = append(out[cp], r)
 	}
 	return out, rows.Err()
 }

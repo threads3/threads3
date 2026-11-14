@@ -112,7 +112,7 @@ func runOne(t grade.Task, attempt int, ws, corpus string, m model.Model, label, 
 	defer os.RemoveAll(stateDir)
 	ctx := context.Background()
 	cli, err := local.Open(ctx, local.Config{Workspace: ws, StateDir: stateDir, Model: m,
-		Coding: true, NoMCP: true, Tools: research.Tools(research.Config{Corpus: corpus})})
+		Coding: true, NoMCP: true, NoHooks: true, Tools: research.Tools(research.Config{Corpus: corpus})})
 	if err != nil {
 		res.InfraError = err.Error()
 		return res

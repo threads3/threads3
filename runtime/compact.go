@@ -50,12 +50,16 @@ type contextCompactedData struct {
 }
 
 // compactionNeeded implements the trigger:
-// est + MaxOutputTokens + 5%*W > 85%*W, where W is the model context.
-func compactionNeeded(est, maxOut, window int64) bool {
-	if window <= 0 {
+// est + MaxOutputTokens + 5%*W > at*W, where W is the model context and
+// at is Config.CompactAt (default 0.85; negative = never).
+func compactionNeeded(est, maxOut, window int64, at float64) bool {
+	if window <= 0 || at < 0 {
 		return false
 	}
-	return est+maxOut+window/20 > window*85/100
+	if at == 0 {
+		at = 0.85
+	}
+	return float64(est+maxOut+window/20) > float64(window)*at
 }
 
 // turnSegments splits msgs into a leading user prefix and turn segments;
@@ -146,23 +150,21 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 	msgs := messageViews(active)
 	_, segs := turnSegments(msgs)
 	if len(segs) < 3 {
-		e.failRunCode(scope, runID, schema.CodeContextOverflow,
-			"context overflow: fewer than 3 turns, cannot compact")
+		e.failOverflow(scope, runID, "context overflow: fewer than 3 turns, cannot compact")
 		return true
 	}
 	tailStart := segs[len(segs)-2][0]
 	preTail, tail := active[:tailStart], active[tailStart:]
 
 	// context.compacting lands before the call.
-	_ = e.transact(ctx, func(tx store.Tx) error {
-		e.appendEventTx(tx, &schema.Event{
+	e.logTx("emit context.compacting", runID, e.transact(ctx, func(tx store.Tx) error {
+		return e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: run.TaskID, RunID: runID,
 			Type: schema.EventContextCompacting,
 			Data: eventData(contextCompactingData{
 				ContextStartSeq: active[0].Seq, EstTokens: estBefore}),
 		})
-		return nil
-	})
+	}))
 	e.publishRunEvents(scope, runID)
 
 	// Verbatim user text (non-tool_result text blocks of pre-tail user
@@ -212,13 +214,13 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 			schema.Block{Type: schema.BlockText, Text: compactDirective})
 	}
 	req := &model.Request{
-		System:          compactPrompt,
+		System:          prompt(e.cfg.Prompts.Compaction, compactPrompt),
 		Messages:        preMsgs,
 		MaxOutputTokens: compactMaxOutput,
 	}
 	var cmsg *schema.Message
 	ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
-	streamErr := model.Retry(ioCtx, e.retryCfg, func(ctx context.Context) error {
+	streamErr := model.Retry(ioCtx, e.cfg.Retry, func(ctx context.Context) error {
 		st, err := m.Stream(ctx, req)
 		if err != nil {
 			return err
@@ -235,12 +237,10 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 		if e.ctx.Err() != nil {
 			return true // engine closing; leave the run for recovery
 		}
-		e.failRunCode(scope, runID, schema.CodeContextOverflow,
-			"context compaction failed: "+streamErr.Error())
+		e.failOverflow(scope, runID, "context compaction failed: "+streamErr.Error())
 		return true
 	case cmsg == nil:
-		e.failRunCode(scope, runID, schema.CodeContextOverflow,
-			"context compaction returned no message")
+		e.failOverflow(scope, runID, "context compaction returned no message")
 		return true
 	}
 	var summary strings.Builder
@@ -284,17 +284,14 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 	window := int64(m.Capabilities().MaxContext)
 	// A single required item larger than the window, or a context that
 	// still overflows after compaction, fails instead of looping.
-	for i, nm := range newMsgs {
+	for _, nm := range newMsgs {
 		if tokens.Message(nm) > window {
-			e.failRunCode(scope, runID, schema.CodeContextOverflow,
-				"context overflow: message exceeds the context window")
-			_ = i
+			e.failOverflow(scope, runID, "context overflow: message exceeds the context window")
 			return true
 		}
 	}
-	if compactionNeeded(estAfter, maxOut, window) {
-		e.failRunCode(scope, runID, schema.CodeContextOverflow,
-			"context overflow: still over threshold after compaction")
+	if compactionNeeded(estAfter, maxOut, window, e.cfg.CompactAt) {
+		e.failOverflow(scope, runID, "context overflow: still over threshold after compaction")
 		return true
 	}
 
@@ -365,7 +362,7 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 		}); err != nil {
 			return err
 		}
-		e.appendEventTx(tx, &schema.Event{
+		if err := e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: cur.TaskID, RunID: runID,
 			Type: schema.EventContextCompacted,
 			Data: eventData(contextCompactedData{
@@ -378,7 +375,9 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 				KeptUserTexts:    len(kept),
 				DroppedUserTexts: dropped,
 			}),
-		})
+		}); err != nil {
+			return err
+		}
 		return tx.Runs().Update(ctx, &cur, version)
 	})
 	switch {
@@ -404,10 +403,9 @@ func actualInput(u *schema.Usage) int64 {
 	return u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
 }
 
-// failRunCode fails the run with an explicit code (failRun derives the
-// code from an error; this keeps call sites tidy).
-func (e *Engine) failRunCode(scope, runID string, code schema.Code, msg string) {
-	e.failRun(scope, runID, schema.Errorf(code, "%s", msg))
+// failOverflow fails the run with context_overflow.
+func (e *Engine) failOverflow(scope, runID, msg string) {
+	e.failRun(scope, runID, schema.Errorf(schema.CodeContextOverflow, "%s", msg))
 }
 
 // messageViews unwraps records to messages.

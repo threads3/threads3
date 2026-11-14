@@ -1,6 +1,7 @@
 package deep
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/backend"
 )
 
 // Sandbox is one isolated execution environment (Deep Agents' sandbox
@@ -175,6 +177,42 @@ func (s *Sandboxes) Execute(ctx context.Context, command string, timeout time.Du
 	return res, err
 }
 
+// ExecuteStream streams the sandbox's output when it can, masked like
+// Execute's: whole lines only, so a secret split across chunks is still
+// caught (the rest follows when the command ends).
+func (s *Sandboxes) ExecuteStream(ctx context.Context, command string, timeout time.Duration, out func([]byte)) (ExecResult, error) {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return ExecResult{}, err
+	}
+	var pending []byte
+	emit := func(chunk []byte) {
+		pending = append(pending, chunk...)
+		if i := bytes.LastIndexByte(pending, '\n'); i >= 0 {
+			out([]byte(maskSecrets(s.cfg.Secrets, string(pending[:i+1]))))
+			pending = slices.Clone(pending[i+1:])
+		}
+	}
+	res, err := backend.ExecuteStream(ctx, sb, withEnv(s.cfg.Secrets, command), timeout, emit)
+	if len(pending) > 0 {
+		out([]byte(maskSecrets(s.cfg.Secrets, string(pending))))
+	}
+	res.Output = maskSecrets(s.cfg.Secrets, res.Output)
+	return res, err
+}
+
+// ReadLines reads a window in the sandbox when it can.
+func (s *Sandboxes) ReadLines(ctx context.Context, p string, offset, limit int) (backend.Lines, error) {
+	sb, err := s.For(ctx)
+	if err != nil {
+		return backend.Lines{}, err
+	}
+	if lr, ok := sb.(backend.LineReader); ok {
+		return lr.ReadLines(ctx, p, offset, limit)
+	}
+	return backend.Lines{}, ErrUnsupported
+}
+
 // withEnv prefixes command with exports of env (sorted, single-quoted).
 func withEnv(env map[string]string, command string) string {
 	if len(env) == 0 {
@@ -197,35 +235,31 @@ func maskSecrets(env map[string]string, out string) string {
 }
 
 // Upload writes files into a backend (seeding a sandbox, handing inputs
-// to an agent).
+// to an agent): one batch with a backend.BatchWriter, else up to 8 files
+// at a time.
 func Upload(ctx context.Context, b Backend, files map[string][]byte) error {
-	for _, p := range slices.Sorted(maps.Keys(files)) {
-		if err := b.Write(ctx, cleanPath(p), files[p]); err != nil {
-			return fmt.Errorf("%s: %w", p, err)
-		}
+	clean := make(map[string][]byte, len(files))
+	for p, data := range files {
+		clean[cleanPath(p)] = data
 	}
-	return nil
+	return backend.WriteFiles(ctx, b, clean)
 }
 
 // Download reads every file under dir (retrieving an agent's artifacts):
-// path → content.
+// path → content; one batch with a backend.BatchReader, else up to 8
+// files at a time.
 func Download(ctx context.Context, b Backend, dir string) (map[string][]byte, error) {
 	files, err := b.List(ctx, cleanPath(dir), true)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][]byte{}
+	var paths []string
 	for _, f := range files {
-		if f.IsDir {
-			continue
+		if !f.IsDir {
+			paths = append(paths, f.Path)
 		}
-		data, err := b.Read(ctx, f.Path)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", f.Path, err)
-		}
-		out[f.Path] = data
 	}
-	return out, nil
+	return backend.ReadFiles(ctx, b, paths)
 }
 
 var _ Sandbox = (*Sandboxes)(nil)

@@ -130,8 +130,9 @@ type Node struct {
 	Cache *CachePolicy `json:"cache,omitempty"`
 }
 
-// Limits of a map node.
-const (
+// Limits of a map node (and parallel fan-out); hosts may change them at
+// startup, before graphs are validated or run.
+var (
 	MaxMapConcurrency  = 4
 	MaxMapItems        = 200
 	DefaultMapMaxItems = 50

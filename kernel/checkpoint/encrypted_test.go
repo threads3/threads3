@@ -52,9 +52,9 @@ func TestEncryptedSaverSealsWhatItStores(t *testing.T) {
 	if _, err := other.Get(ctx, "t", "c1"); err == nil {
 		t.Fatal("a wrong key read the checkpoint")
 	}
-	// a thread written before encryption was enabled still reads
-	inner.Put(ctx, checkpoint.Checkpoint{ThreadID: "old", ID: "c0", Values: map[string]json.RawMessage{"msg": json.RawMessage(`"hi"`)}})
-	if got, err := s.Get(ctx, "old", "c0"); err != nil || string(got.Values["msg"]) != `"hi"` {
-		t.Fatalf("plain checkpoint: %v %+v", err, got)
+	// an unencrypted value is refused, never passed through
+	inner.Put(ctx, checkpoint.Checkpoint{ThreadID: "plain", ID: "c0", Values: map[string]json.RawMessage{"msg": json.RawMessage(`"hi"`)}})
+	if _, err := s.Get(ctx, "plain", "c0"); err == nil {
+		t.Fatal("a plain checkpoint read through the encrypted saver")
 	}
 }

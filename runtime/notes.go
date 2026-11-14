@@ -8,7 +8,6 @@ import (
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
@@ -63,11 +62,6 @@ type HistoryMessage struct {
 	Seq     int64
 	Message schema.Message
 }
-
-// mwState carries the engine's task-level state writes (tool state,
-// js_eval's `state`) within an agent thread; they commit with the step as
-// middleware.state events.
-var mwState = kernel.NewReducedChannel("runtime_middleware_state", kernel.Append[StateWrite])
 
 // errRunEnded stops a thread whose run the engine already finalized.
 var errRunEnded = errors.New("runtime: the run already ended")

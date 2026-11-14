@@ -36,8 +36,7 @@ func splitCmd(s string) []string {
 	var b strings.Builder
 	var quote rune
 	esc := false
-	for i, r := range s {
-		_ = i
+	for _, r := range s {
 		if esc {
 			b.WriteRune(r)
 			esc = false

@@ -8,5 +8,7 @@ import (
 )
 
 func TestMemory(t *testing.T) {
-	kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index) kvstore.Store { return kvstore.NewMemory(index) })
+	kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index, opts ...kvstore.Option) kvstore.Store {
+		return kvstore.NewMemory(index, opts...)
+	})
 }

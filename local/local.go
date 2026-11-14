@@ -19,7 +19,6 @@ import (
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/blob"
 	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/instructions"
 	"github.com/threads3/framework/integrations/otel"
@@ -32,9 +31,7 @@ import (
 	"github.com/threads3/framework/mcp/mcptool"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/modelio"
 	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/store"
@@ -45,6 +42,11 @@ import (
 
 // Config configures Open.
 type Config struct {
+	// Engine carries the engine options local.Open passes through unchanged
+	// (sub-agents, graphs, middleware, hooks, sandbox defaults, multi-instance
+	// guard, …); local.Open sets Store, Models, Tools, Workdir, StateDir,
+	// Blobs, Skills, Memory, Instructions and Logger itself.
+	Engine runtime.Config
 	// Workspace is the directory tools operate in (required).
 	Workspace string
 	// StateDir holds state.db and the LOCK file; defaults to
@@ -55,56 +57,35 @@ type Config struct {
 	Model model.Model
 	// Models registers additional named models.
 	Models map[string]model.Model
-	// SubAgentSource resolves named sub-agents dynamically; forwarded to
-	// runtime.Config.SubAgentSource.
-	SubAgentSource func(scope, name string) (agent.Definition, bool)
 	// Tools registers extra tools alongside the built-in set.
 	Tools []tool.Tool
 	// Coding registers the built-in coding tools (read_file, bash, ...).
 	Coding bool
 	// Logger receives diagnostics; nil discards.
 	Logger *slog.Logger
-	// SandboxRoots are extra writable paths granted to workspace-write
-	// sandboxes (the CLI adds GOCACHE and the user cache dir).
-	SandboxRoots []string
-	// WorkdirRoots bounds per-run agent.Definition.Workdir (see runtime.Config).
-	WorkdirRoots []string
 	// Store overrides the default SQLite store (e.g. Postgres for
 	// `threads3 serve --store postgres`). When set, the state-dir flock
 	// is skipped and Guard should carry the coordinator lock.
 	Store store.Store
-	// Guard is forwarded to runtime.Config.Guard.
-	Guard <-chan struct{}
 	// ReleaseGuard is invoked by Close (e.g. dropping an advisory lock).
 	ReleaseGuard func()
-	// MultiInstance is forwarded to runtime.Config.MultiInstance (several
-	// engines on one PostgreSQL store; no Guard then).
-	MultiInstance bool
 	// FileMounts route absolute path prefixes of the coding file tools to
 	// non-workspace backends (deep.CodingTools); only with Coding.
 	FileMounts []coding.Mount
-	// Interpreter is forwarded to runtime.Config.Interpreter (the js_eval tool).
-	Interpreter *runtime.InterpreterConfig
-	// CheckpointKey (32 bytes) seals kernel checkpoints (engine runs and
-	// deep sub-agent threads); see runtime.Config.CheckpointKey.
-	CheckpointKey []byte
-	// NodeCache is forwarded to runtime.Config.NodeCache (graph node cache).
-	NodeCache runtime.NodeCache
 	// MemoryEmbed, when set, makes memory search semantic (keyword +
 	// embedding similarity, memory.Semantic).
 	MemoryEmbed memory.EmbedFunc
-	// ModelProfiles is forwarded to runtime.Config.ModelProfiles.
-	ModelProfiles []runtime.ModelProfile
 	// NoInstructions disables project-instruction (AGENTS.md) loading.
 	NoInstructions bool
+	// InstructionOptions choose the instruction file names and caps
+	// (default AGENTS.md, instructions.FileLimit / TotalLimit).
+	InstructionOptions instructions.Options
 	// Skills overrides the skill catalog; nil loads
 	// <workspace>/.threads3/skills and ~/.config/threads3/skills.
 	Skills *skills.Catalog
 	// Blobs replaces the default blob store (<stateDir>/blobs) — e.g. one
 	// shared by several instances.
 	Blobs blob.Store
-	// SubAgents names the definitions the `task` tool may spawn.
-	SubAgents map[string]agent.Definition
 	// Memory overrides the long-term memory store; nil builds the
 	// default Router (project entries in the runtime store, user
 	// entries in <configDir>/memories.json).
@@ -115,37 +96,37 @@ type Config struct {
 	// NoMCP disables MCP server loading; default loads
 	// <configDir>/mcp.json plus a trusted <workspace>/.threads3/mcp.json.
 	NoMCP bool
-	// Graphs names workflow graphs runnable via Definition.Graph.
-	Graphs map[string]graph.Graph
-	// GraphSource resolves further workflow graphs by name (immutable per
-	// name); forwarded to runtime.Config.GraphSource.
-	GraphSource func(name string) (graph.Graph, bool)
-	// Funcs names the deterministic functions graph compute nodes call.
-	Funcs map[string]graph.Func
-	// Remote executes tool calls of remote-environment runs (remote.Hub).
-	Remote runtime.RemoteExecutor
-	// DefinitionHooks resolves a per-definition hook runner (see
-	// runtime.Config.DefinitionHooks).
-	DefinitionHooks func(def agent.Definition, effectOf func(tool string) string) runtime.HookRunner
+	// MCPOptions tune MCP connections (HTTP client — e.g. an SSRF-guarded
+	// one —, stdio environment, probe timeout); Log and LogDir default to
+	// the logger and <stateDir>/mcp.
+	MCPOptions mcp.Options
+	// NoHooks disables tool-hook loading (<configDir>/hooks.json plus a
+	// trusted <workspace>/.threads3/hooks.json). An Engine.Hooks runner
+	// set by the caller also replaces the loaded one.
+	NoHooks bool
+	// NoSkills disables the default skill catalog (and its directory
+	// watcher) when Skills is nil.
+	NoSkills bool
+	// NoMemory disables the default long-term memory when Memory is nil
+	// (no memory tools, no <memories> injection).
+	NoMemory bool
+	// Shell tunes the Coding bash tool (default / max timeout).
+	Shell coding.ShellConfig
+	// NoWebTools keeps web_fetch / web_search out of the Coding tool set.
+	NoWebTools bool
+	// Web overrides the web tools' configuration (search backend, SSRF
+	// guard, allow-list dir); nil derives it from Getenv and ConfigDir.
+	Web *webtools.Config
+	// Getenv reads the environment-derived defaults (web search backend,
+	// THREADS3_WEB_ALLOW_PRIVATE, OTEL_*); nil uses os.Getenv. Return ""
+	// for everything to make Open ignore the process environment.
+	Getenv func(string) string
 	// RemoteSubAgents are remote async sub-agents deep definitions may
 	// name (deep.EngineSpec.Remote).
 	RemoteSubAgents map[string]deep.RemoteSubAgent
-	// AgentMiddleware / DefinitionAgentMiddleware: see runtime.Config.
-	AgentMiddleware           []agentkit.Middleware
-	DefinitionAgentMiddleware func(def agent.Definition) []agentkit.Middleware
-	// InheritDefinition: see runtime.Config.
-	InheritDefinition func(parent, child agent.Definition) agent.Definition
-	// SkillWriter: see runtime.Config (registers skill_write).
-	SkillWriter func(ctx context.Context, c tool.Call, name string, files map[string]string) error
-	// ConsolidatePrincipal / BindDefinition: see runtime.Config.
-	ConsolidatePrincipal func(principal string) bool
-	BindDefinition       func(scope, principal string, def agent.Definition) agent.Definition
-	// ModelIO / RecordModelIO: see runtime.Config.
-	ModelIO       *modelio.Store
-	RecordModelIO func(def agent.Definition) bool
-	// DefaultSandbox / RequireSandbox: see runtime.Config.
-	DefaultSandbox sandbox.Mode
-	RequireSandbox bool
+	// DeepAgents are code-built deep agents served by name: a definition
+	// from deep.EngineDefinition runs one (HTTP, A2A, AG-UI, ACP, triggers).
+	DeepAgents map[string]deep.EngineAgent
 	// ConfigDir overrides the user config dir (global AGENTS.md, skills,
 	// memories, MCP) for this instance only; "" uses internal/configdir.
 	ConfigDir string
@@ -165,13 +146,14 @@ type Client struct {
 	mcpLines   []string
 	mcpTools   []string
 	mcpFailed  []MCPServerStatus
-	mcpLog     func(string, ...any)
 	skills     *skills.Catalog
 	stopSkills func()
 	deepHost   *deep.EngineHost
 	ws, cfgDir string
 	stateDir   string
 	noInstr    bool
+	mcpOpts    mcp.Options
+	instrOpts  instructions.Options
 }
 
 // MCPServerStatus describes one configured MCP server for status displays.
@@ -201,6 +183,10 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	cfgDir := cfg.ConfigDir
 	if cfgDir == "" {
 		cfgDir = configdir.Dir()
+	}
+	getenv := cfg.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
 	}
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
 		return nil, err
@@ -244,13 +230,18 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Coding {
 		// offloaded tool output is readable as /results/<sha>.txt
 		mounts = append([]coding.Mount{runtime.ResultsMount(st, blobs)}, cfg.FileMounts...)
-		for _, t := range deep.CodingTools(mounts...) {
+		for _, t := range append(deep.CodingFileTools(mounts...), coding.ShellToolsWith(cfg.Shell)...) {
 			reg.Register(t)
 		}
-		for _, t := range webtools.Tools(webtools.Config{
-			AllowPrivate: os.Getenv("THREADS3_WEB_ALLOW_PRIVATE") == "1",
-			ConfigDir:    cfgDir, Search: webtools.Backend()}) {
-			reg.Register(t)
+		if !cfg.NoWebTools {
+			wcfg := webtools.Config{AllowPrivate: getenv("THREADS3_WEB_ALLOW_PRIVATE") == "1",
+				ConfigDir: cfgDir, Search: webtools.BackendFromEnv(getenv)}
+			if cfg.Web != nil {
+				wcfg = *cfg.Web
+			}
+			for _, t := range webtools.Tools(wcfg) {
+				reg.Register(t)
+			}
 		}
 	}
 	for _, t := range cfg.Tools {
@@ -267,6 +258,17 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			s.Close()
 		}
 	}
+	mcpOpts := cfg.MCPOptions
+	if mcpOpts.LogDir == "" {
+		mcpOpts.LogDir = filepath.Join(stateDir, "mcp")
+	}
+	if mcpOpts.Log == nil {
+		mcpOpts.Log = func(f string, a ...any) {
+			if cfg.Logger != nil {
+				cfg.Logger.Info(fmt.Sprintf(f, a...))
+			}
+		}
+	}
 	if !cfg.NoMCP {
 		res, err := mcp.Load(cfgDir, ws)
 		if err != nil {
@@ -276,14 +278,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 				mcpLines = append(mcpLines, "mcp: warning: "+skipped)
 			}
 			for _, scfg := range res.Configs {
-				srv, err := mcp.Connect(ctx, scfg, mcp.Options{
-					LogDir: filepath.Join(stateDir, "mcp"),
-					Log: func(f string, a ...any) {
-						if cfg.Logger != nil {
-							cfg.Logger.Info(fmt.Sprintf(f, a...))
-						}
-					},
-				})
+				srv, err := mcp.Connect(ctx, scfg, mcpOpts)
 				if err != nil {
 					mcpLines = append(mcpLines,
 						fmt.Sprintf("mcp: warning: %s failed: %v", scfg.Name, err))
@@ -304,7 +299,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	// the project file needs a pinned digest (same trust model as MCP).
 	var hookRes *hooks.Result
 	var hookLines []string
-	if !cfg.NoMCP {
+	if !cfg.NoHooks && cfg.Engine.Hooks == nil {
 		res, err := hooks.Load(cfgDir, ws)
 		if err != nil {
 			hookLines = append(hookLines, "hooks: warning: "+err.Error())
@@ -326,55 +321,33 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Model != nil {
 		models["default"] = cfg.Model
 	}
-	rcfg := runtime.Config{
-		Store: st, Models: models, DefaultModel: "default",
-		Tools: reg, Workdir: ws, Logger: cfg.Logger,
-		Blobs: blobs, ResultsMount: cfg.Coding,
-		StateDir: stateDir, SandboxRoots: cfg.SandboxRoots, WorkdirRoots: cfg.WorkdirRoots,
-		Guard:                     cfg.Guard,
-		MultiInstance:             cfg.MultiInstance,
-		Interpreter:               cfg.Interpreter,
-		CheckpointKey:             cfg.CheckpointKey,
-		NodeCache:                 cfg.NodeCache,
-		ModelProfiles:             cfg.ModelProfiles,
-		SubAgents:                 cfg.SubAgents,
-		SubAgentSource:            cfg.SubAgentSource,
-		Graphs:                    cfg.Graphs,
-		GraphSource:               cfg.GraphSource,
-		Funcs:                     cfg.Funcs,
-		Remote:                    cfg.Remote,
-		DefinitionHooks:           cfg.DefinitionHooks,
-		DefaultSandbox:            cfg.DefaultSandbox,
-		ModelIO:                   cfg.ModelIO,
-		AgentMiddleware:           cfg.AgentMiddleware,
-		DefinitionAgentMiddleware: cfg.DefinitionAgentMiddleware,
-		InheritDefinition:         cfg.InheritDefinition,
-		SkillWriter:               cfg.SkillWriter,
-		ConsolidatePrincipal:      cfg.ConsolidatePrincipal,
-		BindDefinition:            cfg.BindDefinition,
-		RecordModelIO:             cfg.RecordModelIO,
-		RequireSandbox:            cfg.RequireSandbox,
+	rcfg := cfg.Engine
+	rcfg.Store, rcfg.Models, rcfg.DefaultModel = st, models, "default"
+	rcfg.Tools, rcfg.Workdir, rcfg.Logger = reg, ws, cfg.Logger
+	rcfg.Blobs, rcfg.ResultsMount, rcfg.StateDir = blobs, cfg.Coding, stateDir
+	if hookRes != nil {
+		rcfg.Hooks = hooks.NewRunner(hookRes)
 	}
 	// OTEL: env-configured OTLP/HTTP exporter (nil when unset).
 	var otelEx *otel.Exporter
-	if ex, _ := otel.FromEnv("threads3"); ex != nil {
+	if ex, _ := otel.FromEnvFunc(getenv, "threads3"); ex != nil {
 		rcfg.EventSink = ex.Sink()
 		otelEx = ex
 	}
 	if !cfg.NoInstructions {
 		rcfg.Instructions = func() ([]instructions.File, error) {
-			return instructions.Load(ws, cfgDir)
+			return instructions.LoadWith(ws, cfgDir, cfg.InstructionOptions)
 		}
 	}
 	sc := cfg.Skills
-	if sc == nil {
+	if sc == nil && !cfg.NoSkills {
 		sc = skills.Load(
 			filepath.Join(ws, ".threads3", "skills"),
 			filepath.Join(cfgDir, "skills"))
 	}
 	rcfg.Skills = sc
 	mem := cfg.Memory
-	if mem == nil {
+	if mem == nil && !cfg.NoMemory {
 		// Default: project memory in the runtime store, user memory in
 		// <configDir>/memories.json.
 		var userStore memory.Store
@@ -389,18 +362,20 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		}
 		mem = r
 	}
-	if cfg.MemoryEmbed != nil {
+	if cfg.MemoryEmbed != nil && mem != nil {
 		mem = &memory.Semantic{Store: mem, Embed: cfg.MemoryEmbed}
 	}
-	rcfg.Memory = mem
+	if mem != nil {
+		rcfg.Memory = mem
+	}
 	// deep agents (definitions with deep.ExtDeep) run with the deep
 	// harness; sub-agent threads live in the same store
 	var eng *runtime.Engine
 	const deepScope = "deep-subagents"
 	rcfg.SubThreadScopes = append(rcfg.SubThreadScopes, deepScope)
 	var deepSaver checkpoint.Saver = storesaver.New(st, deepScope)
-	if cfg.CheckpointKey != nil {
-		if deepSaver, err = checkpoint.Encrypted(deepSaver, cfg.CheckpointKey); err != nil {
+	if cfg.Engine.CheckpointKey != nil {
+		if deepSaver, err = checkpoint.Encrypted(deepSaver, cfg.Engine.CheckpointKey); err != nil {
 			return nil, err
 		}
 	}
@@ -416,10 +391,20 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			_, _ = eng.Submit(ctx, runtime.SubmitRequest{TaskID: taskID, Definition: def, Multitask: runtime.MultitaskEnqueue,
 				Input: runtime.TextInput("[background task update: see the notification]")})
 		}
-	}, Remote: cfg.RemoteSubAgents, Children: func(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) tool.Result {
+	}, Remote: cfg.RemoteSubAgents, Agents: cfg.DeepAgents, Children: func(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) tool.Result {
 		return eng.RunChildTask(ctx, c, child, prompt, desc, key)
 	}, Background: engineRuns{&eng}}
-	hostMW := cfg.DefinitionAgentMiddleware
+	if hostCheck := cfg.Engine.CheckDefinition; hostCheck != nil {
+		rcfg.CheckDefinition = func(def agent.Definition) error {
+			if err := deepHost.Check(def); err != nil {
+				return err
+			}
+			return hostCheck(def)
+		}
+	} else {
+		rcfg.CheckDefinition = deepHost.Check
+	}
+	hostMW := cfg.Engine.DefinitionAgentMiddleware
 	rcfg.DefinitionAgentMiddleware = func(def agent.Definition) []agentkit.Middleware {
 		out := deepHost.Middleware(def)
 		if hostMW != nil {
@@ -437,7 +422,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	// default skill dirs are re-scanned: edits take effect without a restart
 	stopSkills := func() {}
-	if cfg.Skills == nil {
+	if cfg.Skills == nil && !cfg.NoSkills {
 		sctx, cancel := context.WithCancel(context.Background())
 		stopSkills = cancel
 		go skills.Watch(sctx, 5*time.Second, e.SetSkills,
@@ -451,12 +436,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
 		hooksRes: hookRes, hookLines: hookLines,
 		mcpFailed: mcpFailed, skills: sc, ws: ws, cfgDir: cfgDir, noInstr: cfg.NoInstructions,
-		stateDir: stateDir,
-		mcpLog: func(f string, a ...any) {
-			if cfg.Logger != nil {
-				cfg.Logger.Info(fmt.Sprintf(f, a...))
-			}
-		},
+		stateDir: stateDir, mcpOpts: mcpOpts, instrOpts: cfg.InstructionOptions,
 	}, nil
 }
 
@@ -471,6 +451,18 @@ func CodingToolNames() []string {
 	return append(names, "bash_output", "kill_process", "task", "skill",
 		"memory_write", "memory_search", "memory_delete", "history_search",
 		"web_fetch", "web_search")
+}
+
+// Available keeps the names the engine registry has (a preset's tool list
+// minus what this instance turned off, e.g. NoWebTools / NoMemory).
+func (c *Client) Available(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if _, ok := c.Engine.Tools().Get(n); ok {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // Start submits a simple text run on the default definition.
@@ -603,10 +595,7 @@ func (c *Client) ReloadMCP(ctx context.Context) ([]MCPServerStatus, error) {
 		if live[scfg.Name] {
 			continue
 		}
-		srv, err := mcp.Connect(ctx, scfg, mcp.Options{
-			LogDir: filepath.Join(c.stateDir, "mcp"),
-			Log:    c.mcpLog,
-		})
+		srv, err := mcp.Connect(ctx, scfg, c.mcpOpts)
 		if err != nil {
 			lines = append(lines,
 				fmt.Sprintf("mcp: warning: %s failed: %v", scfg.Name, err))
@@ -670,7 +659,7 @@ func (c *Client) Instructions() ([]instructions.File, error) {
 	if c.noInstr {
 		return nil, nil
 	}
-	return instructions.Load(c.ws, c.cfgDir)
+	return instructions.LoadWith(c.ws, c.cfgDir, c.instrOpts)
 }
 
 // ConfigDir is the user config directory this instance reads
@@ -678,7 +667,7 @@ func (c *Client) Instructions() ([]instructions.File, error) {
 func (c *Client) ConfigDir() string { return c.cfgDir }
 
 // Hooks returns the loaded hook configuration result (nil when hooks
-// were not loaded — e.g. NoMCP/disabled environments).
+// were not loaded — NoHooks, or a caller-supplied Engine.Hooks).
 func (c *Client) Hooks() *hooks.Result { return c.hooksRes }
 
 // HookLines returns the load-status lines (skipped warnings, counts).

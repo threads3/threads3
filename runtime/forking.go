@@ -6,6 +6,7 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"github.com/threads3/framework/i18n"
 	"slices"
 	"strings"
 
@@ -27,7 +28,7 @@ func (e *Engine) forkPrefix(ctx context.Context, tx store.Tx, scope string, f Fo
 		return nil, schema.Errorf(schema.CodeStateConflict, "fork: run %s is still active", f.RunID)
 	}
 	if src.ContextStartSeq > 1 && f.BeforeSeq <= src.ContextStartSeq {
-		return nil, schema.Errorf(schema.CodeInvalidInput, "上下文已被压缩，无法从这里分叉")
+		return nil, schema.Errorf(schema.CodeInvalidInput, "%s", i18n.T("the context was compacted here: cannot fork from this point"))
 	}
 	msgs, err := e.msgs(tx).List(ctx, scope, f.RunID)
 	if err != nil {
@@ -140,7 +141,7 @@ func (e *Engine) forkGraphSeed(ctx context.Context, tx store.Tx, scope string, r
 	if err := tx.Graph().PutCheckpoint(ctx, &cp, 0); err != nil {
 		return err
 	}
-	e.appendEventTx(tx, &schema.Event{
+	if err := e.appendEventTx(tx, &schema.Event{
 		Scope: scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: schema.EventHistoryEdited,
 		Data: eventData(struct {
@@ -148,12 +149,15 @@ func (e *Engine) forkGraphSeed(ctx context.Context, tx store.Tx, scope string, r
 			StepKey     string   `json:"step_key"`
 			Keys        []string `json:"keys"`
 		}{src.ID, f.GraphStep, keys}),
-	})
+	}); err != nil {
+		return err
+
+		// applyForkEdits rewrites copied messages in place (they are fresh copies;
+		// the source run's records are untouched).
+	}
 	return nil
 }
 
-// applyForkEdits rewrites copied messages in place (they are fresh copies;
-// the source run's records are untouched).
 func applyForkEdits(msgs []store.MessageRecord, edits []ForkEdit) error {
 	if len(edits) > 50 {
 		return schema.Errorf(schema.CodeInvalidInput, "fork: at most 50 edits")

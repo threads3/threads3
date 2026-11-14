@@ -187,6 +187,94 @@ func TestStructuredOutput(t *testing.T) {
 	}
 }
 
+func TestStructuredOutputStrategies(t *testing.T) {
+	run := func(t *testing.T, m *fake.Model) (*agentkit.Result, answer, error) {
+		t.Helper()
+		a, err := agentkit.New(m, agentkit.WithOutput[answer]())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := a.Invoke(ctx, "", agentkit.Prompt("?"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := agentkit.Output[answer](res)
+		return res, got, err
+	}
+	t.Run("text JSON answer", func(t *testing.T) {
+		m := fake.New(fake.Config{Steps: []fake.Step{text("```json\n{\"city\":\"Oslo\",\"temp\":3}\n```")}})
+		if _, got, err := run(t, m); err != nil || got != (answer{"Oslo", 3}) || len(m.Requests()) != 1 {
+			t.Fatalf("%+v %v calls %d", got, err, len(m.Requests()))
+		}
+	})
+	t.Run("reminder once then the tool", func(t *testing.T) {
+		m := fake.New(fake.Config{Steps: []fake.Step{text("It is cold in Oslo."), calls([3]string{"r", "respond", `{"city":"Oslo","temp":1}`})}})
+		res, got, err := run(t, m)
+		if err != nil || got != (answer{"Oslo", 1}) {
+			t.Fatalf("%+v %v", got, err)
+		}
+		second := m.Requests()[1].Messages
+		if last := second[len(second)-1]; last.Role != schema.RoleUser || !strings.Contains(schema.Text(last.Content), "respond") {
+			t.Fatalf("second request ends with %+v", last)
+		}
+		for _, msg := range res.Messages {
+			if strings.Contains(schema.Text(msg.Content), "did not give the structured answer") {
+				t.Fatal("the reminder was stored")
+			}
+		}
+	})
+	t.Run("reminder only once per run", func(t *testing.T) {
+		m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two")}})
+		if _, _, err := run(t, m); !errors.Is(err, agentkit.ErrNoOutput) || len(m.Requests()) != 2 {
+			t.Fatalf("%v calls %d", err, len(m.Requests()))
+		}
+	})
+	t.Run("invalid input is sent back", func(t *testing.T) {
+		m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"r1", "respond", `{"city":"Oslo"}`}), calls([3]string{"r2", "respond", `{"city":"Oslo","temp":2}`})}})
+		if _, got, err := run(t, m); err != nil || got.Temp != 2 {
+			t.Fatalf("%+v %v", got, err)
+		}
+	})
+	t.Run("several respond calls are refused", func(t *testing.T) {
+		m := fake.New(fake.Config{Steps: []fake.Step{
+			calls([3]string{"r1", "respond", `{"city":"A","temp":1}`}, [3]string{"r2", "respond", `{"city":"B","temp":2}`}),
+			calls([3]string{"r3", "respond", `{"city":"B","temp":2}`})}})
+		if _, got, err := run(t, m); err != nil || got.City != "B" || len(m.Requests()) != 2 {
+			t.Fatalf("%+v %v calls %d", got, err, len(m.Requests()))
+		}
+	})
+	t.Run("provider strategy", func(t *testing.T) {
+		m := fake.New(fake.Config{Capabilities: model.Capabilities{Tools: true, StructuredOutput: true},
+			Steps: []fake.Step{text(`{"city":"Rome","temp":20}`)}})
+		_, got, err := run(t, m)
+		req := m.Requests()[0]
+		if err != nil || got.City != "Rome" || req.ResponseFormat == nil || req.ResponseFormat.Name != "respond" || len(req.Tools) != 0 {
+			t.Fatalf("%+v %v format %+v tools %d", got, err, req.ResponseFormat, len(req.Tools))
+		}
+		if strings.Contains(req.System, "`respond` tool") {
+			t.Fatalf("system prompt names the tool: %q", req.System)
+		}
+	})
+	t.Run("fallback model gets the tool back", func(t *testing.T) {
+		plain := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"r", "respond", `{"city":"Rome","temp":20}`})}})
+		m := fake.New(fake.Config{Capabilities: model.Capabilities{StructuredOutput: true}})
+		swap := agentkit.WrapModelCall("swap", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+			cp := *r
+			cp.Model = plain
+			return next(ctx, &cp)
+		})
+		a, _ := agentkit.New(m, agentkit.WithOutput[answer](), agentkit.WithMiddleware(swap))
+		res, err := a.Invoke(ctx, "", agentkit.Prompt("?"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := plain.Requests()[0]
+		if got, err := agentkit.Output[answer](res); err != nil || got.City != "Rome" || req.ResponseFormat != nil || len(req.Tools) != 1 {
+			t.Fatalf("%+v %v format %+v tools %d", got, err, req.ResponseFormat, len(req.Tools))
+		}
+	})
+}
+
 func TestMiddlewareOrderJumpAndLimit(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
@@ -316,6 +404,39 @@ func TestHumanInTheLoopWhen(t *testing.T) {
 	res, err := a.Invoke(ctx, "", agentkit.Prompt("go"))
 	if err != nil || len(res.Interrupts) != 1 || len(ran) != 1 {
 		t.Fatalf("%v interrupts=%d ran=%v", err, len(res.Interrupts), ran)
+	}
+}
+
+// Respond answers in the tool's place (ask-user style): the tool does not
+// run and the message is its result; it must be allowed explicitly.
+func TestHumanInTheLoopRespond(t *testing.T) {
+	ran := 0
+	ask := tool.Func(tool.Spec{Name: "ask_user", Version: "1", Effect: tool.EffectReadOnly, Description: "ask", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(_ context.Context, c tool.Call) (tool.Result, error) {
+			ran++
+			return tool.TextResult("tool ran", false), nil
+		})
+	run := func(allowed []agentkit.DecisionType) (string, bool) {
+		m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"q", "ask_user", `{"question":"colour?"}`}), text("thanks")}})
+		a, _ := agentkit.New(m, agentkit.WithTools(ask), agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"ask_user": {Allowed: allowed}})))
+		res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+		if err != nil || len(res.Interrupts) != 1 {
+			t.Fatalf("%v %d", err, len(res.Interrupts))
+		}
+		if _, err := a.Invoke(ctx, "t", agentkit.Decide(res, func(agentkit.ApprovalRequest) agentkit.Decision {
+			return agentkit.Decision{Type: agentkit.Respond, Message: "blue"}
+		})); err != nil {
+			t.Fatal(err)
+		}
+		last := m.Requests()[1].Messages
+		tr := last[len(last)-1].Content[0]
+		return schema.Text(tr.Content), tr.IsError
+	}
+	if got, isErr := run([]agentkit.DecisionType{agentkit.Respond}); got != "blue" || isErr || ran != 0 {
+		t.Fatalf("respond: %q err=%v ran=%d", got, isErr, ran)
+	}
+	if got, isErr := run(nil); !isErr || !strings.Contains(got, "not allowed") || ran != 0 {
+		t.Fatalf("respond without opting in: %q", got)
 	}
 }
 

@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"maps"
+	"github.com/threads3/framework/i18n"
 	"net/url"
 	"path"
-	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -75,29 +73,41 @@ func (c Config) inherits(name string) bool {
 	return false
 }
 
+func inheritField[T any](allow bool, parent, child *T) *T {
+	if child != nil {
+		return child
+	}
+	if allow && parent != nil {
+		cp := *parent
+		return &cp
+	}
+	return nil
+}
+
 // Inherit returns child with the parent's inheritable entries added where
 // the child has none of its own (the child's own config wins by name).
 func Inherit(parent, child Config) Config {
-	var pm, cm map[string]json.RawMessage
-	pb, _ := json.Marshal(parent)
-	cb, _ := json.Marshal(child)
-	_ = json.Unmarshal(pb, &pm)
-	_ = json.Unmarshal(cb, &cm)
-	if cm == nil {
-		cm = map[string]json.RawMessage{}
+	out := Config{
+		ToolLimit:          inheritField(parent.inherits("tool_limit"), parent.ToolLimit, child.ToolLimit),
+		ToolRetry:          inheritField(parent.inherits("tool_retry"), parent.ToolRetry, child.ToolRetry),
+		ClearToolResults:   inheritField(parent.inherits("clear_tool_results"), parent.ClearToolResults, child.ClearToolResults),
+		ToolSelector:       inheritField(parent.inherits("tool_selector"), parent.ToolSelector, child.ToolSelector),
+		ToolSearch:         inheritField(parent.inherits("tool_search"), parent.ToolSearch, child.ToolSearch),
+		ModelLimit:         inheritField(parent.inherits("model_limit"), parent.ModelLimit, child.ModelLimit),
+		KeywordReply:       inheritField(parent.inherits("keyword_reply"), parent.KeywordReply, child.KeywordReply),
+		ReplyRedact:        inheritField(parent.inherits("reply_redact"), parent.ReplyRedact, child.ReplyRedact),
+		PII:                inheritField(parent.inherits("pii"), parent.PII, child.PII),
+		ReplyCheck:         inheritField(parent.inherits("reply_check"), parent.ReplyCheck, child.ReplyCheck),
+		Rubric:             inheritField(parent.inherits("rubric"), parent.Rubric, child.Rubric),
+		TruncateArgs:       inheritField(parent.inherits("truncate_args"), parent.TruncateArgs, child.TruncateArgs),
+		CompactTool:        inheritField(parent.inherits("compact_tool"), parent.CompactTool, child.CompactTool),
+		UnsupportedContent: inheritField(parent.inherits("unsupported_content"), parent.UnsupportedContent, child.UnsupportedContent),
+		RunNotify:          inheritField(parent.inherits("run_notify"), parent.RunNotify, child.RunNotify),
+		Custom:             slices.Clone(child.Custom),
+		External:           slices.Clone(child.External),
+		SubagentInherit:    child.SubagentInherit,
+		Places:             child.Places,
 	}
-	for k, v := range pm {
-		switch k {
-		case "custom", "external", "subagent_inherit", "places":
-			continue
-		}
-		if _, own := cm[k]; !own && parent.inherits(k) {
-			cm[k] = v
-		}
-	}
-	out := Config{}
-	b, _ := json.Marshal(cm)
-	_ = json.Unmarshal(b, &out)
 	for _, cc := range parent.Custom {
 		if parent.inherits("custom:"+cc.Name) && !slices.ContainsFunc(out.Custom, func(x CustomConfig) bool { return x.Name == cc.Name }) {
 			out.Custom = append(out.Custom, cc)
@@ -111,18 +121,35 @@ func Inherit(parent, child Config) Config {
 	return out
 }
 
-// builtinKeys are the JSON keys of the built-in entries.
-func builtinKeys() map[string]bool {
-	out := map[string]bool{}
-	t := reflect.TypeOf(Config{})
-	for i := 0; i < t.NumField(); i++ {
-		k, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
-		switch k {
-		case "custom", "external", "subagent_inherit", "places", "", "-":
-			continue
+// isBuiltinKey reports whether k names a built-in middleware entry on Config.
+func isBuiltinKey(k string) bool {
+	_, ok := catalogText[k]
+	return ok
+}
+
+// activeBuiltins lists the built-in keys configured on c in sorted order.
+func (c Config) activeBuiltins() []string {
+	var out []string
+	add := func(on bool, key string) {
+		if on {
+			out = append(out, key)
 		}
-		out[k] = true
 	}
+	add(c.ClearToolResults != nil, "clear_tool_results")
+	add(c.CompactTool != nil, "compact_tool")
+	add(c.KeywordReply != nil, "keyword_reply")
+	add(c.ModelLimit != nil, "model_limit")
+	add(c.PII != nil, "pii")
+	add(c.ReplyCheck != nil, "reply_check")
+	add(c.ReplyRedact != nil, "reply_redact")
+	add(c.Rubric != nil, "rubric")
+	add(c.RunNotify != nil, "run_notify")
+	add(c.ToolLimit != nil, "tool_limit")
+	add(c.ToolRetry != nil, "tool_retry")
+	add(c.ToolSearch != nil, "tool_search")
+	add(c.ToolSelector != nil, "tool_selector")
+	add(c.TruncateArgs != nil, "truncate_args")
+	add(c.UnsupportedContent != nil, "unsupported_content")
 	return out
 }
 
@@ -151,6 +178,10 @@ type NotifyConfig struct {
 	URL string `json:"url"`
 }
 
+func (NotifyConfig) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermNetwork}
+}
+
 // BuildEnv supplies what built-ins need from the host.
 type BuildEnv struct {
 	// ResolveModel maps a model name ("" = the agent's) for the tool
@@ -177,6 +208,10 @@ type RubricConfig struct {
 	MaxIterations int      `json:"max_iterations,omitempty"`
 }
 
+func (RubricConfig) Requires() []agentkit.Permission {
+	return []agentkit.Permission{agentkit.PermRejectReply}
+}
+
 // SelectorConfig configures ToolSelector; Model names an engine model
 // ("" = the agent's own).
 type SelectorConfig struct {
@@ -192,21 +227,21 @@ func Parse(raw []byte) (Config, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return Config{}, fmt.Errorf("中间件配置解析失败：%w", err)
+		return Config{}, i18n.Errorf("middleware config: %w", err)
 	}
 	return c, c.Validate()
 }
 
 func checkGlobs(what string, gs []string) error {
 	if len(gs) > 32 {
-		return fmt.Errorf("%s：最多 32 项", what)
+		return i18n.Errorf("%s: at most 32 entries", what)
 	}
 	for _, g := range gs {
 		if g == "" || len(g) > 128 {
-			return fmt.Errorf("%s：工具名不能为空且不超过 128 字符", what)
+			return i18n.Errorf("%s: tool names must be 1–128 characters", what)
 		}
 		if _, err := path.Match(g, ""); err != nil {
-			return fmt.Errorf("%s：通配 %q 不合法", what, g)
+			return i18n.Errorf("%s: glob %q is invalid", what, g)
 		}
 	}
 	return nil
@@ -214,188 +249,264 @@ func checkGlobs(what string, gs []string) error {
 
 func checkLimits(what string, m map[string]int) error {
 	if len(m) > 64 {
-		return fmt.Errorf("%s：最多 64 条", what)
+		return i18n.Errorf("%s: at most 64 entries", what)
 	}
 	keys := make([]string, 0, len(m))
 	for k, n := range m {
 		if n < 1 || n > 10000 {
-			return fmt.Errorf("%s：%s 的上限需在 1–10000 之间", what, k)
+			return i18n.Errorf("%s: the limit of %s must be 1–10000", what, k)
 		}
 		keys = append(keys, k)
 	}
 	return checkGlobs(what, keys)
 }
 
-// Validate checks bounds; messages are user-facing Chinese.
+// Validate checks bounds; messages are localizable (package i18n).
 func (c Config) Validate() error {
-	if l := c.ToolLimit; l != nil {
-		if err := checkLimits("工具调用上限（每次运行）", l.PerRun); err != nil {
-			return err
-		}
-		if err := checkLimits("工具调用上限（每个会话）", l.PerTask); err != nil {
+	for _, check := range []func(Config) error{
+		checkToolLimit,
+		checkToolRetry,
+		checkClearToolResults,
+		checkModelLimit,
+		checkKeywordReply,
+		checkToolSearch,
+		checkPII,
+		checkReplyRedact,
+		checkReplyCheck,
+		checkRubric,
+		checkTruncateArgs,
+		checkRunNotify,
+		checkCustom,
+		checkPlaces,
+		checkInherit,
+		checkExternal,
+		checkOrder,
+		checkToolSelector,
+	} {
+		if err := check(c); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func checkToolLimit(c Config) error {
+	if l := c.ToolLimit; l != nil {
+		if err := checkLimits(i18n.T("tool call limit (per run)"), l.PerRun); err != nil {
+			return err
+		}
+		if err := checkLimits(i18n.T("tool call limit (per session)"), l.PerTask); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkToolRetry(c Config) error {
 	if r := c.ToolRetry; r != nil {
 		if r.MaxRetries < 0 || r.MaxRetries > 5 {
-			return fmt.Errorf("工具重试：次数需在 0–5 之间")
+			return i18n.Errorf("tool retry: retries must be 0–5")
 		}
 		if r.BackoffMS < 0 || r.BackoffMS > 30000 {
-			return fmt.Errorf("工具重试：间隔需在 0–30000 毫秒之间")
+			return i18n.Errorf("tool retry: the backoff must be 0–30000 ms")
 		}
-		if err := checkGlobs("工具重试", r.Tools); err != nil {
+		if err := checkGlobs(i18n.T("tool retry"), r.Tools); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func checkClearToolResults(c Config) error {
 	if cl := c.ClearToolResults; cl != nil {
 		if cl.Trigger != 0 && (cl.Trigger < 2000 || cl.Trigger > 2000000) {
-			return fmt.Errorf("清理旧工具输出：触发阈值需在 2000–2000000 token 之间")
+			return i18n.Errorf("clear old tool results: the trigger must be 2000–2000000 tokens")
 		}
 		if cl.TriggerFraction < 0 || cl.TriggerFraction > 1 {
-			return fmt.Errorf("清理旧工具输出：上下文比例需在 0–1 之间")
+			return i18n.Errorf("clear old tool results: the context fraction must be 0–1")
 		}
 		if cl.PreviewLines < 0 || cl.PreviewLines > 50 {
-			return fmt.Errorf("清理旧工具输出：首尾预览行数需在 0–50 之间")
+			return i18n.Errorf("clear old tool results: preview lines must be 0–50")
 		}
 		if cl.Keep < 0 || cl.Keep > 100 {
-			return fmt.Errorf("清理旧工具输出：保留条数需在 0–100 之间")
+			return i18n.Errorf("clear old tool results: kept results must be 0–100")
 		}
-		if err := checkGlobs("清理旧工具输出", cl.Exclude); err != nil {
+		if err := checkGlobs(i18n.T("clear old tool results"), cl.Exclude); err != nil {
 			return err
 		}
 	}
+	return nil
+}
+
+func checkModelLimit(c Config) error {
 	if l := c.ModelLimit; l != nil {
 		if l.PerTask < 1 || l.PerTask > 100000 {
-			return fmt.Errorf("模型调用上限：每个会话需在 1–100000 次之间")
+			return i18n.Errorf("model call limit: per session must be 1–100000")
 		}
 		if len([]rune(l.Message)) > 500 {
-			return fmt.Errorf("模型调用上限：提示语不超过 500 字")
+			return i18n.Errorf("model call limit: the message is at most 500 characters")
 		}
 	}
+	return nil
+}
+
+func checkKeywordReply(c Config) error {
 	if k := c.KeywordReply; k != nil {
 		if len(k.Rules) == 0 || len(k.Rules) > 50 {
-			return fmt.Errorf("关键词直接回复：需要 1–50 条规则")
+			return i18n.Errorf("keyword reply: needs 1–50 rules")
 		}
 		for _, r := range k.Rules {
-			if err := checkPattern("关键词直接回复", r.Pattern); err != nil {
+			if err := checkPattern(i18n.T("keyword reply"), r.Pattern); err != nil {
 				return err
 			}
 			if r.Reply == "" || len([]rune(r.Reply)) > 4000 {
-				return fmt.Errorf("关键词直接回复：回复内容不能为空且不超过 4000 字")
+				return i18n.Errorf("keyword reply: the reply must be 1–4000 characters")
 			}
 		}
 	}
+	return nil
+}
+
+func checkToolSearch(c Config) error {
 	if t := c.ToolSearch; t != nil {
 		if t.Threshold < 0 || t.Threshold > 500 || t.Max < 0 || t.Max > 20 || len(t.Always) > 50 {
-			return fmt.Errorf("按需检索工具：阈值需在 0–500、每次加载 0–20 个、常驻工具最多 50 个")
+			return i18n.Errorf("tool search: threshold 0–500, 0–20 loaded per search, at most 50 always-on tools")
 		}
 	}
+	return nil
+}
+
+func checkPII(c Config) error {
 	if p := c.PII; p != nil {
 		switch p.Strategy {
 		case "", "mask", "hash", "block":
 		default:
-			return fmt.Errorf("个人信息遮盖：处理方式需为 mask、hash 或 block")
+			return i18n.Errorf("PII: the strategy must be mask, hash or block")
 		}
 		for _, t := range p.Types {
 			if !slices.Contains(middleware.PIITypes, t) {
-				return fmt.Errorf("个人信息遮盖：未知类型 %q", t)
+				return i18n.Errorf("PII: unknown type %q", t)
 			}
 		}
 		if len([]rune(p.BlockMessage)) > 500 {
-			return fmt.Errorf("个人信息遮盖：拦截提示最多 500 字")
+			return i18n.Errorf("PII: the block message is at most 500 characters")
 		}
 		if len(p.Custom) > 20 {
-			return fmt.Errorf("个人信息遮盖：自定义规则最多 20 条")
+			return i18n.Errorf("PII: at most 20 custom rules")
 		}
 		for _, x := range p.Custom {
 			if x.Name == "" || len(x.Name) > 32 {
-				return fmt.Errorf("个人信息遮盖：自定义规则需要 1–32 字符的名称")
+				return i18n.Errorf("PII: a custom rule needs a name of 1–32 characters")
 			}
 			if _, err := regexp.Compile(x.Pattern); err != nil || x.Pattern == "" {
-				return fmt.Errorf("个人信息遮盖：规则 %q 的正则不合法", x.Name)
+				return i18n.Errorf("PII: the regex of rule %q is invalid", x.Name)
 			}
 		}
 	}
+	return nil
+}
+
+func checkReplyRedact(c Config) error {
 	if r := c.ReplyRedact; r != nil {
 		if len(r.Rules) == 0 || len(r.Rules) > 50 {
-			return fmt.Errorf("回复内容遮盖：需要 1–50 条规则")
+			return i18n.Errorf("reply redaction: needs 1–50 rules")
 		}
 		for _, x := range r.Rules {
-			if err := checkPattern("回复内容遮盖", x.Pattern); err != nil {
+			if err := checkPattern(i18n.T("reply redaction"), x.Pattern); err != nil {
 				return err
 			}
 			if len(x.Replace) > 200 {
-				return fmt.Errorf("回复内容遮盖：替换文本不超过 200 字符")
+				return i18n.Errorf("reply redaction: the replacement is at most 200 characters")
 			}
 		}
 	}
+	return nil
+}
+
+func checkReplyCheck(c Config) error {
 	if r := c.ReplyCheck; r != nil {
 		if len(r.Rules) == 0 || len(r.Rules) > 20 {
-			return fmt.Errorf("回复校验：需要 1–20 条规则")
+			return i18n.Errorf("reply check: needs 1–20 rules")
 		}
 		for _, x := range r.Rules {
-			if err := checkPattern("回复校验", x.Pattern); err != nil {
+			if err := checkPattern(i18n.T("reply check"), x.Pattern); err != nil {
 				return err
 			}
 			if x.Must != "match" && x.Must != "not_match" {
-				return fmt.Errorf("回复校验：要求必须是 match 或 not_match")
+				return i18n.Errorf("reply check: the requirement must be match or not_match")
 			}
 			if len([]rune(x.Feedback)) > 500 {
-				return fmt.Errorf("回复校验：反馈不超过 500 字")
+				return i18n.Errorf("reply check: the feedback is at most 500 characters")
 			}
 		}
 	}
+	return nil
+}
+
+func checkRubric(c Config) error {
 	if r := c.Rubric; r != nil {
 		if len(r.Criteria) == 0 || len(r.Criteria) > 10 {
-			return fmt.Errorf("AI 评分自检：需要 1–10 条评分标准")
+			return i18n.Errorf("rubric: needs 1–10 criteria")
 		}
 		for _, cr := range r.Criteria {
 			if strings.TrimSpace(cr) == "" || len([]rune(cr)) > 500 {
-				return fmt.Errorf("AI 评分自检：每条标准不能为空且不超过 500 字")
+				return i18n.Errorf("rubric: each criterion must be 1–500 characters")
 			}
 		}
 		if r.MaxIterations < 0 || r.MaxIterations > 5 {
-			return fmt.Errorf("AI 评分自检：最多修订次数需在 0–5 之间")
+			return i18n.Errorf("rubric: max iterations must be 0–5")
 		}
 		if len(r.Model) > 128 || strings.ContainsAny(r.Model, " \t\n") {
-			return fmt.Errorf("AI 评分自检：评分模型名不合法")
+			return i18n.Errorf("rubric: the model name is invalid")
 		}
 	}
+	return nil
+}
+
+func checkTruncateArgs(c Config) error {
 	if ta := c.TruncateArgs; ta != nil {
 		if ta.Trigger != 0 && (ta.Trigger < 2000 || ta.Trigger > 2000000) {
-			return fmt.Errorf("旧工具入参裁剪：触发阈值需在 2000–2000000 token 之间")
+			return i18n.Errorf("truncate old tool arguments: the trigger must be 2000–2000000 tokens")
 		}
 		if ta.TriggerFraction < 0 || ta.TriggerFraction > 1 {
-			return fmt.Errorf("旧工具入参裁剪：上下文比例需在 0–1 之间")
+			return i18n.Errorf("truncate old tool arguments: the context fraction must be 0–1")
 		}
 		if ta.Keep < 0 || ta.Keep > 100 {
-			return fmt.Errorf("旧工具入参裁剪：保留消息数需在 0–100 之间")
+			return i18n.Errorf("truncate old tool arguments: kept messages must be 0–100")
 		}
 		if ta.MaxChars != 0 && (ta.MaxChars < 100 || ta.MaxChars > 50000) {
-			return fmt.Errorf("旧工具入参裁剪：参数最大字符数需在 100–50000 之间")
+			return i18n.Errorf("truncate old tool arguments: max characters must be 100–50000")
 		}
 	}
+	return nil
+}
+
+func checkRunNotify(c Config) error {
 	if n := c.RunNotify; n != nil {
 		u, err := url.Parse(n.URL)
 		if n.URL == "" || len(n.URL) > 2048 || err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-			return fmt.Errorf("运行结束通知：地址必须是 http(s):// 开头的完整地址（不含用户名密码）")
+			return i18n.Errorf("run notify: the URL must be a full http(s):// URL without user name or password")
 		}
 	}
+	return nil
+}
+
+func checkCustom(c Config) error {
 	if len(c.Custom) > 32 {
-		return fmt.Errorf("自定义中间件过多：最多 32 个")
+		return i18n.Errorf("too many custom middleware: at most 32")
 	}
 	seenCustom := map[string]bool{}
 	for _, cc := range c.Custom {
 		if cc.Name == "" {
-			return fmt.Errorf("自定义中间件：缺少名称")
+			return i18n.Errorf("custom middleware: the name is missing")
 		}
 		if seenCustom[cc.Name] {
-			return fmt.Errorf("自定义中间件：%q 重复添加", cc.Name)
+			return i18n.Errorf("custom middleware: %q is added twice", cc.Name)
 		}
 		seenCustom[cc.Name] = true
 		entry, ok := Lookup(cc.Name)
 		if !ok {
-			return fmt.Errorf("自定义中间件：%q 未注册", cc.Name)
+			return i18n.Errorf("custom middleware: %q is not registered", cc.Name)
 		}
 		if _, err := entry.Build(cc.Config, BuildEnv{}); err != nil {
 			return err
@@ -404,69 +515,87 @@ func (c Config) Validate() error {
 			return err
 		}
 	}
+	return nil
+}
+
+func checkPlaces(c Config) error {
 	if len(c.Places) > 0 {
-		keys := builtinKeys()
 		for k, p := range c.Places {
-			if !keys[k] {
-				return fmt.Errorf("places：%q 不是内置中间件", k)
+			if !isBuiltinKey(k) {
+				return i18n.Errorf("places: %q is not a built-in middleware", k)
 			}
 			if err := checkPlacement(k, &p); err != nil {
 				return err
 			}
 		}
 	}
+	return nil
+}
+
+func checkInherit(c Config) error {
 	if c.SubagentInherit != nil {
-		keys := builtinKeys()
 		for _, n := range *c.SubagentInherit {
-			if !keys[n] && !strings.HasPrefix(n, "custom:") && !strings.HasPrefix(n, "external:") {
-				return fmt.Errorf("subagent_inherit：%q 不是内置中间件、custom:<名称> 或 external:<id>", n)
+			if !isBuiltinKey(n) && !strings.HasPrefix(n, "custom:") && !strings.HasPrefix(n, "external:") {
+				return i18n.Errorf("subagent_inherit: %q is not a built-in middleware, custom:<name> or external:<id>", n)
 			}
 		}
 	}
+	return nil
+}
+
+func checkExternal(c Config) error {
 	if len(c.External) > MaxExternal {
-		return fmt.Errorf("外部中间件：每个 Agent 最多 %d 个", MaxExternal)
+		return i18n.Errorf("external middleware: at most %d per agent", MaxExternal)
 	}
 	seenExt := map[string]bool{}
 	for _, ec := range c.External {
 		if !externalIDRe.MatchString(ec.ID) {
-			return fmt.Errorf("外部中间件：id %q 不合法", ec.ID)
+			return i18n.Errorf("external middleware: id %q is invalid", ec.ID)
 		}
 		if seenExt[ec.ID] {
-			return fmt.Errorf("外部中间件：%q 重复添加", ec.ID)
+			return i18n.Errorf("external middleware: %q is added twice", ec.ID)
 		}
 		seenExt[ec.ID] = true
 		if len(ec.Config) > 16<<10 {
-			return fmt.Errorf("外部中间件 %q：配置不超过 16 KiB", ec.ID)
+			return i18n.Errorf("external middleware %q: the config is at most 16 KiB", ec.ID)
 		}
 		if t := bytes.TrimSpace(ec.Config); len(t) > 0 && t[0] != '{' {
-			return fmt.Errorf("外部中间件 %q：配置必须是 JSON 对象", ec.ID)
+			return i18n.Errorf("external middleware %q: the config must be a JSON object", ec.ID)
 		}
 		if err := checkPlacement(ec.ID, ec.Place); err != nil {
 			return err
 		}
 		if ec.Revision < 0 {
-			return fmt.Errorf("外部中间件 %q：修订号不合法", ec.ID)
+			return i18n.Errorf("external middleware %q: the revision is invalid", ec.ID)
 		}
 		if ec.Frequency != nil {
 			if err := ec.Frequency.Validate(); err != nil {
-				return fmt.Errorf("外部中间件 %q：%v", ec.ID, err)
+				return i18n.Errorf("external middleware %q: %v", ec.ID, err)
 			}
 		}
 	}
+	return nil
+}
+
+func checkOrder(c Config) error {
 	if len(c.Custom) > 0 || len(c.Places) > 0 {
 		if _, err := c.BuildChecked(BuildEnv{}); err != nil {
-			return fmt.Errorf("自定义中间件：顺序约束互相矛盾（%v）", err)
+			return i18n.Errorf("custom middleware: contradictory order constraints (%v)", err)
 		}
 	}
+	return nil
+}
+
+func checkToolSelector(c Config) error {
 	if s := c.ToolSelector; s != nil {
 		if s.Threshold < 0 || s.Threshold > 500 || s.Max < 0 || s.Max > 100 {
-			return fmt.Errorf("智能选工具：阈值需在 0–500、保留数需在 0–100 之间")
+			return i18n.Errorf("tool selector: threshold 0–500, kept tools 0–100")
 		}
-		if err := checkGlobs("智能选工具", s.Always); err != nil {
+		if err := checkGlobs(i18n.T("tool selector"), s.Always); err != nil {
 			return err
 		}
 		if len(s.Model) > 128 || strings.ContainsAny(s.Model, " \t\n") {
-			return fmt.Errorf("智能选工具：模型名不合法")
+			return i18n.Errorf("tool selector: the model name is invalid")
 		}
 	}
 	return nil
@@ -483,19 +612,13 @@ func (c Config) CheckNames() error {
 	var bad []string
 	add := func(name, what string) {
 		if prev, dup := owner[name]; dup {
-			bad = append(bad, fmt.Sprintf("%q 同时是%s和%s", name, prev, what))
+			bad = append(bad, i18n.Sprintf("%q is both %s and %s", name, prev, what))
 			return
 		}
 		owner[name] = what
 	}
-	var set map[string]json.RawMessage
-	raw, _ := json.Marshal(c)
-	_ = json.Unmarshal(raw, &set)
-	keys := builtinKeys()
-	for _, k := range slices.Sorted(maps.Keys(set)) {
-		if keys[k] {
-			add(k, "内置中间件")
-		}
+	for _, k := range c.activeBuiltins() {
+		add(k, i18n.T("a built-in middleware"))
 	}
 	for _, cc := range c.Custom {
 		name := cc.Name
@@ -504,15 +627,15 @@ func (c Config) CheckNames() error {
 				name = mw.Name()
 			}
 		}
-		add(name, "自定义中间件 "+cc.Name)
+		add(name, i18n.T("custom middleware ")+cc.Name)
 	}
 	for _, ec := range c.External {
-		add(ec.ID, "外部中间件")
+		add(ec.ID, i18n.T("an external middleware"))
 	}
 	if len(bad) == 0 {
 		return nil
 	}
-	return fmt.Errorf("中间件重名（重名的中间件会共用状态与工具归属，请改名或去掉其一）：%s", strings.Join(bad, "；"))
+	return i18n.Errorf("duplicate middleware names (middleware with one name share state and tools; rename or remove one): %s", strings.Join(bad, i18n.T("; ")))
 }
 
 // Empty reports a config that builds nothing.
@@ -551,11 +674,11 @@ func (c Config) Requirements() map[string][]agentkit.Permission {
 	add(c.KeywordReply != nil && len(c.KeywordReply.Rules) > 0, "keyword_reply", middleware.KeywordReply{}.Requires()...)
 	add(c.ModelLimit != nil && c.ModelLimit.PerTask > 0, "model_limit", middleware.ModelLimit{}.Requires()...)
 	add(c.ReplyCheck != nil && len(c.ReplyCheck.Rules) > 0, "reply_check", middleware.ReplyCheck{}.Requires()...)
-	add(c.Rubric != nil && len(c.Rubric.Criteria) > 0, "rubric", (&middleware.Rubric{}).Requires()...)
+	add(c.Rubric != nil && len(c.Rubric.Criteria) > 0, "rubric", RubricConfig{}.Requires()...)
 	add(c.ReplyRedact != nil && len(c.ReplyRedact.Rules) > 0, "reply_redact", middleware.ReplyRedact{}.Requires()...)
 	add(c.PII != nil, "pii", middleware.PII{}.Requires()...)
 	add(c.CompactTool != nil, "compact_tool", middleware.CompactTool{}.Requires()...)
-	add(c.RunNotify != nil && c.RunNotify.URL != "", "run_notify", middleware.RunNotify{}.Requires()...)
+	add(c.RunNotify != nil && c.RunNotify.URL != "", "run_notify", NotifyConfig{}.Requires()...)
 	for _, cc := range c.Custom {
 		if entry, ok := Lookup(cc.Name); ok {
 			add(true, cc.Name, entry.Permissions...)
@@ -579,14 +702,14 @@ func (c Config) CheckPermissions(perms agentkit.Permissions) error {
 			for _, p := range miss {
 				ms = append(ms, string(p))
 			}
-			bad = append(bad, fmt.Sprintf("%s 需要 %s", name, strings.Join(ms, "、")))
+			bad = append(bad, i18n.Sprintf("%s needs %s", name, strings.Join(ms, i18n.T(", "))))
 		}
 	}
 	if len(bad) == 0 {
 		return nil
 	}
 	sort.Strings(bad)
-	return fmt.Errorf("中间件权限不足（此配置来源未授予）：%s", strings.Join(bad, "；"))
+	return i18n.Errorf("middleware permissions missing (not granted to this config source): %s", strings.Join(bad, i18n.T("; ")))
 }
 
 var validPhases = map[agentkit.Phase]bool{agentkit.PhaseDefault: true, agentkit.PhaseGuard: true, agentkit.PhaseBudget: true,
@@ -597,14 +720,14 @@ func checkPlacement(name string, p *agentkit.Placement) error {
 		return nil
 	}
 	if !validPhases[p.Phase] {
-		return fmt.Errorf("自定义中间件 %q：阶段 %d 不合法（可选 0/10/20/30/40/50/60/70）", name, p.Phase)
+		return i18n.Errorf("custom middleware %q: phase %d is invalid (0/10/20/30/40/50/60/70)", name, p.Phase)
 	}
 	if len(p.After)+len(p.Before) > 16 {
-		return fmt.Errorf("自定义中间件 %q：顺序约束最多 16 条", name)
+		return i18n.Errorf("custom middleware %q: at most 16 order constraints", name)
 	}
 	for _, n := range append(append([]string(nil), p.After...), p.Before...) {
 		if n == "" || len(n) > 128 {
-			return fmt.Errorf("自定义中间件 %q：顺序约束的中间件名不合法", name)
+			return i18n.Errorf("custom middleware %q: an order constraint names an invalid middleware", name)
 		}
 	}
 	return nil
@@ -612,10 +735,10 @@ func checkPlacement(name string, p *agentkit.Placement) error {
 
 func checkPattern(what, p string) error {
 	if p == "" || len(p) > 500 {
-		return fmt.Errorf("%s：正则不能为空且不超过 500 字符", what)
+		return i18n.Errorf("%s: the regex must be 1–500 characters", what)
 	}
 	if _, err := regexp.Compile(p); err != nil {
-		return fmt.Errorf("%s：正则 %q 写法不正确", what, p)
+		return i18n.Errorf("%s: regex %q is invalid", what, p)
 	}
 	return nil
 }

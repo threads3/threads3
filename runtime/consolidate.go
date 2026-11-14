@@ -206,8 +206,9 @@ func (e *Engine) ConsolidateMemory(ctx context.Context, agentName string, opt Co
 	var refs []RunRef
 	for _, g := range groups {
 		def := ConsolidatorDefinition(agentName, opt.Model)
+		def.Instructions = prompt(e.cfg.Prompts.Consolidate, consolidateInstructions)
 		if g.principal != "" {
-			def.Instructions = consolidateUserInstructions
+			def.Instructions = prompt(e.cfg.Prompts.ConsolidateUser, consolidateUserInstructions)
 		}
 		raw, _ := json.Marshal(consolidateMark{Through: *g.due[len(g.due)-1].FinishedAt, UserOnly: g.principal != ""})
 		def.Extensions = map[string]json.RawMessage{ExtConsolidate: raw}

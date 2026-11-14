@@ -1,61 +1,57 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
+	"strings"
 	"testing"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/integrations/store/sqlite"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/store"
+	"github.com/threads3/framework/tool"
 )
 
-// eventLog is a store whose only working method is ReadEvents.
-type eventLog struct {
-	store.Store
-	evs  []schema.Event
-	read int // events returned in total
-}
+func TestToolStateKV(t *testing.T) {
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	e, err := New(context.Background(), Config{
+		Store:        st,
+		DefaultModel: "fake",
+		Models:       map[string]model.Model{"fake": fake.New(fake.Config{})},
+		Tools:        tool.NewRegistry(),
+		Workdir:      t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
 
-func (l *eventLog) ReadEvents(ctx context.Context, q store.EventQuery) ([]schema.Event, error) {
-	var out []schema.Event
-	for _, ev := range l.evs {
-		if ev.RunID == q.RunID && ev.Seq > q.AfterSeq {
-			out = append(out, ev)
-			if q.Limit > 0 && len(out) == q.Limit {
-				break
-			}
-		}
+	ctx := context.Background()
+	if got, err := e.loadInterpState(ctx, "s1", "t1"); err != nil || got != nil {
+		t.Fatalf("initial load: %s %v", got, err)
 	}
-	l.read += len(out)
-	return out, nil
-}
+	if err := e.transact(ctx, func(tx store.Tx) error {
+		return e.saveInterpStateTx(ctx, tx, "s1", "t1", json.RawMessage(`{"count":1}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.loadInterpState(ctx, "s1", "t1")
+	if err != nil || string(got) != `{"count":1}` {
+		t.Fatalf("after save: %s %v", got, err)
+	}
+	if other, err := e.loadInterpState(ctx, "s1", "t2"); err != nil || other != nil {
+		t.Fatalf("isolated task: %s %v", other, err)
+	}
 
-func (l *eventLog) add(typ string, data any) {
-	b, _ := json.Marshal(data)
-	l.evs = append(l.evs, schema.Event{RunID: "r1", Seq: int64(len(l.evs) + 1), Type: typ, Data: b})
-}
-
-func TestStateCacheReadsOnlyNewEvents(t *testing.T) {
-	l := &eventLog{}
-	for i := 0; i < 600; i++ {
-		l.add(schema.EventMessageDelta, map[string]int{"i": i})
-	}
-	l.add(schema.EventMiddlewareState, StateWrite{Middleware: "m", Key: "k", Value: json.RawMessage(`1`)})
-	var c stateCache
-	if ws := c.writes(context.Background(), l, "", "r1"); len(ws) != 1 || l.read != 601 {
-		t.Fatalf("first load: %d writes, %d events read", len(ws), l.read)
-	}
-	if ws := c.writes(context.Background(), l, "", "r1"); len(ws) != 1 || l.read != 601 {
-		t.Fatalf("a second load must read nothing: %d events read", l.read)
-	}
-	l.add(schema.EventMiddlewareState, StateWrite{Middleware: "m", Key: "k", Value: json.RawMessage(`2`)})
-	ws := c.writes(context.Background(), l, "", "r1")
-	if len(ws) != 2 || string(ws[1].Value) != "2" || l.read != 602 {
-		t.Fatalf("new write: %d writes, %d events read", len(ws), l.read)
-	}
-	// callers get a copy
-	ws[0].Key = "changed"
-	if c.writes(context.Background(), l, "", "r1")[0].Key != "k" {
-		t.Fatal("cached writes must not be shared")
+	oversize := json.RawMessage(`"` + strings.Repeat("x", maxToolStateValue) + `"`)
+	if err := checkInterpState(oversize); err == nil || !bytes.Contains([]byte(err.Error()), []byte("64 KiB")) {
+		t.Fatalf("expected 64 KiB error, got %v", err)
 	}
 }

@@ -3,6 +3,7 @@ package serveapp
 import (
 	"context"
 	"fmt"
+	"github.com/threads3/framework/i18n"
 
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/presets"
@@ -22,7 +23,7 @@ func resolveDefault(spec presets.ProviderSpec, resolveErr error, optional bool) 
 		return nil, ModelInfo{}, "", resolveErr
 	}
 	m := unconfiguredModel{provider: spec.ProviderName, reason: resolveErr.Error()}
-	return m, ModelInfo{Name: "default", Label: "默认模型（未配置）", Provider: spec.ProviderName, Model: unconfiguredName, Default: true}, "default model not configured", nil
+	return m, ModelInfo{Name: "default", Label: i18n.T("Default model (not configured)"), Provider: spec.ProviderName, Model: unconfiguredName, Default: true}, "default model not configured", nil
 }
 
 const unconfiguredName = "unconfigured"

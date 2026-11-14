@@ -103,8 +103,9 @@ func (t runTx) scan(row interface{ Scan(...any) error }) (store.RunRecord, error
 	if err != nil {
 		return r, err
 	}
-	junmarshal(defJSON, &r.Definition)
-	junmarshal(usageJSON, &r.Usage)
+	if err := errors.Join(junmarshal(defJSON, &r.Definition), junmarshal(usageJSON, &r.Usage)); err != nil {
+		return r, err
+	}
 	if errCode != "" {
 		r.Error = &store.ErrorInfo{Code: schema.Code(errCode), Message: errMsg}
 	}
@@ -337,7 +338,9 @@ func (t msgTx) ListFrom(ctx context.Context, scope, runID string, from int64) ([
 		if err := rows.Scan(&r.RunID, &r.Seq, &js); err != nil {
 			return nil, err
 		}
-		junmarshal(js, &r.Message)
+		if err := junmarshal(js, &r.Message); err != nil {
+			return nil, err
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -359,7 +362,9 @@ func (t inputTx) scanRows(rows *sql.Rows) ([]store.InputRecord, error) {
 			&r.Status, &r.QueueSeq, &r.PayloadHash, &cj, &created); err != nil {
 			return nil, err
 		}
-		junmarshal(cj, &r.Content)
+		if err := junmarshal(cj, &r.Content); err != nil {
+			return nil, err
+		}
 		r.CreatedAt = ptime(created)
 		out = append(out, r)
 	}
@@ -376,7 +381,9 @@ func (t inputTx) get(ctx context.Context, scope, id string) (store.InputRecord, 
 	if err != nil {
 		return r, mapErr(err, "input "+id)
 	}
-	junmarshal(cj, &r.Content)
+	if err := junmarshal(cj, &r.Content); err != nil {
+		return r, err
+	}
 	r.CreatedAt = ptime(created)
 	return r, nil
 }
@@ -509,7 +516,9 @@ func (t callTx) Get(ctx context.Context, scope, callID string) (store.CallRecord
 	r.UpdatedAt = ptime(updated)
 	if res != nil {
 		var tr tool.Result
-		junmarshal(*res, &tr)
+		if err := junmarshal(*res, &tr); err != nil {
+			return r, err
+		}
 		r.Result = &tr
 	}
 	return r, nil
@@ -586,7 +595,9 @@ func (t callTx) ListByRun(ctx context.Context, scope, runID string) ([]store.Cal
 		r.UpdatedAt = ptime(updated)
 		if res != nil {
 			var tr tool.Result
-			junmarshal(*res, &tr)
+			if err := junmarshal(*res, &tr); err != nil {
+				return nil, err
+			}
 			r.Result = &tr
 		}
 		out = append(out, r)
@@ -728,7 +739,9 @@ func (t eventTx) list(ctx context.Context, q store.EventQuery) ([]schema.Event, 
 			return nil, err
 		}
 		var ev schema.Event
-		junmarshal(js, &ev)
+		if err := junmarshal(js, &ev); err != nil {
+			return nil, err
+		}
 		out = append(out, ev)
 	}
 	return out, rows.Err()

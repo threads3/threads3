@@ -412,7 +412,7 @@ func LintChain(mws []Middleware) []string {
 		}
 		tp, tools := m.(ToolProvider)
 		tools = tools && len(tp.Tools()) > 0
-		_, prompt := m.(PromptProvider)
+		prompt := promptOf(m) != nil
 		cp, channels := m.(ChannelProvider)
 		channels = channels && len(cp.Channels()) > 0
 		if len(HooksOf(m)) == 0 && !tools && !prompt && !channels {

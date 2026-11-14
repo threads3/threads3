@@ -14,6 +14,7 @@ import (
 	"github.com/threads3/framework/integrations/model/fake"
 	"github.com/threads3/framework/local"
 	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/runtime"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -33,8 +34,8 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 			fake.Step{Message: demo.Call("t1", "task", `{"description":"research memory layout","prompt":"一句话说明 threads3 的 store","agent":"researcher"}`)},
 			fake.Step{Message: demo.Text("孩子回答：store 是后端无关的存储")},
 			fake.Step{Message: demo.Text("研究结论已收集")}),
-		SubAgents: map[string]agent.Definition{"researcher": researcher},
-		Coding:    true})
+		Coding: true, Engine: runtime.Config{SubAgents: map[string]agent.Definition{"researcher": researcher}},
+	})
 	if err != nil {
 		return err
 	}

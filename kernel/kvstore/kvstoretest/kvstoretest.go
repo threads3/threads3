@@ -35,8 +35,8 @@ func (e *Embedder) Embed(_ context.Context, texts []string) ([][]float32, error)
 }
 
 // Run checks a store; open returns a fresh, empty one, with semantic
-// search when index is set.
-func Run(t *testing.T, open func(t *testing.T, index *kvstore.Index) kvstore.Store) {
+// search when index is set and the given options (TTL).
+func Run(t *testing.T, open func(t *testing.T, index *kvstore.Index, opts ...kvstore.Option) kvstore.Store) {
 	ctx := context.Background()
 	t.Run("CRUD", func(t *testing.T) {
 		st := open(t, nil)
@@ -122,6 +122,88 @@ func Run(t *testing.T, open func(t *testing.T, index *kvstore.Index) kvstore.Sto
 			t.Fatalf("namespaces under alice: %v", nss)
 		}
 	})
+	t.Run("Filters", func(t *testing.T) {
+		st := open(t, nil)
+		put := func(key string, v map[string]any) {
+			t.Helper()
+			if err := st.Put(ctx, []string{"f"}, key, v); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		put("a", map[string]any{"done": true, "tag": "x", "n": 1.5, "meta": map[string]any{"k": 1}, "z": nil})
+		put("b", map[string]any{"done": false, "tag": "x", "n": 2, "meta": map[string]any{"k": 1, "j": 2}})
+		put("c", map[string]any{"done": 1, "tag": "y", "n": "1.5"})
+		put("d", map[string]any{"done": true, "tag": "x", "list": []any{1, 2}})
+		for _, c := range []struct {
+			f    map[string]any
+			want []string
+		}{
+			{map[string]any{"done": true}, []string{"d", "a"}},
+			{map[string]any{"done": true, "tag": "x"}, []string{"d", "a"}},
+			{map[string]any{"n": 1.5}, []string{"a"}},
+			{map[string]any{"n": "1.5"}, []string{"c"}},
+			{map[string]any{"z": nil}, []string{"a"}},
+			{map[string]any{"meta": map[string]any{"k": 1}}, []string{"a"}},
+			{map[string]any{"list": []any{1}}, nil},
+			{map[string]any{"missing": "x"}, nil},
+		} {
+			got, err := st.Search(ctx, kvstore.Query{Filter: c.f})
+			if err != nil || !slices.Equal(keys(got), c.want) {
+				t.Fatalf("filter %v: %v %v, want %v", c.f, keys(got), err, c.want)
+			}
+		}
+		if got, _ := st.Search(ctx, kvstore.Query{Filter: map[string]any{"tag": "x"}, Limit: 1, Offset: 1}); !slices.Equal(keys(got), []string{"b"}) {
+			t.Fatalf("filtered paging: %v", keys(got))
+		}
+		if got, _ := st.Search(ctx, kvstore.Query{Filter: map[string]any{"meta": map[string]any{"k": 1}}, Limit: 1}); !slices.Equal(keys(got), []string{"a"}) {
+			t.Fatalf("object filter with a limit: %v", keys(got))
+		}
+	})
+	t.Run("TTL", func(t *testing.T) {
+		st := open(t, nil, kvstore.WithTTL(kvstore.TTLConfig{Default: time.Hour, RefreshOnRead: true}))
+		ns := []string{"t"}
+		if err := st.Put(ctx, ns, "short", map[string]any{"v": 1}, kvstore.TTL(150*time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Put(ctx, ns, "forever", map[string]any{"v": 2}, kvstore.TTL(0)); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.Put(ctx, ns, "default", map[string]any{"v": 3}); err != nil {
+			t.Fatal(err)
+		}
+		it, err := st.Get(ctx, ns, "default")
+		if err != nil || it.ExpiresAt.IsZero() || time.Until(it.ExpiresAt) < 59*time.Minute {
+			t.Fatalf("default ttl: %+v %v", it, err)
+		}
+		if it, _ := st.Get(ctx, ns, "forever"); !it.ExpiresAt.IsZero() {
+			t.Fatalf("TTL(0) expires: %v", it.ExpiresAt)
+		}
+		// a read refreshes: short survives past its first lifetime
+		time.Sleep(100 * time.Millisecond)
+		if _, err := st.Get(ctx, ns, "short"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if got, _ := st.Search(ctx, kvstore.Query{Prefix: ns}); len(got) != 3 {
+			t.Fatalf("refreshed item gone: %v", keys(got))
+		}
+		time.Sleep(200 * time.Millisecond)
+		if _, err := st.Get(ctx, ns, "short"); !errors.Is(err, kvstore.ErrNotFound) {
+			t.Fatalf("expired item: %v", err)
+		}
+		got, _ := st.Search(ctx, kvstore.Query{Prefix: ns})
+		ks := keys(got)
+		slices.Sort(ks)
+		if !slices.Equal(ks, []string{"default", "forever"}) {
+			t.Fatalf("search after expiry: %v", ks)
+		}
+		if sw, ok := st.(kvstore.Sweeper); ok {
+			if n, err := sw.Sweep(ctx); err != nil || n != 1 {
+				t.Fatalf("sweep: %d %v", n, err)
+			}
+		}
+	})
 	t.Run("KeywordSearch", func(t *testing.T) {
 		st := open(t, nil)
 		_ = st.Put(ctx, []string{"u"}, "1", map[string]any{"text": "likes pizza and pasta"})
@@ -148,6 +230,14 @@ func Run(t *testing.T, open func(t *testing.T, index *kvstore.Index) kvstore.Sto
 	t.Run("SemanticSearch", func(t *testing.T) {
 		emb := &Embedder{}
 		st := open(t, &kvstore.Index{Embed: emb, Fields: []string{"text"}})
+		defer func() {
+			// a filter narrows semantic search
+			_ = st.Put(ctx, []string{"u"}, "food2", map[string]any{"text": "italian food: pasta", "lang": "it"})
+			got, err := st.Search(ctx, kvstore.Query{Prefix: []string{"u"}, Query: "italian food", Filter: map[string]any{"lang": "it"}})
+			if err != nil || !slices.Equal(keys(got), []string{"food2"}) {
+				t.Fatalf("filtered semantic: %v %v", keys(got), err)
+			}
+		}()
 		_ = st.Put(ctx, []string{"u"}, "food", map[string]any{"text": "italian food: pizza", "other": "cat"})
 		_ = st.Put(ctx, []string{"u"}, "pet", map[string]any{"text": "my pet dog"})
 		_ = st.Put(ctx, []string{"u"}, "hidden", map[string]any{"text": "pizza"}, kvstore.NoIndex())

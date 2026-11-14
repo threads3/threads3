@@ -37,7 +37,7 @@ func acpCmd(args []string) {
 		fatal(err)
 	}
 	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: presets.BuildModel(spec), Coding: true, SandboxRoots: sandboxRoots(),
+		Workspace: ws, Model: presets.BuildModel(spec), Coding: true, Engine: runtime.Config{SandboxRoots: sandboxRoots()},
 	})
 	if err != nil {
 		fatal(err)

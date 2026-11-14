@@ -80,12 +80,12 @@ func TestMapNodeEmptyArrayAndErrors(t *testing.T) {
 		t.Fatalf("empty array: %s res=%s", v.Record.Status, stateVal(t, v, "res"))
 	}
 	v, _ = runMap(t, mapGraphs("up", true, 1, 0), map[string]graph.Func{"mk": mkList("not an array"), "up": upperItem})
-	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "不是数组") {
+	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "is not an array") {
 		t.Fatalf("non-array: %s %+v", v.Record.Status, v.Record.Error)
 	}
 	big := make([]int, 7)
 	v, _ = runMap(t, mapGraphs("up", true, 1, 5), map[string]graph.Func{"mk": mkList(big), "up": upperItem})
-	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "超过上限 5") {
+	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "the limit of 5") {
 		t.Fatalf("too many: %s %+v", v.Record.Status, v.Record.Error)
 	}
 	// nothing ran: no silent truncation
@@ -96,7 +96,7 @@ func TestMapNodeEmptyArrayAndErrors(t *testing.T) {
 	}
 	// the default limit is 50
 	v, _ = runMap(t, mapGraphs("up", true, 1, 0), map[string]graph.Func{"mk": mkList(make([]int, 51)), "up": upperItem})
-	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "超过上限 50") {
+	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "the limit of 50") {
 		t.Fatalf("default limit: %+v", v.Record.Error)
 	}
 }
@@ -111,7 +111,7 @@ func TestMapNodeFailureNamesTheItem(t *testing.T) {
 		return jraw("ok"), nil
 	}
 	v, _ := runMap(t, mapGraphs("f", true, 1, 0), map[string]graph.Func{"mk": mkList([]int{1, 2, 3, 4, 5}), "f": fail})
-	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "迭代第 3 项失败") || !strings.Contains(v.Record.Error.Message, "boom") {
+	if v.Record.Status != store.RunFailed || !strings.Contains(v.Record.Error.Message, "map item 3 failed") || !strings.Contains(v.Record.Error.Message, "boom") {
 		t.Fatalf("error: %+v", v.Record.Error)
 	}
 	if calls.Load() != 3 {

@@ -157,6 +157,9 @@ type ToolSearchConfig struct {
 	Threshold int
 	// Always stay offered (globs).
 	Always []string
+	// Defer lists tools (globs) deferred whatever the count, like tools
+	// whose Spec sets DeferLoading.
+	Defer []string
 	// Max tools one search loads (default 5).
 	Max int
 }
@@ -175,10 +178,11 @@ const toolSearchName = "tool_search"
 
 type toolSearch struct{ cfg ToolSearchConfig }
 
-// ToolSearch hides tools when there are many (provider tool search): the
-// model sees tool_search, the Always tools and the ones it loaded in this
-// thread; tool_search finds hidden tools by keyword and loads them for
-// the next model call.
+// ToolSearch hides tools when there are many (provider tool search), and
+// always the ones marked to defer (Spec.DeferLoading, Defer globs): the
+// model sees tool_search, the other tools (Always ones when there are
+// many) and the ones it loaded in this thread; tool_search finds hidden
+// tools by keyword and loads them for the next model call.
 func ToolSearch(cfg ToolSearchConfig) agentkit.Middleware {
 	if cfg.Threshold <= 0 {
 		cfg.Threshold = 20
@@ -199,15 +203,14 @@ func (t *toolSearch) SystemPrompt(kernel.State) string {
 }
 
 func (t *toolSearch) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	if len(r.Tools) <= t.cfg.Threshold {
-		return next(ctx, r)
-	}
+	many := len(r.Tools) > t.cfg.Threshold
 	loaded := loadedChannel.Get(r.State)
 	var kept []tool.Tool
 	var deferred []deferredTool
 	for _, tl := range r.Tools {
 		sp := tl.Spec()
-		if sp.Name == toolSearchName || matchGlob(t.cfg.Always, sp.Name) || slices.Contains(loaded, sp.Name) {
+		marked := sp.DeferLoading || matchGlob(t.cfg.Defer, sp.Name)
+		if sp.Name == toolSearchName || (!marked && (!many || matchGlob(t.cfg.Always, sp.Name))) || slices.Contains(loaded, sp.Name) {
 			kept = append(kept, tl)
 			continue
 		}

@@ -32,6 +32,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("RunCAS", func(t *testing.T) { testRunCAS(t, f(t)) })
 	t.Run("TaskBusyConcurrent", func(t *testing.T) { testTaskBusyConcurrent(t, f(t)) })
 	t.Run("EventSeqConcurrent", func(t *testing.T) { testEventSeqConcurrent(t, f(t)) })
+	t.Run("TaskLevelEvents", func(t *testing.T) { testTaskLevelEvents(t, f(t)) })
 	t.Run("InputDedup", func(t *testing.T) { testInputDedup(t, f(t)) })
 	t.Run("Rollback", func(t *testing.T) { testRollback(t, f(t)) })
 	t.Run("ApprovalCAS", func(t *testing.T) { testApprovalCAS(t, f(t)) })
@@ -48,7 +49,9 @@ func Run(t *testing.T, f Factory) {
 	t.Run("KernelLeases", func(t *testing.T) { testKernelLeases(t, f(t)) })
 	t.Run("KernelDeletes", func(t *testing.T) { testKernelDeletes(t, f(t)) })
 	t.Run("KernelStore", func(t *testing.T) {
-		kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index) kvstore.Store { return storekv.New(f(t), "s1", index) })
+		kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index, opts ...kvstore.Option) kvstore.Store {
+			return storekv.New(f(t), "s1", index, opts...)
+		})
 	})
 	t.Run("KernelStoreScopes", func(t *testing.T) { testKernelStoreScopes(t, f(t)) })
 }
@@ -260,6 +263,42 @@ func testTaskBusyConcurrent(t *testing.T, s store.Store) {
 }
 
 func runID(i int) string { return "r" + string(rune('a'+i)) }
+
+// testTaskLevelEvents: events without a run (Enqueue's input.accepted)
+// append with their own per-scope sequence, concurrently too.
+func testTaskLevelEvents(t *testing.T, s store.Store) {
+	defer s.Close()
+	const n = 8
+	var wg sync.WaitGroup
+	for range n {
+		wg.Go(func() {
+			if err := s.Transact(context.Background(), func(tx store.Tx) error {
+				_, err := tx.Events().Append(context.Background(), &schema.Event{
+					Scope: "s", TaskID: "t1", Type: "input.accepted",
+					OccurredAt: time.Now(), Data: json.RawMessage(`{}`),
+				})
+				return err
+			}); err != nil {
+				t.Errorf("append: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	evs, err := s.ReadEvents(context.Background(), store.EventQuery{Scope: "s"})
+	if err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	seen := map[int64]bool{}
+	for _, ev := range evs {
+		if seen[ev.Seq] {
+			t.Fatalf("duplicate seq %d", ev.Seq)
+		}
+		seen[ev.Seq] = true
+	}
+	if len(evs) != n {
+		t.Fatalf("got %d task-level events, want %d", len(evs), n)
+	}
+}
 
 func testEventSeqConcurrent(t *testing.T, s store.Store) {
 	defer s.Close()

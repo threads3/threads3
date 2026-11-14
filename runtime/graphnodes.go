@@ -14,7 +14,6 @@ import (
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
-
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/model"
@@ -28,7 +27,7 @@ import (
 // parkInterrupt moves a running interrupt step to waiting, parks the
 // run waiting(input) and emits graph.interrupted. Providing a value via
 // ProvideInput marks the step succeeded and re-queues the run.
-func (e *Engine) parkInterrupt(scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+func (e *Engine) parkInterrupt(scope, runID string, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	prompt := n.Prompt
 	if len(graph.TemplateKeys(prompt)) > 0 {
 		if r, err := graph.RenderString(prompt, state); err == nil {
@@ -51,14 +50,18 @@ func (e *Engine) parkInterrupt(scope, runID string, run store.RunRecord, n graph
 		if err := tx.Graph().UpdateStep(context.Background(), &s); err != nil {
 			return err
 		}
-		e.appendEventTx(tx, &schema.Event{
+		if err := e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: fresh.TaskID, RunID: runID,
 			Type: schema.EventGraphInterrupted,
 			Data: eventData(graphInterruptedData{
 				Node: step.Node, StepKey: step.StepKey, Prompt: prompt}),
-		})
-		e.setStatusTx(tx, &fresh, store.RunWaiting, store.WaitInput,
-			"graph interrupt "+step.Node)
+		}); err != nil {
+			return err
+		}
+		if err := e.setStatusTx(tx, &fresh, store.RunWaiting, store.WaitInput,
+			"graph interrupt "+step.Node); err != nil {
+			return err
+		}
 		fresh.UpdatedAt = e.now()
 		return tx.Runs().Update(context.Background(), &fresh, fresh.Version)
 	})
@@ -112,7 +115,9 @@ func (e *Engine) ProvideInput(ctx context.Context, runID, node string, value jso
 		}
 		taskID = run.TaskID
 		run.OwnerEpoch = 0
-		e.setStatusTx(tx, &run, store.RunQueued, "", "graph input provided")
+		if err := e.setStatusTx(tx, &run, store.RunQueued, "", "graph input provided"); err != nil {
+			return err
+		}
 		run.UpdatedAt = e.now()
 		return tx.Runs().Update(ctx, &run, run.Version)
 	})
@@ -131,7 +136,7 @@ func (e *Engine) ProvideInput(ctx context.Context, runID, node string, value jso
 // through dispatchCall — the same policy → approval → dispatch →
 // execute → save pipeline as agent turns. The call's turn is the
 // negative step seq so graph calls are distinguishable from agent turns.
-func (e *Engine) nestedToolCall(ctx context.Context, scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+func (e *Engine) nestedToolCall(ctx context.Context, scope, runID string, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	var input json.RawMessage
 	if step.CallID == "" {
 		var err error
@@ -200,7 +205,7 @@ func flattenResultText(res *tool.Result) string {
 // execGraphModelAt renders the prompt, makes one no-tools model call,
 // and when a schema is declared validates the JSON output (retrying
 // once with the error fed back). Usage folds into the run at commit.
-func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	modelName := run.Definition.Model
 	if n.Model != "" {
 		modelName = n.Model
@@ -356,7 +361,7 @@ func validateGraphJSON(sch *jsonschema.Schema, text string) (any, error) {
 // execGraphAgentAt submits a child run for the named agent. The child
 // request id "graph:<run_id>:<step_key>" makes recovery idempotent:
 // re-dispatch attaches to the same child via request dedup.
-func (e *Engine) execGraphAgentAt(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+func (e *Engine) execGraphAgentAt(ctx context.Context, scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	if step.ChildRunID == "" {
 		prompt, err := graph.RenderString(n.Prompt, state)
 		if err != nil {
@@ -434,13 +439,12 @@ func (e *Engine) execGraphAgentAt(ctx context.Context, scope, runID string, run 
 
 // appendToolEvent persists one engine event outside the step tx.
 func (e *Engine) appendToolEvent(scope, runID, taskID, typ string, data any) {
-	_ = e.transact(context.Background(), func(tx store.Tx) error {
-		e.appendEventTx(tx, &schema.Event{
+	e.logTx("emit "+typ, runID, e.transact(context.Background(), func(tx store.Tx) error {
+		return e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: taskID, RunID: runID,
 			Type: typ, Data: eventData(data),
 		})
-		return nil
-	})
+	}))
 }
 
 // --- parallel / subgraph ----------------------------------------------------

@@ -3,7 +3,7 @@ package remote
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"github.com/threads3/framework/i18n"
 	"github.com/threads3/framework/tool"
 	"slices"
 	"strings"
@@ -212,12 +212,12 @@ const maxAppendSystem = 4000
 
 // callNote is the trace note of one model-hook exchange.
 func callNote(took time.Duration, note string) string {
-	s := fmt.Sprintf("外部调用 %d ms", took.Milliseconds())
+	s := i18n.Sprintf("external call %d ms", took.Milliseconds())
 	if took == 0 {
-		s = "复用已记录的响应"
+		s = i18n.T("reused the recorded response")
 	}
 	if note != "" {
-		s += "：" + note
+		s += ": " + note
 	}
 	return s
 }

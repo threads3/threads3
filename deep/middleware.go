@@ -343,6 +343,7 @@ type skillsMW struct {
 	dirs []string
 	b    Backend
 	host *skills.Catalog // dirs found on the local disk
+	cfg  SkillsConfig
 
 	mu    sync.Mutex
 	cache map[string]skillsCache // per caller and dir
@@ -360,13 +361,141 @@ type skillsCache struct {
 // so skills can live with the agent's files. Names and descriptions are
 // in the prompt; the skill tool loads the full instructions.
 func Skills(b Backend, dirs ...string) agentkit.Middleware {
+	return SkillsWith(SkillsConfig{Backend: b, Dirs: dirs})
+}
+
+// SkillsConfig configures SkillsWith.
+type SkillsConfig struct {
+	Backend Backend
+	Dirs    []string
+	// Tools are skill tools (Deep Agents' SkillsMiddleware tools): a tool
+	// a skill names in include_tools (metadata.include_tools in the
+	// frontmatter; names or globs) is offered only once the agent has
+	// read that skill in the conversation it sends — before, and after a
+	// summary folded the read away, a call to it is refused. Tools no
+	// skill names are always offered.
+	Tools []tool.Tool
+	// Resolve maps an include_tools name of a read skill to tools at run
+	// time (generated MCP names, per-user tools); called per model call
+	// and per tool call, keep it fast.
+	Resolve func(name string, rt *agentkit.Runtime) []tool.Tool
+}
+
+// SkillsWith is Skills with skill tools.
+func SkillsWith(cfg SkillsConfig) agentkit.Middleware {
 	var local []string
-	for _, d := range dirs {
+	for _, d := range cfg.Dirs {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
 			local = append(local, d)
 		}
 	}
-	return &skillsMW{dirs: dirs, b: b, host: skills.Load(local...)}
+	return &skillsMW{dirs: cfg.Dirs, b: cfg.Backend, host: skills.Load(local...), cfg: cfg}
+}
+
+// PinnedSkills holds the skills an application pinned for the thread
+// (Deep Agents' pinned_skills): their full instructions are in every
+// model call's system prompt and they count as read (their skill tools
+// are offered) until the next write replaces the list — an empty list
+// unpins. Write it with the input: PromptWithSkills, or
+// kernel.Values(..., PinnedSkills.Set(names)). Unknown names are skipped.
+var PinnedSkills = kernel.NewChannel[[]string]("pinned_skills")
+
+// PromptWithSkills is new user input that pins skills (none = unpin),
+// e.g. the names an app found as "/skill-name" in the message.
+func PromptWithSkills(text string, names ...string) agentkit.Input {
+	return kernel.Values(agentkit.Messages.Set([]schema.Message{agentkit.UserText(text)}), PinnedSkills.Set(names))
+}
+
+func (*skillsMW) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{PinnedSkills} }
+
+// readSkill returns a skill's SKILL.md.
+func readSkill(sk skills.Skill) ([]byte, error) {
+	if sk.FS != nil {
+		return fs.ReadFile(sk.FS, strings.TrimPrefix(path.Join(sk.Dir, "SKILL.md"), "/"))
+	}
+	return os.ReadFile(filepath.Join(sk.Dir, "SKILL.md"))
+}
+
+// usable are the skills read in msgs plus the pinned ones.
+func usable(msgs []schema.Message, st kernel.State) map[string]bool {
+	out := loadedSkills(msgs)
+	if pinned, ok := PinnedSkills.Lookup(st); ok {
+		for _, n := range pinned {
+			out[n] = true
+		}
+	}
+	return out
+}
+
+// loadedSkills are the skills read successfully in msgs (a skill call
+// with a non-error result).
+func loadedSkills(msgs []schema.Message) map[string]bool {
+	names := map[string]string{} // call id → skill
+	out := map[string]bool{}
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			switch {
+			case b.Type == schema.BlockToolUse && b.ToolName == "skill":
+				var in skillIn
+				if json.Unmarshal(b.Input, &in) == nil {
+					names[b.ToolCallID] = in.Name
+				}
+			case b.Type == schema.BlockToolResult && !b.IsError && names[b.ToolCallID] != "":
+				out[names[b.ToolCallID]] = true
+			}
+		}
+	}
+	return out
+}
+
+// skillTools are the skill tools usable with loaded: the gated tools
+// (cfg.Tools claimed by a skill) disclosed, the resolved ones.
+func (s *skillsMW) skillTools(cat *skills.Catalog, loaded map[string]bool, rt *agentkit.Runtime) (hidden map[string]bool, extra []tool.Tool) {
+	hidden = map[string]bool{}
+	for _, t := range s.cfg.Tools {
+		if gated, disclosed := cat.ResolveDisclosed(t.Spec().Name, loaded); gated && !disclosed {
+			hidden[t.Spec().Name] = true
+		}
+	}
+	if s.cfg.Resolve == nil {
+		return hidden, nil
+	}
+	seen := map[string]bool{}
+	for _, sk := range cat.Skills {
+		if !loaded[sk.Name] {
+			continue
+		}
+		for _, n := range sk.IncludeTools {
+			for _, t := range s.cfg.Resolve(n, rt) {
+				if name := t.Spec().Name; !seen[name] {
+					seen[name] = true
+					extra = append(extra, t)
+				}
+			}
+		}
+	}
+	return hidden, extra
+}
+
+// WrapToolCall refuses gated skill tools whose skill was not read and
+// runs resolved ones.
+func (s *skillsMW) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+	if len(s.cfg.Tools) == 0 && s.cfg.Resolve == nil {
+		return next(ctx, c)
+	}
+	cat := s.catalog(agentkit.StateContext(ctx, c.State))
+	hidden, extra := s.skillTools(cat, usable(agentkit.Messages.Shared(c.State), c.State), c.Runtime)
+	if hidden[c.Name] {
+		return tool.TextResult(fmt.Sprintf("unknown tool %q: read the skill that provides it first", c.Name), true), nil
+	}
+	if c.Tool == nil {
+		if i := slices.IndexFunc(extra, func(t tool.Tool) bool { return t.Spec().Name == c.Name }); i >= 0 {
+			cp := *c
+			cp.Tool = extra[i]
+			return next(ctx, &cp)
+		}
+	}
+	return next(ctx, c)
 }
 
 func (*skillsMW) Name() string { return NameSkills }
@@ -443,8 +572,28 @@ func (s *skillsMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 	for _, sk := range cat.Skills {
 		fmt.Fprintf(&b, "\n- %s: %s", sk.Name, sk.Description)
 	}
+	if pinned, ok := PinnedSkills.Lookup(r.State); ok {
+		for _, n := range pinned {
+			if sk, ok := cat.Get(n); ok {
+				if data, err := readSkill(sk); err == nil {
+					fmt.Fprintf(&b, "\n\n## Pinned skill: %s\n%s", sk.Name, data)
+				}
+			}
+		}
+	}
 	cp := *r
 	cp.System = strings.TrimSpace(cp.System + "\n\n" + b.String())
+	if len(s.cfg.Tools) > 0 || s.cfg.Resolve != nil {
+		// skill tools appear once their skill was read in this request
+		// (or pinned)
+		hidden, extra := s.skillTools(cat, usable(r.Messages, r.State), r.Runtime)
+		cp.Tools = slices.DeleteFunc(slices.Clone(r.Tools), func(t tool.Tool) bool { return hidden[t.Spec().Name] })
+		for _, t := range extra {
+			if !slices.ContainsFunc(cp.Tools, func(o tool.Tool) bool { return o.Spec().Name == t.Spec().Name }) {
+				cp.Tools = append(cp.Tools, t)
+			}
+		}
+	}
 	return next(ctx, &cp)
 }
 
@@ -453,24 +602,18 @@ type skillIn struct {
 }
 
 func (s *skillsMW) Tools() []tool.Tool {
-	return []tool.Tool{tool.Typed(tool.Spec{Name: "skill", Version: "1", Effect: tool.EffectReadOnly,
+	return append([]tool.Tool{tool.Typed(tool.Spec{Name: "skill", Version: "1", Effect: tool.EffectReadOnly,
 		Description: "Load a skill's full instructions."}, func(ctx context.Context, _ tool.Call, in skillIn) (tool.Result, error) {
 		sk, ok := s.catalog(ctx).Get(in.Name)
 		if !ok {
 			return tool.TextResult("unknown skill "+in.Name, true), nil
 		}
-		var data []byte
-		var err error
-		if sk.FS != nil {
-			data, err = fs.ReadFile(sk.FS, strings.TrimPrefix(path.Join(sk.Dir, "SKILL.md"), "/"))
-		} else {
-			data, err = os.ReadFile(filepath.Join(sk.Dir, "SKILL.md"))
-		}
+		data, err := readSkill(sk)
 		if err != nil {
 			return tool.TextResult("cannot read skill: "+err.Error(), true), nil
 		}
 		return tool.TextResult(fmt.Sprintf("Skill %s:\n\n%s", sk.Name, data), false), nil
-	})}
+	})}, s.cfg.Tools...)
 }
 
 // --- memory ----------------------------------------------------------------

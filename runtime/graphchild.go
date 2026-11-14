@@ -51,8 +51,10 @@ func (e *Engine) awaitGraphChild(ctx context.Context, scope, runID string, step 
 			if run.Status != store.RunRunning || run.CancelRequested {
 				return nil // parked by a sibling branch or being cancelled: resume decides
 			}
-			e.setStatusTx(tx, &run, store.RunWaiting, store.WaitChild,
-				"graph node "+step.Node+": sub-agent waits for the user")
+			if err := e.setStatusTx(tx, &run, store.RunWaiting, store.WaitChild,
+				"graph node "+step.Node+": sub-agent waits for the user"); err != nil {
+				return err
+			}
 			run.UpdatedAt = e.now()
 			return tx.Runs().Update(bg, &run, run.Version)
 		})
@@ -82,7 +84,9 @@ func (e *Engine) wakeGraphParentTx(ctx context.Context, tx store.Tx, scope, chil
 	if parent.Status != store.RunWaiting || parent.WaitReason != store.WaitChild {
 		return "", nil
 	}
-	e.setStatusTx(tx, &parent, store.RunQueued, "", "sub-agent resumed")
+	if err := e.setStatusTx(tx, &parent, store.RunQueued, "", "sub-agent resumed"); err != nil {
+		return "", err
+	}
 	parent.UpdatedAt = e.now()
 	return parent.ID, tx.Runs().Update(ctx, &parent, parent.Version)
 }
@@ -103,7 +107,9 @@ func (e *Engine) wakeIfChildMovedTx(ctx context.Context, tx store.Tx, parent *st
 			return nil
 		}
 	}
-	e.setStatusTx(tx, parent, store.RunQueued, "", "sub-agent resumed")
+	if err := e.setStatusTx(tx, parent, store.RunQueued, "", "sub-agent resumed"); err != nil {
+		return err
+	}
 	parent.UpdatedAt = e.now()
 	return tx.Runs().Update(ctx, parent, parent.Version)
 }

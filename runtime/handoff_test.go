@@ -55,7 +55,7 @@ func TestHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := mustTerminal(t, e, ref.RunID, store.RunSucceeded)
-	if rec.Result != "已交接给 billing" {
+	if rec.Result != "Handed off to billing" {
 		t.Fatalf("source result %q", rec.Result)
 	}
 	var next store.RunRecord

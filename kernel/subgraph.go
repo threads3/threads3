@@ -6,11 +6,41 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+
+	"github.com/threads3/framework/kernel/checkpoint"
 )
 
 type subgraphSpec struct {
 	graph *Graph
 	opts  []CompileOption
+	io    *SubgraphMapping
+}
+
+// SubgraphMapping maps state across a subgraph with channels of its own
+// (LangGraph's subgraph called from a node with a state transform), so
+// the subgraph stays a checkpointed, interruptible node.
+type SubgraphMapping struct {
+	// In builds the subgraph's input from the parent state (writes to the
+	// subgraph's channels).
+	In func(parent State) []Write
+	// Out maps the subgraph's final state to the parent's writes (nil =
+	// none); a Command.ToParent handoff's writes and Goto follow it.
+	Out func(sub State) []Write
+}
+
+// AddSubgraphMapped adds a subgraph whose state is mapped by m instead of
+// shared by channel name (see AddSubgraph for threads, interrupts,
+// streaming and handoffs).
+func (g *Graph) AddSubgraphMapped(name string, sub *Graph, m SubgraphMapping, opts ...CompileOption) *Graph {
+	if m.In == nil {
+		g.fail(fmt.Errorf("kernel: subgraph %q mapping has no In", name))
+		return g
+	}
+	g.AddSubgraph(name, sub, opts...)
+	if n := g.nodes[name]; n != nil && n.sub != nil {
+		n.sub.io = &m
+	}
+	return g
 }
 
 // AddSubgraph adds a graph as a node (LangGraph's add_node(name,
@@ -19,17 +49,21 @@ type subgraphSpec struct {
 // parent task ("<thread>|<task>"), so it is checkpointed, recovered and
 // time-travelled like any thread:
 //
-//   - Input: the parent's values of the channels both graphs declare.
-//   - Output: every write the subgraph's tasks made to those channels,
-//     applied to the parent through the parent's reducers (a last-value
-//     channel gets the final value), so appended items are not repeated.
+//   - Input: the parent's values of the channels both graphs declare
+//     (only sub's InputChannels when set).
+//   - Output: every write the subgraph's tasks made to those channels
+//     (only sub's OutputChannels when set), applied to the parent through
+//     the parent's reducers (a last-value channel gets the final value),
+//     so appended items are not repeated.
+//   - Handoff: a subgraph node returning a Command with ToParent ends the
+//     subgraph; its Update and Goto become the subgraph node's (LangGraph
+//     Command.PARENT — e.g. an agent handing over to a sibling agent).
 //   - Interrupts inside the subgraph are the parent's pending interrupts
 //     (PendingInterrupt.Namespace names the path); Resume / ResumeEach
 //     answer them as usual and the subgraph continues where it paused.
 //   - The run-time context and store are the parent invocation's.
 //
-// For a subgraph over different channels, call its Runnable from a plain
-// node and map the state yourself.
+// For a subgraph over different channels, use AddSubgraphMapped.
 func (g *Graph) AddSubgraph(name string, sub *Graph, opts ...CompileOption) *Graph {
 	if sub == nil {
 		g.fail(fmt.Errorf("kernel: subgraph %q is nil", name))
@@ -69,20 +103,22 @@ func subgraphNode(name string) Node {
 			return nil, fmt.Errorf("subgraph %q not compiled", name)
 		}
 		parent, sub := rc.self, rc.self.subs[name]
+		io := parent.g.nodes[name].sub.io
 		cfg := Config{ThreadID: info.ThreadID + "|" + info.TaskID, Subgraphs: rc.subgraphs, Debug: rc.debug}
 		// with Config.Subgraphs the subgraph's events join the parent's
 		// stream under this task's namespace
 		var forward func(Event) error
 		if tc, _ := ctx.Value(taskCtxKey{}).(*taskCtx); rc.subgraphs && tc != nil && tc.emit != nil {
 			ns := name + ":" + info.TaskID
-			forward = func(ev Event) error {
+			forward = func(ev Event) error { //nolint:unparam // Stream callback signature
 				ev.Namespace = append([]string{ns}, ev.Namespace...)
 				tc.emit(ev)
 				return nil
 			}
 		}
+		sctx := context.WithValue(ctx, asSubgraphKey{}, sub)
 		run := func(in *Input) error {
-			_, err := sub.Stream(ctx, cfg, in, forward)
+			_, err := sub.Stream(sctx, cfg, in, forward)
 			return err
 		}
 		for {
@@ -90,9 +126,13 @@ func subgraphNode(name string) Node {
 			switch {
 			case errors.Is(err, ErrNoThread):
 				var in []Write
-				for _, ch := range sub.g.chOrder {
-					if v, ok := s.values[ch]; ok && parent.g.channels[ch] != nil {
-						in = append(in, Write{Channel: ch, Value: v})
+				if io != nil {
+					in = io.In(s)
+				} else {
+					for _, ch := range sub.g.chOrder {
+						if v, ok := s.values[ch]; ok && parent.g.channels[ch] != nil && sub.g.takes(ch) {
+							in = append(in, Write{Channel: ch, Value: v})
+						}
 					}
 				}
 				if err := run(Values(in...)); err != nil {
@@ -124,11 +164,28 @@ func subgraphNode(name string) Node {
 					return nil, err
 				}
 			default:
-				ws, err := subgraphWrites(ctx, sub, cfg.ThreadID, parent.g)
+				ws, pc, err := subgraphWrites(ctx, sub, cfg.ThreadID, parent.g)
 				if err != nil {
 					return nil, err
 				}
-				return &Command{Update: ws}, nil
+				if io != nil {
+					ws = nil
+					if io.Out != nil {
+						ws = io.Out(snap.State)
+					}
+				}
+				cmd := &Command{Update: ws}
+				if pc != nil {
+					for _, w := range fromCk(pc.Writes) {
+						if ch := parent.g.channels[w.Channel]; ch != nil && !ch.reduced() {
+							// the handoff's value wins over the subgraph's
+							cmd.Update = slices.DeleteFunc(cmd.Update, func(o Write) bool { return o.Channel == w.Channel })
+						}
+						cmd.Update = append(cmd.Update, w)
+					}
+					cmd.Goto = pc.Goto
+				}
+				return cmd, nil
 			}
 		}
 	}
@@ -164,17 +221,27 @@ func interruptNested(ctx context.Context, pending []PendingInterrupt) (map[strin
 // subgraphWrites collects the writes the subgraph thread's tasks made to
 // channels the parent declares, oldest step first (tasks in their step's
 // order); a parent last-value channel keeps only its final write.
-func subgraphWrites(ctx context.Context, sub *Runnable, thread string, parent *Graph) ([]Write, error) {
-	cps, err := sub.listCheckpoints(ctx, thread, 0)
+// Two reads whatever the thread's length: the stored checkpoints (their
+// task lists; values are not rebuilt) and every record of the thread
+// (checkpoint.AllRecords: one query on savers with a ThreadRecorder).
+//
+// pc is the Command.ToParent the subgraph ended with (several in its last
+// step: writes joined, gotos merged in task order).
+func subgraphWrites(ctx context.Context, sub *Runnable, thread string, parent *Graph) (out []Write, pc *parentCmd, err error) {
+	sv := sub.sv(ctx)
+	cps, err := sv.List(ctx, thread, 0)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var out []Write
+	all, err := checkpoint.AllRecords(ctx, sv, thread)
+	if err != nil {
+		return nil, nil, err
+	}
 	for i := len(cps) - 1; i >= 0; i-- {
 		cp := cps[i]
-		recs, err := sub.saver.Records(ctx, thread, cp.ID)
-		if err != nil {
-			return nil, err
+		recs := all[cp.ID]
+		if len(recs) == 0 {
+			continue
 		}
 		v := viewOf(recs)
 		for _, t := range cp.Next {
@@ -182,9 +249,20 @@ func subgraphWrites(ctx context.Context, sub *Runnable, thread string, parent *G
 			if !ok {
 				continue
 			}
+			if p := res.Parent; p != nil { // only the last step can hold one
+				if pc == nil {
+					pc = &parentCmd{}
+				}
+				pc.Writes = append(pc.Writes, p.Writes...)
+				for _, g := range p.Goto {
+					if !slices.Contains(pc.Goto, g) {
+						pc.Goto = append(pc.Goto, g)
+					}
+				}
+			}
 			for _, w := range res.Writes {
 				ch := parent.channels[w.Channel]
-				if ch == nil {
+				if ch == nil || !sub.g.gives(w.Channel) {
 					continue
 				}
 				if !ch.reduced() {
@@ -194,5 +272,9 @@ func subgraphWrites(ctx context.Context, sub *Runnable, thread string, parent *G
 			}
 		}
 	}
-	return out, nil
+	return out, pc, nil
 }
+
+// asSubgraphKey marks the ctx of a Runnable run by a subgraph node (the
+// value is that Runnable): Command.ToParent is allowed there only.
+type asSubgraphKey struct{}

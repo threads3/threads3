@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/threads3/framework/backend"
 	"github.com/threads3/framework/internal/clip"
@@ -20,7 +21,20 @@ import (
 // run_in_background) and todo_write. The file tools (read_file,
 // write_file, edit_file, list_dir, glob, grep) are deep.CodingFileTools
 // over Workspace; deep.CodingTools returns the whole set.
-func ShellTools() []tool.Tool { return []tool.Tool{bashTool{}, todoWrite{}} }
+func ShellTools() []tool.Tool { return ShellToolsWith(ShellConfig{}) }
+
+// ShellConfig tunes bash; zero fields keep BashDefaultTimeout /
+// BashMaxTimeout.
+type ShellConfig struct {
+	// DefaultTimeout applies when a call sets none; MaxTimeout caps what
+	// a call may ask for (long jobs belong in run_in_background).
+	DefaultTimeout, MaxTimeout time.Duration
+}
+
+// ShellToolsWith is ShellTools with a configured bash.
+func ShellToolsWith(cfg ShellConfig) []tool.Tool {
+	return []tool.Tool{bashTool{cfg: cfg}, todoWrite{}}
+}
 
 // resolvePath maps a model-supplied path onto the workspace: it is joined
 // with workdir, cleaned and resolved through symlinks; anything escaping
@@ -130,30 +144,56 @@ func FormatRead(data []byte, path string, offset, limit int) tool.Result {
 	if IsBinary(data) {
 		return errf("%s is a binary file", path)
 	}
+	offset, limit = ReadWindow(offset, limit)
+	lines := strings.Split(string(data), "\n")
+	if offset > len(lines) {
+		return FormatLines(offset, nil, len(lines))
+	}
+	return FormatLines(offset, lines[offset-1:min(len(lines), offset+limit-1)], len(lines))
+}
+
+// ReadWindow normalizes read_file's offset (1-based, default 1) and limit
+// (default and maximum 2000 lines).
+func ReadWindow(offset, limit int) (int, int) {
 	if offset <= 0 {
 		offset = 1
 	}
 	if limit <= 0 || limit > readDefaultLimit {
 		limit = readDefaultLimit
 	}
-	lines := strings.Split(string(data), "\n")
-	if offset > len(lines) {
-		return errf("offset %d beyond end of file (%d lines)", offset, len(lines))
+	return offset, limit
+}
+
+// ReadsAsText reports whether a file whose first bytes are head (at least
+// 8 KiB, or the whole file) gets FormatRead's text rendering — not an
+// image, PDF, audio/video or binary file.
+func ReadsAsText(path string, head []byte) bool {
+	if detectImageMediaType(path, head) != "" || strings.HasPrefix(string(head), "%PDF-") || IsBinary(head) {
+		return false
 	}
-	end := offset + limit - 1
-	if end > len(lines) {
-		end = len(lines)
+	_, mt := detectAV(head)
+	return mt == ""
+}
+
+// LineMax is the longest line read_file shows (longer ones are clipped).
+const LineMax = lineMax
+
+// FormatLines renders a window of a text file exactly like FormatRead:
+// lines are the file's lines from offset on (strings.Split on "\n"
+// semantics), total the file's line count.
+func FormatLines(offset int, lines []string, total int) tool.Result {
+	if offset > total {
+		return errf("offset %d beyond end of file (%d lines)", offset, total)
 	}
 	var buf bytes.Buffer
-	for i := offset; i <= end; i++ {
-		line := lines[i-1]
+	for i, line := range lines {
 		if len(line) > lineMax {
 			line = clip.Bytes(line, lineMax) + "... [truncated]"
 		}
-		fmt.Fprintf(&buf, "%6d\t%s\n", i, line)
+		fmt.Fprintf(&buf, "%6d\t%s\n", offset+i, line)
 	}
-	if end < len(lines) {
-		fmt.Fprintf(&buf, "... [%d more lines]\n", len(lines)-end)
+	if end := offset + len(lines) - 1; end < total {
+		fmt.Fprintf(&buf, "... [%d more lines]\n", total-end)
 	}
 	return text(buf.String())
 }

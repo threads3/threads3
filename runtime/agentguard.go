@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
-	"sync"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/policy"
@@ -20,18 +19,14 @@ import (
 )
 
 // toolGuard is the engine's tool pipeline as agentkit middleware (design
-// 23 R4): PreToolUse hooks, approval policy with input classes, ask_user,
-// PostToolUse hooks — the same decisions, wording and events as
-// proposeCallTx / executeOne. Denied calls are remembered in deniedCalls
-// so their tool_calls row records "denied".
+// 23 R4): PreToolUse hooks, approval policy with input classes, ask_user
+// (all decided by gate, shared with graph tool nodes), PostToolUse hooks.
+// Denied calls are marked with agentkit.DenyTool so their tool_calls row
+// records "denied".
 type toolGuard struct {
 	e   *Engine
 	def agent.Definition
 }
-
-// deniedCalls marks calls the guard refused (call id → true) until their
-// step is projected; a re-run decides again the same way.
-var deniedCalls sync.Map
 
 func (g toolGuard) Name() string { return "engine_tool_guard" }
 
@@ -52,8 +47,8 @@ func (g toolGuard) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 	return next(ctx, &cp)
 }
 
-func (g toolGuard) deny(id, text string) (tool.Result, error) {
-	deniedCalls.Store(id, true)
+func (g toolGuard) deny(ctx context.Context, text string) (tool.Result, error) {
+	agentkit.DenyTool(ctx)
 	return *errResult(text), nil
 }
 
@@ -73,7 +68,7 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		}
 		offered, _ := offeredChannel.Lookup(c.State)
 		if !slices.Contains(offered, c.Name) {
-			return g.deny(c.ID, notAvailable) // registered, but not this agent's
+			return g.deny(ctx, notAvailable) // registered, but not this agent's
 		}
 		// a tool host middleware added to this turn's request
 		cp := *c
@@ -84,7 +79,7 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 		return next(ctx, c) // unknown: the tool reports it
 	}
 	if offered, ok := offeredChannel.Lookup(c.State); ok && !slices.Contains(offered, c.Name) && !g.granted(c.Name) {
-		return g.deny(c.ID, notAvailable)
+		return g.deny(ctx, notAvailable)
 	}
 	ar, _ := kernel.ContextAs[agentRun](ctx)
 	// a call the engine already holds (proposed before the loop moved
@@ -98,7 +93,7 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 			approved.Input = rec.Input
 			return g.post(ctx, ar, c, &approved, next)
 		case store.CallDenied:
-			deniedCalls.Store(c.ID, true)
+			agentkit.DenyTool(ctx)
 			fallthrough
 		case store.CallSucceeded, store.CallFailed:
 			if rec.Result != nil {
@@ -117,45 +112,21 @@ func (g toolGuard) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next 
 	if p := fileMutationPath(c.Name, c.Input); p != "" && hk.Decision != hooks.DecDeny && earlierMutation(c.State, c.ID, p) {
 		hk = hooks.PreOutcome{Decision: hooks.DecDeny, Reason: fmt.Sprintf("parallel file mutations to the same path (%s) in one turn are not allowed; wait for the first edit to complete, then make the next change", p)}
 	}
-	class := ""
-	if spec.Classify != nil {
-		class = spec.Classify(c.Input)
-	}
-	sandboxed := g.def.Sandbox != "" && g.def.Sandbox != sandbox.ModeNone
-	dec := policy.Evaluate(g.def.Policy, spec, c.Input, policy.Env{Sandboxed: sandboxed})
-	reason := ""
-	switch {
-	case dec == policy.DecisionDeny:
-		return g.deny(c.ID, denyMessageFor(g.def.Policy.Mode, class))
-	case hk.Decision == hooks.DecDeny:
-		return g.deny(c.ID, "tool call blocked by hook: "+strings.TrimRight(truncStr(hk.Reason, 1024), ".")+
-			". Do not retry it or work around the block; ask the user how to proceed.")
-	case hk.Decision == hooks.DecAsk:
-		dec = policy.DecisionAsk
-		if class == "" {
-			reason = "hook: " + truncStr(hk.Reason, 256)
-		}
-	}
-	if c.Name == askUserName {
-		if askAnswered(c.Input) {
-			return g.deny(c.ID, "do not fill \"answer\" yourself — ask the question and wait for the user's answer")
-		}
-		dec, class = policy.DecisionAsk, "question"
-	}
-	if reason == "" {
-		reason = classReason(class)
+	v := gate(g.def, spec, c.Name, c.Input, hk)
+	if v.Decision == policy.DecisionDeny {
+		return g.deny(ctx, v.Deny)
 	}
 	call := c
-	if dec == policy.DecisionAsk {
+	if v.Decision == policy.DecisionAsk {
 		d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "guard:"+c.ID, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
-			Description: reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Edit, agentkit.Reject}})
+			Description: v.Reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Edit, agentkit.Reject}})
 		if err != nil {
 			return tool.Result{}, err
 		}
 		switch d.Type {
 		case agentkit.Reject:
 			// the engine stored the full denial text on the call
-			deniedCalls.Store(c.ID, true)
+			agentkit.DenyTool(ctx)
 			return tool.TextResult(d.Message, true), nil
 		case agentkit.Edit:
 			edited := *c
@@ -221,17 +192,8 @@ func (g toolGuard) post(ctx context.Context, ar agentRun, c, call *agentkit.Tool
 		return res, err
 	}
 	po := hr.Post(ctx, c.Name, call.Input, ar.runID, ar.taskID, g.e.cfg.Workdir, textOfResult(res), res.IsError)
-	if po.Text != nil {
-		res.Content = []schema.Block{{Type: schema.BlockText, Text: *po.Text}}
-	}
-	if po.Append != "" {
-		res.Content = append(append([]schema.Block(nil), res.Content...), schema.Block{Type: schema.BlockText, Text: po.Append})
-	}
-	if po.IsError {
-		res.IsError = true
-	}
 	g.traces(ctx, ar, c.ID, po.Traces)
-	return res, nil
+	return prebuilt.ApplyPost(res, po), nil
 }
 
 // earlierMutation reports whether a tool_use before callID in its reply
@@ -264,4 +226,19 @@ func (g toolGuard) traces(ctx context.Context, ar agentRun, callID string, trs [
 		}
 		g.e.emitEvent(ctx, ar.scope, ar.taskID, ar.runID, typ, eventData(tr))
 	}
+}
+
+// gate decides one call of def: prebuilt.Gate (policy with input classes,
+// then PreToolUse hooks) plus ask_user, which always waits for a person
+// (any mode) unless denied and never accepts a model-filled answer.
+func gate(def agent.Definition, spec tool.Spec, name string, input json.RawMessage, pre hooks.PreOutcome) prebuilt.Verdict {
+	sandboxed := def.Sandbox != "" && def.Sandbox != sandbox.ModeNone
+	v := prebuilt.Gate(&prebuilt.PolicyConfig{Policy: def.Policy, Env: policy.Env{Sandboxed: sandboxed}}, spec, input, pre)
+	if name != askUserName || v.Decision == policy.DecisionDeny {
+		return v
+	}
+	if askAnswered(input) {
+		return prebuilt.Verdict{Decision: policy.DecisionDeny, Deny: "do not fill \"answer\" yourself — ask the question and wait for the user's answer"}
+	}
+	return prebuilt.Verdict{Decision: policy.DecisionAsk, Class: "question", Reason: prebuilt.ClassReason("question")}
 }

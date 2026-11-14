@@ -86,12 +86,14 @@ func (e *Engine) wrapUpTurn(ctx context.Context, scope, runID string, version in
 				RunID: runID, Seq: seq, Message: *reply}); err != nil {
 				return err
 			}
-			e.appendEventTx(tx, &schema.Event{
+			if err := e.appendEventTx(tx, &schema.Event{
 				Scope: scope, TaskID: cur.TaskID, RunID: runID,
 				Type: schema.EventMessageCompleted,
 				Data: eventData(messageData{MessageID: reply.ID, Seq: seq,
 					StopReason: reply.StopReason}),
-			})
+			}); err != nil {
+				return err
+			}
 			cur.Usage.Add(reply.Usage)
 			cur.Turn++
 		}
@@ -129,7 +131,7 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 	}
 	history := flattenToolHistory(active)
 	instr := schema.Block{Type: schema.BlockText,
-		Text: strings.Replace(wrapUpInstruction, "%s", reason, 1)}
+		Text: strings.Replace(prompt(e.cfg.Prompts.WrapUp, wrapUpInstruction), "%s", reason, 1)}
 	if n := len(history); n > 0 && history[n-1].Role == schema.RoleUser {
 		history[n-1].Content = append(history[n-1].Content, instr)
 	} else {
@@ -160,7 +162,7 @@ func (e *Engine) wrapUpCall(ctx context.Context, run store.RunRecord, msgs []sto
 	// reply falls back to the runtime-built summary
 	call := e.agentWrapModel(run, m, func(ctx context.Context, r *model.Request) (*schema.Message, error) {
 		var msg *schema.Message
-		err := model.Retry(ctx, e.retryCfg, func(ctx context.Context) error {
+		err := model.Retry(ctx, e.cfg.Retry, func(ctx context.Context) error {
 			st, err := m.Stream(ctx, r)
 			if err != nil {
 				return err

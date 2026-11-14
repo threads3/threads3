@@ -10,6 +10,7 @@ import (
 	"github.com/threads3/framework/agentkit/mwtest"
 	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
 )
 
@@ -33,6 +34,19 @@ func TestPIIMasksRequestAndReply(t *testing.T) {
 	b, _ := agentkit.New(blocked, agentkit.WithMiddleware(prebuilt.PII(prebuilt.PIIConfig{Strategy: "block", BlockMessage: "nope"})))
 	if got, err := b.Run(ctx, "mail me at a@b.example"); err != nil || got != "nope" || len(blocked.Requests()) != 0 {
 		t.Fatalf("block: %q %v calls=%d", got, err, len(blocked.Requests()))
+	}
+}
+
+// A custom pattern named like a built-in replaces it (another country's
+// phone numbers instead of mainland mobiles).
+func TestPIICustomReplacesBuiltin(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("ok")}})
+	a, _ := agentkit.New(m, agentkit.WithMiddleware(prebuilt.PII(prebuilt.PIIConfig{Custom: map[string]string{"phone": `\+1 \d{3}-\d{3}-\d{4}`}})))
+	if _, err := a.Invoke(ctx, "", agentkit.Prompt("call +1 415-555-0100 or 13812345678")); err != nil {
+		t.Fatal(err)
+	}
+	if sent := reqText(m.Requests()[0]); strings.Contains(sent, "415-555-0100") || !strings.Contains(sent, "13812345678") {
+		t.Fatalf("request: %s", sent)
 	}
 }
 
@@ -143,5 +157,57 @@ func TestRubricPerInvocationPersists(t *testing.T) {
 	}
 	if n := len(grader.Requests()); n != 2 || !strings.Contains(grader.Requests()[1].Messages[0].Content[0].Text, "cites sources") {
 		t.Fatalf("grader calls %d", n)
+	}
+}
+
+// How grading ended is kept in RubricVerdict: satisfied, the revision cap,
+// a grader that cannot answer (reply kept), a task the grader calls
+// impossible; a grader agent can judge instead of a model.
+func TestRubricVerdicts(t *testing.T) {
+	verdict := func(t *testing.T, cfg prebuilt.RubricConfig, replies ...string) (prebuilt.RubricOutcome, string, error) {
+		t.Helper()
+		var steps []fake.Step
+		for _, r := range replies {
+			steps = append(steps, text(r))
+		}
+		cfg.Criteria = []string{"has title"}
+		a, _ := agentkit.New(fake.New(fake.Config{Steps: steps}), agentkit.WithMiddleware(prebuilt.Rubric(cfg)))
+		res, err := a.Invoke(ctx, "", agentkit.Prompt("write"))
+		if err != nil {
+			return prebuilt.RubricOutcome{}, "", err
+		}
+		v, _ := prebuilt.RubricVerdict.Lookup(res.State)
+		return v, res.Text(), nil
+	}
+	needs := `{"result":"needs_revision","criteria":[{"name":"has title","passed":false,"gap":"add a title"}]}`
+	grader := func(answers ...string) model.Model {
+		var steps []fake.Step
+		for _, a := range answers {
+			steps = append(steps, text(a))
+		}
+		return fake.New(fake.Config{Steps: steps})
+	}
+	if v, _, err := verdict(t, prebuilt.RubricConfig{Grader: grader(`{"result":"satisfied","criteria":[{"name":"has title","passed":true}]}`)}, "# T"); err != nil || v.Status != prebuilt.RubricSatisfied || v.Iterations != 1 {
+		t.Fatalf("satisfied: %+v %v", v, err)
+	}
+	if v, got, _ := verdict(t, prebuilt.RubricConfig{Grader: grader(needs), MaxIterations: 1}, "a", "b"); v.Status != prebuilt.RubricMaxIterations || got != "b" {
+		t.Fatalf("cap: %+v %q", v, got)
+	}
+	if v, got, err := verdict(t, prebuilt.RubricConfig{Grader: grader("no json here")}, "kept"); err != nil || v.Status != prebuilt.RubricGraderError || got != "kept" {
+		t.Fatalf("grader error: %+v %q %v", v, got, err)
+	}
+	if _, _, err := verdict(t, prebuilt.RubricConfig{Grader: grader("no json here"), StrictGrader: true}, "x"); err == nil {
+		t.Fatal("strict grader accepted a broken verdict")
+	}
+	if v, got, _ := verdict(t, prebuilt.RubricConfig{Grader: grader(`{"result":"failed","explanation":"no data"}`)}, "x", "y"); v.Status != prebuilt.RubricFailed || got != "x" {
+		t.Fatalf("failed: %+v %q", v, got)
+	}
+	var sawPrompt string
+	agentGrader := func(_ context.Context, system, prompt string) (string, error) {
+		sawPrompt = prompt
+		return `{"result":"satisfied","criteria":[{"name":"has title","passed":true}]}`, nil
+	}
+	if v, _, _ := verdict(t, prebuilt.RubricConfig{GraderAgent: agentGrader}, "# T"); v.Status != prebuilt.RubricSatisfied || !strings.Contains(sawPrompt, "<rubric>") {
+		t.Fatalf("grader agent: %+v", v)
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/threads3/framework/integrations/model/anthropic"
+	"github.com/threads3/framework/integrations/model/gemini"
 	"github.com/threads3/framework/integrations/model/openai"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -16,8 +18,9 @@ import (
 
 // Spec is the resolved provider/model endpoint selection.
 type Spec struct {
-	// Kind is "anthropic" or "openai" (the wire protocol); a custom
-	// --provider name uses the openai protocol with ProviderName set.
+	// Kind is "anthropic", "openai" or "gemini" (the wire protocol); a
+	// custom --provider name uses the openai protocol with ProviderName
+	// set (ollama is such a preset, on its local OpenAI endpoint).
 	Kind         string
 	ProviderName string
 	Model        string
@@ -27,6 +30,38 @@ type Spec struct {
 	OpenAIAPI string
 	// Headers are extra request headers (openrouter preset).
 	Headers map[string]string
+
+	built model.Model // a registered provider's model (Register)
+}
+
+// Factory builds a model of a registered provider; getenv reads its keys.
+type Factory func(getenv func(string) string, modelName string) (model.Model, error)
+
+var (
+	regMu     sync.RWMutex
+	factories = map[string]Factory{}
+)
+
+// Register adds a provider name ("bedrock", "azure", ...) to Resolve,
+// Parse and Open ("bedrock:anthropic.claude-…"); nil f removes it. It
+// wins over the built-in presets and the OpenAI-compatible fallback.
+func Register(name string, f Factory) {
+	regMu.Lock()
+	defer regMu.Unlock()
+	if f == nil {
+		delete(factories, strings.ToLower(name))
+		return
+	}
+	factories[strings.ToLower(name)] = f
+}
+
+func factory(name string) Factory {
+	if name == "" {
+		return nil
+	}
+	regMu.RLock()
+	defer regMu.RUnlock()
+	return factories[strings.ToLower(name)]
 }
 
 // defaultModels per protocol / preset.
@@ -34,12 +69,16 @@ var defaultModels = map[string]string{
 	"anthropic":  "claude-sonnet-4-5",
 	"openai":     "gpt-5",
 	"openrouter": "nvidia/nemotron-3-ultra-550b-a55b:free",
+	"gemini":     "gemini-2.5-flash",
+	"ollama":     "qwen3",
 }
 
 // Resolve picks the provider: --provider / THREADS3_PROVIDER, else
 // anthropic when ANTHROPIC_API_KEY is set, else openai when
-// OPENAI_API_KEY is set. Unknown provider names fall back to the
-// OpenAI-compatible protocol (for deepseek etc.).
+// OPENAI_API_KEY is set, else gemini when GEMINI_API_KEY (or
+// GOOGLE_API_KEY) is set. Unknown provider names fall back to the
+// OpenAI-compatible protocol (for deepseek etc.); "ollama" is the local
+// Ollama server (OLLAMA_HOST, default http://localhost:11434; no key).
 func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI string) (Spec, error) {
 	var spec Spec
 	switch {
@@ -51,11 +90,23 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 		provider = "anthropic"
 	case getenv("OPENAI_API_KEY") != "":
 		provider = "openai"
+	case getenv("GEMINI_API_KEY") != "" || getenv("GOOGLE_API_KEY") != "":
+		provider = "gemini"
 	default:
 		return spec, schema.Errorf(schema.CodeInvalidInput,
-			"no provider: set ANTHROPIC_API_KEY or OPENAI_API_KEY, or use --provider")
+			"no provider: set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY, or use --provider")
 	}
 
+	if f := factory(provider); f != nil {
+		if modelName == "" {
+			modelName = getenv("THREADS3_MODEL")
+		}
+		m, err := f(getenv, modelName)
+		if err != nil {
+			return spec, err
+		}
+		return Spec{Kind: "registered", ProviderName: provider, Model: modelName, built: m}, nil
+	}
 	switch provider {
 	case "anthropic", "claude":
 		spec.Kind = "anthropic"
@@ -68,6 +119,28 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 		spec.Kind = "openai"
 		spec.ProviderName = "openai"
 		spec.APIKey = getenv("OPENAI_API_KEY")
+	case "gemini", "google":
+		spec.Kind = "gemini"
+		spec.ProviderName = "gemini"
+		spec.APIKey = getenv("GEMINI_API_KEY")
+		if spec.APIKey == "" {
+			spec.APIKey = getenv("GOOGLE_API_KEY")
+		}
+		if spec.APIKey == "" {
+			return spec, schema.Errorf(schema.CodeInvalidInput, "GEMINI_API_KEY not set")
+		}
+	case "ollama":
+		spec.Kind = "openai"
+		spec.ProviderName = "ollama"
+		spec.APIKey = "ollama" // the local server takes any key
+		host := strings.TrimSuffix(getenv("OLLAMA_HOST"), "/")
+		switch {
+		case host == "":
+			host = "http://localhost:11434"
+		case !strings.Contains(host, "://"):
+			host = "http://" + host
+		}
+		spec.BaseURL = host + "/v1"
 	case "openrouter":
 		spec.Kind = "openai"
 		spec.ProviderName = "openrouter"
@@ -86,7 +159,12 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 	default: // OpenAI-compatible service, e.g. --provider deepseek
 		spec.Kind = "openai"
 		spec.ProviderName = provider
-		spec.APIKey = getenv("OPENAI_API_KEY")
+		// its own <NAME>_API_KEY / <NAME>_BASE_URL first, then OpenAI's
+		env := envName(provider)
+		if spec.APIKey = getenv(env + "_API_KEY"); spec.APIKey == "" {
+			spec.APIKey = getenv("OPENAI_API_KEY")
+		}
+		spec.BaseURL = getenv(env + "_BASE_URL")
 	}
 	if spec.Kind == "openai" && spec.APIKey == "" {
 		return spec, schema.Errorf(schema.CodeInvalidInput, "OPENAI_API_KEY not set")
@@ -102,7 +180,12 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 	if spec.Model == "" {
 		spec.Model = defaultModels[spec.Kind]
 	}
-	spec.BaseURL = baseURL
+	if baseURL != "" {
+		spec.BaseURL = baseURL
+	}
+	if spec.BaseURL == "" && spec.Kind == "gemini" {
+		spec.BaseURL = getenv("GEMINI_BASE_URL")
+	}
 	if spec.BaseURL == "" && spec.Kind == "openai" {
 		spec.BaseURL = getenv("OPENAI_BASE_URL")
 	}
@@ -138,12 +221,30 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 	return spec, nil
 }
 
+// envName is a provider name as an environment variable prefix.
+func envName(provider string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
+		}
+		return '_'
+	}, provider)
+}
+
 // Build constructs the streaming client for the resolved provider.
 func Build(spec Spec) model.Model {
+	if spec.built != nil {
+		return spec.built
+	}
 	switch spec.Kind {
 	case "anthropic":
 		return anthropic.New(anthropic.Config{
 			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model})
+	case "gemini":
+		return gemini.New(gemini.Config{APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model})
 	default:
 		return openai.New(openai.Config{
 			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model,
@@ -162,8 +263,9 @@ func Build(spec Spec) model.Model {
 }
 
 // Parse resolves "provider:model" ("anthropic:claude-sonnet-4-5",
-// "openai:gpt-5", "openrouter:vendor/model", "deepseek:deepseek-chat" via
-// the OpenAI-compatible protocol), "provider" alone (its default model) or
+// "openai:gpt-5", "gemini:gemini-2.5-pro", "ollama:llama3.2",
+// "openrouter:vendor/model", "deepseek:deepseek-chat" via the
+// OpenAI-compatible protocol), "provider" alone (its default model) or
 // "" (the provider picked from the environment). Keys come from env vars.
 func Parse(s string) (Spec, error) {
 	name, modelName, _ := strings.Cut(strings.TrimSpace(s), ":")

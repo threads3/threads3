@@ -140,3 +140,16 @@ func TestStripHTMLCommentsAndWrapGuidelines(t *testing.T) {
 		t.Fatalf("missing guidelines in wrapped output: %q", wrapped)
 	}
 }
+
+func TestLoadWithNamesAndCaps(t *testing.T) {
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("agents"), 0o644)
+	os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte("claude rules that are long"), 0o644)
+	fs, err := LoadWith(ws, "", Options{Names: []string{"AGENTS.md", "CLAUDE.md"}, FileLimit: 6})
+	if err != nil || len(fs) != 2 || fs[0].Content != "agents" || fs[1].Content != "claude"+truncationNote {
+		t.Fatalf("%+v %v", fs, err)
+	}
+	if fs, _ := Load(ws, ""); len(fs) != 1 {
+		t.Fatalf("default names: %+v", fs)
+	}
+}

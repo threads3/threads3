@@ -44,7 +44,7 @@ type resourceContents struct {
 // text (or a placeholder), structuredContent → a JSON text block.
 // isError is propagated; resultType input_required maps to an error
 // since client-side elicitation is not implemented.
-func mapCallResult(server, name string, raw json.RawMessage) (tool.Result, error) {
+func mapCallResult(server string, raw json.RawMessage) (tool.Result, error) {
 	var r callToolResult
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return tool.Result{}, fmt.Errorf("mcp %s: malformed tools/call result: %w", server, err)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/backend"
 	"github.com/threads3/framework/internal/clip"
 	"github.com/threads3/framework/internal/tokens"
 	"github.com/threads3/framework/kernel"
@@ -49,7 +50,8 @@ const (
 // Permission is one filesystem permission rule (Deep Agents'
 // permissions): the first rule whose operations and paths (globs, "**"
 // spans directories) match decides; without a match the operation is
-// allowed. Rules apply to the file tools, not to execute.
+// allowed. Rules apply to the file tools; on a sandboxed LocalShellBackend
+// the literal-path Deny/Ask rules also confine execute (ShellRules).
 type Permission struct {
 	Operations []Operation
 	Paths      []string
@@ -111,6 +113,59 @@ func decide(rules []Permission, op Operation, p string) (ok, ask bool) {
 	return true, false
 }
 
+// ShellRules compiles permission rules into OS-sandbox denials for the
+// execute tool's shell, so a denied path is closed to `cat` as it is to
+// read_file. Deny and Ask rules (a shell cannot ask) whose paths are a
+// literal directory or file, optionally ending in "/**", become
+// DenyRead / DenyWrite; Allow rules for reading that precede them and lie
+// inside become AllowRead exceptions. Patterns with wildcards elsewhere
+// ("/**/*.pem") cannot be expressed as sandbox paths and are left to the
+// file tools (skipped lists them). The sandbox can be stricter than the
+// file tools (an allowed write inside a denied directory), never looser.
+func ShellRules(rules []Permission) (r backend.ShellRules, skipped []string) {
+	var allowRead []string
+	for _, rule := range rules {
+		for _, pat := range rule.Paths {
+			p, ok := literalPrefix(pat)
+			if !ok {
+				if rule.Deny || rule.Ask {
+					skipped = append(skipped, pat)
+				}
+				continue
+			}
+			read, write := slices.Contains(rule.Operations, OpRead), slices.Contains(rule.Operations, OpWrite)
+			if !rule.Deny && !rule.Ask {
+				if read {
+					allowRead = append(allowRead, p)
+				}
+				continue
+			}
+			if read {
+				r.DenyRead = append(r.DenyRead, p)
+				for _, a := range allowRead {
+					if a != p && under(a, p) {
+						r.AllowRead = append(r.AllowRead, a)
+					}
+				}
+			}
+			if write {
+				r.DenyWrite = append(r.DenyWrite, p)
+			}
+		}
+	}
+	return r, skipped
+}
+
+// literalPrefix is the path a pattern covers when it is a literal path,
+// optionally ending in "/**" (the path and everything below it).
+func literalPrefix(pat string) (string, bool) {
+	p := strings.TrimSuffix(cleanPath(pat), "/**")
+	if p == "" || p == "/" || strings.ContainsAny(p, "*?[{") {
+		return "", false
+	}
+	return p, true
+}
+
 // FilesystemConfig configures Filesystem.
 type FilesystemConfig struct {
 	// Backend keeps the files (nil = StateBackend).
@@ -125,6 +180,15 @@ type FilesystemConfig struct {
 	// estimated like the summarizer does; < 0 = never) are written to /large_tool_results/ and
 	// replaced by the path and a preview of the first lines.
 	OffloadTokens int
+	// OffloadBinary keeps media out of the message history (Deep Agents'
+	// offload_binary_content): images, PDFs, audio and video that tools
+	// return or users send are written to BlobRoot/<sha256> (default
+	// /blobs) in the backend, the history keeps a reference, and the
+	// media are read back for each model call. No effect when BlobRoot
+	// routes to StateBackend (state is the history); not for engine runs,
+	// which offload to their own blob store.
+	OffloadBinary bool
+	BlobRoot      string
 	// Dialect names the tools and their arguments: DialectDeepAgents
 	// (default: ls, file_path, execute) or DialectCoding (the engine's
 	// coding tools: list_dir, path, bash) — one implementation either way.
@@ -153,6 +217,7 @@ var codingDialect = map[string]struct {
 type filesystem struct {
 	cfg   FilesystemConfig
 	tools []tool.Tool
+	blobs *blobs // OffloadBinary (nil = off)
 }
 
 // Filesystem gives the agent file tools over a backend, governed by
@@ -166,7 +231,13 @@ func Filesystem(cfg FilesystemConfig) agentkit.Middleware {
 	if cfg.OffloadTokens == 0 {
 		cfg.OffloadTokens = 20000
 	}
-	f := &filesystem{cfg: cfg}
+	// the rules also confine the shell, where the backend's sandbox can
+	if sr, ok := cfg.Backend.(backend.ShellRestrictor); ok {
+		if r, _ := ShellRules(cfg.Permissions); len(r.DenyRead)+len(r.DenyWrite) > 0 {
+			cfg.Backend = sr.RestrictShell(r)
+		}
+	}
+	f := &filesystem{cfg: cfg, blobs: newBlobs(cfg)}
 	want := func(name string) bool {
 		return name == ToolReadFile || cfg.Tools == nil || slices.Contains(cfg.Tools, name)
 	}
@@ -191,7 +262,7 @@ func (*filesystem) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{F
 func (f *filesystem) has(name string) bool {
 	return slices.ContainsFunc(f.tools, func(t tool.Tool) bool { return t.Spec().Name == name })
 }
-func (f *filesystem) can(op Operation, p string) bool { return allowed(f.cfg.Permissions, op, p) }
+func (f *filesystem) mayRead(p string) bool { return allowed(f.cfg.Permissions, OpRead, p) }
 
 // gate checks op on p, pausing for approval when an Ask rule matches
 // (approve proceeds, reject answers with the reviewer's message).
@@ -302,7 +373,7 @@ func (f *filesystem) all() []tool.Tool {
 				}
 				var out strings.Builder
 				for _, e := range entries {
-					if !f.can(OpRead, e.Path) {
+					if !f.mayRead(e.Path) {
 						continue
 					}
 					if f.coding() { // the engine's list_dir: names, dirs first, files with sizes
@@ -317,7 +388,7 @@ func (f *filesystem) all() []tool.Tool {
 				if f.coding() {
 					var dirs, files []string
 					for _, e := range entries {
-						if !f.can(OpRead, e.Path) {
+						if !f.mayRead(e.Path) {
 							continue
 						}
 						if e.IsDir {
@@ -340,6 +411,20 @@ func (f *filesystem) all() []tool.Tool {
 				p := f.path(c, in.FilePath)
 				if r, ok, err := f.gate(ctx, OpRead, p); !ok {
 					return r, err
+				}
+				if lr, ok := b.(LineReader); ok {
+					// a window read where the file is (text files only;
+					// media and binary files are read whole below)
+					off, lim := coding.ReadWindow(in.Offset, in.Limit)
+					w, err := lr.ReadLines(ctx, p, off, lim)
+					switch {
+					case errors.Is(err, fs.ErrNotExist):
+						return errResult("%s does not exist", p), nil
+					case err == nil && coding.ReadsAsText(p, w.Head):
+						return coding.FormatLines(off, w.Lines, w.Total), nil
+					case err != nil && !errors.Is(err, ErrUnsupported):
+						return errResult("read %s: %v", p, err), nil
+					}
 				}
 				data, err := b.Read(ctx, p)
 				if errors.Is(err, fs.ErrNotExist) {
@@ -438,12 +523,19 @@ func (f *filesystem) all() []tool.Tool {
 				return grepResult(matches, mode), nil
 			}),
 		tool.Typed(tool.Spec{Name: ToolExecute, Version: "1", Effect: tool.EffectExec, Description: "Run a shell command in the sandbox; returns combined output and exit code."},
-			func(ctx context.Context, _ tool.Call, in execIn) (tool.Result, error) {
+			func(ctx context.Context, c tool.Call, in execIn) (tool.Result, error) {
 				x, ok := b.(Executor)
 				if !ok {
 					return errResult("this backend cannot run commands"), nil
 				}
-				res, err := x.Execute(ctx, in.Command, time.Duration(in.TimeoutSeconds)*time.Second)
+				var live func([]byte)
+				if c.Emit != nil {
+					// tool.output events, like the engine's bash
+					out := coding.NewOutputStream(c.CallID, c.Emit)
+					defer out.Close()
+					live = func(p []byte) { _, _ = out.Write(p) }
+				}
+				res, err := backend.ExecuteStream(ctx, x, in.Command, time.Duration(in.TimeoutSeconds)*time.Second, live)
 				if err != nil {
 					return errResult("execute: %v", err), nil
 				}
@@ -458,7 +550,7 @@ func (f *filesystem) readable(ctx context.Context, dir string) ([]FileInfo, erro
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(files, func(fi FileInfo) bool { return !f.can(OpRead, fi.Path) }), nil
+	return slices.DeleteFunc(files, func(fi FileInfo) bool { return !f.mayRead(fi.Path) }), nil
 }
 
 // searchable is readable without the IgnoredDirs below dir.
@@ -484,7 +576,7 @@ func (f *filesystem) grep(ctx context.Context, re *regexp.Regexp, dir, glob stri
 		ms, err := g.Grep(ctx, GrepQuery{Pattern: re.String(), Dir: dir, Glob: glob, Max: maxGrepMatches * 4})
 		if err == nil {
 			return slices.DeleteFunc(ms, func(m GrepMatch) bool {
-				return !f.can(OpRead, m.Path) || ignored(m.Path, dir) || !globOK(m.Path)
+				return !f.mayRead(m.Path) || ignored(m.Path, dir) || !globOK(m.Path)
 			}), nil
 		}
 		if !errors.Is(err, ErrUnsupported) {
@@ -610,6 +702,9 @@ func (f *filesystem) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, nex
 		return errResult("%s is also changed by call %s of this turn; change it again after that call's result", p, other), nil
 	}
 	res, err := next(ctx, c)
+	if err == nil {
+		res = f.offloadResult(ctx, res)
+	}
 	if err != nil || f.cfg.OffloadTokens < 0 || c.Name == ToolReadFile {
 		return res, err
 	}

@@ -1,6 +1,12 @@
 package provider
 
-import "testing"
+import (
+	"errors"
+	"testing"
+
+	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/framework/model"
+)
 
 func envWith(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
@@ -36,6 +42,12 @@ func TestResolveProvider(t *testing.T) {
 			"", "", true},
 		{"compat provider", map[string]string{"OPENAI_API_KEY": "o"},
 			"deepseek", "", "", "openai", "gpt-5", false},
+		{"gemini by key", map[string]string{"GEMINI_API_KEY": "g"}, "", "", "",
+			"gemini", "gemini-2.5-flash", false},
+		{"google key", map[string]string{"GOOGLE_API_KEY": "g"}, "google", "gemini-2.5-pro", "",
+			"gemini", "gemini-2.5-pro", false},
+		{"gemini missing key", map[string]string{}, "gemini", "", "", "", "", true},
+		{"ollama needs no key", map[string]string{}, "ollama", "", "", "openai", "qwen3", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -146,5 +158,49 @@ func TestResolveOpenRouter(t *testing.T) {
 	// Missing both keys → error.
 	if _, err = Resolve(envWith(map[string]string{}), "openrouter", "", "", ""); err == nil {
 		t.Fatal("want error without keys")
+	}
+}
+
+func TestPresetEndpoints(t *testing.T) {
+	spec, err := Resolve(envWith(map[string]string{"OLLAMA_HOST": "gpu-box:11434"}), "ollama", "llama3.2", "", "")
+	if err != nil || spec.BaseURL != "http://gpu-box:11434/v1" || spec.OpenAIAPI != "chat" || spec.APIKey == "" {
+		t.Fatalf("ollama %+v %v", spec, err)
+	}
+	if m := Build(spec); m.Info().Provider != "ollama" || m.Capabilities().StructuredOutput {
+		t.Fatalf("ollama model %+v", m.Info())
+	}
+	spec, err = Resolve(envWith(map[string]string{"GEMINI_API_KEY": "g"}), "gemini", "", "", "")
+	if err != nil || Build(spec).Info().Provider != "gemini" || !Build(spec).Capabilities().StructuredOutput {
+		t.Fatalf("gemini %+v %v", spec, err)
+	}
+}
+
+// An OpenAI-compatible name reads its own key and endpoint first.
+func TestCompatibleProviderOwnEnv(t *testing.T) {
+	spec, err := Resolve(envWith(map[string]string{"DEEPSEEK_API_KEY": "dk", "DEEPSEEK_BASE_URL": "https://api.deepseek.com/v1", "OPENAI_API_KEY": "ok"}), "deepseek", "deepseek-chat", "", "")
+	if err != nil || spec.APIKey != "dk" || spec.BaseURL != "https://api.deepseek.com/v1" || spec.OpenAIAPI != "chat" {
+		t.Fatalf("%+v %v", spec, err)
+	}
+	spec, err = Resolve(envWith(map[string]string{"OPENAI_API_KEY": "ok", "OPENAI_BASE_URL": "https://x/v1"}), "deepseek", "m", "", "")
+	if err != nil || spec.APIKey != "ok" || spec.BaseURL != "https://x/v1" {
+		t.Fatalf("fallback: %+v %v", spec, err)
+	}
+}
+
+// A registered provider resolves through its factory everywhere.
+func TestRegisteredProvider(t *testing.T) {
+	Register("acme", func(getenv func(string) string, m string) (model.Model, error) {
+		if getenv("ACME_KEY") == "" {
+			return nil, errors.New("ACME_KEY not set")
+		}
+		return fake.New(fake.Config{}), nil
+	})
+	defer Register("acme", nil)
+	if _, err := Resolve(envWith(nil), "acme", "x", "", ""); err == nil {
+		t.Fatal("factory error not reported")
+	}
+	spec, err := Resolve(envWith(map[string]string{"ACME_KEY": "k"}), "acme", "x", "", "")
+	if err != nil || spec.Kind != "registered" || Build(spec) == nil || spec.Describe() != "acme/x" {
+		t.Fatalf("%+v %v", spec, err)
 	}
 }

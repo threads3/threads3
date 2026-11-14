@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/threads3/framework/a2ui"
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
@@ -34,10 +37,98 @@ type Config struct {
 	// authenticated callers (ctx carries the caller's scope/principal):
 	// the public card plus what only they may see; false = not configured.
 	ExtendedCard func(ctx context.Context, public AgentCard) (AgentCard, bool)
+	// A2UI configures the A2UI extension; nil = advertised when the agent
+	// offers render_ui, Basic Catalog.
+	A2UI *A2UIConfig
+}
+
+// A2UIConfig sets how the server speaks the A2UI extension.
+type A2UIConfig struct {
+	// Tools name the tools whose calls render UI (a2ui.RenderedBy); empty
+	// = render_ui. The extension is advertised when the agent offers one.
+	Tools []string
+	// Enabled advertises the extension even when the agent offers none of
+	// Tools (UI from tool results, a2ui.Result).
+	Enabled bool
+	// Disabled turns the extension off.
+	Disabled bool
+	// CatalogIDs are the supported catalogs in the card (default: Basic).
+	CatalogIDs []string
+}
+
+func (c *A2UIConfig) tools() []string {
+	if c == nil || len(c.Tools) == 0 {
+		return []string{a2ui.ToolName}
+	}
+	return c.Tools
 }
 
 // Server serves the JSON-RPC binding and the agent card.
-type Server struct{ cfg Config }
+type Server struct {
+	cfg Config
+	// ui: runs whose latest message offered an A2UI renderer
+	// (a2uiRendererCapabilities for v1.0) — only they get A2UI parts. The
+	// offer is also kept on the stored input (metaA2UI), so other
+	// instances and restarts answer the same.
+	ui sync.Map
+}
+
+// metaA2UI is the ProviderMeta key on an A2A input's first block: whether
+// the message offered an A2UI renderer.
+const metaA2UI = "a2a.a2ui_renderer"
+
+// a2uiAgent reports whether the agent can render UI.
+func (s *Server) a2uiAgent() bool {
+	c := s.cfg.A2UI
+	if c != nil && c.Disabled {
+		return false
+	}
+	if c != nil && c.Enabled {
+		return true
+	}
+	for _, t := range c.tools() {
+		if slices.Contains(s.cfg.Agent.Tools, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// uiOffered reports whether the run's latest A2A input offered a renderer.
+func (s *Server) uiOffered(v runtime.RunView) bool {
+	if on, ok := s.ui.Load(v.Record.ID); ok {
+		return on.(bool)
+	}
+	for i := len(v.Messages) - 1; i >= 0; i-- {
+		if m := v.Messages[i].Message; m.Role == schema.RoleUser {
+			for _, b := range m.Content {
+				if raw, ok := b.ProviderMeta[metaA2UI]; ok {
+					return string(raw) == "true"
+				}
+			}
+		}
+	}
+	return false
+}
+
+// rendererOffers reports whether a message offers an A2UI v1.0 renderer
+// (message metadata first, then each DataPart's, as the extension reads).
+func rendererOffers(m Message) bool {
+	has := func(meta map[string]any) bool {
+		caps, _ := meta["a2uiRendererCapabilities"].(map[string]any)
+		_, ok := caps[a2ui.Version]
+		return ok
+	}
+	if has(m.Metadata) {
+		return true
+	}
+	for _, p := range m.Parts {
+		if len(p.Data) > 0 && has(p.Metadata) {
+			return true
+		}
+	}
+	return false
+}
 
 // New returns a Server.
 func New(cfg Config) *Server {
@@ -50,6 +141,19 @@ func New(cfg Config) *Server {
 	return &Server{cfg: cfg}
 }
 
+func (s *Server) capabilities() AgentCapabilities {
+	c := AgentCapabilities{Streaming: true, PushNotifications: s.cfg.Push != nil, ExtendedAgentCard: s.cfg.ExtendedCard != nil}
+	if s.a2uiAgent() {
+		cats := []string{a2ui.BasicCatalogID}
+		if s.cfg.A2UI != nil && len(s.cfg.A2UI.CatalogIDs) > 0 {
+			cats = s.cfg.A2UI.CatalogIDs
+		}
+		c.Extensions = append(c.Extensions, AgentExtension{URI: a2ui.ExtensionURI, Description: "Renders interactive UI with A2UI v1.0",
+			Params: map[string]any{"supportedCatalogIds": cats}})
+	}
+	return c
+}
+
 // Card returns the public agent card.
 func (s *Server) Card() AgentCard {
 	skills := s.cfg.Skills
@@ -59,7 +163,7 @@ func (s *Server) Card() AgentCard {
 	return AgentCard{
 		Name: s.cfg.Name, Description: s.cfg.Description, Version: s.cfg.Version,
 		SupportedInterfaces: []AgentInterface{{URL: s.cfg.URL, ProtocolBinding: "JSONRPC", ProtocolVersion: ProtocolVersion}},
-		Capabilities:        AgentCapabilities{Streaming: true, PushNotifications: s.cfg.Push != nil, ExtendedAgentCard: s.cfg.ExtendedCard != nil},
+		Capabilities:        s.capabilities(),
 		SecuritySchemes: map[string]map[string]any{
 			"bearer": {"httpAuthSecurityScheme": map[string]any{"scheme": "Bearer"}}},
 		SecurityRequirements: []map[string]any{{"schemes": map[string]any{"bearer": map[string]any{"list": []string{}}}}},
@@ -294,9 +398,17 @@ func textual(mt string) bool {
 // textual types (≤256 KiB UTF-8), as a <file> text block; url parts as a
 // reference the agent may fetch with its own (guarded) tools. Other files
 // are refused with ContentTypeNotSupported.
-func partsToBlocks(parts []Part) ([]schema.Block, *RPCError) {
+func partsToBlocks(parts []Part, meta map[string]any) ([]schema.Block, *RPCError) {
 	var out []schema.Block
 	for i, p := range parts {
+		if mt, _ := p.Metadata["mimeType"].(string); mt == a2ui.MIMEType && len(p.Data) > 0 {
+			blocks, e := a2uiEvents(i, p.Data, meta)
+			if e != nil {
+				return nil, e
+			}
+			out = append(out, blocks...)
+			continue
+		}
 		name := p.Filename
 		if name == "" {
 			name = fmt.Sprintf("file-%d", i+1)
@@ -397,9 +509,18 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 	if m.Role != RoleUser {
 		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: message.role must be %s", RoleUser)
 	}
-	content, e := partsToBlocks(m.Parts)
+	content, e := partsToBlocks(m.Parts, m.Metadata)
 	if e != nil {
 		return nil, e
+	}
+	offers := rendererOffers(m)
+	if len(content) > 0 && s.a2uiAgent() {
+		meta := map[string]json.RawMessage{}
+		for k, v := range content[0].ProviderMeta {
+			meta[k] = v
+		}
+		meta[metaA2UI] = json.RawMessage(strconv.FormatBool(offers))
+		content[0].ProviderMeta = meta
 	}
 	if pc := ensureCfg(p.Configuration).TaskPushNotificationConfig; pc != nil {
 		// checked before any work starts
@@ -458,6 +579,7 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 		}
 		runID = ref.RunID
 	}
+	s.ui.Store(runID, offers)
 	cfg := ensureCfg(p.Configuration)
 	if pc := cfg.TaskPushNotificationConfig; pc != nil {
 		c := *pc
@@ -524,7 +646,7 @@ func toTask(v runtime.RunView, historyLength *int) *Task {
 		for _, blk := range mr.Message.Content {
 			// only the user's and the agent's own text: engine-injected context
 			// (instructions, memories, knowledge) is not conversation
-			if blk.Type == schema.BlockText && !injectedContext(blk.Text) {
+			if blk.Type == schema.BlockText && !blk.IsInjectedContext() {
 				b.WriteString(blk.Text)
 			}
 		}
@@ -561,7 +683,60 @@ func (s *Server) task(ctx context.Context, id string, historyLength *int) (*Task
 		// Sub-agent runs are internal, not A2A tasks.
 		return nil, rpcErr(CodeTaskNotFound, "task %s not found", id)
 	}
-	return toTask(v, historyLength), nil
+	return s.toTask(v, historyLength), nil
+}
+
+// toTask adds the A2UI artifact for renderers that offered A2UI: the
+// messages the run's render_ui calls sent, as one DataPart.
+func (s *Server) toTask(v runtime.RunView, historyLength *int) *Task {
+	t := toTask(v, historyLength)
+	if !s.a2uiAgent() || !s.uiOffered(v) {
+		return t
+	}
+	msgs := make([]schema.Message, len(v.Messages))
+	for i, mr := range v.Messages {
+		msgs[i] = mr.Message
+	}
+	if ui := a2ui.RenderedBy(msgs, s.cfg.A2UI.tools()...); len(ui) > 0 {
+		data, _ := json.Marshal(ui)
+		t.Artifacts = append(t.Artifacts, Artifact{ArtifactID: "a2ui", Name: "ui",
+			Parts: []Part{{Data: data, Metadata: map[string]any{"mimeType": a2ui.MIMEType}}}})
+	}
+	return t
+}
+
+// a2uiEvents turns a renderer's A2UI DataPart (a list of renderer-to-agent
+// messages) into user text: actions in the shared action format (with the
+// surface's data model from a2uiRendererDataModel), errors as a note.
+func a2uiEvents(i int, data json.RawMessage, meta map[string]any) ([]schema.Block, *RPCError) {
+	var list []json.RawMessage
+	if json.Unmarshal(data, &list) != nil {
+		return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: A2UI data must be a list of messages", i)
+	}
+	models, _ := meta["a2uiRendererDataModel"].(map[string]any)
+	surfaces, _ := models["surfaces"].(map[string]any)
+	var out []schema.Block
+	for j, raw := range list {
+		if err := a2ui.ValidateEvent(raw); err != nil {
+			return nil, rpcErr(CodeInvalidParams, "Invalid parameters: part %d: A2UI message %d: %v", i, j, err)
+		}
+		var ev struct {
+			Action *a2ui.Action    `json:"action"`
+			Error  json.RawMessage `json:"error"`
+		}
+		_ = json.Unmarshal(raw, &ev)
+		switch {
+		case ev.Action != nil:
+			var dm json.RawMessage
+			if m, ok := surfaces[ev.Action.SurfaceID]; ok {
+				dm, _ = json.Marshal(m)
+			}
+			out = append(out, schema.Block{Type: schema.BlockText, Text: a2ui.ActionText(*ev.Action, dm)})
+		case len(ev.Error) > 0:
+			out = append(out, schema.Block{Type: schema.BlockText, Text: "[UI error] the renderer reported: " + string(ev.Error)})
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) cancel(ctx context.Context, id string) (*Task, *RPCError) {
@@ -651,7 +826,7 @@ func (s *Server) listTasks(ctx context.Context, raw json.RawMessage) (any, *RPCE
 		if err != nil {
 			continue
 		}
-		t := toTask(v, p.HistoryLength)
+		t := s.toTask(v, p.HistoryLength)
 		if !p.IncludeArtifacts {
 			t.Artifacts = nil
 		}
@@ -732,16 +907,4 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, id json.RawMessa
 			}
 		}
 	}
-}
-
-// injectedContext reports whether a user text block was injected by the
-// engine (project instructions, memories, knowledge) rather than written by
-// the caller.
-func injectedContext(text string) bool {
-	for _, p := range []string{"<project_instructions", "<memories", "<knowledge"} {
-		if strings.HasPrefix(text, p) {
-			return true
-		}
-	}
-	return false
 }

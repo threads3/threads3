@@ -89,24 +89,13 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 	if !ok {
 		return errors.New("runtime: agentkit step without its run")
 	}
-	for _, w := range c.Writes {
-		if w.Channel == compacted.Name() {
-			// the engine already wrote the folded context; the thread only
-			// caught up (a model step keeps its reply)
-			if c.Node == "model" && len(c.Messages) > 0 {
-				c.Messages = c.Messages[len(c.Messages)-1:]
-			} else {
-				c.Messages = nil
-			}
-			c.Replaced = false
-		}
-	}
+	foldCompacted(&c)
 	if e.cfg.EventSink != nil {
 		// events reach the sink after the step commits (afterStep)
 		buf := &[]schema.Event{}
 		e.sinkPend.Store(tx, buf)
 		defer e.sinkPend.Delete(tx)
-		stepSink.Store(ar.runID, buf)
+		e.stepEvents.put(ar.runID, buf)
 	}
 	cur, err := tx.Runs().Get(ctx, ar.scope, ar.runID)
 	if err != nil {
@@ -125,29 +114,8 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		return errCancelRequested
 	}
 	before := cur
-	for _, w := range c.Writes {
-		if w.Channel == outputNudged.Name() {
-			var name string
-			_ = json.Unmarshal(w.Value, &name)
-			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventOutputNudged,
-				Data: eventData(struct {
-					Tool string `json:"tool"`
-				}{name})})
-			if hk := e.cfg.testHooks; hk != nil && hk.afterOutputNudge != nil {
-				if err := hk.afterOutputNudge(); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		if w.Channel != mwState.Name() {
-			continue
-		}
-		var ws []StateWrite
-		if err := json.Unmarshal(w.Value, &ws); err != nil {
-			return err
-		}
-		e.appendStateTx(tx, ar.scope, ar.taskID, ar.runID, ws)
+	if err := e.projectWritesTx(ctx, tx, ar, c); err != nil {
+		return err
 	}
 	if c.Replaced {
 		// a middleware rewrote the history: the new context starts after it
@@ -155,33 +123,113 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		if err != nil {
 			return err
 		}
-		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventHistoryEdited,
-			Data: eventData(map[string]any{"replaced_from_seq": cur.ContextStartSeq, "context_start_seq": next, "node": c.Node})})
+		if err := e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventHistoryEdited,
+			Data: eventData(map[string]any{"replaced_from_seq": cur.ContextStartSeq, "context_start_seq": next, "node": c.Node})}); err != nil {
+			return err
+		}
 		cur.ContextStartSeq = next
 	}
-	for _, sid := range c.Steered {
+	if err := e.applySteeredTx(ctx, tx, ar, c.Steered); err != nil {
+		return err
+	}
+	replyModel, replySeq, err := e.projectMessagesTx(ctx, tx, ar, &c, cur)
+	if err != nil {
+		return err
+	}
+	if c.Node == "tools" && c.Call != nil && c.Result != nil {
+		if err := e.projectToolResultTx(ctx, tx, ar, &cur, c); err != nil {
+			return err
+		}
+	}
+	if ar.activity != nil {
+		e.accActive(&cur, ar.activity)
+	}
+	if c.Node == "model" {
+		if err := e.projectModelTurnTx(ctx, tx, ar, &cur, before, c, replyModel, replySeq); err != nil {
+			return err
+		}
+	}
+	cur.UpdatedAt = e.now()
+	return e.updateRunTx(ctx, tx, &cur, before)
+}
+
+// foldCompacted: the engine already wrote the folded context; the thread
+// only caught up (a model step keeps its reply).
+func foldCompacted(c *agentkit.Commit) {
+	for _, w := range c.Writes {
+		if w.Channel == compacted.Name() {
+			// the engine already wrote the folded context; the thread only
+			// caught up (a model step keeps its reply)
+			if c.Node == "model" && len(c.Messages) > 0 {
+				c.Messages = c.Messages[len(c.Messages)-1:]
+			} else {
+				c.Messages = nil
+			}
+			c.Replaced = false
+		}
+	}
+}
+
+// projectWritesTx records the step's output nudge and tool state writes.
+func (e *Engine) projectWritesTx(ctx context.Context, tx store.Tx, ar agentRun, c agentkit.Commit) error {
+	for _, w := range c.Writes {
+		switch w.Channel {
+		case outputNudged.Name():
+			var name string
+			_ = json.Unmarshal(w.Value, &name)
+			if err := e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventOutputNudged,
+				Data: eventData(struct {
+					Tool string `json:"tool"`
+				}{name})}); err != nil {
+				return err
+			}
+			if hk := e.cfg.testHooks; hk != nil && hk.afterOutputNudge != nil {
+				if err := hk.afterOutputNudge(); err != nil {
+					return err
+				}
+			}
+		case interpState.Name():
+			if err := e.saveInterpStateTx(ctx, tx, ar.scope, ar.taskID, w.Value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// applySteeredTx marks the steer inputs the step consumed as applied.
+func (e *Engine) applySteeredTx(ctx context.Context, tx store.Tx, ar agentRun, steered []string) error {
+	for _, sid := range steered {
 		inputID := strings.TrimPrefix(sid, steerMsgPrefix)
 		if _, err := tx.Inputs().UpdateStatus(ctx, ar.scope, inputID, []string{store.InputAccepted}, store.InputApplied); err != nil {
 			return err
 		}
-		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventInputApplied,
-			Data: eventData(inputData{InputID: inputID, Mode: store.InputSteer})})
+		if err := e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventInputApplied,
+			Data: eventData(inputData{InputID: inputID, Mode: store.InputSteer})}); err != nil {
+			return err
+		}
 	}
-	replyModel, replySeq := "", int64(0)
+	return nil
+}
+
+// projectMessagesTx stores the step's messages: input joining a stored
+// message appends its new blocks, a tool result joins the shared result
+// message; a model reply emits message.completed.
+func (e *Engine) projectMessagesTx(ctx context.Context, tx store.Tx, ar agentRun, c *agentkit.Commit, cur store.RunRecord) (replyModel string, replySeq int64, err error) {
 	var stored []store.MessageRecord
 	if c.Node == "tools" && c.Call != nil {
 		// results of one reply's calls share the user message after it
 		// (only the last two messages matter)
 		next, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
 		if err != nil {
-			return err
+			return "", 0, err
 		}
 		if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, next-2); err != nil {
-			return err
+			return "", 0, err
 		}
 		if n := len(stored); n >= 2 && onlyResults(stored[n-1].Message) && proposes(stored[n-2].Message, c.Call.ID) && len(c.Messages) == 1 {
 			if err := e.msgs(tx).AppendBlocks(ctx, ar.scope, ar.runID, stored[n-1].Seq, c.Messages[0].Content); err != nil {
-				return err
+				return "", 0, err
 			}
 			c.Messages = nil
 		}
@@ -199,17 +247,17 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 		if len(need) > 0 {
 			next, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
 			if err != nil {
-				return err
+				return "", 0, err
 			}
 			if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, max(cur.ContextStartSeq, next-4)); err != nil {
-				return err
+				return "", 0, err
 			}
 			missing := slices.ContainsFunc(need, func(m schema.Message) bool {
 				return !slices.ContainsFunc(stored, func(r store.MessageRecord) bool { return r.Message.ID == m.ID })
 			})
 			if missing && next-4 > cur.ContextStartSeq {
 				if stored, err = e.msgs(tx).ListFrom(ctx, ar.scope, ar.runID, cur.ContextStartSeq); err != nil {
-					return err
+					return "", 0, err
 				}
 			}
 		}
@@ -219,63 +267,74 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			// input joined a stored message: append its new blocks
 			if extra := msg.Content[min(len(stored[i].Message.Content), len(msg.Content)):]; len(extra) > 0 {
 				if err := e.msgs(tx).AppendBlocks(ctx, ar.scope, ar.runID, stored[i].Seq, extra); err != nil {
-					return err
+					return "", 0, err
 				}
 			}
 			continue
 		}
 		seq, err := e.msgs(tx).NextSeq(ctx, ar.scope, ar.runID)
 		if err != nil {
-			return err
+			return "", 0, err
 		}
 		if err := e.msgs(tx).Append(ctx, &store.MessageRecord{RunID: ar.runID, Seq: seq, Message: msg}); err != nil {
-			return err
+			return "", 0, err
 		}
 		if c.Node == "model" && msg.Role == schema.RoleAssistant {
 			replySeq = seq
 			md := messageData{MessageID: msg.ID, Seq: seq, StopReason: msg.StopReason, Usage: msg.Usage}
-			if v, ok := turnMetas.LoadAndDelete(ar.runID); ok {
-				tm := v.(turnMeta)
+			if tm, ok := e.turnMetas.take(ar.runID); ok {
 				replyModel = tm.model
 				md.Model, md.StartedAt, md.DurationMS = tm.model, tm.start.UTC().Format(time.RFC3339Nano), tm.duration.Milliseconds()
 				md.FallbackFrom, md.FallbackReason = tm.fbFrom, tm.fbReason
 			}
-			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMessageCompleted, Data: eventData(md)})
+			if err := e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMessageCompleted, Data: eventData(md)}); err != nil {
+				return "", 0, err
+			}
 		}
 	}
-	if c.Node == "tools" && c.Call != nil && c.Result != nil {
-		if c.Denied {
-			deniedCalls.Store(c.Call.ID, true)
-		}
-		if err := e.recordCallTx(ctx, tx, cur, *c.Call, *c.Result); err != nil {
-			return err
-		}
-		if u := c.Result.Usage; u != nil {
-			// a child run's usage (task) folds into this run
-			cur.Usage.Add(u)
-		}
-		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolCompleted,
-			Data: eventData(toolData{CallID: c.Call.ID, Name: c.Call.Name, IsError: c.Result.IsError})})
+	return replyModel, replySeq, nil
+}
+
+// projectToolResultTx records a finished call (row, child usage, tool.completed).
+func (e *Engine) projectToolResultTx(ctx context.Context, tx store.Tx, ar agentRun, cur *store.RunRecord, c agentkit.Commit) error {
+	if err := e.recordCallTx(ctx, tx, *cur, *c.Call, *c.Result, c.Denied); err != nil {
+		return err
 	}
-	if ar.activity != nil {
-		e.accActive(&cur, ar.activity)
+	if u := c.Result.Usage; u != nil {
+		// a child run's usage (task) folds into this run
+		cur.Usage.Add(u)
 	}
+	if err := e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolCompleted,
+		Data: eventData(toolData{CallID: c.Call.ID, Name: c.Call.Name, IsError: c.Result.IsError})}); err != nil {
+		return err
+	}
+	return nil
+}
+
+// projectModelTurnTx accounts a model turn: usage (usage_unknown once),
+// the turn counter, the middleware chain (first turn) and the manifest.
+func (e *Engine) projectModelTurnTx(ctx context.Context, tx store.Tx, ar agentRun, cur *store.RunRecord, before store.RunRecord, c agentkit.Commit, replyModel string, replySeq int64) error {
 	if c.Node == "model" {
 		m := c.Messages[len(c.Messages)-1]
 		cur.Usage.Add(m.Usage)
-		if !cur.Usage.Known && e.markUsageUnknown(cur.ID) {
-			// token budgets cannot be checked while usage is unknown: say so once
-			e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventBudgetUpdated,
+		if before.Usage.Known && !cur.Usage.Known {
+			// token budgets cannot be checked while usage is unknown: say so
+			// once, when the run's usage first becomes unknown
+			if err := e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventBudgetUpdated,
 				Data: eventData(struct {
 					UsageUnknown bool `json:"usage_unknown"`
-				}{true})})
+				}{true})}); err != nil {
+				return err
+			}
 		}
 		cur.Turn++
 		if cur.Turn == 1 {
 			// committed with the first turn: exactly once per run
 			if info, ok := e.chainInfoFor(cur.Definition); ok {
 				e.logLint(info.Warnings)
-				e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMiddlewareChain, Data: eventData(info)})
+				if err := e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventMiddlewareChain, Data: eventData(info)}); err != nil {
+					return err
+				}
 			}
 		}
 		// the context manifest of this model call
@@ -285,8 +344,7 @@ func (e *Engine) projectStep(ctx context.Context, tx store.Tx, c agentkit.Commit
 			return err
 		}
 	}
-	cur.UpdatedAt = e.now()
-	return e.updateRunTx(ctx, tx, &cur, before)
+	return nil
 }
 
 // updateRunTx writes the step's changes to the run row; when a parallel
@@ -323,17 +381,9 @@ func (e *Engine) updateRunTx(ctx context.Context, tx store.Tx, cur *store.RunRec
 
 // recordCallTx keeps the tool_calls row of a finished call (created here,
 // or the approval row's call settled).
-func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRecord, u agentkit.ToolUse, res tool.Result) error {
-	if v, ok := resultRefs.Load(u.ID); ok {
-		for _, ref := range v.([]string) {
-			if err := tx.BlobRefs().Register(ctx, run.Scope, run.ID, ref); err != nil {
-				return err
-			}
-		}
-		defer resultRefs.Delete(u.ID)
-	}
+func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRecord, u agentkit.ToolUse, res tool.Result, denied bool) error {
 	status := store.CallSucceeded
-	if _, denied := deniedCalls.LoadAndDelete(u.ID); denied {
+	if denied {
 		status = store.CallDenied // policy, a hook or the reviewer refused it
 	} else if res.IsError {
 		status = store.CallFailed
@@ -429,8 +479,8 @@ func (e *Engine) afterStep(ctx context.Context, _ agentkit.Commit) {
 	if !ok {
 		return
 	}
-	if v, ok := stepSink.LoadAndDelete(ar.runID); ok {
-		for _, ev := range *v.(*[]schema.Event) {
+	if buf, ok := e.stepEvents.take(ar.runID); ok {
+		for _, ev := range *buf {
 			e.cfg.EventSink(ev.Scope, ev)
 		}
 	}

@@ -159,3 +159,17 @@ func TestDigestUnchangedWithoutWorkdir(t *testing.T) {
 		t.Fatal("a Workdir must change the digest")
 	}
 }
+
+// The structured answer is part of what an agent is: changing only its
+// schema must change the digest (publishing compares digests).
+func TestDigestCoversOutput(t *testing.T) {
+	a := Definition{Name: "x", Output: &OutputSpec{Schema: json.RawMessage(`{"type":"object"}`)}}
+	b := Definition{Name: "x", Output: &OutputSpec{Schema: json.RawMessage(`{"type":"object","required":["a"]}`)}}
+	if a.Digest() == b.Digest() || a.Digest() == (Definition{Name: "x"}).Digest() {
+		t.Fatal("Output must change the digest")
+	}
+	c := Definition{Name: "x", Output: &OutputSpec{Name: OutputName, Schema: json.RawMessage(`{"type": "object"}`)}}
+	if a.Digest() != c.Digest() {
+		t.Fatal("the default name and schema whitespace must not change the digest")
+	}
+}

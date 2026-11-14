@@ -16,6 +16,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/threads3/framework/sandbox"
@@ -276,6 +277,36 @@ func LocalShell(root string, spec sandbox.Spec) Backend {
 const maxExecOutput = 100 << 10
 
 func (b *localShell) Execute(ctx context.Context, command string, timeout time.Duration) (ExecResult, error) {
+	return b.ExecuteStream(ctx, command, timeout, nil)
+}
+
+// execWaitDelay: after a timeout kills the shell, background children
+// still holding the output pipe get this long before it is closed.
+const execWaitDelay = 2 * time.Second
+
+// capped keeps the first max bytes of a command's output and forwards
+// every chunk to out.
+type capped struct {
+	mu  sync.Mutex
+	buf []byte
+	max int
+	out func([]byte)
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if room := c.max + 1 - len(c.buf); room > 0 {
+		c.buf = append(c.buf, p[:min(len(p), room)]...)
+	}
+	if c.out != nil {
+		c.out(slices.Clone(p))
+	}
+	return len(p), nil
+}
+
+// ExecuteStream implements StreamExecutor (out may be nil).
+func (b *localShell) ExecuteStream(ctx context.Context, command string, timeout time.Duration, out func([]byte)) (ExecResult, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
 	}
@@ -295,8 +326,15 @@ func (b *localShell) Execute(ctx context.Context, command string, timeout time.D
 		}
 	}
 	cmd.Dir = b.root
-	out, err := cmd.CombinedOutput()
-	res := ExecResult{Output: string(out), TimedOut: ctx.Err() == context.DeadlineExceeded}
+	w := &capped{max: maxExecOutput, out: out}
+	cmd.Stdout, cmd.Stderr, cmd.WaitDelay = w, w, execWaitDelay
+	err := cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // the shell exited; a background child kept the pipe open
+	}
+	w.mu.Lock()
+	res := ExecResult{Output: string(w.buf), TimedOut: ctx.Err() == context.DeadlineExceeded}
+	w.mu.Unlock()
 	if len(res.Output) > maxExecOutput {
 		res.Output = res.Output[:maxExecOutput] + fmt.Sprintf("\n...(output truncated at %d KiB)", maxExecOutput>>10)
 	}

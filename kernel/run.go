@@ -27,6 +27,7 @@ type Runnable struct {
 	limit         int
 	workers       int
 	multitask     MultitaskStrategy
+	durability    Durability
 	store         kvstore.Store
 	subs          map[string]*Runnable // AddSubgraph nodes, compiled with this saver
 	cache         Cache
@@ -143,6 +144,9 @@ type Config struct {
 	// Debug also streams EventTask when a task starts (LangGraph's debug
 	// stream mode).
 	Debug bool
+	// Durability overrides the Runnable's (WithDurability; default sync)
+	// for this invocation.
+	Durability Durability
 }
 
 // WithContext returns cfg with the run-time context set.
@@ -276,6 +280,14 @@ type taskResult struct {
 	Send   []checkpoint.Task  `json:"send,omitempty"`
 	// Cached: reused from the node cache, the node did not run.
 	Cached bool `json:"cached,omitempty"`
+	// Parent: a Command.ToParent — the subgraph ends after this step and
+	// hands it to its parent.
+	Parent *parentCmd `json:"parent,omitempty"`
+}
+
+type parentCmd struct {
+	Writes []checkpoint.Write `json:"writes,omitempty"`
+	Goto   []string           `json:"goto,omitempty"`
 }
 
 type interruptRec struct {
@@ -356,10 +368,21 @@ func (r *Runnable) Stream(ctx context.Context, cfg Config, in *Input, fn func(Ev
 		return nil, err
 	}
 	defer release()
-	lctx, lazy := r.withLazy(lctx)
+	lctx, buf, err := r.withDurability(lctx, cfg.Durability)
+	if err != nil {
+		return nil, err
+	}
+	var lazy *lazySaver
+	if buf == nil {
+		lctx, lazy = r.withLazy(lctx)
+	}
 	res, err := r.stream(lctx, cfg, in, fn)
-	// held steps are stored before the thread is released
-	if ferr := lazy.flush(context.WithoutCancel(lctx)); ferr != nil && err == nil {
+	// held / buffered steps are stored before the thread is released
+	ferr := lazy.flush(context.WithoutCancel(lctx))
+	if cerr := buf.close(context.WithoutCancel(lctx)); ferr == nil {
+		ferr = cerr
+	}
+	if ferr != nil && err == nil {
 		err = ferr
 	}
 	return res, leaseErr(lctx, err)
@@ -853,6 +876,9 @@ func (r *Runnable) schedule(step int, ran []ranTask, st State) (tasks []checkpoi
 		return nil
 	}
 	for _, t := range ran {
+		if t.res.Parent != nil {
+			continue
+		}
 		if len(t.res.Goto) > 0 || len(t.res.Send) > 0 {
 			for _, n := range t.res.Goto {
 				if err := add(t.node, n); err != nil {
@@ -883,6 +909,9 @@ func (r *Runnable) schedule(step int, ran []ranTask, st State) (tasks []checkpoi
 				continue
 			}
 			for _, s := range b.send(st) {
+				if len(b.targets) > 0 && !slices.Contains(b.targets, s.Node) {
+					return nil, fmt.Errorf("kernel: send from %s addressed %q, not one of %v", t.node, s.Node, b.targets)
+				}
 				ws, err := toCk(s.Update)
 				if err != nil {
 					return nil, err
@@ -1032,6 +1061,9 @@ func (r *Runnable) runTask(ctx context.Context, cp *checkpoint.Checkpoint, t che
 		}
 		if err == nil {
 			res, err := resultOf(cmd)
+			if err == nil && res.Parent != nil && ctx.Value(asSubgraphKey{}) != r {
+				err = errors.New("Command.ToParent outside a subgraph")
+			}
 			if err != nil {
 				return nil, nil, &NodeError{Node: t.Node, Err: err}
 			}
@@ -1105,6 +1137,13 @@ func resultOf(cmd *Command) (*taskResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cmd.ToParent {
+		if len(cmd.Send) > 0 {
+			return nil, errors.New("a Command to the parent graph cannot Send")
+		}
+		res.Parent = &parentCmd{Writes: ws, Goto: cmd.Goto}
+		return res, nil
+	}
 	res.Writes, res.Goto = ws, cmd.Goto
 	for _, s := range cmd.Send {
 		sw, err := toCk(s.Update)
@@ -1139,6 +1178,9 @@ func (r *Runnable) commit(ctx context.Context, cp *checkpoint.Checkpoint, v *vie
 	next, err := r.schedule(cp.Step+1, ran, State{cache: r.dc, values: vals})
 	if err != nil {
 		return nil, err
+	}
+	if slices.ContainsFunc(ran, func(t ranTask) bool { return t.res.Parent != nil }) {
+		next, held = nil, nil // handed to the parent graph: the subgraph ends
 	}
 	if len(held) > 0 {
 		for _, h := range held {

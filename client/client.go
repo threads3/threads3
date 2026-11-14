@@ -256,6 +256,9 @@ func (c *Client) Decide(ctx context.Context, d runtime.Decision) error {
 	if d.Message != "" {
 		body["message"] = d.Message
 	}
+	if d.Respond {
+		body["respond"] = true
+	}
 	return c.do(ctx, http.MethodPost, "/v1/approvals/"+d.CallID+"/decisions", body, nil)
 }
 

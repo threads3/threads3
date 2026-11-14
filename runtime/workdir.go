@@ -17,7 +17,7 @@ import (
 // resolved directory.
 func (e *Engine) checkWorkdir(dir string) (string, error) {
 	if dir == "" {
-		return e.workdir, nil
+		return e.cfg.Workdir, nil
 	}
 	deny := func(why string) (string, error) {
 		return "", schema.Errorf(schema.CodeInvalidInput, "workdir not allowed: %s", why)

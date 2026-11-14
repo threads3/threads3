@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/presets"
 	"github.com/threads3/framework/remote"
+	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/server"
 	"github.com/threads3/framework/trigger"
@@ -167,6 +169,35 @@ type Options struct {
 	// Ready, when set, is called once the server accepts connections with
 	// its actual address (--addr may use port 0) and bearer token.
 	Ready func(addr, token string)
+	// Agents builds the server's named agents once the engine is open (its
+	// MCP tools known); nil = {"coding": presets.CodingDefinition(...)}.
+	// Run requests, triggers and A2A reference them by name.
+	Agents func(AgentsEnv) map[string]agent.Definition
+	// A2A picks the agent --a2a exposes and its card; zero = the coding
+	// agent ("coding", else the only agent).
+	A2A A2AOptions
+	// Out receives the startup banner and status lines (nil = os.Stdout;
+	// io.Discard silences them).
+	Out io.Writer
+	// NoDevices disables remote execution devices (<state-dir>/devices.json,
+	// /v1/devices, /v1/device/*).
+	NoDevices bool
+}
+
+// AgentsEnv is what Options.Agents may use.
+type AgentsEnv struct {
+	// Mode and Sandbox are the --mode / --sandbox flags.
+	Mode    policy.Mode
+	Sandbox sandbox.Mode
+	Client  *local.Client
+}
+
+// A2AOptions describe the agent served over A2A.
+type A2AOptions struct {
+	Agent             string
+	Name, Description string
+	// A2UI configures the A2UI extension (nil: detected from the agent).
+	A2UI *a2a.A2UIConfig
 }
 
 // AddrFile is written to the state dir while a server runs: its listen
@@ -260,6 +291,10 @@ func Main(args []string, extraFlags func(*flag.FlagSet), hook func(*Env) error) 
 // MainWith is Main with the full Options.
 func MainWith(args []string, opts Options) error {
 	extraFlags, hook := opts.ExtraFlags, opts.Hook
+	out := opts.Out
+	if out == nil {
+		out = os.Stdout
+	}
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:7433", "listen address")
 	allowRemote := fs.Bool("allow-remote", false, "permit non-loopback listen addresses")
@@ -299,7 +334,7 @@ func MainWith(args []string, opts Options) error {
 		return err
 	}
 	if resolveErr != nil {
-		fmt.Println(unconfiguredWarning(resolveErr))
+		fmt.Fprintln(out, unconfiguredWarning(resolveErr))
 	}
 	ws, err := filepath.Abs(*workspace)
 	if err != nil {
@@ -311,11 +346,14 @@ func MainWith(args []string, opts Options) error {
 	if sd == "" {
 		sd = filepath.Join(ws, ".threads3")
 	}
-	devReg, err := remote.OpenRegistry(filepath.Join(sd, "devices.json"))
-	if err != nil {
-		return err
+	var hub *remote.Hub
+	if !opts.NoDevices {
+		devReg, err := remote.OpenRegistry(filepath.Join(sd, "devices.json"))
+		if err != nil {
+			return err
+		}
+		hub = remote.NewHub(devReg)
 	}
-	hub := remote.NewHub(devReg)
 	catalog := []ModelInfo{defaultInfo}
 	var extraModels map[string]model.Model
 	if *catalogPath != "" {
@@ -324,7 +362,7 @@ func MainWith(args []string, opts Options) error {
 			return err
 		}
 		for _, w := range warns {
-			fmt.Println("warning:", w)
+			fmt.Fprintln(out, "warning:", w)
 		}
 		extraModels = ms
 		// the default model inherits `vision` from a catalog entry for the same model
@@ -338,8 +376,10 @@ func MainWith(args []string, opts Options) error {
 	lcfg := local.Config{
 		Models:    extraModels,
 		Workspace: ws, StateDir: *stateDir,
-		Model: mdl, Coding: true,
-		SandboxRoots: presets.SandboxRoots(), Remote: hub,
+		Model: mdl, Coding: true, Engine: runtime.Config{SandboxRoots: presets.SandboxRoots()},
+	}
+	if hub != nil { // never a typed nil in the interface
+		lcfg.Engine.Remote = hub
 	}
 	var storeDesc string
 	if *multi && *storeKind != "postgres" {
@@ -358,7 +398,7 @@ func MainWith(args []string, opts Options) error {
 		if *multi {
 			// several engines share the store: per-epoch heartbeats
 			// instead of the single-coordinator lock (design 20)
-			lcfg.Store, lcfg.MultiInstance = pgs, true
+			lcfg.Store, lcfg.Engine.MultiInstance = pgs, true
 			storeDesc = "postgres" // hosts compare it; multi-instance is Env.MultiInstance
 			break
 		}
@@ -369,7 +409,7 @@ func MainWith(args []string, opts Options) error {
 			pgs.Close()
 			return err
 		}
-		lcfg.Store, lcfg.Guard, lcfg.ReleaseGuard = pgs, lost, release
+		lcfg.Store, lcfg.Engine.Guard, lcfg.ReleaseGuard = pgs, lost, release
 		storeDesc = "postgres"
 	case "mysql":
 		dsn := os.Getenv(*dsnEnv)
@@ -385,7 +425,7 @@ func MainWith(args []string, opts Options) error {
 			ms.Close()
 			return err
 		}
-		lcfg.Store, lcfg.Guard, lcfg.ReleaseGuard = ms, lost, release
+		lcfg.Store, lcfg.Engine.Guard, lcfg.ReleaseGuard = ms, lost, release
 		storeDesc = "mysql (prototype)"
 	case "sqlite", "":
 		storeDesc = "sqlite"
@@ -419,9 +459,22 @@ func MainWith(args []string, opts Options) error {
 		return err
 	}
 	*addr = ln.Addr().String()
-	coding := presets.CodingDefinition(policy.Mode(*mode), sbMode, cli.MCPToolNames()...)
+	var agents map[string]agent.Definition
+	if opts.Agents != nil {
+		agents = opts.Agents(AgentsEnv{Mode: policy.Mode(*mode), Sandbox: sbMode, Client: cli})
+	} else {
+		coding := presets.CodingDefinition(policy.Mode(*mode), sbMode, cli.MCPToolNames()...)
+		coding.Tools = cli.Available(coding.Tools)
+		agents = map[string]agent.Definition{"coding": coding}
+	}
 	var a2aSrv *a2a.Server
 	if *a2aOn {
+		a2aDef, name, desc, err := a2aAgent(agents, opts.A2A)
+		if err != nil {
+			ln.Close()
+			cli.Close()
+			return err
+		}
 		base := *publicURL
 		if base == "" {
 			base = "http://" + *addr
@@ -435,12 +488,10 @@ func MainWith(args []string, opts Options) error {
 		}
 		pusher.Start()
 		defer pusher.Close()
-		a2aSrv = a2a.New(a2a.Config{Engine: cli.Engine, Agent: coding, Push: pusher,
-			Name: "threads3 coding agent", Version: version.Version,
-			Description: "General-purpose coding agent: reads, edits and tests code in its workspace.",
-			URL:         strings.TrimRight(base, "/") + "/a2a/v1"})
+		a2aSrv = a2a.New(a2a.Config{Engine: cli.Engine, Agent: a2aDef, Push: pusher,
+			Name: name, Version: version.Version, Description: desc, A2UI: opts.A2A.A2UI,
+			URL: strings.TrimRight(base, "/") + "/a2a/v1"})
 	}
-	agents := map[string]agent.Definition{"coding": coding}
 	// Triggers: cron/interval schedules and webhooks start runs of the
 	// server's agents without a user present.
 	trig, err := trigger.Open(filepath.Join(sd, "triggers.json"), cli.Engine, agents, nil)
@@ -491,16 +542,16 @@ func MainWith(args []string, opts Options) error {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	fmt.Printf("threads3 serve | addr=%s | workspace=%s | store=%s | %s\n",
+	fmt.Fprintf(out, "threads3 serve | addr=%s | workspace=%s | store=%s | %s\n",
 		*addr, ws, storeDesc, modelLabel)
-	fmt.Printf("sandbox: %s\n", sandbox.Describe(sandbox.Default(), sbMode, false))
+	fmt.Fprintf(out, "sandbox: %s\n", sandbox.Describe(sandbox.Default(), sbMode, false))
 	for _, line := range cli.MCPLines() {
-		fmt.Println(line)
+		fmt.Fprintln(out, line)
 	}
-	fmt.Println("warning: no TLS — put a TLS-terminating reverse proxy in front for remote use")
-	fmt.Printf("bearer token: %s\n", tokPath)
+	fmt.Fprintln(out, "warning: no TLS — put a TLS-terminating reverse proxy in front for remote use")
+	fmt.Fprintf(out, "bearer token: %s\n", tokPath)
 	for _, line := range env.Banner {
-		fmt.Println(line)
+		fmt.Fprintln(out, line)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -523,7 +574,7 @@ func MainWith(args []string, opts Options) error {
 	go trig.Run(ctx, 15*time.Second)
 	select {
 	case <-ctx.Done():
-		fmt.Println("\nshutting down…")
+		fmt.Fprintln(out, "\nshutting down…")
 		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		srv.Shutdown(sctx)
@@ -535,4 +586,30 @@ func MainWith(args []string, opts Options) error {
 		}
 	}
 	return nil
+}
+
+// a2aAgent resolves the agent --a2a serves and its card text.
+func a2aAgent(agents map[string]agent.Definition, o A2AOptions) (agent.Definition, string, string, error) {
+	name := o.Agent
+	if name == "" {
+		if _, ok := agents["coding"]; ok {
+			name = "coding"
+		} else if len(agents) == 1 {
+			for n := range agents {
+				name = n
+			}
+		}
+	}
+	def, ok := agents[name]
+	if !ok {
+		return agent.Definition{}, "", "", fmt.Errorf("--a2a: no agent %q (set serveapp.Options.A2A.Agent)", name)
+	}
+	title, desc := o.Name, o.Description
+	if title == "" && name == "coding" && o.Agent == "" {
+		title, desc = "threads3 coding agent", "General-purpose coding agent: reads, edits and tests code in its workspace."
+	}
+	if title == "" {
+		title = name
+	}
+	return def, title, desc, nil
 }

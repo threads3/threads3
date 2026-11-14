@@ -79,9 +79,16 @@ func TestSpanTree(t *testing.T) {
 	sink("s", ev("run1", schema.EventRunCreated, map[string]any{"agent": "demo"}))
 	// model call
 	sink("s", ev("run1", schema.EventMessageCompleted, map[string]any{
-		"turn": 1, "model": "openrouter/nemotron", "duration_ms": 120,
-		"usage": map[string]any{"input_tokens": 100, "output_tokens": 50},
+		"message_id": "m1", "model": "openrouter/nemotron", "duration_ms": 120, "stop_reason": "tool_use",
+		"usage": map[string]any{"input_tokens": 100, "output_tokens": 50, "cache_read_tokens": 80},
 	}))
+	// a second model call is its own span (distinct id)
+	sink("s", ev("run1", schema.EventMessageCompleted, map[string]any{"message_id": "m2", "model": "other", "duration_ms": 10}))
+	// graph node + context compaction
+	sink("s", ev("run1", schema.EventGraphNodeStarted, map[string]any{"node": "plan", "step_key": "k1"}))
+	sink("s", ev("run1", schema.EventGraphNodeCompleted, map[string]any{"node": "plan", "step_key": "k1", "status": "failed", "error": "boom"}))
+	sink("s", ev("run1", schema.EventContextCompacting, map[string]any{"context_start_seq": 1, "est_tokens": 9000}))
+	sink("s", ev("run1", schema.EventContextCompacted, map[string]any{"est_tokens_after": 2000}))
 	// tool call
 	sink("s", ev("run1", schema.EventToolProposed, map[string]any{"call_id": "c1", "name": "bash", "effect": "exec"}))
 	sink("s", ev("run1", schema.EventToolCompleted, map[string]any{"call_id": "c1", "name": "bash", "is_error": false}))
@@ -95,7 +102,7 @@ func TestSpanTree(t *testing.T) {
 
 	e.Close()
 
-	if len(c.spans) != 5 {
+	if len(c.spans) != 8 {
 		t.Fatalf("spans: %+v", c.spans)
 	}
 	byName := map[string]gotSpan{}
@@ -106,10 +113,20 @@ func TestSpanTree(t *testing.T) {
 	if root.SpanID == "" {
 		t.Fatalf("no root span: %+v", c.spans)
 	}
-	if byName["model openrouter/nemotron"].ParentID != root.SpanID {
-		t.Fatalf("model parent: %+v", byName["model openrouter/nemotron"])
+	m1 := byName["chat openrouter/nemotron"]
+	if m1.ParentID != root.SpanID || m1.SpanID == byName["chat other"].SpanID {
+		t.Fatalf("model spans: %+v / %+v", m1, byName["chat other"])
 	}
-	if byName["tool bash"].ParentID != root.SpanID {
+	if m1.Attrs["gen_ai.operation.name"] != "chat" || m1.Attrs["gen_ai.usage.cache_read.input_tokens"] == nil {
+		t.Fatalf("model attrs: %+v", m1.Attrs)
+	}
+	if n := byName["node plan"]; n.ParentID != root.SpanID || n.Status == 0 {
+		t.Fatalf("graph node span: %+v", n)
+	}
+	if byName["context compaction"].SpanID == "" {
+		t.Fatal("no compaction span")
+	}
+	if tb := byName["execute_tool bash"]; tb.ParentID != root.SpanID || tb.Attrs["gen_ai.tool.call.id"] != "c1" {
 		t.Fatalf("tool parent")
 	}
 	if byName["approval wait"].ParentID != root.SpanID {
@@ -129,7 +146,7 @@ func TestSpanTree(t *testing.T) {
 	// no message text or tool input in attributes
 	for _, s := range c.spans {
 		for k, v := range s.Attrs {
-			if strings.Contains(k, "input") && k != "gen_ai.usage.input_tokens" {
+			if strings.Contains(k, "input") && !strings.HasSuffix(k, "_tokens") { // token counts only
 				t.Fatalf("attr %s leaked", k)
 			}
 			if vs, ok := v.(string); ok && strings.Contains(vs, "secret") && k != "x-auth" {

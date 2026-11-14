@@ -156,20 +156,21 @@ func (e *Engine) normalizeToolUseIDs(ctx context.Context, tx store.Tx, msg *sche
 	return nil
 }
 
-func truncStr(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
-}
-
 // emitEvent persists a single event outside any open transaction.
 func (e *Engine) emitEvent(ctx context.Context, scope, taskID, runID, typ string, data json.RawMessage) {
-	_ = e.transactRetry(ctx, func() {}, func(tx store.Tx) error {
-		e.appendEventTx(tx, &schema.Event{
+	e.logTx("emit "+typ, runID, e.transactRetry(ctx, func() {}, func(tx store.Tx) error {
+		return e.appendEventTx(tx, &schema.Event{
 			Scope: scope, TaskID: taskID, RunID: runID, Type: typ, Data: data})
-		return nil
-	})
+	}))
+}
+
+// logTx reports a failed engine write that has no caller to return it to
+// (out-of-band events, finalizing from a worker); quiet while the engine
+// closes.
+func (e *Engine) logTx(op, runID string, err error) {
+	if err != nil && e.ctx.Err() == nil {
+		e.log.Error("engine write failed", "op", op, "run", runID, "err", err)
+	}
 }
 
 // failRun finalizes the run as failed with err's schema code.
@@ -186,7 +187,7 @@ func (e *Engine) failRun(scope, runID string, err error) {
 	// attempt, no-ops on terminal runs, and only performs transactional
 	// CAS updates (a retried child cancel inside finalizeTx re-reads the
 	// child and no-ops once terminal).
-	_ = e.transactRetry(context.Background(), func() {
+	ferr := e.transactRetry(context.Background(), func() {
 		fx = finalizeEffects{}
 	}, func(tx store.Tx) error {
 		run, gerr := tx.Runs().Get(context.Background(), scope, runID)
@@ -198,6 +199,7 @@ func (e *Engine) failRun(scope, runID string, err error) {
 		}
 		return e.finalizeTx(context.Background(), tx, &run, store.RunFailed, "", info, &fx)
 	})
+	e.logTx("finalize", runID, ferr)
 	e.applyFinalizeEffects(&fx)
 	e.publishRunEvents(scope, runID)
 }
@@ -209,7 +211,7 @@ func (e *Engine) cancelRun(scope, runID string) {
 	// attempt, no-ops on terminal runs, and only performs transactional
 	// CAS updates (a retried child cancel inside finalizeTx re-reads the
 	// child and no-ops once terminal).
-	_ = e.transactRetry(context.Background(), func() {
+	err := e.transactRetry(context.Background(), func() {
 		fx = finalizeEffects{}
 	}, func(tx store.Tx) error {
 		run, gerr := tx.Runs().Get(context.Background(), scope, runID)
@@ -221,6 +223,7 @@ func (e *Engine) cancelRun(scope, runID string) {
 		}
 		return e.finalizeTx(context.Background(), tx, &run, store.RunCancelled, "", nil, &fx)
 	})
+	e.logTx("finalize", runID, err)
 	e.applyFinalizeEffects(&fx)
 	e.publishRunEvents(scope, runID)
 }

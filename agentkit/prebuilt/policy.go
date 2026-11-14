@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/hooks"
@@ -19,14 +18,6 @@ type PolicyConfig struct {
 	Policy policy.Config
 	// Env carries facts the decision depends on (Sandboxed).
 	Env policy.Env
-}
-
-// policyDenied is the result of a denied call (the engine's wording).
-func policyDenied(mode policy.Mode, name string) string {
-	if mode == policy.ModePlan {
-		return fmt.Sprintf("tool call denied: %s is not allowed in plan mode (read-only analysis). Describe the change instead of making it.", name)
-	}
-	return fmt.Sprintf("tool call denied by policy: %s is not allowed for this agent. Do not retry it; finish with what you can do.", name)
 }
 
 // Policy applies the engine's approval policy to every tool call (modes
@@ -63,25 +54,27 @@ func (p policyMW) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next a
 }
 
 func policyWrap(cfg PolicyConfig) func(context.Context, *agentkit.ToolCall, agentkit.ToolHandler) (tool.Result, error) {
-	return (func(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
+	return func(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
 		if c.Tool == nil {
 			return next(ctx, c)
 		}
 		spec := c.Tool.Spec()
-		switch policy.Evaluate(cfg.Policy, spec, c.Input, cfg.Env) {
+		v := Gate(&cfg, spec, c.Input, hooks.PreOutcome{})
+		switch v.Decision {
 		case policy.DecisionAllow:
 			return next(ctx, c)
 		case policy.DecisionDeny:
-			return tool.TextResult(policyDenied(cfg.Policy.Mode, c.Name), true), nil
+			return tool.TextResult(v.Deny, true), nil
+		}
+		reason := v.Reason
+		if reason == "" {
+			reason = fmt.Sprintf("%s (%s) needs approval", c.Name, spec.Effect)
 		}
 		allowed := []agentkit.DecisionType{agentkit.Approve, agentkit.Edit, agentkit.Reject}
 		d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "policy:"+c.ID, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
-			Description: fmt.Sprintf("%s (%s) needs approval", c.Name, spec.Effect), Allowed: allowed})
+			Description: reason, Allowed: allowed})
 		if err != nil {
 			return tool.Result{}, err
-		}
-		if !slices.Contains(allowed, d.Type) {
-			return tool.TextResult(fmt.Sprintf("decision %q is not allowed for %s", d.Type, c.Name), true), nil
 		}
 		switch d.Type {
 		case agentkit.Approve:
@@ -93,20 +86,18 @@ func policyWrap(cfg PolicyConfig) func(context.Context, *agentkit.ToolCall, agen
 			if err := tool.Validate(spec, d.Args); err != nil {
 				return tool.TextResult("the edited arguments are invalid: "+err.Error(), true), nil
 			}
-			if policy.Evaluate(cfg.Policy, spec, d.Args, cfg.Env) == policy.DecisionDeny {
-				return tool.TextResult(policyDenied(cfg.Policy.Mode, c.Name), true), nil
+			if ev := Gate(&cfg, spec, d.Args, hooks.PreOutcome{}); ev.Decision == policy.DecisionDeny {
+				return tool.TextResult(ev.Deny, true), nil
 			}
 			edited := *c
 			edited.Input = d.Args
 			return next(ctx, &edited)
+		case agentkit.Reject:
+			return tool.TextResult(RejectText(d.Message), true), nil
 		default:
-			msg := "tool call denied by the user."
-			if d.Message != "" {
-				msg = "tool call denied by the user: " + d.Message
-			}
-			return tool.TextResult(msg+" Do not retry it.", true), nil
+			return tool.TextResult(fmt.Sprintf("decision %q is not allowed for %s", d.Type, c.Name), true), nil
 		}
-	})
+	}
 }
 
 // HookRunner runs PreToolUse / PostToolUse hooks (hooks.Runner, the
@@ -126,37 +117,29 @@ func Hooks(r HookRunner, workdir string) agentkit.Middleware {
 		if c.Runtime != nil {
 			thread = c.Runtime.Thread
 		}
-		pre := r.Pre(ctx, c.Name, c.Input, thread, thread, workdir)
-		switch pre.Decision {
-		case hooks.DecDeny:
-			reason := pre.Reason
-			if reason == "" {
-				reason = "blocked by a hook"
-			}
-			return tool.TextResult("tool call denied: "+reason, true), nil
-		case hooks.DecAsk:
+		var spec tool.Spec
+		if c.Tool != nil {
+			spec = c.Tool.Spec()
+		}
+		v := Gate(nil, spec, c.Input, r.Pre(ctx, c.Name, c.Input, thread, thread, workdir))
+		switch v.Decision {
+		case policy.DecisionDeny:
+			return tool.TextResult(v.Deny, true), nil
+		case policy.DecisionAsk:
 			d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "hook:"+c.ID, agentkit.ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input,
-				Description: "hook: " + pre.Reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Reject}})
+				Description: v.Reason, Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Reject}})
 			if err != nil {
 				return tool.Result{}, err
 			}
 			if d.Type != agentkit.Approve {
-				return tool.TextResult("tool call denied by the user. "+d.Message, true), nil
+				return tool.TextResult(RejectText(d.Message), true), nil
 			}
 		}
 		res, err := next(ctx, c)
 		if err != nil {
 			return res, err
 		}
-		post := r.Post(ctx, c.Name, c.Input, thread, thread, workdir, resultText(res), res.IsError)
-		switch {
-		case post.Text != nil:
-			res = tool.TextResult(*post.Text, res.IsError || post.IsError)
-		case post.Append != "":
-			res.Content = append(slices.Clone(res.Content), schema.Block{Type: schema.BlockText, Text: "\n[hook] " + post.Append})
-			res.IsError = res.IsError || post.IsError
-		}
-		return res, nil
+		return ApplyPost(res, r.Post(ctx, c.Name, c.Input, thread, thread, workdir, resultText(res), res.IsError)), nil
 	})
 }
 

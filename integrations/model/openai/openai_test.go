@@ -551,7 +551,7 @@ func TestDocumentBlocks(t *testing.T) {
 		t.Fatalf("file part: %s", last)
 	}
 	collect(t, clientFor(srv, nil), req)
-	if strings.Contains(string(last), "file_data") || !strings.Contains(string(last), "不支持文件输入") {
+	if strings.Contains(string(last), "file_data") || !strings.Contains(string(last), "does not take file input") {
 		t.Fatalf("note: %s", last)
 	}
 }

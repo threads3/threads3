@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -30,10 +28,10 @@ type engineModel struct {
 	routed string
 }
 
-func (m engineModel) Info() model.Info                 { return m.primary.Info() }
-func (m engineModel) Capabilities() model.Capabilities { return m.primary.Capabilities() }
+func (m *engineModel) Info() model.Info                 { return m.primary.Info() }
+func (m *engineModel) Capabilities() model.Capabilities { return m.primary.Capabilities() }
 
-func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
+func (m *engineModel) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
 	e, def := m.e, m.def
 	ar, _ := kernel.ContextAs[agentRun](ctx)
 	req = m.requestEdits(ctx, ar, req)
@@ -64,7 +62,7 @@ func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stre
 	if res.usedName != names[0] {
 		tm.fbFrom, tm.fbReason = names[0], res.reason
 	}
-	turnMetas.Store(ar.runID, tm)
+	e.turnMetas.put(ar.runID, tm)
 	return &doneStream{msg: msg}, nil
 }
 
@@ -72,22 +70,23 @@ func (m engineModel) Stream(ctx context.Context, req *model.Request) (model.Stre
 // req: stall notes on repeated tool results, the near-budget
 // nudge, the structured-output nudge and the model profiles. All are
 // derived from history, so recovery sends the same request.
-func (m engineModel) requestEdits(ctx context.Context, ar agentRun, req *model.Request) *model.Request {
+func (m *engineModel) requestEdits(ctx context.Context, ar agentRun, req *model.Request) *model.Request {
 	cp := *req
 	cp.Messages = make([]schema.Message, len(req.Messages))
 	for i, msg := range req.Messages {
 		msg.Content = append([]schema.Block(nil), msg.Content...)
 		cp.Messages[i] = msg
 	}
-	markRepeatedToolResults(cp.Messages)
+	pr := m.e.cfg.Prompts
+	markRepeatedToolResults(cp.Messages, prompt(pr.Repeated, repeatedNote))
 	var run store.RunRecord
 	if err := m.e.readTx(ctx, func(tx store.Tx) (err error) { run, err = tx.Runs().Get(ctx, ar.scope, ar.runID); return }); err == nil {
-		appendBudgetNudge(cp.Messages, m.def.Budget.MaxTurns, run.Turn)
+		appendBudgetNudge(cp.Messages, m.def.Budget.MaxTurns, run.Turn, prompt(pr.TurnBudget, turnBudgetNote))
 	}
-	if o := m.def.Output; o != nil {
+	if o, note := m.def.Output, prompt(pr.OutputReminder, outputReminderNote); o != nil && note != "" {
 		if n := len(cp.Messages); n > 0 && cp.Messages[n-1].Role == schema.RoleAssistant && !hasToolUse(&cp.Messages[n-1]) {
 			cp.Messages = append(cp.Messages, schema.Message{Role: schema.RoleUser, CreatedAt: m.e.now(),
-				Content: []schema.Block{{Type: schema.BlockText, Text: "[threads3] Call " + o.Name + " with your final answer."}}})
+				Content: []schema.Block{{Type: schema.BlockText, Text: fmt.Sprintf(note, o.Name)}}})
 		}
 	}
 	// ProviderStrategy: a structured-output model with no other tool gets a
@@ -107,8 +106,6 @@ type turnMeta struct {
 	start                   time.Time
 	duration                time.Duration
 }
-
-var turnMetas sync.Map // run id → turnMeta
 
 // doneStream replays a collected message as its message_done event.
 type doneStream struct {
@@ -176,19 +173,12 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 		// not recorded; the call stays dispatching for recovery to decide
 		return tool.Result{}, context.Canceled
 	}
-	// state written by wrap_tool_call middleware and the tool commits with
-	// the step (projected as middleware.state events)
-	if v, ok := callState.LoadAndDelete(callStateKey(c.CallID, rec.Attempt)); ok {
-		agentkit.ToolWrites(ctx, mwState.Set(v.([]StateWrite)))
-	}
 	if res == nil {
 		return tool.TextResult("tool returned no result", true), nil
 	}
-	// oversized output goes to the blob store before the step commits; the
-	// refs register in the step's transaction (recordCallTx)
-	if refs := t.e.offloadResult(ctx, res); len(refs) > 0 {
-		resultRefs.Store(c.CallID, refs)
-	}
+	// oversized output goes to the blob store; its refs register with the
+	// stored outcome below
+	refs := t.e.offloadResult(ctx, res)
 	if t.e.cfg.Blobs != nil {
 		res.Content = t.e.offloadBlocks(ctx, res.Content)
 	}
@@ -200,6 +190,11 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 		status = store.CallFailed
 	}
 	if err := t.e.transactRetry(context.WithoutCancel(ctx), func() {}, func(tx store.Tx) error {
+		for _, ref := range refs {
+			if err := tx.BlobRefs().Register(ctx, ar.scope, ar.runID, ref); err != nil {
+				return err
+			}
+		}
 		_, err := tx.Calls().SaveResult(ctx, ar.scope, c.CallID, rec.Attempt, res, status, "")
 		return err
 	}); err != nil {
@@ -241,13 +236,8 @@ func (e *Engine) markDispatching(ctx context.Context, ar agentRun, c tool.Call, 
 		if err := tx.Calls().Update(ctx, &rec); err != nil {
 			return err
 		}
-		e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolStarted,
+		return e.appendEventTx(tx, &schema.Event{Scope: ar.scope, TaskID: ar.taskID, RunID: ar.runID, Type: schema.EventToolStarted,
 			Data: eventData(toolData{CallID: rec.CallID, Name: rec.Name, Idx: rec.Idx, Attempt: rec.Attempt})})
-		return nil
 	})
 	return rec, err
 }
-
-// resultRefs holds the blob refs of a call's offloaded output until its
-// step is projected.
-var resultRefs sync.Map // call id → []string

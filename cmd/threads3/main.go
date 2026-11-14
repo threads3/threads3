@@ -49,6 +49,7 @@ usage:
   threads3 mcp trust              trust this workspace's mcp.json
   threads3 hooks ls               list configured tool hooks
   threads3 hooks trust            trust this workspace's hooks.json
+  threads3 inspect threads|state|history|serve   read kernel threads of <state-dir>/deep.db (time travel: -checkpoint)
 
 remote mode: --remote URL [--token-file F] works for run/repl/resume/runs.
 
@@ -183,7 +184,7 @@ func main() {
 		return
 	}
 	// Store-level subcommands don't need a provider or an engine.
-	if len(args) > 0 && (args[0] == "memory" || args[0] == "mcp" || args[0] == "hooks") {
+	if len(args) > 0 && (args[0] == "memory" || args[0] == "mcp" || args[0] == "hooks" || args[0] == "inspect") {
 		ws, err := filepath.Abs(*workspace)
 		if err != nil {
 			fatal(err)
@@ -199,6 +200,8 @@ func main() {
 			mcpCmd(args[1:], ws)
 		case "hooks":
 			hooksCmd(args[1:], ws)
+		case "inspect":
+			inspectCmd(args[1:], sd)
 		}
 		return
 	}
@@ -229,9 +232,8 @@ func main() {
 		}
 		cli, err := local.Open(context.Background(), local.Config{
 			Workspace: ws, StateDir: *stateDir,
-			Model:        presets.BuildModel(spec),
-			Coding:       true,
-			SandboxRoots: sandboxRoots(),
+			Model:  presets.BuildModel(spec),
+			Coding: true, Engine: runtime.Config{SandboxRoots: sandboxRoots()},
 		})
 		if err != nil {
 			fatal(err)

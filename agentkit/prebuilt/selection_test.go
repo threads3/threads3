@@ -2,6 +2,7 @@ package prebuilt_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"testing"
@@ -68,6 +69,27 @@ func TestToolSearchLoadsHiddenTools(t *testing.T) {
 	}
 	if rs := results(res); rs[1].IsError {
 		t.Fatalf("loaded tool call failed: %+v", rs[1])
+	}
+}
+
+// Tools marked to defer stay hidden however few there are, until searched.
+func TestToolSearchDeferredMarks(t *testing.T) {
+	ts := manyTools(3)
+	marked := tool.Func(tool.Spec{Name: "create_issue", Version: "1", Effect: tool.EffectReadOnly, Description: "Create a Linear issue",
+		InputSchema: json.RawMessage(`{"type":"object"}`), DeferLoading: true},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil })
+	m := fake.New(fake.Config{Steps: []fake.Step{calls([3]string{"s", "tool_search", `{"query":"linear issue"}`}), text("done")}})
+	a, _ := agentkit.New(m, agentkit.WithTools(append(ts, marked)...),
+		agentkit.WithMiddleware(prebuilt.ToolSearch(prebuilt.ToolSearchConfig{Defer: []string{"tool_02"}})))
+	if _, err := a.Invoke(ctx, "", agentkit.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	reqs := m.Requests()
+	if got := offered(reqs[0]); !slices.Equal(got, []string{"tool_00", "tool_01", "tool_search"}) {
+		t.Fatalf("first request: %v", got)
+	}
+	if !slices.Contains(offered(reqs[1]), "create_issue") || slices.Contains(offered(reqs[1]), "tool_02") {
+		t.Fatalf("after search: %v", offered(reqs[1]))
 	}
 }
 

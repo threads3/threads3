@@ -11,7 +11,7 @@ answer, _ := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 - **Three layers, one engine.** `deep` (batteries included) → `agentkit` (tool-calling agents + middleware) → `kernel` (state graphs). Each layer is built on the one below, so you can drop down whenever you need more control.
 - **Durable by default.** Threads are checkpointed per step (SQLite by default, or PostgreSQL/MySQL). A crash resumes where it stopped. Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice.
 - **Go all the way.** Generics (`Channel[T]`, `StateGraph[S]`, `Output[T]`), `iter.Seq2` streaming, struct tags for state reducers and tool schemas, goroutine pipelines with backpressure, `context` cancellation, and `os.Root`-confined file access.
-- **No SDK lock-in.** Anthropic and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, …) over `net/http`. API keys are read only from environment variables.
+- **No SDK lock-in.** Anthropic, Gemini and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, Ollama, …) over `net/http`. API keys are read only from environment variables.
 
 > Status: pre-1.0. See [Stability](#stability).
 
@@ -26,7 +26,7 @@ Or scaffold a project with a tested example agent:
 ```sh
 go install github.com/threads3/framework/cmd/threads3@latest
 threads3 new myagent && cd myagent && go mod tidy
-export ANTHROPIC_API_KEY=...       # or OPENAI_API_KEY / OPENROUTER_API_KEY
+export ANTHROPIC_API_KEY=...       # or OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY
 go run . "What time is it in Tokyo?"
 go test ./...                      # scripted model: no network, no keys
 ```
@@ -152,10 +152,48 @@ The kernel also provides:
 - **Streaming.** `Events` is a range-over-func pipeline with backpressure; `Emit` sends custom events from inside a node.
 - **Concurrency.** Tasks in a step run in parallel up to `WithMaxConcurrency`; the first failure cancels its siblings; `RetryPolicy` sets per-node retries.
 - **Side-effect safety.** `BeginEffect` marks a side effect that must never run twice. `OnCommit[store.Tx]` commits a node's domain writes in the same transaction as its outcome (with `storesaver`).
+- **Durability modes.** `WithDurability(kernel.DurabilitySync)` (default: every outcome stored as it ends), `DurabilityAsync` (stored in the background while the next step runs) or `DurabilityExit` (stored once, when the invocation ends); also per invocation via `Config.Durability`. Steps with `OnCommit` hooks always commit at once.
+- **Debugger.** `kernel/inspect.Handler(agent.Graph(), inspect.Options{})` serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, pending approvals (approve / reject / resume), replay from any checkpoint and forks. `threads3 inspect serve` opens a local `deep.db` read-only; `cookbook/30-inspector -serve` is a runnable demo.
 - **Savers.** `checkpoint.NewMemory()`, `checkpoint/sqlite`, and `checkpoint/storesaver` (SQLite, PostgreSQL or MySQL through the framework store).
 - **One invocation per thread, across processes.** With `storesaver`, a thread holds a lease in the store, so several servers sharing one database never run the same thread at once; a holder that loses its lease cannot write. `WithMultitask` picks what a second invocation does: wait (`MultitaskEnqueue`, default) or fail with `ErrThreadBusy` (`MultitaskReject`). In LangGraph these "double texting" strategies come with the deployment server; here they are part of the library (`agentkit.WithMultitask`, `deep.WithMultitask`).
 
+### Functional API
+
+LangGraph's `@entrypoint` / `@task`: a workflow as one Go function. Each task's result is journaled, so after a pause, a crash or a failure the function runs again and finished tasks answer from the journal.
+
+```go
+draft := kernel.NewTask("draft", func(ctx context.Context, topic string) (string, error) { return write(ctx, topic) })
+wf, _ := kernel.NewEntrypoint("essay", func(ctx context.Context, topic string) (string, error) {
+	text, err := draft.Call(ctx, topic) // or draft.Go(ctx, topic).Wait() for parallel tasks
+	if err != nil {
+		return "", err
+	}
+	if ok, err := kernel.InterruptAs[bool](ctx, "publish?"); err != nil || !ok {
+		return "", err
+	}
+	return text, nil
+}, kernel.WithCheckpointer(saver))
+_, pending, _ := wf.Invoke(ctx, kernel.Thread("essay-1"), "rivers")
+out, _, _ := wf.Resume(ctx, kernel.Thread("essay-1"), true) // draft is not written again
+```
+
+`kernel.Previous[T](ctx)` returns the thread's last result (short-term memory across invocations).
+
+### Retrieval
+
+`rag` loads documents (text, Markdown, HTML, CSV, JSON/JSONL, whole directories; register more `Loaders`), splits them (`Splitter`), stores chunks in any kernel store (`rag.Index`; ranked by the store's embedder — pgvector on PostgreSQL — or by words) and gives agents a `search_documents` tool with numbered, cited passages. `integrations/embedding/openai` is an OpenAI-compatible embeddings client.
+
+```go
+emb, _ := openai.New(openai.Config{APIKey: os.Getenv("OPENAI_API_KEY"), Model: "text-embedding-3-small"})
+ix := &rag.Index{Store: kvstore.NewMemory(&kvstore.Index{Embed: emb})}
+docs, _ := rag.LoadDir("./docs")
+ix.Add(ctx, docs...)
+agent, _ := deep.New(model, deep.WithTools(rag.SearchTool(ix, rag.ToolConfig{})))
+```
+
 ### Declarative workflows
+
+Two ways to build a graph, one engine: write Go against `kernel` (typed channels, nodes, `Command`/`Send`, subgraphs — the LangGraph API; agentkit and deep are built on it), or describe a workflow as data with `graph.Graph` (JSON: what the platform's visual builder stores, validates, versions and diffs) and compile it to the kernel. Pick `kernel` for code-defined graphs, `graph` when the workflow is a stored document. A JSON workflow keeps its own retry/timeout/on_error/cache policies with engine semantics (per-attempt events and call ids, non-retryable error codes, a cache key over the node's config and the state it reads); the cache store is shared: `kernelgraph.CacheOf(kernel.NewMemoryCache(n))` (or any `kernel.Cache`) serves both.
 
 `graph/kernelgraph` compiles a JSON workflow (`graph.Graph`: compute/model/tool/agent/interrupt/parallel/subgraph/map nodes, conditional edges, reducers, retry/timeout/on_error) into a durable kernel graph. Compute nodes run your Go functions; model, tool and agent nodes run through `kernelgraph.Std{Model, Tools, Agents}` (any `model.Model`, `tool.Tool`, or agentkit/deep agent), or through your own `Executor`.
 
@@ -170,12 +208,12 @@ if res.Interrupted() {
 ## Models
 
 ```go
-m, err := provider.Open("anthropic:claude-sonnet-4-5") // "openai:gpt-5", "openrouter:vendor/model", "deepseek:deepseek-chat"
+m, err := provider.Open("anthropic:claude-sonnet-4-5") // "openai:gpt-5", "gemini:gemini-2.5-pro", "ollama:qwen3", "openrouter:vendor/model", "deepseek:deepseek-chat"
 ```
 
 | Variable | Use |
 |---|---|
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | Provider keys (never written to files or logs) |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Provider keys (never written to files or logs); `OLLAMA_HOST` for a local Ollama |
 | `OPENAI_BASE_URL` | OpenAI-compatible endpoints |
 | `THREADS3_PROVIDER`, `THREADS3_MODEL` | Defaults when the spec is `""` |
 
@@ -185,12 +223,15 @@ To test agents without a network, use `integrations/model/fake`, a scripted mode
 
 The same module also ships an engine runtime and server for production deployments: multi-tenant scopes, approvals with expiry, sandboxed exec (Seatbelt/bwrap), remote execution (E2B and devices), MCP, A2A, ACP, triggers, OpenTelemetry, and PostgreSQL multi-instance. See [`docs/reference.zh-CN.md`](docs/reference.zh-CN.md) (Chinese reference) and the runnable [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, …).
 
+To put a deep agent you built in Go behind that server, register it by name: `serve.Run(ctx, addr, serve.Config{Agents: map[string]deep.EngineAgent{"helper": {Options: opts}}, Token: …}, nil)` — its runs then get the engine's durability, approvals and events over HTTP (and A2A with `Config.A2A`); `deep.EngineDefinition` / `local.Config.DeepAgents` do the same in a custom server (`cookbook/31-serve-code-agent`).
+
 ## Stability
 
 | Package | Status |
 |---|---|
 | `kernel`, `kernel/checkpoint/...` | Beta: API settling, semantics covered by contract tests |
 | `agentkit`, `deep` | Beta: may gain options; breaking changes are noted in release notes |
+| `kernel/inspect`, `rag`, `integrations/embedding/...` | New: API may still change |
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
 | `runtime`, `server`, `govern`, `middleware`, `store` | Engine/host APIs used by the threads3 platform and app; changes follow their needs |
 

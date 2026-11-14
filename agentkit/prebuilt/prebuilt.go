@@ -15,6 +15,7 @@
 package prebuilt
 
 import (
+	"github.com/threads3/framework/model"
 	"path"
 	"slices"
 
@@ -55,14 +56,52 @@ func runStart(msgs []schema.Message) int {
 // estimateTokens sizes a request (system prompt, tool definitions and
 // msgs; r nil = msgs only) with the shared estimator (internal/tokens:
 // ASCII bytes / 4, one token per other rune, fixed sizes for media).
+//
+// With a request, the estimate is calibrated on the provider's count
+// (LangChain's usage-metadata scaling): the latest reply in msgs that
+// reports usage gives actual input tokens / the estimate of what preceded
+// it, and the whole estimate is scaled by that ratio, clamped to
+// [0.8, 1.25] — the request a reply was measured on may differ from msgs
+// (folded or cleared history), so one reading never moves it far.
+//
+// A model implementing model.TokenEstimator counts instead.
 func estimateTokens(r *agentkit.ModelRequest, msgs []schema.Message) int {
-	n := tokens.Messages(msgs)
 	if r != nil {
-		n += tokens.Text(r.System)
-		for _, t := range r.Tools {
-			sp := t.Spec()
-			n += tokens.Tool(sp.Name, sp.Description, sp.InputSchema)
+		if te, ok := r.Model.(model.TokenEstimator); ok {
+			req := &model.Request{System: r.System, Messages: msgs}
+			for _, t := range r.Tools {
+				sp := t.Spec()
+				req.Tools = append(req.Tools, model.ToolDef{Name: sp.Name, Description: sp.Description, InputSchema: sp.InputSchema})
+			}
+			return int(te.EstimateTokens(req))
 		}
 	}
-	return int(n)
+	n := tokens.Messages(msgs)
+	if r == nil {
+		return int(n)
+	}
+	fixed := tokens.Text(r.System)
+	for _, t := range r.Tools {
+		sp := t.Spec()
+		fixed += tokens.Tool(sp.Name, sp.Description, sp.InputSchema)
+	}
+	return int(float64(n+fixed) * usageScale(msgs, fixed))
+}
+
+const minUsageScale, maxUsageScale = 0.8, 1.25
+
+func usageScale(msgs []schema.Message, fixed int64) float64 {
+	for i := len(msgs) - 1; i > 0; i-- {
+		u := msgs[i].Usage
+		if msgs[i].Role != schema.RoleAssistant || u == nil || !u.Known {
+			continue
+		}
+		actual := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+		approx := tokens.Messages(msgs[:i]) + fixed
+		if actual <= 0 || approx <= 0 {
+			return 1
+		}
+		return min(maxUsageScale, max(minUsageScale, float64(actual)/float64(approx)))
+	}
+	return 1
 }

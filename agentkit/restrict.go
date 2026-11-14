@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 
@@ -74,8 +73,13 @@ type Note struct {
 	Denied Permission `json:"denied,omitempty"`
 }
 
+// NoteEvent is the custom stream payload emitted by EmitNote.
+type NoteEvent struct {
+	Note Note `json:"middleware_note"`
+}
+
 // EmitNote streams a middleware note.
-func EmitNote(ctx context.Context, n Note) { Emit(ctx, map[string]Note{"middleware_note": n}) }
+func EmitNote(ctx context.Context, n Note) { Emit(ctx, NoteEvent{Note: n}) }
 
 // RestrictOption tunes Restrict.
 type RestrictOption func(*restricted)
@@ -153,6 +157,13 @@ func (r *restricted) Tools() []tool.Tool {
 func (r *restricted) SystemPrompt(s kernel.State) string {
 	if pp, ok := r.mw.(PromptProvider); ok {
 		return pp.SystemPrompt(s)
+	}
+	return ""
+}
+
+func (r *restricted) SystemPromptFor(ctx context.Context, s kernel.State, rt *Runtime) string {
+	if p := promptOf(r.mw); p != nil {
+		return p(ctx, s, rt)
 	}
 	return ""
 }
@@ -330,7 +341,7 @@ func (r *restricted) WrapModelCall(ctx context.Context, req *ModelRequest, next 
 			return &ModelResponse{Message: fromModel[len(fromModel)-1]}, nil
 		}
 		cp := *rq
-		if !sameModel(cp.Model, req.Model) && !r.has(PermRouteModel) {
+		if !model.Same(cp.Model, req.Model) && !r.has(PermRouteModel) {
 			if err := r.deny(ctx, hook, PermRouteModel, "route the call to another model"); err != nil {
 				denyErr = err
 				return nil, err
@@ -453,14 +464,3 @@ var (
 	_ WrapToolCallHook  = (*restricted)(nil)
 	_ HookLister        = (*restricted)(nil)
 )
-
-// sameModel compares two models without panicking on values that are not
-// comparable (a model wrapper holding slices or maps).
-func sameModel(a, b model.Model) (same bool) {
-	defer func() {
-		if recover() != nil {
-			same = reflect.DeepEqual(a, b)
-		}
-	}()
-	return a == b
-}

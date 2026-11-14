@@ -11,9 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/internal/interp"
 	"github.com/threads3/framework/internal/jsrt"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
 
@@ -115,10 +117,7 @@ type jsEval struct {
 }
 
 func (ev *jsEval) run(ctx context.Context, code string) (tool.Result, error) {
-	var saved json.RawMessage
-	if ev.c.State != nil {
-		ev.c.State.Get(interpName, "state", &saved)
-	}
+	saved, _ := ev.e.loadInterpState(ctx, ev.c.Scope, ev.c.TaskID)
 	res, err := interp.Eval(ctx, interp.Config{MemoryMB: ev.ic.MemoryMB, Timeout: ev.ic.Timeout, MaxWall: ev.ic.MaxWall, MaxCalls: ev.ic.MaxCalls,
 		MaxScratch: interpMaxScratch, Tools: ev.bridged(), State: saved,
 		Funcs: map[string]jsrt.Func{
@@ -161,8 +160,14 @@ func (ev *jsEval) run(ctx context.Context, code string) (tool.Result, error) {
 	}
 	if res.IsError {
 		ev.cancelChildren()
-	} else if res.State != nil && ev.c.State != nil {
-		if err := ev.c.State.Set(interpName, "state", res.State); err != nil {
+	} else if res.State != nil {
+		if err := checkInterpState(res.State); err != nil {
+			res = interp.Result{Text: fmt.Sprintf("state not saved: %v", err), IsError: true}
+		} else if agentkit.RuntimeOf(ctx) != nil {
+			agentkit.ToolWrites(ctx, interpState.Set(res.State))
+		} else if err := ev.e.transact(ctx, func(tx store.Tx) error {
+			return ev.e.saveInterpStateTx(ctx, tx, ev.c.Scope, ev.c.TaskID, res.State)
+		}); err != nil {
 			res = interp.Result{Text: fmt.Sprintf("state not saved: %v", err), IsError: true}
 		}
 	}

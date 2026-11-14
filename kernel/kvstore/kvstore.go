@@ -32,6 +32,9 @@ type Item struct {
 	UpdatedAt time.Time       `json:"updated_at"`
 	// Score is the relevance of a Search with a Query (higher is better).
 	Score float64 `json:"score,omitempty"`
+	// ExpiresAt is when an item stored with a TTL expires (zero = never);
+	// expired items are not returned and Sweep deletes them.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 }
 
 // Decode unmarshals the item's value into v.
@@ -87,6 +90,76 @@ type PutOption func(*putOpts)
 type putOpts struct {
 	fields []string
 	skip   bool
+	ttl    *time.Duration
+}
+
+// TTL makes the item expire d after this Put (and after each read when
+// the store refreshes on read); 0 = never, overriding the store default.
+func TTL(d time.Duration) PutOption { return func(o *putOpts) { o.ttl = &d } }
+
+// TTLConfig is a store's item lifetime policy (LangGraph's TTLConfig).
+type TTLConfig struct {
+	// Default lifetime of items put without a TTL option (0 = never).
+	Default time.Duration
+	// RefreshOnRead: Get and Search push the expiry of the items they
+	// return d further (d = the item's TTL).
+	RefreshOnRead bool
+}
+
+// ItemTTL is the lifetime Put gives an item under c and opts (0 = none).
+func (c TTLConfig) ItemTTL(opts ...PutOption) time.Duration {
+	var o putOpts
+	for _, f := range opts {
+		f(&o)
+	}
+	if o.ttl != nil {
+		return max(*o.ttl, 0)
+	}
+	return c.Default
+}
+
+// Option configures a store (NewMemory, storekv.New).
+type Option func(*Options)
+
+// Options are a store's settings.
+type Options struct{ TTL TTLConfig }
+
+// WithTTL sets the store's TTL policy.
+func WithTTL(c TTLConfig) Option { return func(o *Options) { o.TTL = c } }
+
+// OptionsOf applies opts.
+func OptionsOf(opts ...Option) Options {
+	var o Options
+	for _, f := range opts {
+		f(&o)
+	}
+	return o
+}
+
+// Sweeper is implemented by stores that delete expired items on demand.
+type Sweeper interface {
+	// Sweep deletes the items expired by now and reports how many.
+	Sweep(ctx context.Context) (int, error)
+}
+
+// SweepEvery runs s.Sweep every interval until ctx ends (LangGraph's
+// sweep_interval_minutes); errors are retried at the next tick.
+func SweepEvery(ctx context.Context, s Sweeper, interval time.Duration) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_, _ = s.Sweep(ctx)
+		}
+	}
+}
+
+// Expired reports whether it has expired at now.
+func (it Item) Expired(now time.Time) bool {
+	return !it.ExpiresAt.IsZero() && !now.Before(it.ExpiresAt)
 }
 
 // IndexFields embeds these fields of this item instead of the store's.

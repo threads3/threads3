@@ -75,3 +75,36 @@ func ExampleRunnable_Events() {
 	// inc wrote 1
 	// inc wrote 1
 }
+
+// The functional API: a workflow as one function; tasks are journaled, so
+// the re-run after the pause does not write the draft again.
+func ExampleNewEntrypoint() {
+	draft := kernel.NewTask("draft", func(_ context.Context, topic string) (string, error) {
+		fmt.Println("drafting", topic)
+		return "a short essay on " + topic, nil
+	})
+	wf, _ := kernel.NewEntrypoint("essay", func(ctx context.Context, topic string) (string, error) {
+		text, err := draft.Call(ctx, topic)
+		if err != nil {
+			return "", err
+		}
+		ok, err := kernel.InterruptAs[bool](ctx, "publish?")
+		if err != nil {
+			return "", err // pauses the thread
+		}
+		if !ok {
+			return "rejected", nil
+		}
+		return text, nil
+	})
+	ctx := context.Background()
+	thread := kernel.Thread("essay-1")
+	_, pending, _ := wf.Invoke(ctx, thread, "rivers")
+	fmt.Println(string(pending[0].Value))
+	out, _, _ := wf.Resume(ctx, thread, true)
+	fmt.Println(out)
+	// Output:
+	// drafting rivers
+	// "publish?"
+	// a short essay on rivers
+}

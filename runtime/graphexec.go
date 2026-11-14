@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"sync"
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/graph"
@@ -46,8 +45,7 @@ func (e *Engine) graphInputText(ctx context.Context, tx store.Tx, scope, runID s
 				continue
 			}
 			// Engine-injected context is not user input.
-			if strings.HasPrefix(blk.Text, "<project_instructions") ||
-				strings.HasPrefix(blk.Text, "<memories>") {
+			if blk.IsInjectedContext() {
 				continue
 			}
 			if b.Len() > 0 {
@@ -168,8 +166,8 @@ func errInfo(code schema.Code, msg string) *store.ErrorInfo {
 // --- commit -----------------------------------------------------------------
 
 // graphEventTx appends a graph event inside tx.
-func (e *Engine) graphEventTx(tx store.Tx, run store.RunRecord, typ string, d graphNodeData) {
-	e.appendEventTx(tx, &schema.Event{
+func (e *Engine) graphEventTx(tx store.Tx, run store.RunRecord, typ string, d graphNodeData) error {
+	return e.appendEventTx(tx, &schema.Event{
 		Scope: run.Scope, TaskID: run.TaskID, RunID: run.ID,
 		Type: typ, Data: eventData(d),
 	})
@@ -178,7 +176,7 @@ func (e *Engine) graphEventTx(tx store.Tx, run store.RunRecord, typ string, d gr
 // execLeafNode runs one non-composite node (at the root or inside a
 // parallel branch, subgraph or map item: kernelgraph runs those as nested
 // threads) against its state.
-func (e *Engine) execLeafNode(ctx context.Context, scope, runID string, run store.RunRecord, g graph.Graph, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
+func (e *Engine) execLeafNode(ctx context.Context, scope, runID string, run store.RunRecord, n graph.Node, state map[string]json.RawMessage, step *store.GraphStepRecord) nodeOutcome {
 	switch n.Kind {
 	case graph.KindCompute:
 		fn := e.cfg.Funcs[n.Func]
@@ -208,21 +206,17 @@ func (e *Engine) execLeafNode(ctx context.Context, scope, runID string, run stor
 		}
 		return nodeOutcome{out: r.out}
 	case graph.KindInterrupt:
-		return e.parkInterrupt(scope, runID, run, n, state, step)
+		return e.parkInterrupt(scope, runID, n, state, step)
 	case graph.KindTool:
-		return e.nestedToolCall(ctx, scope, runID, run, n, state, step)
+		return e.nestedToolCall(ctx, scope, runID, n, state, step)
 	case graph.KindAgent:
-		return e.execGraphAgentAt(ctx, scope, runID, run, g, n, state, step)
+		return e.execGraphAgentAt(ctx, scope, runID, run, n, state, step)
 	case graph.KindModel:
-		return e.execGraphModelAt(ctx, scope, runID, run, g, n, state, step)
+		return e.execGraphModelAt(ctx, scope, runID, run, n, state, step)
 	}
 	return nodeOutcome{err: errInfo(schema.CodeInternal,
 		"unknown graph node kind "+string(n.Kind))}
 }
-
-// graphSeqMu serializes step inserts (parallel branches allocate step
-// seqs concurrently).
-var graphSeqMu sync.Mutex
 
 // ExtGraphState is the definition extension carrying host-provided
 // state for a graph run (a JSON object). Only "$"-prefixed keys are taken

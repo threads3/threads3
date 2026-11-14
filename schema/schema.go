@@ -43,6 +43,14 @@ const (
 	StopRefusal   = "refusal"
 )
 
+// Synthetic block sources injected by the engine or host.
+const (
+	SourceInstructions = "instructions"
+	SourceMemory       = "memory"
+	SourceKnowledge    = "knowledge"
+	SourceHandoff      = "handoff"
+)
+
 // Block is a single unit of message content. Which fields are populated
 // depends on Type:
 //
@@ -57,6 +65,10 @@ const (
 type Block struct {
 	Type BlockType `json:"type"`
 	Text string    `json:"text,omitempty"`
+	// Source identifies host- or engine-injected synthetic blocks
+	// ("instructions", "memory", "knowledge", "handoff"); empty for user
+	// and model content.
+	Source string `json:"source,omitempty"`
 
 	// thinking
 	Thinking  string `json:"thinking,omitempty"`
@@ -82,6 +94,25 @@ type Block struct {
 	// ProviderMeta holds provider-specific data that must round-trip but has
 	// no generic representation. Keys are namespaced, e.g. "openai.reasoning".
 	ProviderMeta map[string]json.RawMessage `json:"provider_meta,omitempty"`
+}
+
+// IsInjectedContext reports whether b is a synthetic context block
+// (project instructions, memories, or knowledge) injected ahead of user text,
+// falling back to legacy XML prefixes for older stored records.
+func (b Block) IsInjectedContext() bool {
+	switch b.Source {
+	case SourceInstructions, SourceMemory, SourceKnowledge:
+		return true
+	case "":
+		if b.Type != BlockText {
+			return false
+		}
+		return strings.HasPrefix(b.Text, "<project_instructions") ||
+			strings.HasPrefix(b.Text, "<memories>") ||
+			strings.HasPrefix(b.Text, "<knowledge>")
+	default:
+		return false
+	}
 }
 
 // Message is a single conversational turn.

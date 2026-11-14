@@ -438,3 +438,34 @@ func TestThreadUIState(t *testing.T) {
 		t.Fatalf("files %v", u.Files)
 	}
 }
+
+// Sub-agents record into the parent's model log; the parent thread lists
+// their calls (tagged with the sub-agent's name) with its own.
+func TestModelLogIncludesSubAgents(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "t1", ToolName: "task", Input: json.RawMessage(`{"description":"a","subagent_type":"general-purpose"}`)},
+		}}},
+		text("child report"),
+		text("done"),
+	}})
+	log := agentkit.NewModelLog(0)
+	a, err := deep.New(m, deep.InMemory(), deep.WithModelLog(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("delegate")); err != nil {
+		t.Fatal(err)
+	}
+	calls := log.Calls("t")
+	if len(calls) != 3 {
+		t.Fatalf("calls: %d", len(calls))
+	}
+	agents := map[string]int{}
+	for _, c := range calls {
+		agents[c.Agent]++
+	}
+	if agents[deep.GeneralPurpose] != 1 {
+		t.Fatalf("sub-agent calls: %v", agents)
+	}
+}
