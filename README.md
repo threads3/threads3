@@ -208,12 +208,18 @@ if res.Interrupted() {
 ## Models
 
 ```go
-m, err := provider.Open("anthropic:claude-sonnet-4-5") // "openai:gpt-5", "gemini:gemini-2.5-pro", "ollama:qwen3", "openrouter:vendor/model", "deepseek:deepseek-chat"
+m, err := provider.Open("anthropic:claude-sonnet-4-5") // "openai:gpt-5", "gemini:gemini-2.5-pro", "ollama:qwen3", "openrouter:vendor/model"
+// cloud: "bedrock:us.anthropic.claude-sonnet-4-5-20250929-v1:0", "vertex:gemini-2.5-pro", "vertex:claude-sonnet-4-5@20250929", "azure:<deployment>"
+// OpenAI-compatible vendors: "deepseek:deepseek-flash", "qwen:qwen-plus", "kimi:kimi-k3.1-pro", "glm:glm-5.3"
 ```
 
 | Variable | Use |
 |---|---|
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY` | Provider keys (never written to files or logs); `OLLAMA_HOST` for a local Ollama |
+| `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`, `MOONSHOT_API_KEY`, `ZAI_API_KEY` | DeepSeek, Qwen (Model Studio), Kimi, GLM; `<NAME>_BASE_URL` / `<NAME>_MAX_CONTEXT` override the endpoint / window |
+| `AWS_REGION` + `AWS_BEARER_TOKEN_BEDROCK` or AWS keys / `~/.aws/credentials` | Amazon Bedrock (Converse API, SigV4) |
+| `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` + Application Default Credentials | Vertex AI (Gemini and Claude) |
+| `AZURE_OPENAI_ENDPOINT` + `AZURE_OPENAI_API_KEY` or Entra ID (`AZURE_TENANT_ID`/`AZURE_CLIENT_ID`/`AZURE_CLIENT_SECRET`) | Azure OpenAI v1 API |
 | `OPENAI_BASE_URL` | OpenAI-compatible endpoints |
 | `THREADS3_PROVIDER`, `THREADS3_MODEL` | Defaults when the spec is `""` |
 
@@ -221,7 +227,7 @@ To test agents without a network, use `integrations/model/fake`, a scripted mode
 
 ## Beyond the library
 
-The same module also ships an engine runtime and server for production deployments: multi-tenant scopes, approvals with expiry, sandboxed exec (Seatbelt/bwrap), remote execution (E2B and devices), MCP, A2A, ACP, triggers, OpenTelemetry, and PostgreSQL multi-instance. See [`docs/reference.zh-CN.md`](docs/reference.zh-CN.md) (Chinese reference) and the runnable [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, …).
+The same module also ships an engine runtime and server for production deployments: multi-tenant scopes, approvals with expiry, sandboxed exec (Seatbelt/bwrap), remote execution (sandboxes on E2B, Docker/Podman, Daytona, Runloop and Modal — `integrations/sandbox` — and devices), MCP, A2A, ACP, triggers, OpenTelemetry, and PostgreSQL multi-instance. See [`docs/reference.zh-CN.md`](docs/reference.zh-CN.md) (Chinese reference) and the runnable [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, …).
 
 To put a deep agent you built in Go behind that server, register it by name: `serve.Run(ctx, addr, serve.Config{Agents: map[string]deep.EngineAgent{"helper": {Options: opts}}, Token: …}, nil)` — its runs then get the engine's durability, approvals and events over HTTP (and A2A with `Config.A2A`); `deep.EngineDefinition` / `local.Config.DeepAgents` do the same in a custom server (`cookbook/31-serve-code-agent`).
 
