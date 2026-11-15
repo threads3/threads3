@@ -168,6 +168,9 @@ func Merge(cats ...*Catalog) *Catalog {
 
 // Get returns a skill by name.
 func (c *Catalog) Get(name string) (Skill, bool) {
+	if c == nil {
+		return Skill{}, false
+	}
 	sk, ok := c.byName[name]
 	return sk, ok
 }

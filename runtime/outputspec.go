@@ -8,26 +8,19 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
 // jsonAnswerValid returns the canonical JSON of a text reply that is a
-// valid structured answer (a bare object, optionally in a ```json fence),
-// nil otherwise.
+// valid structured answer (agentkit.JSONAnswer), nil otherwise.
 func jsonAnswerValid(o *agent.OutputSpec, text string) json.RawMessage {
-	t := strings.TrimSpace(text)
-	if strings.HasPrefix(t, "```") {
-		t = strings.TrimPrefix(strings.TrimPrefix(t, "```json"), "```")
-		t = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "```"))
-	}
-	if !strings.HasPrefix(t, "{") || !json.Valid([]byte(t)) {
+	out, err := agentkit.JSONAnswer(text, o.Schema)
+	if err != nil {
 		return nil
 	}
-	if validateOutput(o, json.RawMessage(t)) != nil {
-		return nil
-	}
-	return canonJSON(json.RawMessage(t))
+	return out
 }
 
 // validateOutput checks a final-answer call's input against the

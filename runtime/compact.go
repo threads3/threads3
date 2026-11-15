@@ -3,7 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,21 +17,17 @@ import (
 
 const (
 	// compactStrategyVersion stamps ContextManifest.StrategyVersion.
-	compactStrategyVersion = "v1"
-	// compactMaxOutput bounds the compaction call's output.
-	compactMaxOutput = 4096
+	compactStrategyVersion = "v2"
 	// verbatimCapTokens bounds preserved user text (estimated tokens).
 	verbatimCapTokens = 8000
+	// compactKeepMessages is the recent tail a compaction keeps (with
+	// prebuilt.Cut: the last two turns of a tool loop).
+	compactKeepMessages = 4
 )
 
-// compactPrompt is the shared compaction instruction (six sections,
-// user instructions verbatim) — the same one deep's summarization uses.
-const compactPrompt = prebuilt.CompactionPrompt
-
-// compactDirective is appended to the compaction request so the model
-// summarizes instead of continuing the task (its last message is usually
-// a user tool_result that would otherwise read as "keep working").
-const compactDirective = "Produce the summary now, following the system instructions exactly. Do not call tools or continue the task."
+// The compaction core (trigger, cut, summarizer request, transcript) is
+// agentkit/prebuilt's, shared with the request-only Summarization; the
+// engine persists the result as the run's new context.
 
 type contextCompactingData struct {
 	ContextStartSeq int64 `json:"context_start_seq"`
@@ -49,39 +45,13 @@ type contextCompactedData struct {
 	DroppedUserTexts int    `json:"dropped_user_texts"`
 }
 
-// compactionNeeded implements the trigger:
-// est + MaxOutputTokens + 5%*W > at*W, where W is the model context and
-// at is Config.CompactAt (default 0.85; negative = never).
+// compactionNeeded: the estimate is over prebuilt.ContextLimit for the
+// window (at = Config.CompactAt, 0 = 0.85, negative = never).
 func compactionNeeded(est, maxOut, window int64, at float64) bool {
 	if window <= 0 || at < 0 {
 		return false
 	}
-	if at == 0 {
-		at = 0.85
-	}
-	return float64(est+maxOut+window/20) > float64(window)*at
-}
-
-// turnSegments splits msgs into a leading user prefix and turn segments;
-// each segment starts with an assistant message and includes the user
-// (tool_result) messages that follow it, keeping pairs together.
-func turnSegments(msgs []schema.Message) (prefixEnd int, segs [][2]int) {
-	start := -1
-	for i, m := range msgs {
-		if m.Role == schema.RoleAssistant {
-			if start < 0 {
-				prefixEnd = i
-			} else {
-				segs = append(segs, [2]int{start, i})
-			}
-			start = i
-		}
-	}
-	if start < 0 {
-		return len(msgs), nil
-	}
-	segs = append(segs, [2]int{start, len(msgs)})
-	return prefixEnd, segs
+	return est > prebuilt.ContextLimit(window, maxOut, at)
 }
 
 // pickVerbatim keeps the earliest user text plus the most recent ones
@@ -148,12 +118,11 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 	estBefore int64, activity *time.Time) bool {
 
 	msgs := messageViews(active)
-	_, segs := turnSegments(msgs)
-	if len(segs) < 3 {
-		e.failOverflow(scope, runID, "context overflow: fewer than 3 turns, cannot compact")
+	tailStart := prebuilt.Cut(msgs, 0, compactKeepMessages)
+	if !slices.ContainsFunc(msgs[:tailStart], func(m schema.Message) bool { return m.Role == schema.RoleAssistant }) {
+		e.failOverflow(scope, runID, "context overflow: no complete turn before the kept tail, cannot compact")
 		return true
 	}
-	tailStart := segs[len(segs)-2][0]
 	preTail, tail := active[:tailStart], active[tailStart:]
 
 	// context.compacting lands before the call.
@@ -182,52 +151,15 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 	}
 	kept, dropped := pickVerbatim(texts, verbatimCapTokens)
 
-	// The compaction call: run's model, no tools, 4096 max output.
-	// Thinking blocks are stripped (the call runs without thinking),
-	// now-empty messages dropped, and same-role runs merged so the
-	// request stays protocol-valid.
-	var preMsgs []schema.Message
-	for _, mr := range preTail {
-		var content []schema.Block
-		for _, b := range mr.Message.Content {
-			if b.Type == schema.BlockThinking || b.Type == schema.BlockRedactedThinking {
-				continue
-			}
-			content = append(content, b)
-		}
-		if len(content) == 0 {
-			continue
-		}
-		if n := len(preMsgs); n > 0 && preMsgs[n-1].Role == mr.Message.Role {
-			preMsgs[n-1].Content = append(preMsgs[n-1].Content, content...)
-			continue
-		}
-		m := mr.Message
-		m.Content = content
-		preMsgs = append(preMsgs, m)
-	}
-	if n := len(preMsgs); n == 0 || preMsgs[n-1].Role == schema.RoleAssistant {
-		preMsgs = append(preMsgs, schema.Message{Role: schema.RoleUser,
-			Content: []schema.Block{{Type: schema.BlockText, Text: compactDirective}}})
-	} else {
-		preMsgs[n-1].Content = append(preMsgs[n-1].Content,
-			schema.Block{Type: schema.BlockText, Text: compactDirective})
-	}
-	req := &model.Request{
-		System:          prompt(e.cfg.Prompts.Compaction, compactPrompt),
-		Messages:        preMsgs,
-		MaxOutputTokens: compactMaxOutput,
-	}
+	// The compaction call: the run's model, the shared summarizer request.
+	preMsgs := msgs[:tailStart]
+	req := prebuilt.SummaryRequest(prompt(e.cfg.Prompts.Compaction, prebuilt.CompactionPrompt), preMsgs)
 	var cmsg *schema.Message
 	ioCtx, capt := e.modelIOCapture(ctx, run.Definition)
 	streamErr := model.Retry(ioCtx, e.cfg.Retry, func(ctx context.Context) error {
-		st, err := m.Stream(ctx, req)
-		if err != nil {
-			return err
-		}
-		var cerr error
-		cmsg, cerr = model.Collect(st, nil)
-		return cerr
+		var err error
+		cmsg, err = prebuilt.Summarize(ctx, m, req)
+		return err
 	})
 	if info := m.Info(); capt != nil {
 		e.saveModelIO(scope, run.TaskID, runID, "compact", "", info.Provider+"/"+info.Model, capt)
@@ -261,7 +193,7 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 	}
 	var archiveRef string
 	if e.cfg.Blobs != nil {
-		if ref, err := e.cfg.Blobs.Put(ctx, []byte(renderCompactedTranscript(preMsgs))); err == nil {
+		if ref, err := e.cfg.Blobs.Put(ctx, []byte(prebuilt.Transcript(preMsgs))); err == nil {
 			archiveRef = ref
 		}
 	}
@@ -415,27 +347,4 @@ func messageViews(recs []store.MessageRecord) []schema.Message {
 		out[i] = r.Message
 	}
 	return out
-}
-
-func renderCompactedTranscript(msgs []schema.Message) string {
-	var b strings.Builder
-	for _, m := range msgs {
-		fmt.Fprintf(&b, "### %s\n", m.Role)
-		for _, bl := range m.Content {
-			switch bl.Type {
-			case schema.BlockText:
-				b.WriteString(bl.Text + "\n")
-			case schema.BlockToolUse:
-				fmt.Fprintf(&b, "→ %s(%s)\n", bl.ToolName, string(bl.Input))
-			case schema.BlockToolResult:
-				for _, sub := range bl.Content {
-					if sub.Text != "" {
-						b.WriteString(sub.Text + "\n")
-					}
-				}
-			}
-		}
-		b.WriteString("\n")
-	}
-	return b.String()
 }

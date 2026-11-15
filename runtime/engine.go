@@ -180,7 +180,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		// listings and lookups see them (see capability.go)
 		if cfg.Skills != nil {
 			e.skillCat.Store(cfg.Skills)
-			reg.Register(newSkillTool(e.skillsForCall))
+			reg.Register(skills.Tool(func(_ context.Context, c tool.Call) *skills.Catalog { return e.skillsForCall(c) }))
 			if cfg.SkillWriter != nil {
 				reg.Register(e.skillWriteTool())
 			}

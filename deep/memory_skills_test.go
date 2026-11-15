@@ -36,7 +36,7 @@ func TestMemoryAndSkillsFromBackend(t *testing.T) {
 		t.Fatalf("memory before it was written: %q", first)
 	}
 	last := m.Requests()[3].System
-	if !strings.Contains(last, "Always answer in French.") || !strings.Contains(last, "- haiku: write haiku") {
+	if !strings.Contains(last, "Always answer in French.") || !strings.Contains(last, "- haiku — write haiku") {
 		t.Fatalf("system after writes: %q", last)
 	}
 	if !strings.Contains(toolText(res, "s"), "Use 5-7-5.") {
@@ -54,7 +54,7 @@ func TestMemoryAndSkillsFromDisk(t *testing.T) {
 		deep.WithMemory(filepath.Join(dir, "AGENTS.md")), deep.WithSkills(filepath.Join(dir, "skills")))
 	a.Run(ctx, "q")
 	sys := m.Requests()[0].System
-	if !strings.Contains(sys, "disk memory") || !strings.Contains(sys, "- x: disk skill") {
+	if !strings.Contains(sys, "disk memory") || !strings.Contains(sys, "- x — disk skill") {
 		t.Fatalf("system: %q", sys)
 	}
 }

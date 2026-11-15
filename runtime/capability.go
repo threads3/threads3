@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"strings"
 
@@ -138,23 +137,7 @@ func (skillsCap) Placement() agentkit.Placement {
 
 // SystemPrompt lists the catalog (the definition's skills of the engine's
 // current catalog; it changes only when the host reloads skills).
-func (s skillsCap) SystemPrompt(kernel.State) string {
-	if s.cat == nil {
-		return ""
-	}
-	var lines []string
-	for _, sk := range s.cat.Skills {
-		desc := sk.Description
-		if desc == "" {
-			desc = "(no description)"
-		}
-		lines = append(lines, sk.Name+" — "+desc)
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return "## Skills\n\n" + strings.Join(lines, "\n") + "\n\nCall the `skill` tool to load a skill's full instructions before using it."
-}
+func (s skillsCap) SystemPrompt(kernel.State) string { return skills.Prompt(s.cat) }
 
 // WrapModelCall applies progressive disclosure: a tool claimed by a
 // skill's include_tools is withheld until one of its skills was loaded in
@@ -165,7 +148,7 @@ func (s skillsCap) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 	if s.cat == nil {
 		return next(ctx, r)
 	}
-	loaded := loadedSkills(r.Messages)
+	loaded := skills.Loaded(r.Messages)
 	present := map[string]bool{}
 	var keep []tool.Tool
 	for _, t := range r.Tools {
@@ -199,37 +182,4 @@ func (s skillsCap) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 		cp.ToolChoice = ""
 	}
 	return next(ctx, &cp)
-}
-
-// loadedSkills names the skills whose primary `skill` tool call succeeded in msgs.
-func loadedSkills(msgs []schema.Message) map[string]bool {
-	calls := map[string]string{}
-	for _, m := range msgs {
-		for _, b := range m.Content {
-			if b.Type != schema.BlockToolUse || b.ToolName != "skill" || b.ToolCallID == "" {
-				continue
-			}
-			var in struct {
-				Name     string `json:"name"`
-				Resource string `json:"resource"`
-			}
-			if json.Unmarshal(b.Input, &in) == nil && in.Name != "" && in.Resource == "" {
-				calls[b.ToolCallID] = in.Name
-			}
-		}
-	}
-	if len(calls) == 0 {
-		return nil
-	}
-	out := map[string]bool{}
-	for _, m := range msgs {
-		for _, b := range m.Content {
-			if b.Type == schema.BlockToolResult && !b.IsError {
-				if name, ok := calls[b.ToolCallID]; ok {
-					out[name] = true
-				}
-			}
-		}
-	}
-	return out
 }

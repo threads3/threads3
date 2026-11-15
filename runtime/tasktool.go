@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/sandbox"
@@ -101,14 +102,8 @@ func (e *Engine) spawnTask(c tool.Call, a taskArgs, key string) (RunRef, *tool.R
 		a.Agent = "general"
 	}
 
-	// Depth check: the parent's chain length is its depth; the
-	// child would sit one level deeper.
-	depth, err := e.runDepth(c.Scope, c.RunID)
-	if err != nil {
-		return fail("depth check: " + err.Error())
-	}
-	if depth+1 > e.cfg.MaxSubagentDepth {
-		return fail(fmt.Sprintf("sub-agent depth limit %d reached", e.cfg.MaxSubagentDepth))
+	if err := e.checkDepth(c); err != nil {
+		return fail(err.Error())
 	}
 
 	// Resolve and tighten the child definition.
@@ -131,27 +126,41 @@ func (e *Engine) spawnTask(c tool.Call, a taskArgs, key string) (RunRef, *tool.R
 		}
 	}
 
-	// Deterministic child identity for idempotent re-dispatch.
-	sum := sha256.Sum256([]byte(key))
-	taskID := "task_" + hex.EncodeToString(sum[:])[:16]
-	ref, err := e.Submit(WithScope(context.Background(), c.Scope),
-		SubmitRequest{
-			RequestID:    "task:" + key,
-			TaskID:       taskID,
-			Definition:   child,
-			Input:        inputBlocks,
-			ParentRunID:  c.RunID,
-			ParentCallID: c.CallID,
-		})
+	ref, err := e.startChild(c, child, inputBlocks, a.Agent, a.Description, key)
 	if err != nil {
-		return fail("spawn sub-agent: " + err.Error())
+		return fail(err.Error())
+	}
+	return ref, nil
+}
+
+// checkDepth refuses a sub-agent below the depth limit (the parent's
+// chain length is its depth; the child sits one level deeper).
+func (e *Engine) checkDepth(c tool.Call) error {
+	depth, err := e.runDepth(c.Scope, c.RunID)
+	if err != nil {
+		return fmt.Errorf("depth check: %w", err)
+	}
+	if depth+1 > e.cfg.MaxSubagentDepth {
+		return fmt.Errorf("sub-agent depth limit %d reached", e.cfg.MaxSubagentDepth)
+	}
+	return nil
+}
+
+// startChild submits child as a child run of c's run — the one spawn path
+// of task, js_eval's task() and harness sub-agents. key fixes the child's
+// identity (task and request id), so a re-dispatch attaches to the same
+// child; child.started names agentName.
+func (e *Engine) startChild(c tool.Call, child agent.Definition, input []schema.Block, agentName, description, key string) (RunRef, error) {
+	sum := sha256.Sum256([]byte(key))
+	ref, err := e.Submit(WithScope(context.Background(), c.Scope), SubmitRequest{
+		RequestID: "task:" + key, TaskID: "task_" + hex.EncodeToString(sum[:])[:16],
+		Definition: child, Input: input, ParentRunID: c.RunID, ParentCallID: c.CallID})
+	if err != nil {
+		return RunRef{}, fmt.Errorf("spawn sub-agent: %w", err)
 	}
 	if c.Emit != nil {
-		c.Emit(schema.EventChildStarted, childStartedData{
-			CallID: c.CallID, ChildRunID: ref.RunID,
-			ChildTaskID: ref.TaskID, Agent: a.Agent,
-			Description: a.Description,
-		})
+		c.Emit(schema.EventChildStarted, childStartedData{CallID: c.CallID, ChildRunID: ref.RunID,
+			ChildTaskID: ref.TaskID, Agent: agentName, Description: description})
 	}
 	e.notify()
 	return ref, nil
@@ -301,25 +310,7 @@ func (e *Engine) allowlistedChild(scope, name string, parent agent.Definition) (
 		child.Tools = removeName(child.Tools, "task")
 		child.SubAgents = nil
 	}
-	child.Policy = policy.Stricter(parent.Policy, child.Policy)
-	child.Sandbox = sandbox.Stricter(parent.Sandbox, child.Sandbox)
-	child.SandboxNetwork = child.SandboxNetwork && parent.SandboxNetwork
-	child.Budget = parent.Budget
-	if child.Model == "" {
-		child.Model = parent.Model
-	}
-	if child.MaxOutputTokens == 0 {
-		child.MaxOutputTokens = parent.MaxOutputTokens
-	}
-	if child.Thinking == nil {
-		child.Thinking = parent.Thinking
-	}
-	if child.Temperature == nil && child.TopP == nil {
-		child.Temperature, child.TopP = parent.Temperature, parent.TopP
-	}
-	child.Environment = parent.Environment
-	child.Workdir = parent.Workdir
-	return child, nil
+	return tightenChild(parent, child, false), nil
 }
 
 func removeName(in []string, name string) []string {
@@ -367,14 +358,7 @@ func (e *Engine) forkContextBlock(scope, runID string) string {
 			active = append(active, mr.Message)
 		}
 	}
-	if len(active) == 0 {
-		return ""
-	}
-	body := renderCompactedTranscript(active)
-	if len(body) > 32*1024 {
-		body = body[len(body)-32*1024:]
-	}
-	return "<forked_context>\n" + strings.TrimSpace(body) + "\n</forked_context>"
+	return prebuilt.ForkedContext(active)
 }
 
 // taskOutputTool checks on, awaits, or sends a follow-up message to a
@@ -527,8 +511,8 @@ func (e *Engine) RunChildTask(ctx context.Context, c tool.Call, child agent.Defi
 // harness' background task: deep's start_async_task served as an engine
 // child run) and returns the child run id.
 func (e *Engine) StartChildTask(ctx context.Context, c tool.Call, child agent.Definition, prompt, description, key string) (string, error) {
-	if depth, err := e.runDepth(c.Scope, c.RunID); err != nil || depth+1 > e.cfg.MaxSubagentDepth {
-		return "", fmt.Errorf("sub-agent depth limit %d reached", e.cfg.MaxSubagentDepth)
+	if err := e.checkDepth(c); err != nil {
+		return "", err
 	}
 	parent, err := e.runDefinition(c.Scope, c.RunID)
 	if err != nil {
@@ -538,19 +522,8 @@ func (e *Engine) StartChildTask(ctx context.Context, c tool.Call, child agent.De
 	if e.cfg.InheritDefinition != nil {
 		child = e.cfg.InheritDefinition(parent, child)
 	}
-	sum := sha256.Sum256([]byte(key))
-	ref, err := e.Submit(WithScope(context.Background(), c.Scope), SubmitRequest{
-		RequestID: "task:" + key, TaskID: "task_" + hex.EncodeToString(sum[:])[:16],
-		Definition: child, Input: TextInput(prompt), ParentRunID: c.RunID, ParentCallID: c.CallID})
-	if err != nil {
-		return "", fmt.Errorf("spawn sub-agent: %w", err)
-	}
-	if c.Emit != nil {
-		c.Emit(schema.EventChildStarted, childStartedData{CallID: c.CallID, ChildRunID: ref.RunID,
-			ChildTaskID: ref.TaskID, Agent: child.Name, Description: description})
-	}
-	e.notify()
-	return ref.RunID, nil
+	ref, err := e.startChild(c, child, TextInput(prompt), child.Name, description, key)
+	return ref.RunID, err
 }
 
 // ChildTaskStatus reports a child run as a background task: running

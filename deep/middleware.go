@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -52,16 +50,43 @@ func (todoList) Tools() []tool.Tool { return pick(coding.ShellTools(), "todo_wri
 
 func (todoList) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{Todos} }
 
+// SystemPrompt is the planning guidance. The plan itself is not in it
+// while the model can see it in the conversation (its last successful
+// todo_write call): a system prompt that changed with every plan update
+// would invalidate the provider's prompt cache for the whole thread. Only
+// once that call is out of the model's view (folded into a summary,
+// compacted away) is the plan listed here, until the next todo_write.
 func (todoList) SystemPrompt(s kernel.State) string {
 	p := "## Planning\nFor tasks with several steps, keep a plan with `todo_write` (mark one item in_progress, complete items as you go). Skip it for simple requests."
-	if todos := Todos.Get(s); len(todos) > 0 {
-		var b strings.Builder
-		for _, t := range todos {
-			fmt.Fprintf(&b, "\n- [%s] %s", t.Status, t.Content)
-		}
-		p += "\nCurrent plan:" + b.String()
+	todos, _ := Todos.Lookup(s)
+	if len(todos) == 0 || planVisible(s) {
+		return p
 	}
-	return p
+	var b strings.Builder
+	for _, t := range todos {
+		fmt.Fprintf(&b, "\n- [%s] %s", t.Status, t.Content)
+	}
+	return p + "\nCurrent plan (your earlier todo_write call is no longer in the conversation):" + b.String()
+}
+
+// planVisible reports whether the thread's messages still show the model
+// a successful todo_write call (the newest one wrote the current plan).
+func planVisible(s kernel.State) bool {
+	msgs := agentkit.Messages.Shared(s)
+	failed := map[string]bool{} // tool results seen so far (scanning back): call id → is error
+	for i, start := len(msgs)-1, prebuilt.FoldStart(s, msgs); i >= start; i-- {
+		for _, b := range msgs[i].Content {
+			switch {
+			case b.Type == schema.BlockToolResult:
+				failed[b.ToolCallID] = b.IsError
+			case b.Type == schema.BlockToolUse && b.ToolName == "todo_write":
+				if isErr, answered := failed[b.ToolCallID]; answered && !isErr {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (todoList) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
@@ -160,15 +185,9 @@ func taskPrompt(ctx context.Context, in taskIn) string {
 	var b strings.Builder
 	if in.Fork {
 		if st, ok := agentkit.ToolState(ctx); ok {
-			b.WriteString("<forked_context>\n")
-			for _, m := range agentkit.Messages.Get(st) {
-				for _, bl := range m.Content {
-					if bl.Type == schema.BlockText && strings.TrimSpace(bl.Text) != "" {
-						fmt.Fprintf(&b, "%s: %s\n", m.Role, bl.Text)
-					}
-				}
+			if fc := prebuilt.ForkedContext(agentkit.Messages.Get(st)); fc != "" {
+				b.WriteString(fc + "\n\n")
 			}
-			b.WriteString("</forked_context>\n\n")
 		}
 	}
 	b.WriteString(in.Description)
@@ -176,21 +195,6 @@ func taskPrompt(ctx context.Context, in taskIn) string {
 		fmt.Fprintf(&b, "\n\nAnswer with only a JSON object (no prose, no code fence) matching this JSON Schema:\n%s", in.ResponseSchema)
 	}
 	return b.String()
-}
-
-// checkAnswer validates a structured answer against its schema; it
-// returns the canonical JSON or why it does not match.
-func checkAnswer(text string, sch json.RawMessage) (string, error) {
-	t := strings.TrimSpace(text)
-	t = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(t, "```json"), "```"), "```")
-	t = strings.TrimSpace(t)
-	if err := tool.Validate(tool.Spec{Name: "answer", InputSchema: sch}, json.RawMessage(t)); err != nil {
-		return "", err
-	}
-	var v any
-	_ = json.Unmarshal([]byte(t), &v)
-	out, _ := json.Marshal(v)
-	return string(out), nil
 }
 
 func (s *subAgents) Name() string { return NameSubAgents }
@@ -288,7 +292,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			res := &agentkit.Result{Messages: agentkit.Messages.Get(snap.State)}
 			text := res.Text()
 			if len(in.ResponseSchema) > 0 {
-				out, verr := checkAnswer(text, in.ResponseSchema)
+				out, verr := agentkit.JSONAnswer(text, in.ResponseSchema)
 				if verr != nil {
 					// sends back so far: the user turns after the first
 					if tries := countUserTurns(res.Messages) - 1; tries < maxSchemaRetries {
@@ -300,7 +304,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 					agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, text)
 					return tool.TextResult("the sub-agent's answer does not match the response schema: "+verr.Error()+"\n"+text, true), nil
 				}
-				text = out
+				text = string(out)
 			}
 			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, text)
 			return tool.TextResult(text, false), nil
@@ -408,41 +412,12 @@ func PromptWithSkills(text string, names ...string) agentkit.Input {
 
 func (*skillsMW) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{PinnedSkills} }
 
-// readSkill returns a skill's SKILL.md.
-func readSkill(sk skills.Skill) ([]byte, error) {
-	if sk.FS != nil {
-		return fs.ReadFile(sk.FS, strings.TrimPrefix(path.Join(sk.Dir, "SKILL.md"), "/"))
-	}
-	return os.ReadFile(filepath.Join(sk.Dir, "SKILL.md"))
-}
-
 // usable are the skills read in msgs plus the pinned ones.
 func usable(msgs []schema.Message, st kernel.State) map[string]bool {
-	out := loadedSkills(msgs)
+	out := skills.Loaded(msgs)
 	if pinned, ok := PinnedSkills.Lookup(st); ok {
 		for _, n := range pinned {
 			out[n] = true
-		}
-	}
-	return out
-}
-
-// loadedSkills are the skills read successfully in msgs (a skill call
-// with a non-error result).
-func loadedSkills(msgs []schema.Message) map[string]bool {
-	names := map[string]string{} // call id → skill
-	out := map[string]bool{}
-	for _, m := range msgs {
-		for _, b := range m.Content {
-			switch {
-			case b.Type == schema.BlockToolUse && b.ToolName == "skill":
-				var in skillIn
-				if json.Unmarshal(b.Input, &in) == nil {
-					names[b.ToolCallID] = in.Name
-				}
-			case b.Type == schema.BlockToolResult && !b.IsError && names[b.ToolCallID] != "":
-				out[names[b.ToolCallID]] = true
-			}
 		}
 	}
 	return out
@@ -568,14 +543,11 @@ func (s *skillsMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 		return next(ctx, r)
 	}
 	var b strings.Builder
-	b.WriteString("## Skills\nLoad a skill with the `skill` tool before doing work it covers:")
-	for _, sk := range cat.Skills {
-		fmt.Fprintf(&b, "\n- %s: %s", sk.Name, sk.Description)
-	}
+	b.WriteString(skills.Prompt(cat))
 	if pinned, ok := PinnedSkills.Lookup(r.State); ok {
 		for _, n := range pinned {
 			if sk, ok := cat.Get(n); ok {
-				if data, err := readSkill(sk); err == nil {
+				if data, err := sk.Body(); err == nil {
 					fmt.Fprintf(&b, "\n\n## Pinned skill: %s\n%s", sk.Name, data)
 				}
 			}
@@ -597,23 +569,10 @@ func (s *skillsMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 	return next(ctx, &cp)
 }
 
-type skillIn struct {
-	Name string `json:"name" desc:"skill name"`
-}
-
+// Tools are the skill tool (skills.Tool over this middleware's catalog)
+// and the configured skill tools.
 func (s *skillsMW) Tools() []tool.Tool {
-	return append([]tool.Tool{tool.Typed(tool.Spec{Name: "skill", Version: "1", Effect: tool.EffectReadOnly,
-		Description: "Load a skill's full instructions."}, func(ctx context.Context, _ tool.Call, in skillIn) (tool.Result, error) {
-		sk, ok := s.catalog(ctx).Get(in.Name)
-		if !ok {
-			return tool.TextResult("unknown skill "+in.Name, true), nil
-		}
-		data, err := readSkill(sk)
-		if err != nil {
-			return tool.TextResult("cannot read skill: "+err.Error(), true), nil
-		}
-		return tool.TextResult(fmt.Sprintf("Skill %s:\n\n%s", sk.Name, data), false), nil
-	})}, s.cfg.Tools...)
+	return append([]tool.Tool{skills.Tool(func(ctx context.Context, _ tool.Call) *skills.Catalog { return s.catalog(ctx) })}, s.cfg.Tools...)
 }
 
 // --- memory ----------------------------------------------------------------

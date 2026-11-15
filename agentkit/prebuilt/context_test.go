@@ -143,3 +143,37 @@ func TestContextMiddlewareContracts(t *testing.T) {
 		t.Run(mw.Name(), func(t *testing.T) { mwtest.Check(t, mw) })
 	}
 }
+
+// One user input followed by a long tool loop (a deep agent's usual run):
+// the summary may cut between turns, never only at user inputs, or the
+// request could never shrink.
+func TestSummarizationInsideOneLongTask(t *testing.T) {
+	summarizer := fake.New(fake.Config{Steps: []fake.Step{text("SUMMARY-1"), text("SUMMARY-2"), text("SUMMARY-3")}})
+	var steps []fake.Step
+	for i := range 8 {
+		steps = append(steps, calls([3]string{"c" + string(rune('a'+i)), "big", `{}`}))
+	}
+	steps = append(steps, text("done"))
+	m := fake.New(fake.Config{Steps: steps})
+	a, _ := agentkit.New(m, agentkit.WithTools(bigTool("big", 1500)), agentkit.WithMiddleware(prebuilt.Summarization(prebuilt.SummarizationConfig{
+		Model: summarizer, Trigger: 1200, KeepMessages: 2, KeepFraction: 0.01})))
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("do the long task"))
+	if err != nil || res.Text() != "done" {
+		t.Fatalf("%v %q", err, res.Text())
+	}
+	if len(summarizer.Requests()) == 0 {
+		t.Fatal("never summarized inside the task")
+	}
+	last := m.Requests()[len(m.Requests())-1]
+	if !strings.Contains(reqText(last), "SUMMARY-") || strings.Count(reqText(last), "line of output") > 300 {
+		t.Fatalf("last request not folded: %d bytes", len(reqText(last)))
+	}
+	// the folded request keeps every tool call with its result
+	for i, msg := range last.Messages {
+		for _, b := range msg.Content {
+			if b.Type == schema.BlockToolResult && (i == 0 || !strings.Contains(reqText(&model.Request{Messages: last.Messages[i-1 : i]}), b.ToolCallID)) {
+				t.Fatalf("tool result %s without its call", b.ToolCallID)
+			}
+		}
+	}
+}
