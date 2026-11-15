@@ -1,6 +1,6 @@
 # CI for the standalone framework repository (GitHub only reads
-# .github/ at a repository root: inside the threads3 monorepo use
-# scripts/verify.sh instead).
+# .github/ at a repository root: the threads3 monorepo runs
+# ../.github/workflows/ci.yml, i.e. scripts/verify.sh).
 name: ci
 
 on:
