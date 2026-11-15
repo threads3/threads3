@@ -62,7 +62,33 @@ func (c *Capture) Attempts() []Attempt {
 
 // CaptureDo performs req with client, recording the exchange when ctx
 // carries a Capture. body is the request body already set on req.
+//
+// Every call is guarded against a silent provider (StreamIdle): no
+// response headers or no further bytes for that long ends it with a
+// retryable provider_unavailable error.
 func CaptureDo(ctx context.Context, client *http.Client, req *http.Request, body []byte) (*http.Response, error) {
+	var guard *idleGuard
+	if d := StreamIdle(ctx); d > 0 {
+		rctx, cancel := context.WithCancel(req.Context())
+		req = req.WithContext(rctx)
+		guard = newIdleGuard(d, cancel)
+	}
+	resp, err := captureDo(ctx, client, req, body)
+	if guard == nil {
+		return resp, err
+	}
+	if err != nil {
+		guard.stop()
+		if guard.fired.Load() {
+			return nil, guard.err()
+		}
+		return nil, err
+	}
+	resp.Body = &idleBody{ReadCloser: resp.Body, g: guard}
+	return resp, nil
+}
+
+func captureDo(ctx context.Context, client *http.Client, req *http.Request, body []byte) (*http.Response, error) {
 	c, _ := ctx.Value(captureKey{}).(*Capture)
 	if c == nil {
 		return client.Do(req)

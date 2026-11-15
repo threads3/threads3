@@ -4,8 +4,10 @@
 package provider
 
 import (
+	"cmp"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -30,6 +32,11 @@ type Spec struct {
 	OpenAIAPI string
 	// Headers are extra request headers (openrouter preset).
 	Headers map[string]string
+	// MaxContext is the context window (0 = the adapter's default);
+	// SendReasoningContent sends thinking back as reasoning_content
+	// (OpenAI-compatible vendor presets).
+	MaxContext           int
+	SendReasoningContent bool
 
 	built model.Model // a registered provider's model (Register)
 }
@@ -105,7 +112,7 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 		if err != nil {
 			return spec, err
 		}
-		return Spec{Kind: "registered", ProviderName: provider, Model: modelName, built: m}, nil
+		return Spec{Kind: "registered", ProviderName: strings.ToLower(provider), Model: cmp.Or(modelName, m.Info().Model), built: m}, nil
 	}
 	switch provider {
 	case "anthropic", "claude":
@@ -156,7 +163,13 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 			"HTTP-Referer": "https://github.com/threads3/framework",
 			"X-Title":      "threads3",
 		}
-	default: // OpenAI-compatible service, e.g. --provider deepseek
+	default: // OpenAI-compatible service, e.g. --provider together
+		if p, ok := compatPresets[strings.ToLower(provider)]; ok {
+			if err := resolvePreset(getenv, &spec, p); err != nil {
+				return spec, err
+			}
+			break
+		}
 		spec.Kind = "openai"
 		spec.ProviderName = provider
 		// its own <NAME>_API_KEY / <NAME>_BASE_URL first, then OpenAI's
@@ -173,6 +186,9 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 	spec.Model = modelName
 	if spec.Model == "" {
 		spec.Model = getenv("THREADS3_MODEL")
+	}
+	if p, ok := compatPresets[spec.ProviderName]; ok && spec.Model == "" {
+		spec.Model = p.model
 	}
 	if spec.Model == "" {
 		spec.Model = defaultModels[spec.ProviderName]
@@ -221,6 +237,34 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 	return spec, nil
 }
 
+// resolvePreset fills spec for an OpenAI-compatible vendor preset: its
+// own key (an OpenAI key goes to the vendor only when OPENAI_BASE_URL
+// points there too), <NAME>_BASE_URL or the vendor endpoint,
+// <NAME>_MAX_CONTEXT or the preset window.
+func resolvePreset(getenv func(string) string, spec *Spec, p compatPreset) error {
+	spec.Kind, spec.ProviderName, spec.SendReasoningContent = "openai", p.name, p.reasoning
+	env := envName(p.name)
+	for _, k := range p.keys {
+		if spec.APIKey = getenv(k); spec.APIKey != "" {
+			break
+		}
+	}
+	spec.BaseURL = getenv(env + "_BASE_URL")
+	if spec.APIKey == "" && getenv("OPENAI_BASE_URL") != "" {
+		spec.APIKey = getenv("OPENAI_API_KEY")
+		spec.BaseURL = cmp.Or(spec.BaseURL, getenv("OPENAI_BASE_URL"))
+	}
+	if spec.APIKey == "" {
+		return schema.Errorf(schema.CodeInvalidInput, "%s not set", p.keys[0])
+	}
+	spec.BaseURL = cmp.Or(spec.BaseURL, p.baseURL)
+	spec.MaxContext = p.context
+	if n, err := strconv.Atoi(getenv(env + "_MAX_CONTEXT")); err == nil && n > 0 {
+		spec.MaxContext = n
+	}
+	return nil
+}
+
 // envName is a provider name as an environment variable prefix.
 func envName(provider string) string {
 	return strings.Map(func(r rune) rune {
@@ -249,7 +293,8 @@ func Build(spec Spec) model.Model {
 		return openai.New(openai.Config{
 			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model,
 			ProviderName: spec.ProviderName, API: spec.OpenAIAPI,
-			Headers: spec.Headers,
+			Headers: spec.Headers, MaxContext: spec.MaxContext,
+			SendReasoningContent: spec.SendReasoningContent,
 			// native JSON-schema replies: the official chat endpoint only
 			// (compatible providers often reject response_format)
 			StructuredOutput: spec.Kind == "openai" && spec.OpenAIAPI == "chat" &&
