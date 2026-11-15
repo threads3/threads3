@@ -75,6 +75,41 @@ func TestRunTextAndToolLoop(t *testing.T) {
 	}
 }
 
+// The request shares the state's message list: a wrapper appending to it
+// (request-only notes) must leave the thread unchanged, also when the list
+// has room to grow in place.
+func TestRequestAppendsStayOutOfTheThread(t *testing.T) {
+	var runs atomic.Int32
+	steps := []fake.Step{}
+	for i := range 6 {
+		steps = append(steps, calls([3]string{fmt.Sprint("c", i), "weather", `{"city":"Oslo"}`}))
+	}
+	m := fake.New(fake.Config{Steps: append(steps, text("done"))})
+	note := agentkit.WrapModelCall("note", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+		cp := *r
+		cp.Messages = append(cp.Messages, agentkit.UserText("request-only note"))
+		return next(ctx, &cp)
+	})
+	a, err := agentkit.New(m, agentkit.WithTools(weatherTool(&runs)), agentkit.WithMiddleware(note))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agentkit.Prompt("weather?"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, msg := range res.Messages {
+		if strings.Contains(schema.Text(msg.Content), "request-only note") {
+			t.Fatalf("message %d of the thread is a request note: %+v", i, msg)
+		}
+	}
+	for i, r := range m.Requests() {
+		if n := len(r.Messages); schema.Text(r.Messages[n-1].Content) != "request-only note" || n != 2*i+2 {
+			t.Fatalf("request %d: %d messages, last %+v", i, n, r.Messages[n-1])
+		}
+	}
+}
+
 func TestHumanInTheLoopRunsEachCallOnce(t *testing.T) {
 	var weatherRuns, sendRuns atomic.Int32
 	send := tool.Func(tool.Spec{Name: "send_email", Version: "1", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},

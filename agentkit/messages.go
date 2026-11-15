@@ -125,6 +125,25 @@ func growAppend(old, add []schema.Message) []schema.Message {
 	return out
 }
 
+// answeredNext reports whether every tool call in msgs has its result in
+// the message right after its own (where the reducer puts them): then
+// none dangles. False only means the full check must decide.
+func answeredNext(msgs []schema.Message) bool {
+	for i, m := range msgs {
+		for _, b := range m.Content {
+			if b.Type != schema.BlockToolUse {
+				continue
+			}
+			if i+1 == len(msgs) || !slices.ContainsFunc(msgs[i+1].Content, func(r schema.Block) bool {
+				return r.Type == schema.BlockToolResult && r.ToolCallID == b.ToolCallID
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // AddMessages is the Messages reducer.
 func AddMessages(old, update []schema.Message) []schema.Message {
 	out := slices.Clone(old)
@@ -215,6 +234,9 @@ func PendingToolUses(msgs []schema.Message) []ToolUse {
 // tool call left without one (a thread given new input while calls were
 // pending) — request-only, so providers accept the history.
 func closeDangling(msgs []schema.Message) []schema.Message {
+	if answeredNext(msgs) { // the usual case: no map, no copy
+		return msgs
+	}
 	answered := map[string]bool{}
 	for _, m := range msgs {
 		for _, b := range m.Content {
