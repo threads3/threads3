@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/deep"
+	"github.com/threads3/framework/integrations/sandbox/remotebox"
 )
 
 func TestDeepProviderFilesAndExec(t *testing.T) {
@@ -109,14 +110,14 @@ func TestParseLines(t *testing.T) {
 				continue
 			}
 			out := "OK\n\n" + strconv.Itoa(strings.Count(content, "\n")+1) + "\n" + sed(content, w[0], w[1])
-			got, err := parseLines(out, w[0], w[1])
+			got, err := remotebox.ParseLines(out, w[0], w[1])
 			want := all[w[0]-1 : min(len(all), w[1])]
 			if err != nil || got.Total != len(all) || !slices.Equal(got.Lines, want) {
 				t.Fatalf("%q %v: %+v %v, want %q", content, w, got, err, want)
 			}
 		}
 	}
-	if _, err := parseLines("NOFILE\n", 1, 1); !errors.Is(err, fs.ErrNotExist) {
+	if _, err := remotebox.ParseLines("NOFILE\n", 1, 1); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing: %v", err)
 	}
 }
