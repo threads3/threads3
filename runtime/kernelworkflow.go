@@ -394,7 +394,10 @@ func (e *Engine) nestedStepTx(ctx context.Context, tx store.Tx, d *wfDriver, s k
 	if err != nil {
 		return err
 	}
-	if run.Status != store.RunRunning {
+	// a sibling branch may have parked the run (waiting) while this step
+	// ran: the run is alive and the finished step still commits, or the
+	// resume would run it again
+	if run.Status != store.RunRunning && run.Status != store.RunWaiting {
 		return errWfStop
 	}
 	step, err := tx.Graph().GetStep(ctx, d.scope, d.runID, s.Key)
