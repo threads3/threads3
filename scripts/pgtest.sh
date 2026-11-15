@@ -5,6 +5,12 @@
 # temp dir only — no TCP port is needed or claimed.
 set -euo pipefail
 
+# A server given by the caller (CI service container): test against it.
+if [ -n "${THREADS3_PG_DSN:-}" ]; then
+    cd "$(dirname "$0")/.."
+    exec go test -race -count=1 ./integrations/store/postgres/ ./runtime/ "$@"
+fi
+
 PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"
 if [ ! -x "$PGBIN/initdb" ]; then
     PGBIN="$(dirname "$(command -v initdb)")"

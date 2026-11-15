@@ -4,6 +4,15 @@
 # remove the container. The server only listens on 127.0.0.1.
 set -euo pipefail
 
+if [ $# -eq 0 ]; then
+    set -- ./integrations/store/mysql/ ./runtime/
+fi
+# A server given by the caller (CI service container): test against it.
+if [ -n "${THREADS3_MYSQL_DSN:-}" ]; then
+    cd "$(dirname "$0")/.."
+    exec go test -race -count=1 "$@"
+fi
+
 ENGINE="${CONTAINER_ENGINE:-$(command -v podman || command -v docker || true)}"
 if [ -z "$ENGINE" ]; then
     echo "mysqltest: podman or docker required" >&2
@@ -25,7 +34,4 @@ for i in $(seq 1 90); do
 done
 export THREADS3_MYSQL_DSN="root:$PW@tcp(127.0.0.1:$PORT)/"
 cd "$(dirname "$0")/.."
-if [ $# -eq 0 ]; then
-    set -- ./integrations/store/mysql/ ./runtime/
-fi
 go test -race -count=1 "$@"
