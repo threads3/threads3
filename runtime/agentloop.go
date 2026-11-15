@@ -319,11 +319,12 @@ func (e *Engine) decisionsFor(ctx context.Context, scope string, interrupts []ke
 		}
 		switch call.Status {
 		case store.CallPrepared, store.CallSucceeded, store.CallFailed:
-			if call.Note == noteRespondedByReviewer && call.Result != nil {
+			switch {
+			case call.Note == noteRespondedByReviewer && call.Result != nil:
 				answers[it.ID] = agentkit.Decision{Type: agentkit.Respond, Message: textOfResult(*call.Result)}
-			} else if call.Note == noteEditedByReviewer {
+			case call.Note == noteEditedByReviewer:
 				answers[it.ID] = agentkit.Decision{Type: agentkit.Edit, Args: call.Input}
-			} else {
+			default:
 				answers[it.ID] = agentkit.Decision{Type: agentkit.Approve}
 			}
 		case store.CallDenied:

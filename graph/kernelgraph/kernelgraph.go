@@ -472,8 +472,7 @@ func (w *Workflow) exec(ctx context.Context, name string, n graph.Node, st map[s
 		}
 		return w.opt.Exec.Execute(ctx, w.g, name, n, copyState(st))
 	}
-	switch n.Kind {
-	case graph.KindInterrupt:
+	if n.Kind == graph.KindInterrupt {
 		prompt := n.Prompt
 		if len(graph.TemplateKeys(prompt)) > 0 {
 			if r, err := graph.RenderString(prompt, st); err == nil {
@@ -524,16 +523,17 @@ func (w *Workflow) leaf(ctx context.Context, name string, n graph.Node, st map[s
 	in := copyState(st) // copied up front: an abandoned (timed-out) func keeps its own map
 	go func() {         // a func that ignores ctx still yields to the timeout
 		var r res
-		if n.Kind == graph.KindCompute {
+		switch {
+		case n.Kind == graph.KindCompute:
 			fn := w.opt.Funcs[n.Func]
 			if fn == nil {
 				done <- res{err: fmt.Errorf("unregistered compute func %q", n.Func)}
 				return
 			}
 			r.out, r.err = fn(ctx, in)
-		} else if w.opt.Exec == nil {
+		case w.opt.Exec == nil:
 			r.err = fmt.Errorf("%s node %s needs an Executor", n.Kind, name)
-		} else {
+		default:
 			r.out, r.err = w.opt.Exec.Execute(ctx, w.g, name, n, in)
 		}
 		done <- r

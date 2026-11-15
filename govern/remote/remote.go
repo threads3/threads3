@@ -483,7 +483,7 @@ func (m *Middleware) toolData(c *ToolCall) map[string]any {
 		if cut {
 			data["input_text"], data["truncated"] = in, true
 		} else {
-			data["input"] = json.RawMessage(c.Input)
+			data["input"] = c.Input
 		}
 	} else {
 		data["omitted"] = []string{"input"}

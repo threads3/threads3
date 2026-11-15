@@ -137,18 +137,19 @@ func (e *Engine) settleApprovalTx(ctx context.Context, tx store.Tx, ap store.App
 		return "", err
 	}
 	ad := approvalData{CallID: ap.CallID, Name: call.Name, Decision: decision, Actor: actor}
-	if respond != nil {
+	switch {
+	case respond != nil:
 		// answered in the tool's place: settled with the answer, never run
 		res := tool.TextResult(*respond, false)
 		call.Status, call.Result, call.Note = store.CallSucceeded, &res, noteRespondedByReviewer
 		ad.Responded = true
-	} else if decision == store.ApprovalApproved {
+	case decision == store.ApprovalApproved:
 		call.Status = store.CallPrepared
 		if len(edited) > 0 && hashJSON(edited) != call.ArgsHash {
 			ad.Edited, ad.Input, ad.OriginalArgsHash = true, edited, call.ArgsHash
 			call.Input, call.ArgsHash, call.Note = edited, hashJSON(edited), noteEditedByReviewer
 		}
-	} else {
+	default:
 		call.Status = store.CallDenied
 		call.Result = errResult(denyText)
 	}

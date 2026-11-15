@@ -106,7 +106,7 @@ func (t *tracer) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, ne
 		m := resp.Message
 		attrs["gen_ai.response.id"] = m.ID
 		if m.StopReason != "" {
-			attrs["gen_ai.response.finish_reasons"] = []string{string(m.StopReason)}
+			attrs["gen_ai.response.finish_reasons"] = []string{m.StopReason}
 		}
 		if u := m.Usage; u != nil && u.Known {
 			attrs["gen_ai.usage.input_tokens"] = u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens

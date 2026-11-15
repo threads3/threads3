@@ -254,16 +254,17 @@ func (s *srv) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var scope, actor string
-	if len(r.URL.Path) >= 7 && r.URL.Path[:7] == "/health" {
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/health"):
 		// Health endpoints are unauthenticated.
-	} else if s.cfg.Authenticate != nil {
+	case s.cfg.Authenticate != nil:
 		var err error
 		scope, actor, err = s.cfg.Authenticate(r)
 		if err != nil {
 			s.writeErr(w, r, err)
 			return
 		}
-	} else {
+	default:
 		tok := bearer(r)
 		if tok == "" || subtle.ConstantTimeCompare(
 			[]byte(tok), []byte(s.cfg.Token)) != 1 {
