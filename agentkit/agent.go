@@ -527,7 +527,10 @@ func (a *Agent) systemPrompt(ctx context.Context, s kernel.State, rt *Runtime) s
 
 func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 	ctx, rt := a.runtime(ctx)
-	req := &ModelRequest{Model: a.model, System: a.systemPrompt(ctx, s, rt), Messages: Messages.Get(s), Tools: a.tools,
+	// the request's list is the model call's own; the messages and blocks
+	// are the state's (wrappers copy a message's content before editing it
+	// — the mwtest contract), so a long thread is not deep-copied per call
+	req := &ModelRequest{Model: a.model, System: a.systemPrompt(ctx, s, rt), Messages: slices.Clone(Messages.Shared(s)), Tools: a.tools,
 		Settings: a.cfg.settings, State: s, Runtime: rt}
 	a.prepareOutput(req)
 	// one flag per model step: set when an attempt failed after streaming
