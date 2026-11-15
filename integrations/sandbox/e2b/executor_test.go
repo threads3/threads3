@@ -211,7 +211,7 @@ func TestExecutorLimitsRecreatesAndReaps(t *testing.T) {
 	if len(f.created) != 2 {
 		t.Fatalf("created %d", len(f.created))
 	}
-	x.reapOnce(time.Now().Add(2 * time.Minute))
+	x.ReapIdle(time.Now().Add(2 * time.Minute))
 	if x.Live() != 0 || len(f.killed) != 1 || f.killed[0] != "sb2" {
 		t.Fatalf("reap live=%d killed=%v", x.Live(), f.killed)
 	}

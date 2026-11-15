@@ -1,4 +1,4 @@
-package e2b
+package remotebox
 
 import (
 	"bytes"
@@ -18,17 +18,16 @@ import (
 )
 
 // DeepProvider serves deep agents' sandboxes (deep.SandboxProvider): one
-// E2B sandbox per key (thread or agent, deep.SandboxConfig.Scope). Virtual
+// sandbox per key (thread or agent, deep.SandboxConfig.Scope). Virtual
 // paths ("/src/main.go") live under Root inside the sandbox.
 type DeepProvider struct {
-	Client   *Client
-	Template string        // default "base"
-	TTL      time.Duration // default 30m, extended by every operation
+	Driver   Driver
+	TTL      time.Duration // default 30m, extended when a sandbox is reopened
 	Internet bool
 	Root     string // default /home/user/workspace
 
 	mu    sync.Mutex
-	boxes map[string]*Sandbox
+	boxes map[string]Instance
 }
 
 func (p *DeepProvider) ttl() time.Duration {
@@ -51,22 +50,24 @@ func (p *DeepProvider) Open(ctx context.Context, key string) (deep.Sandbox, bool
 	sb := p.boxes[key]
 	p.mu.Unlock()
 	if sb != nil {
-		if err := p.Client.SetTimeout(ctx, sb.ID, p.ttl()); err == nil {
+		if err := sb.Keepalive(ctx, p.ttl()); err == nil {
 			return &deepBox{p: p, sb: sb}, false, nil
 		}
 	}
-	sb, err := p.Client.Create(ctx, CreateOptions{Template: p.Template, TTL: p.ttl(), Internet: p.Internet,
-		Metadata: map[string]string{"threads3.key": key}})
+	sb, err := p.Driver.Create(ctx, CreateOptions{TTL: p.ttl(), Internet: p.Internet, Labels: map[string]string{"threads3.key": key}})
 	if err != nil {
 		return nil, false, err
 	}
 	b := &deepBox{p: p, sb: sb}
-	if _, err := b.sh(ctx, "mkdir -p "+shQuote(p.root()), time.Minute); err != nil {
+	mctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if _, err := sb.Exec(mctx, "mkdir -p "+ShQuote(p.root()), "/", nil); err != nil { // the root is no cwd yet
+		_ = sb.Kill(context.Background())
 		return nil, false, err
 	}
 	p.mu.Lock()
 	if p.boxes == nil {
-		p.boxes = map[string]*Sandbox{}
+		p.boxes = map[string]Instance{}
 	}
 	p.boxes[key] = sb
 	p.mu.Unlock()
@@ -82,22 +83,23 @@ func (p *DeepProvider) Close(ctx context.Context, key string) error {
 	if sb == nil {
 		return nil
 	}
-	return p.Client.Kill(ctx, sb.ID)
+	return sb.Kill(ctx)
 }
 
 // deepBox is one sandbox as a deep.Sandbox.
 type deepBox struct {
 	p  *DeepProvider
-	sb *Sandbox
+	sb Instance
 }
 
+func (b *deepBox) name() string        { return strings.ToLower(b.p.Driver.Name()) }
 func (b *deepBox) abs(p string) string { return path.Join(b.p.root(), path.Clean("/"+p)) }
 
 func (b *deepBox) sh(ctx context.Context, cmd string, timeout time.Duration) (deep.ExecResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var out bytes.Buffer
-	res, err := b.p.Client.Exec(ctx, b.sb, cmd, b.p.root(), func(chunk []byte) {
+	res, err := b.sb.Exec(ctx, cmd, b.p.root(), func(chunk []byte) {
 		if out.Len() < 1<<20 {
 			out.Write(chunk)
 		}
@@ -106,24 +108,20 @@ func (b *deepBox) sh(ctx context.Context, cmd string, timeout time.Duration) (de
 }
 
 func (b *deepBox) Read(ctx context.Context, p string) ([]byte, error) {
-	data, err := b.p.Client.ReadFile(ctx, b.sb, b.abs(p))
-	if NotFound(err) {
-		return nil, fs.ErrNotExist
-	}
-	return data, err
+	return b.sb.ReadFile(ctx, b.abs(p))
 }
 
 func (b *deepBox) Write(ctx context.Context, p string, data []byte) error {
-	return b.p.Client.WriteFile(ctx, b.sb, b.abs(p), data)
+	return b.sb.WriteFile(ctx, b.abs(p), data)
 }
 
 func (b *deepBox) Delete(ctx context.Context, p string) error {
 	if path.Clean("/"+p) == "/" {
-		return errors.New("e2b: refusing to delete the workspace root")
+		return fmt.Errorf("%s: refusing to delete the workspace root", b.name())
 	}
-	res, err := b.sh(ctx, "rm -rf -- "+shQuote(b.abs(p)), time.Minute)
+	res, err := b.sh(ctx, "rm -rf -- "+ShQuote(b.abs(p)), time.Minute)
 	if err == nil && res.ExitCode != 0 {
-		err = fmt.Errorf("e2b: delete: %s", strings.TrimSpace(res.Output))
+		err = fmt.Errorf("%s: delete: %s", b.name(), strings.TrimSpace(res.Output))
 	}
 	return err
 }
@@ -134,12 +132,12 @@ func (b *deepBox) List(ctx context.Context, dir string, recursive bool) ([]deep.
 	if recursive {
 		depth = "-mindepth 1 -type f"
 	}
-	res, err := b.sh(ctx, fmt.Sprintf("test -d %[1]s || exit 0; find %[1]s %[2]s -printf '%%y %%s %%T@ %%p\\n'", shQuote(b.abs(dir)), depth), time.Minute)
+	res, err := b.sh(ctx, fmt.Sprintf("test -d %[1]s || exit 0; find %[1]s %[2]s -printf '%%y %%s %%T@ %%p\\n'", ShQuote(b.abs(dir)), depth), time.Minute)
 	if err != nil {
 		return nil, err
 	}
 	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("e2b: list: %s", strings.TrimSpace(res.Output))
+		return nil, fmt.Errorf("%s: list: %s", b.name(), strings.TrimSpace(res.Output))
 	}
 	var out []deep.FileInfo
 	for _, line := range strings.Split(strings.TrimSpace(res.Output), "\n") {
@@ -158,19 +156,19 @@ func (b *deepBox) List(ctx context.Context, dir string, recursive bool) ([]deep.
 	return out, nil
 }
 
-// grepCommand is the sandbox grep both E2B integrations run: Perl regexps
-// (closest to the tools' RE2), recursive, binary files and the shared
-// ignored directories skipped, "path:line:text" lines, at most max (0 =
-// all). glob filters by base name (its last element).
-func grepCommand(pattern, target, glob string, max int) string {
+// GrepCommand is the sandbox grep of both hosts: Perl regexps (closest
+// to the tools' RE2), recursive, binary files and the shared ignored
+// directories skipped, "path:line:text" lines, at most max (0 = all).
+// glob filters by base name (its last element).
+func GrepCommand(pattern, target, glob string, max int) string {
 	cmd := "grep -rnIP --color=never"
 	for _, d := range deep.IgnoredDirs {
-		cmd += " --exclude-dir=" + shQuote(d)
+		cmd += " --exclude-dir=" + ShQuote(d)
 	}
 	if glob != "" {
-		cmd += " --include=" + shQuote(glob[strings.LastIndex(glob, "/")+1:])
+		cmd += " --include=" + ShQuote(glob[strings.LastIndex(glob, "/")+1:])
 	}
-	cmd += " -e " + shQuote(pattern) + " -- " + shQuote(target)
+	cmd += " -e " + ShQuote(pattern) + " -- " + ShQuote(target)
 	if max > 0 {
 		cmd += fmt.Sprintf(" | head -n %d", max)
 	}
@@ -179,13 +177,13 @@ func grepCommand(pattern, target, glob string, max int) string {
 
 // Grep runs one grep in the sandbox ("path:line:text" per match).
 func (b *deepBox) Grep(ctx context.Context, q deep.GrepQuery) ([]deep.GrepMatch, error) {
-	cmd := grepCommand(q.Pattern, b.abs(q.Dir), q.Glob, q.Max)
-	res, err := b.sh(ctx, "test -e "+shQuote(b.abs(q.Dir))+" || exit 0; "+cmd, 2*time.Minute)
+	cmd := GrepCommand(q.Pattern, b.abs(q.Dir), q.Glob, q.Max)
+	res, err := b.sh(ctx, "test -e "+ShQuote(b.abs(q.Dir))+" || exit 0; "+cmd, 2*time.Minute)
 	if err != nil {
 		return nil, err
 	}
 	if res.ExitCode > 1 { // 1 = no match
-		return nil, fmt.Errorf("e2b: grep: %s", strings.TrimSpace(res.Output))
+		return nil, fmt.Errorf("%s: grep: %s", b.name(), strings.TrimSpace(res.Output))
 	}
 	var out []deep.GrepMatch
 	for _, line := range strings.Split(strings.TrimRight(res.Output, "\n"), "\n") {
@@ -205,7 +203,7 @@ func (b *deepBox) Execute(ctx context.Context, command string, timeout time.Dura
 	return b.ExecuteStream(ctx, command, timeout, nil)
 }
 
-// ExecuteStream implements deep.StreamExecutor: envd streams the output.
+// ExecuteStream implements deep.StreamExecutor.
 func (b *deepBox) ExecuteStream(ctx context.Context, command string, timeout time.Duration, out func([]byte)) (deep.ExecResult, error) {
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
@@ -213,7 +211,7 @@ func (b *deepBox) ExecuteStream(ctx context.Context, command string, timeout tim
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var all bytes.Buffer
-	res, err := b.p.Client.Exec(ctx, b.sb, command, b.p.root(), func(chunk []byte) {
+	res, err := b.sb.Exec(ctx, command, b.p.root(), func(chunk []byte) {
 		if all.Len() < 1<<20 {
 			all.Write(chunk)
 		}
@@ -230,19 +228,19 @@ func (b *deepBox) ExecuteStream(ctx context.Context, command string, timeout tim
 func (b *deepBox) ReadLines(ctx context.Context, p string, offset, limit int) (deep.Lines, error) {
 	end := offset + limit - 1
 	cmd := fmt.Sprintf(`f=%s; [ -f "$f" ] || { echo NOFILE; exit 0; }; echo OK; head -c %d "$f" | base64 | tr -d '\n'; echo; echo $(( $(wc -l < "$f") + 1 )); sed -n '%d,%dp' "$f" | cut -b1-%d`,
-		shQuote(b.abs(p)), backend.HeadSize, offset, end, backend.MaxLine+1)
+		ShQuote(b.abs(p)), backend.HeadSize, offset, end, backend.MaxLine+1)
 	res, err := b.sh(ctx, cmd, 2*time.Minute)
 	if err != nil {
 		return deep.Lines{}, err
 	}
 	if res.ExitCode != 0 {
-		return deep.Lines{}, fmt.Errorf("e2b: read: %s", strings.TrimSpace(res.Output))
+		return deep.Lines{}, fmt.Errorf("%s: read: %s", b.name(), strings.TrimSpace(res.Output))
 	}
-	return parseLines(res.Output, offset, end)
+	return ParseLines(res.Output, offset, end)
 }
 
-// parseLines reads ReadLines' command output.
-func parseLines(out string, offset, end int) (deep.Lines, error) {
+// ParseLines reads ReadLines' command output.
+func ParseLines(out string, offset, end int) (deep.Lines, error) {
 	status, rest, _ := strings.Cut(out, "\n")
 	if status == "NOFILE" {
 		return deep.Lines{}, fs.ErrNotExist
@@ -252,7 +250,7 @@ func parseLines(out string, offset, end int) (deep.Lines, error) {
 	head, err := base64.StdEncoding.DecodeString(head64)
 	total, err2 := strconv.Atoi(strings.TrimSpace(count))
 	if status != "OK" || err != nil || err2 != nil {
-		return deep.Lines{}, fmt.Errorf("e2b: read: unexpected output")
+		return deep.Lines{}, errors.New("read: unexpected output")
 	}
 	var lines []string
 	if window = strings.TrimSuffix(window, "\n"); window != "" {
