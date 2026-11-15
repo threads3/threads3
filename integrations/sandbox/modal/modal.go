@@ -45,10 +45,9 @@ type Config struct {
 
 // Driver is Modal as a remotebox.Driver.
 type Driver struct {
-	cfg  Config
-	mu   sync.Mutex
-	app  *modalsdk.App
-	init error
+	cfg Config
+	mu  sync.Mutex
+	app *modalsdk.App
 }
 
 // New returns a driver; the client is created on first use when nil.
