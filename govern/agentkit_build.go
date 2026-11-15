@@ -122,10 +122,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 		}))
 	}
 	if env.Permissions != nil {
-		perms := make([]agentkit.Permission, len(env.Permissions))
-		for i, p := range env.Permissions {
-			perms[i] = p
-		}
+		perms := agentPerms(env.Permissions)
 		for i, mw := range out {
 			out[i] = agentkit.Restrict(perms, mw)
 		}
@@ -191,9 +188,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 
 func agentPerms(ps agentkit.Permissions) []agentkit.Permission {
 	out := make([]agentkit.Permission, len(ps))
-	for i, p := range ps {
-		out[i] = p
-	}
+	copy(out, ps)
 	return out
 }
 
