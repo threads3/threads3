@@ -330,16 +330,17 @@ func (m *Manager) fireSlot(ctx context.Context, t Trigger, slot time.Time) {
 		def, ok := m.agent(t.Scope, t.Agent)
 		var ref runtime.RunRef
 		var err error
-		if !ok {
+		switch {
+		case !ok:
 			err = fmt.Errorf("agent %q no longer exists", t.Agent)
-		} else if t.Kind == KindConsolidate {
+		case t.Kind == KindConsolidate:
 			// one run per user with new sessions (none when nothing is
 			// new); a user whose previous run is still active is skipped
 			var refs []runtime.RunRef
 			if refs, err = m.engine.ConsolidateMemory(sctx, t.Agent, runtime.ConsolidateOptions{Model: def.Model}); len(refs) > 0 {
 				ref = refs[0]
 			}
-		} else {
+		default:
 			ref, err = m.engine.Submit(sctx, runtime.SubmitRequest{
 				RequestID:  "trigger:" + t.ID + ":" + strconv.FormatInt(slot.Unix(), 10),
 				Definition: def, Input: runtime.TextInput(input)})

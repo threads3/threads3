@@ -446,7 +446,7 @@ func TestNodeCache(t *testing.T) {
 		AddNode("slow", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
 			runs.Add(1)
 			return kernel.Update(log.Set([]string{"len " + fmt.Sprint(len(last.Get(s)))})), nil
-		}, kernel.WithCachePolicy(kernel.CachePolicy{TTL: time.Minute, Key: func(s kernel.State) string { return last.Get(s) }})).
+		}, kernel.WithCachePolicy(kernel.CachePolicy{TTL: time.Minute, Key: last.Get})).
 		AddEdge(kernel.START, "slow")
 	r := must(t, g, kernel.WithCache(kernel.NewMemoryCache(10)))
 	var cached []bool

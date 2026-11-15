@@ -87,7 +87,7 @@ func mapCallResult(server string, raw json.RawMessage) (tool.Result, error) {
 		}
 	}
 	if r.StructuredContent != nil {
-		pretty, err := json.MarshalIndent(json.RawMessage(*r.StructuredContent), "", "  ")
+		pretty, err := json.MarshalIndent(*r.StructuredContent, "", "  ")
 		if err != nil {
 			pretty = []byte(*r.StructuredContent)
 		}

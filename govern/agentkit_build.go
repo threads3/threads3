@@ -124,7 +124,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 	if env.Permissions != nil {
 		perms := make([]agentkit.Permission, len(env.Permissions))
 		for i, p := range env.Permissions {
-			perms[i] = agentkit.Permission(p)
+			perms[i] = p
 		}
 		for i, mw := range out {
 			out[i] = agentkit.Restrict(perms, mw)
@@ -137,7 +137,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 		p := builtinPlacement[mw.Name()]
 		if pl, ok := c.Places[mw.Name()]; ok {
 			if pl.Phase != 0 {
-				p.Phase = agentkit.Phase(pl.Phase)
+				p.Phase = pl.Phase
 			}
 			if pl.After != nil {
 				p.After = pl.After
@@ -167,7 +167,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 			mw = agentkit.Restrict(agentPerms(env.Permissions), mw)
 		}
 		if cc.Place != nil {
-			s.Add(agentkit.WithPlacement(mw, agentkit.Placement{Phase: agentkit.Phase(cc.Place.Phase), After: cc.Place.After, Before: cc.Place.Before}))
+			s.Add(agentkit.WithPlacement(mw, agentkit.Placement{Phase: cc.Place.Phase, After: cc.Place.After, Before: cc.Place.Before}))
 		} else {
 			s.Add(mw)
 		}
@@ -180,7 +180,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 				continue
 			}
 			if ec.Place != nil {
-				s.Add(agentkit.WithPlacement(mw, agentkit.Placement{Phase: agentkit.Phase(ec.Place.Phase), After: ec.Place.After, Before: ec.Place.Before}))
+				s.Add(agentkit.WithPlacement(mw, agentkit.Placement{Phase: ec.Place.Phase, After: ec.Place.After, Before: ec.Place.Before}))
 			} else {
 				s.Add(mw)
 			}
@@ -192,7 +192,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 func agentPerms(ps agentkit.Permissions) []agentkit.Permission {
 	out := make([]agentkit.Permission, len(ps))
 	for i, p := range ps {
-		out[i] = agentkit.Permission(p)
+		out[i] = p
 	}
 	return out
 }

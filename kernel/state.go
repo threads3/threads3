@@ -95,7 +95,7 @@ func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, w
 	case errors.Is(err, checkpoint.ErrNotFound) && cfg.CheckpointID == "" && asNode != "":
 		// a new thread starting as if asNode had run (seed a thread from
 		// state kept elsewhere)
-		base, err = &checkpoint.Checkpoint{ThreadID: cfg.ThreadID, Step: -1}, nil
+		base = &checkpoint.Checkpoint{ThreadID: cfg.ThreadID, Step: -1}
 	case errors.Is(err, checkpoint.ErrNotFound):
 		return Config{}, ErrNoThread
 	case err != nil:

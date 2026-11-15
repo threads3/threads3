@@ -217,7 +217,7 @@ func ActionText(a Action, dataModel json.RawMessage) string {
 	}
 	ev := map[string]any{"version": Version, "action": a}
 	if len(dataModel) > 0 {
-		ev["dataModel"] = json.RawMessage(dataModel)
+		ev["dataModel"] = dataModel
 	}
 	raw, _ := json.Marshal(ev)
 	head := a.Name

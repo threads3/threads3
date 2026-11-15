@@ -951,7 +951,7 @@ func TestResolutionEndpoints(t *testing.T) {
 		t.Fatalf("resolve: %d %s", resp.StatusCode, b)
 	}
 	var rec store.ReconciliationRecord
-	json.Unmarshal([]byte(b), &rec)
+	json.Unmarshal(b, &rec)
 	if rec.Action != "authorize_retry" || rec.Seq != 1 ||
 		rec.Source != "user_asserted" || rec.Actor != "http" {
 		t.Fatalf("audit: %s", b)
@@ -962,7 +962,7 @@ func TestResolutionEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("dedup: %d %s", resp.StatusCode, b)
 	}
-	json.Unmarshal([]byte(b), &rec)
+	json.Unmarshal(b, &rec)
 	if rec.Action != "authorize_retry" {
 		t.Fatalf("dedup returned %q", rec.Action)
 	}
@@ -973,7 +973,7 @@ func TestResolutionEndpoints(t *testing.T) {
 		t.Fatalf("get: %d %s", resp.StatusCode, b)
 	}
 	var recs []store.ReconciliationRecord
-	json.Unmarshal([]byte(b), &recs)
+	json.Unmarshal(b, &recs)
 	if len(recs) != 1 || recs[0].Action != "authorize_retry" {
 		t.Fatalf("history: %s", b)
 	}
@@ -1024,7 +1024,7 @@ func TestMemoryEndpoints(t *testing.T) {
 		t.Fatalf("list: %d %s", resp.StatusCode, b)
 	}
 	var entries []memory.Entry
-	json.Unmarshal([]byte(b), &entries)
+	json.Unmarshal(b, &entries)
 	if len(entries) != 1 || entries[0].Content != "uses make" {
 		t.Fatalf("entries: %s", b)
 	}

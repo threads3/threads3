@@ -52,7 +52,7 @@ func (a *akRemote) Inner() *Middleware           { return a.m }
 
 func (a *akRemote) Placement() agentkit.Placement {
 	p := a.m.Spec.Place
-	return agentkit.Placement{Phase: agentkit.Phase(p.Phase), After: p.After, Before: p.Before}
+	return agentkit.Placement{Phase: p.Phase, After: p.After, Before: p.Before}
 }
 
 func (a *akRemote) FailMode() agentkit.FailMode {

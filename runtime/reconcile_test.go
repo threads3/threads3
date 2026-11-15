@@ -284,7 +284,7 @@ func TestResolveRequery(t *testing.T) {
 			reResult: tool.TextResult("applied remotely", false),
 			// During crash recovery the provider can't confirm yet; the
 			// manual requery later can.
-			knownFn: func() bool { return crashed.Load() },
+			knownFn: crashed.Load,
 		}
 		e, runID, callID := crashOn(t, rt, started)
 		defer e.Close()

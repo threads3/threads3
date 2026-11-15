@@ -84,7 +84,7 @@ type aguiMapper struct {
 // answers them like any other, or the sub-agent waits forever.
 func (m *aguiMapper) child(ev schema.Event) {
 	val := map[string]any{"path": ev.Path, "run_id": ev.RunID}
-	name := ""
+	var name string
 	switch ev.Type {
 	case schema.EventApprovalRequested, schema.EventApprovalResolved:
 		var d map[string]any
@@ -199,7 +199,7 @@ func (m *aguiMapper) event(ev schema.Event) bool {
 			m.send(map[string]any{"type": "CUSTOM", "name": d.Name, "value": d.Value})
 		}
 	case schema.EventApprovalRequested, schema.EventApprovalResolved:
-		m.send(map[string]any{"type": "CUSTOM", "name": strings.ReplaceAll(ev.Type, ".", "_"), "value": json.RawMessage(ev.Data)})
+		m.send(map[string]any{"type": "CUSTOM", "name": strings.ReplaceAll(ev.Type, ".", "_"), "value": ev.Data})
 	case schema.EventRunFinished:
 		var d struct {
 			Status string           `json:"status"`

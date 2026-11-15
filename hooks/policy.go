@@ -387,11 +387,9 @@ func (pr *PolicyRunner) Post(ctx context.Context, toolName string, input json.Ra
 		}
 		out.Traces = append(out.Traces, tr)
 	}
-	if changed && !utf8.ValidString(text) {
-		// ReplaceAllLiteralString on invalid UTF-8 yields garbage — keep the
-		// original rather than corrupt it.
-		changed = false
-	} else if changed {
+	// ReplaceAllLiteralString on invalid UTF-8 yields garbage — keep the
+	// original rather than corrupt it.
+	if changed && utf8.ValidString(text) {
 		out.Text = &text
 	}
 	return out

@@ -159,8 +159,7 @@ func TestBashSandboxedReal(t *testing.T) {
 	c2 := call(dir, `{"command":"echo x > `+
 		filepath.Join(os.Getenv("HOME"), "threads3-sbtest-escape")+`"}`)
 	c2.Sandbox = c.Sandbox
-	res, err = get("bash").Execute(context.Background(), c2)
-	if err != nil {
+	if _, err = get("bash").Execute(context.Background(), c2); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Remove(filepath.Join(os.Getenv("HOME"), "threads3-sbtest-escape"))

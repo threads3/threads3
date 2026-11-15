@@ -323,8 +323,7 @@ func TestResultMappings(t *testing.T) {
 	var texts []string
 	for _, b := range res.Content {
 		texts = append(texts, b.Text)
-		switch b.Type {
-		case schema.BlockImage:
+		if b.Type == schema.BlockImage {
 			hasImage = string(b.Data) == "PNGDATA" && b.MediaType == "image/png"
 		}
 	}

@@ -21,7 +21,7 @@ func tempStore(t *testing.T) store.Store {
 }
 
 func TestContract(t *testing.T) {
-	storetest.Run(t, func(t *testing.T) store.Store { return tempStore(t) })
+	storetest.Run(t, tempStore)
 }
 
 func TestReopen(t *testing.T) {
