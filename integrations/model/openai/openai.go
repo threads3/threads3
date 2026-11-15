@@ -58,6 +58,38 @@ type Config struct {
 	// Headers are extra HTTP headers sent on every request (e.g.
 	// OpenRouter's recommended HTTP-Referer / X-Title).
 	Headers map[string]string
+	// Auth, when set, authorizes every request instead of the
+	// "Authorization: Bearer APIKey" header (Azure api-key / Entra ID).
+	Auth model.Authorizer
+}
+
+// post sends body to BaseURL+path with the client's credentials and
+// headers (both wire protocols).
+func (c *Client) post(ctx context.Context, path string, body []byte) (*http.Response, error) {
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.BaseURL+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, schema.Wrap(err, schema.CodeInvalidInput, "build request")
+	}
+	httpReq.Header.Set("content-type", "application/json")
+	if c.cfg.Organization != "" {
+		httpReq.Header.Set("openai-organization", c.cfg.Organization)
+	}
+	for k, v := range c.cfg.Headers {
+		httpReq.Header.Set(k, v)
+	}
+	switch {
+	case c.cfg.Auth != nil:
+		if err := c.cfg.Auth.Authorize(ctx, httpReq, body); err != nil {
+			return nil, schema.Wrap(err, schema.CodeUnauthorized, "authorize request")
+		}
+	case c.cfg.APIKey != "":
+		httpReq.Header.Set("authorization", "Bearer "+c.cfg.APIKey)
+	}
+	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
+	if err != nil {
+		return nil, apierr.NetError(err)
+	}
+	return resp, nil
 }
 
 // Client is a model.Model backed by Chat Completions.
@@ -116,25 +148,9 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.cfg.BaseURL+"/chat/completions", bytes.NewReader(body))
+	resp, err := c.post(ctx, "/chat/completions", body)
 	if err != nil {
-		return nil, schema.Wrap(err, schema.CodeInvalidInput, "build request")
-	}
-	httpReq.Header.Set("content-type", "application/json")
-	if c.cfg.APIKey != "" {
-		httpReq.Header.Set("authorization", "Bearer "+c.cfg.APIKey)
-	}
-	if c.cfg.Organization != "" {
-		httpReq.Header.Set("openai-organization", c.cfg.Organization)
-	}
-	for k, v := range c.cfg.Headers {
-		httpReq.Header.Set(k, v)
-	}
-
-	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
-	if err != nil {
-		return nil, apierr.NetError(err)
+		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()

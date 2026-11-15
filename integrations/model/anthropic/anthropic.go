@@ -46,6 +46,17 @@ type Config struct {
 	// MaxContext is the model's context window size, reported via
 	// Capabilities().MaxContext; defaults to 200000.
 	MaxContext int
+	// URL is the full streaming endpoint (default BaseURL+"/v1/messages"),
+	// e.g. Vertex AI's …/publishers/anthropic/models/<model>:streamRawPredict.
+	URL string
+	// BodyVersion, when set, goes in the body as anthropic_version and the
+	// model only in the URL (Vertex AI: "vertex-2023-10-16"); no
+	// anthropic-version header is sent then.
+	BodyVersion string
+	// Auth, when set, authorizes requests instead of the x-api-key header.
+	Auth model.Authorizer
+	// ProviderName labels Info().Provider (default "anthropic").
+	ProviderName string
 }
 
 // Client is a model.Model backed by the Messages API.
@@ -67,12 +78,18 @@ func New(cfg Config) *Client {
 	if cfg.MaxContext <= 0 {
 		cfg.MaxContext = 200000
 	}
+	if cfg.URL == "" {
+		cfg.URL = cfg.BaseURL + "/v1/messages"
+	}
+	if cfg.ProviderName == "" {
+		cfg.ProviderName = "anthropic"
+	}
 	return &Client{cfg: cfg}
 }
 
 // Info returns the provider and model name.
 func (c *Client) Info() model.Info {
-	return model.Info{Provider: "anthropic", Model: c.cfg.Model}
+	return model.Info{Provider: c.cfg.ProviderName, Model: c.cfg.Model}
 }
 
 // Capabilities reports Claude's feature set.
@@ -93,14 +110,21 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.cfg.BaseURL+"/v1/messages", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.cfg.URL, bytes.NewReader(body))
 	if err != nil {
 		return nil, schema.Wrap(err, schema.CodeInvalidInput, "build request")
 	}
 	httpReq.Header.Set("content-type", "application/json")
-	httpReq.Header.Set("x-api-key", c.cfg.APIKey)
-	httpReq.Header.Set("anthropic-version", apiVersion)
+	if c.cfg.BodyVersion == "" {
+		httpReq.Header.Set("anthropic-version", apiVersion)
+	}
+	if c.cfg.Auth != nil {
+		if err := c.cfg.Auth.Authorize(ctx, httpReq, body); err != nil {
+			return nil, schema.Wrap(err, schema.CodeUnauthorized, "authorize request")
+		}
+	} else {
+		httpReq.Header.Set("x-api-key", c.cfg.APIKey)
+	}
 
 	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
 	if err != nil {
@@ -138,7 +162,8 @@ func cacheOption(req *model.Request) (on bool, cc *cacheControl) {
 }
 
 type apiRequest struct {
-	Model       string         `json:"model"`
+	Model       string         `json:"model,omitempty"`
+	Version     string         `json:"anthropic_version,omitempty"`
 	System      any            `json:"system,omitempty"`
 	Messages    []apiMessage   `json:"messages"`
 	Tools       []apiTool      `json:"tools,omitempty"`
@@ -272,6 +297,9 @@ func (c *Client) buildRequest(req *model.Request) ([]byte, error) {
 		}
 	}
 
+	if c.cfg.BodyVersion != "" {
+		ar.Model, ar.Version = "", c.cfg.BodyVersion
+	}
 	return json.Marshal(ar)
 }
 

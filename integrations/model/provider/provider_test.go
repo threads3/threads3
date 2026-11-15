@@ -41,7 +41,17 @@ func TestResolveProvider(t *testing.T) {
 		{"openai missing key", map[string]string{}, "openai", "", "",
 			"", "", true},
 		{"compat provider", map[string]string{"OPENAI_API_KEY": "o"},
-			"deepseek", "", "", "openai", "gpt-5", false},
+			"together", "", "", "openai", "gpt-5", false},
+		{"deepseek preset", map[string]string{"DEEPSEEK_API_KEY": "d"},
+			"deepseek", "", "", "openai", "deepseek-flash", false},
+		{"preset never takes the OpenAI key alone", map[string]string{"OPENAI_API_KEY": "o"},
+			"deepseek", "", "", "", "", true},
+		{"qwen alias", map[string]string{"DASHSCOPE_API_KEY": "q"},
+			"dashscope", "qwen3-max", "", "openai", "qwen3-max", false},
+		{"kimi alias", map[string]string{"MOONSHOT_API_KEY": "k"},
+			"moonshot", "", "", "openai", "kimi-k3.1-pro", false},
+		{"glm alias", map[string]string{"ZHIPUAI_API_KEY": "z"},
+			"zhipu", "", "", "openai", "glm-5.3", false},
 		{"gemini by key", map[string]string{"GEMINI_API_KEY": "g"}, "", "", "",
 			"gemini", "gemini-2.5-flash", false},
 		{"google key", map[string]string{"GOOGLE_API_KEY": "g"}, "google", "gemini-2.5-pro", "",
@@ -202,5 +212,42 @@ func TestRegisteredProvider(t *testing.T) {
 	spec, err := Resolve(envWith(map[string]string{"ACME_KEY": "k"}), "acme", "x", "", "")
 	if err != nil || spec.Kind != "registered" || Build(spec) == nil || spec.Describe() != "acme/x" {
 		t.Fatalf("%+v %v", spec, err)
+	}
+}
+
+func TestCompatPresets(t *testing.T) {
+	spec, err := Resolve(envWith(map[string]string{"MOONSHOT_API_KEY": "k", "KIMI_MAX_CONTEXT": "65536"}), "moonshot", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.ProviderName != "kimi" || spec.BaseURL != "https://api.moonshot.cn/v1" || spec.APIKey != "k" ||
+		spec.OpenAIAPI != "chat" || spec.MaxContext != 65536 || !spec.SendReasoningContent {
+		t.Fatalf("kimi: %+v", spec)
+	}
+	m := Build(spec)
+	if m.Info().Provider != "kimi" || m.Capabilities().MaxContext != 65536 {
+		t.Fatalf("built: %+v %+v", m.Info(), m.Capabilities())
+	}
+	spec, _ = Resolve(envWith(map[string]string{"GLM_API_KEY": "g", "GLM_BASE_URL": "https://api.z.ai/api/paas/v4"}), "glm", "", "", "")
+	if spec.BaseURL != "https://api.z.ai/api/paas/v4" || spec.MaxContext != 200000 {
+		t.Fatalf("glm region override: %+v", spec)
+	}
+}
+
+func TestCloudProviders(t *testing.T) {
+	spec, err := Resolve(envWith(map[string]string{"AWS_BEARER_TOKEN_BEDROCK": "k", "AWS_REGION": "us-west-2"}), "bedrock", "amazon.nova-pro-v1:0", "", "")
+	if err != nil || spec.ProviderName != "bedrock" || spec.Model != "amazon.nova-pro-v1:0" || Build(spec).Info().Provider != "bedrock" {
+		t.Fatalf("bedrock: %+v %v", spec, err)
+	}
+	spec, err = Resolve(envWith(map[string]string{"AZURE_OPENAI_ENDPOINT": "https://r.openai.azure.com", "AZURE_OPENAI_API_KEY": "k"}), "azure", "gpt-dep", "", "")
+	if err != nil || spec.Describe() != "azure/gpt-dep" {
+		t.Fatalf("azure: %+v %v", spec, err)
+	}
+	spec, err = Resolve(envWith(map[string]string{"GOOGLE_OAUTH_ACCESS_TOKEN": "t", "GOOGLE_CLOUD_PROJECT": "p"}), "vertex", "claude-sonnet-4-5@20250929", "", "")
+	if err != nil || Build(spec).Info() != (model.Info{Provider: "vertex", Model: "claude-sonnet-4-5@20250929"}) {
+		t.Fatalf("vertex: %+v %v", spec, err)
+	}
+	if _, err := Resolve(envWith(nil), "azure", "d", "", ""); err == nil {
+		t.Fatal("azure without endpoint")
 	}
 }

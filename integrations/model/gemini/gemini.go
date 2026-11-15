@@ -43,6 +43,11 @@ type Config struct {
 	HTTPClient *http.Client // defaults to http.DefaultClient
 	// MaxContext is reported via Capabilities (default 1048576).
 	MaxContext int
+	// Auth, when set, authorizes requests instead of the x-goog-api-key
+	// header (Vertex AI: Google OAuth; BaseURL …/publishers/google).
+	Auth model.Authorizer
+	// ProviderName labels Info().Provider (default "gemini").
+	ProviderName string
 }
 
 // Client is a model.Model backed by the Gemini API.
@@ -60,11 +65,16 @@ func New(cfg Config) *Client {
 	if cfg.MaxContext <= 0 {
 		cfg.MaxContext = 1 << 20
 	}
+	if cfg.ProviderName == "" {
+		cfg.ProviderName = "gemini"
+	}
 	return &Client{cfg: cfg}
 }
 
 // Info returns the provider and model name.
-func (c *Client) Info() model.Info { return model.Info{Provider: "gemini", Model: c.cfg.Model} }
+func (c *Client) Info() model.Info {
+	return model.Info{Provider: c.cfg.ProviderName, Model: c.cfg.Model}
+}
 
 // Capabilities reports Gemini's feature set.
 func (c *Client) Capabilities() model.Capabilities {
@@ -87,7 +97,13 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 		return nil, schema.Wrap(err, schema.CodeInvalidInput, "build request")
 	}
 	httpReq.Header.Set("content-type", "application/json")
-	httpReq.Header.Set("x-goog-api-key", c.cfg.APIKey)
+	if c.cfg.Auth != nil {
+		if err := c.cfg.Auth.Authorize(ctx, httpReq, body); err != nil {
+			return nil, schema.Wrap(err, schema.CodeUnauthorized, "authorize request")
+		}
+	} else {
+		httpReq.Header.Set("x-goog-api-key", c.cfg.APIKey)
+	}
 	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
 	if err != nil {
 		return nil, apierr.NetError(err)

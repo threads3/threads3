@@ -12,7 +12,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"net/http"
 	"time"
 
 	"github.com/threads3/framework/internal/apierr"
@@ -32,24 +31,9 @@ func (c *Client) streamResponses(ctx context.Context, req *model.Request) (model
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.cfg.BaseURL+"/responses", bytes.NewReader(body))
+	resp, err := c.post(ctx, "/responses", body)
 	if err != nil {
-		return nil, schema.Wrap(err, schema.CodeInvalidInput, "build request")
-	}
-	httpReq.Header.Set("content-type", "application/json")
-	if c.cfg.APIKey != "" {
-		httpReq.Header.Set("authorization", "Bearer "+c.cfg.APIKey)
-	}
-	if c.cfg.Organization != "" {
-		httpReq.Header.Set("openai-organization", c.cfg.Organization)
-	}
-	for k, v := range c.cfg.Headers {
-		httpReq.Header.Set(k, v)
-	}
-	resp, err := model.CaptureDo(ctx, c.cfg.HTTPClient, httpReq, body)
-	if err != nil {
-		return nil, apierr.NetError(err)
+		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		defer resp.Body.Close()
@@ -207,7 +191,7 @@ func responsesAssistantItems(m schema.Message) []any {
 			// can verify encrypted_content.
 			if raw, ok := b.ProviderMeta[metaReasoning]; ok && len(raw) > 0 {
 				flush()
-				out = append(out, json.RawMessage(raw))
+				out = append(out, raw)
 			}
 		case schema.BlockToolUse:
 			flush()
