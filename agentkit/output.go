@@ -3,6 +3,7 @@ package agentkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -133,7 +134,7 @@ func (h structuredOutput) AfterModel(_ context.Context, c *Context) error {
 		return nil
 	}
 	o := h.a.cfg.output
-	if out := jsonAnswer(o, schema.Text(reply.Content)); out != nil {
+	if out, err := JSONAnswer(schema.Text(reply.Content), o.schema); err == nil {
 		c.Write(StructuredResponse.Set(out))
 		c.JumpTo(JumpEnd)
 		return nil
@@ -160,27 +161,28 @@ func nudgedThisRun(msgs []schema.Message, id string) bool {
 	return false
 }
 
-// jsonAnswer returns the compact JSON of a text reply that is a valid
-// answer (a bare object, optionally in a ```json fence), nil otherwise.
-func jsonAnswer(o *outputSpec, text string) json.RawMessage {
+// JSONAnswer parses a text reply as a structured answer — a bare JSON
+// object, optionally in a ```json fence — valid against schema (nil = any
+// object), and returns it compactly re-encoded; the error says why the
+// text is not one. The one parse of text answers (agentkit's structured
+// output, the engine's output spec, deep's sub-agent response_schema).
+func JSONAnswer(text string, schema json.RawMessage) (json.RawMessage, error) {
 	t := strings.TrimSpace(text)
 	if strings.HasPrefix(t, "```") {
 		t = strings.TrimPrefix(strings.TrimPrefix(t, "```json"), "```")
 		t = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(t), "```"))
 	}
 	if !strings.HasPrefix(t, "{") || !json.Valid([]byte(t)) {
-		return nil
+		return nil, errors.New("not a JSON object")
 	}
-	if tool.Validate(tool.Spec{Name: o.tool, InputSchema: o.schema}, json.RawMessage(t)) != nil {
-		return nil
+	if len(schema) > 0 {
+		if err := tool.Validate(tool.Spec{Name: "answer", InputSchema: schema}, json.RawMessage(t)); err != nil {
+			return nil, err
+		}
 	}
 	var v any
-	if json.Unmarshal([]byte(t), &v) != nil {
-		return nil
+	if err := json.Unmarshal([]byte(t), &v); err != nil {
+		return nil, err
 	}
-	out, err := json.Marshal(v)
-	if err != nil {
-		return nil
-	}
-	return out
+	return json.Marshal(v)
 }

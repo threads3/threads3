@@ -67,7 +67,7 @@ func TestStateFilesAndTodos(t *testing.T) {
 		t.Fatalf("todos = %v", todos)
 	}
 	sys := m.Requests()[3].System
-	for _, want := range []string{"## Planning", "## Files", "write notes"} {
+	for _, want := range []string{"## Planning", "## Files"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("system prompt lacks %q", want)
 		}
@@ -467,5 +467,47 @@ func TestModelLogIncludesSubAgents(t *testing.T) {
 	}
 	if agents[deep.GeneralPurpose] != 1 {
 		t.Fatalf("sub-agent calls: %v", agents)
+	}
+}
+
+// The plan lives in the conversation (the todo_write call), not in the
+// system prompt: updating it must leave the prompt — the provider's cache
+// prefix — unchanged. Once the call is folded away the prompt carries it.
+func TestPlanKeepsSystemPromptStable(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "todo_write", `{"todos":[{"content":"first step","status":"in_progress"}]}`),
+		call("t2", "todo_write", `{"todos":[{"content":"first step","status":"completed"},{"content":"second step","status":"in_progress"}]}`),
+		call("k", "compact_conversation", `{"summary":"did the first step"}`),
+		text("compacted"),
+		call("t3", "todo_write", `{"todos":[{"content":"third step","status":"in_progress"}]}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("plan and work")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go on")); err != nil {
+		t.Fatal(err)
+	}
+	reqs := m.Requests()
+	if len(reqs) != 6 {
+		t.Fatalf("%d model calls", len(reqs))
+	}
+	// 0: before any plan; 1, 2: after todo_write calls still in view
+	if reqs[1].System != reqs[0].System || reqs[2].System != reqs[0].System {
+		t.Fatalf("a plan update changed the system prompt:\n%s\n---\n%s", reqs[0].System, reqs[2].System)
+	}
+	// 3, 4: the todo_write calls were compacted away: the plan is in the prompt
+	for _, i := range []int{3, 4} {
+		if !strings.Contains(reqs[i].System, "- [in_progress] second step") || !strings.Contains(reqs[i].System, "- [completed] first step") {
+			t.Fatalf("request %d: plan lost with the compacted messages:\n%s", i, reqs[i].System)
+		}
+	}
+	// 5: a new todo_write is in view again
+	if reqs[5].System != reqs[0].System {
+		t.Fatalf("prompt after the new plan:\n%s", reqs[5].System)
 	}
 }

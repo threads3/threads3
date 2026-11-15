@@ -580,11 +580,6 @@ type childCompletedData struct {
 	Status     string `json:"status"`
 }
 
-type skillLoadedData struct {
-	Name   string `json:"name"`
-	SHA256 string `json:"sha256"`
-}
-
 type graphNodeData struct {
 	Node    string `json:"node"`
 	StepKey string `json:"step_key"`
