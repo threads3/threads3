@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 )
 
 // bubblewrap implements Sandbox via Linux bwrap.
@@ -16,23 +18,37 @@ func (b bubblewrap) Wrap(ctx context.Context, s Spec, argv []string) (*exec.Cmd,
 		append(bwrapArgs(s), argv...)...), nil
 }
 
+// bwrapSystemDirs are the directories a read-restricted sandbox sees.
+var bwrapSystemDirs = []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"}
+
 // bwrapArgs builds the bind-mount argument list: everything read-only,
 // workspace (and WritableRoots) writable in workspace-write mode,
 // DenyWrite forced read-only, scratch tmpfs, no network unless asked.
+//
+// bwrap mounts in argument order, a later mount covering an earlier one:
+// base view → scratch /tmp, /dev, /proc → read roots → workspace and
+// writable roots → DenyWrite → DenyRead → AllowRead. DenyWrite and
+// AllowRead only re-mount paths already visible, never bringing in host
+// paths the base view or the scratch /tmp hides.
 func bwrapArgs(s Spec) []string {
 	var args []string
 	if s.RestrictReads {
 		// no "/" mount: only the system directories, the read roots and the workspace
-		for _, d := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"} {
+		for _, d := range bwrapSystemDirs {
 			args = append(args, "--ro-bind-try", d, d)
-		}
-		for _, r := range s.ReadRoots {
-			if _, err := os.Stat(r); err == nil {
-				args = append(args, "--ro-bind", r, r)
-			}
 		}
 	} else {
 		args = []string{"--ro-bind", "/", "/"}
+	}
+	args = append(args, "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc")
+	var bound []string // host paths mounted over the base view and the scratch /tmp
+	if s.RestrictReads {
+		for _, r := range s.ReadRoots {
+			if _, err := os.Stat(r); err == nil {
+				args = append(args, "--ro-bind", r, r)
+				bound = append(bound, r)
+			}
+		}
 	}
 	bind := "--ro-bind"
 	if s.Mode == ModeWorkspaceWrite {
@@ -40,19 +56,31 @@ func bwrapArgs(s Spec) []string {
 	}
 	if s.Workspace != "" {
 		args = append(args, bind, s.Workspace, s.Workspace)
+		bound = append(bound, s.Workspace)
 	}
 	for _, w := range s.WritableRoots {
 		if _, err := os.Stat(w); err == nil {
 			args = append(args, "--bind", w, w)
+			bound = append(bound, w)
 		}
 	}
+	visible := func(p string) bool {
+		switch {
+		case underAny(p, bound):
+			return true
+		case under(p, "/tmp"), under(p, "/dev"), under(p, "/proc"):
+			return false
+		}
+		return !s.RestrictReads || underAny(p, bwrapSystemDirs)
+	}
 	for _, d := range s.DenyWrite {
-		if _, err := os.Stat(d); err == nil {
+		if _, err := os.Stat(d); err == nil && visible(d) {
 			args = append(args, "--ro-bind", d, d)
 		}
 	}
-	// DenyRead: hide the path behind an empty tmpfs (a file: /dev/null), then
-	// re-bind the AllowRead exceptions read-only on top.
+	// DenyRead: hide the path behind an empty read-only tmpfs (a file:
+	// /dev/null), then re-bind the AllowRead exceptions read-only on top.
+	var hidden []string
 	for _, d := range s.DenyRead {
 		st, err := os.Stat(d)
 		if err != nil {
@@ -60,19 +88,38 @@ func bwrapArgs(s Spec) []string {
 		}
 		if st.IsDir() {
 			args = append(args, "--tmpfs", d)
+			hidden = append(hidden, d)
 		} else {
 			args = append(args, "--ro-bind", "/dev/null", d)
 		}
 	}
 	for _, a := range s.AllowRead {
-		if _, err := os.Stat(a); err == nil {
+		if _, err := os.Stat(a); err == nil && visible(a) {
 			args = append(args, "--ro-bind", a, a)
 		}
 	}
-	args = append(args, "--tmpfs", "/tmp", "--dev", "/dev",
-		"--unshare-pid", "--proc", "/proc", "--die-with-parent")
+	// read-only only now: the AllowRead mount points are made inside them
+	for _, d := range hidden {
+		args = append(args, "--remount-ro", d)
+	}
+	args = append(args, "--unshare-pid", "--die-with-parent")
 	if !s.Network { // also isolates loopback (NoLocalNetwork is implied)
 		args = append(args, "--unshare-net")
 	}
 	return append(args, "--")
+}
+
+// under reports whether p is root or below it.
+func under(p, root string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, "../")
+}
+
+func underAny(p string, roots []string) bool {
+	for _, r := range roots {
+		if under(p, r) {
+			return true
+		}
+	}
+	return false
 }

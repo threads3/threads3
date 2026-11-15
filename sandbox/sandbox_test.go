@@ -14,7 +14,10 @@ import (
 
 func TestBwrapArgs(t *testing.T) {
 	ws := t.TempDir()
-	sd := t.TempDir()
+	sd := filepath.Join(ws, ".threads3") // DenyWrite inside the writable workspace
+	if err := os.Mkdir(sd, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	cache := t.TempDir()
 	s := Spec{
 		Mode: ModeWorkspaceWrite, Workspace: ws,
@@ -37,6 +40,11 @@ func TestBwrapArgs(t *testing.T) {
 	}
 	if args[len(args)-1] != "--" {
 		t.Fatalf("args must end with --: %v", args)
+	}
+	// bwrap mounts in order: a workspace below /tmp (t.TempDir on Linux)
+	// must be bound after the scratch tmpfs, or the tmpfs hides it
+	if tm, b := strings.Index(got, "--tmpfs /tmp"), strings.Index(got, "--bind "+ws); tm > b {
+		t.Fatalf("scratch tmpfs after the workspace bind:\n%s", got)
 	}
 	// Network allowed → no --unshare-net.
 	s.Network = true
@@ -289,13 +297,31 @@ func TestSeatbeltNoLocalNetworkHasNoExceptions(t *testing.T) {
 }
 
 func TestBwrapReadRestrictions(t *testing.T) {
-	ws, sd, skills, root := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	// the engine's layout: the state dir in the workspace, skills inside it
+	ws, root := t.TempDir(), t.TempDir()
+	sd := filepath.Join(ws, ".threads3")
+	skills := filepath.Join(sd, "skills")
+	if err := os.MkdirAll(skills, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	args := bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, DenyRead: []string{sd}, AllowRead: []string{skills}})
 	got := strings.Join(args, " ")
 	tm := strings.Index(got, "--tmpfs "+sd)
 	rb := strings.Index(got, "--ro-bind "+skills+" "+skills)
-	if tm < 0 || rb < tm || !strings.Contains(got, "--ro-bind / /") {
-		t.Fatalf("DenyRead = tmpfs, AllowRead re-bound after it:\n%s", got)
+	ro := strings.Index(got, "--remount-ro "+sd)
+	if tm < 0 || rb < tm || ro < rb || !strings.Contains(got, "--ro-bind / /") {
+		t.Fatalf("DenyRead = tmpfs, AllowRead re-bound after it, then the tmpfs read-only:\n%s", got)
+	}
+	// DenyWrite / AllowRead never bring back host paths the view hides:
+	// /tmp is the scratch tmpfs, an unrelated dir below it stays hidden
+	other := filepath.Join("/tmp", "threads3-sbtest-not-bound")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(other)
+	got = strings.Join(bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, DenyWrite: []string{"/tmp", other}, AllowRead: []string{other}}), " ")
+	if strings.Contains(got, "--ro-bind /tmp /tmp") || strings.Contains(got, "--ro-bind "+other) {
+		t.Fatalf("host /tmp re-exposed over the scratch tmpfs:\n%s", got)
 	}
 	args = bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}})
 	got = strings.Join(args, " ")
