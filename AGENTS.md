@@ -51,7 +51,7 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - `a2a/` — A2A 1.0 server (JSON-RPC binding, push notifications, file parts): see `a2a/AGENTS.md`.
 - `trigger/` — cron/`@every` schedules + webhooks (`/v1/hooks/{id}`, hook-token auth); deterministic per-slot request ids.
 - `integrations/store/mysql/` — MySQL 8.4 prototype (go-sql-driver/mysql; utf8mb4_0900_bin, generated-column active-run index, clientFoundRows, GET_LOCK guard). `scripts/mysqltest.sh` (podman/docker) runs contract + runtime suites.
-- `remote/` — remote execution (design 11): `Hub` (server side, implements `runtime.RemoteExecutor`, long-poll device channel `/v1/device/*`), `Registry` (devices.json, hashed tokens), `Device` (executor loop with write-ahead journal → exactly-once per op id). CLI `threads3 device`, `threads3 devices`, `--remote … --env DEVICE`.
+- `remote/` — remote execution (design 11): `Hub` (server side, implements `runtime.RemoteExecutor`, long-poll device channel `/v1/device/*`), `Registry` (devices.json, hashed tokens), `Device` (executor loop with write-ahead journal → exactly-once per op id). CLI `threads3 device`, `threads3 devices`, `--remote … --env DEVICE`. `Router` routes environments by prefix; it implements `runtime.EnvRemoteExecutor.HandlesIn(env, tool)` (the engine prefers it over `Handles`): an unconfigured route claims its `Route.Tools`, so a run on an unconfigured sandbox gets `capability_missing`, never a local run.
 
 ## Verify
 

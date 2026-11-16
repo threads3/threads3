@@ -211,7 +211,7 @@ func (e *Engine) runTool(ctx context.Context, taskID, scope string, def agent.De
 	if mode == "" {
 		mode = e.cfg.DefaultSandbox
 	}
-	remoteCall := def.Environment != "" && (e.cfg.Remote == nil || e.cfg.Remote.Handles(spec.Name))
+	remoteCall := def.Environment != "" && (e.cfg.Remote == nil || remoteHandles(e.cfg.Remote, def.Environment, spec.Name))
 	if lr, ok := t.(tool.LocalRouter); ok && remoteCall && lr.RunsLocally(call.Input) {
 		remoteCall = false
 	}
@@ -632,4 +632,14 @@ func fileMutationPath(toolName string, input json.RawMessage) string {
 		return ""
 	}
 	return filepath.Clean(strings.TrimSpace(in.Path))
+}
+
+// remoteHandles reports whether a tool of a run in environment env
+// executes remotely (EnvRemoteExecutor when the executor knows per
+// environment).
+func remoteHandles(r RemoteExecutor, env, name string) bool {
+	if er, ok := r.(EnvRemoteExecutor); ok {
+		return er.HandlesIn(env, name)
+	}
+	return r.Handles(name)
 }

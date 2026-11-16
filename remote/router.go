@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/threads3/framework/runtime"
@@ -10,11 +11,13 @@ import (
 
 // Route sends the environments whose name is Prefix or starts with
 // Prefix+":" to Exec; a nil Exec answers with Missing (an unconfigured
-// backend), never falling through to another executor.
+// backend), never falling through to another executor — nor to a local
+// run of Tools, the tools the backend would execute.
 type Route struct {
 	Prefix  string
 	Exec    runtime.RemoteExecutor
 	Missing string
+	Tools   []string
 }
 
 // Router dispatches remote-environment tool calls by environment name;
@@ -39,6 +42,19 @@ func (r Router) Handles(name string) bool {
 		if rt.Exec != nil && rt.Exec.Handles(name) {
 			return true
 		}
+	}
+	return r.Default != nil && r.Default.Handles(name)
+}
+
+// HandlesIn implements runtime.EnvRemoteExecutor: a routed environment's
+// own backend decides (an unconfigured one claims its Tools, so they fail
+// with Missing instead of running locally), others the Default.
+func (r Router) HandlesIn(env, name string) bool {
+	if rt, ok := r.route(env); ok {
+		if rt.Exec == nil {
+			return slices.Contains(rt.Tools, name)
+		}
+		return rt.Exec.Handles(name)
 	}
 	return r.Default != nil && r.Default.Handles(name)
 }
