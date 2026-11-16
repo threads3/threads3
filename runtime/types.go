@@ -238,6 +238,15 @@ type RemoteExecutor interface {
 	Execute(ctx context.Context, scope, env string, spec tool.Spec, c tool.Call) (tool.Result, error)
 }
 
+// EnvRemoteExecutor is an optional RemoteExecutor capability: whether the
+// named tool executes remotely in environment env (Handles answers for
+// every environment at once). The engine prefers it, so a run whose
+// environment names an unconfigured backend gets that backend's answer
+// (capability_missing) instead of running the tool locally.
+type EnvRemoteExecutor interface {
+	HandlesIn(env, tool string) bool
+}
+
 // SubmitRequest is the input to Submit.
 type SubmitRequest struct {
 	// RequestID deduplicates submissions (T01); empty disables dedup.

@@ -39,7 +39,7 @@ func Routes(getenv func(string) string, o Options) (routes []remote.Route, close
 	client := &http.Client{Timeout: 15 * time.Minute}
 	var execs []*remotebox.Executor
 	add := func(env, missing string, d remotebox.Driver) {
-		r := remote.Route{Prefix: env, Missing: missing}
+		r := remote.Route{Prefix: env, Missing: missing, Tools: remotebox.Tools}
 		if d != nil {
 			x := remotebox.NewExecutor(remotebox.Config{Driver: d, Idle: o.Idle, Max: o.Max, Workdir: o.Workdir, Log: o.Log})
 			execs = append(execs, x)
