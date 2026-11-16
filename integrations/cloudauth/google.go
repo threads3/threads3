@@ -106,6 +106,17 @@ type googleKey struct {
 	RefreshToken string `json:"refresh_token"`
 }
 
+// GoogleJSON is a token source from the contents of a Google credentials
+// file (service_account or authorized_user) — hosts that keep the key
+// themselves instead of in GOOGLE_APPLICATION_CREDENTIALS. It returns the
+// project the credentials name; client nil = http.DefaultClient.
+func GoogleJSON(data []byte, client *http.Client) (TokenSource, string, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	return googleFromJSON(data, client)
+}
+
 func googleFromJSON(data []byte, client *http.Client) (TokenSource, string, error) {
 	var k googleKey
 	if err := json.Unmarshal(data, &k); err != nil {
