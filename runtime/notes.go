@@ -97,6 +97,7 @@ func (e *Engine) agentMiddlewareFor(def agent.Definition) []agentkit.Middleware 
 	e.mwMu.RLock()
 	out := append([]agentkit.Middleware(nil), e.cfg.AgentMiddleware...)
 	e.mwMu.RUnlock()
+	out = append(out, e.deep.Middleware(def)...)
 	if e.cfg.DefinitionAgentMiddleware != nil {
 		out = append(out, e.cfg.DefinitionAgentMiddleware(def)...)
 	}

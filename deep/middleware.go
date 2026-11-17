@@ -140,6 +140,9 @@ type SubAgent struct {
 	// remote call — given the task's thread id and prompt, returning the
 	// report. It runs once per task call (kernel.Journal).
 	Run func(ctx context.Context, thread, prompt string) (string, error)
+
+	// hosted: only the SubAgentRunner runs it (a host-resolved sub-agent)
+	hosted bool
 }
 
 // GeneralPurpose is the name of the default sub-agent.
@@ -160,6 +163,7 @@ type TaskRequest struct {
 
 type subAgents struct {
 	runner SubAgentRunner
+	hosted map[string]bool // run by the runner only
 	agents map[string]*agentkit.Agent
 	funcs  map[string]func(ctx context.Context, thread, prompt string) (string, error)
 	descs  []string
@@ -204,8 +208,11 @@ func (s *subAgents) SystemPrompt(kernel.State) string {
 }
 
 func (s *subAgents) Tools() []tool.Tool {
-	return []tool.Tool{tool.Typed(tool.Spec{Name: "task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true, // a re-run continues the same child thread
-		Description: "Delegate a task to a sub-agent and get its final report."}, s.run)}
+	// read-only: the sub-agent's own calls are gated where they run, and
+	// independent tasks in one reply run together; no timeout: the
+	// sub-agent's budget bounds the wait
+	return []tool.Tool{tool.Typed(tool.Spec{Name: "task", Version: "1", Effect: tool.EffectReadOnly, Idempotent: true, // a re-run continues the same child thread
+		Timeout: tool.NoTimeout, Description: "Delegate a task to a sub-agent and get its final report."}, s.run)}
 }
 
 // run drives the child thread <thread>/task/<call>: a re-run (crash,
@@ -328,6 +335,9 @@ func (s *subAgents) names() []string {
 		out = append(out, n)
 	}
 	for n := range s.funcs {
+		out = append(out, n)
+	}
+	for n := range s.hosted {
 		out = append(out, n)
 	}
 	slices.Sort(out)

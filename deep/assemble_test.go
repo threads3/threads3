@@ -73,7 +73,7 @@ func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// task (external_write), then the sub-agent's write_file
+	// task is read-only: only the sub-agent's write_file pauses (nested)
 	var asked []string
 	for i := 0; len(r.Interrupts) > 0 && i < 4; i++ {
 		for _, req := range agentkit.Requests(r) {
@@ -86,13 +86,13 @@ func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := strings.Join(asked, ","); got != "task,task,write_file" || r.Messages[len(r.Messages)-1].Content[0].Text != "done" {
+	if got := strings.Join(asked, ","); got != "task,write_file" || r.Messages[len(r.Messages)-1].Content[0].Text != "done" {
 		t.Fatalf("asked %s, interrupts %d", got, len(r.Interrupts))
 	}
 }
 
 // The engine's strategies (host compaction and gating) leave out the
-// main agent's summarization and the policy gate; EngineHost serves
+// main agent's summarization and the policy gate; Harnesses serves
 // exactly that assembly.
 func TestAssembleWithEngineStrategies(t *testing.T) {
 	h := hostWith(map[string]model.Model{"a": fake.New(fake.Config{})})
@@ -114,10 +114,10 @@ func TestAssembleWithEngineStrategies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer eng.Close()
-	host := &deep.EngineHost{Host: h}
+	host := deep.NewHarnesses(eh)
 	defer host.Close()
 	if got, want := names(host.Middleware(def)), names(eng.Middleware); !slices.Equal(got, want) {
-		t.Fatalf("EngineHost %v, Assemble %v", got, want)
+		t.Fatalf("Harnesses %v, Assemble %v", got, want)
 	}
 	for _, no := range []string{"summarization", "policy", "budget"} {
 		if slices.Contains(names(eng.Middleware), no) {

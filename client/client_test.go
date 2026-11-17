@@ -366,7 +366,7 @@ func TestClientUnauthorized(t *testing.T) {
 // WatchTree streams a sub-agent's events with their path (design 22 F5).
 func TestClientWatchTree(t *testing.T) {
 	e, h, _ := newFixture(t, []fake.Step{
-		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"look into the child side","prompt":"kid"}`))},
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"kid","subagent_type":"general-purpose"}`))},
 		{Message: textMsg("child says hi")},
 		{Message: textMsg("parent done")},
 	})

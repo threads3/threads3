@@ -218,9 +218,6 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	grant := map[string]bool{}
 	for _, n := range def.Tools {
 		grant[n] = true
-		if n == "task" {
-			grant["task_output"] = true
-		}
 	}
 	if len(def.Handoffs) > 0 {
 		grant[handoffName] = true
@@ -232,9 +229,6 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	}
 	for _, n := range def.Tools {
 		add(n)
-	}
-	if grant["task_output"] {
-		add("task_output")
 	}
 	if grant[handoffName] {
 		add(handoffName)

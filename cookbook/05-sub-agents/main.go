@@ -31,7 +31,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws,
 		Model: demo.Model(live,
-			fake.Step{Message: demo.Call("t1", "task", `{"description":"research memory layout","prompt":"一句话说明 threads3 的 store","agent":"researcher"}`)},
+			fake.Step{Message: demo.Call("t1", "task", `{"description":"一句话说明 threads3 的 store","subagent_type":"researcher"}`)},
 			fake.Step{Message: demo.Text("孩子回答：store 是后端无关的存储")},
 			fake.Step{Message: demo.Text("研究结论已收集")}),
 		Coding: true, Engine: runtime.Config{SubAgents: map[string]agent.Definition{"researcher": researcher}},

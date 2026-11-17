@@ -283,7 +283,7 @@ func TestChildAgentInheritsTheParentsWorkdir(t *testing.T) {
 	m := &routingModel{fn: func(req *model.Request) model.Stream {
 		switch lastUserText(req) {
 		case "root":
-			return &oneShot{msg: toolMsg("tk1", "task", json.RawMessage(`{"description":"inspect the target directory","prompt":"child work","agent":"kid"}`))}
+			return &oneShot{msg: toolMsg("tk1", "task", json.RawMessage(`{"description":"child work","subagent_type":"kid"}`))}
 		case "child work":
 			if hasToolResult(req) {
 				return text("child done")
@@ -306,6 +306,7 @@ func TestChildAgentInheritsTheParentsWorkdir(t *testing.T) {
 	os.MkdirAll(dir, 0o755)
 	def := autoDef("task", "probe")
 	def.Workdir = dir
+	def.SubAgents = agent.NamedSubAgents("kid")
 	ref, err := w.e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("root")})
 	if err != nil {
 		t.Fatal(err)

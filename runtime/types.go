@@ -88,6 +88,10 @@ type Config struct {
 	// middleware.applied events.
 	AgentMiddleware           []agentkit.Middleware
 	DefinitionAgentMiddleware func(def agent.Definition) []agentkit.Middleware
+	// Deep is the host's part of the engine's deep assembly: definitions
+	// with deep capabilities (or naming a code agent) run with the
+	// deep.Assemble harness, hosted by the engine (DeepConfig).
+	Deep DeepConfig
 	// SubThreadScopes are kernel store scopes where agentkit middleware
 	// keeps sub-agent threads of a run's thread (`<scope>/<run>/task/…`,
 	// deep's task): they are deleted when the run finalizes.
