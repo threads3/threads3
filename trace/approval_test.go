@@ -16,7 +16,7 @@ import (
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/platform/trace"
+	"github.com/threads3/framework/trace"
 )
 
 // A run blocked on an approval shows a waiting approval span (the waterfall

@@ -20,6 +20,11 @@ import (
 	"unicode/utf8"
 )
 
+// DefinitionExtension is the agent.Definition Extensions key carrying a
+// definition's declarative hook Policy (hosts resolve it into the engine's
+// DefinitionHooks; tools such as the run trace read it).
+const DefinitionExtension = "threads3.hooks"
+
 // Policy is an ordered rule set.
 type Policy struct {
 	Rules []Rule `json:"rules"`

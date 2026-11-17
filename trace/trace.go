@@ -17,7 +17,6 @@ import (
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/hooks"
 	"github.com/threads3/framework/policy"
-	pbuilder "github.com/threads3/platform/builder"
 
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
@@ -129,7 +128,7 @@ func flowGraph(def agent.Definition, chain *runtime.ChainInfo) *FlowGraph {
 		g.WebAccess = "ask"
 	}
 	var p hooks.Policy
-	if raw, ok := def.Extensions[pbuilder.ExtHooks]; ok && json.Unmarshal(raw, &p) == nil {
+	if raw, ok := def.Extensions[hooks.DefinitionExtension]; ok && json.Unmarshal(raw, &p) == nil {
 		for _, r := range p.Rules {
 			if r.Disabled {
 				continue
@@ -315,7 +314,7 @@ var autoRuleIDRe = regexp.MustCompile(`^r_[a-z0-9]{4,12}$`)
 
 func resolveRuleNames(def store.RunRecord) map[string]string {
 	out := map[string]string{}
-	raw, ok := def.Definition.Extensions[pbuilder.ExtHooks]
+	raw, ok := def.Definition.Extensions[hooks.DefinitionExtension]
 	if !ok {
 		return out
 	}

@@ -43,6 +43,7 @@ Module: `github.com/threads3/framework`, Go 1.25.
 - `server/` — HTTP+SSE API (notes: `server/AGENTS.md`; `server/spa` serves the platform/app UIs); `client/` — Go SDK for it; `acp/` — Agent Client Protocol server (notes: `acp/AGENTS.md`).
 - `presets/` — shared coding-agent definition, system prompt, sandbox roots and provider resolution (CLI, server and evals all use it).
 - `evals/coding/` — coding eval set (`testdata/tasks`, hidden tests, independent `grade.sh`, `selftest.sh`) and runner `cmd/evalrun`. Run `./evals/coding/selftest.sh` after editing any task.
+- `trace/` — run waterfall from engine records/events (model, tool, approval, compaction, graph, handoff spans; `Service{Engine}.Build`); `evals/check` — test-case checks + LLM judge (`Evaluate`, `ParseVerdict`).
 - `research/` — general research reference: notebook (sources / verbatim evidence / claims), search (corpus, SearXNG), fetch, machine-checked report (`research.Check`). `presets.ResearchDefinition`, CLI `threads3 research`.
 - `evals/research/` — research eval (fictional-entity corpora, `grade` package, runner `cmd/researchrun`).
 - `server/` `GET /v1/usage?bucket=hour|day` adds `series` (contiguous UTC buckets: runs by outcome, tokens, active time); `serveapp` (the `threads3 serve` composition root platform/app reuse): catalog entries accept `pricing` (USD/Mtok), `Env.PublicURL`; `Options.Agents` (named agents; default the coding preset), `Options.A2A` (served agent + card + A2UI), `Options.NoDevices`, `Options.Out` (banner writer).

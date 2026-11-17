@@ -575,3 +575,18 @@ func TestNoFallbackOrRetryAfterStreamedOutput(t *testing.T) {
 		})
 	}
 }
+
+// A fallback that cannot serve the request (no image support here) is
+// skipped for the next one (model.Unusable, the engine chain's rule).
+func TestFallbackSkipsUnusableModels(t *testing.T) {
+	bad := fake.New(fake.Config{Steps: []fake.Step{{Err: errors.New("provider down")}}})
+	textOnly := fake.New(fake.Config{Steps: []fake.Step{text("cannot see")}})
+	vision := fake.New(fake.Config{Steps: []fake.Step{text("a cat")}, Capabilities: model.Capabilities{Images: true}})
+	a, _ := agentkit.New(bad, agentkit.WithMiddleware(agentkit.ModelFallback(textOnly, vision)))
+	img := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("x")},
+		{Type: schema.BlockText, Text: "what is it?"}}}
+	res, err := a.Invoke(ctx, "", agentkit.UserMessages(img))
+	if err != nil || res.Text() != "a cat" || len(textOnly.Requests()) != 0 {
+		t.Fatalf("%q %v text-only calls=%d", res.Text(), err, len(textOnly.Requests()))
+	}
+}

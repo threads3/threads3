@@ -17,10 +17,9 @@ import (
 
 // Std is an Executor for model, tool and agent nodes without the engine,
 // with the engine's node semantics:
-//   - model: Prompt rendered from state, one tool-free call (Node.Model
-//     picks Models[name], else Model); with a Schema the reply must be a
-//     JSON value validating against it (one retry with the error fed
-//     back); otherwise JSON text keeps its value and prose becomes a string.
+//   - model: graph.RunModel (the engine's model node too) on Model, or
+//     Models[Node.Model], through the wrap_model_call hooks of Middleware
+//     (retries, fallbacks, moderation, redaction — as on the engine).
 //   - tool: Input rendered from state, validated against the tool schema,
 //     executed with a stable idempotency key; an error result fails the
 //     node (OnError / Retry apply).
@@ -33,6 +32,8 @@ type Std struct {
 	Models map[string]model.Model
 	Tools  []tool.Tool
 	Agents map[string]*agentkit.Agent
+	// Middleware's wrap_model_call hooks wrap every model node call.
+	Middleware []agentkit.Middleware
 }
 
 var (
@@ -72,48 +73,29 @@ func (x Std) model(ctx context.Context, n graph.Node, st map[string]json.RawMess
 	if m == nil {
 		return nil, errors.New("kernelgraph.Std: no model")
 	}
-	prompt, err := graph.RenderString(n.Prompt, st)
-	if err != nil {
-		return nil, err
-	}
-	if len(n.Schema) > 0 {
-		prompt += "\n\nRespond with a single JSON value that validates against this JSON Schema (no prose, no code fences):\n" + string(n.Schema)
-	}
-	call := func(text string) (string, error) {
-		s, err := m.Stream(ctx, &model.Request{ToolChoice: "none", Messages: []schema.Message{agentkit.UserText(text)}})
+	info, _ := kernel.Info(ctx)
+	handler := agentkit.WrapModelCalls(x.Middleware, func(ctx context.Context, r *agentkit.ModelRequest) (*agentkit.ModelResponse, error) {
+		s, err := r.Model.Stream(ctx, &model.Request{System: r.System, Messages: r.Messages, ToolChoice: "none"})
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		msg, err := model.Collect(s, nil)
 		if err != nil {
-			return "", err
-		}
-		return agentkit.TextOf(*msg), nil
-	}
-	text, err := call(prompt)
-	if err != nil {
-		return nil, err
-	}
-	if len(n.Schema) == 0 {
-		return graph.ModelOutput(text), nil
-	}
-	spec := tool.Spec{Name: "node_output", InputSchema: n.Schema}
-	for attempt := 0; ; attempt++ {
-		trimmed := strings.TrimSpace(text)
-		verr := errors.New("output is not valid JSON")
-		if json.Valid([]byte(trimmed)) {
-			verr = tool.Validate(spec, json.RawMessage(trimmed))
-		}
-		if verr == nil {
-			return graph.ModelOutput(trimmed), nil
-		}
-		if attempt >= 1 {
-			return nil, fmt.Errorf("model output failed schema validation: %w", verr)
-		}
-		if text, err = call(prompt + "\n\nThe previous output failed schema validation: " + verr.Error() + "\nRespond again with only the JSON value."); err != nil {
 			return nil, err
 		}
-	}
+		return &agentkit.ModelResponse{Message: msg}, nil
+	})
+	return graph.RunModel(ctx, n, st, func(ctx context.Context, text string) (string, error) {
+		resp, err := handler(ctx, &agentkit.ModelRequest{Model: m, Messages: []schema.Message{agentkit.UserText(text)}, ToolChoice: "none",
+			Runtime: &agentkit.Runtime{Thread: info.ThreadID}})
+		if err != nil {
+			return "", err
+		}
+		if resp == nil || resp.Message == nil {
+			return "", errors.New("model node: middleware returned no reply")
+		}
+		return agentkit.TextOf(*resp.Message), nil
+	})
 }
 
 func (x Std) tool(ctx context.Context, node string, n graph.Node, st map[string]json.RawMessage) (json.RawMessage, error) {

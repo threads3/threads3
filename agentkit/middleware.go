@@ -57,6 +57,24 @@ type WrapModelCallHook interface {
 	WrapModelCall(ctx context.Context, req *ModelRequest, next ModelHandler) (*ModelResponse, error)
 }
 
+// WrapModelCalls wraps call in the wrap_model_call hooks of mws (the first
+// middleware is the outermost; values listing their hooks take part only
+// when wrap_model_call is listed) — for model calls outside an agent turn
+// (workflow model nodes) that should see the same request / reply shaping.
+func WrapModelCalls(mws []Middleware, call ModelHandler) ModelHandler {
+	for i := len(mws) - 1; i >= 0; i-- {
+		w, ok := mws[i].(WrapModelCallHook)
+		if !ok || !slices.Contains(HooksOf(mws[i]), "wrap_model_call") {
+			continue
+		}
+		next := call
+		call = func(ctx context.Context, r *ModelRequest) (*ModelResponse, error) {
+			return w.WrapModelCall(ctx, r, next)
+		}
+	}
+	return call
+}
+
 // ToolHandler executes the tool call (or the next wrapper).
 type ToolHandler func(ctx context.Context, call *ToolCall) (tool.Result, error)
 

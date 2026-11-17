@@ -196,13 +196,21 @@ func ApproveAll(r *Result) Input {
 
 // ModelFallback tries the fallback models in order when the call fails
 // (LangChain's ModelFallbackMiddleware) — not after the failed call
-// streamed output.
+// streamed output. A fallback that cannot serve the request is skipped
+// (model.Unusable: media, tools, context size — the engine chain's rule).
 func ModelFallback(fallbacks ...model.Model) Middleware {
 	return WrapModelCall("model_fallback", func(ctx context.Context, req *ModelRequest, next ModelHandler) (*ModelResponse, error) {
 		resp, err := next(ctx, req)
+		probe := &model.Request{Messages: req.Messages}
+		if len(req.Tools) > 0 {
+			probe.Tools = make([]model.ToolDef, 1)
+		}
 		for _, m := range fallbacks {
 			if err == nil || ctx.Err() != nil || streamed(ctx) {
 				break
+			}
+			if model.Unusable(m, probe, -1) != "" {
+				continue
 			}
 			r := *req
 			r.Model = m
