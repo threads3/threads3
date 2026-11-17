@@ -74,13 +74,32 @@ type Definition struct {
 	// Environment names a remote device environment; its remote-capable
 	// tools execute there (runtime.Config.Remote) instead of locally.
 	Environment string `json:"environment,omitempty"`
-	// SubAgents is the allowlist of named agents the `task` tool may
-	// spawn. When set, names outside it are rejected and named
-	// collaborators keep their own declared tool set.
-	SubAgents []string `json:"sub_agents,omitempty"`
+	// SubAgents are the sub-agents the `task` tool may spawn: a bare Name
+	// resolves a registered collaborator (which keeps its own tool set),
+	// other fields declare one inline. A child run inherits the parent's
+	// workdir; its own fields override instructions / model.
+	SubAgents []SubAgent `json:"sub_agents,omitempty"`
+	// NoGeneralPurpose drops the generic sub-agent every harness offers
+	// by default (only SubAgents may then be spawned).
+	NoGeneralPurpose bool `json:"no_general_purpose,omitempty"`
 	// Handoffs lists the agents this one may hand the conversation to
 	// with the `handoff` tool (design 22 F4; resolved like SubAgents).
 	Handoffs []string `json:"handoffs,omitempty"`
+	// FileTools limits the filesystem tools a deep harness offers (empty =
+	// all, and no harness for a definition without deep capabilities).
+	FileTools []string `json:"file_tools,omitempty"`
+	// Memory names the memory backend paths offered (see deep.WithMemory).
+	Memory []string `json:"memory,omitempty"`
+	// Remote names registered remote sub-agents this agent may delegate
+	// background tasks to (deep.EngineHost.Remote).
+	Remote []string `json:"remote,omitempty"`
+	// Agent names a code-built agent registered on the host
+	// (deep.EngineHost.Agents); when set the deep capability fields must
+	// be empty — the registered options say everything.
+	Agent string `json:"agent,omitempty"`
+	// Version distinguishes releases of a code agent in the digest (the
+	// code itself cannot be hashed).
+	Version string `json:"version,omitempty"`
 	// Extensions carries opaque, namespaced configuration for layers
 	// above the runtime (e.g. a platform); the runtime never interprets it.
 	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
@@ -92,6 +111,43 @@ type Definition struct {
 	// synthetic final-answer tool whose input schema is Output.Schema; a
 	// valid call ends the run with Result/Output set to the canonical JSON.
 	Output *OutputSpec `json:"output,omitempty"`
+}
+
+// SubAgent is a sub-agent a definition may spawn through `task`.
+type SubAgent struct {
+	// Name resolves the registered agent (or the inline declaration's
+	// name the caller may also name in Handoffs etc).
+	Name string `json:"name"`
+	// Description tells the parent when to delegate (shown to the model).
+	Description string `json:"description,omitempty"`
+	// SystemPrompt overrides the child's instructions.
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	// Model is a model name ("" = the parent's model).
+	Model string `json:"model,omitempty"`
+	// Background offers the sub-agent to start_async_task instead of task.
+	Background bool `json:"background,omitempty"`
+}
+
+// SubAgentNames lists the sub-agent names (graph validation, allowlist
+// diagnostics).
+func (d Definition) SubAgentNames() []string {
+	var out []string
+	for _, sa := range d.SubAgents {
+		out = append(out, sa.Name)
+	}
+	return out
+}
+
+// NamedSubAgents converts name-only sub-agent references.
+func NamedSubAgents(names ...string) []SubAgent {
+	if len(names) == 0 {
+		return nil
+	}
+	out := make([]SubAgent, len(names))
+	for i, n := range names {
+		out[i].Name = n
+	}
+	return out
 }
 
 // OutputSpec names and shapes the structured final answer.
@@ -159,13 +215,19 @@ func (d Definition) Digest() string {
 		Environment     string          `json:"environment,omitempty"`
 		// omitempty: adding an optional field must not change existing
 		// digests (stored runs and content-addressed graph names use them).
-		SubAgents  []string                   `json:"sub_agents,omitempty"`
+		SubAgents  []SubAgent                 `json:"sub_agents,omitempty"`
 		Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
 		Workdir    string                     `json:"workdir,omitempty"`
 		Fallback   []string                   `json:"fallback_models,omitempty"`
 		Handoffs   []string                   `json:"handoffs,omitempty"`
 		OnRefusal  string                     `json:"on_refusal,omitempty"`
 		Skills     []string                   `json:"skills,omitempty"`
+		FileTools  []string                   `json:"file_tools,omitempty"`
+		Memory     []string                   `json:"memory,omitempty"`
+		Remote     []string                   `json:"remote,omitempty"`
+		NoGeneral  bool                       `json:"no_general_purpose,omitempty"`
+		Agent      string                     `json:"agent,omitempty"`
+		Version    string                     `json:"version,omitempty"`
 		Temp       *float64                   `json:"temperature,omitempty"`
 		TopP       *float64                   `json:"top_p,omitempty"`
 		Stop       []string                   `json:"stop,omitempty"`
@@ -183,11 +245,17 @@ func (d Definition) Digest() string {
 		SandboxNetwork:  n.SandboxNetwork,
 		Graph:           n.Graph,
 		Environment:     n.Environment,
-		SubAgents:       sortedCopy(n.SubAgents),
+		SubAgents:       sortedSubAgents(n.SubAgents),
 		Fallback:        n.FallbackModels,
 		Handoffs:        sortedCopy(n.Handoffs),
 		OnRefusal:       n.OnRefusal,
 		Skills:          sortedCopy(n.Skills),
+		FileTools:       sortedCopy(n.FileTools),
+		Memory:          sortedCopy(n.Memory),
+		Remote:          sortedCopy(n.Remote),
+		NoGeneral:       n.NoGeneralPurpose,
+		Agent:           n.Agent,
+		Version:         n.Version,
 		Temp:            n.Temperature,
 		TopP:            n.TopP,
 		Stop:            n.Stop,
@@ -199,6 +267,15 @@ func (d Definition) Digest() string {
 	b, _ := json.Marshal(canonical)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+func sortedSubAgents(in []SubAgent) []SubAgent {
+	if len(in) == 0 {
+		return nil
+	}
+	out := append([]SubAgent(nil), in...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 func sortedCopy(in []string) []string {

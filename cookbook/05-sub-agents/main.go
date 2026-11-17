@@ -42,7 +42,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer cli.Close()
 	parent := agent.Definition{
 		Name: "lead", Instructions: "Delegate research via task.",
-		Tools: []string{"task"}, SubAgents: []string{"researcher"},
+		Tools: []string{"task"}, SubAgents: []agent.SubAgent{{Name: "researcher"}},
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
 	v, err := cli.Run(ctx, parent, "调研一下 store")
 	if err != nil {

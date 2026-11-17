@@ -59,7 +59,7 @@ func TestGraphSourceRunsAndAllowlistedAgentNode(t *testing.T) {
 		t.Fatal("HasGraph must consult the source")
 	}
 	def := graphDef(g.Name)
-	def.SubAgents = []string{"helper"}
+	def.SubAgents = agent.NamedSubAgents("helper")
 	ref := submitGraph(t, e, def, "进度")
 	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
 	v, _ := e.Get(context.Background(), ref.RunID)
@@ -87,7 +87,7 @@ func TestGraphSourceAgentNodeRespectsAllowlist(t *testing.T) {
 	}
 	defer e.Close()
 	def := graphDef(g.Name)
-	def.SubAgents = []string{"someone-else"}
+	def.SubAgents = agent.NamedSubAgents("someone-else")
 	ref := submitGraph(t, e, def, "x")
 	rec := mustTerminal(t, e, ref.RunID, store.RunFailed)
 	if rec.Error == nil || !strings.Contains(rec.Error.Message, "not allowed") {
@@ -111,7 +111,7 @@ func TestGraphSourceCrashRecoveryResumesSameGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	def := graphDef(v1.Name)
-	def.SubAgents = []string{"helper"}
+	def.SubAgents = agent.NamedSubAgents("helper")
 	ref := submitGraph(t, e1, def, "hi")
 	var childID string
 	for i := 0; i < 300 && childID == ""; i++ {

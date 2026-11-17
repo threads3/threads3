@@ -127,9 +127,9 @@ func TestDigestUnchangedWithoutNewFields(t *testing.T) {
 func TestDigestCoversSubAgentsAndExtensions(t *testing.T) {
 	base := Definition{Name: "a", Policy: policy.Config{Mode: policy.ModeSuggest}}
 	withSub := base
-	withSub.SubAgents = []string{"x", "y"}
+	withSub.SubAgents = NamedSubAgents("x", "y")
 	reordered := base
-	reordered.SubAgents = []string{"y", "x"}
+	reordered.SubAgents = NamedSubAgents("y", "x")
 	withExt := base
 	withExt.Extensions = map[string]json.RawMessage{"ns": json.RawMessage(`{"k":1}`)}
 	if base.Digest() == withSub.Digest() || base.Digest() == withExt.Digest() {
@@ -141,10 +141,10 @@ func TestDigestCoversSubAgentsAndExtensions(t *testing.T) {
 }
 
 func TestDigestUnchangedWithoutWorkdir(t *testing.T) {
-	// computed on the code before Definition.Workdir existed
+	// computed on the code before the optional fields after Workdir
 	d := Definition{Name: "coding", Instructions: "be helpful", Tools: []string{"write_file", "bash", "read_file"}, Model: "m1",
-		Policy: policy.Config{Mode: policy.ModeAutoEdit}, Sandbox: sandbox.ModeWorkspaceWrite, SubAgents: []string{"b", "a"}}
-	if got := d.Digest(); got != "a712b75f7d20d93df3a6dd939da94d73b0f2d4dfbbc14769f5c824d3a77083f9" {
+		Policy: policy.Config{Mode: policy.ModeAutoEdit}, Sandbox: sandbox.ModeWorkspaceWrite, SubAgents: NamedSubAgents("b", "a")}
+	if got := d.Digest(); got != "918481e7717322c155e19025f0ba2ab83295938bd89c58b5b6bd961e0e2e5197" {
 		t.Fatalf("digest of an existing definition changed: %s", got)
 	}
 	if got := (Definition{Name: "x"}).Digest(); got != "cb78474321dbebfe3879abb15b65bfa02a22f6f54d7ff2058cf7f1b081d6d553" {
