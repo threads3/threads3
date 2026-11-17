@@ -1,9 +1,7 @@
 package deep
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,34 +17,31 @@ import (
 	"github.com/threads3/framework/tool"
 )
 
-// ExtDeep marks an agent definition as a deep agent (agent.Definition
-// Extensions key, value EngineSpec JSON). The engine then runs the
+// ExtDeep is the legacy definition extension marking a deep agent
+// (agent.Definition Extensions key). It is read — stored runs keep it —
+// but no longer written: a definition is deep when it names a code agent
+// (Definition.Agent) or declares deep capabilities (rich SubAgents,
+// NoGeneralPurpose, FileTools, Memory, Remote). The engine then runs the
 // definition with the deep harness — todo list, filesystem, sub-agents,
-// summarization, skills, memory — so everything that serves engine runs
-// (HTTP API, A2A, ACP, AG-UI, the platform and the app) serves deep agents
-// too, with the engine's durability, policy and approvals.
+// skills, memory — so everything that serves engine runs (HTTP API, A2A,
+// ACP, AG-UI, the platform and the app) serves deep agents too, with the
+// engine's durability, policy and approvals.
 const ExtDeep = "threads3.deep"
 
-// EngineSpec is the declarative part of a deep agent served by the engine.
-type EngineSpec struct {
-	// Agent names a code-built agent registered in EngineHost.Agents; the
-	// other fields must then be empty (the options say everything).
-	Agent string `json:"agent,omitempty"`
-	// Version distinguishes releases of a code agent in the definition's
-	// digest (the code itself cannot be hashed).
-	Version string `json:"version,omitempty"`
-	// SubAgents are added to the general-purpose one (Model = an engine
-	// model name, "" = the definition's).
-	SubAgents        []EngineSubAgent `json:"subagents,omitempty"`
-	NoGeneralPurpose bool             `json:"no_general_purpose,omitempty"`
-	// Skills / Memory are backend paths (see WithSkills / WithMemory).
-	Skills []string `json:"skills,omitempty"`
-	Memory []string `json:"memory,omitempty"`
-	// FileTools limits the filesystem tools offered (empty = all).
-	FileTools []string `json:"file_tools,omitempty"`
-	// Remote names EngineHost.Remote sub-agents this agent may delegate
-	// background tasks to.
-	Remote []string `json:"remote,omitempty"`
+// deepOn reports whether the definition wants the deep harness: the
+// legacy marker or any deep-capability field (a bare SubAgents name list
+// stays the engine's task allowlist).
+func deepOn(def agent.Definition) bool {
+	if _, ok := def.Extensions[ExtDeep]; ok || def.Agent != "" || def.NoGeneralPurpose ||
+		len(def.FileTools) > 0 || len(def.Memory) > 0 || len(def.Remote) > 0 {
+		return true
+	}
+	for _, sa := range def.SubAgents {
+		if sa.Description != "" || sa.SystemPrompt != "" || sa.Model != "" || sa.Background {
+			return true
+		}
+	}
+	return false
 }
 
 // EngineAgent is a deep agent built in Go (any Option: tools, middleware,
@@ -69,19 +64,7 @@ type EngineAgent struct {
 // EngineDefinition is the agent definition that runs a registered code
 // agent on the engine (HTTP, A2A, AG-UI, ACP, triggers serve it by name).
 func EngineDefinition(name string, a EngineAgent, pol policy.Config) agent.Definition {
-	raw, _ := json.Marshal(EngineSpec{Agent: name, Version: a.Version})
-	return agent.Definition{Name: name, Model: a.Model, Policy: pol, Extensions: map[string]json.RawMessage{ExtDeep: raw}}
-}
-
-// EngineSubAgent is a declarative sub-agent.
-type EngineSubAgent struct {
-	Name         string `json:"name"`
-	Description  string `json:"description"`
-	SystemPrompt string `json:"system_prompt,omitempty"`
-	Model        string `json:"model,omitempty"`
-	// Background offers the sub-agent to start_async_task instead of task
-	// (on an EngineHost with Background: an engine child run).
-	Background bool `json:"background,omitempty"`
+	return agent.Definition{Name: name, Model: a.Model, Policy: pol, Agent: name, Version: a.Version}
 }
 
 // BackgroundRuns runs a harness' background tasks as engine child runs
@@ -111,15 +94,15 @@ type EngineHost struct {
 	// next user turn only.
 	Wake func(ctx context.Context, def agent.Definition, taskID string)
 	// Remote are remote async sub-agents offered to every deep definition
-	// (by name in EngineSpec.Remote).
+	// (by name in Definition.Remote).
 	Remote map[string]RemoteSubAgent
 	// Children, when set, runs the harness' task() sub-agents as engine
 	// child runs (runtime.Engine.RunChildTask: run records, approvals,
 	// budget, recovery, the platform's trace) instead of child threads.
 	Children func(ctx context.Context, c tool.Call, child agent.Definition, prompt, description, key string) tool.Result
-	// Agents are the code agents definitions may name (EngineSpec.Agent).
+	// Agents are the code agents definitions may name (Definition.Agent).
 	Agents map[string]EngineAgent
-	// Background, when set, serves EngineSubAgent.Background sub-agents
+	// Background, when set, serves SubAgent.Background sub-agents
 	// (start_async_task) as engine child runs: durable, recovered after a
 	// restart, visible in the run tree; their end wakes the supervisor
 	// through Wake.
@@ -138,17 +121,17 @@ type hostEntry struct {
 }
 
 // Middleware is the engine's DefinitionAgentMiddleware for deep agents:
-// definitions without ExtDeep get none. One harness is kept per definition
-// name (rebuilt when the spec or a resolved model changes, the replaced
-// one closed). A definition whose harness cannot be built fails its model
-// calls with the reason instead of silently running without the harness.
-// The engine compacts runs itself, so the main agent has no summarization.
+// definitions without deep capabilities get none. One harness is kept per
+// definition name (rebuilt when the definition or a resolved model
+// changes, the replaced one closed). A definition whose harness cannot be
+// built fails its model calls with the reason instead of silently running
+// without the harness. The engine compacts runs itself, so the main agent
+// has no summarization.
 func (h *EngineHost) Middleware(def agent.Definition) []agentkit.Middleware {
-	raw, ok := def.Extensions[ExtDeep]
-	if !ok {
+	if !deepOn(def) {
 		return nil
 	}
-	hs, err := h.harness(def, raw)
+	hs, err := h.harness(def)
 	if err != nil {
 		return []agentkit.Middleware{failedHarness{err}}
 	}
@@ -174,55 +157,39 @@ func (h *EngineHost) Close() error {
 
 // Check reports why this instance cannot run def's deep harness (an
 // unregistered code agent, a malformed or mixed spec); nil for runnable
-// definitions and for ones without ExtDeep (runtime.Config.CheckDefinition).
+// definitions and for ones without deep capabilities
+// (runtime.Config.CheckDefinition).
 func (h *EngineHost) Check(def agent.Definition) error {
-	raw, ok := def.Extensions[ExtDeep]
-	if !ok {
+	if !deepOn(def) {
 		return nil
 	}
-	var spec EngineSpec
-	if len(bytes.TrimSpace(raw)) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&spec); err != nil {
-			return fmt.Errorf("deep: %s: %w", ExtDeep, err)
-		}
-	}
-	return h.checkSpec(spec)
+	return h.checkSpec(def)
 }
 
-func (h *EngineHost) checkSpec(spec EngineSpec) error {
-	if spec.Agent == "" {
+func (h *EngineHost) checkSpec(def agent.Definition) error {
+	if def.Agent == "" {
 		return nil
 	}
-	if len(spec.SubAgents) > 0 || spec.NoGeneralPurpose || len(spec.Skills) > 0 || len(spec.Memory) > 0 || len(spec.FileTools) > 0 || len(spec.Remote) > 0 {
-		return fmt.Errorf("deep: %s: agent %q is a code agent; configure it in its options, not in the spec", ExtDeep, spec.Agent)
+	if len(def.SubAgents) > 0 || def.NoGeneralPurpose || len(def.Skills) > 0 || len(def.Memory) > 0 || len(def.FileTools) > 0 || len(def.Remote) > 0 {
+		return fmt.Errorf("deep: agent %q is a code agent; configure it in its options, not in the definition", def.Agent)
 	}
-	if _, ok := h.Agents[spec.Agent]; !ok {
-		return fmt.Errorf("deep: code agent %q is not registered on this instance (EngineHost.Agents / local.Config.DeepAgents)", spec.Agent)
+	if _, ok := h.Agents[def.Agent]; !ok {
+		return fmt.Errorf("deep: code agent %q is not registered on this instance (EngineHost.Agents / local.Config.DeepAgents)", def.Agent)
 	}
 	return nil
 }
 
-func (h *EngineHost) harness(def agent.Definition, raw json.RawMessage) (*Harness, error) {
+func (h *EngineHost) harness(def agent.Definition) (*Harness, error) {
 	if h.Models == nil {
 		return nil, errors.New("deep: EngineHost.Models is required")
 	}
-	var spec EngineSpec
-	if len(bytes.TrimSpace(raw)) > 0 {
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&spec); err != nil {
-			return nil, fmt.Errorf("deep: %s: %w", ExtDeep, err)
-		}
-	}
-	if err := h.checkSpec(spec); err != nil {
+	if err := h.checkSpec(def); err != nil {
 		return nil, err
 	}
 	// models are resolved on every lookup (cheap map reads) so a model
 	// re-registered under the same name reaches the harness
 	names := []string{def.Model}
-	for _, sa := range spec.SubAgents {
+	for _, sa := range def.SubAgents {
 		names = append(names, sa.Model)
 	}
 	models := make([]model.Model, len(names))
@@ -236,7 +203,7 @@ func (h *EngineHost) harness(def agent.Definition, raw json.RawMessage) (*Harnes
 		}
 		models[i] = m
 	}
-	key := def.Model + "\x00" + string(raw)
+	key := def.Digest()
 	h.mu.Lock()
 	e, ok := h.cache[def.Name]
 	h.mu.Unlock()
@@ -244,7 +211,7 @@ func (h *EngineHost) harness(def agent.Definition, raw json.RawMessage) (*Harnes
 		return e.hs, nil
 	}
 	// built outside the lock: other definitions are not held up
-	hs, err := h.build(def, spec, models)
+	hs, err := h.build(def, models)
 	if err != nil {
 		return nil, err
 	}
@@ -265,11 +232,11 @@ func (h *EngineHost) harness(def agent.Definition, raw json.RawMessage) (*Harnes
 	return hs, nil
 }
 
-func (h *EngineHost) build(def agent.Definition, spec EngineSpec, models []model.Model) (*Harness, error) {
+func (h *EngineHost) build(def agent.Definition, models []model.Model) (*Harness, error) {
 	opts := append([]Option{WithName(def.Name), WithTools(h.Tools...), WithoutSummarization()}, h.Options...)
-	if spec.Agent != "" {
+	if def.Agent != "" {
 		// the agent's own options, then what the engine must own
-		opts = append(opts, h.Agents[spec.Agent].Options...)
+		opts = append(opts, h.Agents[def.Agent].Options...)
 		opts = append(opts, WithName(def.Name), WithoutSummarization())
 	}
 	if h.Saver != nil {
@@ -277,7 +244,7 @@ func (h *EngineHost) build(def agent.Definition, spec EngineSpec, models []model
 	} else {
 		opts = append(opts, InMemory())
 	}
-	for i, sa := range spec.SubAgents {
+	for i, sa := range def.SubAgents {
 		sub := SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1]}
 		switch {
 		case !sa.Background:
@@ -286,13 +253,13 @@ func (h *EngineHost) build(def agent.Definition, spec EngineSpec, models []model
 			opts = append(opts, WithAsyncSubAgents(sub))
 		}
 	}
-	if spec.NoGeneralPurpose {
+	if def.NoGeneralPurpose {
 		opts = append(opts, WithoutGeneralPurpose())
 	}
 	if h.Children != nil {
 		children := h.Children
 		opts = append(opts, WithSubAgentRunner(func(ctx context.Context, c tool.Call, t TaskRequest) (tool.Result, bool) {
-			child, ok := engineChild(def, spec, t.Agent)
+			child, ok := engineChild(def, t.Agent)
 			if !ok {
 				return tool.Result{}, false
 			}
@@ -302,27 +269,24 @@ func (h *EngineHost) build(def agent.Definition, spec EngineSpec, models []model
 			return children(ctx, c, child, t.Prompt, t.Description, c.RunID+"/deep-task/"+c.CallID), true
 		}))
 	}
-	if len(spec.Skills) > 0 {
-		opts = append(opts, WithSkills(spec.Skills...))
+	if len(def.Memory) > 0 {
+		opts = append(opts, WithMemory(def.Memory...))
 	}
-	if len(spec.Memory) > 0 {
-		opts = append(opts, WithMemory(spec.Memory...))
+	if len(def.FileTools) > 0 {
+		opts = append(opts, WithFileTools(def.FileTools...))
 	}
-	if len(spec.FileTools) > 0 {
-		opts = append(opts, WithFileTools(spec.FileTools...))
-	}
-	for _, sa := range spec.SubAgents {
+	for _, sa := range def.SubAgents {
 		if !sa.Background || h.Background == nil {
 			continue
 		}
-		child, _ := engineChild(def, spec, sa.Name)
+		child, _ := engineChild(def, sa.Name)
 		opts = append(opts, WithRemoteSubAgents(RemoteSubAgent{Name: sa.Name, Description: sa.Description,
 			Agent: engineBackground{runs: h.Background, child: child}}))
 	}
-	for _, n := range spec.Remote {
+	for _, n := range def.Remote {
 		r, ok := h.Remote[n]
 		if !ok {
-			return nil, fmt.Errorf("deep: %s: unknown remote sub-agent %q", ExtDeep, n)
+			return nil, fmt.Errorf("deep: unknown remote sub-agent %q", n)
 		}
 		opts = append(opts, WithRemoteSubAgents(r))
 	}
@@ -350,19 +314,19 @@ func (f failedHarness) WrapModelCall(context.Context, *agentkit.ModelRequest, ag
 // engineChild is the engine definition of a declarative deep sub-agent
 // (the general-purpose one: the parent's own setup) — itself a deep agent
 // without sub-agents of its own.
-func engineChild(parent agent.Definition, spec EngineSpec, name string) (agent.Definition, bool) {
+func engineChild(parent agent.Definition, name string) (agent.Definition, bool) {
 	child := agent.Definition{Name: name, Model: parent.Model, Policy: parent.Policy, Tools: parent.Tools,
-		Extensions: map[string]json.RawMessage{ExtDeep: json.RawMessage(`{"no_general_purpose":true}`)}}
+		NoGeneralPurpose: true}
 	switch {
-	case name == GeneralPurpose && !spec.NoGeneralPurpose:
+	case name == GeneralPurpose && !parent.NoGeneralPurpose:
 		child.Instructions = "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."
 	default:
-		i := slices.IndexFunc(spec.SubAgents, func(s EngineSubAgent) bool { return s.Name == name })
+		i := slices.IndexFunc(parent.SubAgents, func(s agent.SubAgent) bool { return s.Name == name })
 		if i < 0 {
 			return child, false
 		}
-		child.Instructions = spec.SubAgents[i].SystemPrompt
-		if m := spec.SubAgents[i].Model; m != "" {
+		child.Instructions = parent.SubAgents[i].SystemPrompt
+		if m := parent.SubAgents[i].Model; m != "" {
 			child.Model = m
 		}
 	}

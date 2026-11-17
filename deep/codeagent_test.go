@@ -120,7 +120,8 @@ func TestCodeAgentErrors(t *testing.T) {
 	if err != nil || v.Record.Status != store.RunFailed || v.Record.Error == nil || !strings.Contains(v.Record.Error.Message, `"ghost" is not registered`) {
 		t.Fatalf("unregistered: %v %s %+v", err, v.Record.Status, v.Record.Error)
 	}
-	def.Extensions[deep.ExtDeep] = json.RawMessage(`{"agent":"ghost","skills":["/skills"]}`)
+	def.Agent = "ghost"
+	def.Skills = []string{"/skills"}
 	v, _ = c.Run(wctx, def, "hi")
 	if v.Record.Error == nil || !strings.Contains(v.Record.Error.Message, "configure it in its options") {
 		t.Fatalf("mixed spec: %+v", v.Record.Error)

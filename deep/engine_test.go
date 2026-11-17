@@ -94,8 +94,8 @@ func TestEngineServesDeepAgentDefinitions(t *testing.T) {
 		engineCall("c3", "read_file", `{"file_path":"/report.md"}`),
 		fake.Step{Message: &schema.Message{ID: "m-end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}})
 	def := agent.Definition{Name: "researcher", Model: "fake", Instructions: "You research.",
-		Policy:     policy.Config{Mode: policy.ModeFullAuto},
-		Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{"subagents":[{"name":"critic","description":"reviews drafts"}]}`)}}
+		Policy:    policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{Name: "critic", Description: "reviews drafts"}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("write a report")})
@@ -209,7 +209,7 @@ func TestRemoteTaskWakesTheSupervisorOnTheEngine(t *testing.T) {
 	}
 	t.Cleanup(func() { e.Close() })
 	def := agent.Definition{Name: "boss", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto},
-		Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{"no_general_purpose":true,"remote":["analyst"]}`)}}
+		NoGeneralPurpose: true, Remote: []string{"analyst"}}
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("start it")})
 	if err != nil {
 		t.Fatal(err)
@@ -273,13 +273,13 @@ func TestEngineHostHarnessLifecycle(t *testing.T) {
 		t.Fatal("re-registered model kept the old harness")
 	}
 	bad := def
-	bad.Extensions = map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{"nope":1}`)}
+	bad.Agent = "ghost"
 	mws := host.Middleware(bad)
 	w, ok := mws[0].(agentkit.WrapModelCallHook)
 	if len(mws) != 1 || !ok {
 		t.Fatalf("broken spec: %v", names(mws))
 	}
-	if _, err := w.WrapModelCall(context.Background(), &agentkit.ModelRequest{}, nil); err == nil || !strings.Contains(err.Error(), "nope") {
+	if _, err := w.WrapModelCall(context.Background(), &agentkit.ModelRequest{}, nil); err == nil || !strings.Contains(err.Error(), "ghost") {
 		t.Fatalf("broken spec error: %v", err)
 	}
 }
@@ -307,7 +307,7 @@ func TestEngineDeletesDeepSubagentThreads(t *testing.T) {
 	}
 	t.Cleanup(func() { e.Close() })
 	def := agent.Definition{Name: "lead", Model: "fake", Instructions: "x", Policy: policy.Config{Mode: policy.ModeFullAuto},
-		Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{"subagents":[{"name":"critic","description":"reviews"}],"no_general_purpose":true}`)}}
+		SubAgents: []agent.SubAgent{{Name: "critic", Description: "reviews"}}, NoGeneralPurpose: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("plan")})
@@ -347,7 +347,7 @@ func TestDeepSubagentAsEngineChildRun(t *testing.T) {
 	}
 	t.Cleanup(func() { e.Close() })
 	def := agent.Definition{Name: "lead", Model: "fake", Instructions: "x", Policy: policy.Config{Mode: policy.ModeFullAuto},
-		Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{"subagents":[{"name":"critic","description":"reviews","system_prompt":"You review."}],"no_general_purpose":true}`)}}
+		SubAgents: []agent.SubAgent{{Name: "critic", Description: "reviews", SystemPrompt: "You review."}}, NoGeneralPurpose: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("plan")})
@@ -408,7 +408,7 @@ func TestDeepBackgroundTaskAsEngineChildRun(t *testing.T) {
 	}
 	t.Cleanup(func() { e.Close() })
 	def := agent.Definition{Name: "lead", Model: "fake", Instructions: "x", Policy: policy.Config{Mode: policy.ModeFullAuto},
-		Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{"subagents":[{"name":"scout","description":"researches","model":"kid","background":true}],"no_general_purpose":true}`)}}
+		SubAgents: []agent.SubAgent{{Name: "scout", Description: "researches", Model: "kid", Background: true}}, NoGeneralPurpose: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})

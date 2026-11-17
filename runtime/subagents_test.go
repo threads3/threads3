@@ -88,7 +88,7 @@ func TestSubAgentAllowlist(t *testing.T) {
 	}
 	e := collabEngine(t, rm, src, probe)
 	parent := agent.Definition{Name: "boss", Instructions: "b", Tools: []string{"task"}, Model: "fake",
-		SubAgents: []string{"helper"}, Sandbox: sandbox.ModeReadOnly,
+		SubAgents: agent.NamedSubAgents("helper"), Sandbox: sandbox.ModeReadOnly,
 		Policy: policy.Config{Mode: policy.ModeAutoEdit}}
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: parent, Input: runtime.TextInput("go")})
 	if err != nil {
@@ -131,7 +131,7 @@ func TestSubAgentGeneralNeedsAllowlist(t *testing.T) {
 	}}
 	e := collabEngine(t, rm, nil)
 	parent := agent.Definition{Name: "boss", Instructions: "b", Tools: []string{"task"}, Model: "fake",
-		SubAgents: []string{"helper"}, Policy: policy.Config{Mode: policy.ModeFullAuto}}
+		SubAgents: agent.NamedSubAgents("helper"), Policy: policy.Config{Mode: policy.ModeFullAuto}}
 	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: parent, Input: runtime.TextInput("go")})
 	mustTerminal(t, e, ref.RunID, store.RunSucceeded)
 	v, _ := e.Get(context.Background(), ref.RunID)
@@ -391,7 +391,7 @@ func TestInheritDefinitionReachesTheChildRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.Close() })
-	parent := agent.Definition{Name: "boss", Instructions: "b", Tools: []string{"task"}, Model: "fake", SubAgents: []string{"helper"},
+	parent := agent.Definition{Name: "boss", Instructions: "b", Tools: []string{"task"}, Model: "fake", SubAgents: agent.NamedSubAgents("helper"),
 		Policy: policy.Config{Mode: policy.ModeFullAuto}, Extensions: map[string]json.RawMessage{"guard": json.RawMessage(`"redact"`)}}
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: parent, Input: runtime.TextInput("go")})
 	if err != nil {

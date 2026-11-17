@@ -287,14 +287,16 @@ func (e *Engine) resolveChild(scope, name string, parent agent.Definition) (agen
 // parent's.
 func (e *Engine) allowlistedChild(scope, name string, parent agent.Definition) (agent.Definition, error) {
 	allowed := false
-	for _, n := range parent.SubAgents {
-		if n == name {
+	var names []string
+	for _, sa := range parent.SubAgents {
+		names = append(names, sa.Name)
+		if sa.Name == name {
 			allowed = true
 		}
 	}
 	if !allowed {
 		return agent.Definition{}, fmt.Errorf("sub-agent %q is not allowed here (allowed: %s)",
-			name, strings.Join(parent.SubAgents, ", "))
+			name, strings.Join(names, ", "))
 	}
 	child, ok := e.cfg.SubAgents[name]
 	if !ok && e.cfg.SubAgentSource != nil {

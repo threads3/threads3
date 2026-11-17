@@ -368,7 +368,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if mem != nil {
 		rcfg.Memory = mem
 	}
-	// deep agents (definitions with deep.ExtDeep) run with the deep
+	// deep agents (definitions with deep capabilities) run with the deep
 	// harness; sub-agent threads live in the same store
 	var eng *runtime.Engine
 	const deepScope = "deep-subagents"
