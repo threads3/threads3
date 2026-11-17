@@ -336,7 +336,7 @@ func TestTaskTool(t *testing.T) {
 		switch lastUserText(req) {
 		case "root":
 			return &oneShot{msg: toolMsg("tc1", "task", json.RawMessage(
-				`{"description":"investigate the bug","prompt":"child work please"}`))}
+				`{"description":"child work please","subagent_type":"general-purpose"}`))}
 		case "child work please":
 			m := textMsg("child report")
 			m.Usage = &schema.Usage{Known: true, InputTokens: 10, OutputTokens: 5}
@@ -373,7 +373,7 @@ func TestTaskTool(t *testing.T) {
 	if cv.Record.ParentRunID != ref.RunID || cv.Record.Result != "child report" {
 		t.Fatalf("child record: %+v", cv.Record)
 	}
-	if cv.Record.Definition.Name != "general" {
+	if cv.Record.Definition.Name != "general-purpose" {
 		t.Fatalf("child def name = %q", cv.Record.Definition.Name)
 	}
 	// The task call's result is the child's final text.
@@ -399,7 +399,7 @@ func TestTaskTool(t *testing.T) {
 				Description string `json:"description"`
 			}
 			if json.Unmarshal(ev.Data, &d) == nil &&
-				d.ChildRunID == ch.RunID && d.Description == "investigate the bug" {
+				d.ChildRunID == ch.RunID && d.Description == "child work please" {
 				started = true
 			}
 		case schema.EventChildCompleted:
@@ -433,10 +433,10 @@ func TestTaskParallel(t *testing.T) {
 				Content: []schema.Block{
 					{Type: schema.BlockToolUse, ToolCallID: "t1",
 						ToolName: "task", Input: json.RawMessage(
-							`{"description":"work stream one","prompt":"work-A"}`)},
+							`{"description":"work-A","subagent_type":"general-purpose"}`)},
 					{Type: schema.BlockToolUse, ToolCallID: "t2",
 						ToolName: "task", Input: json.RawMessage(
-							`{"description":"work stream two","prompt":"work-B"}`)},
+							`{"description":"work-B","subagent_type":"general-purpose"}`)},
 				}, StopReason: schema.StopToolUse}}
 		case "work-A", "work-B":
 			if arrived.Add(1) == 2 {
@@ -494,11 +494,11 @@ func TestTaskDepthLimit(t *testing.T) {
 		switch lastUserText(req) {
 		case "root":
 			return &oneShot{msg: toolMsg("tc1", "task", json.RawMessage(
-				`{"description":"outer child work","prompt":"child job","agent":"nested"}`))}
+				`{"description":"child job","subagent_type":"nested"}`))}
 		case "child job":
 			// The child tries to spawn a grandchild.
 			return &oneShot{msg: toolMsg("gc1", "task", json.RawMessage(
-				`{"description":"grand child attempt","prompt":"deeper"}`))}
+				`{"description":"deeper","subagent_type":"general-purpose"}`))}
 		default:
 			if strings.Contains(lastUserText(req), "depth limit") {
 				return text("child survived")
@@ -521,8 +521,10 @@ func TestTaskDepthLimit(t *testing.T) {
 		t.Fatalf("new: %v", err)
 	}
 	defer e.Close()
+	def := autoDef("task")
+	def.SubAgents = agent.NamedSubAgents("nested")
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{
-		Definition: autoDef("task"), Input: runtime.TextInput("root")})
+		Definition: def, Input: runtime.TextInput("root")})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -553,7 +555,7 @@ func TestTaskTightening(t *testing.T) {
 		switch lastUserText(req) {
 		case "root":
 			return &oneShot{msg: toolMsg("tc1", "task", json.RawMessage(
-				`{"description":"run the risky thing","prompt":"kid work","agent":"ops"}`))}
+				`{"description":"kid work","subagent_type":"ops"}`))}
 		case "kid work":
 			return &oneShot{msg: toolMsg("dc1", "danger", json.RawMessage(`{}`))}
 		default:
@@ -580,6 +582,7 @@ func TestTaskTightening(t *testing.T) {
 	}
 	defer e.Close()
 	def := suggestDef("task", "danger")
+	def.SubAgents = agent.NamedSubAgents("ops")
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{
 		Definition: def, Input: runtime.TextInput("root")})
 	if err != nil {
@@ -636,7 +639,7 @@ func TestTaskCancelPropagation(t *testing.T) {
 		switch lastUserText(req) {
 		case "root":
 			return &oneShot{msg: toolMsg("tc1", "task", json.RawMessage(
-				`{"description":"blocking child job","prompt":"kid block"}`))}
+				`{"description":"kid block","subagent_type":"general-purpose"}`))}
 		case "kid block":
 			return &oneShot{msg: toolMsg("b1", "blocker", json.RawMessage(`{}`))}
 		default:
@@ -685,7 +688,7 @@ func TestTaskCrashRedispatch(t *testing.T) {
 		switch lastUserText(req) {
 		case "root":
 			return &oneShot{msg: toolMsg("tc1", "task", json.RawMessage(
-				`{"description":"crashy child work","prompt":"kid job"}`))}
+				`{"description":"kid job","subagent_type":"general-purpose"}`))}
 		case "kid job":
 			return &oneShot{msg: toolMsg("b1", "blocker", json.RawMessage(`{}`))}
 		default:
@@ -745,7 +748,7 @@ func TestTaskUnknownAgent(t *testing.T) {
 		switch lastUserText(req) {
 		case "root":
 			return &oneShot{msg: toolMsg("tc1", "task", json.RawMessage(
-				`{"description":"spawn unknown agent","prompt":"x","agent":"nope"}`))}
+				`{"description":"x","subagent_type":"nope"}`))}
 		default:
 			return text("done")
 		}
@@ -761,7 +764,7 @@ func TestTaskUnknownAgent(t *testing.T) {
 	v, _ := e.Get(context.Background(), ref.RunID)
 	for _, c := range v.Calls {
 		if c.Name == "task" && (c.Result == nil ||
-			!strings.Contains(c.Result.Content[0].Text, "unknown sub-agent")) {
+			!strings.Contains(c.Result.Content[0].Text, "unknown subagent_type")) {
 			t.Fatalf("expected unknown sub-agent error, got %+v", c.Result)
 		}
 	}
@@ -798,10 +801,6 @@ func TestToolTimeoutSemantics(t *testing.T) {
 		t.Fatalf("default deadline = %v, want ~120s", d)
 	}
 
-	// task tool carries NoTimeout — verify via the registry spec.
-	if tt, ok := e.Tools().Get("task"); !ok || tt.Spec().Timeout != tool.NoTimeout {
-		t.Fatalf("task spec timeout wrong (ok=%v)", ok)
-	}
 	// bash self-caps at 600s; its Spec timeout must exceed the cap so
 	// model-requested long timeouts aren't cut at the 120s default.
 	var bashSpec tool.Spec

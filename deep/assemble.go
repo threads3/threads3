@@ -16,7 +16,8 @@ import (
 )
 
 // Host is where an assembled definition runs: the strategies a library
-// agent (FromDefinition) and the engine (EngineHost) decide differently.
+// agent (FromDefinition) and the engine (runtime, through Harnesses)
+// decide differently.
 // Assemble turns an agent.Definition into the one deep capability stack
 // against a Host; the zero Host is a library agent with providers from
 // the environment, sub-agents on in-memory child threads, deep's own
@@ -38,6 +39,14 @@ type Host struct {
 	// Remote are remote async sub-agents definitions may name
 	// (Definition.Remote).
 	Remote map[string]RemoteSubAgent
+	// SubAgents resolves the registered sub-agents a definition names
+	// without declaring them (bare SubAgents entries, run with their own
+	// tool set) and may override the general-purpose one (the engine:
+	// Config.SubAgents, then Config.SubAgentSource). Needs Children.
+	SubAgents func(scope, name string) (agent.Definition, bool)
+	// GeneralPrompt replaces the general-purpose sub-agent's
+	// instructions for host child runs ("" = deep's).
+	GeneralPrompt string
 	// Children, when set, runs task() sub-agents as host child runs
 	// (the engine: runtime.Engine.RunChildTask — run records, approvals,
 	// budget, recovery, trace) instead of child threads.
@@ -120,7 +129,7 @@ func (h Host) CheckDefinition(def agent.Definition) error {
 		return fmt.Errorf("deep: agent %q is a code agent; configure it in its options, not in the definition", def.Agent)
 	}
 	if _, ok := h.Agents[def.Agent]; !ok {
-		return fmt.Errorf("deep: code agent %q is not registered on this instance (EngineHost.Agents / local.Config.DeepAgents)", def.Agent)
+		return fmt.Errorf("deep: code agent %q is not registered on this instance (runtime.Config.Deep.Agents / local.Config.DeepAgents)", def.Agent)
 	}
 	return nil
 }
@@ -185,22 +194,43 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]Option, err
 	} else {
 		opts = append(opts, InMemory())
 	}
+	if !deepOn(def) {
+		// lean: the definition only asked for sub-agents (task)
+		opts = append(opts, withLean())
+		if !generalOffered(def) {
+			opts = append(opts, WithoutGeneralPurpose())
+		}
+	}
+	hosted := h.Children != nil
 	for i, sa := range def.SubAgents {
-		sub := SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1]}
+		if !declared(sa) && generalName(sa.Name) {
+			continue // the general-purpose sub-agent (generalOffered)
+		}
+		sub := SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1],
+			hosted: hosted && !declared(sa)}
 		switch {
 		case !sa.Background:
 			opts = append(opts, WithSubAgents(sub))
 		case h.Background == nil: // no host runs: an in-process background task
+			sub.hosted = false
 			opts = append(opts, WithAsyncSubAgents(sub))
+		default:
+			if !declared(sa) {
+				// a registered collaborator may also run in the foreground
+				opts = append(opts, WithSubAgents(sub))
+			}
+			name := sa.Name
+			opts = append(opts, WithRemoteSubAgents(RemoteSubAgent{Name: sa.Name, Description: sa.Description,
+				Agent: engineBackground{runs: h.Background, child: func(scope string) (agent.Definition, bool) { return h.child(def, scope, name) }}}))
 		}
 	}
 	if def.NoGeneralPurpose {
 		opts = append(opts, WithoutGeneralPurpose())
 	}
-	if h.Children != nil {
+	if hosted {
 		children := h.Children
 		opts = append(opts, WithSubAgentRunner(func(ctx context.Context, c tool.Call, t TaskRequest) (tool.Result, bool) {
-			child, ok := engineChild(def, t.Agent)
+			child, ok := h.child(def, c.Scope, t.Agent)
 			if !ok {
 				return tool.Result{}, false
 			}
@@ -215,14 +245,6 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]Option, err
 	}
 	if len(def.FileTools) > 0 {
 		opts = append(opts, WithFileTools(def.FileTools...))
-	}
-	for _, sa := range def.SubAgents {
-		if !sa.Background || h.Background == nil {
-			continue
-		}
-		child, _ := engineChild(def, sa.Name)
-		opts = append(opts, WithRemoteSubAgents(RemoteSubAgent{Name: sa.Name, Description: sa.Description,
-			Agent: engineBackground{runs: h.Background, child: child}}))
 	}
 	for _, n := range def.Remote {
 		r, ok := h.Remote[n]
@@ -246,6 +268,11 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]Option, err
 	}
 	return opts, nil
 }
+
+// withLean builds only the capabilities the definition asked for (its
+// sub-agents), without the todo list, file system, context management
+// and the rest of the deep stack: the host is the rest of the agent.
+func withLean() Option { return func(c *config) error { c.lean = true; return nil } }
 
 // withSubAgentMiddleware adds middleware to every declarative sub-agent
 // the harness builds (the library host's policy gate).

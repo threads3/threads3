@@ -39,8 +39,8 @@ func collabEngine(t *testing.T, rm model.Model, src func(scope, name string) (ag
 	return e
 }
 
-// TestSubAgentAllowlist: with SubAgents set, `task` only spawns listed
-// names; the listed collaborator comes from SubAgentSource and keeps its
+// TestSubAgentAllowlist: with SubAgents set, `task` (deep's) only spawns
+// listed names; the listed collaborator comes from SubAgentSource and keeps its
 // own tool set (no intersection with the parent) while sandbox and
 // policy still only tighten.
 func TestSubAgentAllowlist(t *testing.T) {
@@ -51,7 +51,7 @@ func TestSubAgentAllowlist(t *testing.T) {
 		switch lastUserText(req) {
 		case "go":
 			return &oneShot{msg: toolMsg("t-bad", "task", json.RawMessage(
-				`{"description":"ask the stranger agent","prompt":"x","agent":"stranger"}`))}
+				`{"description":"x","subagent_type":"stranger"}`))}
 		case "probed":
 			return text("collab done")
 		case "kid":
@@ -69,9 +69,9 @@ func TestSubAgentAllowlist(t *testing.T) {
 			for _, b := range m.Content {
 				if b.Type == schema.BlockToolResult && b.ToolCallID == "t-bad" {
 					for _, c := range b.Content {
-						if strings.Contains(c.Text, "not allowed") {
+						if strings.Contains(c.Text, "unknown subagent_type") {
 							return &oneShot{msg: toolMsg("t-ok", "task", json.RawMessage(
-								`{"description":"ask the helper agent","prompt":"kid","agent":"helper"}`))}
+								`{"description":"kid","subagent_type":"helper"}`))}
 						}
 					}
 				}
@@ -99,7 +99,7 @@ func TestSubAgentAllowlist(t *testing.T) {
 	var rejected bool
 	for _, c := range v.Calls {
 		if c.CallID == "t-bad" && c.Result != nil && c.Result.IsError &&
-			strings.Contains(c.Result.Content[0].Text, "not allowed") {
+			strings.Contains(c.Result.Content[0].Text, "unknown subagent_type") {
 			rejected = true
 		}
 	}
@@ -125,7 +125,7 @@ func TestSubAgentGeneralNeedsAllowlist(t *testing.T) {
 	rm := &routingModel{fn: func(req *model.Request) model.Stream {
 		if lastUserText(req) == "go" {
 			return &oneShot{msg: toolMsg("g1", "task", json.RawMessage(
-				`{"description":"do some general work","prompt":"x"}`))}
+				`{"description":"x","subagent_type":"general-purpose"}`))}
 		}
 		return text("done")
 	}}
@@ -220,12 +220,13 @@ func TestParallelSamePathFileMutationDenied(t *testing.T) {
 	}
 }
 
-func TestSubagentForkAndBackgroundTaskOutput(t *testing.T) {
+// A forked sub-agent (deep's task fork) starts with the parent's
+// conversation.
+func TestSubagentFork(t *testing.T) {
 	st := testStore(t)
 	childModel := fake.New(fake.Config{Steps: []fake.Step{{Message: textMsg("child report from forked context")}}})
 	parentSteps := []fake.Step{
-		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"analyze parent context","prompt":"summarize it","agent":"helper","mode":"fork","run_in_background":true}`))},
-		{Message: toolMsg("t2", "task_output", json.RawMessage(`{"run_id":"latest","wait":true}`))},
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"summarize it","subagent_type":"helper","fork":true}`))},
 		{Message: textMsg("parent done")},
 	}
 	parentModel := fake.New(fake.Config{Steps: parentSteps})
@@ -248,6 +249,7 @@ func TestSubagentForkAndBackgroundTaskOutput(t *testing.T) {
 	defer e.Close()
 	def := autoDef("task")
 	def.Model = "parent"
+	def.SubAgents = agent.NamedSubAgents("helper")
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{
 		Definition: def, Input: runtime.TextInput("PARENT-SECRET-FACT-42"),
 	})
@@ -258,7 +260,7 @@ func TestSubagentForkAndBackgroundTaskOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v.Record.Status != store.RunSucceeded || !strings.Contains(callText(v, 1), "child report from forked context") {
+	if v.Record.Status != store.RunSucceeded || !strings.Contains(callText(v, 0), "child report from forked context") {
 		t.Fatalf("status=%s calls=%+v", v.Record.Status, v.Calls)
 	}
 	creqs := childModel.Requests()
@@ -328,7 +330,7 @@ func TestProgressiveToolDisclosureAndSubagentStructuredOutput(t *testing.T) {
 		{Message: toolMsg("fa", "final_answer", json.RawMessage(`{"score":95}`))},
 	}})
 	parentModel := fake.New(fake.Config{Steps: []fake.Step{
-		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"grade the item now","prompt":"grade","agent":"grader","response_schema":{"type":"object","properties":{"score":{"type":"integer"}},"required":["score"]}}`))},
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"grade","subagent_type":"grader","response_schema":{"type":"object","properties":{"score":{"type":"integer"}},"required":["score"]}}`))},
 		{Message: textMsg("received score")},
 	}})
 	e2, err := runtime.New(context.Background(), runtime.Config{
@@ -347,6 +349,7 @@ func TestProgressiveToolDisclosureAndSubagentStructuredOutput(t *testing.T) {
 	defer e2.Close()
 	pdef := autoDef("task")
 	pdef.Model = "parent"
+	pdef.SubAgents = agent.NamedSubAgents("grader")
 	ref2, _ := e2.Submit(context.Background(), runtime.SubmitRequest{Definition: pdef, Input: runtime.TextInput("go")})
 	v2, err := e2.WaitTerminal(context.Background(), ref2.RunID)
 	if err != nil || callText(v2, 0) != `{"score":95}` {
@@ -361,7 +364,7 @@ func TestInheritDefinitionReachesTheChildRun(t *testing.T) {
 	rm := &routingModel{fn: func(req *model.Request) model.Stream {
 		switch lastUserText(req) {
 		case "go":
-			return &oneShot{msg: toolMsg("t1", "task", json.RawMessage(`{"description":"ask the helper agent","prompt":"kid","agent":"helper"}`))}
+			return &oneShot{msg: toolMsg("t1", "task", json.RawMessage(`{"description":"kid","subagent_type":"helper"}`))}
 		case "kid":
 			return text("child done")
 		}

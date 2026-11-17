@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/deep"
 	"log/slog"
 	"path/filepath"
 	"sort"
@@ -26,6 +27,8 @@ import (
 // Engine runs agent definitions against a store.
 type Engine struct {
 	wfState // graph runs as kernel workflows
+	// deep assembles definitions with deep capabilities (Config.Deep)
+	deep *deep.Harnesses
 	// skillCat is the current skill catalog (Config.Skills, swapped by SetSkills)
 	skillCat atomic.Pointer[skills.Catalog]
 	mwMu     sync.RWMutex // guards cfg.Middleware (SetMiddleware)
@@ -146,6 +149,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.initWorkflows()
+	e.initDeep()
 	// The process manager owns background-process leases under
 	// <stateDir>/procs; without a state dir there is nowhere durable to
 	// put logs, so background mode reports capability_missing.
@@ -153,15 +157,14 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		e.procs = newProcManager(e, filepath.Join(cfg.StateDir, "procs"))
 	}
 	// The engine owns its registry so the runtime-provided tools are
-	// available without mutating the caller's: task always (exposed only
-	// to definitions that list it), read_blob with a blob store, skill
-	// with a catalog, and the process tools with a process manager.
+	// available without mutating the caller's: read_blob with a blob
+	// store, skill with a catalog, and the process tools with a process
+	// manager (task is deep's sub-agent capability, deephost.go).
 	{
 		reg := tool.NewRegistry()
 		for _, t := range cfg.Tools.All() {
 			reg.Register(t)
 		}
-		reg.Register(e.taskTool())
 		if _, taken := reg.Get(historySearchName); !taken {
 			reg.Register(e.historySearchTool())
 		}
@@ -171,7 +174,6 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		if cfg.Interpreter != nil {
 			reg.Register(e.interpTool())
 		}
-		reg.Register(e.taskOutputTool())
 		reg.Register(e.askUserTool())
 		if cfg.Blobs != nil {
 			reg.Register(e.readBlobTool())
@@ -498,7 +500,8 @@ func (e *Engine) recoverRun(ctx context.Context, run store.RunRecord) error {
 		if c.Status != store.CallDispatching {
 			continue
 		}
-		t, _ := e.tools.Get(c.Name)
+		// registry or harness tool (deep's task, file tools, ...)
+		t, _ := e.toolFor(run.Definition, c.Name)
 		var spec tool.Spec
 		if t != nil {
 			spec = t.Spec()
@@ -802,12 +805,41 @@ func (e *Engine) ModelNames() []string {
 func (e *Engine) Closed() bool { return e.ctx.Err() != nil }
 
 // Tools returns the engine's tool registry, including runtime-provided
-// tools (task, read_blob, …) registered at Open.
+// tools (read_blob, skill, …) registered at Open.
 func (e *Engine) Tools() *tool.Registry { return e.tools }
+
+// ToolCatalog lists every tool a definition may name: the registry's,
+// then the assembled capabilities' (deep's task and background task
+// tools) — for tool pickers and effect lookups.
+func (e *Engine) ToolCatalog() []tool.Tool {
+	out := e.tools.All()
+	for _, t := range deep.SubAgentTools() {
+		if _, taken := e.tools.Get(t.Spec().Name); !taken {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// LookupTool finds a tool of ToolCatalog by name.
+func (e *Engine) LookupTool(name string) (tool.Tool, bool) {
+	if t, ok := e.tools.Get(name); ok {
+		return t, true
+	}
+	for _, t := range deep.SubAgentTools() {
+		if t.Spec().Name == name {
+			return t, true
+		}
+	}
+	return nil, false
+}
 
 // CheckDefinition reports why this instance cannot run def
 // (Config.CheckDefinition); nil = runnable.
 func (e *Engine) CheckDefinition(def agent.Definition) error {
+	if err := e.deep.Check(def); err != nil {
+		return err
+	}
 	if e.cfg.CheckDefinition == nil {
 		return nil
 	}
@@ -852,7 +884,7 @@ func (e *Engine) Close() error {
 	}
 	e.subs = map[string][]*subscription{}
 	e.subsMu.Unlock()
-	return nil
+	return e.deep.Close()
 }
 
 var errDiscard = errors.New("runtime: decision discarded")

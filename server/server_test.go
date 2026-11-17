@@ -854,7 +854,7 @@ func TestHealth(t *testing.T) {
 func TestChildEventsOverHTTP(t *testing.T) {
 	f := newFixture(t, []fake.Step{
 		{Message: toolMsg("tc1", "task", json.RawMessage(
-			`{"description":"check something out","prompt":"kid job"}`))},
+			`{"description":"kid job","subagent_type":"general-purpose"}`))},
 		{Message: textMsg("child report")},
 		{Message: textMsg("parent done")},
 	})

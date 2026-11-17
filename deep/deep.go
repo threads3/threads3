@@ -95,6 +95,7 @@ type config struct {
 	noSummary   bool
 	without     []string
 	runner      SubAgentRunner
+	lean        bool // withLean
 	dialect     string
 	extra       []agentkit.Option
 }
@@ -446,7 +447,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		closers = append(closers, s.Close)
 	}
 
-	subs := &subAgents{runner: cfg.runner, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
+	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
 	specs := slices.Clone(cfg.subagents)
 	ps := cfg.profiles
 	if ps == nil {
@@ -460,10 +461,11 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	if !cfg.noGeneral && !prof.NoGeneralPurpose && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
 		gp := SubAgent{Name: GeneralPurpose,
 			Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
-			SystemPrompt: "You are a sub-agent. Complete the task you are given and reply with a complete, self-contained report."}
+			SystemPrompt: GeneralPrompt}
 		if g := prof.GeneralPurpose; g != nil {
 			gp.Description, gp.SystemPrompt = cmp.Or(g.Description, gp.Description), cmp.Or(g.SystemPrompt, gp.SystemPrompt)
 		}
+		gp.hosted = cfg.lean && cfg.runner != nil // the host derives it from the definition
 		specs = append(specs, gp)
 	}
 	build := func(s SubAgent) (*agentkit.Agent, error) {
@@ -511,12 +513,17 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		return agentkit.New(sm, sopts...)
 	}
 	for _, s := range specs {
+		if s.hosted && s.Name != "" && !subs.hosted[s.Name] {
+			subs.hosted[s.Name] = true
+			subs.descs = append(subs.descs, strings.TrimSuffix(fmt.Sprintf("- %s: %s", s.Name, s.Description), ": "))
+			continue
+		}
 		if s.Run != nil && s.Name != "" && subs.funcs[s.Name] == nil && subs.agents[s.Name] == nil {
 			subs.funcs[s.Name] = s.Run
 			subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 			continue
 		}
-		if s.Name == "" || subs.agents[s.Name] != nil || subs.funcs[s.Name] != nil {
+		if s.Name == "" || subs.agents[s.Name] != nil || subs.funcs[s.Name] != nil || subs.hosted[s.Name] {
 			out.Close()
 			return cfg, nil, nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
 		}
@@ -551,12 +558,24 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		async.descs = append(async.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
 
+	if cfg.lean {
+		// only the capabilities the definition asked for: the host
+		// provides the rest of the agent (tools, context, approvals)
+		if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
+			out.Middleware = append(out.Middleware, subs)
+		}
+		if len(async.agents) > 0 {
+			out.Middleware = append(out.Middleware, async)
+		}
+		out.Middleware = mergeByName(out.Middleware, cfg.middleware)
+		return cfg, out, saver, nil
+	}
 	// Deep Agents' stack order: filesystem, sub-agents, summarization,
 	// (dangling tool calls are closed by agentkit), the caller's
 	// middleware (same name = replaced in place), skills, prompt caching,
 	// memory, human-in-the-loop, refusals.
 	core := []agentkit.Middleware{TodoList(), cfg.filesystem()}
-	if len(subs.agents)+len(subs.funcs) > 0 {
+	if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
 		core = append(core, subs)
 	}
 	if !cfg.noSummary {
@@ -579,7 +598,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	if cfg.interp != nil {
 		bridged := append(slices.Clone(cfg.tools), cfg.filesystem().(agentkit.ToolProvider).Tools()...)
 		var ts *subAgents
-		if len(subs.agents)+len(subs.funcs) > 0 {
+		if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
 			ts = subs
 		}
 		core = append(core, newInterpreter(*cfg.interp, bridged, cfg.needsApproval, ts))

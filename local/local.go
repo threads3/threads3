@@ -6,7 +6,6 @@ package local
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/blob"
 	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/hooks"
@@ -25,8 +23,6 @@ import (
 	"github.com/threads3/framework/integrations/store/sqlite"
 	"github.com/threads3/framework/internal/configdir"
 	"github.com/threads3/framework/internal/flock"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
 	"github.com/threads3/framework/mcp"
 	"github.com/threads3/framework/mcp/mcptool"
 	"github.com/threads3/framework/memory"
@@ -122,7 +118,7 @@ type Config struct {
 	// for everything to make Open ignore the process environment.
 	Getenv func(string) string
 	// RemoteSubAgents are remote async sub-agents deep definitions may
-	// name (deep.EngineSpec.Remote).
+	// name (Definition.Remote).
 	RemoteSubAgents map[string]deep.RemoteSubAgent
 	// DeepAgents are code-built deep agents served by name: a definition
 	// from deep.EngineDefinition runs one (HTTP, A2A, AG-UI, ACP, triggers).
@@ -148,7 +144,6 @@ type Client struct {
 	mcpFailed  []MCPServerStatus
 	skills     *skills.Catalog
 	stopSkills func()
-	deepHost   *deep.EngineHost
 	ws, cfgDir string
 	stateDir   string
 	noInstr    bool
@@ -368,52 +363,10 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if mem != nil {
 		rcfg.Memory = mem
 	}
-	// deep agents (definitions with deep capabilities) run with the deep
-	// harness; sub-agent threads live in the same store
-	var eng *runtime.Engine
-	const deepScope = "deep-subagents"
-	rcfg.SubThreadScopes = append(rcfg.SubThreadScopes, deepScope)
-	var deepSaver checkpoint.Saver = storesaver.New(st, deepScope)
-	if cfg.Engine.CheckpointKey != nil {
-		if deepSaver, err = checkpoint.Encrypted(deepSaver, cfg.Engine.CheckpointKey); err != nil {
-			return nil, err
-		}
-	}
-	deepHost := &deep.EngineHost{Host: deep.Host{Saver: deepSaver, Models: func(n string) (model.Model, error) {
-		if eng == nil {
-			return nil, errors.New("local: engine not open")
-		}
-		return eng.ResolveModel(n)
-	}, Wake: func(ctx context.Context, def agent.Definition, taskID string) {
-		// a remote background task finished: the agent takes a turn on its
-		// task (queued after an active run)
-		if eng != nil {
-			_, _ = eng.Submit(ctx, runtime.SubmitRequest{TaskID: taskID, Definition: def, Multitask: runtime.MultitaskEnqueue,
-				Input: runtime.TextInput("[background task update: see the notification]")})
-		}
-	}, Remote: cfg.RemoteSubAgents, Agents: cfg.DeepAgents, Children: func(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) tool.Result {
-		return eng.RunChildTask(ctx, c, child, prompt, desc, key)
-	}, Background: engineRuns{&eng}}}
-	if hostCheck := cfg.Engine.CheckDefinition; hostCheck != nil {
-		rcfg.CheckDefinition = func(def agent.Definition) error {
-			if err := deepHost.Check(def); err != nil {
-				return err
-			}
-			return hostCheck(def)
-		}
-	} else {
-		rcfg.CheckDefinition = deepHost.Check
-	}
-	hostMW := cfg.Engine.DefinitionAgentMiddleware
-	rcfg.DefinitionAgentMiddleware = func(def agent.Definition) []agentkit.Middleware {
-		out := deepHost.Middleware(def)
-		if hostMW != nil {
-			out = append(out, hostMW(def)...)
-		}
-		return out
-	}
+	// deep agents (definitions with deep capabilities) are assembled by
+	// the engine; the code agents and remote sub-agents are this host's
+	rcfg.Deep.Agents, rcfg.Deep.Remote = cfg.DeepAgents, cfg.RemoteSubAgents
 	e, err := runtime.New(ctx, rcfg)
-	eng = e
 	if err != nil {
 		closeMCP()
 		st.Close()
@@ -431,7 +384,6 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{
 		otel:       otelEx,
 		stopSkills: stopSkills,
-		deepHost:   deepHost,
 		Engine:     e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
 		hooksRes: hookRes, hookLines: hookLines,
@@ -441,8 +393,8 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 }
 
 // CodingToolNames lists the built-in coding tools for Definitions,
-// including the runtime-provided tools (task, skill, bash_output,
-// kill_process) that the engine registers.
+// including the runtime-provided tools (skill, bash_output,
+// kill_process, memory, ...) and deep's task capability.
 func CodingToolNames() []string {
 	var names []string
 	for _, t := range deep.CodingTools() {
@@ -453,12 +405,13 @@ func CodingToolNames() []string {
 		"web_fetch", "web_search")
 }
 
-// Available keeps the names the engine registry has (a preset's tool list
-// minus what this instance turned off, e.g. NoWebTools / NoMemory).
+// Available keeps the names the engine offers (Engine.LookupTool: a
+// preset's tool list minus what this instance turned off, e.g.
+// NoWebTools / NoMemory).
 func (c *Client) Available(names []string) []string {
 	out := make([]string, 0, len(names))
 	for _, n := range names {
-		if _, ok := c.Engine.Tools().Get(n); ok {
+		if _, ok := c.Engine.LookupTool(n); ok {
 			out = append(out, n)
 		}
 	}
@@ -706,7 +659,6 @@ func (c *Client) Close() error {
 		defer c.otel.Close()
 	}
 	err := c.Engine.Close()
-	c.deepHost.Close()
 	for _, s := range c.mcpServers {
 		s.Close()
 	}
@@ -719,23 +671,4 @@ func (c *Client) Close() error {
 		err = sterr
 	}
 	return err
-}
-
-// engineRuns serves deep background tasks as engine child runs.
-type engineRuns struct{ e **runtime.Engine }
-
-func (r engineRuns) Start(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) (string, error) {
-	return (*r.e).StartChildTask(ctx, c, child, prompt, desc, key)
-}
-
-func (r engineRuns) Status(ctx context.Context, scope, runID string) (string, string, error) {
-	return (*r.e).ChildTaskStatus(ctx, scope, runID)
-}
-
-func (r engineRuns) Update(ctx context.Context, scope, runID, text string) (string, error) {
-	return (*r.e).UpdateChildTask(ctx, scope, runID, text)
-}
-
-func (r engineRuns) Cancel(ctx context.Context, scope, runID string) error {
-	return (*r.e).Cancel(runtime.WithScope(ctx, scope), runID)
 }

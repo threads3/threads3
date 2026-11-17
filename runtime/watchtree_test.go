@@ -16,7 +16,7 @@ func TestWatchTree(t *testing.T) {
 	rm := &routingModel{fn: func(req *model.Request) model.Stream {
 		switch lastUserText(req) {
 		case "go":
-			return &oneShot{msg: toolMsg("t1", "task", json.RawMessage(`{"description":"look into the child side","prompt":"kid"}`))}
+			return &oneShot{msg: toolMsg("t1", "task", json.RawMessage(`{"description":"kid","subagent_type":"general-purpose"}`))}
 		case "kid":
 			return text("child says hi")
 		}

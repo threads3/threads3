@@ -183,7 +183,7 @@ func TestSSETypesFilter(t *testing.T) {
 // A sub-agent's progress arrives as CUSTOM subagent.* events (design 22 F5).
 func TestAGUISubagent(t *testing.T) {
 	f := newFixture(t, []fake.Step{
-		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"look into the child side","prompt":"kid"}`))},
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"kid","subagent_type":"general-purpose"}`))},
 		{Message: textMsg("child says hi")},
 		{Message: textMsg("parent done")},
 	})
@@ -215,7 +215,7 @@ func TestAGUISubagentApproval(t *testing.T) {
 			return tool.TextResult("done it", false), nil
 		})
 	f := newFixture(t, []fake.Step{
-		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"do the risky child thing","prompt":"do the risky thing"}`))},
+		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"do the risky thing","subagent_type":"general-purpose"}`))},
 		{Message: toolMsg("d1", "danger", json.RawMessage(`{}`))},
 		{Message: textMsg("child finished")},
 		{Message: textMsg("parent done")},

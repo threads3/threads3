@@ -164,7 +164,7 @@ func (offerRecorder) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest
 
 // granted reports whether the definition grants tool name.
 func (g toolGuard) granted(name string) bool {
-	if slices.Contains(g.def.Tools, name) || (name == "task_output" && slices.Contains(g.def.Tools, "task")) {
+	if slices.Contains(g.def.Tools, name) {
 		return true
 	}
 	return name == handoffName && len(g.def.Handoffs) > 0

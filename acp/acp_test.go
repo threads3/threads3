@@ -152,7 +152,7 @@ func TestACPSubagentApproval(t *testing.T) {
 			Content: []schema.Block{{Type: schema.BlockText, Text: text}}}}
 	}
 	fm := fake.New(fake.Config{Steps: []fake.Step{
-		use("t1", "task", `{"description":"write the note for me","prompt":"write it"}`),
+		use("t1", "task", `{"description":"write it","subagent_type":"general-purpose"}`),
 		use("c1", "write_note", `{"text":"hello"}`),
 		say("child done"),
 		say("all done"),

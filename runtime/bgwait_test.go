@@ -17,7 +17,7 @@ import (
 	"github.com/threads3/framework/tool"
 )
 
-func bgEngine(t *testing.T, parent, child *fake.Model, tools ...tool.Tool) *runtime.Engine {
+func bgEngine(t *testing.T, parent, child model.Model, tools ...tool.Tool) *runtime.Engine {
 	t.Helper()
 	e, err := runtime.New(context.Background(), runtime.Config{
 		Store:        testStore(t),
@@ -54,13 +54,12 @@ func TestParentWaitsForBackgroundSubagents(t *testing.T) {
 		{Message: textMsg("CHILD-RESULT-7")},
 	}})
 	parent := fake.New(fake.Config{Steps: []fake.Step{
-		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"long running background job","prompt":"go","agent":"helper","run_in_background":true}`))},
+		{Message: toolMsg("t1", "start_async_task", json.RawMessage(`{"description":"go","subagent_type":"helper"}`))},
 		{Message: textMsg("started it, will report")},
 		{Message: textMsg("final: child said CHILD-RESULT-7")},
 	}})
 	e := bgEngine(t, parent, child, block)
-	def := autoDef("task", "task_output", "block") // the child may only use the parent's tools
-	def.Model = "parent"
+	def := bgDef()
 	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("hi")})
 	if err != nil {
 		t.Fatal(err)
@@ -87,39 +86,49 @@ func TestParentWaitsForBackgroundSubagents(t *testing.T) {
 	}
 }
 
-// task_output cancel stops a background sub-agent.
+// cancel_async_task stops a background sub-agent's child run.
 func TestCancelBackgroundSubagent(t *testing.T) {
 	block := funcTool("block", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
 		<-ctx.Done()
 		return tool.Result{}, ctx.Err()
 	})
 	child := fake.New(fake.Config{Steps: []fake.Step{{Message: toolMsg("b1", "block", json.RawMessage(`{}`))}}})
-	parent := fake.New(fake.Config{Steps: []fake.Step{
-		{Message: toolMsg("t1", "task", json.RawMessage(`{"description":"long running background job","prompt":"go","agent":"helper","run_in_background":true}`))},
-		{Message: toolMsg("t2", "task_output", json.RawMessage(`{"run_id":"latest","cancel":true}`))},
-		{Message: textMsg("cancelled it")},
-	}})
+	parent := &routingModel{fn: func(req *model.Request) model.Stream {
+		last := req.Messages[len(req.Messages)-1]
+		for _, b := range last.Content {
+			if b.Type != schema.BlockToolResult {
+				continue
+			}
+			txt := ""
+			for _, c := range b.Content {
+				txt += c.Text
+			}
+			if id, ok := strings.CutPrefix(txt, "started task "); ok {
+				in, _ := json.Marshal(map[string]string{"task_id": id})
+				return &oneShot{msg: toolMsg("t2", "cancel_async_task", in)}
+			}
+			return text("cancelled it")
+		}
+		return &oneShot{msg: toolMsg("t1", "start_async_task", json.RawMessage(`{"description":"go","subagent_type":"helper"}`))}
+	}}
 	e := bgEngine(t, parent, child, block)
-	def := autoDef("task", "task_output", "block") // the child may only use the parent's tools
-	def.Model = "parent"
-	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("hi")})
+	ref, _ := e.Submit(context.Background(), runtime.SubmitRequest{Definition: bgDef(), Input: runtime.TextInput("hi")})
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	v, err := e.WaitTerminal(ctx, ref.RunID)
 	if err != nil || v.Record.Status != store.RunSucceeded {
 		t.Fatalf("parent %s %v", v.Record.Status, err)
 	}
-	if len(v.Children) == 1 {
-		if cv, _ := e.Get(context.Background(), v.Children[0].RunID); cv.Record.Error != nil {
-			t.Logf("child error: %+v", cv.Record.Error)
-		}
+	if !strings.Contains(callText(v, 1), "cancelled task") || len(v.Children) != 1 {
+		t.Fatalf("cancel_async_task: %q children %+v", callText(v, 1), v.Children)
 	}
-	if !strings.Contains(callText(v, 1), "cancelled") || len(v.Children) != 1 {
-		t.Fatalf("task_output: %q children %+v", callText(v, 1), v.Children)
-	}
-	cv, _ := e.Get(context.Background(), v.Children[0].RunID)
-	if cv.Record.Status != store.RunCancelled {
-		t.Fatalf("child %s", cv.Record.Status)
-	}
-	_ = schema.CodeCancelled
+	mustTerminal(t, e, v.Children[0].RunID, store.RunCancelled)
+}
+
+// bgDef offers helper as a background sub-agent.
+func bgDef() agent.Definition {
+	def := autoDef("task", "block")
+	def.Model = "parent"
+	def.SubAgents = []agent.SubAgent{{Name: "helper", Background: true}}
+	return def
 }

@@ -87,7 +87,7 @@ func (e *Engine) finalizeTx(ctx context.Context, tx store.Tx, run *store.RunReco
 		if err := tx.Kernel().DeleteThread(ctx, agentSaverScope, thread); err != nil {
 			return err
 		}
-		for _, scope := range e.cfg.SubThreadScopes {
+		for _, scope := range append([]string{deepScope}, e.cfg.SubThreadScopes...) {
 			if err := tx.Kernel().DeleteThreadTree(ctx, scope, thread+"/task"); err != nil {
 				return err
 			}
