@@ -44,8 +44,8 @@ func NewEntrypoint[In, Out any](name string, fn func(ctx context.Context, in In)
 	g := New(e.input, e.output).
 		AddNode(name, func(ctx context.Context, s State) (*Command, error) {
 			run := &fnRun{calls: map[string]int{}}
-			if raw, ok := s.values[e.output.name]; ok {
-				run.previous = raw
+			if v, ok := s.values[e.output.name]; ok {
+				run.previous = v.bytes()
 			}
 			out, err := fn(context.WithValue(ctx, fnCtxKey{}, run), e.input.Get(s))
 			if err != nil {

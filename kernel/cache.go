@@ -111,7 +111,7 @@ func cacheKey(node string, p *CachePolicy, st State) string {
 	for _, k := range names {
 		h.Write([]byte(k))
 		h.Write([]byte{0})
-		h.Write(canonical(st.values[k]))
+		h.Write(canonical(st.values[k].bytes()))
 		h.Write([]byte{0})
 	}
 	return node + ":" + hex.EncodeToString(h.Sum(nil))

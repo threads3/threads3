@@ -2,14 +2,9 @@ package agentkit
 
 import (
 	"encoding/json"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
-	"unsafe"
-	"weak"
 
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/kernel"
@@ -77,7 +72,7 @@ func cloneBlocks(bs []schema.Block, pool []schema.Block) ([]schema.Block, []sche
 
 // appendOnly reports when AddMessages(old, update) only appends update
 // (no RemoveAll, no replaced ID, no tool-result merge).
-func appendOnly(old, update []schema.Message) (res, add []schema.Message, ok bool) {
+func appendOnly(old, update []schema.Message, grow bool) (res, add []schema.Message, ok bool) {
 	last := schema.Message{}
 	if n := len(old); n > 0 {
 		last = old[n-1]
@@ -90,38 +85,24 @@ func appendOnly(old, update []schema.Message) (res, add []schema.Message, ok boo
 		}
 		last = m
 	}
-	return growAppend(old, update), update, true
+	return growAppend(old, update, grow), update, true
 }
 
-// claims records, per backing array of a message list built by
-// growAppend, how many elements have been handed out. A fold may append
-// into the array's spare capacity only when it extends the longest list
-// handed out so far (CAS): two folds from the same older value (a fork, a
-// replay of a past checkpoint) never write into each other's elements —
-// the second one copies. Entries go when their array is collected.
-var claims sync.Map // weak.Pointer[schema.Message] → *atomic.Int64
-
 // growAppend returns old followed by add without changing any element of
-// old: in place when old is the newest list of its array and the capacity
-// suffices, else into a new array with room to grow (amortized O(1) per
-// appended message instead of a copy of the whole history).
-func growAppend(old, add []schema.Message) []schema.Message {
-	if len(old) > 0 && cap(old)-len(old) >= len(add) {
-		if c, ok := claims.Load(weak.Make(unsafe.SliceData(old))); ok &&
-			c.(*atomic.Int64).CompareAndSwap(int64(len(old)), int64(len(old)+len(add))) {
-			return append(old, add...)
-		}
+// old: in place when grow (the first fold from old: the kernel hands the
+// spare capacity of a value's list to one fold only, so two folds from
+// the same older value — a fork, a replay of a past checkpoint — never
+// write into each other's elements) and the capacity suffices, else into
+// a new array with room to grow (amortized O(1) per appended message
+// instead of a copy of the whole history).
+func growAppend(old, add []schema.Message, grow bool) []schema.Message {
+	if grow && cap(old)-len(old) >= len(add) {
+		return append(old, add...)
 	}
 	n := len(old) + len(add)
 	out := make([]schema.Message, n, n+n/2+8)
 	copy(out, old)
 	copy(out[len(old):], add)
-	p := unsafe.SliceData(out)
-	key := weak.Make(p)
-	c := new(atomic.Int64)
-	c.Store(int64(n))
-	claims.Store(key, c)
-	runtime.AddCleanup(p, func(k weak.Pointer[schema.Message]) { claims.Delete(k) }, key)
 	return out
 }
 

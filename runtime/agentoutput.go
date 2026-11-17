@@ -67,7 +67,7 @@ func (engineOutput) Channels() []kernel.ChannelDef {
 }
 
 func (h engineOutput) AfterModel(ctx context.Context, c *agentkit.Context) error {
-	msgs := c.Messages()
+	msgs := agentkit.Messages.Shared(c.State) // read only: the last reply
 	if len(msgs) == 0 || msgs[len(msgs)-1].Role != schema.RoleAssistant {
 		return nil
 	}

@@ -208,3 +208,41 @@ func TestDurabilityExitKeepsOnCommitAtomic(t *testing.T) {
 		t.Fatalf("stored: %v %+v", err, snap)
 	}
 }
+
+// Under async and exit durability a BeginEffect mark still reaches the
+// saver before the effect runs: a crash during the effect must leave the
+// task unknown (pending reconciliation), never re-run it silently.
+func TestDurabilityStoresEffectMarksAtOnce(t *testing.T) {
+	for _, d := range []kernel.Durability{kernel.DurabilityAsync, kernel.DurabilityExit} {
+		t.Run(string(d), func(t *testing.T) {
+			saver := checkpoint.NewMemory()
+			var marked bool
+			mail := kernel.NewChannel[string]("mail")
+			g := kernel.New(mail).
+				AddNode("warmup", func(context.Context, kernel.State) (*kernel.Command, error) {
+					return kernel.Update(mail.Set("draft")), nil
+				}).
+				AddNode("send", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
+					if _, err := kernel.BeginEffect(ctx, "mail"); err != nil {
+						return nil, err
+					}
+					// the effect happens here: the mark must already be stored
+					info, _ := kernel.Info(ctx)
+					recs, _ := saver.Records(ctx, info.ThreadID, info.CheckpointID)
+					for _, r := range recs {
+						marked = marked || r.Kind == checkpoint.KindStarted && r.TaskID == info.TaskID
+					}
+					return kernel.Update(mail.Set("sent")), nil
+				}).
+				AddEdge(kernel.START, "warmup").AddEdge("warmup", "send").AddEdge("send", kernel.END)
+			r := must(t, g, kernel.WithCheckpointer(saver), kernel.WithDurability(d))
+			res, err := r.Invoke(ctx, kernel.Thread("t"), kernel.Values())
+			if err != nil || mail.Get(res.State) != "sent" {
+				t.Fatalf("%v %v", err, res)
+			}
+			if !marked {
+				t.Fatal("the effect ran before its BeginEffect mark was stored")
+			}
+		})
+	}
+}

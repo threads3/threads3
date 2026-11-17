@@ -22,11 +22,9 @@ type todoArgs struct {
 
 type todoWrite struct{}
 
-func (todoWrite) Spec() tool.Spec {
-	return tool.Spec{
-		Name: "todo_write", Version: "1", Effect: tool.EffectReadOnly,
-		Description: "Update the run's plan. Emits a plan.updated event.",
-		InputSchema: json.RawMessage(`{
+// todoSchema is built once: Spec runs on every model call (requests,
+// token estimates).
+var todoSchema = json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"todos":{
@@ -44,7 +42,13 @@ func (todoWrite) Spec() tool.Spec {
 			},
 			"required":["todos"],
 			"additionalProperties":false
-		}`),
+		}`)
+
+func (todoWrite) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "todo_write", Version: "1", Effect: tool.EffectReadOnly,
+		Description: "Update the run's plan. Emits a plan.updated event.",
+		InputSchema: todoSchema,
 	}
 }
 

@@ -51,8 +51,8 @@ func (r *Runnable) History(ctx context.Context, threadID string, limit int) ([]S
 		return nil, err
 	}
 	out := make([]Snapshot, 0, len(cps))
-	for i := range cps {
-		s, err := r.snapshot(ctx, &cps[i])
+	for _, cp := range cps {
+		s, err := r.snapshot(ctx, cp)
 		if err != nil {
 			return nil, err
 		}
@@ -61,13 +61,13 @@ func (r *Runnable) History(ctx context.Context, threadID string, limit int) ([]S
 	return out, nil
 }
 
-func (r *Runnable) snapshot(ctx context.Context, cp *checkpoint.Checkpoint) (*Snapshot, error) {
+func (r *Runnable) snapshot(ctx context.Context, cp *frame) (*Snapshot, error) {
 	recs, err := r.sv(ctx).Records(ctx, cp.ThreadID, cp.ID)
 	if err != nil {
 		return nil, err
 	}
 	s := &Snapshot{ThreadID: cp.ThreadID, CheckpointID: cp.ID, ParentID: cp.ParentID, Step: cp.Step, Source: cp.Source,
-		State: State{cache: r.dc, values: cp.Values}, Interrupts: viewOf(recs).list(cp), CreatedAt: cp.CreatedAt}
+		State: cp.state(), Interrupts: viewOf(recs).list(cp), CreatedAt: cp.CreatedAt}
 	for _, t := range cp.Next {
 		s.Next = append(s.Next, t.Node)
 	}
@@ -95,7 +95,7 @@ func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, w
 	case errors.Is(err, checkpoint.ErrNotFound) && cfg.CheckpointID == "" && asNode != "":
 		// a new thread starting as if asNode had run (seed a thread from
 		// state kept elsewhere)
-		base = &checkpoint.Checkpoint{ThreadID: cfg.ThreadID, Step: -1}
+		base = &frame{Checkpoint: &checkpoint.Checkpoint{ThreadID: cfg.ThreadID, Step: -1}}
 	case errors.Is(err, checkpoint.ErrNotFound):
 		return Config{}, ErrNoThread
 	case err != nil:
@@ -108,7 +108,7 @@ func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, w
 	if err != nil {
 		return Config{}, err
 	}
-	vals, err := r.apply(base.Values, [][]checkpoint.Write{cws})
+	vs, err := r.apply(base.vals, [][]checkpoint.Write{cws})
 	if err != nil {
 		return Config{}, err
 	}
@@ -119,12 +119,12 @@ func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, w
 			t.ID = fmt.Sprintf("%d:%s:%d", step, t.Node, i)
 			next = append(next, t)
 		}
-	} else if next, err = r.schedule(step, []ranTask{{node: asNode}}, State{cache: r.dc, values: vals}); err != nil {
+	} else if next, err = r.schedule(step, []ranTask{{node: asNode}}, State{values: vs}); err != nil {
 		return Config{}, err
 	}
-	cp := checkpoint.Checkpoint{ThreadID: cfg.ThreadID, ID: id.New("ckpt"), ParentID: base.ID, Step: step, Source: checkpoint.SourceUpdate,
-		Values: vals, Next: next, CreatedAt: time.Now().UTC()}
-	if err := r.putCheckpoint(ctx, &cp, base); err != nil {
+	cp := &frame{Checkpoint: &checkpoint.Checkpoint{ThreadID: cfg.ThreadID, ID: id.New("ckpt"), ParentID: base.ID, Step: step, Source: checkpoint.SourceUpdate,
+		Next: next, CreatedAt: time.Now().UTC()}, vals: vs}
+	if err := r.putCheckpoint(ctx, cp, base); err != nil {
 		return Config{}, err
 	}
 	return Config{ThreadID: cfg.ThreadID, CheckpointID: cp.ID}, nil
@@ -134,7 +134,7 @@ func (r *Runnable) updateState(ctx context.Context, cfg Config, asNode string, w
 // match the channel names (a convenience for reading results).
 func DecodeState[T any](s State) (T, error) {
 	var out T
-	raw, err := json.Marshal(s.values)
+	raw, err := json.Marshal(s.Values())
 	if err != nil {
 		return out, err
 	}
