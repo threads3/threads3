@@ -30,3 +30,16 @@ func TestRetrievalAtoms(t *testing.T) {
 		t.Fatal("rank metrics")
 	}
 }
+
+func TestChunkParagraphs(t *testing.T) {
+	text := "第一段内容。\n\n第二段内容比较长。它有两句话。\n\n第三段。"
+	got := rag.ChunkParagraphs(text, 12, 0)
+	if len(got) < 2 || got[0] != "第一段内容。" {
+		t.Fatalf("chunks: %q", got)
+	}
+	for _, c := range got {
+		if len([]rune(c)) > 12 {
+			t.Fatalf("chunk over size: %q", c)
+		}
+	}
+}
