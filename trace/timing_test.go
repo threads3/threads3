@@ -16,7 +16,7 @@ import (
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
-	"github.com/threads3/platform/trace"
+	"github.com/threads3/framework/trace"
 )
 
 // Middleware timing is a diagnostic note on the model span, not a step of

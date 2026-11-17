@@ -16,7 +16,7 @@ import (
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/platform/trace"
+	"github.com/threads3/framework/trace"
 )
 
 // Design 22 F4: a run.handoff shows as a handoff point on both runs,

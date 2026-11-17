@@ -152,6 +152,11 @@ const steerMsgPrefix = "input-"
 // the same transaction (Ack is a no-op).
 type engineSteer struct{ e *Engine }
 
+// RunOfThread is the scope and run of an engine agent thread
+// (agentkit.Runtime.Thread of an agent turn or a workflow model node:
+// "<scope>/<run>") — for middleware that keys host records by run.
+func RunOfThread(thread string) (scope, runID string) { return splitThread(thread) }
+
 func splitThread(thread string) (scope, runID string) {
 	i := strings.LastIndex(thread, "/")
 	if i < 0 {

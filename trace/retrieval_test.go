@@ -15,7 +15,7 @@ import (
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
-	"github.com/threads3/platform/trace"
+	"github.com/threads3/framework/trace"
 )
 
 // knowledge.trace events land on their tool span as detail.retrieval

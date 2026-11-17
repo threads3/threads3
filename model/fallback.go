@@ -1,0 +1,47 @@
+package model
+
+import (
+	"fmt"
+
+	"github.com/threads3/framework/internal/tokens"
+	"github.com/threads3/framework/schema"
+)
+
+// Unusable reports why m cannot serve req ("" = it can): media it does
+// not accept, tools without tool use, an estimated input (est tokens; <0 =
+// estimate it here) beyond its context. The one rule every fallback chain
+// uses to skip a candidate (the engine's chain, agentkit.ModelFallback).
+func Unusable(m Model, req *Request, est int64) string {
+	caps := m.Capabilities()
+	for _, mr := range req.Messages {
+		for _, b := range mr.Content {
+			if b.IsMedia() && !caps.Accepts(b.Type) {
+				return fmt.Sprintf("no %s support", b.Type)
+			}
+		}
+	}
+	if len(req.Tools) > 0 && !caps.Tools {
+		return "no tool use"
+	}
+	if caps.MaxContext > 0 {
+		if est < 0 {
+			est = tokens.Messages(req.Messages)
+		}
+		if est > int64(caps.MaxContext) {
+			return "context too small"
+		}
+	}
+	return ""
+}
+
+// Fallbackable reports whether a failed model call may try the next
+// candidate: retryable errors (rate_limited, overloaded, timeouts,
+// provider/model unavailable) and capability_missing. Invalid-input and
+// auth errors never fall back — they would fail identically or mask a
+// misconfiguration.
+func Fallbackable(err error) bool {
+	if err == nil {
+		return false
+	}
+	return schema.IsRetryable(err) || schema.CodeOf(err) == schema.CodeCapabilityMissing
+}

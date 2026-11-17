@@ -19,8 +19,7 @@ import (
 	"github.com/threads3/framework/runtime"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
-	pbuilder "github.com/threads3/platform/builder"
-	"github.com/threads3/platform/trace"
+	"github.com/threads3/framework/trace"
 )
 
 // The trace graph carries the run's persisted middleware chain and the
@@ -57,7 +56,7 @@ func TestFlowGraphFromRun(t *testing.T) {
 		}},
 		Budget:     agent.Budget{MaxTurns: 10},
 		Sandbox:    sandbox.ModeReadOnly,
-		Extensions: map[string]json.RawMessage{pbuilder.ExtHooks: guard},
+		Extensions: map[string]json.RawMessage{hooks.DefinitionExtension: guard},
 	}
 	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
 	if err != nil {

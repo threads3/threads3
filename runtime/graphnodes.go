@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,9 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/model"
@@ -217,25 +214,9 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, "model "+modelName+" is not registered")}
 	}
 	names := append([]string{modelName}, run.Definition.FallbackModels...)
-	prompt, err := graph.RenderString(n.Prompt, state)
-	if err != nil {
-		return nodeOutcome{err: errInfo(schema.CodeInvalidInput, err.Error())}
-	}
-	var sch *jsonschema.Schema
-	if len(n.Schema) > 0 {
-		var cerr error
-		sch, cerr = compileGraphSchema(n.Schema)
-		if cerr != nil {
-			return nodeOutcome{err: errInfo(schema.CodeInvalidInput,
-				"node schema: "+cerr.Error())}
-		}
-		prompt += "\n\nRespond with a single JSON value that validates " +
-			"against this JSON Schema (no prose, no code fences):\n" +
-			string(n.Schema)
-	}
 	var usage *schema.Usage
 	served := m // the model that answered the last call
-	callModel := func(userText string) (*schema.Message, error) {
+	call := func(ctx context.Context, userText string) (string, error) {
 		req := &model.Request{
 			Messages: []schema.Message{{
 				ID:   "graph-" + step.StepKey,
@@ -268,46 +249,27 @@ func (e *Engine) execGraphModelAt(ctx context.Context, scope, runID string, run 
 			}
 			usage.Add(msg.Usage)
 		}
-		return msg, err
+		return messageText(msg), err
 	}
-	servedName := func() string { info := served.Info(); return info.Provider + "/" + info.Model }
-	msg, err := callModel(prompt)
-	if err != nil {
-		code := schema.CodeProviderUnavailable
-		if schema.CodeOf(err) == schema.CodeModelRefused {
-			code = schema.CodeModelRefused
-		}
-		return nodeOutcome{err: errInfo(code, err.Error())}
-	}
-	oc := nodeOutcome{model: servedName()}
-	oc.usage = usage
-	text := messageText(msg)
-	if sch == nil {
-		oc.out = graph.ModelOutput(text)
+	// the node's semantics are graph.RunModel (shared with kernelgraph.Std)
+	out, err := graph.RunModel(ctx, n, state, call)
+	info := served.Info()
+	oc := nodeOutcome{out: out, usage: usage, model: info.Provider + "/" + info.Model}
+	var ne *graph.ModelNodeError
+	switch {
+	case err == nil:
 		return oc
+	case errors.As(err, &ne) && ne.Config:
+		oc.err = errInfo(schema.CodeInvalidInput, err.Error())
+	case errors.As(err, &ne):
+		oc.err = errInfo(schema.CodeInvalidOutput, err.Error())
+	case schema.CodeOf(err) == schema.CodeModelRefused:
+		oc.err = errInfo(schema.CodeModelRefused, err.Error())
+	default:
+		oc.err = errInfo(schema.CodeProviderUnavailable, err.Error())
 	}
-	for attempt := 0; ; attempt++ {
-		v, verr := validateGraphJSON(sch, text)
-		if verr == nil {
-			b, _ := json.Marshal(v)
-			oc.out = b
-			return oc
-		}
-		if attempt >= 1 {
-			return nodeOutcome{usage: oc.usage, model: oc.model,
-				err: errInfo(schema.CodeInvalidOutput,
-					"model output failed schema validation: "+verr.Error())}
-		}
-		msg, err = callModel(prompt + "\n\nThe previous output failed " +
-			"schema validation: " + verr.Error() +
-			"\nRespond again with only the JSON value.")
-		if err != nil {
-			return nodeOutcome{usage: oc.usage, model: oc.model,
-				err: errInfo(schema.CodeProviderUnavailable, err.Error())}
-		}
-		oc.model = servedName()
-		text = messageText(msg)
-	}
+	oc.out = nil
+	return oc
 }
 
 func messageText(m *schema.Message) string {
@@ -315,45 +277,6 @@ func messageText(m *schema.Message) string {
 		return ""
 	}
 	return schema.Text(m.Content)
-}
-
-var graphSchemaCache sync.Map // raw schema -> *jsonschema.Schema
-
-func compileGraphSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
-	key := string(raw)
-	if v, ok := graphSchemaCache.Load(key); ok {
-		return v.(*jsonschema.Schema), nil
-	}
-	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	c := jsonschema.NewCompiler()
-	const url = "https://threads3.invalid/graph-node-schema.json"
-	if err := c.AddResource(url, doc); err != nil {
-		return nil, err
-	}
-	sch, err := c.Compile(url)
-	if err != nil {
-		return nil, err
-	}
-	actual, _ := graphSchemaCache.LoadOrStore(key, sch)
-	return actual.(*jsonschema.Schema), nil
-}
-
-func validateGraphJSON(sch *jsonschema.Schema, text string) (any, error) {
-	doc, err := jsonschema.UnmarshalJSON(strings.NewReader(text))
-	if err != nil {
-		return nil, fmt.Errorf("output is not valid JSON: %w", err)
-	}
-	if err := sch.Validate(doc); err != nil {
-		return nil, err
-	}
-	var v any
-	if err := json.Unmarshal([]byte(text), &v); err != nil {
-		return nil, err
-	}
-	return v, nil
 }
 
 // --- agent ------------------------------------------------------------------
@@ -454,17 +377,15 @@ func (e *Engine) appendToolEvent(scope, runID, taskID, typ string, data any) {
 // reply checks, redaction, ...). A node has no thread state, no tools and
 // no before/after_model steps.
 func (e *Engine) agentWrapModel(run store.RunRecord, m model.Model, stream func(context.Context, *model.Request) (*schema.Message, error)) func(context.Context, *model.Request) (*schema.Message, error) {
-	var wraps []agentkit.WrapModelCallHook
-	for _, mw := range e.agentMiddlewareFor(run.Definition) {
-		if w, ok := mw.(agentkit.WrapModelCallHook); ok && slices.Contains(agentkit.HooksOf(mw), "wrap_model_call") {
-			wraps = append(wraps, w)
-		}
-	}
-	if len(wraps) == 0 {
+	mws := e.agentMiddlewareFor(run.Definition)
+	if !slices.ContainsFunc(mws, func(mw agentkit.Middleware) bool {
+		_, ok := mw.(agentkit.WrapModelCallHook)
+		return ok && slices.Contains(agentkit.HooksOf(mw), "wrap_model_call")
+	}) {
 		return stream
 	}
 	return func(ctx context.Context, req *model.Request) (*schema.Message, error) {
-		handler := func(ctx context.Context, r *agentkit.ModelRequest) (*agentkit.ModelResponse, error) {
+		handler := agentkit.WrapModelCalls(mws, func(ctx context.Context, r *agentkit.ModelRequest) (*agentkit.ModelResponse, error) {
 			cp := *req
 			cp.System, cp.Messages, cp.ToolChoice, cp.ResponseFormat = r.System, r.Messages, r.ToolChoice, r.ResponseFormat
 			msg, err := stream(ctx, &cp)
@@ -472,13 +393,7 @@ func (e *Engine) agentWrapModel(run store.RunRecord, m model.Model, stream func(
 				return nil, err
 			}
 			return &agentkit.ModelResponse{Message: msg}, nil
-		}
-		for i := len(wraps) - 1; i >= 0; i-- {
-			w, next := wraps[i], handler
-			handler = func(ctx context.Context, r *agentkit.ModelRequest) (*agentkit.ModelResponse, error) {
-				return w.WrapModelCall(ctx, r, next)
-			}
-		}
+		})
 		resp, err := handler(ctx, &agentkit.ModelRequest{Model: m, System: req.System, Messages: req.Messages, ToolChoice: req.ToolChoice,
 			ResponseFormat: req.ResponseFormat, Runtime: &agentkit.Runtime{Thread: run.Scope + "/" + run.ID}})
 		if err != nil || resp == nil || resp.Message == nil {

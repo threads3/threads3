@@ -100,3 +100,28 @@ func TestStdAgentNodePausesTheWorkflow(t *testing.T) {
 		t.Fatal("agent prompt not rendered from state")
 	}
 }
+
+// Std's model nodes run through the Middleware's wrap_model_call hooks,
+// as the engine's do (here: a failing first attempt retried).
+func TestStdModelNodeUsesMiddleware(t *testing.T) {
+	var calls atomic.Int32
+	flaky := agentkit.WrapModelCall("flaky", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+		if calls.Add(1) == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return next(ctx, r)
+	})
+	retry := agentkit.WrapModelCall("retry", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
+		if resp, err := next(ctx, r); err == nil {
+			return resp, nil
+		}
+		return next(ctx, r)
+	})
+	m := fake.New(fake.Config{Steps: []fake.Step{say("Oslo")}})
+	g := graph.New("mw", "1").State("input", "").State("city", "").
+		Model("ask", "Where is {{input}}?", "city", nil).StartFrom("ask").OutputKey("city").Build()
+	res, err := compile(t, g, kernelgraph.Options{Exec: kernelgraph.Std{Model: m, Middleware: []agentkit.Middleware{retry, flaky}}}).Run(ctx, "t", "the fjord")
+	if err != nil || string(res.Output) != `"Oslo"` || calls.Load() != 2 {
+		t.Fatalf("%v %s calls=%d", err, res.Output, calls.Load())
+	}
+}
