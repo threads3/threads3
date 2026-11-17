@@ -7,7 +7,9 @@ import (
 	"github.com/threads3/framework/deep"
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/tool"
 )
 
@@ -41,7 +43,18 @@ func (e *Engine) initDeep() {
 		saver, _ = checkpoint.Encrypted(saver, e.cfg.CheckpointKey) // key checked at New
 	}
 	d := e.cfg.Deep
+	var skillsOf func(agent.Definition) *skills.Catalog
+	if e.cfg.Skills != nil { // SetSkills swaps the catalog live
+		skillsOf = e.skillsFor
+	}
+	var mem *memory.ToolsConfig
+	if e.cfg.Memory != nil {
+		mc := memoryToolsConfig(e.cfg.Memory)
+		mem = &mc
+	}
 	e.deep = deep.NewHarnesses(deep.Host{
+		Skills:  skillsOf,
+		Memory:  mem,
 		Models:  func(n string) (model.Model, error) { return e.ResolveModel(n) },
 		Saver:   saver,
 		Tools:   d.Tools,
@@ -59,6 +72,7 @@ func (e *Engine) initDeep() {
 			return agent.Definition{}, false
 		},
 		GeneralPrompt: prompt(e.cfg.Prompts.SubAgent, ""),
+		SkillTools:    e.tools.All,
 		Children: func(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) tool.Result {
 			return e.RunChildTask(ctx, c, child, prompt, desc, key)
 		},

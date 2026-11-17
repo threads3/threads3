@@ -46,9 +46,12 @@ func declared(sa agent.SubAgent) bool {
 }
 
 // assembled reports whether def gets an assembled stack: the full deep
-// harness, or — listing task — deep's sub-agent capability alone (lean).
+// harness, or — listing task / skill / memory tools — those capabilities
+// alone (lean).
 func assembled(def agent.Definition) bool {
-	return deepOn(def) || slices.Contains(def.Tools, "task")
+	return deepOn(def) || slices.ContainsFunc(def.Tools, func(n string) bool {
+		return n == "task" || n == "skill" || n == "memory_write" || n == "memory_search" || n == "memory_delete"
+	})
 }
 
 // SubAgentTools are the tools of deep's sub-agent capability (task and

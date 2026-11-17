@@ -393,6 +393,12 @@ type SkillsConfig struct {
 	// time (generated MCP names, per-user tools); called per model call
 	// and per tool call, keep it fast.
 	Resolve func(name string, rt *agentkit.Runtime) []tool.Tool
+	// Catalog is a host's skill catalog (the engine's, live and per
+	// definition), merged with the dirs' skills.
+	Catalog func(ctx context.Context) *skills.Catalog
+	// GateOffered gates every offered tool a skill names in
+	// include_tools (not only Tools): withheld until the skill is read.
+	GateOffered bool
 }
 
 // SkillsWith is Skills with skill tools.
@@ -435,11 +441,18 @@ func usable(msgs []schema.Message, st kernel.State) map[string]bool {
 
 // skillTools are the skill tools usable with loaded: the gated tools
 // (cfg.Tools claimed by a skill) disclosed, the resolved ones.
-func (s *skillsMW) skillTools(cat *skills.Catalog, loaded map[string]bool, rt *agentkit.Runtime) (hidden map[string]bool, extra []tool.Tool) {
+func (s *skillsMW) skillTools(cat *skills.Catalog, loaded map[string]bool, rt *agentkit.Runtime, offered ...string) (hidden map[string]bool, extra []tool.Tool) {
 	hidden = map[string]bool{}
+	names := offered
+	if !s.cfg.GateOffered {
+		names = nil
+	}
 	for _, t := range s.cfg.Tools {
-		if gated, disclosed := cat.ResolveDisclosed(t.Spec().Name, loaded); gated && !disclosed {
-			hidden[t.Spec().Name] = true
+		names = append(names, t.Spec().Name)
+	}
+	for _, n := range names {
+		if gated, disclosed := cat.ResolveDisclosed(n, loaded); gated && !disclosed {
+			hidden[n] = true
 		}
 	}
 	if s.cfg.Resolve == nil {
@@ -465,11 +478,11 @@ func (s *skillsMW) skillTools(cat *skills.Catalog, loaded map[string]bool, rt *a
 // WrapToolCall refuses gated skill tools whose skill was not read and
 // runs resolved ones.
 func (s *skillsMW) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
-	if len(s.cfg.Tools) == 0 && s.cfg.Resolve == nil {
+	if len(s.cfg.Tools) == 0 && s.cfg.Resolve == nil && !s.cfg.GateOffered {
 		return next(ctx, c)
 	}
 	cat := s.catalog(agentkit.StateContext(ctx, c.State))
-	hidden, extra := s.skillTools(cat, usable(agentkit.Messages.Shared(c.State), c.State), c.Runtime)
+	hidden, extra := s.skillTools(cat, usable(agentkit.Messages.Shared(c.State), c.State), c.Runtime, c.Name)
 	if hidden[c.Name] {
 		return tool.TextResult(fmt.Sprintf("unknown tool %q: read the skill that provides it first", c.Name), true), nil
 	}
@@ -489,8 +502,11 @@ func (*skillsMW) Name() string { return NameSkills }
 // dirs (read on every call: the agent may write skills).
 func (s *skillsMW) catalog(ctx context.Context) *skills.Catalog {
 	cats := []*skills.Catalog{s.host}
+	if s.cfg.Catalog != nil {
+		cats = append(cats, s.cfg.Catalog(ctx))
+	}
 	if s.b == nil {
-		return s.host
+		return skills.Merge(cats...)
 	}
 	for _, d := range s.dirs {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
@@ -565,10 +581,14 @@ func (s *skillsMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 	}
 	cp := *r
 	cp.System = strings.TrimSpace(cp.System + "\n\n" + b.String())
-	if len(s.cfg.Tools) > 0 || s.cfg.Resolve != nil {
+	if len(s.cfg.Tools) > 0 || s.cfg.Resolve != nil || s.cfg.GateOffered {
 		// skill tools appear once their skill was read in this request
 		// (or pinned)
-		hidden, extra := s.skillTools(cat, usable(r.Messages, r.State), r.Runtime)
+		offered := make([]string, 0, len(r.Tools))
+		for _, t := range r.Tools {
+			offered = append(offered, t.Spec().Name)
+		}
+		hidden, extra := s.skillTools(cat, usable(r.Messages, r.State), r.Runtime, offered...)
 		cp.Tools = slices.DeleteFunc(slices.Clone(r.Tools), func(t tool.Tool) bool { return hidden[t.Spec().Name] })
 		for _, t := range extra {
 			if !slices.ContainsFunc(cp.Tools, func(o tool.Tool) bool { return o.Spec().Name == t.Spec().Name }) {

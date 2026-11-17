@@ -405,7 +405,7 @@ func (e *Engine) recordCallTx(ctx context.Context, tx store.Tx, run store.RunRec
 	}
 	rec := store.CallRecord{Scope: run.Scope, RunID: run.ID, Turn: turn, Idx: idx, CallID: u.ID, Name: u.Name, Input: u.Input,
 		ArgsHash: hashJSON(u.Input), Status: status, Attempt: 1, Result: &res, UpdatedAt: e.now()}
-	if t, ok := e.tools.Get(u.Name); ok {
+	if t, ok := e.toolFor(run.Definition, u.Name); ok {
 		rec.Effect, rec.Idempotent = t.Spec().Effect, t.Spec().Idempotent
 	}
 	return tx.Calls().Insert(ctx, &rec)

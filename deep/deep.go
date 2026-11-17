@@ -38,6 +38,7 @@ import (
 	"github.com/threads3/framework/mcp/mcptool"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
+	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/store"
 	"github.com/threads3/framework/tool"
 )
@@ -82,6 +83,8 @@ type config struct {
 	blobRoot    string // WithBinaryOffload
 	skillTools  []tool.Tool
 	skillRes    func(string, *agentkit.Runtime) []tool.Tool
+	skillCat    func(context.Context) *skills.Catalog // Host.Skills
+	memTools    []tool.Tool                           // Host.Memory
 	memory      []string
 	backend     Backend
 	permissions []Permission
@@ -567,6 +570,12 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		if len(async.agents) > 0 {
 			out.Middleware = append(out.Middleware, async)
 		}
+		if sk := cfg.skillsMW(); sk != nil {
+			out.Middleware = append(out.Middleware, sk)
+		}
+		if len(cfg.memTools) > 0 {
+			out.Middleware = append(out.Middleware, memoryTools(cfg.memTools))
+		}
 		out.Middleware = mergeByName(out.Middleware, cfg.middleware)
 		return cfg, out, saver, nil
 	}
@@ -608,8 +617,11 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		return mw.Name() != NameFilesystem && slices.Contains(cfg.without, mw.Name())
 	})
 	var tail []agentkit.Middleware
-	if len(cfg.skills) > 0 {
-		tail = append(tail, SkillsWith(SkillsConfig{Backend: cfg.fsBackend(), Dirs: cfg.skills, Tools: cfg.skillTools, Resolve: cfg.skillRes}))
+	if sk := cfg.skillsMW(); sk != nil {
+		tail = append(tail, sk)
+	}
+	if len(cfg.memTools) > 0 {
+		tail = append(tail, memoryTools(cfg.memTools))
 	}
 	tail = append(tail, prebuilt.PromptCaching("5m"))
 	if len(cfg.memory) > 0 {
@@ -624,6 +636,22 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	out.Middleware = stack
 	return cfg, out, saver, nil
 }
+
+// skillsMW is the skills middleware of the configured dirs and host
+// catalog (nil: none).
+func (c *config) skillsMW() agentkit.Middleware {
+	if len(c.skills) == 0 && c.skillCat == nil {
+		return nil
+	}
+	return SkillsWith(SkillsConfig{Backend: c.fsBackend(), Dirs: c.skills, Tools: c.skillTools, Resolve: c.skillRes,
+		Catalog: c.skillCat, GateOffered: c.skillCat != nil})
+}
+
+// memoryTools offers a host's long-term memory tools.
+type memoryTools []tool.Tool
+
+func (memoryTools) Name() string         { return "memory_tools" }
+func (t memoryTools) Tools() []tool.Tool { return t }
 
 // fsBackend is the file backend of the agent's filesystem.
 func (c *config) fsBackend() Backend {
