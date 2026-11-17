@@ -110,16 +110,12 @@ func (e *Engine) toolFor(def agent.Definition, name string) (tool.Tool, bool) {
 	// a tool the definition lists is the registry's; otherwise a tool its
 	// middleware bundles wins over a registry tool of the same name (deep's
 	// task, file tools), so a harness never runs the engine's namesake
-	caps, host, suppressed := e.capabilities(def)
 	if slices.Contains(def.Tools, name) {
 		if t, ok := e.tools.Get(name); ok {
 			return t, true
 		}
 	}
-	if suppressed[name] {
-		return nil, false
-	}
-	if t, ok := bundled(append(caps, host...), name); ok {
+	if t, ok := bundled(e.agentMiddlewareFor(def), name); ok {
 		return t, true
 	}
 	return e.tools.Get(name)

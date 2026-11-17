@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 
 	"github.com/threads3/framework/agent"
@@ -11,7 +12,10 @@ import (
 	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/integrations/model/provider"
 	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
+	"github.com/threads3/framework/policy"
+	"github.com/threads3/framework/skills"
 	"github.com/threads3/framework/tool"
 )
 
@@ -44,6 +48,20 @@ type Host struct {
 	// tool set) and may override the general-purpose one (the engine:
 	// Config.SubAgents, then Config.SubAgentSource). Needs Children.
 	SubAgents func(scope, name string) (agent.Definition, bool)
+	// Skills is the host's skill catalog for a definition (read on every
+	// model call: the engine swaps its catalog live); a definition listing
+	// "skill" gets the skill tool, the catalog in its prompt and
+	// include_tools gating over every offered tool. nil = no host skills.
+	Skills func(def agent.Definition) *skills.Catalog
+	// SkillTools are the tools a read skill's include_tools may disclose
+	// beyond those the definition lists (the engine: its registry; plan
+	// mode keeps read-only ones).
+	SkillTools func() []tool.Tool
+	// Memory is the host's long-term memory (store and per-call access):
+	// a definition listing memory_* tools gets those tools. The memory
+	// snapshot is the host's (the engine seeds it into a task's first
+	// run). nil = no host memory.
+	Memory *memory.ToolsConfig
 	// GeneralPrompt replaces the general-purpose sub-agent's
 	// instructions for host child runs ("" = deep's).
 	GeneralPrompt string
@@ -194,15 +212,20 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]Option, err
 	} else {
 		opts = append(opts, InMemory())
 	}
+	subs := deepOn(def) || slices.Contains(def.Tools, "task")
 	if !deepOn(def) {
-		// lean: the definition only asked for sub-agents (task)
+		// lean: only the capabilities the definition lists (task, skill,
+		// memory)
 		opts = append(opts, withLean())
-		if !generalOffered(def) {
+		if !subs || !generalOffered(def) {
 			opts = append(opts, WithoutGeneralPurpose())
 		}
 	}
 	hosted := h.Children != nil
 	for i, sa := range def.SubAgents {
+		if !subs {
+			break
+		}
 		if !declared(sa) && generalName(sa.Name) {
 			continue // the general-purpose sub-agent (generalOffered)
 		}
@@ -246,6 +269,20 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]Option, err
 	if len(def.FileTools) > 0 {
 		opts = append(opts, WithFileTools(def.FileTools...))
 	}
+	if h.Skills != nil && slices.Contains(def.Tools, "skill") {
+		opts = append(opts, h.skillOptions(def))
+	}
+	if h.Memory != nil {
+		var ts []tool.Tool
+		for _, t := range memory.Tools(*h.Memory) {
+			if slices.Contains(def.Tools, t.Spec().Name) {
+				ts = append(ts, t)
+			}
+		}
+		if len(ts) > 0 {
+			opts = append(opts, func(c *config) error { c.memTools = ts; return nil })
+		}
+	}
 	for _, n := range def.Remote {
 		r, ok := h.Remote[n]
 		if !ok {
@@ -267,6 +304,26 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]Option, err
 		}
 	}
 	return opts, nil
+}
+
+// skillOptions gives def the host's skills.
+func (h Host) skillOptions(def agent.Definition) Option {
+	cat := func(context.Context) *skills.Catalog { return h.Skills(def) }
+	var resolve func(string, *agentkit.Runtime) []tool.Tool
+	if h.SkillTools != nil {
+		plan := def.Policy.Mode == policy.ModePlan
+		resolve = func(pattern string, _ *agentkit.Runtime) []tool.Tool {
+			var out []tool.Tool
+			for _, t := range h.SkillTools() {
+				s := t.Spec()
+				if ok, _ := path.Match(pattern, s.Name); (ok || pattern == s.Name) && (!plan || s.Effect == tool.EffectReadOnly) {
+					out = append(out, t)
+				}
+			}
+			return out
+		}
+	}
+	return func(c *config) error { c.skillCat, c.skillRes = cat, resolve; return nil }
 }
 
 // withLean builds only the capabilities the definition asked for (its

@@ -1,23 +1,25 @@
 package runtime
 
-// Long-term-memory tools (§9) of MemoryCapability, also registered by New
-// when Config.Memory is set.
+// Long-term memory (§9): the memory_* tools are deep's memory capability
+// on the engine's access rules (deephost.go: Host.Memory); the engine
+// seeds the <memories> snapshot into a task's first run.
 
 import (
 	"context"
 
+	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/tool"
 )
 
-// memoryTools are memory_write / memory_search / memory_delete for the
-// engine: kinds project (this workspace), user (the run's principal) and
-// agent (private to the agent); other agents' and principals' entries and
-// the organization's rules are never writable, nor visible to search
-// beyond the run's own.
-func memoryTools(st memory.Store) []tool.Tool {
-	return memory.Tools(memory.ToolsConfig{Store: st, Kinds: []string{memory.KindProject, memory.KindUser, "agent"}, WriteEffect: tool.EffectWorkspaceWrite,
+// memoryToolsConfig configures memory_write / memory_search /
+// memory_delete for the engine: kinds project (this workspace), user (the
+// run's principal) and agent (private to the agent); other agents' and
+// principals' entries and the organization's rules are never writable,
+// nor visible to search beyond the run's own.
+func memoryToolsConfig(st memory.Store) memory.ToolsConfig {
+	return memory.ToolsConfig{Store: st, Kinds: []string{memory.KindProject, memory.KindUser, "agent"}, WriteEffect: tool.EffectWorkspaceWrite,
 		Help: "kind=project is shared by runs in this workspace; kind=user applies across projects; kind=agent is private to this agent.",
 		Access: func(ctx context.Context, c tool.Call) memory.Access {
 			own := memory.PrincipalKind(c.Principal)
@@ -40,7 +42,30 @@ func memoryTools(st memory.Store) []tool.Tool {
 				return k != memory.KindOrg && a.Visible(k) && (!userMemoryOnly(ctx) || k == own)
 			}
 			return a
-		}})
+		}}
+}
+
+// memoryEnabled reports whether def's runs get the memory snapshot: a
+// memory store and a definition listing a memory_* tool.
+func (e *Engine) memoryEnabled(def agent.Definition) bool {
+	return e.cfg.Memory != nil && hasMemoryTool(def.Tools)
+}
+
+// seedContext is the durable context of a task's first run: the memory
+// snapshot (user memories of the run's principal, PrincipalOf(ctx)).
+func (e *Engine) seedContext(ctx context.Context, def agent.Definition) []schema.Block {
+	if !e.memoryEnabled(def) {
+		return nil
+	}
+	block, err := memoryBlock(ctx, e.cfg.Memory, def.Name, PrincipalOf(ctx))
+	if err != nil {
+		e.log.Warn("memory seed failed", "err", err)
+		return nil
+	}
+	if block == "" {
+		return nil
+	}
+	return []schema.Block{{Type: schema.BlockText, Source: schema.SourceMemory, Text: block}}
 }
 
 // visibleMemories drops entries of other agents' and other principals'

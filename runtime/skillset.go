@@ -32,16 +32,6 @@ func (e *Engine) skillsFor(def agent.Definition) *skills.Catalog {
 	return e.skillCat.Load().For(def.Name).Filter(def.Skills)
 }
 
-// skillsForCall resolves the calling run's definition for the registry
-// skill tool.
-func (e *Engine) skillsForCall(c tool.Call) *skills.Catalog {
-	def, err := e.runDefinition(c.Scope, c.RunID)
-	if err != nil {
-		return e.skillCat.Load().Filter([]string{"\x00none"}) // unknown run: nothing
-	}
-	return e.skillsFor(def)
-}
-
 var skillNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // skillWriteTool saves a skill through Config.SkillWriter.

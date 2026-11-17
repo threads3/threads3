@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -52,14 +51,14 @@ func (engineBudget) Channels() []kernel.ChannelDef {
 // context compactNow already wrote to the tables (projection skips it).
 var compacted = kernel.NewChannel[int64]("engine_compacted")
 
-// chainInfoFor describes a definition's middleware chain: the kernel
+// chainInfoFor describes a definition's middleware chain: the assembled
 // capabilities, then the host agentkit middleware.
 func (e *Engine) chainInfoFor(def agent.Definition) (ChainInfo, bool) {
-	caps, host, _ := e.capabilities(def)
-	if len(caps)+len(host) == 0 {
+	host := e.agentMiddlewareFor(def)
+	if len(host) == 0 {
 		return ChainInfo{}, false
 	}
-	return agentkit.DescribeChain(append(caps, host...)), true
+	return agentkit.DescribeChain(host), true
 }
 
 // compact runs the engine's context compaction when the active context
@@ -194,12 +193,12 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 	}
 	// the definition's tools, resolved per use and run through runTool
 	// (tools agentkit middleware bundle are added by agentkit itself)
-	caps, host, suppressed := e.capabilities(def)
+	host := e.agentMiddlewareFor(def)
 	var tools []tool.Tool
 	seen := map[string]bool{}
 	// names the middleware bundles join through it (agentkit refuses a tool
 	// twice); toolFor decides which implementation answers
-	for _, m := range append(slices.Clone(caps), host...) {
+	for _, m := range host {
 		if tp, ok := m.(agentkit.ToolProvider); ok {
 			for _, t := range tp.Tools() {
 				seen[t.Spec().Name] = true
@@ -207,7 +206,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		}
 	}
 	add := func(n string) {
-		if !seen[n] && !suppressed[n] {
+		if !seen[n] {
 			seen[n] = true
 			tools = append(tools, engineTool{e: e, def: def, name: n})
 		}
@@ -237,7 +236,7 @@ func (e *Engine) agentFor(run store.RunRecord) (*agentkit.Agent, error) {
 		tools = append(tools, outputTool{def.Output})
 	}
 	mws := []agentkit.Middleware{engineBudget{e}, toolGuard{e: e, def: def}, engineOutput{e: e, def: def}}
-	mws = append(append(mws, caps...), host...)
+	mws = append(mws, host...)
 	mws = append(mws, offerRecorder{}) // innermost: sees the final request
 	return agentkit.New(&engineModel{e: e, def: def, primary: m}, agentkit.WithName(def.Name), agentkit.WithSystemPrompt(e.systemPrompt(run)), agentkit.WithTools(tools...),
 		agentkit.WithMiddleware(mws...), agentkit.WithMaxSteps(1<<20),

@@ -16,6 +16,7 @@ import (
 	"github.com/threads3/framework/graph"
 	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/framework/memory"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/sandbox"
 	"github.com/threads3/framework/schema"
@@ -178,18 +179,10 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		if cfg.Blobs != nil {
 			reg.Register(e.readBlobTool())
 		}
-		// the kernel capabilities' tools stay registered so tool
-		// listings and lookups see them (see capability.go)
 		if cfg.Skills != nil {
-			e.skillCat.Store(cfg.Skills)
-			reg.Register(skills.Tool(func(_ context.Context, c tool.Call) *skills.Catalog { return e.skillsForCall(c) }))
+			e.skillCat.Store(cfg.Skills) // the skill tool is deep's capability (deephost.go)
 			if cfg.SkillWriter != nil {
 				reg.Register(e.skillWriteTool())
-			}
-		}
-		if cfg.Memory != nil {
-			for _, t := range memoryTools(cfg.Memory) {
-				reg.Register(t)
 			}
 		}
 		if e.procs != nil {
@@ -813,10 +806,24 @@ func (e *Engine) Tools() *tool.Registry { return e.tools }
 // tools) — for tool pickers and effect lookups.
 func (e *Engine) ToolCatalog() []tool.Tool {
 	out := e.tools.All()
-	for _, t := range deep.SubAgentTools() {
+	for _, t := range e.capabilityTools() {
 		if _, taken := e.tools.Get(t.Spec().Name); !taken {
 			out = append(out, t)
 		}
+	}
+	return out
+}
+
+// capabilityTools are the assembled capabilities' tools: deep's task and
+// background task tools, the skill tool with a skill catalog, the memory
+// tools with a memory store.
+func (e *Engine) capabilityTools() []tool.Tool {
+	out := deep.SubAgentTools()
+	if e.cfg.Skills != nil {
+		out = append(out, skills.Tool(func(context.Context, tool.Call) *skills.Catalog { return e.Skills() }))
+	}
+	if e.cfg.Memory != nil {
+		out = append(out, memory.Tools(memoryToolsConfig(e.cfg.Memory))...)
 	}
 	return out
 }
@@ -826,7 +833,7 @@ func (e *Engine) LookupTool(name string) (tool.Tool, bool) {
 	if t, ok := e.tools.Get(name); ok {
 		return t, true
 	}
-	for _, t := range deep.SubAgentTools() {
+	for _, t := range e.capabilityTools() {
 		if t.Spec().Name == name {
 			return t, true
 		}
