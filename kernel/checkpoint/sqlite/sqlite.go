@@ -20,7 +20,15 @@ import (
 // Saver stores checkpoints in one SQLite database.
 type Saver struct{ db *sql.DB }
 
-var _ checkpoint.Saver = (*Saver)(nil)
+var (
+	_ checkpoint.Saver         = (*Saver)(nil)
+	_ checkpoint.StepCommitter = (*Saver)(nil)
+)
+
+// execer is the database or a transaction.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
 
 const schemaSQL = `
 CREATE TABLE IF NOT EXISTS kernel_checkpoints (
@@ -64,15 +72,71 @@ func Open(path string) (*Saver, error) {
 func (s *Saver) Close() error { return s.db.Close() }
 
 func (s *Saver) Put(ctx context.Context, cp checkpoint.Checkpoint) error {
-	if cp.CreatedAt.IsZero() {
-		cp.CreatedAt = time.Now().UTC()
-	}
-	body, err := json.Marshal(cp)
+	body, err := encode(cp)
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO kernel_checkpoints (thread_id, id, body) VALUES (?, ?, ?)`, cp.ThreadID, cp.ID, string(body))
+	return putCheckpoint(ctx, s.db, cp, body)
+}
+
+func encode(cp checkpoint.Checkpoint) ([]byte, error) {
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	return json.Marshal(cp)
+}
+
+func putCheckpoint(ctx context.Context, db execer, cp checkpoint.Checkpoint, body []byte) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO kernel_checkpoints (thread_id, id, body) VALUES (?, ?, ?)`, cp.ThreadID, cp.ID, string(body))
 	return err
+}
+
+func putRecord(ctx context.Context, db execer, threadID, checkpointID string, r checkpoint.Record) error {
+	data := string(r.Data)
+	if data == "" {
+		data = "null"
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO kernel_records (thread_id, checkpoint_id, task_id, kind, data) VALUES (?, ?, ?, ?, ?)`,
+		threadID, checkpointID, r.TaskID, r.Kind, data)
+	return err
+}
+
+// PutSteps implements checkpoint.StepCommitter: the steps' records and
+// checkpoints in one transaction (one commit per step instead of two).
+// The saver has no transaction type for OnCommit hooks: a step with hooks
+// fails the commit.
+func (s *Saver) PutSteps(ctx context.Context, steps []checkpoint.StepWrite) error {
+	bodies := make([][]byte, len(steps))
+	for i, st := range steps {
+		if len(st.Hooks) > 0 {
+			return errors.New("checkpoint sqlite: OnCommit hooks need a checkpointer with transactions")
+		}
+		if st.Next != nil {
+			b, err := encode(*st.Next)
+			if err != nil {
+				return err
+			}
+			bodies[i] = b
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i, st := range steps {
+		if st.Record != nil {
+			if err := putRecord(ctx, tx, st.ThreadID, st.CheckpointID, *st.Record); err != nil {
+				return err
+			}
+		}
+		if st.Next != nil {
+			if err := putCheckpoint(ctx, tx, *st.Next, bodies[i]); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Saver) Get(ctx context.Context, threadID, id string) (*checkpoint.Checkpoint, error) {
@@ -142,13 +206,7 @@ func (s *Saver) Threads(ctx context.Context, limit int) ([]string, error) {
 }
 
 func (s *Saver) PutRecord(ctx context.Context, threadID, checkpointID string, r checkpoint.Record) error {
-	data := string(r.Data)
-	if data == "" {
-		data = "null"
-	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO kernel_records (thread_id, checkpoint_id, task_id, kind, data) VALUES (?, ?, ?, ?, ?)`,
-		threadID, checkpointID, r.TaskID, r.Kind, data)
-	return err
+	return putRecord(ctx, s.db, threadID, checkpointID, r)
 }
 
 func (s *Saver) Records(ctx context.Context, threadID, checkpointID string) ([]checkpoint.Record, error) {

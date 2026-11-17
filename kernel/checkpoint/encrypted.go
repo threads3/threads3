@@ -20,7 +20,9 @@ const encPrefix = "enc:v1:"
 // LangGraph's EncryptedSerializer. Thread ids, checkpoint ids, steps and
 // node names stay readable (they key the storage); a value that is not
 // sealed is refused. The wrapper keeps s's capabilities (Committer,
-// Locker, Pruner).
+// Locker, Pruner; StepCommitter for the savers that have it — storesaver
+// with all four, checkpoint/sqlite with Pruner — other combinations drop
+// it, which only costs the kernel its one-transaction steps).
 func Encrypted(s Saver, key []byte) (Saver, error) {
 	if len(key) != 32 {
 		return nil, fmt.Errorf("checkpoint: encryption key must be 32 bytes, got %d", len(key))
@@ -37,8 +39,23 @@ func Encrypted(s Saver, key []byte) (Saver, error) {
 	c, isC := s.(Committer)
 	l, isL := s.(Locker)
 	p, isP := s.(Pruner)
-	ec, el, ep := encCommitter{e, c}, encLocker{l}, encPruner{p}
+	sc, isS := s.(StepCommitter)
+	ec, el, ep, es := encCommitter{e, c}, encLocker{l}, encPruner{p}, encStepper{e, sc}
 	switch {
+	case isC && isL && isP && isS:
+		return struct {
+			*encSaver
+			encCommitter
+			encLocker
+			encPruner
+			encStepper
+		}{e, ec, el, ep, es}, nil
+	case isP && isS && !isC && !isL:
+		return struct {
+			*encSaver
+			encPruner
+			encStepper
+		}{e, ep, es}, nil
 	case isC && isL && isP:
 		return struct {
 			*encSaver
@@ -243,6 +260,34 @@ func (x encCommitter) PutRecordWith(ctx context.Context, threadID, checkpointID 
 		return err
 	}
 	return x.c.PutRecordWith(ctx, threadID, checkpointID, r, hooks)
+}
+
+type encStepper struct {
+	e  *encSaver
+	sc StepCommitter
+}
+
+func (x encStepper) PutSteps(ctx context.Context, steps []StepWrite) error {
+	out := make([]StepWrite, len(steps))
+	for i, st := range steps {
+		if st.Record != nil {
+			r := *st.Record
+			var err error
+			if r.Data, err = x.e.seal(r.Data); err != nil {
+				return err
+			}
+			st.Record = &r
+		}
+		if st.Next != nil {
+			cp, err := x.e.checkpoint(*st.Next, x.e.seal)
+			if err != nil {
+				return err
+			}
+			st.Next = &cp
+		}
+		out[i] = st
+	}
+	return x.sc.PutSteps(ctx, out)
 }
 
 type encLocker struct{ l Locker }

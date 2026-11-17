@@ -255,13 +255,13 @@ func (c *reflectChannel) check() error {
 	return nil
 }
 
-func (c *reflectChannel) reduce(_ *decodeCache, old json.RawMessage, has bool, upd json.RawMessage) (json.RawMessage, error) {
+func (c *reflectChannel) reduce(old *val, upd json.RawMessage) (*val, error) {
 	if c.mode == "" {
-		return upd, nil
+		return leaf(upd), nil
 	}
 	o, u := reflect.New(c.typ), reflect.New(c.typ)
-	if has {
-		if err := json.Unmarshal(old, o.Interface()); err != nil {
+	if old != nil {
+		if err := json.Unmarshal(old.bytes(), o.Interface()); err != nil {
 			return nil, fmt.Errorf("channel %s: decode state: %w", c.name, err)
 		}
 	}
@@ -289,5 +289,9 @@ func (c *reflectChannel) reduce(_ *decodeCache, old json.RawMessage, has bool, u
 			ov.SetFloat(ov.Float() + uv.Float())
 		}
 	}
-	return json.Marshal(ov.Interface())
+	raw, err := json.Marshal(ov.Interface())
+	if err != nil {
+		return nil, err
+	}
+	return leaf(raw), nil
 }

@@ -131,7 +131,7 @@ func subgraphNode(name string) Node {
 				} else {
 					for _, ch := range sub.g.chOrder {
 						if v, ok := s.values[ch]; ok && parent.g.channels[ch] != nil && sub.g.takes(ch) {
-							in = append(in, Write{Channel: ch, Value: v})
+							in = append(in, Write{Channel: ch, Value: v.bytes()})
 						}
 					}
 				}

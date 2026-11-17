@@ -199,7 +199,7 @@ func (g toolGuard) post(ctx context.Context, ar agentRun, c, call *agentkit.Tool
 // earlierMutation reports whether a tool_use before callID in its reply
 // mutates path p.
 func earlierMutation(s kernel.State, callID, p string) bool {
-	msgs := agentkit.Messages.Get(s)
+	msgs := agentkit.Messages.Shared(s) // read only
 	for i := len(msgs) - 1; i >= 0; i-- {
 		var prev []string
 		for _, b := range msgs[i].Content {

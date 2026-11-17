@@ -15,11 +15,12 @@ import (
 // channels by name, list channels that only grew (messages, files, ...)
 // by their new items, the rest in full — so a long thread no longer
 // writes its whole history at every step. Every maxDeltaDepth-th
-// checkpoint is stored in full to bound reconstruction. Full checkpoints
-// of recent steps are kept in memory, shared by the process (the next
-// step's base is almost always there); others are rebuilt from the saver.
+// checkpoint is stored in full to bound reconstruction (a cold load reads
+// the chain with one List: coldChain). Resolved checkpoints of recent
+// steps are kept in memory, shared by the process (the next step's base
+// is almost always there); others are rebuilt from the saver.
 const (
-	maxDeltaDepth = 16
+	maxDeltaDepth = 64
 	fullCacheSize = 256      // entries
 	fullCacheMax  = 64 << 20 // bytes (approximate: shared values count once per entry)
 )
@@ -39,7 +40,7 @@ type fullCache struct {
 }
 
 type fullEntry struct {
-	values map[string]json.RawMessage
+	values vals
 	depth  int
 	size   int
 }
@@ -64,7 +65,7 @@ func (c *fullCache) put(thread, id string, e fullEntry) {
 		c.order = append(c.order, k)
 	}
 	for _, v := range e.values {
-		e.size += len(v)
+		e.size += v.size
 	}
 	c.vals[k] = e
 	c.bytes += e.size
@@ -75,16 +76,16 @@ func (c *fullCache) put(thread, id string, e fullEntry) {
 	}
 }
 
-// putCheckpoint stores cp (full values) as a delta against base (the full
-// checkpoint it follows; nil or another thread = stored in full).
-func (r *Runnable) putCheckpoint(ctx context.Context, cp *checkpoint.Checkpoint, base *checkpoint.Checkpoint) error {
+// putCheckpoint stores cp as a delta against base (the checkpoint it
+// follows; nil or another thread = stored in full).
+func (r *Runnable) putCheckpoint(ctx context.Context, cp *frame, base *frame) error {
 	return r.putCheckpointWith(ctx, cp, base, nil)
 }
 
 // putCheckpointWith stores cp; with ps, in one transaction with the
 // result record of base's only task (checkpoint.StepCommitter).
-func (r *Runnable) putCheckpointWith(ctx context.Context, cp *checkpoint.Checkpoint, base *checkpoint.Checkpoint, ps *pendingStep) error {
-	stored := *cp
+func (r *Runnable) putCheckpointWith(ctx context.Context, cp *frame, base *frame, ps *pendingStep) error {
+	stored := *cp.Checkpoint
 	stored.Base, stored.Depth, stored.Same, stored.Appended = "", 0, nil, nil
 	if base != nil && base.ID != "" && base.ThreadID == cp.ThreadID {
 		depth := 0
@@ -92,9 +93,12 @@ func (r *Runnable) putCheckpointWith(ctx context.Context, cp *checkpoint.Checkpo
 			depth = e.depth
 		}
 		if depth+1 < maxDeltaDepth {
-			stored = encodeDelta(stored, base.Values)
+			stored = encodeDelta(stored, cp.vals, base.vals)
 			stored.Base, stored.Depth = base.ID, depth+1
 		}
+	}
+	if stored.Base == "" {
+		stored.Values = cp.vals.raw()
 	}
 	var err error
 	sv := r.sv(ctx)
@@ -113,29 +117,47 @@ func (r *Runnable) putCheckpointWith(ctx context.Context, cp *checkpoint.Checkpo
 	if err != nil {
 		return err
 	}
-	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: cp.Values, depth: stored.Depth})
+	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: cp.vals, depth: stored.Depth})
 	return nil
 }
 
-// encodeDelta keeps in cp.Values only what differs from base.
-func encodeDelta(cp checkpoint.Checkpoint, base map[string]json.RawMessage) checkpoint.Checkpoint {
-	vals := map[string]json.RawMessage{}
-	for k, v := range cp.Values {
+// encodeDelta stores in cp only what vs changed since base: unchanged
+// channels by name, grown lists by their new items (found through the
+// values' lineage, else by comparing bytes), the rest in full.
+func encodeDelta(cp checkpoint.Checkpoint, vs, base vals) checkpoint.Checkpoint {
+	out := map[string]json.RawMessage{}
+	for k, v := range vs {
 		old, ok := base[k]
-		switch {
-		case ok && bytes.Equal(old, v):
-			cp.Same = append(cp.Same, k)
-		case ok && grew(old, v):
-			if cp.Appended == nil {
-				cp.Appended = map[string]json.RawMessage{}
-			}
-			cp.Appended[k] = appended(old, v)
-		default:
-			vals[k] = v
+		if !ok {
+			out[k] = v.bytes()
+			continue
 		}
+		if v == old {
+			cp.Same = append(cp.Same, k)
+			continue
+		}
+		items, ok := v.since(old)
+		if !ok {
+			nb, ob := v.bytes(), old.bytes()
+			switch {
+			case bytes.Equal(ob, nb):
+				cp.Same = append(cp.Same, k)
+				continue
+			case grew(ob, nb):
+				items, ok = appended(ob, nb), true
+			}
+		}
+		if !ok {
+			out[k] = v.bytes()
+			continue
+		}
+		if cp.Appended == nil {
+			cp.Appended = map[string]json.RawMessage{}
+		}
+		cp.Appended[k] = items
 	}
 	slices.Sort(cp.Same)
-	cp.Values = vals
+	cp.Values = out
 	return cp
 }
 
@@ -159,79 +181,128 @@ func appended(old, v json.RawMessage) json.RawMessage {
 	return append(json.RawMessage("["), v[len(old):]...)
 }
 
-// unappend rebuilds the grown array.
-func unappend(old, items json.RawMessage) json.RawMessage {
-	if string(old) == "[]" {
-		return items
-	}
-	out := append(append(json.RawMessage{}, old[:len(old)-1]...), ',')
-	return append(out, items[1:]...)
-}
-
-// getCheckpoint loads a checkpoint with its full values.
-func (r *Runnable) getCheckpoint(ctx context.Context, thread, id string) (*checkpoint.Checkpoint, error) {
+// getCheckpoint loads a checkpoint with its values.
+func (r *Runnable) getCheckpoint(ctx context.Context, thread, id string) (*frame, error) {
 	cp, err := r.sv(ctx).Get(ctx, thread, id)
 	if err != nil {
 		return nil, err
 	}
-	return cp, r.resolve(ctx, cp, nil)
+	known, err := r.coldChain(ctx, cp)
+	if err != nil {
+		return nil, err
+	}
+	return r.resolve(ctx, cp, known)
 }
 
-// listCheckpoints lists a thread's checkpoints with full values.
-func (r *Runnable) listCheckpoints(ctx context.Context, thread string, limit int) ([]checkpoint.Checkpoint, error) {
+// coldChain resolves the checkpoints a delta is encoded against when none
+// is in memory. They are almost always the thread's newest, so one List
+// reads them all instead of a Get per level (nil: not needed, or not
+// found that way — resolve then reads its bases one by one).
+func (r *Runnable) coldChain(ctx context.Context, cp *checkpoint.Checkpoint) (map[string]*frame, error) {
+	if cp.Base == "" || cp.Depth < 2 {
+		return nil, nil
+	}
+	if _, ok := resolved.get(cp.ThreadID, cp.ID); ok {
+		return nil, nil
+	}
+	if _, ok := resolved.get(cp.ThreadID, cp.Base); ok {
+		return nil, nil
+	}
+	cps, err := r.sv(ctx).List(ctx, cp.ThreadID, cp.Depth+1)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*checkpoint.Checkpoint, len(cps))
+	for i := range cps {
+		byID[cps[i].ID] = &cps[i]
+	}
+	var chain []*checkpoint.Checkpoint // newest first
+	for id := cp.Base; id != ""; {
+		if _, ok := resolved.get(cp.ThreadID, id); ok {
+			break
+		}
+		c := byID[id]
+		if c == nil {
+			return nil, nil
+		}
+		chain = append(chain, c)
+		id = c.Base
+	}
+	known := make(map[string]*frame, len(chain))
+	for i := len(chain) - 1; i >= 0; i-- {
+		f, err := r.resolve(ctx, chain[i], known)
+		if err != nil {
+			return nil, err
+		}
+		known[f.ID] = f
+	}
+	return known, nil
+}
+
+// listCheckpoints lists a thread's checkpoints with their values.
+func (r *Runnable) listCheckpoints(ctx context.Context, thread string, limit int) ([]*frame, error) {
 	cps, err := r.sv(ctx).List(ctx, thread, limit)
 	if err != nil {
 		return nil, err
 	}
-	known := map[string]*checkpoint.Checkpoint{}
-	for i := range cps {
-		known[cps[i].ID] = &cps[i]
-	}
+	out := make([]*frame, len(cps))
+	known := map[string]*frame{}
 	for i := len(cps) - 1; i >= 0; i-- { // oldest first: bases resolve before their deltas
-		if err := r.resolve(ctx, &cps[i], known); err != nil {
+		f, err := r.resolve(ctx, &cps[i], known)
+		if err != nil {
 			return nil, err
 		}
+		out[i], known[f.ID] = f, f
 	}
-	return cps, nil
+	return out, nil
 }
 
-// resolve turns a stored delta into the full checkpoint (in place).
-func (r *Runnable) resolve(ctx context.Context, cp *checkpoint.Checkpoint, known map[string]*checkpoint.Checkpoint) error {
-	if cp.Base == "" {
-		resolved.put(cp.ThreadID, cp.ID, fullEntry{values: cp.Values})
-		return nil
-	}
+// resolve turns a stored checkpoint into a frame: a delta's grown lists
+// extend the base's values (no copy of the base).
+func (r *Runnable) resolve(ctx context.Context, cp *checkpoint.Checkpoint, known map[string]*frame) (*frame, error) {
+	stored := *cp
+	f := &frame{Checkpoint: &stored}
+	stored.Values, stored.Base, stored.Same, stored.Appended = nil, "", nil, nil
 	if e, ok := resolved.get(cp.ThreadID, cp.ID); ok {
-		cp.Values = e.values
-		cp.Base, cp.Same, cp.Appended = "", nil, nil
-		return nil
+		f.vals = e.values
+		return f, nil
 	}
-	var base map[string]json.RawMessage
+	if cp.Base == "" {
+		f.vals = leaves(cp.Values)
+		resolved.put(cp.ThreadID, cp.ID, fullEntry{values: f.vals})
+		return f, nil
+	}
+	var base vals
 	if e, ok := resolved.get(cp.ThreadID, cp.Base); ok {
 		base = e.values
-	} else if b := known[cp.Base]; b != nil && b.Base == "" {
-		base = b.Values
+	} else if b := known[cp.Base]; b != nil {
+		base = b.vals
 	} else {
 		b, err := r.getCheckpoint(ctx, cp.ThreadID, cp.Base)
 		if err != nil {
-			return fmt.Errorf("kernel: checkpoint %s: base %s: %w", cp.ID, cp.Base, err)
+			return nil, fmt.Errorf("kernel: checkpoint %s: base %s: %w", cp.ID, cp.Base, err)
 		}
-		base = b.Values
+		base = b.vals
 	}
-	vals := make(map[string]json.RawMessage, len(cp.Values)+len(cp.Same)+len(cp.Appended))
+	vs := make(vals, len(cp.Values)+len(cp.Same)+len(cp.Appended))
 	for k, v := range cp.Values {
-		vals[k] = v
+		vs[k] = leaf(v)
 	}
 	for _, k := range cp.Same {
-		vals[k] = base[k]
+		if b, ok := base[k]; ok {
+			vs[k] = b
+		}
 	}
 	for k, items := range cp.Appended {
-		vals[k] = unappend(base[k], items)
+		if b, ok := base[k]; ok && b.array() {
+			vs[k] = b.extend(items)
+		} else {
+			vs[k] = leaf(items)
+		}
 	}
-	depth := cp.Depth
-	cp.Values, cp.Base, cp.Same, cp.Appended = vals, "", nil, nil
-	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: vals, depth: depth})
-	return nil
+	f.vals = vs
+	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: vs, depth: cp.Depth})
+	return f, nil
 }
 
 // Prune deletes a thread's older checkpoints, keeping the newest keep

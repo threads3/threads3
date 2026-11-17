@@ -190,7 +190,8 @@ func (s steering) fold(ctx context.Context, thread string, msgs []schema.Message
 }
 
 func (s steering) BeforeModel(ctx context.Context, c *Context) error {
-	ws, _, err := s.fold(ctx, c.Thread, c.Messages(), steerApplied.Get(c.State))
+	// fold only reads the messages (it changes a copy of the last one)
+	ws, _, err := s.fold(ctx, c.Thread, Messages.Shared(c.State), steerApplied.Get(c.State))
 	c.Write(ws...)
 	return err
 }

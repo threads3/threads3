@@ -528,8 +528,8 @@ func (a *Agent) systemPrompt(ctx context.Context, s kernel.State, rt *Runtime) s
 func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command, error) {
 	ctx, rt := a.runtime(ctx)
 	// the request shares the state's list, clipped to its length so an
-	// append copies instead of writing into the capacity growAppend keeps
-	// for the next fold; wrappers never assign into it or edit a message's
+	// append copies instead of writing into the capacity the next fold may
+	// claim (growAppend); wrappers never assign into it or edit a message's
 	// content in place (they copy first — the mwtest contract), so a long
 	// thread is not copied per call
 	req := &ModelRequest{Model: a.model, System: a.systemPrompt(ctx, s, rt), Messages: slices.Clip(Messages.Shared(s)), Tools: a.tools,

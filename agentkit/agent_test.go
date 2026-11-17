@@ -493,7 +493,7 @@ func TestHistoryLimitPrunes(t *testing.T) {
 		}
 	}
 	cps, _ := saver.List(context.Background(), "t", 0)
-	if len(cps) > 4+16 {
+	if len(cps) > 4+64 { // the kept ones and their delta chain back to a full checkpoint
 		t.Fatalf("%d checkpoints kept", len(cps))
 	}
 	res, err := a.State(context.Background(), "t")

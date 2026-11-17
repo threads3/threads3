@@ -20,11 +20,14 @@ const (
 	// DurabilityAsync stores them in the background, in order, while the
 	// next step runs; the invocation returns only after every write landed
 	// (its first write error is the invocation's error). A crash may lose
-	// the last steps, which then run again.
+	// the last steps, which then run again — except effects: a BeginEffect
+	// mark is always stored before the effect, so a crash during one
+	// leaves it unknown, as under sync.
 	DurabilityAsync Durability = "async"
 	// DurabilityExit stores them only when the invocation ends — finished,
-	// interrupted or failed. A crash loses the whole invocation's progress;
-	// the fastest mode for short runs that are cheap to repeat.
+	// interrupted or failed. A crash loses the whole invocation's progress
+	// (BeginEffect marks excepted, as under async); the fastest mode for
+	// short runs that are cheap to repeat.
 	DurabilityExit Durability = "exit"
 )
 
@@ -42,8 +45,8 @@ func (d Durability) valid() bool {
 // modes. Writes go to an in-memory mirror at once (the invocation reads
 // its own writes from it) and to the saver later: in order, by a
 // background writer (async) or all at the end (exit). A write carrying
-// OnCommit hooks must commit with the host's transaction, so it drains
-// what is buffered and goes through at once.
+// OnCommit hooks (they commit with the host's transaction) or a
+// BeginEffect mark drains what is buffered and goes through at once.
 type bufSaver struct {
 	owner *Runnable
 	inner checkpoint.Saver
@@ -147,10 +150,10 @@ func (b *bufSaver) mirror(steps []checkpoint.StepWrite) {
 	}
 }
 
-// write buffers steps; steps with OnCommit hooks drain the buffer and are
-// stored at once.
+// write buffers steps; steps that must be stored before the run goes on
+// (atOnce) drain the buffer and are stored at once.
 func (b *bufSaver) write(ctx context.Context, steps ...checkpoint.StepWrite) error {
-	hooked := slices.ContainsFunc(steps, func(st checkpoint.StepWrite) bool { return len(st.Hooks) > 0 })
+	now := slices.ContainsFunc(steps, atOnce)
 	b.send.Lock()
 	defer b.send.Unlock()
 	b.mu.Lock()
@@ -160,13 +163,13 @@ func (b *bufSaver) write(ctx context.Context, steps ...checkpoint.StepWrite) err
 		return err
 	}
 	b.mirror(steps)
-	if !hooked && b.mode == DurabilityExit {
+	if !now && b.mode == DurabilityExit {
 		b.queue = append(b.queue, steps...)
 		b.mu.Unlock()
 		return nil
 	}
 	b.mu.Unlock()
-	if !hooked {
+	if !now {
 		b.wg.Add(1)
 		b.work <- append([]checkpoint.StepWrite(nil), steps...)
 		return nil
@@ -175,6 +178,14 @@ func (b *bufSaver) write(ctx context.Context, steps ...checkpoint.StepWrite) err
 		return err
 	}
 	return b.apply(ctx, steps)
+}
+
+// atOnce: a step carrying OnCommit hooks (they commit with the host's
+// transaction) or a BeginEffect mark (it must be stored before the effect
+// runs, else a crash during the effect would re-run it instead of leaving
+// it unknown).
+func atOnce(st checkpoint.StepWrite) bool {
+	return len(st.Hooks) > 0 || st.Record != nil && st.Record.Kind == checkpoint.KindStarted
 }
 
 // drain stores everything buffered so far and returns the first error.

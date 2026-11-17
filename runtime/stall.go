@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/threads3/framework/schema"
@@ -15,11 +16,13 @@ import (
 
 // markRepeatedToolResults appends a note to any tool_result block whose
 // concatenated text is >= 64 bytes and byte-identical to an earlier
-// tool_result's text. The note goes on the LATER occurrence.
-func markRepeatedToolResults(msgs []schema.Message, note string) {
+// tool_result's text. The note goes on the LATER occurrence. msgs is
+// never changed: the result is a copy as soon as one message changes.
+func markRepeatedToolResults(msgs []schema.Message, note string) []schema.Message {
 	if note == "" {
-		return
+		return msgs
 	}
+	copied := false
 	seen := map[string]bool{}
 	for i := range msgs {
 		if msgs[i].Role != schema.RoleUser {
@@ -45,25 +48,32 @@ func markRepeatedToolResults(msgs []schema.Message, note string) {
 			}
 		}
 		if changed {
+			if !copied {
+				msgs, copied = slices.Clone(msgs), true
+			}
 			msgs[i].Content = copyBlocks
 		}
 	}
+	return msgs
 }
 
 // appendBudgetNudge appends the turn-budget reminder to the final
 // message when the run is inside its last turns. remaining counts this
-// turn, matching budgetReason's `run.Turn >= MaxTurns` cutoff.
-func appendBudgetNudge(msgs []schema.Message, maxTurns, turn int, note string) {
+// turn, matching budgetReason's `run.Turn >= MaxTurns` cutoff. msgs is
+// never changed (a nudge returns a copy).
+func appendBudgetNudge(msgs []schema.Message, maxTurns, turn int, note string) []schema.Message {
 	if maxTurns <= 0 || len(msgs) == 0 || note == "" {
-		return
+		return msgs
 	}
 	remaining := maxTurns - turn
 	if remaining <= 0 || remaining > maxInt(3, maxTurns/5) {
-		return
+		return msgs
 	}
+	msgs = slices.Clone(msgs)
 	msgs[len(msgs)-1].Content = append(
 		append([]schema.Block(nil), msgs[len(msgs)-1].Content...),
 		schema.Block{Type: schema.BlockText, Text: fmt.Sprintf(note, remaining, maxTurns)})
+	return msgs
 }
 
 // toolResultText concatenates a tool_result's text blocks.

@@ -84,6 +84,58 @@ func Run(t *testing.T, s checkpoint.Saver) {
 	if _, err := s.Get(ctx, "t2", ""); err != nil {
 		t.Fatalf("other thread gone: %v", err)
 	}
+	if sc, ok := s.(checkpoint.StepCommitter); ok {
+		steps(t, s, sc)
+	}
+}
+
+// steps checks StepCommitter: a step's record and next checkpoint, in
+// order, all or nothing.
+func steps(t *testing.T, s checkpoint.Saver, sc checkpoint.StepCommitter) {
+	ctx := context.Background()
+	cp := func(id, parent string, step int) *checkpoint.Checkpoint {
+		return &checkpoint.Checkpoint{ThreadID: "s1", ID: id, ParentID: parent, Step: step, Source: checkpoint.SourceLoop,
+			Values: map[string]json.RawMessage{"n": json.RawMessage(`1`)}}
+	}
+	if err := sc.PutSteps(ctx, []checkpoint.StepWrite{{ThreadID: "s1", Next: cp("e1", "", 0)}}); err != nil {
+		t.Fatal(err)
+	}
+	rec := func(task string) *checkpoint.Record {
+		return &checkpoint.Record{TaskID: task, Kind: checkpoint.KindResult, Data: json.RawMessage(`{"task":"` + task + `"}`)}
+	}
+	err := sc.PutSteps(ctx, []checkpoint.StepWrite{
+		{ThreadID: "s1", CheckpointID: "e1", Record: rec("a"), Next: cp("e2", "e1", 1)}, // a held no-op step
+		{ThreadID: "s1", CheckpointID: "e2", Record: rec("b"), Next: cp("e3", "e2", 2)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.Get(ctx, "s1", "")
+	if err != nil || latest.ID != "e3" || latest.Step != 2 {
+		t.Fatalf("latest after steps = %+v, %v", latest, err)
+	}
+	for _, c := range [][2]string{{"e1", "a"}, {"e2", "b"}} {
+		if recs, err := s.Records(ctx, "s1", c[0]); err != nil || len(recs) != 1 || recs[0].TaskID != c[1] {
+			t.Fatalf("records of %s = %+v, %v", c[0], recs, err)
+		}
+	}
+	// a hook of a type the saver does not know fails the whole commit
+	err = sc.PutSteps(ctx, []checkpoint.StepWrite{
+		{ThreadID: "s1", CheckpointID: "e3", Record: rec("c"), Next: cp("e4", "e3", 3)},
+		{ThreadID: "s1", CheckpointID: "e4", Record: rec("d"), Hooks: []any{"not a hook"}},
+	})
+	if err == nil {
+		t.Fatal("a foreign hook committed")
+	}
+	if latest, _ := s.Get(ctx, "s1", ""); latest == nil || latest.ID != "e3" {
+		t.Fatalf("failed steps left a checkpoint: %+v", latest)
+	}
+	if recs, _ := s.Records(ctx, "s1", "e3"); len(recs) != 0 {
+		t.Fatalf("failed steps left records: %+v", recs)
+	}
+	if err := s.DeleteThread(ctx, "s1"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func ids(cps []checkpoint.Checkpoint) []string {

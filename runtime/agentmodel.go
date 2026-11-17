@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/schema"
@@ -72,20 +73,16 @@ func (m *engineModel) Stream(ctx context.Context, req *model.Request) (model.Str
 // derived from history, so recovery sends the same request.
 func (m *engineModel) requestEdits(ctx context.Context, ar agentRun, req *model.Request) *model.Request {
 	cp := *req
-	cp.Messages = make([]schema.Message, len(req.Messages))
-	for i, msg := range req.Messages {
-		msg.Content = append([]schema.Block(nil), msg.Content...)
-		cp.Messages[i] = msg
-	}
+	// the edits below copy the message list only when they change it
 	pr := m.e.cfg.Prompts
-	markRepeatedToolResults(cp.Messages, prompt(pr.Repeated, repeatedNote))
+	cp.Messages = markRepeatedToolResults(cp.Messages, prompt(pr.Repeated, repeatedNote))
 	var run store.RunRecord
 	if err := m.e.readTx(ctx, func(tx store.Tx) (err error) { run, err = tx.Runs().Get(ctx, ar.scope, ar.runID); return }); err == nil {
-		appendBudgetNudge(cp.Messages, m.def.Budget.MaxTurns, run.Turn, prompt(pr.TurnBudget, turnBudgetNote))
+		cp.Messages = appendBudgetNudge(cp.Messages, m.def.Budget.MaxTurns, run.Turn, prompt(pr.TurnBudget, turnBudgetNote))
 	}
 	if o, note := m.def.Output, prompt(pr.OutputReminder, outputReminderNote); o != nil && note != "" {
 		if n := len(cp.Messages); n > 0 && cp.Messages[n-1].Role == schema.RoleAssistant && !hasToolUse(&cp.Messages[n-1]) {
-			cp.Messages = append(cp.Messages, schema.Message{Role: schema.RoleUser, CreatedAt: m.e.now(),
+			cp.Messages = append(slices.Clip(cp.Messages), schema.Message{Role: schema.RoleUser, CreatedAt: m.e.now(),
 				Content: []schema.Block{{Type: schema.BlockText, Text: fmt.Sprintf(note, o.Name)}}})
 		}
 	}
@@ -182,9 +179,18 @@ func (t engineTool) Execute(ctx context.Context, c tool.Call) (tool.Result, erro
 	if t.e.cfg.Blobs != nil {
 		res.Content = t.e.offloadBlocks(ctx, res.Content)
 	}
-	// the outcome is durable before the step commits: a step that has to
-	// run again answers from the record (toolGuard) instead of executing
-	// the call twice
+	// a read-only or idempotent call of the step (not one nested in it) is
+	// safe to run again — recovery retries a dispatching one — so its
+	// outcome is recorded by the step's projection alone (recordCallTx),
+	// one transaction less per call
+	spec := rt.Spec()
+	if cur, ok := agentkit.CurrentToolCall(ctx); ok && cur == c.CallID && len(refs) == 0 &&
+		(spec.Effect == tool.EffectReadOnly || spec.Idempotent) {
+		return *res, nil
+	}
+	// otherwise the outcome is durable before the step commits: a step that
+	// has to run again answers from the record (toolGuard) instead of
+	// executing the call twice
 	status := store.CallSucceeded
 	if res.IsError {
 		status = store.CallFailed

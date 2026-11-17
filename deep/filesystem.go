@@ -672,7 +672,8 @@ func sameTurnWrite(c *agentkit.ToolCall) (path, other string) {
 		return cleanPath(a.FilePath + a.Path)
 	}
 	p := pathOf(c.Input)
-	msgs := agentkit.Messages.Get(c.State)
+	msgs := agentkit.Messages.Shared(c.State) // read only
+
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role != schema.RoleAssistant {
 			continue
