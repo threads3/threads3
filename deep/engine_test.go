@@ -41,7 +41,7 @@ func deepEngine(t *testing.T, steps ...fake.Step) (*runtime.Engine, *fake.Model)
 	t.Cleanup(func() { st.Close() })
 	fm := fake.New(fake.Config{Steps: steps})
 	var e *runtime.Engine
-	host := &deep.EngineHost{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents")}
+	host := &deep.EngineHost{Host: deep.Host{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents")}}
 	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1},
 		DefinitionAgentMiddleware: host.Middleware, SubThreadScopes: []string{"deep-subagents"}})
@@ -196,12 +196,12 @@ func TestRemoteTaskWakesTheSupervisorOnTheEngine(t *testing.T) {
 		{Message: &schema.Message{ID: "p2", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "the report is in"}}}},
 	}})
 	var e *runtime.Engine
-	host := &deep.EngineHost{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents"),
+	host := &deep.EngineHost{Host: deep.Host{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents"),
 		Remote: map[string]deep.RemoteSubAgent{"analyst": {Name: "analyst", Description: "remote analyst",
 			Agent: a2a.RemoteTasks{C: &a2a.Client{URL: ts.URL + "/a2a/v1", Token: "tok"}}}},
 		Wake: func(ctx context.Context, def agent.Definition, taskID string) {
 			_, _ = e.Submit(ctx, runtime.SubmitRequest{TaskID: taskID, Definition: def, Multitask: runtime.MultitaskEnqueue, Input: runtime.TextInput("[update]")})
-		}}
+		}}}
 	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}, DefinitionAgentMiddleware: host.Middleware})
 	if err != nil {
@@ -238,12 +238,12 @@ func TestRemoteTaskWakesTheSupervisorOnTheEngine(t *testing.T) {
 // compaction to the engine, and a re-registered model rebuilds the harness.
 func TestEngineHostHarnessLifecycle(t *testing.T) {
 	models := map[string]model.Model{"a": fake.New(fake.Config{})}
-	host := &deep.EngineHost{Models: func(n string) (model.Model, error) {
+	host := &deep.EngineHost{Host: deep.Host{Models: func(n string) (model.Model, error) {
 		if m, ok := models[n]; ok {
 			return m, nil
 		}
 		return nil, fmt.Errorf("no model %q", n)
-	}}
+	}}}
 	t.Cleanup(func() { host.Close() })
 	def := agent.Definition{Name: "d", Model: "a", Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{}`)}}
 	names := func(ms []agentkit.Middleware) []string {
@@ -298,7 +298,7 @@ func TestEngineDeletesDeepSubagentThreads(t *testing.T) {
 	}})
 	var e *runtime.Engine
 	saver := storesaver.New(st, "deep-subagents")
-	host := &deep.EngineHost{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: saver}
+	host := &deep.EngineHost{Host: deep.Host{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: saver}}
 	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1},
 		DefinitionAgentMiddleware: host.Middleware, SubThreadScopes: []string{"deep-subagents"}})
@@ -336,10 +336,10 @@ func TestDeepSubagentAsEngineChildRun(t *testing.T) {
 		{Message: &schema.Message{ID: "m-end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
 	}})
 	var e *runtime.Engine
-	host := &deep.EngineHost{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents"),
+	host := &deep.EngineHost{Host: deep.Host{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents"),
 		Children: func(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) tool.Result {
 			return e.RunChildTask(ctx, c, child, prompt, desc, key)
-		}}
+		}}}
 	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}, DefinitionAgentMiddleware: host.Middleware})
 	if err != nil {
@@ -399,8 +399,8 @@ func TestDeepBackgroundTaskAsEngineChildRun(t *testing.T) {
 	}})
 	kid := fake.New(fake.Config{Steps: []fake.Step{end("k1", "scout report")}})
 	var e *runtime.Engine
-	host := &deep.EngineHost{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents"),
-		Background: testRuns{&e}}
+	host := &deep.EngineHost{Host: deep.Host{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents"),
+		Background: testRuns{&e}}}
 	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": main, "kid": kid},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}, DefinitionAgentMiddleware: host.Middleware})
 	if err != nil {
@@ -465,7 +465,7 @@ func TestEngineCodingToolsAreDeeps(t *testing.T) {
 		reg.Register(tl)
 	}
 	var e *runtime.Engine
-	host := &deep.EngineHost{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents")}
+	host := &deep.EngineHost{Host: deep.Host{Models: func(n string) (model.Model, error) { return e.ResolveModel(n) }, Saver: storesaver.New(st, "deep-subagents")}}
 	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: reg, Workdir: work, StateDir: filepath.Join(work, ".threads3"), Retry: model.RetryConfig{MaxAttempts: 1}, DefinitionAgentMiddleware: host.Middleware})
 	if err != nil {

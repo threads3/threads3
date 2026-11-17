@@ -67,6 +67,7 @@ type config struct {
 	system      string
 	tools       []tool.Tool
 	middleware  []agentkit.Middleware
+	subMW       []agentkit.Middleware // withSubAgentMiddleware
 	subagents   []SubAgent
 	async       []AsyncSubAgent
 	remote      []RemoteSubAgent
@@ -486,6 +487,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			fsMW = Filesystem(fc)
 		}
 		stack := append([]agentkit.Middleware{TodoList(), fsMW, prebuilt.Summarization(summaryFor(cfg.summary, sm))}, s.Middleware...)
+		stack = mergeByName(stack, cfg.subMW)
 		interrupt := cfg.interruptOn
 		if s.InterruptOn != nil {
 			interrupt = s.InterruptOn
