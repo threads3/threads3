@@ -379,7 +379,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 			return nil, err
 		}
 	}
-	deepHost := &deep.EngineHost{Saver: deepSaver, Models: func(n string) (model.Model, error) {
+	deepHost := &deep.EngineHost{Host: deep.Host{Saver: deepSaver, Models: func(n string) (model.Model, error) {
 		if eng == nil {
 			return nil, errors.New("local: engine not open")
 		}
@@ -393,7 +393,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		}
 	}, Remote: cfg.RemoteSubAgents, Agents: cfg.DeepAgents, Children: func(ctx context.Context, c tool.Call, child agent.Definition, prompt, desc, key string) tool.Result {
 		return eng.RunChildTask(ctx, c, child, prompt, desc, key)
-	}, Background: engineRuns{&eng}}
+	}, Background: engineRuns{&eng}}}
 	if hostCheck := cfg.Engine.CheckDefinition; hostCheck != nil {
 		rcfg.CheckDefinition = func(def agent.Definition) error {
 			if err := deepHost.Check(def); err != nil {

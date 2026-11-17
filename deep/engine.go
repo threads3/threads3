@@ -10,7 +10,6 @@ import (
 
 	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/kernel/checkpoint"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/policy"
 	"github.com/threads3/framework/store"
@@ -77,36 +76,12 @@ type BackgroundRuns interface {
 	Cancel(ctx context.Context, scope, runID string) error
 }
 
-// EngineHost serves deep agent definitions on the engine.
+// EngineHost serves deep agent definitions on the engine: Assemble on
+// its Host with the engine's strategies (Compacts, Gates: the engine
+// compacts runs and dispatches every tool call itself), one cached
+// harness per definition name.
 type EngineHost struct {
-	// Models resolves engine model names (Engine.ResolveModel).
-	Models func(name string) (model.Model, error)
-	// Saver stores the sub-agents' threads (storesaver over the engine's
-	// store; nil = in memory).
-	Saver checkpoint.Saver
-	// Tools are offered to sub-agents (default: none besides the harness').
-	Tools []tool.Tool
-	// Options are applied to every harness (backend, permissions, ...).
-	Options []Option
-	// Wake starts a new turn on an engine task when a remote background
-	// task finished (local.Open: an enqueued run on the same task, whose
-	// first model call carries the notification). nil = report on the
-	// next user turn only.
-	Wake func(ctx context.Context, def agent.Definition, taskID string)
-	// Remote are remote async sub-agents offered to every deep definition
-	// (by name in Definition.Remote).
-	Remote map[string]RemoteSubAgent
-	// Children, when set, runs the harness' task() sub-agents as engine
-	// child runs (runtime.Engine.RunChildTask: run records, approvals,
-	// budget, recovery, the platform's trace) instead of child threads.
-	Children func(ctx context.Context, c tool.Call, child agent.Definition, prompt, description, key string) tool.Result
-	// Agents are the code agents definitions may name (Definition.Agent).
-	Agents map[string]EngineAgent
-	// Background, when set, serves SubAgent.Background sub-agents
-	// (start_async_task) as engine child runs: durable, recovered after a
-	// restart, visible in the run tree; their end wakes the supervisor
-	// through Wake.
-	Background BackgroundRuns
+	Host
 
 	mu    sync.Mutex
 	cache map[string]hostEntry // by definition name
@@ -163,45 +138,26 @@ func (h *EngineHost) Check(def agent.Definition) error {
 	if !deepOn(def) {
 		return nil
 	}
-	return h.checkSpec(def)
+	return h.CheckDefinition(def)
 }
 
-func (h *EngineHost) checkSpec(def agent.Definition) error {
-	if def.Agent == "" {
-		return nil
-	}
-	if len(def.SubAgents) > 0 || def.NoGeneralPurpose || len(def.Skills) > 0 || len(def.Memory) > 0 || len(def.FileTools) > 0 || len(def.Remote) > 0 {
-		return fmt.Errorf("deep: agent %q is a code agent; configure it in its options, not in the definition", def.Agent)
-	}
-	if _, ok := h.Agents[def.Agent]; !ok {
-		return fmt.Errorf("deep: code agent %q is not registered on this instance (EngineHost.Agents / local.Config.DeepAgents)", def.Agent)
-	}
-	return nil
+// engine is the Host with the engine's strategies.
+func (h *EngineHost) engine() Host {
+	host := h.Host
+	host.Compacts, host.Gates = true, true
+	return host
 }
 
 func (h *EngineHost) harness(def agent.Definition) (*Harness, error) {
 	if h.Models == nil {
 		return nil, errors.New("deep: EngineHost.Models is required")
 	}
-	if err := h.checkSpec(def); err != nil {
-		return nil, err
-	}
+	host := h.engine()
 	// models are resolved on every lookup (cheap map reads) so a model
 	// re-registered under the same name reaches the harness
-	names := []string{def.Model}
-	for _, sa := range def.SubAgents {
-		names = append(names, sa.Model)
-	}
-	models := make([]model.Model, len(names))
-	for i, n := range names {
-		if i > 0 && n == "" {
-			continue
-		}
-		m, err := h.Models(n)
-		if err != nil {
-			return nil, err
-		}
-		models[i] = m
+	models, err := host.models(def)
+	if err != nil {
+		return nil, err
 	}
 	key := def.Digest()
 	h.mu.Lock()
@@ -211,7 +167,7 @@ func (h *EngineHost) harness(def agent.Definition) (*Harness, error) {
 		return e.hs, nil
 	}
 	// built outside the lock: other definitions are not held up
-	hs, err := h.build(def, models)
+	hs, err := host.assemble(def, models)
 	if err != nil {
 		return nil, err
 	}
@@ -230,71 +186,6 @@ func (h *EngineHost) harness(def agent.Definition) (*Harness, error) {
 	}
 	h.cache[def.Name] = hostEntry{key: key, models: models, hs: hs}
 	return hs, nil
-}
-
-func (h *EngineHost) build(def agent.Definition, models []model.Model) (*Harness, error) {
-	opts := append([]Option{WithName(def.Name), WithTools(h.Tools...), WithoutSummarization()}, h.Options...)
-	if def.Agent != "" {
-		// the agent's own options, then what the engine must own
-		opts = append(opts, h.Agents[def.Agent].Options...)
-		opts = append(opts, WithName(def.Name), WithoutSummarization())
-	}
-	if h.Saver != nil {
-		opts = append(opts, WithCheckpointer(h.Saver))
-	} else {
-		opts = append(opts, InMemory())
-	}
-	for i, sa := range def.SubAgents {
-		sub := SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1]}
-		switch {
-		case !sa.Background:
-			opts = append(opts, WithSubAgents(sub))
-		case h.Background == nil: // no engine runs: an in-process background task
-			opts = append(opts, WithAsyncSubAgents(sub))
-		}
-	}
-	if def.NoGeneralPurpose {
-		opts = append(opts, WithoutGeneralPurpose())
-	}
-	if h.Children != nil {
-		children := h.Children
-		opts = append(opts, WithSubAgentRunner(func(ctx context.Context, c tool.Call, t TaskRequest) (tool.Result, bool) {
-			child, ok := engineChild(def, t.Agent)
-			if !ok {
-				return tool.Result{}, false
-			}
-			if len(t.ResponseSchema) > 0 {
-				child.Output = &agent.OutputSpec{Schema: t.ResponseSchema}
-			}
-			return children(ctx, c, child, t.Prompt, t.Description, c.RunID+"/deep-task/"+c.CallID), true
-		}))
-	}
-	if len(def.Memory) > 0 {
-		opts = append(opts, WithMemory(def.Memory...))
-	}
-	if len(def.FileTools) > 0 {
-		opts = append(opts, WithFileTools(def.FileTools...))
-	}
-	for _, sa := range def.SubAgents {
-		if !sa.Background || h.Background == nil {
-			continue
-		}
-		child, _ := engineChild(def, sa.Name)
-		opts = append(opts, WithRemoteSubAgents(RemoteSubAgent{Name: sa.Name, Description: sa.Description,
-			Agent: engineBackground{runs: h.Background, child: child}}))
-	}
-	for _, n := range def.Remote {
-		r, ok := h.Remote[n]
-		if !ok {
-			return nil, fmt.Errorf("deep: unknown remote sub-agent %q", n)
-		}
-		opts = append(opts, WithRemoteSubAgents(r))
-	}
-	if h.Wake != nil {
-		wake := h.Wake
-		opts = append(opts, WithWake(func(ctx context.Context, taskID string) { wake(ctx, def, taskID) }, 0))
-	}
-	return NewHarness(models[0], opts...)
 }
 
 // toolsMW offers a harness' configured tools.

@@ -91,10 +91,10 @@ type Definition struct {
 	// Memory names the memory backend paths offered (see deep.WithMemory).
 	Memory []string `json:"memory,omitempty"`
 	// Remote names registered remote sub-agents this agent may delegate
-	// background tasks to (deep.EngineHost.Remote).
+	// background tasks to (deep.Host.Remote).
 	Remote []string `json:"remote,omitempty"`
 	// Agent names a code-built agent registered on the host
-	// (deep.EngineHost.Agents); when set the deep capability fields must
+	// (deep.Host.Agents); when set the deep capability fields must
 	// be empty — the registered options say everything.
 	Agent string `json:"agent,omitempty"`
 	// Version distinguishes releases of a code agent in the digest (the
