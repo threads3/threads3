@@ -38,10 +38,28 @@ func (workspace) real(ctx context.Context, p string, write bool) (string, tool.C
 	full := filepath.FromSlash(p)
 	if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
 		// like the coding tools: an absolute path must lie in the workspace
-		return "", c, fmt.Errorf("path %q escapes workspace (relative paths are resolved against %s)", p, c.Workdir)
+		return "", c, escapeError(c, root, p)
 	}
 	r, err := resolveCall(c, full, write)
 	return r, c, err
+}
+
+// escapeError refuses a path outside the workspace. When the path read
+// as relative names an existing, visible workspace entry — a model
+// writing "/src/a.go" for the repository's src/a.go — the error names the
+// path to use, so the next call gets it right.
+func escapeError(c tool.Call, root, p string) error {
+	msg := fmt.Sprintf("path %q escapes workspace (relative paths are resolved against %s)", p, c.Workdir)
+	rel := strings.TrimPrefix(p, "/")
+	if rel == "" {
+		rel = "."
+	}
+	if r, err := resolveCall(c, filepath.Join(root, filepath.FromSlash(rel)), false); err == nil {
+		if _, err := os.Stat(r); err == nil {
+			return fmt.Errorf("%s; did you mean %q?", msg, rel)
+		}
+	}
+	return errors.New(msg)
 }
 
 // virtual is the backend path of a real one: the workdir-joined path
