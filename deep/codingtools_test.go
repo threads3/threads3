@@ -174,3 +174,27 @@ func TestReadFilePDFDocument(t *testing.T) {
 		t.Fatalf("pdf read: %+v", res)
 	}
 }
+
+// The coding dialect's path arguments are the working directory's: no
+// schema asks for an absolute path or defaults to "/" (models then write
+// "/src/a.go" for the repository's src/a.go).
+func TestCodingToolSchemasSayWorkdirRelative(t *testing.T) {
+	for _, tl := range deep.CodingFileTools() {
+		var s struct {
+			Properties map[string]struct {
+				Description string `json:"description"`
+			} `json:"properties"`
+		}
+		sp := tl.Spec()
+		if err := json.Unmarshal(sp.InputSchema, &s); err != nil {
+			t.Fatal(err)
+		}
+		p, ok := s.Properties["path"]
+		if !ok {
+			continue
+		}
+		if !strings.Contains(p.Description, "relative to the working directory") || strings.Contains(p.Description, "default /)") {
+			t.Errorf("%s path: %q", sp.Name, p.Description)
+		}
+	}
+}

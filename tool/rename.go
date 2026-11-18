@@ -13,6 +13,13 @@ import (
 // list are renamed, and calls are translated back before t runs. Name ""
 // keeps t's name.
 func Renamed(t Tool, name string, fields map[string]string) Tool {
+	return RenamedDescribed(t, name, fields, nil)
+}
+
+// RenamedDescribed is Renamed that also replaces argument descriptions
+// (descs keyed by presented argument name): a dialect whose paths mean
+// something else says so in the schema the model reads.
+func RenamedDescribed(t Tool, name string, fields, descs map[string]string) Tool {
 	sp := t.Spec()
 	if name != "" {
 		sp.Name = name
@@ -21,7 +28,7 @@ func Renamed(t Tool, name string, fields map[string]string) Tool {
 	for own, shown := range fields {
 		back[shown] = own
 	}
-	sp.InputSchema = renameSchema(sp.InputSchema, fields)
+	sp.InputSchema = describeSchema(renameSchema(sp.InputSchema, fields), descs)
 	return &renamed{t: t, spec: sp, back: back}
 }
 
@@ -92,6 +99,25 @@ func renameSchema(raw json.RawMessage, fields map[string]string) json.RawMessage
 		}
 		s["required"], _ = json.Marshal(req)
 	}
+	b, _ := json.Marshal(s)
+	return b
+}
+
+func describeSchema(raw json.RawMessage, descs map[string]string) json.RawMessage {
+	if len(descs) == 0 || len(raw) == 0 {
+		return raw
+	}
+	var s map[string]json.RawMessage
+	var props map[string]map[string]json.RawMessage
+	if json.Unmarshal(raw, &s) != nil || json.Unmarshal(s["properties"], &props) != nil {
+		return raw
+	}
+	for k, d := range descs {
+		if p, ok := props[k]; ok {
+			p["description"], _ = json.Marshal(d)
+		}
+	}
+	s["properties"], _ = json.Marshal(props)
 	b, _ := json.Marshal(s)
 	return b
 }
