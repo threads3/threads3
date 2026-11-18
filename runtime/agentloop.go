@@ -44,7 +44,36 @@ type engineBudget struct{ e *Engine }
 
 func (engineBudget) Name() string { return "engine_budget" }
 func (engineBudget) Channels() []kernel.ChannelDef {
-	return []kernel.ChannelDef{budgetHit, compacted, interpState}
+	return []kernel.ChannelDef{budgetHit, interpState}
+}
+
+// engineCompaction is the engine's context management, the deep
+// assembly's Host.Compaction (deephost.go): before a model call whose
+// context nears the window, compactNow persists a summary as the run's
+// new context and the thread continues from it.
+type engineCompaction struct{ e *Engine }
+
+func (engineCompaction) Name() string                  { return "engine_compaction" }
+func (engineCompaction) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{compacted} }
+
+func (k engineCompaction) BeforeModel(ctx context.Context, c *agentkit.Context) error {
+	ar, ok := kernel.ContextAs[agentRun](ctx)
+	if !ok {
+		return nil
+	}
+	var run store.RunRecord
+	if err := k.e.readTx(ctx, func(tx store.Tx) (err error) { run, err = tx.Runs().Get(ctx, ar.scope, ar.runID); return }); err != nil {
+		return err
+	}
+	ended, err := k.compact(ctx, ar, c, run)
+	if err != nil {
+		return err
+	}
+	if ended {
+		c.Write(runEndChannel.Set(runEnd{Finalized: true}))
+		c.JumpTo(agentkit.JumpEnd)
+	}
+	return nil
 }
 
 // compacted marks a step that replaced the thread's messages with the
@@ -65,8 +94,8 @@ func (e *Engine) chainInfoFor(def agent.Definition) (ChainInfo, bool) {
 // is near the model's window: compactNow commits the summary and the new
 // context start; the thread then continues from the tables' context.
 // ended reports that the run was finalized (compaction impossible/failed).
-func (b engineBudget) compact(ctx context.Context, ar agentRun, c *agentkit.Context, run store.RunRecord) (ended bool, err error) {
-	e := b.e
+func (k engineCompaction) compact(ctx context.Context, ar agentRun, c *agentkit.Context, run store.RunRecord) (ended bool, err error) {
+	e := k.e
 	m, err := e.resolveModel(run.Definition.Model)
 	if err != nil {
 		return false, err
@@ -126,15 +155,6 @@ func (b engineBudget) BeforeModel(ctx context.Context, c *agentkit.Context) erro
 	}
 	if msg := b.e.budgetExceeded(&run); msg != "" {
 		c.Write(budgetHit.Set(msg))
-		c.JumpTo(agentkit.JumpEnd)
-		return nil
-	}
-	ended, err := b.compact(ctx, ar, c, run)
-	if err != nil {
-		return err
-	}
-	if ended {
-		c.Write(runEndChannel.Set(runEnd{Finalized: true}))
 		c.JumpTo(agentkit.JumpEnd)
 	}
 	return nil

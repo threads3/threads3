@@ -83,8 +83,8 @@ func (e *Engine) initDeep() {
 			_, _ = e.Submit(ctx, SubmitRequest{TaskID: taskID, Definition: def, Multitask: MultitaskEnqueue,
 				Input: TextInput("[background task update: see the notification]")})
 		},
-		Compacts: true, // compactNow
-		Gates:    true, // toolGuard + engineTool dispatch
+		Compaction: engineCompaction{e}, // compactNow
+		Gates:      true,                // toolGuard + engineTool dispatch
 	})
 }
 

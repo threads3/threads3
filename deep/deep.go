@@ -96,6 +96,7 @@ type config struct {
 	inMemory    bool
 	summary     SummarizationConfig
 	noSummary   bool
+	compaction  agentkit.Middleware // Host.Compaction: replaces deep's context management
 	without     []string
 	runner      SubAgentRunner
 	lean        bool // withLean
@@ -317,8 +318,9 @@ func WithSummarization(s SummarizationConfig) Option {
 	return func(c *config) error { c.summary = s; return nil }
 }
 
-// WithoutSummarization leaves the main agent's context management to the
-// host (the engine compacts every run itself); sub-agents keep theirs.
+// WithoutSummarization drops the main agent's context management (a host
+// managing the context itself; deep.Host.Compaction installs the host's
+// in its place); sub-agents keep theirs.
 func WithoutSummarization() Option { return func(c *config) error { c.noSummary = true; return nil } }
 
 // WithAgentOptions passes agentkit options through (WithOutput[T],
@@ -561,9 +563,28 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		async.descs = append(async.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
 	}
 
+	// context management: the host's, else deep's (Deep Agents'
+	// compression, done earlier and losslessly first): old write/edit
+	// contents become pointers to the files, then old messages fold into a
+	// summary whose sources stay readable under /conversation_history/;
+	// the agent may also compact on its own between tasks
+	var ctxMW []agentkit.Middleware
+	switch {
+	case cfg.compaction != nil:
+		ctxMW = []agentkit.Middleware{cfg.compaction}
+	case !cfg.noSummary:
+		sc := summaryFor(cfg.summary, m)
+		if sc.Archive == nil {
+			sc.Archive = historyArchive(cfg.fsBackend())
+		}
+		ctxMW = []agentkit.Middleware{prebuilt.TruncateArgs(prebuilt.TruncateArgsConfig{TriggerFraction: 0.5, MaxChars: 2000,
+			Tools: []string{ToolWriteFile, ToolEditFile}, Suffix: "…(truncated: the file has the full content)"}),
+			prebuilt.Summarization(sc), prebuilt.CompactTool()}
+	}
 	if cfg.lean {
-		// only the capabilities the definition asked for: the host
-		// provides the rest of the agent (tools, context, approvals)
+		// only the capabilities the definition asked for, plus context
+		// management: the host provides the rest of the agent
+		out.Middleware = append(out.Middleware, ctxMW...)
 		if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
 			out.Middleware = append(out.Middleware, subs)
 		}
@@ -587,20 +608,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
 		core = append(core, subs)
 	}
-	if !cfg.noSummary {
-		// context management (Deep Agents' compression, done earlier and
-		// losslessly first): old write/edit contents become pointers to
-		// the files, then old messages fold into a summary whose sources
-		// stay readable under /conversation_history/; the agent may also
-		// compact on its own between tasks
-		sc := summaryFor(cfg.summary, m)
-		if sc.Archive == nil {
-			sc.Archive = historyArchive(cfg.fsBackend())
-		}
-		core = append(core, prebuilt.TruncateArgs(prebuilt.TruncateArgsConfig{TriggerFraction: 0.5, MaxChars: 2000,
-			Tools: []string{ToolWriteFile, ToolEditFile}, Suffix: "…(truncated: the file has the full content)"}),
-			prebuilt.Summarization(sc), prebuilt.CompactTool())
-	}
+	core = append(core, ctxMW...)
 	if len(async.agents) > 0 {
 		core = append(core, async)
 	}

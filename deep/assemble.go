@@ -25,7 +25,9 @@ import (
 // Assemble turns an agent.Definition into the one deep capability stack
 // against a Host; the zero Host is a library agent with providers from
 // the environment, sub-agents on in-memory child threads, deep's own
-// summarization and the definition's policy and budget as middleware.
+// context management and the definition's policy and budget as
+// middleware. Every assembled agent gets context management: the host's
+// Compaction or deep's.
 type Host struct {
 	// Models resolves definition model names ("" = the default model;
 	// nil = provider.Open, "provider:model" from the environment).
@@ -79,10 +81,11 @@ type Host struct {
 	// call carries the notification). nil = report on the next user turn
 	// only.
 	Wake func(ctx context.Context, def agent.Definition, taskID string)
-	// Compacts: the host manages the main agent's context itself (the
-	// engine's persisted compaction), so the main agent gets no
-	// summarization; sub-agents keep theirs.
-	Compacts bool
+	// Compaction manages the main agent's context (the engine: its
+	// persisted compaction); nil = deep's (old write/edit contents
+	// truncated, request-only summarization, compact_conversation).
+	// In-process sub-agents keep deep's.
+	Compaction agentkit.Middleware
 	// Gates: the host decides every tool call (the engine's dispatch:
 	// policy, approvals, budget); false = the assembly enforces
 	// Definition.Policy (main agent and sub-agents) and Definition.Budget
@@ -196,16 +199,14 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]Option, err
 		return nil, errors.New("deep: models do not match the definition's sub-agents")
 	}
 	opts := append([]Option{WithName(def.Name), WithTools(h.Tools...)}, h.Options...)
-	if h.Compacts {
-		opts = append(opts, WithoutSummarization())
-	}
 	if def.Agent != "" {
 		// the agent's own options, then what the host must own
 		opts = append(opts, h.Agents[def.Agent].Options...)
 		opts = append(opts, WithName(def.Name))
-		if h.Compacts {
-			opts = append(opts, WithoutSummarization())
-		}
+	}
+	if h.Compaction != nil {
+		mw := h.Compaction
+		opts = append(opts, func(c *config) error { c.compaction = mw; return nil })
 	}
 	if h.Saver != nil {
 		opts = append(opts, WithCheckpointer(h.Saver))

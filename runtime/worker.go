@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -121,7 +122,7 @@ func (e *Engine) systemPrompt(run store.RunRecord) string {
 		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
-		b.WriteString("When another agent is better suited, hand the conversation over with the handoff tool. Agents you can hand off to: " + strings.Join(hs, ", ") + ".")
+		b.WriteString(prebuilt.HandoffPrompt(hs))
 	}
 	return b.String()
 }

@@ -2,12 +2,12 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/threads3/framework/agent"
+	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/i18n"
 	"github.com/threads3/framework/schema"
 	"github.com/threads3/framework/store"
@@ -17,8 +17,12 @@ import (
 // Multi-agent handoff (design 22 F4, compare LangChain handoffs): an
 // agent passes the conversation to another agent on the same task.
 
+// The tool, its arguments, the prompt naming the targets and the
+// receiving agent's notice are the shared contract (prebuilt.HandoffSpec,
+// HandoffArgs, HandoffPrompt, HandoffNotice); what is the engine's is the
+// execution: the target's own run on the same task.
 const (
-	handoffName = "handoff"
+	handoffName = prebuilt.HandoffTool
 	// EventRunHandoff records a handoff on both runs {from, to, agent, run_id}.
 	EventRunHandoff = "run.handoff"
 	// handoffPrefix starts the result of a run that handed off (English;
@@ -31,22 +35,11 @@ const (
 	defaultMaxHandoffs = 5
 )
 
-type handoffArgs struct {
-	Agent   string `json:"agent"`
-	Message string `json:"message"`
-}
+type handoffArgs = prebuilt.HandoffArgs
 
 func (e *Engine) handoffTool() tool.Tool {
-	return tool.Func(tool.Spec{
-		Name: handoffName, Version: "1", Effect: tool.EffectReadOnly, Idempotent: true,
-		Description: "Hand this conversation over to another agent that is better suited; it continues with the full conversation and answers the user from now on. Your turn ends after this call. The agents you may hand off to are named in your instructions.",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{
-			"agent":{"type":"string","description":"The agent to hand over to"},
-			"message":{"type":"string","description":"What the next agent should know or do (optional)"}},
-			"required":["agent"],"additionalProperties":false}`),
-	}, func(ctx context.Context, c tool.Call) (tool.Result, error) {
-		var a handoffArgs
-		if err := json.Unmarshal(c.Input, &a); err != nil || strings.TrimSpace(a.Agent) == "" {
+	return tool.Typed(prebuilt.HandoffSpec(), func(ctx context.Context, c tool.Call, a handoffArgs) (tool.Result, error) {
+		if strings.TrimSpace(a.Agent) == "" {
 			return tool.TextResult("agent required", true), nil
 		}
 		def, err := e.runDefinition(c.Scope, c.RunID)
@@ -128,12 +121,7 @@ func (e *Engine) handoffTx(ctx context.Context, tx store.Tx, run *store.RunRecor
 	if err := e.finalizeTx(ctx, tx, run, store.RunSucceeded, i18n.T(handoffPrefix)+h.Agent, nil, fx); err != nil {
 		return err
 	}
-	note := strings.TrimSpace(h.Message)
-	text := i18n.Sprintf("[%s handed this conversation over to you]", run.Definition.Name)
-	if note != "" {
-		text += "\n" + note
-	}
-	in := []schema.Block{{Type: schema.BlockText, Source: schema.SourceHandoff, Text: text}}
+	in := []schema.Block{{Type: schema.BlockText, Source: schema.SourceHandoff, Text: prebuilt.HandoffNotice(run.Definition.Name, h.Message)}}
 	next, err := e.createRunTx(ctx, tx, run.Scope, run.TaskID, target, in, "", "", nil)
 	if err != nil {
 		return err
