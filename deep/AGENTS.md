@@ -22,5 +22,5 @@ Deep Agents `create_deep_agent` on agentkit. Read `../kernel/AGENTS.md` and `../
 - `WithMCPServers(mcp.ServerConfig...)`: connects at build (30 s each), offers the servers' tools (`mcptool.FromServer`, effects per config), Close disconnects (`closeAll`, also closes the default SQLite store).
 - `ThreadUIState(ctx, agent, thread)`: frontend state (todos, state-backend file paths, pending approvals, async tasks, message count) for UIs to read after events / on reconnect.
 
-- Coding dialect (`DialectCoding`): relative paths join the call's workdir (only absolute paths reach mounts), listings/grep/glob show workdir-relative paths, list_dir prints `name/` + `name\tsize`, grep defaults to content lines; `CodingFileTools` / `CodingTools` are the engine's file tools (ported coding tests: `codingtools*_test.go`).
+- Coding dialect (`DialectCoding`): relative paths join the call's workdir (only absolute paths reach mounts; the path arguments' descriptions say so — `tool.RenamedDescribed`, `TestCodingToolSchemasSayWorkdirRelative`), listings/grep/glob show workdir-relative paths, list_dir prints `name/` + `name\tsize`, grep defaults to content lines; `CodingFileTools` / `CodingTools` are the engine's file tools (ported coding tests: `codingtools*_test.go`).
 - Sandboxes, browser, long-term memory, consolidation, remote async sub-agents: see `AGENTS-integrations.md`.

@@ -201,18 +201,29 @@ const (
 	DialectCoding     = "coding"
 )
 
-// codingDialect maps tool → (presented name, argument renames).
+// codingDialect maps tool → (presented name, argument renames, argument
+// descriptions): paths are the working directory's, so the schema must not
+// ask for absolute ones (models then write "/src/a.go" for src/a.go).
 var codingDialect = map[string]struct {
 	name   string
 	fields map[string]string
+	descs  map[string]string
 }{
-	ToolLs:        {"list_dir", nil},
-	ToolReadFile:  {"", map[string]string{"file_path": "path"}},
-	ToolWriteFile: {"", map[string]string{"file_path": "path"}},
-	ToolEditFile:  {"", map[string]string{"file_path": "path"}},
-	ToolDelete:    {"", map[string]string{"file_path": "path"}},
-	ToolExecute:   {"bash", map[string]string{"timeout_seconds": "timeout"}},
+	ToolLs:        {"list_dir", nil, map[string]string{"path": codingDir}},
+	ToolReadFile:  {"", map[string]string{"file_path": "path"}, map[string]string{"path": codingFile}},
+	ToolWriteFile: {"", map[string]string{"file_path": "path"}, map[string]string{"path": codingFile}},
+	ToolEditFile:  {"", map[string]string{"file_path": "path"}, map[string]string{"path": codingFile}},
+	ToolDelete:    {"", map[string]string{"file_path": "path"}, map[string]string{"path": codingFile}},
+	ToolGlob:      {"", nil, map[string]string{"path": codingSearch}},
+	ToolGrep:      {"", nil, map[string]string{"path": codingSearch}},
+	ToolExecute:   {"bash", map[string]string{"timeout_seconds": "timeout"}, nil},
 }
+
+const (
+	codingFile   = "file path relative to the working directory, e.g. src/main.go (absolute paths must lie inside it)"
+	codingDir    = "directory relative to the working directory (default: the working directory)"
+	codingSearch = "directory to search, relative to the working directory (default: the working directory)"
+)
 
 type filesystem struct {
 	cfg   FilesystemConfig
@@ -249,7 +260,7 @@ func Filesystem(cfg FilesystemConfig) agentkit.Middleware {
 		}
 		t = callScoped{t}
 		if d, ok := codingDialect[name]; ok && cfg.Dialect == DialectCoding {
-			t = tool.Renamed(t, d.name, d.fields)
+			t = tool.RenamedDescribed(t, d.name, d.fields, d.descs)
 		}
 		f.tools = append(f.tools, t)
 	}
