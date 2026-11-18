@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/threads3/framework/tool"
@@ -25,8 +26,21 @@ func TestWorkspaceBackend(t *testing.T) {
 	if _, err := w.Read(ctx, filepath.Join(state, "server.token")); err == nil {
 		t.Fatal("hidden state dir readable")
 	}
-	if _, err := w.Read(ctx, "/../../etc/passwd"); err == nil {
-		t.Fatal("escaped the workspace")
+	if _, err := w.Read(ctx, "/../../etc/passwd"); err == nil || strings.Contains(err.Error(), "did you mean") {
+		t.Fatalf("escaped the workspace: %v", err)
+	}
+	// a repository-rooted path is refused with the relative path to use
+	if _, err := w.Read(ctx, "/src/a.go"); err == nil || !strings.Contains(err.Error(), `did you mean "src/a.go"?`) {
+		t.Fatalf("repository-rooted path: %v", err)
+	}
+	if _, err := w.List(ctx, "/", false); err == nil || !strings.Contains(err.Error(), `did you mean "."?`) {
+		t.Fatalf("root listing: %v", err)
+	}
+	// no hint into hidden paths or for missing ones
+	for _, p := range []string{"/.threads3/server.token", "/src/missing.go"} {
+		if _, err := w.Read(ctx, p); err == nil || strings.Contains(err.Error(), "did you mean") {
+			t.Fatalf("%s: %v", p, err)
+		}
 	}
 	files, err := w.List(ctx, root, true)
 	if err != nil || len(files) != 1 || files[0].Path != filepath.ToSlash(filepath.Join(root, "src", "a.go")) {
