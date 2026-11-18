@@ -1,6 +1,7 @@
 package deep_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -22,6 +23,12 @@ func hostWith(models map[string]model.Model) deep.Host {
 		return nil, fmt.Errorf("no model %q", n)
 	}}
 }
+
+// hostCompaction stands in for a host's context management.
+type hostCompaction struct{}
+
+func (hostCompaction) Name() string                                         { return "host_compaction" }
+func (hostCompaction) BeforeModel(context.Context, *agentkit.Context) error { return nil }
 
 func names(ms []agentkit.Middleware) []string {
 	var out []string
@@ -108,7 +115,7 @@ func TestAssembleWithEngineStrategies(t *testing.T) {
 		}
 	}
 	eh := h
-	eh.Compacts, eh.Gates = true, true
+	eh.Compaction, eh.Gates = hostCompaction{}, true
 	eng, err := deep.Assemble(def, eh)
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +130,18 @@ func TestAssembleWithEngineStrategies(t *testing.T) {
 		if slices.Contains(names(eng.Middleware), no) {
 			t.Fatalf("engine stack has %s: %v", no, names(eng.Middleware))
 		}
+	}
+	if !slices.Contains(names(eng.Middleware), "host_compaction") {
+		t.Fatalf("host compaction not in the stack: %v", names(eng.Middleware))
+	}
+	// a plain definition gets the host's context management alone
+	plain, err := deep.Assemble(agent.Definition{Name: "p", Model: "a"}, eh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	if got := names(plain.Middleware); !slices.Equal(got, []string{"host_compaction"}) {
+		t.Fatalf("plain stack: %v", got)
 	}
 	if _, err := deep.Assemble(agent.Definition{Name: "x", Agent: "ghost"}, h); err == nil || !strings.Contains(err.Error(), "ghost") {
 		t.Fatalf("unregistered code agent: %v", err)

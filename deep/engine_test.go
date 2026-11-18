@@ -238,7 +238,7 @@ func TestHarnessesLifecycle(t *testing.T) {
 			return m, nil
 		}
 		return nil, fmt.Errorf("no model %q", n)
-	}, Compacts: true})
+	}, Compaction: hostCompaction{}})
 	t.Cleanup(func() { host.Close() })
 	def := agent.Definition{Name: "d", Model: "a", Extensions: map[string]json.RawMessage{deep.ExtDeep: json.RawMessage(`{}`)}}
 	names := func(ms []agentkit.Middleware) []string {

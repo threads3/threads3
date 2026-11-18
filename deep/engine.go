@@ -45,15 +45,6 @@ func declared(sa agent.SubAgent) bool {
 	return sa.Description != "" || sa.SystemPrompt != "" || sa.Model != ""
 }
 
-// assembled reports whether def gets an assembled stack: the full deep
-// harness, or — listing task / skill / memory tools — those capabilities
-// alone (lean).
-func assembled(def agent.Definition) bool {
-	return deepOn(def) || slices.ContainsFunc(def.Tools, func(n string) bool {
-		return n == "task" || n == "skill" || n == "memory_write" || n == "memory_search" || n == "memory_delete"
-	})
-}
-
 // SubAgentTools are the tools of deep's sub-agent capability (task and
 // the background task tools) for catalogs and lookups of a host that
 // assembles definitions (tool pickers, effect lookups): specs only —
@@ -130,13 +121,12 @@ type hostEntry struct {
 }
 
 // Middleware is def's assembled stack (its tools offered by a
-// `deep_tools` middleware); none for definitions without deep
-// capabilities. A definition whose harness cannot be built fails its
-// model calls with the reason instead of silently running without it.
+// `deep_tools` middleware): the full deep harness for a definition with
+// deep capabilities, else the capabilities it lists (task, skill,
+// memory) and context management. A definition whose harness cannot be
+// built fails its model calls with the reason instead of silently
+// running without it.
 func (h *Harnesses) Middleware(def agent.Definition) []agentkit.Middleware {
-	if !assembled(def) {
-		return nil
-	}
 	hs, err := h.Get(def)
 	if err != nil {
 		return []agentkit.Middleware{failedHarness{err}}
@@ -149,14 +139,8 @@ func (h *Harnesses) Middleware(def agent.Definition) []agentkit.Middleware {
 }
 
 // Check reports why def's harness cannot be assembled here (an
-// unregistered code agent, a mixed spec); nil for runnable definitions
-// and for ones without deep capabilities.
-func (h *Harnesses) Check(def agent.Definition) error {
-	if !assembled(def) {
-		return nil
-	}
-	return h.host.CheckDefinition(def)
-}
+// unregistered code agent, a mixed spec); nil for runnable definitions.
+func (h *Harnesses) Check(def agent.Definition) error { return h.host.CheckDefinition(def) }
 
 // Close releases every cached harness.
 func (h *Harnesses) Close() error {

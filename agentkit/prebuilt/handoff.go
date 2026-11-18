@@ -7,10 +7,47 @@ import (
 	"strings"
 
 	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/framework/i18n"
 	"github.com/threads3/framework/kernel"
 	"github.com/threads3/framework/model"
 	"github.com/threads3/framework/tool"
 )
+
+// The handoff contract — one for every way an agent passes the
+// conversation on (the engine's handoff to another run on the task,
+// Handoffs on one thread): the tool the model calls, its arguments, how
+// the agents are named in the prompt and what the receiving agent reads.
+const HandoffTool = "handoff"
+
+// HandoffArgs is the handoff tool's input.
+type HandoffArgs struct {
+	Agent   string `json:"agent" desc:"the agent to hand the conversation over to"`
+	Message string `json:"message,omitempty" desc:"what the next agent should know or do (optional)"`
+}
+
+// HandoffSpec is the handoff tool's spec.
+func HandoffSpec() tool.Spec {
+	return tool.Spec{Name: HandoffTool, Version: "1", Effect: tool.EffectReadOnly, Idempotent: true,
+		Description: "Hand this conversation over to another agent that is better suited; it continues with the full conversation and answers the user from now on. Your turn ends with this call; the agents you may hand off to are listed in your instructions.",
+		InputSchema: tool.SchemaOf(HandoffArgs{})}
+}
+
+// HandoffPrompt names the agents one may hand off to (lines "name" or
+// "name: description").
+func HandoffPrompt(agents []string) string {
+	return "## Handoffs\nWhen another agent is better suited, hand the conversation over with the handoff tool. Agents you can hand off to:\n- " +
+		strings.Join(agents, "\n- ")
+}
+
+// HandoffNotice is what the receiving agent reads: who handed over, then
+// the message.
+func HandoffNotice(from, message string) string {
+	text := i18n.Sprintf("[%s handed this conversation over to you]", from)
+	if m := strings.TrimSpace(message); m != "" {
+		text += "\n" + m
+	}
+	return text
+}
 
 // HandoffAgent is one agent of a handoff group: its prompt, model (nil =
 // the agent's) and tools apply while it holds the conversation.
@@ -30,8 +67,8 @@ var activeAgent = kernel.NewChannel[string]("handoff_active")
 func ActiveAgent(s kernel.State) string { return activeAgent.Get(s) }
 
 // Handoffs lets agents pass the conversation to each other on one thread
-// (LangChain's handoffs pattern): every agent gets transfer_to_agent
-// {agent, message}; a transfer records the new active agent in the
+// (LangChain's handoffs pattern): every agent gets the handoff tool
+// (HandoffSpec); a transfer records the new active agent in the
 // thread's state, and from the next model call on its system prompt,
 // model and tools are in effect — later turns of the user reach it
 // directly. "" (or the host's own name) hands back to the host agent,
@@ -55,16 +92,9 @@ type handoffs struct {
 func (h *handoffs) Name() string                  { return "handoffs" }
 func (h *handoffs) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{activeAgent} }
 
-const transferTool = "transfer_to_agent"
-
 func (h *handoffs) Tools() []tool.Tool {
-	type in struct {
-		Agent   string `json:"agent" desc:"the agent to hand the conversation to"`
-		Message string `json:"message,omitempty" desc:"what the next agent needs to know"`
-	}
-	out := []tool.Tool{tool.Typed(tool.Spec{Name: transferTool, Version: "1", Effect: tool.EffectReadOnly, Idempotent: true,
-		Description: "Hand the conversation to another agent; it answers from now on."},
-		func(ctx context.Context, _ tool.Call, a in) (tool.Result, error) {
+	out := []tool.Tool{tool.Typed(HandoffSpec(),
+		func(ctx context.Context, _ tool.Call, a HandoffArgs) (tool.Result, error) {
 			to := a.Agent
 			if to == h.host {
 				to = ""
@@ -72,16 +102,12 @@ func (h *handoffs) Tools() []tool.Tool {
 			if _, ok := h.agents[to]; to != "" && !ok {
 				return tool.TextResult(fmt.Sprintf("unknown agent %q; available: %s", a.Agent, strings.Join(h.names(), ", ")), true), nil
 			}
+			from := h.host
+			if st, ok := agentkit.ToolState(ctx); ok && activeAgent.Get(st) != "" {
+				from = activeAgent.Get(st)
+			}
 			agentkit.ToolWrites(ctx, activeAgent.Set(to))
-			name := to
-			if name == "" {
-				name = h.host
-			}
-			text := "transferred to " + name
-			if a.Message != "" {
-				text += ": " + a.Message
-			}
-			return tool.TextResult(text, false), nil
+			return tool.TextResult(HandoffNotice(from, a.Message), false), nil
 		})}
 	// the agents' tools join the agent so their calls can run; the active
 	// agent's are the only ones offered (WrapModelCall) and callable
@@ -103,7 +129,7 @@ func (h *handoffs) names() []string {
 // conversation: the transfer tool, the active agent's own tools, and for
 // the host every tool no handoff agent owns.
 func (h *handoffs) usable(active, name string) bool {
-	if name == transferTool {
+	if name == HandoffTool {
 		return true
 	}
 	if a, ok := h.agents[active]; ok {
@@ -136,9 +162,9 @@ func (h *handoffs) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, 
 		if a, ok := h.agents[n]; ok && a.Description != "" {
 			d = ": " + a.Description
 		}
-		others = append(others, "- "+n+d)
+		others = append(others, n+d)
 	}
-	cp.System += "\n\n## Handoffs\nWhen another agent is better suited, call transfer_to_agent; it then answers the user.\n" + strings.Join(others, "\n")
+	cp.System += "\n\n" + HandoffPrompt(others)
 	return next(ctx, &cp)
 }
 

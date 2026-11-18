@@ -276,8 +276,8 @@ export THREADS3_DATABASE_URL="postgres://user@host/db"   # DSN 只从环境变�
 
 ## 子 Agent（M2a）
 
-- 定义包含 `task` 工具时，模型可调用 `task {description(3-10 词), prompt, agent?}` 派生子 Run：子 run 是独立的持久化 run（`parent_run_id`/`parent_call_id` 记录谱系），父调用阻塞到子 run 终态并把最终文本作为结果返回。
-- `agent` 缺省为 `general`（由父定义派生：去掉 `task`、换通用子 Agent 提示）；命名子 Agent 来自 `runtime.Config.SubAgents`。**权限只能收紧**：policy mode 取父子更严、sandbox 取更严、network 需双方都开、工具集取交集、Budget 继承父；`MaxSubagentDepth` 默认 1。
+- 定义包含 `task` 工具时，引擎经 `deep.Assemble` 给它 deep 的子 Agent 能力（P6）：模型调用 `task {description, subagent_type, fork?, response_schema?}` 派生子 Run——`description` 是完整任务（子 Agent 只看到它，`fork` 时另带父对话）；子 run 是独立的持久化 run（`parent_run_id`/`parent_call_id` 记录谱系），父调用阻塞到子 run 终态并把最终文本（有 `response_schema` 时为校验过的 JSON）作为结果返回。
+- `subagent_type` 为 `general-purpose`（由父定义派生：去掉 `task`、换通用子 Agent 提示；有 `SubAgents` 白名单时须列出它）或白名单里的名字（裸名字 = 已注册协作者，来自 `runtime.Config.SubAgents` / `SubAgentSource`，保留自己的工具集；带描述 / 提示 / 模型的 = 内联声明）。标了 `Background` 的协作者另可经 `start_async_task` 在后台运行（`check_async_task` / `update_async_task` / `cancel_async_task` / `list_async_tasks`；父回合结束时等待它们，结果作为通知送回）。**权限只能收紧**：policy mode 取父子更严、sandbox 取更严、network 需双方都开、Budget 继承父；`MaxSubagentDepth` 默认 1。
 - 同一批最多并发 4 个 `task` 调用（read_only 分组）；子 run 的 token 用量会计入父 run。父 run 结束（含成功/失败/取消）时仍在运行的子 run 被取消；崩溃恢复后 `task` 重派发会命中同一个子 run（请求键 `task:<callID>` 去重），不会重复创建。
 - CLI/HTTP 在 `child.started` 后并行 Watch 子 run，提示前缀 `[sub:<description>]`，只显示子 run 的工具调用摘要与最终状态。`RunView.Children` 给出子 run 列表；HTTP 客户端不能伪造 parent 字段（server 自己构造 SubmitRequest）。
 

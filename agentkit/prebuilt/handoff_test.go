@@ -24,7 +24,7 @@ func TestHandoffsMoveTheConversation(t *testing.T) {
 		})
 	host := fake.New(fake.Config{Steps: []fake.Step{
 		calls([3]string{"r0", "refund", `{}`}),
-		calls([3]string{"h", "transfer_to_agent", `{"agent":"billing","message":"wants a refund"}`}),
+		calls([3]string{"h", "handoff", `{"agent":"billing","message":"wants a refund"}`}),
 	}})
 	billing := fake.New(fake.Config{Steps: []fake.Step{
 		calls([3]string{"r1", "refund", `{}`}), text("refund done"), text("still billing"),
