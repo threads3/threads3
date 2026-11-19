@@ -165,6 +165,14 @@ var Catalog = i18n.Catalog{
 	// govern/remote/model.go
 	"external call %d ms":          "外部调用 %d ms",
 	"reused the recorded response": "复用已记录的响应",
+	// govern/script/script.go
+	"too many scripts running: %w":                  "同时运行的脚本过多：%w",
+	"the script must define function handle(req)":   "脚本需要定义 function handle(req)",
+	"the script is larger than 64 KiB":              "脚本超过 64 KiB",
+	"script stopped: time or memory limit exceeded": "脚本已停止：超出时间或内存上限",
+	"script %v (console: %s)":                       "脚本 %v（控制台输出：%s）",
+	"script %v":                                     "脚本 %v",
+	"handle must return an object (got %s)":         "handle 必须返回对象（实际返回 %s）",
 	// govern/registry.go
 	"custom middleware %q config: %w": "自定义中间件 %q 配置解析失败：%w",
 	// govern/agentkit_build.go
