@@ -80,6 +80,11 @@ func (k engineCompaction) BeforeModel(ctx context.Context, c *agentkit.Context) 
 // context compactNow already wrote to the tables (projection skips it).
 var compacted = kernel.NewChannel[int64]("engine_compacted")
 
+// DescribeChain describes the middleware chain runs of def get — the
+// same entries and digest as their middleware.chain event; ok is false
+// when def has no middleware.
+func (e *Engine) DescribeChain(def agent.Definition) (ChainInfo, bool) { return e.chainInfoFor(def) }
+
 // chainInfoFor describes a definition's middleware chain: the assembled
 // capabilities, then the host agentkit middleware.
 func (e *Engine) chainInfoFor(def agent.Definition) (ChainInfo, bool) {

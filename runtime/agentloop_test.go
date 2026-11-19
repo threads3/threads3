@@ -174,6 +174,17 @@ func TestEngineRunsAgentkitMiddleware(t *testing.T) {
 	if !noted {
 		t.Fatal("agentkit note not recorded")
 	}
+	// DescribeChain answers what a run of the definition records
+	info, ok := e.DescribeChain(autoDef())
+	var recorded runtime.ChainInfo
+	for _, ev := range evs {
+		if ev.Type == schema.EventMiddlewareChain {
+			_ = json.Unmarshal(ev.Data, &recorded)
+		}
+	}
+	if !ok || info.Digest == "" || info.Digest != recorded.Digest || len(info.Entries) < 2 {
+		t.Fatalf("describe %+v / recorded %+v", info, recorded)
+	}
 }
 
 // counterMW counts its model calls in a channel: state of agentkit
