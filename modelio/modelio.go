@@ -1,5 +1,7 @@
 // Package modelio keeps the raw provider exchanges of model calls (the
-// exact request body sent and the raw streamed response) for debugging.
+// exact request body sent and the response — a stream stored as the
+// complete response assembled from it unless Store.KeepRawStream) for
+// debugging.
 // Records live under <dir>/<yyyy-mm-dd>/<id>.json (0600) and are pruned
 // by day; ids are "<run id>.<n>" so a record is always tied to its run.
 package modelio
@@ -43,6 +45,12 @@ type Summary struct {
 
 // Store is the on-disk record store.
 type Store struct {
+	// KeepRawStream keeps streamed responses as recorded. By default a
+	// stream is stored as the complete response Assemble rebuilds from it
+	// (a fraction of the size); failed, cut or unparsable streams are
+	// always kept raw.
+	KeepRawStream bool
+
 	dir       string
 	retention time.Duration
 	seq       atomic.Int64
@@ -67,6 +75,9 @@ func (s *Store) Save(runID, modelName string, attempts []model.Attempt) (Summary
 	if !idRe.MatchString(id) {
 		return Summary{}, fmt.Errorf("modelio: bad run id %q", runID)
 	}
+	if !s.KeepRawStream {
+		attempts = assembleStreams(attempts)
+	}
 	ex := Exchange{ID: id, RunID: runID, Model: modelName, CreatedAt: now, Attempts: attempts}
 	b, err := json.Marshal(ex)
 	if err != nil {
@@ -89,6 +100,23 @@ func (s *Store) Save(runID, modelName string, attempts []model.Attempt) (Summary
 		sum.RequestBytes, sum.ResponseBytes, sum.Status, sum.Error = last.RequestBytes, last.ResponseBytes, last.Status, last.Error
 	}
 	return sum, nil
+}
+
+// assembleStreams replaces each successful, complete streamed response by
+// the response assembled from it (attempts is not modified).
+func assembleStreams(attempts []model.Attempt) []model.Attempt {
+	out := make([]model.Attempt, len(attempts))
+	copy(out, attempts)
+	for i := range out {
+		a := &out[i]
+		if a.Error != "" || a.ResponseTruncated || a.Status < 200 || a.Status > 299 {
+			continue
+		}
+		if full, n, ok := Assemble(a.Response); ok {
+			a.Response, a.StreamChunks, a.StreamDropped = string(full), n, true
+		}
+	}
+	return out
 }
 
 // Get reads a record of runID; ids of other runs are not found.

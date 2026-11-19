@@ -28,6 +28,11 @@ type Attempt struct {
 	ResponseBytes     int       `json:"response_bytes"`
 	ResponseTruncated bool      `json:"response_truncated,omitempty"`
 	Error             string    `json:"error,omitempty"`
+	// StreamChunks / StreamDropped: the stored Response is the complete
+	// response assembled from a stream of this many events (the raw stream,
+	// ResponseBytes long, was not kept — see modelio.Store.KeepRawStream).
+	StreamChunks  int  `json:"stream_chunks,omitempty"`
+	StreamDropped bool `json:"stream_dropped,omitempty"`
 }
 
 // Capture collects the raw provider exchanges of one model call
