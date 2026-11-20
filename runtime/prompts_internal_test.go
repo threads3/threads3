@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/schema"
 )
 
@@ -40,5 +41,35 @@ func TestCompactAt(t *testing.T) {
 	}
 	if !compactionNeeded(500, 0, 1000, 0.5) || compactionNeeded(990, 0, 1000, -1) {
 		t.Fatal("configured / off")
+	}
+}
+
+func TestCompactLimitsPerAgent(t *testing.T) {
+	e := &Engine{}
+	def := func(c *agent.Compaction) agent.Definition { return agent.Definition{Compaction: c} }
+	// none set: the engine's share both triggers and forces
+	if n, f := e.compactLimitsFor(def(nil)).need(801, 0, 1000); !n || !f {
+		t.Fatal("engine default 85% must trigger and force")
+	}
+	// a lower share compacts earlier, softly (the engine's share still forces)
+	l := e.compactLimitsFor(def(&agent.Compaction{At: 0.6}))
+	if n, f := l.need(600, 0, 1000); !n || f {
+		t.Fatalf("60%%: need=%v forced=%v, want soft", n, f)
+	}
+	if _, f := l.need(801, 0, 1000); !f {
+		t.Fatal("over the engine share stays forced")
+	}
+	// a higher share moves the forced share up too
+	if n, _ := e.compactLimitsFor(def(&agent.Compaction{At: 0.95})).need(850, 0, 1000); n {
+		t.Fatal("95%: 85% of the window must not trigger")
+	}
+	// a token trigger compacts before the share, softly
+	if n, f := e.compactLimitsFor(def(&agent.Compaction{MaxTokens: 8000})).need(9000, 0, 100000); !n || f {
+		t.Fatalf("max_tokens: need=%v forced=%v", n, f)
+	}
+	// a host that manages the context itself (CompactAt < 0) keeps it off
+	off := &Engine{cfg: Config{CompactAt: -1}}
+	if n, _ := off.compactLimitsFor(def(&agent.Compaction{At: 0.5, MaxTokens: 8000})).need(99000, 0, 100000); n {
+		t.Fatal("CompactAt < 0 must ignore the agent's trigger")
 	}
 }

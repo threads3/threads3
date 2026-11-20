@@ -30,6 +30,9 @@ func (e *Engine) Submit(ctx context.Context, req SubmitRequest) (RunRef, error) 
 	if r := req.Definition.OnRefusal; r != "" && r != "fail" {
 		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "on_refusal must be empty or \"fail\", got %q", r)
 	}
+	if err := req.Definition.Compaction.Validate(); err != nil {
+		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "submit: %v", err)
+	}
 	if len(req.Principal) > maxPrincipal || len(PrincipalOf(ctx)) > maxPrincipal {
 		return RunRef{}, schema.Errorf(schema.CodeInvalidInput, "principal exceeds %d bytes", maxPrincipal)
 	}

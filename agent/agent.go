@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"time"
 
@@ -54,6 +55,10 @@ type Definition struct {
 	Stop   []string      `json:"stop,omitempty"`
 	Policy policy.Config `json:"policy"`
 	Budget Budget        `json:"budget,omitempty"`
+	// Compaction tunes when the engine compacts this agent's context
+	// (nil = the engine's runtime.Config.CompactAt). It cannot turn
+	// compaction off: a context over the window would fail the run.
+	Compaction *Compaction `json:"compaction,omitempty"`
 	// Sandbox confines exec-class tools; ModeNone means trusted-local.
 	Sandbox sandbox.Mode `json:"sandbox,omitempty"`
 	// SandboxNetwork allows outbound network inside the sandbox.
@@ -111,6 +116,39 @@ type Definition struct {
 	// synthetic final-answer tool whose input schema is Output.Schema; a
 	// valid call ends the run with Result/Output set to the canonical JSON.
 	Output *OutputSpec `json:"output,omitempty"`
+}
+
+// Compaction limits for Definition.Compaction.
+const (
+	MinCompactAt     = 0.5
+	MaxCompactAt     = 0.95
+	MinCompactTokens = 8000
+)
+
+// Compaction is an agent's context-compaction trigger: the context is
+// summarized once its estimate exceeds At of the model's window, or
+// MaxTokens (whichever comes first).
+type Compaction struct {
+	// At is the share of the context window (MinCompactAt–MaxCompactAt;
+	// 0 = the engine's).
+	At float64 `json:"at,omitempty"`
+	// MaxTokens compacts earlier, once the estimated context exceeds it
+	// (≥ MinCompactTokens; 0 = only At), e.g. to keep requests cheap.
+	MaxTokens int64 `json:"max_tokens,omitempty"`
+}
+
+// Validate checks the ranges (nil is valid).
+func (c *Compaction) Validate() error {
+	if c == nil {
+		return nil
+	}
+	if c.At != 0 && (c.At < MinCompactAt || c.At > MaxCompactAt) {
+		return fmt.Errorf("compaction.at must be %.2f–%.2f, got %v", MinCompactAt, MaxCompactAt, c.At)
+	}
+	if c.MaxTokens != 0 && c.MaxTokens < MinCompactTokens {
+		return fmt.Errorf("compaction.max_tokens must be at least %d, got %d", MinCompactTokens, c.MaxTokens)
+	}
+	return nil
 }
 
 // SubAgent is a sub-agent a definition may spawn through `task`.
@@ -232,6 +270,7 @@ func (d Definition) Digest() string {
 		TopP       *float64                   `json:"top_p,omitempty"`
 		Stop       []string                   `json:"stop,omitempty"`
 		Output     *OutputSpec                `json:"output,omitempty"`
+		Compaction *Compaction                `json:"compaction,omitempty"`
 	}{
 		Name:            n.Name,
 		Instructions:    n.Instructions,
@@ -260,6 +299,7 @@ func (d Definition) Digest() string {
 		TopP:            n.TopP,
 		Stop:            n.Stop,
 		Output:          n.Output,
+		Compaction:      n.Compaction,
 		Extensions:      n.Extensions,
 		Workdir:         n.Workdir,
 	}

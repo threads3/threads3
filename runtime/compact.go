@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/threads3/framework/agent"
 	"github.com/threads3/framework/agentkit/prebuilt"
 	"github.com/threads3/framework/internal/id"
 	"github.com/threads3/framework/internal/tokens"
@@ -52,6 +53,51 @@ func compactionNeeded(est, maxOut, window int64, at float64) bool {
 		return false
 	}
 	return est > prebuilt.ContextLimit(window, maxOut, at)
+}
+
+// compactLimits is a run's compaction trigger (Definition.Compaction over
+// Config.CompactAt): at = the window share that triggers (<0 never),
+// forced = the share above which a context that cannot be compacted fails
+// the run (never below the engine's own, so an agent lowering the share
+// only compacts earlier), tokens = an earlier token trigger (0 = none).
+type compactLimits struct {
+	at, forced float64
+	tokens     int64
+}
+
+func (e *Engine) compactLimitsFor(def agent.Definition) compactLimits {
+	l := compactLimits{at: e.cfg.CompactAt, forced: e.cfg.CompactAt}
+	c := def.Compaction
+	if c == nil || e.cfg.CompactAt < 0 {
+		return l // none set, or the host manages the context itself
+	}
+	if c.At > 0 {
+		l.at = c.At
+		if c.At > orDefaultAt(e.cfg.CompactAt) {
+			l.forced = c.At
+		}
+	}
+	l.tokens = c.MaxTokens
+	return l
+}
+
+func orDefaultAt(at float64) float64 {
+	if at <= 0 {
+		return prebuilt.DefaultCompactAt
+	}
+	return at
+}
+
+// need reports whether the estimate triggers a compaction and whether it
+// is forced (over the hard share). An unforced (soft) one is skipped when
+// there is nothing worth compacting instead of failing the run.
+func (l compactLimits) need(est, maxOut, window int64) (need, forced bool) {
+	if window <= 0 {
+		return false, false
+	}
+	forced = compactionNeeded(est, maxOut, window, l.forced)
+	need = forced || compactionNeeded(est, maxOut, window, l.at) || (l.tokens > 0 && l.at >= 0 && est > l.tokens)
+	return need, forced
 }
 
 // pickVerbatim keeps the earliest user text plus the most recent ones
@@ -115,13 +161,19 @@ func (e *Engine) estimateContext(ctx context.Context, scope, runID string, activ
 // re-loop.
 func (e *Engine) compactNow(ctx context.Context, scope, runID string, version int64,
 	run store.RunRecord, active []store.MessageRecord, m model.Model,
-	estBefore int64, activity *time.Time) bool {
+	estBefore int64, activity *time.Time, lim compactLimits, soft bool) bool {
 
 	msgs := messageViews(active)
 	tailStart := prebuilt.Cut(msgs, 0, compactKeepMessages)
 	if !slices.ContainsFunc(msgs[:tailStart], func(m schema.Message) bool { return m.Role == schema.RoleAssistant }) {
+		if soft {
+			return false // an agent's early trigger: nothing to compact yet
+		}
 		e.failOverflow(scope, runID, "context overflow: no complete turn before the kept tail, cannot compact")
 		return true
+	}
+	if soft && tokens.Messages(msgs[:tailStart]) < estBefore/4 {
+		return false // the kept tail is most of it: compacting would gain little, every turn
 	}
 	preTail, tail := active[:tailStart], active[tailStart:]
 
@@ -222,7 +274,7 @@ func (e *Engine) compactNow(ctx context.Context, scope, runID string, version in
 			return true
 		}
 	}
-	if compactionNeeded(estAfter, maxOut, window, e.cfg.CompactAt) {
+	if compactionNeeded(estAfter, maxOut, window, lim.forced) {
 		e.failOverflow(scope, runID, "context overflow: still over threshold after compaction")
 		return true
 	}
