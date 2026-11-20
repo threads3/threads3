@@ -391,6 +391,62 @@ func TestCompactionOverflow(t *testing.T) {
 	}
 }
 
+// TestCompactionPerAgent: Definition.Compaction moves the trigger per
+// agent — the same script compacts under At 0.5 and not under the engine
+// default; out-of-range settings are refused at Submit.
+func TestCompactionPerAgent(t *testing.T) {
+	echo := funcTool("echo", tool.EffectReadOnly, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		return tool.TextResult("echoed:"+string(c.Input), false), nil
+	})
+	pad := strings.Repeat("p", 120)
+	mk := func(id string) *schema.Message {
+		return toolMsg(id, "echo", json.RawMessage(fmt.Sprintf(`{"x":%q}`, pad)))
+	}
+	run := func(c *agent.Compaction) bool {
+		// W=356: 45% (the 50% share less the 5% margin) ≈ TestCompaction's
+		// 160-token trigger after the third turn; the default 85% never fires
+		fm := fake.New(fake.Config{
+			Capabilities: model.Capabilities{Tools: true, MaxContext: 356},
+			Steps: []fake.Step{
+				{Message: mk("c1")}, {Message: mk("c2")}, {Message: mk("c3")},
+				{Message: &schema.Message{ID: "m-compact", Role: schema.RoleAssistant,
+					Content: []schema.Block{{Type: schema.BlockText, Text: "SUMMARY"}}, StopReason: schema.StopEndTurn}},
+				{Message: textMsg("final-answer")},
+			},
+		})
+		e := newEngine(t, testStore(t), fm, regWith(t, echo))
+		def := autoDef("echo")
+		def.Compaction = c
+		ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("please do the thing")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustTerminal(t, e, ref.RunID, store.RunSucceeded)
+		evs, _ := e.ReadEvents(context.Background(), ref.RunID, 0, 0)
+		for _, ev := range evs {
+			if ev.Type == schema.EventContextCompacted {
+				return true
+			}
+		}
+		return false
+	}
+	if run(nil) {
+		t.Fatal("engine default 85% must not compact this context")
+	}
+	if !run(&agent.Compaction{At: 0.5}) {
+		t.Fatal("the agent's 50% share must compact it")
+	}
+
+	e := newEngine(t, testStore(t), fake.New(fake.Config{}), regWith(t, echo))
+	for _, bad := range []*agent.Compaction{{At: 0.3}, {At: 0.99}, {MaxTokens: 100}} {
+		def := autoDef("echo")
+		def.Compaction = bad
+		if _, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("x")}); err == nil {
+			t.Fatalf("accepted compaction %+v", bad)
+		}
+	}
+}
+
 // TestFewTurnsOverflow: fewer than three turns still overflowing fails
 // with context_overflow (no compaction loop).
 func TestFewTurnsOverflow(t *testing.T) {

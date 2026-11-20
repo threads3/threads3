@@ -118,14 +118,16 @@ func (k engineCompaction) compact(ctx context.Context, ar agentRun, c *agentkit.
 	}
 	active := msgs
 	est := e.estimateContext(ctx, ar.scope, ar.runID, active)
-	if !compactionNeeded(est, int64(run.Definition.MaxOutputTokens), window, e.cfg.CompactAt) {
+	lim := e.compactLimitsFor(run.Definition)
+	need, forced := lim.need(est, int64(run.Definition.MaxOutputTokens), window)
+	if !need {
 		return false, nil
 	}
 	activity := e.now()
 	if ar.activity != nil {
 		activity = *ar.activity
 	}
-	if e.compactNow(ctx, ar.scope, ar.runID, run.Version, run, active, m, est, &activity) {
+	if e.compactNow(ctx, ar.scope, ar.runID, run.Version, run, active, m, est, &activity, lim, !forced) {
 		return true, nil
 	}
 	var cur store.RunRecord
