@@ -1,0 +1,161 @@
+package doccheck
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// pkgDirs maps the package names the guide uses to their directories
+// (relative to the framework root).
+var pkgDirs = map[string]string{
+	"agent":       "agent",
+	"agentkit":    "agentkit",
+	"prebuilt":    "agentkit/prebuilt",
+	"mwtest":      "agentkit/mwtest",
+	"kernel":      "kernel",
+	"checkpoint":  "kernel/checkpoint",
+	"sqlite":      "kernel/checkpoint/sqlite",
+	"storesaver":  "kernel/checkpoint/storesaver",
+	"kvstore":     "kernel/kvstore",
+	"deep":        "deep",
+	"runtime":     "runtime",
+	"govern":      "govern",
+	"middleware":  "middleware",
+	"serve":       "serve",
+	"local":       "local",
+	"kernelgraph": "graph/kernelgraph",
+}
+
+// exported collects a package's exported names: top-level declarations
+// ("Name") and methods / struct fields ("Type.Name"). Test files excluded.
+func exported(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	fset := token.NewFileSet()
+	out := map[string]bool{}
+	files, err := filepath.Glob(filepath.Join("..", "..", dir, "*.go"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no Go files in %s: %v", dir, err)
+	}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		af, err := parser.ParseFile(fset, f, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range af.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					out[d.Name.Name] = true
+				} else if len(d.Recv.List) == 1 {
+					out[recvName(d.Recv.List[0].Type)+"."+d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					switch s := s.(type) {
+					case *ast.TypeSpec:
+						out[s.Name.Name] = true
+						if st, ok := s.Type.(*ast.StructType); ok {
+							for _, fl := range st.Fields.List {
+								for _, n := range fl.Names {
+									out[s.Name.Name+"."+n.Name] = true
+								}
+							}
+						}
+					case *ast.ValueSpec:
+						for _, n := range s.Names {
+							out[n.Name] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+func recvName(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.StarExpr:
+		return recvName(e.X)
+	case *ast.IndexExpr:
+		return recvName(e.X)
+	case *ast.IndexListExpr:
+		return recvName(e.X)
+	case *ast.Ident:
+		return e.Name
+	}
+	return ""
+}
+
+var identRe = regexp.MustCompile(`\b([a-z]+)\.([A-Z]\w*)(?:\.([A-Z]\w*))?`)
+
+// TestMigrationGuideNamesRealAPIs: the guide's "Removed" column must name
+// APIs that no longer exist; every other identifier must exist.
+func TestMigrationGuideNamesRealAPIs(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "migration.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := map[string]map[string]bool{}
+	names := func(pkg string) map[string]bool {
+		if _, ok := cache[pkg]; !ok {
+			cache[pkg] = exported(t, pkgDirs[pkg])
+		}
+		return cache[pkg]
+	}
+	check := func(text string, wantExists bool, line int) {
+		for _, m := range identRe.FindAllStringSubmatch(text, -1) {
+			pkg := m[1]
+			if _, known := pkgDirs[pkg]; !known {
+				continue
+			}
+			id := m[2]
+			if m[3] != "" {
+				id += "." + m[3]
+			}
+			ok := names(pkg)[id]
+			switch {
+			case wantExists && !ok:
+				t.Errorf("line %d: %s.%s does not exist", line, pkg, id)
+			case !wantExists && ok:
+				t.Errorf("line %d: %s.%s is listed as removed but still exists", line, pkg, id)
+			}
+		}
+	}
+	inRemoved := false
+	for i, ln := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(ln, "#") {
+			inRemoved = strings.Contains(ln, "Removed → replacement")
+		}
+		if inRemoved && strings.HasPrefix(ln, "| `") {
+			cells := strings.Split(ln, "|")
+			check(cells[1], false, i+1)
+			check(strings.Join(cells[2:], "|"), true, i+1)
+			continue
+		}
+		check(ln, true, i+1)
+	}
+	if len(cache) < 5 {
+		t.Fatalf("checked only %d packages: the guide lost its identifiers?", len(cache))
+	}
+}
+
+// TestReadmeLinksTheMigrationGuide keeps the guide reachable.
+func TestReadmeLinksTheMigrationGuide(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "docs/migration.md") {
+		t.Fatal("README.md does not link docs/migration.md")
+	}
+}

@@ -13,7 +13,7 @@ answer, _ := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 - **Go all the way.** Generics (`Channel[T]`, `StateGraph[S]`, `Output[T]`), `iter.Seq2` streaming, struct tags for state reducers and tool schemas, goroutine pipelines with backpressure, `context` cancellation, and `os.Root`-confined file access.
 - **No SDK lock-in.** Anthropic, Gemini and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, Ollama, …) over `net/http`. API keys are read only from environment variables.
 
-> Status: pre-1.0. See [Stability](#stability).
+> Status: pre-1.0. See [Stability](#stability). Coming from LangGraph / LangChain / Deep Agents, or from threads3 code written before the rewrite: see the [migration guide](docs/migration.md).
 
 ## Install
 
