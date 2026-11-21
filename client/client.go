@@ -7,18 +7,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/internal/sse"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/sse"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // Client talks to a threads3 server.
@@ -367,10 +368,10 @@ func (c *Client) streamOnce(ctx context.Context, runID string, after int64, tree
 	for {
 		ev, err := r.Next()
 		if err != nil {
-			if err == io.EOF && finished {
+			if errors.Is(err, io.EOF) && finished {
 				return after, true, nil // tree stream: closed after the descendants drained
 			}
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				return after, false, io.ErrUnexpectedEOF // dropped mid-stream: reconnect
 			}
 			return after, false, err

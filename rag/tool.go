@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // ToolConfig configures SearchTool.

@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestSteerFoldsInputBeforeNextModelCall(t *testing.T) {

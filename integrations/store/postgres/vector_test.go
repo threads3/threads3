@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/threads3/framework/integrations/store/postgres"
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/kernel/kvstore/storekv"
+	"github.com/threads3/threads3/integrations/store/postgres"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kernel/kvstore/storekv"
 )
 
 // axisEmbedder maps "item <n>" to a unit vector pointing at angle n.

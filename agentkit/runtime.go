@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/model"
 )
 
 // Runtime is what hooks, wrappers and tools may use besides the state

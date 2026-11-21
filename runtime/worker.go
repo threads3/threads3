@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // worker drives one claimed run through its turn loop until it exits:

@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/a2a"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/a2a"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
 )
 
 type hook struct {

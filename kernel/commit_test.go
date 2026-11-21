@@ -7,11 +7,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/integrations/store/sqlite"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 func TestOnCommitIsAtomicWithTheTaskOutcome(t *testing.T) {

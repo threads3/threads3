@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"sort"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/graph/kernelgraph"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/graph/kernelgraph"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/tool"
 )
 
 // NodeCache stores cached graph node outputs (design 22 F3): the shared

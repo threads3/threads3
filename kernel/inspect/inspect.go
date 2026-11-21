@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // Options configure the handler.

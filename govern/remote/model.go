@@ -3,16 +3,16 @@ package remote
 import (
 	"context"
 	"encoding/json"
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/tool"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
 )
 
 // Inner returns the protocol middleware behind an Agentkit result

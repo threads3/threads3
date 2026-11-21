@@ -15,17 +15,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/hooks"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/hooks"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // executeOne dispatches a single call through mark → execute → save.

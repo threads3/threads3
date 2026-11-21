@@ -6,8 +6,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/schema"
 )
 
 func longTask(turns int) []schema.Message {

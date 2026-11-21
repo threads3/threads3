@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -132,7 +133,8 @@ func (e *Embedder) batch(ctx context.Context, input any, n int, kind string) ([]
 	for attempt := 0; attempt <= e.cfg.Retries; attempt++ {
 		if attempt > 0 {
 			delay := time.Duration(1<<uint(attempt-1)) * 500 * time.Millisecond
-			if h, ok := lastErr.(*httpErr); ok && h.after > 0 {
+			var h *httpErr
+			if errors.As(lastErr, &h) && h.after > 0 {
 				delay = h.after
 			}
 			e.cfg.Sleep(delay)

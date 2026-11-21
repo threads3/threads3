@@ -6,16 +6,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"regexp"
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // mapReplyText applies f to the reply's text blocks (a copy), returning

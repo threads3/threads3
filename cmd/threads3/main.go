@@ -18,17 +18,17 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/client"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/presets"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/client"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/presets"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 const usage = `threads3 — durable coding agent

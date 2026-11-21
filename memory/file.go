@@ -8,8 +8,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/schema"
 )
 
 // FileStore persists memory entries in a single JSON file guarded by a

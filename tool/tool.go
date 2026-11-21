@@ -13,9 +13,9 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
 )
 
 // Effect classifies the side-effect footprint of a tool for policy

@@ -4,7 +4,7 @@ import (
 	"context"
 	"sort"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // Router dispatches entries to a per-kind backing store (project memory

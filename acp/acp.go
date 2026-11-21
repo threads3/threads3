@@ -19,11 +19,11 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/version"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/version"
 )
 
 // ProtocolVersion is the ACP major version served.

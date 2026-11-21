@@ -8,12 +8,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 func twoModelCfg(t *testing.T, m1, m2 model.Model, graphs map[string]graph.Graph, funcs map[string]graph.Func) runtime.Config {

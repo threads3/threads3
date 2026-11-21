@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // read_file returns images as image blocks; a model without image support

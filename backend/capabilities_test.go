@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/backend"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/tools/coding"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/tools/coding"
 )
 
 var ctx = context.Background()

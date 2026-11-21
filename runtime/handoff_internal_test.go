@@ -3,8 +3,8 @@ package runtime
 import (
 	"testing"
 
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/i18n/zh"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/i18n/zh"
 )
 
 // Consecutive handoffs are counted from stored results in any language

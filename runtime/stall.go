@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // Stall signals: request-time nudges that fight model thrashing. They

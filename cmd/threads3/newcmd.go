@@ -10,7 +10,7 @@ import (
 	"strings"
 	"text/template"
 
-	"github.com/threads3/framework/version"
+	"github.com/threads3/threads3/version"
 )
 
 // newCmd scaffolds a deep-agent project: `threads3 new [-module m] [-model
@@ -83,13 +83,13 @@ const goModTmpl = `module [[.Module]]
 
 go 1.25
 
-require github.com/threads3/framework [[.Version]]
+require github.com/threads3/threads3 [[.Version]]
 [[if .Replace]]
-replace github.com/threads3/framework => [[.Replace]]
+replace github.com/threads3/threads3 => [[.Replace]]
 [[end]]`
 
 const mainTmpl = `// [[.Module]]: a deep agent (planning, files, sub-agents, approvals) built
-// with github.com/threads3/framework/deep. API keys come from env vars.
+// with github.com/threads3/threads3/deep. API keys come from env vars.
 package main
 
 import (
@@ -100,11 +100,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/model/provider"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/provider"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/tool"
 )
 
 type clockIn struct {
@@ -112,13 +111,13 @@ type clockIn struct {
 }
 
 // clock is an example tool: typed input, schema derived from the struct.
-var clock = tool.Typed(tool.Spec{Name: "clock", Version: "1", Description: "Current time in a time zone", Effect: tool.EffectReadOnly},
-	func(_ context.Context, _ tool.Call, in clockIn) (tool.Result, error) {
+var clock = tool.ReadOnly("clock", "Current time in a time zone",
+	func(_ context.Context, in clockIn) (string, error) {
 		loc, err := time.LoadLocation(in.Zone)
 		if err != nil {
-			return tool.TextResult(err.Error(), true), nil
+			return "", tool.UserError("unknown time zone %q: %v", in.Zone, err)
 		}
-		return tool.TextResult(time.Now().In(loc).Format(time.RFC1123), false), nil
+		return time.Now().In(loc).Format(time.RFC1123), nil
 	})
 
 // newAgent builds the agent; tests pass a scripted model.
@@ -149,18 +148,20 @@ func main() {
 	}
 	defer a.Close()
 
-	in := agentkit.Prompt(prompt)
+	in := deep.Prompt(prompt)
 	for {
-		var res agentkit.Result
+		var res deep.Result
 		for ev, err := range a.Stream(context.Background(), *thread, in) {
 			if err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 			switch ev.Kind {
-			case agentkit.EventText:
+			case deep.EventText:
 				fmt.Print(ev.Text)
-			case agentkit.EventInterrupt:
+			case deep.EventToolResult:
+				fmt.Fprintf(os.Stderr, "\n[%s done]\n", ev.Tool.Name)
+			case deep.EventInterrupt:
 				res.Interrupts = ev.Interrupts
 			}
 		}
@@ -169,14 +170,14 @@ func main() {
 			return
 		}
 		// a tool call waits for approval (deep.WithInterruptOn): ask on stdin
-		in = agentkit.Decide(&res, func(r agentkit.ApprovalRequest) agentkit.Decision {
+		in = deep.Decide(&res, func(r deep.ApprovalRequest) deep.Decision {
 			fmt.Printf("approve %s %s? [y/N] ", r.Tool, r.Args)
 			var yes string
 			fmt.Scanln(&yes)
 			if strings.HasPrefix(strings.ToLower(yes), "y") {
-				return agentkit.Decision{Type: agentkit.Approve}
+				return deep.Decision{Type: deep.Approve}
 			}
-			return agentkit.Decision{Type: agentkit.Reject}
+			return deep.Decision{Type: deep.Reject}
 		})
 	}
 }
@@ -186,36 +187,34 @@ const testTmpl = `package main
 
 import (
 	"context"
-	"encoding/json"
-	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agentkit/agenttest"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
 )
 
 // Agents are tested with a scripted model: no network, no keys.
 func TestAgentUsesClock(t *testing.T) {
-	m := fake.New(fake.Config{Steps: []fake.Step{
-		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{
-			Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "clock", Input: json.RawMessage(` + "`" + `{"zone":"Asia/Tokyo"}` + "`" + `)}}}},
-		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
-			Content: []schema.Block{{Type: schema.BlockText, Text: "It is evening in Tokyo."}}}},
-	}})
+	m := fake.Script(
+		fake.Call("clock", map[string]any{"zone": "Asia/Tokyo"}),
+		fake.Reply("It is evening in Tokyo."),
+	)
 	a, err := newAgent(m, deep.InMemory())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	res, err := a.Invoke(context.Background(), "", agentkit.Prompt("time in Tokyo?"))
-	if err != nil || !strings.Contains(res.Text(), "Tokyo") {
-		t.Fatalf("%q %v", res.Text(), err)
+
+	res, err := a.Chat(context.Background(), "", "time in Tokyo?")
+	if err != nil {
+		t.Fatal(err)
 	}
+	agenttest.AssertToolCalled(t, res, "clock", map[string]any{"zone": "Asia/Tokyo"})
+	agenttest.AssertText(t, res, "Tokyo")
 }
 `
 
-const readmeTmpl = "# [[.Module]]\n\nA deep agent built with [threads3](https://github.com/threads3/framework).\n\n" +
+const readmeTmpl = "# [[.Module]]\n\nA deep agent built with [threads3](https://github.com/threads3/threads3).\n\n" +
 	"```sh\nexport ANTHROPIC_API_KEY=...        # or: -model openai:gpt-5 with OPENAI_API_KEY\ngo run . \"What time is it in Tokyo?\"\ngo test ./...                       # scripted model, no keys needed\n```\n\n" +
 	"Threads persist in `.threads3/deep.db`: run again with `-thread main` to continue the conversation.\n"

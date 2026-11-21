@@ -12,17 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/a2a"
-	"github.com/threads3/framework/a2ui"
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/server"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/a2a"
+	"github.com/threads3/threads3/a2ui"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/integrations/store/sqlite"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/server"
+	"github.com/threads3/threads3/tool"
 )
 
 const tok = "tok"
@@ -133,7 +133,11 @@ func TestCardAndAuth(t *testing.T) {
 		card.SupportedInterfaces[0].ProtocolVersion != "1.0" || !card.Capabilities.Streaming || len(card.Skills) == 0 {
 		t.Fatalf("card: %+v", card)
 	}
-	r, _ := http.Post(f.ts.URL+"/a2a/v1", "application/json", strings.NewReader(`{}`))
+	r, err := http.Post(f.ts.URL+"/a2a/v1", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
 	if r.StatusCode != 401 {
 		t.Fatalf("unauthenticated rpc: %d", r.StatusCode)
 	}

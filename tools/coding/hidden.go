@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // hidden decides which paths a call may not touch: HiddenPaths (usually the

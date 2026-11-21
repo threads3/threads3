@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 func idleServer(t *testing.T, h http.HandlerFunc) *httptest.Server {

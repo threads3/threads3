@@ -12,10 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/threads3/framework/integrations/store/postgres"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/store/storetest"
+	"github.com/threads3/threads3/integrations/store/postgres"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/store/storetest"
 )
 
 // pgStore supplies a fresh store in a dedicated per-test schema when

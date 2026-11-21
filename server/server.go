@@ -17,14 +17,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/a2a"
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/remote"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/trigger"
+	"github.com/threads3/threads3/a2a"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/remote"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/trigger"
 )
 
 // Config configures the HTTP handler.

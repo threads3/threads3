@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/threads3/agentkit"
 )
 
 // RateLimiter is a token bucket shared by every agent that uses it (one

@@ -6,9 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/threads3/framework/integrations/model/openai"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/model/openai"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 func TestToolChoiceNamed(t *testing.T) {

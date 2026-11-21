@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,8 +21,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/trustpin"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/trustpin"
 )
 
 // Event names.
@@ -236,7 +237,8 @@ func Run(ctx context.Context, h Hook, event string, in Input) Outcome {
 		}
 	}
 	out := Outcome{Stdout: so.String(), Stderr: se.String(), Duration: time.Since(start)}
-	if ee, ok := err.(*exec.ExitError); ok {
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
 		out.ExitCode = ee.ExitCode()
 	} else if err != nil {
 		out.Err = err

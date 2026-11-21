@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 func server(t *testing.T, status int, body string, lastBody *[]byte) *httptest.Server {

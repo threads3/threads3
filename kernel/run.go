@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/kvstore"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/kvstore"
 )
 
 // Runnable is a compiled graph. Threads are serialized per Runnable (one

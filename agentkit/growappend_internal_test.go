@@ -6,8 +6,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/schema"
 )
 
 func msgN(s string) schema.Message { return schema.Message{ID: s, Role: schema.RoleUser} }

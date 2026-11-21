@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // Cancel re-queues a running run for its next boundary. Whoever claims it

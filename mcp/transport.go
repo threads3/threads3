@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"regexp"
 
-	fwversion "github.com/threads3/framework/version"
+	fwversion "github.com/threads3/threads3/version"
 )
 
 // transport is one live connection to one MCP server process or origin.

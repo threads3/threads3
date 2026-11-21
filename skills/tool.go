@@ -11,8 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // ToolName is the name of the skill tool.

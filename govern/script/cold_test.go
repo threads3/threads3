@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/threads3/framework/govern/remote"
-	"github.com/threads3/framework/govern/script"
+	"github.com/threads3/threads3/govern/remote"
+	"github.com/threads3/threads3/govern/script"
 )
 
 // The first evaluation of a process compiles the interpreter, which takes

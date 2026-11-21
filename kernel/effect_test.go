@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint/sqlite"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
 )
 
 // effectGraph sends one mail per run, guarded by BeginEffect.

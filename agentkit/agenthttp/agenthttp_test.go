@@ -1,0 +1,79 @@
+package agenthttp_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agentkit/agenthttp"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/tool"
+)
+
+func TestChatApproveStreamAndThreadEndpoints(t *testing.T) {
+	type in struct {
+		Env string `json:"env"`
+	}
+	deploy := tool.External("deploy", "Deploy", func(_ context.Context, a in) (string, error) {
+		return "shipped " + a.Env, nil
+	})
+	m := fake.Script(
+		fake.Call("deploy", in{Env: "prod"}),
+		fake.Reply("Production updated."),
+	)
+	a, err := agentkit.New(m,
+		agentkit.WithTools(deploy),
+		agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"deploy": {}})),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := agenthttp.New(a, agenthttp.Options{Inspect: true})
+
+	// 1. POST /chat pauses for approval
+	req := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(`{"thread_id":"t1","prompt":"deploy prod"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /chat = %d %s", rec.Code, rec.Body.String())
+	}
+	var cr agenthttp.ChatResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cr); err != nil || !cr.Interrupted || len(cr.Approvals) != 1 {
+		t.Fatalf("chat resp = %+v err=%v", cr, err)
+	}
+
+	// 2. GET /threads/t1 shows pending approvals
+	req = httptest.NewRequest(http.MethodGet, "/threads/t1", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deploy"`) {
+		t.Fatalf("GET /threads/t1 = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 3. POST /approve?stream=1 resumes and streams SSE events
+	req = httptest.NewRequest(http.MethodPost, "/approve?stream=1", bytes.NewBufferString(`{"thread_id":"t1","approve_all":true}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("POST /approve?stream=1 = %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, want := range []string{"event: started", "event: tool_start", "event: tool_result", "event: text", "Production updated.", "event: done"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("SSE lacks %q:\n%s", want, body)
+		}
+	}
+
+	// 4. Optional /inspect/ mount serves debugger /info
+	req = httptest.NewRequest(http.MethodGet, "/inspect/info", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"threads":true`) {
+		t.Fatalf("GET /inspect/info = %d %s", rec.Code, rec.Body.String())
+	}
+}

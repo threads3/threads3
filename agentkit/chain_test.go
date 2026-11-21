@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/tool"
 )
 
 func names(mws []agentkit.Middleware) []string {

@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // ModelCall is one model call as it really happened: the request after

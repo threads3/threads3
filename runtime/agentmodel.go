@@ -7,13 +7,13 @@ import (
 	"slices"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // engineModel is the model the agentkit loop calls (design 23 R4): the

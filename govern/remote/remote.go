@@ -21,16 +21,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/hooks"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/runtime"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/hooks"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/runtime"
 )
 
 // Protocol is the protocol version this package speaks.

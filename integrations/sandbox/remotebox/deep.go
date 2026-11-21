@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/backend"
-	"github.com/threads3/framework/deep"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/deep"
 )
 
 // DeepProvider serves deep agents' sandboxes (deep.SandboxProvider): one

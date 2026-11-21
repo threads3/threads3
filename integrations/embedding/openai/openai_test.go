@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/threads3/framework/integrations/embedding/openai"
+	"github.com/threads3/threads3/integrations/embedding/openai"
 )
 
 func TestEmbedBatchesAndOrdersByIndex(t *testing.T) {

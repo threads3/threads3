@@ -10,7 +10,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/i18n"
 	"net/url"
 	"path"
 	"regexp"
@@ -18,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/threads3/threads3/i18n"
 )
 
 // DefinitionExtension is the agent.Definition Extensions key carrying a
@@ -191,9 +192,9 @@ func (c compiledCond) eval(input json.RawMessage, result string) bool {
 	case "ne":
 		return val != c.Value
 	case "contains":
-		return bytes.Contains([]byte(val), []byte(c.Value))
+		return strings.Contains(val, c.Value)
 	case "not_contains":
-		return !bytes.Contains([]byte(val), []byte(c.Value))
+		return !strings.Contains(val, c.Value)
 	case "regex":
 		return c.re != nil && c.re.MatchString(val)
 	case "not_regex":

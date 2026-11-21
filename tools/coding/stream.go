@@ -7,9 +7,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // Live output limits.

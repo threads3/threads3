@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // Only keeps the events of the given kinds (errors always pass), e.g.

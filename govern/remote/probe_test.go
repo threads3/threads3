@@ -6,9 +6,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/govern"
-	"github.com/threads3/framework/govern/remote"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/govern"
+	"github.com/threads3/threads3/govern/remote"
 )
 
 func TestProbeReportsRequestDecisionAndPermissions(t *testing.T) {

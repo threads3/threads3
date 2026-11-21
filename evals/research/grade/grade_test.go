@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/research"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/research"
+	"github.com/threads3/threads3/tool"
 )
 
 // run drives the research tools directly (a scripted "agent") so the

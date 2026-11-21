@@ -8,9 +8,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // getAGUI streams a run as AG-UI events (design 21 T4; docs.ag-ui.com

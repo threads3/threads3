@@ -3,14 +3,14 @@ package runtime
 import (
 	"context"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/skills"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/skills"
+	"github.com/threads3/threads3/tool"
 )
 
 // DeepConfig is what the host adds to the engine's assembly of agent

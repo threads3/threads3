@@ -7,9 +7,9 @@ import (
 	"os/exec"
 	"time"
 
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/tool"
 )
 
 // --- bash ---------------------------------------------------------------------

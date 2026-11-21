@@ -8,7 +8,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // Checkpoints are stored as deltas against their parent: unchanged

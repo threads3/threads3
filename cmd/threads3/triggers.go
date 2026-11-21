@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/threads3/framework/client"
+	"github.com/threads3/threads3/client"
 )
 
 func triggersCmd(args []string) {

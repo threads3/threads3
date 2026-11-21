@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/backend"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // ShellTools are the engine's non-file coding tools: bash (incl.

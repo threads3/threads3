@@ -8,10 +8,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/threads3/framework/integrations/cloudauth"
-	"github.com/threads3/framework/integrations/model/openai"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/cloudauth"
+	"github.com/threads3/threads3/integrations/model/openai"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // Config configures an Azure OpenAI deployment.

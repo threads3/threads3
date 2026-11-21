@@ -3,8 +3,8 @@ package runtime
 import (
 	"context"
 
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // A graph agent node's sub-agent that waits for a person (a tool approval,

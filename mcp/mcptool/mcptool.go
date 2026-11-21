@@ -6,8 +6,8 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/threads3/framework/mcp"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/mcp"
+	"github.com/threads3/threads3/tool"
 )
 
 // adapter is one MCP tool exposed to the engine.

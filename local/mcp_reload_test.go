@@ -9,9 +9,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/internal/mcptest"
-	"github.com/threads3/framework/local"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/internal/mcptest"
+	"github.com/threads3/threads3/local"
 )
 
 // httpMCP stands up an in-process HTTP MCP server with one named tool.

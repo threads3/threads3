@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/deep"
 	"log/slog"
 	"path/filepath"
 	"sort"
@@ -13,16 +11,18 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/skills"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/skills"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // Engine runs agent definitions against a store.
@@ -164,30 +164,40 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	{
 		reg := tool.NewRegistry()
 		for _, t := range cfg.Tools.All() {
-			reg.Register(t)
+			if err := reg.Register(t); err != nil {
+				return nil, err
+			}
 		}
-		if _, taken := reg.Get(historySearchName); !taken {
-			reg.Register(e.historySearchTool())
+		registerDefault := func(t tool.Tool) error {
+			if _, taken := reg.Get(t.Spec().Name); taken {
+				return nil
+			}
+			return reg.Register(t)
 		}
-		if _, taken := reg.Get(handoffName); !taken { // hosts may bring their own (platform sessions)
-			reg.Register(e.handoffTool())
+		defaults := []tool.Tool{
+			e.historySearchTool(),
+			e.handoffTool(), // hosts may bring their own (platform sessions)
+			e.askUserTool(),
 		}
 		if cfg.Interpreter != nil {
-			reg.Register(e.interpTool())
+			defaults = append(defaults, e.interpTool())
 		}
-		reg.Register(e.askUserTool())
 		if cfg.Blobs != nil {
-			reg.Register(e.readBlobTool())
+			defaults = append(defaults, e.readBlobTool())
 		}
 		if cfg.Skills != nil {
 			e.skillCat.Store(cfg.Skills) // the skill tool is deep's capability (deephost.go)
 			if cfg.SkillWriter != nil {
-				reg.Register(e.skillWriteTool())
+				defaults = append(defaults, e.skillWriteTool())
 			}
 		}
 		if e.procs != nil {
-			reg.Register(e.bashOutputTool())
-			reg.Register(e.killProcessTool())
+			defaults = append(defaults, e.bashOutputTool(), e.killProcessTool())
+		}
+		for _, t := range defaults {
+			if err := registerDefault(t); err != nil {
+				return nil, err
+			}
 		}
 		e.tools = reg
 	}

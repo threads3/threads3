@@ -1,4 +1,4 @@
-module github.com/threads3/framework
+module github.com/threads3/threads3
 
 go 1.25.0
 

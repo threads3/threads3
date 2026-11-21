@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/agentkit/trajectory"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agentkit/trajectory"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 func call(name, args string) trajectory.Call {

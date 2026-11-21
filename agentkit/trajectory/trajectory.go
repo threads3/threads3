@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // Call is one tool call of a trajectory. In an expectation, Args (when

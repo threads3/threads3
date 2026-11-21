@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
+	"github.com/threads3/threads3/kernel"
 )
 
 type research struct {

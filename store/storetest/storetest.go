@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/checkpoint/checkpointtest"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/kernel/kvstore/kvstoretest"
-	"github.com/threads3/framework/kernel/kvstore/storekv"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint/checkpointtest"
+	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kernel/kvstore/kvstoretest"
+	"github.com/threads3/threads3/kernel/kvstore/storekv"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // Factory supplies a fresh, empty store per call.

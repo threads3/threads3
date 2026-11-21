@@ -2,13 +2,13 @@ package govern
 
 import (
 	"context"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
 )
 
 // BuildAgentkit builds the config's built-in entries as agentkit

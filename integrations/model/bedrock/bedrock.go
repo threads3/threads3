@@ -17,10 +17,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/internal/apierr"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/internal/apierr"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // Config configures a Bedrock model.

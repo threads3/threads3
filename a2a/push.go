@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/netguard"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/netguard"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // Push notifications (spec §3.1.7–3.1.10, §4.3): a client registers a

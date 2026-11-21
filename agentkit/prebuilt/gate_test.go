@@ -5,10 +5,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/hooks"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/hooks"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestGate(t *testing.T) {

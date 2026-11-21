@@ -13,10 +13,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // Saver is a checkpoint.Saver over a store, partitioned by scope. It is a

@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/openai"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/modelio"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/integrations/model/openai"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/modelio"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
 )
 
 const ioSSE = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"pong\"},\"finish_reason\":null}]}\n\n" +

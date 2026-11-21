@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // Run statuses.

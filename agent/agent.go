@@ -10,9 +10,9 @@ import (
 	"sort"
 	"time"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/sandbox"
 )
 
 // DefaultMaxTurns bounds the model-call loop when Budget.MaxTurns is zero.

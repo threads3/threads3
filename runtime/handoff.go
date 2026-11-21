@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // Multi-agent handoff (design 22 F4, compare LangChain handoffs): an
@@ -53,7 +53,7 @@ func (e *Engine) handoffTool() tool.Tool {
 		if limit <= 0 {
 			limit = defaultMaxHandoffs
 		}
-		if n := e.consecutiveHandoffs(c.Scope, c.RunID); n >= limit {
+		if n := e.consecutiveHandoffs(ctx, c.Scope, c.RunID); n >= limit {
 			return tool.TextResult(fmt.Sprintf("too many consecutive handoffs (%d): answer the user yourself", n), true), nil
 		}
 		return tool.TextResult("handing off to "+a.Agent+"; end your turn now", false), nil
@@ -80,14 +80,14 @@ func (e *Engine) handoffTarget(scope string, def agent.Definition, name string) 
 
 // consecutiveHandoffs counts the task's latest runs that ended by
 // handing off.
-func (e *Engine) consecutiveHandoffs(scope, runID string) int {
+func (e *Engine) consecutiveHandoffs(ctx context.Context, scope, runID string) int {
 	n := 0
-	_ = e.readTx(context.Background(), func(tx store.Tx) error {
-		run, err := tx.Runs().Get(context.Background(), scope, runID)
+	_ = e.readTx(ctx, func(tx store.Tx) error {
+		run, err := tx.Runs().Get(ctx, scope, runID)
 		if err != nil {
 			return err
 		}
-		runs, err := tx.Runs().ListByTask(context.Background(), scope, run.TaskID)
+		runs, err := tx.Runs().ListByTask(ctx, scope, run.TaskID)
 		if err != nil {
 			return err
 		}

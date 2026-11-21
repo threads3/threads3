@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 )
 
 // Check types.

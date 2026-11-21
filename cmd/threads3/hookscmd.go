@@ -7,8 +7,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/threads3/framework/hooks"
-	"github.com/threads3/framework/internal/configdir"
+	"github.com/threads3/threads3/hooks"
+	"github.com/threads3/threads3/internal/configdir"
 )
 
 func hooksCmd(args []string, workspace string) {

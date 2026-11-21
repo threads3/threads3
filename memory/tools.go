@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/internal/tokens"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/internal/tokens"
+	"github.com/threads3/threads3/tool"
 )
 
 // Access is one call's view of the store: which kinds memory_write may

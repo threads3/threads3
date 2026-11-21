@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 var outSchema = json.RawMessage(`{"type":"object","properties":{"category":{"type":"string","enum":["账单","技术","其他"]},"urgency":{"type":"integer","minimum":1,"maximum":5},"summary":{"type":"string","maxLength":100}},"required":["category","urgency","summary"]}`)

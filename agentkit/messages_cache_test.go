@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/schema"
 )
 
 // randomUpdate draws an update exercising every AddMessages case: plain

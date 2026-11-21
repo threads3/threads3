@@ -8,8 +8,8 @@ import (
 	"io"
 	"sync"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // argChunk is the fragment size used when replaying tool_use input as

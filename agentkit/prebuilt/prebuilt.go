@@ -15,13 +15,13 @@
 package prebuilt
 
 import (
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/model"
 	"path"
 	"slices"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/internal/tokens"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/internal/tokens"
+	"github.com/threads3/threads3/schema"
 )
 
 // matchGlob reports whether name matches any glob ("*" = all).

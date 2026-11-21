@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 func resp(status int, headers map[string]string) *http.Response {

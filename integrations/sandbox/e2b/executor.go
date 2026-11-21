@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/sandbox/remotebox"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/sandbox/remotebox"
 )
 
 // Environment is the agent.Definition.Environment that selects E2B;

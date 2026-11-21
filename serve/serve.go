@@ -12,28 +12,33 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/a2a"
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/server"
-	"github.com/threads3/framework/version"
+	"github.com/threads3/threads3/a2a"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/provider"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/server"
+	"github.com/threads3/threads3/version"
 )
 
 // Config configures New / Run.
 type Config struct {
-	// Workspace is the engine's working directory (required); StateDir
-	// defaults to <Workspace>/.threads3.
+	// Workspace is the engine's working directory (default: current
+	// working directory); StateDir defaults to <Workspace>/.threads3.
 	Workspace, StateDir string
-	// Model is the default model; Models are more, by name (EngineAgent.Model).
-	Model  model.Model
-	Models map[string]model.Model
-	// Agents are the code agents served, by name.
+	// Model is the default model; when nil and ModelSpec is set,
+	// provider.Open(ModelSpec) resolves it. Models are extra named models
+	// (EngineAgent.Model).
+	Model     model.Model
+	ModelSpec string
+	Models    map[string]model.Model
+	// Agents are the code agents served, by name (see Agent / AgentWithModel).
 	Agents map[string]deep.EngineAgent
 	// Policy applies to every agent's runs (default: suggest — writes and
 	// commands wait for approval).
@@ -45,6 +50,18 @@ type Config struct {
 	A2A, URL string
 	// Local tunes the engine before it opens (NoMCP, Engine options, ...).
 	Local func(*local.Config)
+}
+
+// Agent builds a deep.EngineAgent entry for Config.Agents using the
+// server's default model.
+func Agent(opts ...deep.Option) deep.EngineAgent {
+	return deep.EngineAgent{Options: opts}
+}
+
+// AgentWithModel builds a deep.EngineAgent entry bound to a named model
+// from Config.Models.
+func AgentWithModel(modelName string, opts ...deep.Option) deep.EngineAgent {
+	return deep.EngineAgent{Model: modelName, Options: opts}
 }
 
 // Server is an open engine with its HTTP handler.
@@ -63,6 +80,20 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	}
 	if _, ok := cfg.Agents[cfg.A2A]; cfg.A2A != "" && !ok {
 		return nil, fmt.Errorf("serve: A2A agent %q is not in Agents", cfg.A2A)
+	}
+	if cfg.Workspace == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return nil, fmt.Errorf("serve: resolve workspace: %w", err)
+		}
+		cfg.Workspace = wd
+	}
+	if cfg.Model == nil && cfg.ModelSpec != "" {
+		m, err := provider.Open(cfg.ModelSpec)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Model = m
 	}
 	pol := cfg.Policy
 	if pol.Mode == "" {

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // wrapUpMaxOutput bounds the wrap-up turn's output.

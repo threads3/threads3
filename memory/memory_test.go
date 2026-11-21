@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/store/sqlite"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/schema"
 )
 
 func userStore(t *testing.T) *memory.FileStore {

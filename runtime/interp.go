@@ -11,12 +11,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/internal/interp"
-	"github.com/threads3/framework/internal/jsrt"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/internal/interp"
+	"github.com/threads3/threads3/internal/jsrt"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // InterpreterConfig enables the js_eval tool (design 21 T2, Deep Agents

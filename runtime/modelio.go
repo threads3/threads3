@@ -3,10 +3,10 @@ package runtime
 import (
 	"context"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/modelio"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/modelio"
+	"github.com/threads3/threads3/schema"
 )
 
 // modelIOCapture returns ctx with a raw-exchange capture when def's runs

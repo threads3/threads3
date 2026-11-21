@@ -20,7 +20,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/threads3/framework/internal/htmltext"
+	"github.com/threads3/threads3/internal/htmltext"
 )
 
 // Document is a loaded text with its source and metadata.

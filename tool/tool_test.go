@@ -6,7 +6,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 func spec(name string) Spec {

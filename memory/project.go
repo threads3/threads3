@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/store"
 )
 
 // readTransactor is the optional store.Store read path (both shipped

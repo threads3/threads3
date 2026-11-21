@@ -1,10 +1,10 @@
-module github.com/threads3/framework/integrations/sandbox/modal
+module github.com/threads3/threads3/integrations/sandbox/modal
 
 go 1.25.0
 
 require (
 	github.com/modal-labs/modal-client/go v0.11.1
-	github.com/threads3/framework v0.0.0
+	github.com/threads3/threads3 v0.0.0
 )
 
 require (
@@ -36,4 +36,4 @@ require (
 	modernc.org/sqlite v1.59.0 // indirect
 )
 
-replace github.com/threads3/framework => ../../..
+replace github.com/threads3/threads3 => ../../..

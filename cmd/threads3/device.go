@@ -13,10 +13,10 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/threads3/framework/client"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/remote"
-	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/threads3/client"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/remote"
+	"github.com/threads3/threads3/sandbox"
 )
 
 func readToken(path string) string {

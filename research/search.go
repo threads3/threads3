@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/threads3/framework/tools/web"
+	"github.com/threads3/threads3/tools/web"
 )
 
 // Hit is one search result (shared with the web_search tool).

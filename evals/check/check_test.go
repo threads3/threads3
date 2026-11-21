@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/evals/check"
+	"github.com/threads3/threads3/evals/check"
 )
 
 func TestEvaluate(t *testing.T) {

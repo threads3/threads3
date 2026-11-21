@@ -3,13 +3,13 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/internal/trustpin"
+	"github.com/threads3/threads3/internal/trustpin"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
-	"github.com/threads3/framework/internal/configdir"
+	"github.com/threads3/threads3/internal/configdir"
 )
 
 // ConfigDir resolves the threads3 config directory:

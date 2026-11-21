@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // A moderated exchange is a finished run of the task that never calls a

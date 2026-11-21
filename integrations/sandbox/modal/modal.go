@@ -18,7 +18,7 @@ import (
 
 	modalsdk "github.com/modal-labs/modal-client/go"
 
-	"github.com/threads3/framework/integrations/sandbox/remotebox"
+	"github.com/threads3/threads3/integrations/sandbox/remotebox"
 )
 
 // Environment selects Modal sandboxes ("modal:net" with network).

@@ -14,7 +14,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // Saver stores checkpoints in one SQLite database.

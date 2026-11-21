@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/threads3/framework/integrations/sandbox/remotebox/remoteboxtest"
+	"github.com/threads3/threads3/integrations/sandbox/remotebox/remoteboxtest"
 )
 
 // TestLiveContract runs the remotebox contract on Modal (needs

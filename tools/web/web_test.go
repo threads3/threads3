@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/netguard"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/netguard"
+	"github.com/threads3/threads3/tool"
 )
 
 func callTool(t *testing.T, tl tool.Tool, input string) tool.Result {

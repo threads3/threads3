@@ -4,9 +4,9 @@ import (
 	"context"
 	"strings"
 
-	"github.com/threads3/framework/internal/tokens"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/internal/tokens"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // chainCall is one model call over a definition's candidate chain: the

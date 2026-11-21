@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/instructions"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/instructions"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // Submit creates a task run. Requests deduplicate on RequestID via

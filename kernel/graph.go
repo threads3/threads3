@@ -22,8 +22,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/kvstore"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/kvstore"
 )
 
 // START and END are the virtual entry and exit nodes.

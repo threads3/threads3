@@ -5,17 +5,27 @@ package provider
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 
-	"github.com/threads3/framework/integrations/model/anthropic"
-	"github.com/threads3/framework/integrations/model/gemini"
-	"github.com/threads3/framework/integrations/model/openai"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/model/anthropic"
+	"github.com/threads3/threads3/integrations/model/gemini"
+	"github.com/threads3/threads3/integrations/model/openai"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+)
+
+var (
+	// ErrNoProvider reports that no provider was specified and no provider
+	// API key environment variable was set.
+	ErrNoProvider = errors.New("provider not configured")
+	// ErrMissingAPIKey reports that the selected provider requires an API
+	// key environment variable that is not set.
+	ErrMissingAPIKey = errors.New("missing API key")
 )
 
 // Spec is the resolved provider/model endpoint selection.
@@ -100,7 +110,7 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 	case getenv("GEMINI_API_KEY") != "" || getenv("GOOGLE_API_KEY") != "":
 		provider = "gemini"
 	default:
-		return spec, schema.Errorf(schema.CodeInvalidInput,
+		return spec, schema.Wrap(ErrNoProvider, schema.CodeInvalidInput,
 			"no provider: set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY, or use --provider")
 	}
 
@@ -120,7 +130,7 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 		spec.ProviderName = "anthropic"
 		spec.APIKey = getenv("ANTHROPIC_API_KEY")
 		if spec.APIKey == "" {
-			return spec, schema.Errorf(schema.CodeInvalidInput, "ANTHROPIC_API_KEY not set")
+			return spec, schema.Wrap(ErrMissingAPIKey, schema.CodeInvalidInput, "ANTHROPIC_API_KEY not set")
 		}
 	case "openai":
 		spec.Kind = "openai"
@@ -134,7 +144,7 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 			spec.APIKey = getenv("GOOGLE_API_KEY")
 		}
 		if spec.APIKey == "" {
-			return spec, schema.Errorf(schema.CodeInvalidInput, "GEMINI_API_KEY not set")
+			return spec, schema.Wrap(ErrMissingAPIKey, schema.CodeInvalidInput, "GEMINI_API_KEY not set")
 		}
 	case "ollama":
 		spec.Kind = "openai"
@@ -156,11 +166,11 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 			spec.APIKey = getenv("OPENAI_API_KEY")
 		}
 		if spec.APIKey == "" {
-			return spec, schema.Errorf(schema.CodeInvalidInput,
+			return spec, schema.Wrap(ErrMissingAPIKey, schema.CodeInvalidInput,
 				"OPENROUTER_API_KEY not set")
 		}
 		spec.Headers = map[string]string{
-			"HTTP-Referer": "https://github.com/threads3/framework",
+			"HTTP-Referer": "https://github.com/threads3/threads3",
 			"X-Title":      "threads3",
 		}
 	default: // OpenAI-compatible service, e.g. --provider together
@@ -180,7 +190,7 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 		spec.BaseURL = getenv(env + "_BASE_URL")
 	}
 	if spec.Kind == "openai" && spec.APIKey == "" {
-		return spec, schema.Errorf(schema.CodeInvalidInput, "OPENAI_API_KEY not set")
+		return spec, schema.Wrap(ErrMissingAPIKey, schema.CodeInvalidInput, "OPENAI_API_KEY not set")
 	}
 
 	spec.Model = modelName
@@ -255,7 +265,7 @@ func resolvePreset(getenv func(string) string, spec *Spec, p compatPreset) error
 		spec.BaseURL = cmp.Or(spec.BaseURL, getenv("OPENAI_BASE_URL"))
 	}
 	if spec.APIKey == "" {
-		return schema.Errorf(schema.CodeInvalidInput, "%s not set", p.keys[0])
+		return schema.Wrap(ErrMissingAPIKey, schema.CodeInvalidInput, "%s not set", p.keys[0])
 	}
 	spec.BaseURL = cmp.Or(spec.BaseURL, p.baseURL)
 	spec.MaxContext = p.context

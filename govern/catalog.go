@@ -5,10 +5,10 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/middleware"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/middleware"
+	"github.com/threads3/threads3/tool"
 )
 
 // CatalogEntry describes one built-in middleware of Config for UIs and

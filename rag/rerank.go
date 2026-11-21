@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/internal/clip"
+	"github.com/threads3/threads3/internal/clip"
 )
 
 // Reranker scores documents against a query with a rerank model (0–1,

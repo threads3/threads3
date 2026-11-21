@@ -10,11 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // Background memory consolidation (design 22 F6, Deep Agents "sleep time

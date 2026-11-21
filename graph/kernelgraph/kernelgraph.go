@@ -30,10 +30,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/tool"
 )
 
 // Executor runs the node kinds that need an engine (model, tool, agent).

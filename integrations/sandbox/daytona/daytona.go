@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/integrations/sandbox/remotebox"
+	"github.com/threads3/threads3/integrations/sandbox/remotebox"
 )
 
 // Environment selects Daytona sandboxes ("daytona:net" with network).

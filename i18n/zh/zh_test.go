@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/govern"
-	"github.com/threads3/framework/hooks"
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/i18n/zh"
+	"github.com/threads3/threads3/govern"
+	"github.com/threads3/threads3/hooks"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/i18n/zh"
 )
 
 var verb = regexp.MustCompile(`%[-+# 0-9.]*[a-zA-Z%]`)

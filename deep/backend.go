@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/backend"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/kvstore"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/kvstore"
 )
 
 // The backend protocol lives in package backend (host-independent); deep

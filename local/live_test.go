@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/anthropic"
-	"github.com/threads3/framework/integrations/model/openai"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/integrations/model/anthropic"
+	"github.com/threads3/threads3/integrations/model/openai"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/store"
 )
 
 // TestLiveReadFile asks whichever provider is configured a question that
@@ -33,7 +33,7 @@ func TestLiveReadFile(t *testing.T) {
 			APIKey: k, BaseURL: "https://openrouter.ai/api/v1",
 			Model: liveModel, ProviderName: "openrouter", API: "chat",
 			Headers: map[string]string{
-				"HTTP-Referer": "https://github.com/threads3/framework",
+				"HTTP-Referer": "https://github.com/threads3/threads3",
 				"X-Title":      "threads3",
 			},
 		})

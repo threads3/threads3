@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/agentkit/prebuilt"
+	"github.com/threads3/threads3/agentkit/prebuilt"
 )
 
 func TestRateLimiterSpacesRequests(t *testing.T) {

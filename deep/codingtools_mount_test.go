@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/tools/coding"
 )
 
 func TestMountedBackend(t *testing.T) {

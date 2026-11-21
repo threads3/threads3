@@ -1,0 +1,21 @@
+# golangci-lint configuration for the standalone framework repository
+# (kept in sync with ../.golangci.yml).
+linters:
+  disable-all: true
+  enable:
+    - bodyclose
+    - durationcheck
+    - mirror
+    - rowserrcheck
+    - sqlclosecheck
+    - unparam
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  exclude-rules:
+    # test helpers and contract suites take parameters for readability;
+    # synthetic/helper *http.Response values in tests are exempt from bodyclose.
+    - path: (_test\.go|/storetest/|/evals/)
+      linters: [unparam]
+    - path: _test\.go
+      linters: [bodyclose]

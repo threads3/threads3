@@ -11,12 +11,12 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/threads3/framework/integrations/sandbox/daytona"
-	"github.com/threads3/framework/integrations/sandbox/docker"
-	"github.com/threads3/framework/integrations/sandbox/e2b"
-	"github.com/threads3/framework/integrations/sandbox/remotebox"
-	"github.com/threads3/framework/integrations/sandbox/runloop"
-	"github.com/threads3/framework/remote"
+	"github.com/threads3/threads3/integrations/sandbox/daytona"
+	"github.com/threads3/threads3/integrations/sandbox/docker"
+	"github.com/threads3/threads3/integrations/sandbox/e2b"
+	"github.com/threads3/threads3/integrations/sandbox/remotebox"
+	"github.com/threads3/threads3/integrations/sandbox/runloop"
+	"github.com/threads3/threads3/remote"
 )
 
 // Options tune every executor.

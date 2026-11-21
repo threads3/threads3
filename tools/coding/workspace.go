@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/backend"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/tool"
 )
 
 // Workspace is the engine's file space as a backend.Backend for the

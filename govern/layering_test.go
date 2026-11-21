@@ -15,7 +15,7 @@ func TestFrameworkDoesNotImportGovern(t *testing.T) {
 		t.Fatalf("go list: %v\n%s", err, out)
 	}
 	for _, p := range strings.Fields(string(out)) {
-		if p == "github.com/threads3/framework/govern" {
+		if p == "github.com/threads3/threads3/govern" {
 			t.Fatal("runtime or middleware imports govern")
 		}
 	}
@@ -25,7 +25,7 @@ func TestFrameworkDoesNotImportGovern(t *testing.T) {
 		t.Fatalf("go list middleware: %v\n%s", err, mwOut)
 	}
 	for _, p := range strings.Fields(string(mwOut)) {
-		if p == "github.com/threads3/framework/runtime" {
+		if p == "github.com/threads3/threads3/runtime" {
 			t.Fatal("middleware config package must not import runtime")
 		}
 	}

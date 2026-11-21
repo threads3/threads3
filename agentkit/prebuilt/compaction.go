@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/tokens"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/tokens"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // The compaction core shared by Summarization (request-only folds) and the

@@ -21,7 +21,7 @@ func TestScaffoldBuildsAndPassesItsTests(t *testing.T) {
 		}
 	}
 	mod, _ := os.ReadFile(filepath.Join(dir, "go.mod"))
-	if !strings.Contains(string(mod), "module example.com/myagent") || !strings.Contains(string(mod), "replace github.com/threads3/framework =>") {
+	if !strings.Contains(string(mod), "module example.com/myagent") || !strings.Contains(string(mod), "replace github.com/threads3/threads3 =>") {
 		t.Fatalf("go.mod:\n%s", mod)
 	}
 	if err := scaffold([]string{dir}, devnull); err == nil {

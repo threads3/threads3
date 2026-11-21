@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/model"
 )
 
 func TestSaveGetPrune(t *testing.T) {
@@ -37,4 +37,23 @@ func TestSaveGetPrune(t *testing.T) {
 	if _, err := s.Get("run_abc", sum.ID); err == nil {
 		t.Fatal("pruned record still readable")
 	}
+}
+
+func TestStartPrunerStops(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir, 24*time.Hour)
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	sum, err := s.Save("run_abc", "p/m", []model.Attempt{{Request: "q", Response: "a", Status: 200}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(48 * time.Hour)
+	stop := s.StartPruner(5 * time.Millisecond)
+	if _, err := s.Get("run_abc", sum.ID); err == nil {
+		stop()
+		t.Fatal("StartPruner did not prune immediately")
+	}
+	stop()
+	stop() // idempotent
 }

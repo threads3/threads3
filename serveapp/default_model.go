@@ -3,11 +3,11 @@ package serveapp
 import (
 	"context"
 	"fmt"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/presets"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/presets"
+	"github.com/threads3/threads3/schema"
 )
 
 // resolveDefault builds the server's default model from the resolved

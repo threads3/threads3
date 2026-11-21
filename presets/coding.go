@@ -7,10 +7,10 @@ package presets
 import (
 	"os"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/sandbox"
 )
 
 // CodingDefinition is the default coding agent (registered on the server

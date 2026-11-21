@@ -8,15 +8,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/graph/kernelgraph"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/graph/kernelgraph"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/integrations/store/sqlite"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/tool"
 )
 
 // The compiled kernel workflow and the engine's graph executor reach the

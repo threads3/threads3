@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // BenchmarkLongThread: one Invoke of n tool-call turns on the in-memory

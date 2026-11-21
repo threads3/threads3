@@ -7,16 +7,16 @@ import (
 	"path"
 	"slices"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/integrations/model/provider"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/skills"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/integrations/model/provider"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/skills"
+	"github.com/threads3/threads3/tool"
 )
 
 // Host is where an assembled definition runs: the strategies a library

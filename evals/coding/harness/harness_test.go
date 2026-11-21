@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
 )
 
 func loadTask(t *testing.T, id string) Task {

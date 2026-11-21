@@ -11,10 +11,9 @@ import (
 	"io"
 	"os"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/model/fake"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -25,9 +24,9 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer os.RemoveAll(dir)
 
 	m := demo.Model(live,
-		fake.Step{Message: demo.Call("c1", "todo_write", `{"todos":[{"content":"draft the haiku","status":"in_progress"}]}`)},
-		fake.Step{Message: demo.Call("c2", "write_file", `{"file_path":"/haiku.md","content":"goroutines hum\nchannels carry the spring rain\nthe scheduler naps"}`)},
-		fake.Step{Message: demo.Text("我写好了一首关于 Go 的俳句，保存在 /haiku.md。")})
+		fake.Call("todo_write", map[string]any{"todos": []map[string]string{{"content": "draft the haiku", "status": "in_progress"}}}),
+		fake.Call("write_file", map[string]any{"file_path": "/haiku.md", "content": "goroutines hum\nchannels carry the spring rain\nthe scheduler naps"}),
+		fake.Reply("我写好了一首关于 Go 的俳句，保存在 /haiku.md。"))
 
 	a, err := deep.New(m,
 		deep.WithSystemPrompt("You are a helpful assistant. Save what you write to a file."),
@@ -38,14 +37,14 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer a.Close()
 
 	// Stream with a range-over-func iterator.
-	for ev, err := range a.Stream(ctx, "quickstart", agentkit.Prompt("写一首关于 Go 的俳句并保存")) {
+	for ev, err := range a.StreamChat(ctx, "quickstart", "写一首关于 Go 的俳句并保存") {
 		if err != nil {
 			return err
 		}
-		switch {
-		case ev.Kind == agentkit.EventMessage && ev.Message.Role == "user":
-			fmt.Fprintf(out, "· %s 完成\n", ev.Message.Content[0].ToolName)
-		case ev.Kind == agentkit.EventText:
+		switch ev.Kind {
+		case deep.EventToolResult:
+			fmt.Fprintf(out, "· %s 完成\n", ev.Tool.Name)
+		case deep.EventText:
 			fmt.Fprint(out, ev.Text)
 		}
 	}

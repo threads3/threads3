@@ -3,11 +3,11 @@ package govern
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"sort"
 	"sync"
 
-	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/threads3/agentkit"
 )
 
 // CustomEntry registers a user-defined Go middleware factory so it can

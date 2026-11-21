@@ -6,13 +6,13 @@ package runtime
 import (
 	"context"
 	"encoding/json"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // forkPrefix returns the source run's messages a fork copies: the active

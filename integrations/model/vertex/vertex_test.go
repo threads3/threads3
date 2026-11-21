@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/integrations/cloudauth"
-	"github.com/threads3/framework/integrations/model/vertex"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/cloudauth"
+	"github.com/threads3/threads3/integrations/model/vertex"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 const claudeSSE = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude\",\"role\":\"assistant\",\"usage\":{\"input_tokens\":2,\"output_tokens\":1}}}\n\n" +

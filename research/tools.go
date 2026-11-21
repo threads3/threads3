@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/threads3/framework/internal/htmltext"
+	"github.com/threads3/threads3/internal/htmltext"
 	"io"
 	"net/http"
 	"os"
@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // Config configures the research tools.

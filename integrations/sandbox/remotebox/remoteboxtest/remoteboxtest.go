@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/sandbox/remotebox"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/sandbox/remotebox"
+	"github.com/threads3/threads3/tool"
 )
 
 // Run checks d's instances. workdir is a writable directory inside its

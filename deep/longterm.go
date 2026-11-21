@@ -5,9 +5,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/tool"
 )
 
 // Memory scopes (Deep Agents' scoped memory).

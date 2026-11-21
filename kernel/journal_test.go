@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // Journaled sub-steps run once: after the node pauses and is resumed, the

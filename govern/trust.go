@@ -4,7 +4,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/threads3/framework/internal/trustpin"
+	"github.com/threads3/threads3/internal/trustpin"
 )
 
 const trustFile = "trusted-middleware.json"

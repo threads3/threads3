@@ -5,7 +5,7 @@ package flock
 import (
 	"testing"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 func TestSecondAcquireFails(t *testing.T) {

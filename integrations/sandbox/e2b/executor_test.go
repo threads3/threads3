@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // fakeE2B serves the platform API and envd for tests: commands are

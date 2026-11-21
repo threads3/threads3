@@ -9,9 +9,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/schema"
 )
 
 // ——— Moderation ———

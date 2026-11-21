@@ -4,7 +4,7 @@ import (
 	"path"
 	"strings"
 
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/model"
 )
 
 // ModelProfile adapts requests to a model (design 21 T6, compare Deep Agents

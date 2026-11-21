@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/schema"
 )
 
 // RemoveAll, as a message ID in an update of Messages, drops every

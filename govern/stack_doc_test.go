@@ -3,15 +3,15 @@ package govern_test
 import (
 	"context"
 	"fmt"
-	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/threads3/agentkit"
 	"os"
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/govern"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
+	"github.com/threads3/threads3/govern"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
 )
 
 // allBuiltins enables every built-in of Config.

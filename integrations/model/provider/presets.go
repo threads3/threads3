@@ -1,9 +1,9 @@
 package provider
 
 import (
-	"github.com/threads3/framework/integrations/model/azure"
-	"github.com/threads3/framework/integrations/model/bedrock"
-	"github.com/threads3/framework/integrations/model/vertex"
+	"github.com/threads3/threads3/integrations/model/azure"
+	"github.com/threads3/threads3/integrations/model/bedrock"
+	"github.com/threads3/threads3/integrations/model/vertex"
 )
 
 // compatPreset is an OpenAI-compatible vendor with its own endpoint, key

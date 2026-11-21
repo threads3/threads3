@@ -12,14 +12,14 @@ import (
 	"sync"
 	"testing/fstest"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/skills"
-	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/skills"
+	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/tools/coding"
 )
 
 // Built-in middleware names (pass a middleware with the same Name to

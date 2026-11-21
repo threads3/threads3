@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/threads3/framework/kernel"
+	"github.com/threads3/threads3/kernel"
 )
 
 // A typed struct state: `reduce` tags pick how parallel writes merge.

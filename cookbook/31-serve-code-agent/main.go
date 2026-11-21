@@ -5,24 +5,23 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/client"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/serve"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/client"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/serve"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -31,14 +30,16 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(ws)
-	weather := tool.Func(tool.Spec{Name: "weather", Version: "1", Effect: tool.EffectReadOnly, Description: "Current weather of a city",
-		InputSchema: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`)},
-		func(_ context.Context, c tool.Call) (tool.Result, error) {
-			return tool.TextResult("Oslo: 4°C, light rain", false), nil
+	type weatherIn struct {
+		City string `json:"city" desc:"City name"`
+	}
+	weather := tool.ReadOnly("weather", "Current weather of a city",
+		func(_ context.Context, in weatherIn) (string, error) {
+			return in.City + ": 4°C, light rain", nil
 		})
 	m := demo.Model(live,
-		fake.Step{Message: demo.Call("w1", "weather", `{"city":"Oslo"}`)},
-		fake.Step{Message: demo.Text("It is 4°C with light rain in Oslo.")})
+		fake.Call("weather", weatherIn{City: "Oslo"}),
+		fake.Reply("It is 4°C with light rain in Oslo."))
 
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -47,8 +48,12 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	go func() {
 		errCh <- serve.Run(ctx, "127.0.0.1:0", serve.Config{
 			Workspace: ws, Model: m, Token: "t",
-			Agents: map[string]deep.EngineAgent{"forecaster": {Options: []deep.Option{deep.WithTools(weather),
-				deep.WithSystemPrompt("Answer weather questions with the weather tool.")}}},
+			Agents: map[string]deep.EngineAgent{
+				"forecaster": serve.Agent(
+					deep.WithTools(weather),
+					deep.WithSystemPrompt("Answer weather questions with the weather tool."),
+				),
+			},
 			Policy: policy.Config{Mode: policy.ModeFullAuto},
 			Local: func(c *local.Config) {
 				c.NoMCP, c.NoHooks, c.NoSkills, c.NoMemory, c.NoInstructions = true, true, true, true, true

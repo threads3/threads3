@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/model"
 )
 
 // TokenSource returns a bearer token.

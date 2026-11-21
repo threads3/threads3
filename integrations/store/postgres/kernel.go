@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/internal/kernelsql"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/internal/kernelsql"
+	"github.com/threads3/threads3/store"
 )
 
 // kernelTx implements store.KernelTx (tables: internal/kernelsql.DDL).

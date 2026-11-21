@@ -7,13 +7,13 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/threads3/framework/acp"
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/presets"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/threads3/acp"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/presets"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/sandbox"
 )
 
 // acpCmd serves the coding agent over the Agent Client Protocol on stdio

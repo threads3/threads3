@@ -14,14 +14,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/backend"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/tokens"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/tokens"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/tools/coding"
 )
 
 // File tool names (Deep Agents' harness tools).

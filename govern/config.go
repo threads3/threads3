@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"net/url"
 	"path"
 	"regexp"
@@ -12,11 +12,11 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/govern/remote"
-	"github.com/threads3/framework/middleware"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/govern/remote"
+	"github.com/threads3/threads3/middleware"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
 )
 
 // Config is the declarative (JSON) form of an agent's built-in

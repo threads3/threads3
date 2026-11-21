@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/store"
 )
 
 // Multi-instance execution (design 20 F1). Runs are claimed with the

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // Mode is the baseline approval posture.

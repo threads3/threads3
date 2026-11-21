@@ -16,11 +16,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/jsrt"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/jsrt"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/tool"
 )
 
 // MaxOut caps the console output, the result and each bridged call's text.
@@ -110,7 +110,7 @@ func bridged(ctx context.Context, tools map[string]tool.Spec, name string, input
 		return "", fmt.Errorf("%s is not callable from this interpreter", name)
 	}
 	if err := tool.Validate(spec, input); err != nil {
-		return "", fmt.Errorf("invalid arguments for %s: %v", name, err)
+		return "", fmt.Errorf("invalid arguments for %s: %w", name, err)
 	}
 	res, err := agentkit.CallTool(ctx, name, input)
 	switch {

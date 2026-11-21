@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // RetryAfterKey is the Details key carrying a provider-supplied

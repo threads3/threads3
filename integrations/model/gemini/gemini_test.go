@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 func server(t *testing.T, chunks []string, got *map[string]any, path, key *string) *httptest.Server {

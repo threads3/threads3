@@ -7,7 +7,7 @@ package middleware
 import (
 	"time"
 
-	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/threads3/agentkit"
 )
 
 // CompactTool is modeled on Deep Agents' SummarizationToolMiddleware: a

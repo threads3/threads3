@@ -1,0 +1,24 @@
+name: Feature request
+description: Propose a new capability, integration, or API improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to build and where does the current API fall short?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed API or design
+      description: Sketch how callers would use this feature (and which layer it belongs in: kernel, agentkit, deep, tool, model, integrations).
+    validations:
+      required: true
+  - type: checkboxes
+    id: deps
+    attributes:
+      label: Dependencies
+      options:
+        - label: This can be implemented with the Go standard library (or as an isolated submodule if a vendor SDK is required).

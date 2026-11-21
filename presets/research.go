@@ -1,9 +1,9 @@
 package presets
 
 import (
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/research"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/research"
 )
 
 // ResearchPrompt is the general deep-research agent's instruction. It is

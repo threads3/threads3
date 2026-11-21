@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/threads3/sandbox"
 )
 
 // LineReader is an optional Backend capability: a window of a file's

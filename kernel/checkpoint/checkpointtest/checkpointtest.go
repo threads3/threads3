@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // Run checks s against the Saver contract.
