@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/graph/kernelgraph"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/graph/kernelgraph"
 )
 
 func ExampleCompile() {

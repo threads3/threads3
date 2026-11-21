@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 )
 
 // Query rewrite (coreference resolution + expansion before searching): the

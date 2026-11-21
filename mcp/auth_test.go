@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/internal/mcptest"
+	"github.com/threads3/threads3/internal/mcptest"
 )
 
 // oauthServer is an MCP server behind bearer auth plus its authorization

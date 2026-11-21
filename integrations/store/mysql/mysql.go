@@ -27,10 +27,10 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
-	"github.com/threads3/framework/internal/kernelsql"
-	"github.com/threads3/framework/internal/sqlstore"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/internal/kernelsql"
+	"github.com/threads3/threads3/internal/sqlstore"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // SchemaVersion is the current store schema version.

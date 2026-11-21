@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-const mod = "github.com/threads3/framework/"
+const mod = "github.com/threads3/threads3/"
 
 // composition layers and the packages allowed to import them
 var (
@@ -29,19 +29,83 @@ func under(pkg string, roots []string) bool {
 	return false
 }
 
-func TestCoreDoesNotImportCompositionLayers(t *testing.T) {
+func moduleImports(t *testing.T) map[string][]string {
+	t.Helper()
 	out, err := exec.Command("go", "list", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", mod+"...").Output()
 	if err != nil {
 		t.Skip("go list unavailable:", err)
 	}
+	res := map[string][]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 0 || under(fields[0], allowed) {
+		if len(fields) == 0 {
 			continue
 		}
-		for _, imp := range fields[1:] {
+		res[fields[0]] = fields[1:]
+	}
+	return res
+}
+
+func TestCoreDoesNotImportCompositionLayers(t *testing.T) {
+	for pkg, imports := range moduleImports(t) {
+		if under(pkg, allowed) {
+			continue
+		}
+		for _, imp := range imports {
 			if strings.HasPrefix(imp, mod) && under(imp, layers) {
-				t.Errorf("%s imports %s: core packages must not depend on composition layers", strings.TrimPrefix(fields[0], mod), strings.TrimPrefix(imp, mod))
+				t.Errorf("%s imports %s: core packages must not depend on composition layers", strings.TrimPrefix(pkg, mod), strings.TrimPrefix(imp, mod))
+			}
+		}
+	}
+}
+
+func TestCoreLayerBoundaries(t *testing.T) {
+	rules := []struct {
+		from   []string
+		forbid []string
+		why    string
+	}{
+		{
+			from:   []string{"schema"},
+			forbid: []string{"model", "tool", "kernel", "agentkit", "deep", "graph", "runtime", "middleware", "govern", "server", "local", "store"},
+			why:    "schema is the dependency-free foundation",
+		},
+		{
+			from:   []string{"model"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "runtime", "middleware", "govern", "server", "local"},
+			why:    "model must stay below tool and execution layers",
+		},
+		{
+			from:   []string{"kernel"},
+			forbid: []string{"agentkit", "deep", "graph", "runtime", "middleware", "govern", "server", "local"},
+			why:    "kernel is layer 1 and must not depend on higher layers",
+		},
+		{
+			from:   []string{"agentkit"},
+			forbid: []string{"deep", "graph", "runtime", "middleware", "govern", "server", "local"},
+			why:    "agentkit is layer 2 and must not depend on layer 3 or engine layers",
+		},
+		{
+			from:   []string{"deep"},
+			forbid: []string{"graph", "runtime", "middleware", "govern", "server", "local"},
+			why:    "deep is layer 3 and must not depend on engine/host layers",
+		},
+		{
+			from:   []string{"graph"},
+			forbid: []string{"deep", "runtime", "middleware", "govern", "server", "local"},
+			why:    "graph must not import runtime or host layers",
+		},
+	}
+	pkgs := moduleImports(t)
+	for pkg, imports := range pkgs {
+		for _, r := range rules {
+			if !under(pkg, r.from) {
+				continue
+			}
+			for _, imp := range imports {
+				if strings.HasPrefix(imp, mod) && under(imp, r.forbid) {
+					t.Errorf("%s imports %s (%s)", strings.TrimPrefix(pkg, mod), strings.TrimPrefix(imp, mod), r.why)
+				}
 			}
 		}
 	}

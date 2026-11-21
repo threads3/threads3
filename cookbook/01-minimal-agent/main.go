@@ -6,37 +6,51 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"path/filepath"
+	"io"
+	"os"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
 )
 
-func main() {
-	live := flag.Bool("live", false, "use a real provider (needs API key env)")
-	flag.Parse()
-	ws, _ := filepath.Abs(".")
-	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Coding: true,
-		Model: demo.Model(*live, fake.Step{Message: demo.Text("你好！我是 fake model（加 -live 和 API key 可用真实模型）")})})
+func run(ctx context.Context, live bool, out io.Writer) error {
+	ws, err := os.MkdirTemp("", "t301-")
 	if err != nil {
-		panic(err)
+		return err
+	}
+	defer os.RemoveAll(ws)
+
+	cli, err := local.Open(ctx, local.Config{
+		Workspace: ws, Coding: true, NoMCP: true, NoHooks: true,
+		Model: demo.Model(live, fake.Reply("你好！我是 fake model（加 -live 和 API key 可用真实模型）"))})
+	if err != nil {
+		return err
 	}
 	defer cli.Close()
 
 	def := agent.Definition{
 		Name: "demo", Instructions: "You are a helpful assistant. Be brief.",
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	ref, err := cli.Start(context.Background(), def, "简单打个招呼", "")
+	ref, err := cli.Start(ctx, def, "简单打个招呼", "")
 	if err != nil {
-		panic(err)
+		return err
 	}
-	v, err := cli.WaitTerminal(context.Background(), ref.RunID)
+	v, err := cli.WaitTerminal(ctx, ref.RunID)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	fmt.Printf("[%s] %s\n", v.Record.Status, v.Record.Result)
+	fmt.Fprintf(out, "[%s] %s\n", v.Record.Status, v.Record.Result)
+	return nil
+}
+
+func main() {
+	live := flag.Bool("live", false, "use a real provider (needs API key env)")
+	flag.Parse()
+	if err := run(context.Background(), *live, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

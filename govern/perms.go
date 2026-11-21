@@ -1,6 +1,6 @@
 package govern
 
-import "github.com/threads3/framework/agentkit"
+import "github.com/threads3/threads3/agentkit"
 
 // Permission presets for the usual trust tiers of a middleware config's
 // source (pass one to agentkit.Restrict or BuildEnv.Permissions). The engine

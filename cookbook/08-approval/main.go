@@ -8,19 +8,19 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/local"
-
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 var writeNote = tool.Func(tool.Spec{
@@ -44,17 +44,21 @@ var writeNote = tool.Func(tool.Spec{
 	return tool.TextResult("wrote "+a.Path, false), nil
 })
 
-func main() {
-	live := flag.Bool("live", false, "use a real provider (needs API key env)")
-	flag.Parse()
-	ws, _ := filepath.Abs(".")
-	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: demo.Model(*live,
-			fake.Step{Message: demo.Call("w1", "write_note", `{"name":"note.txt","text":"备忘内容"}`)},
-			fake.Step{Message: demo.Text("已写入 note.txt")}),
+func run(ctx context.Context, live bool, in io.Reader, out io.Writer) error {
+	ws, err := os.MkdirTemp("", "t308-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(ws)
+
+	cli, err := local.Open(ctx, local.Config{
+		Workspace: ws, NoMCP: true, NoHooks: true,
+		Model: demo.Model(live,
+			fake.CallID("w1", "write_note", map[string]string{"path": "note.txt", "text": "备忘内容"}),
+			fake.Reply("已写入 note.txt")),
 		Tools: []tool.Tool{writeNote}})
 	if err != nil {
-		panic(err)
+		return err
 	}
 	defer cli.Close()
 
@@ -63,32 +67,42 @@ func main() {
 		Name: "demo", Instructions: "Write notes when asked.",
 		Tools:  []string{"write_note"},
 		Policy: policy.Config{Mode: policy.ModeSuggest}}
-	ref, err := cli.Start(context.Background(), def, "写一下 note.txt", "")
+	ref, err := cli.Start(ctx, def, "写一下 note.txt", "")
 	if err != nil {
-		panic(err)
+		return err
 	}
 
-	v, err := cli.Wait(context.Background(), ref.RunID)
+	v, err := cli.Wait(ctx, ref.RunID)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	if v.Record.Status != store.RunWaiting || len(v.Pending) == 0 {
-		fmt.Println("no approval needed:", v.Record.Status)
-		return
+		fmt.Fprintln(out, "no approval needed:", v.Record.Status)
+		return nil
 	}
-	r := bufio.NewReader(os.Stdin)
+	r := bufio.NewReader(in)
 	for _, ap := range v.Pending {
-		fmt.Printf("Approve %s? [y/N] ", ap.CallID)
+		fmt.Fprintf(out, "Approve %s? [y/N] ", ap.CallID)
 		line, _ := r.ReadString('\n')
 		ok := strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
-		if err := cli.Decide(context.Background(), runtime.Decision{
+		if err := cli.Decide(ctx, runtime.Decision{
 			CallID: ap.CallID, Approve: ok, Actor: "cookbook"}); err != nil {
-			fmt.Println("decide:", err)
+			fmt.Fprintln(out, "decide:", err)
 		}
 	}
-	v, err = cli.WaitTerminal(context.Background(), ref.RunID)
+	v, err = cli.WaitTerminal(ctx, ref.RunID)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	fmt.Printf("[%s] %s\n", v.Record.Status, v.Record.Result)
+	fmt.Fprintf(out, "[%s] %s\n", v.Record.Status, v.Record.Result)
+	return nil
+}
+
+func main() {
+	live := flag.Bool("live", false, "use a real provider (needs API key env)")
+	flag.Parse()
+	if err := run(context.Background(), *live, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

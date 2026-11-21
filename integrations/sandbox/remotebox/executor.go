@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
+	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/tools/coding"
 )
 
 // Tools are the coding tools that run inside a sandbox.

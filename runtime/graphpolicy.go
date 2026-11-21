@@ -6,9 +6,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // EventGraphNodeRetry records a retried node attempt (design 22 F1):

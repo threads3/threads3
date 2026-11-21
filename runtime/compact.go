@@ -7,13 +7,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/internal/tokens"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/tokens"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 const (

@@ -14,11 +14,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // maxRunProcs bounds concurrently running background processes per run.

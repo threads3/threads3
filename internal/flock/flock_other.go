@@ -2,7 +2,7 @@
 
 package flock
 
-import "github.com/threads3/framework/schema"
+import "github.com/threads3/threads3/schema"
 
 // Lock holds an acquired file lock.
 type Lock struct{}

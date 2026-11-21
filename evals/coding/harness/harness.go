@@ -18,14 +18,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/presets"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/presets"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // Task is one eval task loaded from <dir>/task.json.

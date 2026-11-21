@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // go test -tags live ./integrations/sandbox/e2b/ -run Live -v   (needs E2B_API_KEY; creates and kills one sandbox)

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
 )
 
 func envWith(m map[string]string) func(string) string {
@@ -249,5 +249,16 @@ func TestCloudProviders(t *testing.T) {
 	}
 	if _, err := Resolve(envWith(nil), "azure", "d", "", ""); err == nil {
 		t.Fatal("azure without endpoint")
+	}
+}
+
+func TestSentinelErrors(t *testing.T) {
+	if _, err := Resolve(envWith(nil), "", "", "", ""); !errors.Is(err, ErrNoProvider) {
+		t.Fatalf("empty env: want ErrNoProvider, got %v", err)
+	}
+	for _, p := range []string{"anthropic", "openai", "gemini", "openrouter", "deepseek"} {
+		if _, err := Resolve(envWith(nil), p, "", "", ""); !errors.Is(err, ErrMissingAPIKey) {
+			t.Fatalf("provider %s: want ErrMissingAPIKey, got %v", p, err)
+		}
 	}
 }

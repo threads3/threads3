@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/version"
+	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/version"
 )
 
 // ClientName is the implementation name reported in clientInfo.

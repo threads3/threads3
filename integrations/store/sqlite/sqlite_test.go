@@ -4,9 +4,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/store/storetest"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/store/storetest"
 )
 
 func tempStore(t *testing.T) store.Store {

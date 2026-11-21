@@ -1,18 +1,17 @@
 package runtime
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/integrations/store/sqlite"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestToolStateKV(t *testing.T) {
@@ -51,7 +50,7 @@ func TestToolStateKV(t *testing.T) {
 	}
 
 	oversize := json.RawMessage(`"` + strings.Repeat("x", maxToolStateValue) + `"`)
-	if err := checkInterpState(oversize); err == nil || !bytes.Contains([]byte(err.Error()), []byte("64 KiB")) {
+	if err := checkInterpState(oversize); err == nil || !strings.Contains(err.Error(), "64 KiB") {
 		t.Fatalf("expected 64 KiB error, got %v", err)
 	}
 }

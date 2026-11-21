@@ -6,13 +6,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 func runText(t *testing.T, e *runtime.Engine, runID string) string {

@@ -1,6 +1,6 @@
 # threads3 — agent notes
 
-Module: `github.com/threads3/framework`, Go 1.25.
+Module: `github.com/threads3/threads3`, Go 1.25.
 
 ## Layout
 

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/rag"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/rag"
+	"github.com/threads3/threads3/tool"
 )
 
 func write(t *testing.T, dir, name, body string) string {

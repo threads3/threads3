@@ -1,8 +1,8 @@
 package presets
 
 import (
-	"github.com/threads3/framework/integrations/model/provider"
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/integrations/model/provider"
+	"github.com/threads3/threads3/model"
 )
 
 // ProviderSpec is the resolved provider/model endpoint selection (see

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // hiddenWS is a workspace with a state dir (.threads3) holding a secret and a skills dir.

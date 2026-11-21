@@ -9,8 +9,8 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
-	"github.com/threads3/framework/integrations/store/mysql"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/integrations/store/mysql"
+	"github.com/threads3/threads3/store"
 )
 
 // mysqlTestStore opens a MySQL store in a fresh database (THREADS3_MYSQL_DSN

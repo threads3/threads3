@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/memory"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/memory"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // historySearchName is the episodic-memory tool (design 22 F6): keyword

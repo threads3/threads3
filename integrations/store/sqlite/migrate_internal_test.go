@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/kernel/kvstore/storekv"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kernel/kvstore/storekv"
+	"github.com/threads3/threads3/schema"
 )
 
 // TestRefuseNewerSchema ensures a newer-than-supported DB is rejected.

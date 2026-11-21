@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/deep"
+	"github.com/threads3/threads3/deep"
 )
 
 // DefaultURL is the hosted Stagehand API.

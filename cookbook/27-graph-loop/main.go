@@ -10,18 +10,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/store"
 )
 
 func findingsFunc(tag string, delay time.Duration) graph.Func {
@@ -59,57 +59,70 @@ func buildGraphs() map[string]graph.Graph {
 	}
 }
 
-func main() {
-	ws := filepath.Join(os.TempDir(), "t3-cookbook-27")
-	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: demo.Model(false), Engine: runtime.Config{Graphs: buildGraphs(), Funcs: map[string]graph.Func{
-			"scan-a": findingsFunc("A", 200*time.Millisecond),
-			"scan-b": findingsFunc("B", 400*time.Millisecond),
+func run(ctx context.Context, in io.Reader, out io.Writer, delayA, delayB time.Duration) error {
+	ws, err := os.MkdirTemp("", "t327-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(ws)
+
+	cli, err := local.Open(ctx, local.Config{
+		Workspace: ws, NoMCP: true, NoHooks: true,
+		Model: demo.Model(false), Engine: runtime.Config{Graphs: buildGraphs(), Funcs: map[string]graph.Func{
+			"scan-a": findingsFunc("A", delayA),
+			"scan-b": findingsFunc("B", delayB),
 		}},
 	})
 	if err != nil {
-		panic(err)
+		return err
 	}
 	defer cli.Close()
 
 	def := agent.Definition{
 		Name: "loop", Instructions: "workflow", Graph: "loop",
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	ref, err := cli.Start(context.Background(), def, "collect findings", "")
+	ref, err := cli.Start(ctx, def, "collect findings", "")
 	if err != nil {
-		panic(err)
+		return err
 	}
 
 	// Wait for the interrupt to park the run.
 	for {
-		got, err := cli.Wait(context.Background(), ref.RunID)
+		got, err := cli.Wait(ctx, ref.RunID)
 		if err != nil {
-			panic(err)
+			return err
 		}
 		if got.Record.Status == store.RunWaiting &&
 			got.Record.WaitReason == store.WaitInput {
 			if got.Graph != nil {
-				fmt.Printf("findings: %s\n", got.Graph.State["findings"])
+				fmt.Fprintf(out, "findings: %s\n", got.Graph.State["findings"])
 			}
 			break
 		}
 		if store.TerminalRun(got.Record.Status) {
-			fmt.Printf("[%s] %s\n", got.Record.Status, got.Record.Result)
-			return
+			fmt.Fprintf(out, "[%s] %s\n", got.Record.Status, got.Record.Result)
+			return nil
 		}
 	}
-	fmt.Print("confirm? type your answer: ")
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	fmt.Fprint(out, "confirm? type your answer: ")
+	line, _ := bufio.NewReader(in).ReadString('\n')
 	line = strings.TrimSpace(line)
 	answer, _ := json.Marshal(line)
 
-	if err := cli.ProvideInput(context.Background(), ref.RunID, "confirm",
-		answer); err != nil {
-		panic(err)
+	if err := cli.ProvideInput(ctx, ref.RunID, "confirm", answer); err != nil {
+		return err
 	}
-	got, err := cli.WaitTerminal(context.Background(), ref.RunID)
+	got, err := cli.WaitTerminal(ctx, ref.RunID)
 	if err != nil {
-		panic(err)
+		return err
 	}
-	fmt.Printf("[%s] %s\n", got.Record.Status, got.Record.Result)
+	fmt.Fprintf(out, "[%s] %s\n", got.Record.Status, got.Record.Result)
+	return nil
+}
+
+func main() {
+	if err := run(context.Background(), os.Stdin, os.Stdout, 200*time.Millisecond, 400*time.Millisecond); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

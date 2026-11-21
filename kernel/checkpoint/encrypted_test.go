@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/checkpoint/checkpointtest"
-	"github.com/threads3/framework/kernel/checkpoint/sqlite"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint/checkpointtest"
+	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
 )
 
 func TestEncryptedSaverContract(t *testing.T) {

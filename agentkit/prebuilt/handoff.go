@@ -6,11 +6,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/tool"
 )
 
 // The handoff contract — one for every way an agent passes the

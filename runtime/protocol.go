@@ -3,7 +3,7 @@ package runtime
 import (
 	"fmt"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // validateProtocol checks a message list is provider-valid: roles

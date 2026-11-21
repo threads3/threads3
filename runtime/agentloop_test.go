@@ -10,17 +10,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // A tool-calling run ends the same way, and its messages

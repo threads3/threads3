@@ -4,8 +4,8 @@ import (
 	"context"
 	"slices"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/tools/coding"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/tools/coding"
 )
 
 // UIState is what a frontend shows next to a deep agent's conversation

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/threads3/agentkit"
 )
 
 func TestCheckNames(t *testing.T) {

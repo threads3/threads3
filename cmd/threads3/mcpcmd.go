@@ -11,8 +11,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/threads3/framework/internal/configdir"
-	"github.com/threads3/framework/mcp"
+	"github.com/threads3/threads3/internal/configdir"
+	"github.com/threads3/threads3/mcp"
 )
 
 func mcpLs(workspace string) {

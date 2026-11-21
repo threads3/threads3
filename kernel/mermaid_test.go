@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
+	"github.com/threads3/threads3/kernel"
 )
 
 func TestMermaid(t *testing.T) {

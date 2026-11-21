@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/graph/kernelgraph"
-	"github.com/threads3/framework/kernel/checkpoint/sqlite"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/graph/kernelgraph"
+	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/tool"
 )
 
 var ctx = context.Background()

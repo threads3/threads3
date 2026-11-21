@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/store"
 )
 
 var _ store.Liveness = (*Store)(nil)

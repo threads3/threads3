@@ -8,10 +8,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/threads3/framework/integrations/cloudauth"
-	"github.com/threads3/framework/integrations/model/azure"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/cloudauth"
+	"github.com/threads3/threads3/integrations/model/azure"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 const responsesSSE = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hi\"}\n\n" +

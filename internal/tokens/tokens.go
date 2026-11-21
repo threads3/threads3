@@ -6,7 +6,7 @@ package tokens
 import (
 	"encoding/json"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // Text estimates the token count of a UTF-8 string.

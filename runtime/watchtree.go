@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // watchTreeGrace bounds how long WatchTree follows descendants after the

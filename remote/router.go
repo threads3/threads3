@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/tool"
 )
 
 // Route sends the environments whose name is Prefix or starts with

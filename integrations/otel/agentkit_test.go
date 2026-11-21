@@ -8,11 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // Library mode: a run is a trace with an invoke_agent root, chat and

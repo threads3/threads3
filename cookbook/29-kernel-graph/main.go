@@ -12,7 +12,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/threads3/framework/kernel"
+	"github.com/threads3/threads3/kernel"
 )
 
 type State struct {

@@ -1,6 +1,6 @@
 package runtime
 
-import "github.com/threads3/framework/agent"
+import "github.com/threads3/threads3/agent"
 
 // BindDefinition applies Config.BindDefinition to def for principal (def
 // unchanged without one): hosts that act on a definition before

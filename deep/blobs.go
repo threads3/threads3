@@ -8,10 +8,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/backend"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // blobRefPrefix marks a media block whose bytes live in the file backend

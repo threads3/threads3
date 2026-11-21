@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/integrations/model/openai"
-	"github.com/threads3/framework/kernel"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/integrations/model/openai"
+	"github.com/threads3/threads3/kernel"
 )
 
 // The log keeps the request after the middleware (here a dynamic prompt),

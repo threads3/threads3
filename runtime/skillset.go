@@ -7,9 +7,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/skills"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/skills"
+	"github.com/threads3/threads3/tool"
 )
 
 // SetSkills swaps the engine's skill catalog (a host reloading skills

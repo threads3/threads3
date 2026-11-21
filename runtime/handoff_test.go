@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/store"
 )
 
 // Design 22 F4: a handoff ends the run and the target agent answers on

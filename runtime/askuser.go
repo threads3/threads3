@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // ask_user (Deep Agents' interrupt inside a tool call): the agent asks the

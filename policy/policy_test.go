@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 func spec(effect tool.Effect) tool.Spec {

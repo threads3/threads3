@@ -18,13 +18,13 @@ answer, _ := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ## Install
 
 ```sh
-go get github.com/threads3/framework@latest     # Go 1.25+
+go get github.com/threads3/threads3@latest     # Go 1.25+ (required by pgx/v5 & modernc.org/sqlite)
 ```
 
 Or scaffold a project with a tested example agent:
 
 ```sh
-go install github.com/threads3/framework/cmd/threads3@latest
+go install github.com/threads3/threads3/cmd/threads3@latest
 threads3 new myagent && cd myagent && go mod tidy
 export ANTHROPIC_API_KEY=...       # or OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY
 go run . "What time is it in Tokyo?"
@@ -56,14 +56,27 @@ a, err := deep.Open("openai:gpt-5",
 )
 defer a.Close()
 
-res, _ := a.Invoke(ctx, "release-42", agentkit.Prompt("Ship v1.4"))
+res, _ := a.Chat(ctx, "release-42", "Ship v1.4")
 if res.Interrupted() { // deploy waits for a human (sub-agents' requests included)
-	res, _ = a.Invoke(ctx, "release-42", agentkit.ApproveAll(res))
+	res, _ = a.Approve(ctx, "release-42", res)
 }
 fmt.Println(res.Text(), res.Usage().OutputTokens)
 ```
 
-Passing a middleware whose name matches a built-in replaces that built-in in place, the same rule as in Deep Agents. File backends: `StateBackend` (default, checkpointed with the thread), `FilesystemBackend(dir)` (confined to `dir`), `SharedBackend`, and `CompositeBackend(def, map[prefix]Backend)`.
+Passing a middleware whose name matches a built-in replaces that built-in in place, the same rule as in Deep Agents. `deep` re-exports the common `agentkit` event kinds, multimodal input helpers (`deep.PromptWith`, `deep.ImageFile`, `deep.PDFFile`, `deep.ImageURL`), and approval helpers (`deep.EventText`, `deep.EventToolStart`, `deep.EventToolResult`, `deep.ApproveAll`, `deep.Output[T]`) so most applications only need to import `deep`. File backends: `StateBackend` (default, checkpointed with the thread), `FilesystemBackend(dir)` (confined to `dir`), `SharedBackend`, and `CompositeBackend(def, map[prefix]Backend)`.
+
+### Writing tools
+
+Define typed tools in a few lines with `tool.ReadOnly`, `tool.Write`, `tool.External` (or `tool.New[In, Out]`): the JSON Schema is derived from struct tags (`json`, `desc`, `enum`), `tool.UserError` reports recoverable errors back to the model, and `tool.CallFrom(ctx)` exposes call metadata when needed:
+
+```go
+type WeatherIn struct {
+	City string `json:"city" desc:"City name"`
+}
+weather := tool.ReadOnly("weather", "Current weather", func(ctx context.Context, in WeatherIn) (string, error) {
+	return "sunny in " + in.City, nil
+})
+```
 
 ## Layer 2 — `agentkit`: agents and middleware
 
@@ -82,9 +95,12 @@ a, _ := agentkit.New(m,
 		}),
 	))
 
-for ev, err := range a.Stream(ctx, "t1", agentkit.Prompt("Weather in Oslo?")) {
-	if ev.Kind == agentkit.EventText {
+for ev, err := range a.StreamChat(ctx, "t1", "Weather in Oslo?") {
+	switch ev.Kind {
+	case agentkit.EventText:
 		fmt.Print(ev.Text) // sub-agent tokens arrive too, tagged with ev.Path
+	case agentkit.EventToolResult:
+		fmt.Printf("\n[%s done in %s]\n", ev.Tool.Name, ev.Tool.Duration)
 	}
 }
 results := a.Batch(ctx, inputs, 4) // concurrent, in input order
@@ -110,7 +126,7 @@ Prebuilt middleware lives in `agentkit/prebuilt`, named after LangChain's built-
 | LLMToolSelector, tool search | `prebuilt.LLMToolSelector`, `prebuilt.ToolSearch` |
 | PII, Rubric, LLMToolEmulator | `prebuilt.PII`, `prebuilt.Rubric`, `prebuilt.ToolEmulator` |
 | HumanInTheLoop, prompt caching | `agentkit.HumanInTheLoop`, `prebuilt.PromptCaching` |
-| — | `prebuilt.ReplyRedact`, `prebuilt.ReplyCheck`, `prebuilt.KeywordReply`, `prebuilt.RunNotify`, `prebuilt.UnsupportedContent` |
+| — | `prebuilt.Logging`, `prebuilt.ReplyRedact`, `prebuilt.ReplyCheck`, `prebuilt.KeywordReply`, `prebuilt.RunNotify`, `prebuilt.UnsupportedContent` |
 
 Untrusted middleware (a tenant's, a third party's) runs under `agentkit.Restrict(perms, mw)`: without the permission, ending the run, editing the reply, routing the model, answering a tool call and similar effects are undone and noted. `agentkit/mwtest` checks that a middleware behaves the same when a thread is recovered or resumed. A declarative `govern.Config` builds the same catalog with `cfg.BuildAgentkit(env)`.
 
@@ -153,7 +169,7 @@ The kernel also provides:
 - **Concurrency.** Tasks in a step run in parallel up to `WithMaxConcurrency`; the first failure cancels its siblings; `RetryPolicy` sets per-node retries.
 - **Side-effect safety.** `BeginEffect` marks a side effect that must never run twice. `OnCommit[store.Tx]` commits a node's domain writes in the same transaction as its outcome (with `storesaver`).
 - **Durability modes.** `WithDurability(kernel.DurabilitySync)` (default: every outcome stored as it ends), `DurabilityAsync` (stored in the background while the next step runs) or `DurabilityExit` (stored once, when the invocation ends); also per invocation via `Config.Durability`. Steps with `OnCommit` hooks always commit at once.
-- **Debugger.** `kernel/inspect.Handler(agent.Graph(), inspect.Options{})` serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, pending approvals (approve / reject / resume), replay from any checkpoint and forks. `threads3 inspect serve` opens a local `deep.db` read-only; `cookbook/30-inspector -serve` is a runnable demo.
+- **Debugger.** `a.InspectHandler()` (or `a.ServeInspector(ctx, ":7433")`, wrapping `kernel/inspect.Handler`) serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, Model I/O (automatically wired when built with `WithModelLog`), pending approvals (approve / reject / resume), replay from any checkpoint and forks. `threads3 inspect serve` opens a local `deep.db` read-only; `cookbook/30-inspector -serve` is a runnable demo.
 - **Savers.** `checkpoint.NewMemory()`, `checkpoint/sqlite`, and `checkpoint/storesaver` (SQLite, PostgreSQL or MySQL through the framework store).
 - **One invocation per thread, across processes.** With `storesaver`, a thread holds a lease in the store, so several servers sharing one database never run the same thread at once; a holder that loses its lease cannot write. `WithMultitask` picks what a second invocation does: wait (`MultitaskEnqueue`, default) or fail with `ErrThreadBusy` (`MultitaskReject`). In LangGraph these "double texting" strategies come with the deployment server; here they are part of the library (`agentkit.WithMultitask`, `deep.WithMultitask`).
 
@@ -223,13 +239,25 @@ m, err := provider.Open("anthropic:claude-sonnet-4-5") // "openai:gpt-5", "gemin
 | `OPENAI_BASE_URL` | OpenAI-compatible endpoints |
 | `THREADS3_PROVIDER`, `THREADS3_MODEL` | Defaults when the spec is `""` |
 
-To test agents without a network, use `integrations/model/fake`, a scripted model. All examples and the generated project use it.
+To test agents offline without a network or API keys, use `integrations/model/fake` (`fake.Script`, `fake.Call`, `fake.Reply`) together with `agentkit/agenttest` (`agenttest.AssertToolCalled`, `agenttest.AssertText`, `agenttest.AssertInterrupted`, `agenttest.CountTool`):
+
+```go
+m := fake.Script(
+	fake.Call("weather", map[string]any{"city": "Oslo"}),
+	fake.Reply("It is sunny in Oslo."),
+)
+res, _ := a.Chat(ctx, "", "Weather in Oslo?")
+agenttest.AssertToolCalled(t, res, "weather", map[string]any{"city": "Oslo"})
+agenttest.AssertText(t, res, "Oslo")
+```
 
 ## Beyond the library
 
 The same module also ships an engine runtime and server for production deployments: multi-tenant scopes, approvals with expiry, sandboxed exec (Seatbelt/bwrap), remote execution (sandboxes on E2B, Docker/Podman, Daytona, Runloop and Modal — `integrations/sandbox` — and devices), MCP, A2A, ACP, triggers, OpenTelemetry, and PostgreSQL multi-instance. See [`docs/reference.zh-CN.md`](docs/reference.zh-CN.md) (Chinese reference) and the runnable [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, …).
 
-To put a deep agent you built in Go behind that server, register it by name: `serve.Run(ctx, addr, serve.Config{Agents: map[string]deep.EngineAgent{"helper": {Options: opts}}, Token: …}, nil)` — its runs then get the engine's durability, approvals and events over HTTP (and A2A with `Config.A2A`); `deep.EngineDefinition` / `local.Config.DeepAgents` do the same in a custom server (`cookbook/31-serve-code-agent`).
+To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without the engine, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`).
+
+To put a deep agent you built in Go behind the full engine server, register it by name: `serve.Run(ctx, addr, serve.Config{ModelSpec: "anthropic:claude-sonnet-4-5", Agents: map[string]deep.EngineAgent{"helper": serve.Agent(opts...)}, Token: …}, nil)` — its runs then get the engine's durability, approvals and events over HTTP (and A2A with `Config.A2A`); `deep.EngineDefinition` / `local.Config.DeepAgents` do the same in a custom server (`cookbook/31-serve-code-agent`, see [`cookbook/README.md`](cookbook/README.md) for the full index).
 
 ## Stability
 
@@ -241,7 +269,7 @@ To put a deep agent you built in Go behind that server, register it by name: `se
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
 | `runtime`, `server`, `govern`, `middleware`, `store` | Engine/host APIs used by the threads3 platform and app; changes follow their needs |
 
-Run `go test ./...` from this directory; storage backends also have `scripts/pgtest.sh` and `scripts/mysqltest.sh`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks every change passes.
+Run `go test ./...` from this directory; storage backends also have `scripts/pgtest.sh` and `scripts/mysqltest.sh`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks every change passes, [SECURITY.md](SECURITY.md) for security reporting and invariants, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## License
 

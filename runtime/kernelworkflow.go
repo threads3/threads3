@@ -4,16 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/graph"
-	"github.com/threads3/framework/graph/kernelgraph"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/graph"
+	"github.com/threads3/threads3/graph/kernelgraph"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // Workflow runs on the kernel: a graph run is a compiled kernelgraph workflow

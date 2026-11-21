@@ -8,10 +8,10 @@ import (
 	"os"
 	"sync/atomic"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/presets"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/presets"
+	"github.com/threads3/threads3/schema"
 )
 
 // Model returns a scripted fake model unless live is set — then it resolves

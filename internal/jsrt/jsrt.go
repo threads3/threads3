@@ -21,7 +21,7 @@ import (
 
 	"github.com/fastschema/qjs"
 
-	"github.com/threads3/framework/internal/clip"
+	"github.com/threads3/threads3/internal/clip"
 )
 
 // Config is one evaluation's limits and host bindings.
@@ -245,7 +245,7 @@ func Run(ctx context.Context, cfg Config, code string) (res Result, err error) {
 		panic("limit") // the module is gone: no Free calls (recovered above)
 	}
 	if err != nil {
-		return res, fmt.Errorf("error: %v", err)
+		return res, fmt.Errorf("error: %w", err)
 	}
 	defer val.Free()
 	if !val.IsUndefined() {
@@ -255,7 +255,7 @@ func Run(ctx context.Context, cfg Config, code string) (res Result, err error) {
 	}
 	sv, err := jc.Eval("state.js", qjs.Code(`JSON.stringify(globalThis.state === undefined ? null : globalThis.state)`))
 	if err != nil {
-		return res, fmt.Errorf("state not saved: %v", err)
+		return res, fmt.Errorf("state not saved: %w", err)
 	}
 	res.State = json.RawMessage(sv.String())
 	sv.Free()

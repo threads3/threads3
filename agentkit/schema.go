@@ -1,7 +1,7 @@
 package agentkit
 
 import (
-	"github.com/threads3/framework/kernel"
+	"github.com/threads3/threads3/kernel"
 )
 
 // StateSchema is a typed custom state for an agent (Deep Agents' custom

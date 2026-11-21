@@ -15,7 +15,7 @@ import (
 
 	lpdf "github.com/ledongthuc/pdf"
 
-	"github.com/threads3/framework/rag"
+	"github.com/threads3/threads3/rag"
 )
 
 // ErrNoText reports a PDF without extractable text (a scan, or fonts

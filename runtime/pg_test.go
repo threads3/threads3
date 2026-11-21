@@ -15,12 +15,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/integrations/store/postgres"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/integrations/store/postgres"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // pgTestStore opens a Postgres store in a dedicated schema created for

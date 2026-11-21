@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/threads3/framework/rag"
+	"github.com/threads3/threads3/rag"
 )
 
 func TestRetrievalAtoms(t *testing.T) {

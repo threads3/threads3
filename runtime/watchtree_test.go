@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
 )
 
 // Design 22 F5: WatchTree forwards a sub-agent's events with its path.

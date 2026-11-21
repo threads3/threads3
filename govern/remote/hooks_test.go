@@ -4,8 +4,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/govern/remote"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/govern/remote"
 )
 
 // Only the declared hooks are reported, mapped onto agentkit's.

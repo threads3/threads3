@@ -14,11 +14,11 @@ import (
 	"io"
 	"time"
 
-	"github.com/threads3/framework/internal/apierr"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/sse"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/internal/apierr"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/sse"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // metaReasoning is the ProviderMeta key carrying the raw Responses

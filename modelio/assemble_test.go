@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/model"
 )
 
 func decode(t *testing.T, b json.RawMessage) map[string]any {

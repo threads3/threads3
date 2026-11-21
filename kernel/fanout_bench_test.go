@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
+	"github.com/threads3/threads3/kernel"
 )
 
 // Fan-out: one superstep runs N parallel tasks (LangGraph Send). The

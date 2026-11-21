@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint/sqlite"
-	"github.com/threads3/framework/kernel/kvstore"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
+	"github.com/threads3/threads3/kernel/kvstore"
 )
 
 var (

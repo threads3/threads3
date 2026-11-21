@@ -11,15 +11,15 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/client"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/server"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/client"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/server"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {

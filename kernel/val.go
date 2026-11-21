@@ -6,7 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // val is one channel value: immutable JSON. A value an append grew from

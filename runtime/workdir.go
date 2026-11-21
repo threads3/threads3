@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/schema"
 )
 
 // checkWorkdir validates a definition's Workdir: empty selects the engine

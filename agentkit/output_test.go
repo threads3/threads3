@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/threads3/agentkit"
 )
 
 func TestJSONAnswer(t *testing.T) {

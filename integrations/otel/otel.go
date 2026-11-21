@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // Exporter turns engine events into OTLP spans and posts them to an

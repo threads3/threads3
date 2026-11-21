@@ -3,7 +3,7 @@ package deep
 import (
 	"iter"
 
-	"github.com/threads3/framework/agentkit"
+	"github.com/threads3/threads3/agentkit"
 )
 
 // TaskEvent is a stream event attributed to the sub-agent task that

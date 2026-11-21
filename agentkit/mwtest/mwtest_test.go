@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/agentkit/mwtest"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agentkit/mwtest"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestBuiltinsPass(t *testing.T) {

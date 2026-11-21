@@ -2,7 +2,7 @@
 // messages: i18n.SetDefault(zh.Catalog).
 package zh
 
-import "github.com/threads3/framework/i18n"
+import "github.com/threads3/threads3/i18n"
 
 // Catalog maps the framework's English formats to Chinese.
 var Catalog = i18n.Catalog{

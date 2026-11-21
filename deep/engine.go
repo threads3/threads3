@@ -9,12 +9,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // ExtDeep is the legacy definition extension marking a deep agent

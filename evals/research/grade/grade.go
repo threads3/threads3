@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/threads3/framework/research"
+	"github.com/threads3/threads3/research"
 )
 
 // Expect is a task's expectation block.

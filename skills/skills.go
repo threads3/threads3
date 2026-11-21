@@ -18,7 +18,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/threads3/framework/internal/frontmatter"
+	"github.com/threads3/threads3/internal/frontmatter"
 )
 
 // Skill is one catalog entry.

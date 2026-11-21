@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/threads3/sandbox"
 )
 
 // FileInfo describes one entry of a backend listing.

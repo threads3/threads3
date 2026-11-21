@@ -2,11 +2,11 @@ package runtime
 
 import (
 	"context"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"io"
 
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // offloadMin: image/document bytes from this size on are kept in the blob

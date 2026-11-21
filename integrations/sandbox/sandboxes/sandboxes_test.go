@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/remote"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/remote"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestRoutes(t *testing.T) {

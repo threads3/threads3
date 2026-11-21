@@ -4,10 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/tool"
 )
 
 // A tool-calling run stores the same conversation under every durability
@@ -21,7 +22,7 @@ func TestAgentDurabilityModes(t *testing.T) {
 	for _, d := range []kernel.Durability{kernel.DurabilitySync, kernel.DurabilityAsync, kernel.DurabilityExit} {
 		t.Run(string(d), func(t *testing.T) {
 			sv := checkpoint.NewMemory()
-			a, err := agentkit.New(scripted(callTool("weather", `{"city":"Oslo"}`), reply("It is sunny in Oslo.")),
+			a, err := agentkit.New(fake.Script(fake.Call("weather", weatherIn{City: "Oslo"}), fake.Reply("It is sunny in Oslo.")),
 				agentkit.WithTools(weather), agentkit.WithCheckpointer(sv), agentkit.WithDurability(d))
 			if err != nil {
 				t.Fatal(err)
@@ -33,7 +34,7 @@ func TestAgentDurabilityModes(t *testing.T) {
 			if len(res.Messages) != 4 {
 				t.Fatalf("messages: %d", len(res.Messages))
 			}
-			reader, _ := agentkit.New(scripted(), agentkit.WithCheckpointer(sv))
+			reader, _ := agentkit.New(fake.Script(), agentkit.WithCheckpointer(sv))
 			st, err := reader.State(ctx, "t")
 			if err != nil {
 				t.Fatal(err)

@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/backend"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/backend"
 )
 
 // Sandbox is one isolated execution environment (Deep Agents' sandbox

@@ -7,10 +7,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/schema"
 )
 
 // SteerQueue holds input sent to a running thread (the engine's steer):

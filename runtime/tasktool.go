@@ -8,15 +8,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/agentkit/prebuilt"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
 )
 
 // subagentInstructions is the system prompt of js_eval's derived

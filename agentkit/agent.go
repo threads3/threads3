@@ -26,14 +26,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/internal/id"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/kvstore"
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // StructuredResponse holds the validated structured answer (WithOutput).
@@ -618,6 +618,7 @@ type delta struct {
 	Kind    string          `json:"kind"`
 	Text    string          `json:"text,omitempty"`
 	Message *schema.Message `json:"message,omitempty"`
+	Tool    *ToolEvent      `json:"tool,omitempty"`
 	// tool_call_delta only
 	Index      int    `json:"index,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
@@ -626,6 +627,8 @@ type delta struct {
 
 const (
 	kindMessage       = "message"
+	kindToolStart     = "tool_start"
+	kindToolResult    = "tool_result"
 	kindSubagentStart = "subagent_start"
 	kindSubagentEnd   = "subagent_end"
 )
@@ -709,6 +712,8 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 		err = json.Unmarshal(raw, &res)
 		return res, err
 	}
+	start := time.Now()
+	kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: kindToolStart, Tool: &ToolEvent{ID: u.ID, Name: u.Name, Input: u.Input}})
 	res, err := handler(ctx, call)
 	if err != nil {
 		if kernel.IsInterrupt(err) || ctx.Err() != nil {
@@ -716,6 +721,9 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 		}
 		res = tool.TextResult("error: "+err.Error(), true)
 	}
+	kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: kindToolResult, Tool: &ToolEvent{
+		ID: u.ID, Name: u.Name, Input: u.Input, Output: toolResultText(res), IsError: res.IsError, Duration: time.Since(start),
+	}})
 	msg := schema.Message{ID: id.New("msg"), Role: schema.RoleUser, CreatedAt: time.Now().UTC(), Content: []schema.Block{{
 		Type: schema.BlockToolResult, ToolCallID: u.ID, ToolName: u.Name, IsError: res.IsError, Content: res.Content}}}
 	cmd := kernel.Update(append([]kernel.Write{Messages.Set([]schema.Message{msg})}, tc.writes...)...)
@@ -767,7 +775,7 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		ctx, cancel = context.WithTimeout(ctx, spec.Timeout)
 		defer cancel()
 	}
-	return c.Tool.Execute(ctx, call)
+	return c.Tool.Execute(tool.WithCall(ctx, call), call)
 }
 
 // guarded tools must not run twice after a crash: exec and external
@@ -848,6 +856,11 @@ func (r *Result) Interrupted() bool { return len(r.Interrupts) > 0 }
 // ErrNoOutput reports a run that ended without a structured answer.
 var ErrNoOutput = errors.New("agentkit: the agent gave no structured answer")
 
+// ErrInterrupted reports a convenience call (Run, StreamText) that paused
+// waiting for a human interrupt or approval. Use Invoke / Chat / Stream to
+// inspect and resume interrupts.
+var ErrInterrupted = errors.New("agentkit: run paused for approval")
+
 // Output decodes the structured answer (WithOutput / WithResponseSchema).
 func Output[T any](r *Result) (T, error) {
 	var out T
@@ -888,7 +901,7 @@ func (a *Agent) Run(ctx context.Context, prompt string, opts ...InvokeOption) (s
 		return "", err
 	}
 	if res.Interrupted() {
-		return "", fmt.Errorf("agentkit: run paused for approval on thread %s", res.Thread)
+		return "", fmt.Errorf("%w on thread %s", ErrInterrupted, res.Thread)
 	}
 	return res.Text(), nil
 }
@@ -913,6 +926,12 @@ const (
 	// least, so join fragments by ToolCall.Index). Provisional: the tool_use
 	// block of the finished EventMessage is authoritative.
 	EventToolCallDelta EventKind = "tool_call_delta"
+	// EventToolStart fires right before a tool executes (Tool carries ID,
+	// Name and Input).
+	EventToolStart EventKind = "tool_start"
+	// EventToolResult fires right after a tool finishes (Tool carries ID,
+	// Name, Input, Output, IsError and Duration).
+	EventToolResult EventKind = "tool_result"
 	// EventMessage carries a finished assistant reply or a tool result.
 	EventMessage EventKind = "message"
 	// EventInterrupt carries the pauses waiting for a human.
@@ -942,6 +961,29 @@ type Event struct {
 	Custom     json.RawMessage
 	// ToolCall: EventToolCallDelta only.
 	ToolCall *ToolCallDelta
+	// Tool: EventToolStart and EventToolResult only.
+	Tool *ToolEvent
+}
+
+// ToolEvent describes a tool execution lifecycle event (EventToolStart /
+// EventToolResult).
+type ToolEvent struct {
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Input    json.RawMessage `json:"input,omitempty"`
+	Output   string          `json:"output,omitempty"`
+	IsError  bool            `json:"is_error,omitempty"`
+	Duration time.Duration   `json:"duration,omitempty"`
+}
+
+func toolResultText(res tool.Result) string {
+	var parts []string
+	for _, b := range res.Content {
+		if b.Type == schema.BlockText && b.Text != "" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // ToolCallDelta names the tool call an EventToolCallDelta belongs to: the
@@ -989,12 +1031,16 @@ func (a *Agent) convert(ev kernel.Event) []Event {
 		if json.Unmarshal(ev.Value, &d) != nil || d.Agent == "" {
 			return []Event{{Kind: EventCustom, Agent: a.cfg.name, Node: ev.Node, Custom: ev.Value}}
 		}
-		out := Event{Kind: EventText, Agent: d.Agent, Path: d.Path, Tasks: d.Tasks, Node: ev.Node, Text: d.Text, Message: d.Message}
+		out := Event{Kind: EventText, Agent: d.Agent, Path: d.Path, Tasks: d.Tasks, Node: ev.Node, Text: d.Text, Message: d.Message, Tool: d.Tool}
 		switch d.Kind {
 		case model.EventThinkingDelta:
 			out.Kind = EventThinking
 		case model.EventToolCallDelta:
 			out.Kind, out.ToolCall = EventToolCallDelta, &ToolCallDelta{Index: d.Index, ID: d.ToolCallID, Name: d.ToolName}
+		case kindToolStart:
+			out.Kind = EventToolStart
+		case kindToolResult:
+			out.Kind = EventToolResult
 		case kindMessage:
 			out.Kind = EventMessage
 		case kindSubagentStart:
@@ -1032,7 +1078,7 @@ func Forward(ctx context.Context, child string, ev Event) { ForwardTask(ctx, chi
 
 // ForwardTask is Forward naming the task (Event.Tasks) the child runs.
 func ForwardTask(ctx context.Context, child, task string, ev Event) {
-	d := delta{Agent: ev.Agent, Path: append([]string{child}, ev.Path...), Tasks: append([]string{task}, ev.Tasks...), Text: ev.Text, Message: ev.Message}
+	d := delta{Agent: ev.Agent, Path: append([]string{child}, ev.Path...), Tasks: append([]string{task}, ev.Tasks...), Text: ev.Text, Message: ev.Message, Tool: ev.Tool}
 	switch ev.Kind {
 	case EventText:
 		d.Kind = model.EventTextDelta
@@ -1043,6 +1089,10 @@ func ForwardTask(ctx context.Context, child, task string, ev Event) {
 		if tc := ev.ToolCall; tc != nil {
 			d.Index, d.ToolCallID, d.ToolName = tc.Index, tc.ID, tc.Name
 		}
+	case EventToolStart:
+		d.Kind = kindToolStart
+	case EventToolResult:
+		d.Kind = kindToolResult
 	case EventMessage:
 		d.Kind = kindMessage
 	case EventSubagentStart:

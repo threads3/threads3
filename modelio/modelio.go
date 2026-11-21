@@ -13,11 +13,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // Exchange is one model call: the model that served it and every HTTP
@@ -146,5 +147,35 @@ func (s *Store) Prune() {
 		if e.IsDir() && len(e.Name()) == 10 && e.Name() < cut {
 			_ = os.RemoveAll(filepath.Join(s.dir, e.Name()))
 		}
+	}
+}
+
+// StartPruner runs Prune immediately and then every interval (<= 0: 1h)
+// in a background goroutine. Calling the returned stop function is
+// idempotent and waits for the goroutine to exit.
+func (s *Store) StartPruner(interval time.Duration) (stop func()) {
+	if interval <= 0 {
+		interval = time.Hour
+	}
+	s.Prune()
+	done := make(chan struct{})
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+				s.Prune()
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() { close(done) })
+		<-exited
 	}
 }

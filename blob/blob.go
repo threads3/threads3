@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/schema"
 )
 
 // Ref identifies a stored blob.
@@ -41,10 +41,20 @@ func Open(dir string) *FS { return &FS{dir: dir} }
 
 func (f *FS) path(ref Ref) (string, error) {
 	h, ok := strings.CutPrefix(ref, Prefix)
-	if !ok || len(h) != sha256.Size*2 {
+	if !ok || len(h) != sha256.Size*2 || !isHex(h) {
 		return "", schema.Errorf(schema.CodeInvalidInput, "invalid blob ref %q", ref)
 	}
 	return filepath.Join(f.dir, "sha256", h[:2], h), nil
+}
+
+func isHex(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 // Put writes data atomically: temp file, fsync, rename.

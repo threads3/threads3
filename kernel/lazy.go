@@ -4,7 +4,7 @@ import (
 	"context"
 	"sync"
 
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // lazySaver is one invocation's view of a StepCommitter saver: a step

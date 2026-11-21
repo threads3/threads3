@@ -3,8 +3,8 @@ package prebuilt
 import (
 	"context"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/model"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/model"
 )
 
 // ModelSelect picks the model of each call at run time (Deep Agents'

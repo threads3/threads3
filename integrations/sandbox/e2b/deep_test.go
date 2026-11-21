@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/sandbox/remotebox"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/sandbox/remotebox"
 )
 
 func TestDeepProviderFilesAndExec(t *testing.T) {

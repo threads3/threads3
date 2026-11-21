@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/threads3/framework/serveapp"
+	"github.com/threads3/threads3/serveapp"
 )
 
 // validateListenAddr rejects non-loopback addresses unless allowRemote.

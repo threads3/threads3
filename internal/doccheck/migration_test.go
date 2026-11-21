@@ -11,11 +11,12 @@ import (
 	"testing"
 )
 
-// pkgDirs maps the package names the guide uses to their directories
+// pkgDirs maps the package names the docs use to their directories
 // (relative to the framework root).
 var pkgDirs = map[string]string{
 	"agent":       "agent",
 	"agentkit":    "agentkit",
+	"agenthttp":   "agentkit/agenthttp",
 	"prebuilt":    "agentkit/prebuilt",
 	"mwtest":      "agentkit/mwtest",
 	"kernel":      "kernel",
@@ -23,6 +24,7 @@ var pkgDirs = map[string]string{
 	"sqlite":      "kernel/checkpoint/sqlite",
 	"storesaver":  "kernel/checkpoint/storesaver",
 	"kvstore":     "kernel/kvstore",
+	"inspect":     "kernel/inspect",
 	"deep":        "deep",
 	"runtime":     "runtime",
 	"govern":      "govern",
@@ -30,6 +32,14 @@ var pkgDirs = map[string]string{
 	"serve":       "serve",
 	"local":       "local",
 	"kernelgraph": "graph/kernelgraph",
+	"graph":       "graph",
+	"model":       "model",
+	"tool":        "tool",
+	"provider":    "integrations/model/provider",
+	"fake":        "integrations/model/fake",
+	"agenttest":   "agentkit/agenttest",
+	"rag":         "rag",
+	"openai":      "integrations/embedding/openai",
 }
 
 // exported collects a package's exported names: top-level declarations
@@ -157,5 +167,66 @@ func TestReadmeLinksTheMigrationGuide(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "docs/migration.md") {
 		t.Fatal("README.md does not link docs/migration.md")
+	}
+}
+
+// TestReadmeIdentifiersExist checks that every Go identifier mentioned in
+// README.md for known framework packages exists in the source.
+func TestReadmeIdentifiersExist(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := map[string]map[string]bool{}
+	names := func(pkg string) map[string]bool {
+		if _, ok := cache[pkg]; !ok {
+			cache[pkg] = exported(t, pkgDirs[pkg])
+		}
+		return cache[pkg]
+	}
+	for i, ln := range strings.Split(string(b), "\n") {
+		for _, m := range identRe.FindAllStringSubmatch(ln, -1) {
+			pkg := m[1]
+			if _, known := pkgDirs[pkg]; !known {
+				continue
+			}
+			id := m[2]
+			if m[3] != "" {
+				id += "." + m[3]
+			}
+			if !names(pkg)[id] {
+				t.Errorf("README.md:%d: %s.%s does not exist", i+1, pkg, id)
+			}
+		}
+	}
+	if len(cache) < 5 {
+		t.Fatalf("checked only %d packages in README.md", len(cache))
+	}
+}
+
+var backtickPathRe = regexp.MustCompile("`([a-z][a-z0-9_-]*(?:/[a-z][a-z0-9_-]*)+)`")
+
+// TestContributingPathsExist checks that package paths backtick-quoted in
+// CONTRIBUTING.md still exist on disk.
+func TestContributingPathsExist(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "CONTRIBUTING.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for i, ln := range strings.Split(string(b), "\n") {
+		for _, m := range backtickPathRe.FindAllStringSubmatch(ln, -1) {
+			p := m[1]
+			if strings.HasPrefix(p, "scripts/") || strings.Contains(p, "/") {
+				full := filepath.Join("..", "..", filepath.FromSlash(p))
+				if _, err := os.Stat(full); err != nil {
+					t.Errorf("CONTRIBUTING.md:%d: referenced path %q does not exist", i+1, p)
+				}
+				checked++
+			}
+		}
+	}
+	if checked < 3 {
+		t.Fatalf("checked only %d paths in CONTRIBUTING.md", checked)
 	}
 }

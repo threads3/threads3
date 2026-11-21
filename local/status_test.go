@@ -11,13 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/presets"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/presets"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
 )
 
 func TestClientExposesSkillsInstructionsAndMCPStatus(t *testing.T) {

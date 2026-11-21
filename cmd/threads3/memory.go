@@ -11,9 +11,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/threads3/framework/integrations/store/sqlite"
-	"github.com/threads3/framework/internal/configdir"
-	"github.com/threads3/framework/memory"
+	"github.com/threads3/threads3/integrations/store/sqlite"
+	"github.com/threads3/threads3/internal/configdir"
+	"github.com/threads3/threads3/memory"
 )
 
 // memoryStore builds the same Router local.Open wires: project entries

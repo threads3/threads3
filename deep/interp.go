@@ -13,12 +13,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/internal/interp"
-	"github.com/threads3/framework/internal/jsrt"
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/internal/interp"
+	"github.com/threads3/threads3/internal/jsrt"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // InterpreterConfig configures WithInterpreter.

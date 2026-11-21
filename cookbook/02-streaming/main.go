@@ -8,13 +8,13 @@ import (
 	"io"
 	"os"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 var dice = tool.Func(tool.Spec{

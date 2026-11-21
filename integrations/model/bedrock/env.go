@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/threads3/framework/model"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 )
 
 // DefaultModel is used when no model is named.

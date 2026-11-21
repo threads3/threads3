@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/framework/presets"
-	"github.com/threads3/framework/schema"
+	"github.com/threads3/threads3/presets"
+	"github.com/threads3/threads3/schema"
 )
 
 func TestResolveDefaultWithoutKey(t *testing.T) {

@@ -11,10 +11,10 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
-	"github.com/threads3/framework/integrations/store/mysql"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/store/storetest"
+	"github.com/threads3/threads3/integrations/store/mysql"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/store/storetest"
 )
 
 // MySQLStore opens a store in a fresh per-test database when

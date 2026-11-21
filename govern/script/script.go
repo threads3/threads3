@@ -20,10 +20,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/govern/remote"
-	"github.com/threads3/framework/i18n"
-	"github.com/threads3/framework/internal/clip"
-	"github.com/threads3/framework/internal/jsrt"
+	"github.com/threads3/threads3/govern/remote"
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/jsrt"
 )
 
 // Limits of a script.
@@ -83,6 +83,7 @@ func Check(ctx context.Context, source string, o Options) error {
 	if err := sized(source); err != nil {
 		return err
 	}
+	Warm()
 	ctx, cancel := context.WithTimeout(ctx, remote.MaxTimeout)
 	defer cancel()
 	res, err := eval(ctx, o, source+"\n;return typeof handle;", nil)

@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/tool"
 )
 
 type stubExec struct{ name string }

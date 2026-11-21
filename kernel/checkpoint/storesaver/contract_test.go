@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/threads3/framework/kernel/checkpoint"
-	"github.com/threads3/framework/kernel/checkpoint/checkpointtest"
-	"github.com/threads3/framework/kernel/checkpoint/storesaver"
+	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel/checkpoint/checkpointtest"
+	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
 )
 
 func TestContract(t *testing.T) { checkpointtest.Run(t, storesaver.New(openStore(t), "contract")) }

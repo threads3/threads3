@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/internal/mcptest"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/mcp"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/runtime"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/internal/mcptest"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/mcp"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 func TestMain(m *testing.M) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/tool"
 )
 
 // Backend stores files outside the workspace for the file tools (design 21

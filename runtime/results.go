@@ -8,10 +8,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/threads3/framework/blob"
-	"github.com/threads3/framework/store"
-	"github.com/threads3/framework/tool"
-	"github.com/threads3/framework/tools/coding"
+	"github.com/threads3/threads3/blob"
+	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/tools/coding"
 )
 
 // ResultsPrefix is where offloaded tool output appears to the file tools

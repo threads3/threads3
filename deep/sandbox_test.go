@@ -6,10 +6,10 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/threads3/framework/agentkit"
-	"github.com/threads3/framework/deep"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/sandbox"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/sandbox"
 )
 
 // localProvider gives every key its own directory with a local shell.

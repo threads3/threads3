@@ -6,13 +6,13 @@ package commands
 
 import (
 	"fmt"
-	"github.com/threads3/framework/i18n"
+	"github.com/threads3/threads3/i18n"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
-	"github.com/threads3/framework/internal/frontmatter"
+	"github.com/threads3/threads3/internal/frontmatter"
 )
 
 // Command is one named template.

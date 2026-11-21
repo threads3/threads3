@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/framework/internal/mcptest"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/internal/mcptest"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestMain(m *testing.M) {

@@ -15,9 +15,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/framework/sandbox"
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // Device is the executing side: it connects to a threads3 server,

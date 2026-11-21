@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/framework/schema"
-	"github.com/threads3/framework/store"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/store"
 )
 
 // Background sub-agents (task run_in_background) outlive the turn that

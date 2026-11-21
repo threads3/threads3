@@ -6,15 +6,16 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"math/rand/v2"
-	"path/filepath"
+	"os"
 
-	"github.com/threads3/framework/agent"
-	"github.com/threads3/framework/cookbook/internal/demo"
-	"github.com/threads3/framework/integrations/model/fake"
-	"github.com/threads3/framework/local"
-	"github.com/threads3/framework/policy"
-	"github.com/threads3/framework/tool"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/local"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/tool"
 )
 
 // dice is a custom tool: rolls NdS dice.
@@ -44,17 +45,21 @@ var dice = tool.Func(tool.Spec{
 	return tool.TextResult(fmt.Sprintf("rolled %dd%d = %d", a.N, a.S, total), false), nil
 })
 
-func main() {
-	live := flag.Bool("live", false, "use a real provider (needs API key env)")
-	flag.Parse()
-	ws, _ := filepath.Abs(".")
-	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: demo.Model(*live,
-			fake.Step{Message: demo.Call("d1", "dice", `{"n":2,"s":6}`)},
-			fake.Step{Message: demo.Text("骰子已掷，结果见上")}),
+func run(ctx context.Context, live bool, out io.Writer) error {
+	ws, err := os.MkdirTemp("", "t304-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(ws)
+
+	cli, err := local.Open(ctx, local.Config{
+		Workspace: ws, NoMCP: true, NoHooks: true,
+		Model: demo.Model(live,
+			fake.CallID("d1", "dice", map[string]int{"n": 2, "s": 6}),
+			fake.Reply("骰子已掷，结果见上")),
 		Tools: []tool.Tool{dice}})
 	if err != nil {
-		panic(err)
+		return err
 	}
 	defer cli.Close()
 
@@ -62,20 +67,30 @@ func main() {
 		Name: "gamer", Instructions: "Use the dice tool when asked to roll.",
 		Tools:  []string{"dice"},
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	ref, err := cli.Start(context.Background(), def, "帮我掷一下 2d6", "")
+	ref, err := cli.Start(ctx, def, "帮我掷一下 2d6", "")
 	if err != nil {
-		panic(err)
+		return err
 	}
-	v, err := cli.WaitTerminal(context.Background(), ref.RunID)
+	v, err := cli.WaitTerminal(ctx, ref.RunID)
 	if err != nil {
-		panic(err)
+		return err
 	}
 	for _, c := range v.Calls {
-		out := ""
-		if c.Result != nil {
-			out = c.Result.Content[0].Text
+		text := ""
+		if c.Result != nil && len(c.Result.Content) > 0 {
+			text = c.Result.Content[0].Text
 		}
-		fmt.Printf("call %s (%s): %s\n", c.CallID, c.Status, out)
+		fmt.Fprintf(out, "call %s (%s): %s\n", c.CallID, c.Status, text)
 	}
-	fmt.Printf("[%s] %s\n", v.Record.Status, v.Record.Result)
+	fmt.Fprintf(out, "[%s] %s\n", v.Record.Status, v.Record.Result)
+	return nil
+}
+
+func main() {
+	live := flag.Bool("live", false, "use a real provider (needs API key env)")
+	flag.Parse()
+	if err := run(context.Background(), *live, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 }

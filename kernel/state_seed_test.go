@@ -4,8 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"github.com/threads3/framework/kernel"
-	"github.com/threads3/framework/kernel/checkpoint"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // UpdateState with asNode starts a thread that has no checkpoint: the run
