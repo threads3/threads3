@@ -14,16 +14,52 @@ import (
 // Checkpoints are stored as deltas against their parent: unchanged
 // channels by name, list channels that only grew (messages, files, ...)
 // by their new items, the rest in full — so a long thread no longer
-// writes its whole history at every step. Every maxDeltaDepth-th
-// checkpoint is stored in full to bound reconstruction (a cold load reads
-// the chain with one List: coldChain). Resolved checkpoints of recent
-// steps are kept in memory, shared by the process (the next step's base
-// is almost always there); others are rebuilt from the saver.
+// writes its whole history at every step. Chains are segmented to bound
+// reconstruction without rewriting the history: every segmentLen-th
+// checkpoint is an anchor, a delta against the previous anchor (the
+// segment's new items once), and only every maxAnchors-th anchor is
+// stored in full. A chain is at most maxAnchors + segmentLen hops; a
+// cold load reads the segment with one List and the anchors behind it
+// one Get each (coldChain). Resolved checkpoints of recent steps are kept
+// in memory, shared by the process (the next step's base is almost
+// always there); others are rebuilt from the saver.
 const (
-	maxDeltaDepth = 64
+	segmentLen    = 64
+	maxAnchors    = 64
 	fullCacheSize = 256      // entries
 	fullCacheMax  = 64 << 20 // bytes (approximate: shared values count once per entry)
 )
+
+// segment places a resolved checkpoint in the stored chain: hops since
+// its anchor (0: it is an anchor or full) and that anchor.
+type segment struct {
+	hops   int
+	anchor *anchorRef
+}
+
+// anchorRef is an anchor (or full) checkpoint: level = anchors between
+// it and the full checkpoint (= its depth).
+type anchorRef struct {
+	id    string
+	vals  vals
+	level int
+}
+
+func (s segment) depth() int { return s.anchor.level + s.hops }
+
+// fullSegment is the segment of a checkpoint stored in full.
+func fullSegment(id string, vs vals) segment {
+	return segment{anchor: &anchorRef{id: id, vals: vs}}
+}
+
+// next is the segment of a checkpoint following one in s: the next hop,
+// or (anchor) a new anchor after s's.
+func (s segment) next(id string, vs vals, anchor bool) segment {
+	if anchor {
+		return segment{anchor: &anchorRef{id: id, vals: vs, level: s.anchor.level + 1}}
+	}
+	return segment{hops: s.hops + 1, anchor: s.anchor}
+}
 
 // resolved is the process-wide cache of resolved checkpoint values, keyed
 // by thread and checkpoint id (ids are unique and a checkpoint never
@@ -41,7 +77,7 @@ type fullCache struct {
 
 type fullEntry struct {
 	values vals
-	depth  int
+	seg    segment
 	size   int
 }
 
@@ -87,19 +123,22 @@ func (r *Runnable) putCheckpoint(ctx context.Context, cp *frame, base *frame) er
 func (r *Runnable) putCheckpointWith(ctx context.Context, cp *frame, base *frame, ps *pendingStep) error {
 	stored := *cp.Checkpoint
 	stored.Base, stored.Depth, stored.Same, stored.Appended = "", 0, nil, nil
-	if base != nil && base.ID != "" && base.ThreadID == cp.ThreadID {
-		depth := 0
-		if e, ok := resolved.get(base.ThreadID, base.ID); ok {
-			depth = e.depth
-		}
-		if depth+1 < maxDeltaDepth {
+	seg := fullSegment(cp.ID, cp.vals)
+	if base != nil && base.ID != "" && base.ThreadID == cp.ThreadID && base.seg.anchor != nil {
+		b := base.seg
+		switch {
+		case b.hops+1 < segmentLen:
 			stored = encodeDelta(stored, cp.vals, base.vals)
-			stored.Base, stored.Depth = base.ID, depth+1
+			stored.Base, seg = base.ID, b.next(cp.ID, cp.vals, false)
+		case b.anchor.level+1 < maxAnchors:
+			stored = encodeDelta(stored, cp.vals, b.anchor.vals)
+			stored.Base, seg = b.anchor.id, b.next(cp.ID, cp.vals, true)
 		}
 	}
 	if stored.Base == "" {
 		stored.Values = cp.vals.raw()
 	}
+	stored.Depth = seg.depth()
 	var err error
 	sv := r.sv(ctx)
 	switch {
@@ -117,7 +156,8 @@ func (r *Runnable) putCheckpointWith(ctx context.Context, cp *frame, base *frame
 	if err != nil {
 		return err
 	}
-	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: cp.vals, depth: stored.Depth})
+	cp.Depth, cp.seg = stored.Depth, seg
+	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: cp.vals, seg: seg})
 	return nil
 }
 
@@ -195,9 +235,10 @@ func (r *Runnable) getCheckpoint(ctx context.Context, thread, id string) (*frame
 }
 
 // coldChain resolves the checkpoints a delta is encoded against when none
-// is in memory. They are almost always the thread's newest, so one List
-// reads them all instead of a Get per level (nil: not needed, or not
-// found that way — resolve then reads its bases one by one).
+// is in memory: the segment behind the latest checkpoint is the thread's
+// newest, so one List reads it instead of a Get per hop; the anchors
+// behind it (one per segmentLen steps) are read one Get each (nil: not
+// needed).
 func (r *Runnable) coldChain(ctx context.Context, cp *checkpoint.Checkpoint) (map[string]*frame, error) {
 	if cp.Base == "" || cp.Depth < 2 {
 		return nil, nil
@@ -208,7 +249,8 @@ func (r *Runnable) coldChain(ctx context.Context, cp *checkpoint.Checkpoint) (ma
 	if _, ok := resolved.get(cp.ThreadID, cp.Base); ok {
 		return nil, nil
 	}
-	cps, err := r.sv(ctx).List(ctx, cp.ThreadID, cp.Depth+1)
+	sv := r.sv(ctx)
+	cps, err := sv.List(ctx, cp.ThreadID, min(cp.Depth, segmentLen)+1)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +265,9 @@ func (r *Runnable) coldChain(ctx context.Context, cp *checkpoint.Checkpoint) (ma
 		}
 		c := byID[id]
 		if c == nil {
-			return nil, nil
+			if c, err = sv.Get(ctx, cp.ThreadID, id); err != nil {
+				return nil, fmt.Errorf("kernel: checkpoint %s: base %s: %w", cp.ID, id, err)
+			}
 		}
 		chain = append(chain, c)
 		id = c.Base
@@ -264,25 +308,27 @@ func (r *Runnable) resolve(ctx context.Context, cp *checkpoint.Checkpoint, known
 	f := &frame{Checkpoint: &stored}
 	stored.Values, stored.Base, stored.Same, stored.Appended = nil, "", nil, nil
 	if e, ok := resolved.get(cp.ThreadID, cp.ID); ok {
-		f.vals = e.values
+		f.vals, f.seg = e.values, e.seg
 		return f, nil
 	}
 	if cp.Base == "" {
 		f.vals = leaves(cp.Values)
-		resolved.put(cp.ThreadID, cp.ID, fullEntry{values: f.vals})
+		f.seg = fullSegment(cp.ID, f.vals)
+		resolved.put(cp.ThreadID, cp.ID, fullEntry{values: f.vals, seg: f.seg})
 		return f, nil
 	}
 	var base vals
+	var bseg segment
 	if e, ok := resolved.get(cp.ThreadID, cp.Base); ok {
-		base = e.values
+		base, bseg = e.values, e.seg
 	} else if b := known[cp.Base]; b != nil {
-		base = b.vals
+		base, bseg = b.vals, b.seg
 	} else {
 		b, err := r.getCheckpoint(ctx, cp.ThreadID, cp.Base)
 		if err != nil {
 			return nil, fmt.Errorf("kernel: checkpoint %s: base %s: %w", cp.ID, cp.Base, err)
 		}
-		base = b.vals
+		base, bseg = b.vals, b.seg
 	}
 	vs := make(vals, len(cp.Values)+len(cp.Same)+len(cp.Appended))
 	for k, v := range cp.Values {
@@ -301,7 +347,9 @@ func (r *Runnable) resolve(ctx context.Context, cp *checkpoint.Checkpoint, known
 		}
 	}
 	f.vals = vs
-	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: vs, depth: cp.Depth})
+	// a delta against an older checkpoint than its parent is an anchor
+	f.seg = bseg.next(cp.ID, vs, cp.Base != cp.ParentID)
+	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: vs, seg: f.seg})
 	return f, nil
 }
 

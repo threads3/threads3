@@ -36,19 +36,22 @@ func TestCheckpointDeltas(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := saver.List(ctx, "t", 0)
-	stored, full := 0, 0
+	stored, full, anchors := 0, 0, 0
 	for _, cp := range raw {
 		b, _ := json.Marshal(cp)
 		stored += len(b)
-		if cp.Base == "" {
+		switch {
+		case cp.Base == "":
 			full++
+		case cp.Base != cp.ParentID:
+			anchors++
 		}
-		if cp.Depth >= 64 {
+		if cp.Depth >= 128 {
 			t.Fatalf("delta chain too long: %d", cp.Depth)
 		}
 	}
-	if full < 2 || full > 4 { // one full checkpoint per 64 steps
-		t.Fatalf("%d full checkpoints of %d", full, len(raw))
+	if full != 1 || anchors != 2 { // one anchor per 64 steps, full only at the start
+		t.Fatalf("%d full checkpoints, %d anchors of %d", full, anchors, len(raw))
 	}
 	// whole states would be ~ n²/2 × 2 KB ≈ 22 MB
 	if stored > 1_000_000 {
@@ -147,7 +150,11 @@ func TestAppendTailDeltas(t *testing.T) {
 		if cp.Base == "" {
 			continue
 		}
-		if _, full := cp.Values["items"]; full || len(cp.Appended["items"]) > 40 {
+		limit := 40 // one step's items
+		if cp.Base != cp.ParentID {
+			limit = 64 * 12 // an anchor: its segment's items
+		}
+		if _, full := cp.Values["items"]; full || len(cp.Appended["items"]) > limit {
 			t.Fatalf("checkpoint %d stores the list: values %q appended %q", cp.Step, cp.Values["items"], cp.Appended["items"])
 		}
 	}
@@ -163,7 +170,8 @@ func TestAppendTailDeltas(t *testing.T) {
 	if err != nil || !slices.Equal(items.Get(s.State), want) {
 		t.Fatalf("cold: %v %d", err, len(items.Get(s.State)))
 	}
-	if saver.gets != 1 || saver.lists != 1 {
+	// the checkpoint, its segment in one List, the two anchors behind it
+	if saver.gets != 3 || saver.lists != 1 {
 		t.Fatalf("cold load: %d gets, %d lists", saver.gets, saver.lists)
 	}
 	hot, _ := r.History(ctx, "t", 0)
@@ -213,7 +221,7 @@ func TestPruneKeepsDecodableHistory(t *testing.T) {
 		t.Fatalf("prune: %d %v", n, err)
 	}
 	after, _ := saver.List(ctx, "t", 0)
-	if len(after) != len(before)-n || len(after) < 5 || len(after) > 5+64 {
+	if len(after) != len(before)-n || len(after) < 5 || len(after) > 5+64+64 {
 		t.Fatalf("kept %d of %d", len(after), len(before))
 	}
 	kernel.DropResolved()
@@ -225,5 +233,146 @@ func TestPruneKeepsDecodableHistory(t *testing.T) {
 	res, err := cold.Invoke(ctx, kernel.Thread("t"), kernel.Values(count.Set(0)))
 	if err != nil || count.Get(res.State) != 200 {
 		t.Fatalf("continue after prune: %v %v", err, res)
+	}
+}
+
+// A very long thread stores every item a bounded number of times: in its
+// step's delta, once in its segment's anchor and at most once in a full
+// checkpoint (one per 4096 steps) — linear in the thread, where a full
+// checkpoint every 64 steps would store n²/128 items. A cold load reads
+// one segment with one List and the anchors behind it.
+func TestSegmentedCheckpointsStayLinear(t *testing.T) {
+	if testing.Short() {
+		t.Skip("long thread")
+	}
+	const steps = 4200
+	item := strings.Repeat("y", 100)
+	items := kernel.NewReducedChannel("items", kernel.Append[string]).
+		WithClone(slices.Clone[[]string]).
+		WithAppendTail(func(old, upd []string, _ bool) ([]string, []string, bool) {
+			return append(slices.Clone(old), upd...), upd, true
+		})
+	loop := func() *kernel.Graph {
+		return kernel.New(count, items).
+			AddNode("step", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
+				return kernel.Update(count.Set(1), items.Set([]string{item})), nil
+			}).
+			AddEdge(kernel.START, "step").
+			AddConditionalEdges("step", func(s kernel.State) string {
+				if count.Get(s) >= steps {
+					return kernel.END
+				}
+				return "step"
+			}, "step", kernel.END)
+	}
+	saver := &readCounter{Memory: checkpoint.NewMemory()}
+	r := must(t, loop(), kernel.WithCheckpointer(saver), kernel.WithRecursionLimit(steps+10))
+	if _, err := r.Invoke(ctx, kernel.Thread("t"), kernel.Values(count.Set(0))); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := saver.Memory.List(ctx, "t", 0)
+	stored, full, anchors, maxDepth := 0, 0, 0, 0
+	for _, cp := range raw {
+		b, _ := json.Marshal(cp)
+		stored += len(b)
+		switch {
+		case cp.Base == "":
+			full++
+		case cp.Base != cp.ParentID:
+			anchors++
+		}
+		maxDepth = max(maxDepth, cp.Depth)
+	}
+	if full != 2 || anchors != steps/64-1 || maxDepth >= 128 {
+		t.Fatalf("%d full, %d anchors, depth %d", full, anchors, maxDepth)
+	}
+	// ≈ 2.7 MB (items in deltas, anchors and one 4096-item full, plus
+	// per-checkpoint overhead); a full checkpoint every 64 steps: ≈ 16 MB
+	if stored > 4_000_000 {
+		t.Fatalf("stored %d bytes for %d steps", stored, steps)
+	}
+	kernel.DropResolved()
+	saver.gets, saver.lists = 0, 0
+	cold := must(t, loop(), kernel.WithCheckpointer(saver))
+	s, err := cold.GetState(ctx, kernel.Thread("t"))
+	if err != nil || len(items.Get(s.State)) != steps {
+		t.Fatalf("cold: %v %d", err, len(items.Get(s.State)))
+	}
+	if saver.lists != 1 || saver.gets > 1+64 {
+		t.Fatalf("cold load: %d gets, %d lists", saver.gets, saver.lists)
+	}
+}
+
+// Threads stored before segmenting (a full checkpoint every 64th, every
+// delta against its parent) read and continue: new checkpoints segment
+// from where the old chain stands.
+func TestUnsegmentedChainsContinue(t *testing.T) {
+	saver := checkpoint.NewMemory()
+	id := func(k int) string { return fmt.Sprint("old-", k) }
+	var all []string
+	for k := 0; k <= 70; k++ {
+		all = append(all, fmt.Sprintf("%q", fmt.Sprint("i", k)))
+		cp := checkpoint.Checkpoint{ThreadID: "t", ID: id(k), Step: k, Source: checkpoint.SourceLoop}
+		if k > 0 {
+			cp.ParentID = id(k - 1)
+		}
+		if k%64 == 0 {
+			cp.Values = map[string]json.RawMessage{"count": json.RawMessage(fmt.Sprint(k)), "items": json.RawMessage("[" + strings.Join(all, ",") + "]")}
+		} else {
+			cp.Base, cp.Depth = id(k-1), k%64
+			cp.Values = map[string]json.RawMessage{"count": json.RawMessage(fmt.Sprint(k))}
+			cp.Appended = map[string]json.RawMessage{"items": json.RawMessage("[" + all[k] + "]")}
+		}
+		if err := saver.Put(ctx, cp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	items := kernel.NewReducedChannel("items", kernel.Append[string])
+	g := kernel.New(count, items).
+		AddNode("step", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
+			return kernel.Update(count.Set(1), items.Set([]string{fmt.Sprint("i", count.Get(s)+1)})), nil
+		}).
+		AddEdge(kernel.START, "step").
+		AddConditionalEdges("step", func(s kernel.State) string {
+			if count.Get(s) >= 200 {
+				return kernel.END
+			}
+			return "step"
+		}, "step", kernel.END)
+	kernel.DropResolved()
+	r := must(t, g, kernel.WithCheckpointer(saver), kernel.WithRecursionLimit(300))
+	s, err := r.GetState(ctx, kernel.Thread("t"))
+	if err != nil || len(items.Get(s.State)) != 71 || count.Get(s.State) != 70 {
+		t.Fatalf("old chain: %v %d", err, len(items.Get(s.State)))
+	}
+	res, err := r.Invoke(ctx, kernel.Thread("t"), kernel.Values())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := items.Get(res.State)
+	if len(got) != 201 || got[200] != "i200" {
+		t.Fatalf("continued: %d %v", len(got), got[len(got)-1])
+	}
+	raw, _ := saver.List(ctx, "t", 0)
+	anchors := 0
+	for _, cp := range raw {
+		if cp.Base != "" && cp.Base != cp.ParentID {
+			anchors++
+			if cp.Step%64 != 0 {
+				t.Fatalf("anchor at step %d", cp.Step)
+			}
+		}
+		if cp.Step > 70 && cp.Base == "" {
+			t.Fatalf("full checkpoint at step %d", cp.Step)
+		}
+	}
+	if anchors != 2 { // steps 128 and 192
+		t.Fatalf("%d anchors", anchors)
+	}
+	kernel.DropResolved()
+	cold := must(t, g, kernel.WithCheckpointer(saver))
+	h, err := cold.History(ctx, "t", 0)
+	if err != nil || len(h) != len(raw) || len(items.Get(h[0].State)) != 201 || len(items.Get(h[len(h)-1].State)) != 1 {
+		t.Fatalf("cold history: %v %d/%d", err, len(h), len(raw))
 	}
 }

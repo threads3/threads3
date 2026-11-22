@@ -52,7 +52,9 @@ type Checkpoint struct {
 	// with Base set, Values holds only the channels that changed since
 	// checkpoint Base, Same names the unchanged ones and Appended the
 	// list channels that only grew (the JSON array of the new items).
-	// Depth counts the hops to a full checkpoint.
+	// Base is the parent, or an earlier checkpoint for an anchor (the
+	// kernel segments long chains). Depth counts the hops to a full
+	// checkpoint.
 	Base     string                     `json:"base,omitempty"`
 	Depth    int                        `json:"depth,omitempty"`
 	Same     []string                   `json:"same,omitempty"`

@@ -174,10 +174,12 @@ func (vs vals) raw() map[string]json.RawMessage {
 
 // frame is a checkpoint with its channel values in memory: the run loop's
 // view of a checkpoint (the embedded Checkpoint's Values, Same and
-// Appended are the stored form and stay empty here).
+// Appended are the stored form and stay empty here; seg places it in the
+// stored delta chain once stored or resolved).
 type frame struct {
 	*checkpoint.Checkpoint
 	vals vals
+	seg  segment
 }
 
 func (f *frame) state() State { return State{values: f.vals} }

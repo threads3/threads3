@@ -16,7 +16,7 @@ import (
 // TestLongThreadMemoryIsLinear: the bytes a long thread allocates grow
 // linearly with its turns — a step extends the message list instead of
 // re-encoding (or copying) the whole history. 4× the turns may cost at
-// most 6× the bytes (linear = 4, quadratic = 16).
+// most 5× the bytes (linear = 4, quadratic = 16).
 func TestLongThreadMemoryIsLinear(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long thread")
@@ -48,7 +48,7 @@ func TestLongThreadMemoryIsLinear(t *testing.T) {
 		return after.TotalAlloc - before.TotalAlloc
 	}
 	small, large := alloc(100), alloc(400)
-	if ratio := float64(large) / float64(small); ratio > 6 {
+	if ratio := float64(large) / float64(small); ratio > 5 {
 		t.Fatalf("100 turns: %d B, 400 turns: %d B (×%.1f): allocation grows faster than the thread", small, large, ratio)
 	}
 }
