@@ -33,12 +33,13 @@ func TestScaffoldBuildsAndPassesItsTests(t *testing.T) {
 	if testing.Short() {
 		return
 	}
-	// the generated project compiles and its scripted-model test passes,
-	// offline (dependencies from the module cache)
+	// the generated project compiles and its scripted-model test passes
+	// (dependencies from the module cache, else the configured proxy: a
+	// fresh machine has not downloaded what tidy resolves for tests)
 	for _, args := range [][]string{{"mod", "tidy"}, {"vet", "./..."}, {"test", "./..."}} {
 		cmd := exec.Command("go", args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOPROXY=off", "GOFLAGS=-mod=mod")
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
