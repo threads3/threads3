@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/a2a"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -153,7 +153,7 @@ func TestPushConfigCRUD(t *testing.T) {
 	if res, _ := f.rpc("ListTaskPushNotificationConfigs", map[string]any{"taskId": tk.ID}, "1.0"); !strings.Contains(string(res), `"configs":[]`) {
 		t.Fatalf("list: %s", res)
 	}
-	_ = f.e.Cancel(runtime.WithScope(t.Context(), "local"), tk.ID)
+	_ = f.e.Cancel(engine.WithScope(t.Context(), "local"), tk.ID)
 }
 
 // File parts: images become image blocks, text files text, URLs references;
@@ -172,7 +172,7 @@ func TestFileParts(t *testing.T) {
 		t.Fatalf("send: %+v", e)
 	}
 	tk := taskOf(t, res)
-	v, _ := f.e.Get(runtime.WithScope(t.Context(), "local"), tk.ID)
+	v, _ := f.e.Get(engine.WithScope(t.Context(), "local"), tk.ID)
 	var kinds []string
 	for _, b := range v.Messages[0].Message.Content {
 		kinds = append(kinds, string(b.Type)+":"+b.MediaType+":"+strings.SplitN(b.Text, "\n", 2)[0])
@@ -193,7 +193,7 @@ func TestFileParts(t *testing.T) {
 	if e != nil {
 		t.Fatalf("pdf: %+v", e)
 	}
-	pv, _ := f.e.Get(runtime.WithScope(t.Context(), "local"), taskOf(t, res).ID)
+	pv, _ := f.e.Get(engine.WithScope(t.Context(), "local"), taskOf(t, res).ID)
 	if b := pv.Messages[0].Message.Content; len(b) == 0 || b[len(b)-1].Type != schema.BlockDocument || b[len(b)-1].Name != "x.pdf" {
 		t.Fatalf("pdf blocks: %+v", b)
 	}

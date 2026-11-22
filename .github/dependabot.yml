@@ -1,0 +1,20 @@
+# Dependency updates for the standalone framework repository. The
+# cooldown keeps new releases out until they are a week old (the
+# project's rule for new versions).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: ["/", "/integrations/sandbox/modal", "/integrations/otel/otelsdk"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      go:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

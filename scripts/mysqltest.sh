@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # mysqltest.sh — start a throwaway MySQL 8.4 container (podman or docker),
-# run the MySQL store adapter tests and the runtime suite against it, then
+# run the MySQL store adapter tests and the engine suite against it, then
 # remove the container. The server only listens on 127.0.0.1.
 set -euo pipefail
 
 if [ $# -eq 0 ]; then
-    set -- ./integrations/store/mysql/ ./runtime/
+    set -- ./integrations/store/mysql/ ./engine/
 fi
 # A server given by the caller (CI service container): test against it.
 if [ -n "${THREADS3_MYSQL_DSN:-}" ]; then

@@ -56,7 +56,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Workspace: ws, NoMCP: true, NoHooks: true,
 		Model: demo.Model(live,
 			fake.CallID("d1", "dice", map[string]int{"n": 2, "s": 6}),
-			fake.Reply("骰子已掷，结果见上")),
+			fake.Reply("Rolled the dice: see the result above.")),
 		Tools: []tool.Tool{dice}})
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Name: "gamer", Instructions: "Use the dice tool when asked to roll.",
 		Tools:  []string{"dice"},
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	ref, err := cli.Start(ctx, def, "帮我掷一下 2d6", "")
+	ref, err := cli.Start(ctx, def, "Roll 2d6 for me", "")
 	if err != nil {
 		return err
 	}

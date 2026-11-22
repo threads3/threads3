@@ -18,11 +18,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/presets"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
@@ -226,7 +226,7 @@ func copyTree(src, dst string) error {
 // runAgent drives one run of the default coding agent to a terminal
 // state. A returned error is an infrastructure failure; task-level
 // failures are reported through the view.
-func runAgent(ctx context.Context, t Task, ws, stateDir string, opt Options) (*runtime.RunView, error) {
+func runAgent(ctx context.Context, t Task, ws, stateDir string, opt Options) (*engine.RunView, error) {
 	cfgDir := opt.ConfigDir
 	if cfgDir == "" {
 		d, err := os.MkdirTemp("", "t3-eval-config-")
@@ -238,7 +238,7 @@ func runAgent(ctx context.Context, t Task, ws, stateDir string, opt Options) (*r
 	}
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws, StateDir: stateDir, Model: opt.Model,
-		Coding: true, NoMCP: true, NoHooks: true, ConfigDir: cfgDir, Engine: runtime.Config{SandboxRoots: presets.SandboxRoots()},
+		Coding: true, NoMCP: true, NoHooks: true, ConfigDir: cfgDir, Engine: engine.Config{SandboxRoots: presets.SandboxRoots()},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open: %w", err)
@@ -280,7 +280,7 @@ var infraCodes = map[schema.Code]bool{
 	schema.CodeProviderUnavailable: true,
 }
 
-func fillRunMetrics(res *Result, v runtime.RunView) {
+func fillRunMetrics(res *Result, v engine.RunView) {
 	res.RunStatus = v.Record.Status
 	res.Turns = v.Record.Turn
 	res.Usage = v.Record.Usage

@@ -10,7 +10,25 @@
 //	defer a.Close()
 //	answer, err := a.Run(ctx, "Write a report on ...")
 //
-// API keys come only from environment variables.
+// API keys come from environment variables (deep.Open) or from your code
+// (provider.OpenWith, then deep.New).
+//
+// # Storage
+//
+// Threads are durable by default: a SQLite file at .threads3/deep.db
+// (WithStateDir). WithStore keeps them in PostgreSQL or MySQL through the
+// framework store, WithCheckpointer in any checkpoint.Saver, InMemory in
+// the process. Programs that never use the default can drop SQLite from
+// the binary with -tags threads3_nosqlite.
+//
+// # Applications and hosts
+//
+// Applications need New / Open, the With… options, SubAgent, the file
+// backends and the event and approval helpers. The rest serves hosts that
+// run deep agents inside their own engine (the threads3 engine does):
+// Host, Assemble, FromDefinition, Harness, Harnesses, NewHarness,
+// EngineAgent, EngineDefinition, BackgroundRuns, SubAgentRunner,
+// WithSubAgentRunner, CodingTools and CodingFileTools.
 package deep
 
 import (
@@ -31,7 +49,6 @@ import (
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
 	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
 	"github.com/threads3/threads3/kernel/kvstore"
 	"github.com/threads3/threads3/mcp"
@@ -45,6 +62,8 @@ import (
 
 // Agent is a deep agent; it embeds the agentkit.Agent API (Invoke,
 // Stream, Run, State, Graph). Close it to release the checkpoint store.
+// Like agentkit.Agent it is safe for concurrent use: share one agent
+// across requests, one thread per conversation.
 type Agent struct {
 	*agentkit.Agent
 	closer io.Closer
@@ -77,7 +96,7 @@ type config struct {
 	wakePoll    time.Duration
 	maxRunning  int
 	kv          kvstore.Store
-	interp      *InterpreterConfig
+	interp      Interpreter
 	noGeneral   bool
 	skills      []string
 	blobRoot    string // WithBinaryOffload
@@ -251,9 +270,11 @@ func WithInterruptConfig(rules map[string]agentkit.InterruptConfig) Option {
 }
 
 // WithMCPServers connects to MCP servers (stdio or Streamable HTTP) when
-// the agent is built and offers their tools like WithTools; Close
-// disconnects them. Effects follow each ServerConfig (default
-// external_write, so approvals and policies apply).
+// the agent is built (30 s per server) and offers their tools like
+// WithTools; Close disconnects them. Effects follow each ServerConfig
+// (default external_write, so approvals and policies apply). To bound the
+// connection by your own context, connect with mcp.Connect and pass
+// mcptool.FromServer's tools to WithTools instead.
 func WithMCPServers(servers ...mcp.ServerConfig) Option {
 	return func(c *config) error { c.mcp = append(c.mcp, servers...); return nil }
 }
@@ -269,13 +290,6 @@ func WithCheckpointer(s checkpoint.Saver) Option {
 // store (a lease per thread; see WithMultitask).
 func WithStore(st store.Store, scope string) Option {
 	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
-}
-
-// WithInterpreter adds the eval tool: JavaScript in a sandboxed QuickJS
-// runtime with programmatic tool calls (tools.<name>(args)) and dynamic
-// sub-agents (task(...)) — Deep Agents' interpreters.
-func WithInterpreter(ic InterpreterConfig) Option {
-	return func(c *config) error { c.interp = &ic; return nil }
 }
 
 // WithKVStore gives the agent and its sub-agents a long-term store shared
@@ -347,7 +361,7 @@ func Open(modelSpec string, opts ...Option) (*Agent, error) {
 // Harness is a deep agent's harness without the agent: its middleware
 // stack (todo list, filesystem, sub-agents, summarization, skills,
 // memory, ...) plus the configured tools and system prompt. Hosts that run
-// their own agent loop (the engine: runtime.Config.DefinitionAgentMiddleware)
+// their own agent loop (the engine: engine.Config.DefinitionAgentMiddleware)
 // use it to serve deep agents; New builds an agentkit agent on it.
 type Harness struct {
 	Middleware []agentkit.Middleware
@@ -444,12 +458,12 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	case cfg.inMemory:
 		saver = checkpoint.NewMemory()
 	default:
-		s, err := sqlite.Open(filepath.Join(cfg.stateDir, "deep.db"))
+		s, closeStore, err := openDefaultStore(filepath.Join(cfg.stateDir, "deep.db"))
 		if err != nil {
 			return cfg, nil, nil, fmt.Errorf("deep: open thread store: %w", err)
 		}
 		saver = s
-		closers = append(closers, s.Close)
+		closers = append(closers, closeStore)
 	}
 
 	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
@@ -612,13 +626,8 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	if len(async.agents) > 0 {
 		core = append(core, async)
 	}
-	if cfg.interp != nil {
-		bridged := append(slices.Clone(cfg.tools), cfg.filesystem().(agentkit.ToolProvider).Tools()...)
-		var ts *subAgents
-		if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
-			ts = subs
-		}
-		core = append(core, newInterpreter(*cfg.interp, bridged, cfg.needsApproval, ts))
+	if in := cfg.interpreterMW(subs); in != nil {
+		core = append(core, in)
 	}
 	stack := applyProfile(prof, mergeByName(core, cfg.middleware))
 	stack = slices.DeleteFunc(stack, func(mw agentkit.Middleware) bool {

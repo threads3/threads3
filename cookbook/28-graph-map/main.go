@@ -13,10 +13,10 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -35,7 +35,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	}
 	defer os.RemoveAll(ws)
 	cli, err := local.Open(ctx, local.Config{
-		Workspace: ws, Model: demo.Model(live), Engine: runtime.Config{Graphs: map[string]graph.Graph{"mapdemo": main, "worker": worker}, Funcs: map[string]graph.Func{
+		Workspace: ws, Model: demo.Model(live), Engine: engine.Config{Graphs: map[string]graph.Graph{"mapdemo": main, "worker": worker}, Funcs: map[string]graph.Func{
 			"upper": func(ctx context.Context, in map[string]json.RawMessage) (json.RawMessage, error) {
 				var s string
 				_ = json.Unmarshal(in["item"], &s)

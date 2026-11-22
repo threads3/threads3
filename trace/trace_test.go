@@ -3,6 +3,9 @@ package trace
 import (
 	"testing"
 	"time"
+
+	"github.com/threads3/threads3/i18n"
+	"github.com/threads3/threads3/i18n/zh"
 )
 
 func TestOffsetsAreClampedAndRelative(t *testing.T) {
@@ -41,10 +44,25 @@ func TestCleanRuleNameMapsAutoIDsToRuleLabels(t *testing.T) {
 	if got := cleanRuleName("r_custom", byID); got != "禁止内网" {
 		t.Fatalf("got %q", got)
 	}
-	if got := cleanRuleName("r_abcdef", nil); got != "规则 1" {
+	if got := cleanRuleName("r_abcdef", nil); got != "rule 1" {
 		t.Fatalf("got %q", got)
 	}
 	if got := cleanRuleName("明文规则名", nil); got != "明文规则名" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Span names are English formats; a host's catalog localizes them.
+func TestSpanNamesAreLocalized(t *testing.T) {
+	if got := label(hookNodeLabels, "before_model"); got != "Before model call" {
+		t.Fatalf("English: %q", got)
+	}
+	i18n.SetDefault(zh.Catalog)
+	defer i18n.SetDefault(nil)
+	if got := label(hookNodeLabels, "before_model") + " · " + label(mwLabels, "tool_limit"); got != "调用模型前 · 工具调用上限" {
+		t.Fatalf("Chinese: %q", got)
+	}
+	if got := cleanRuleName("r_abcdef", nil); got != "规则 1" {
+		t.Fatalf("Chinese rule name: %q", got)
 	}
 }

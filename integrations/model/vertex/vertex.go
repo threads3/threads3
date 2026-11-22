@@ -76,11 +76,17 @@ func New(cfg Config) (model.Model, error) {
 // GOOGLE_CLOUD_PROJECT (else the credentials' project),
 // GOOGLE_CLOUD_LOCATION (default global) and VERTEX_MAX_CONTEXT.
 func FromEnv(getenv func(string) string, modelName string) (model.Model, error) {
-	ts, credProject, err := cloudauth.Google(cloudauth.GoogleConfig{Getenv: getenv})
+	return FromEnvWith(getenv, modelName, nil)
+}
+
+// FromEnvWith is FromEnv sending every request — token requests included
+// — through client (nil = http.DefaultClient).
+func FromEnvWith(getenv func(string) string, modelName string, client *http.Client) (model.Model, error) {
+	ts, credProject, err := cloudauth.Google(cloudauth.GoogleConfig{Getenv: getenv, HTTPClient: client})
 	if err != nil {
 		return nil, schema.Wrap(err, schema.CodeInvalidInput, "vertex credentials")
 	}
-	cfg := Config{Project: getenv("GOOGLE_CLOUD_PROJECT"), Location: getenv("GOOGLE_CLOUD_LOCATION"), Model: modelName, Token: ts}
+	cfg := Config{Project: getenv("GOOGLE_CLOUD_PROJECT"), Location: getenv("GOOGLE_CLOUD_LOCATION"), Model: modelName, Token: ts, HTTPClient: client}
 	if cfg.Project == "" {
 		cfg.Project = credProject
 	}

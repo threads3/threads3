@@ -3,20 +3,31 @@ package coding
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/threads3/threads3/tool"
 )
 
 // classifyBash guards against commands that would discard uncommitted
 // working-tree changes. It is a guardrail for honest mistakes, not a
 // shell parser for adversaries: it tokenizes simple quoting, then looks
 // for git subcommands that drop work.
+// A command asking to run outside the sandbox is classified
+// tool.ClassOutsideSandbox (after git_discard, which keeps it sandboxed).
 func classifyBash(input json.RawMessage) string {
 	var args struct {
-		Command string `json:"command"`
+		Command        string `json:"command"`
+		OutsideSandbox bool   `json:"outside_sandbox"`
 	}
 	if json.Unmarshal(input, &args) != nil || args.Command == "" {
 		return ""
 	}
-	return classifyCommand(args.Command)
+	if c := classifyCommand(args.Command); c != "" {
+		return c
+	}
+	if args.OutsideSandbox {
+		return tool.ClassOutsideSandbox
+	}
+	return ""
 }
 
 // classifyCommand checks every pipeline segment plus one level of

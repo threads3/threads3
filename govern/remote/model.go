@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -32,7 +32,7 @@ type ModelView struct {
 	Model         string
 	System        string
 	Tools         []model.ToolDef
-	History       []runtime.HistoryMessage
+	History       []engine.HistoryMessage
 }
 
 // ToolCall is the call a tool hook judges.
@@ -81,7 +81,7 @@ func userText(msg schema.Message) bool {
 }
 
 // selectMessages applies the scope's message window.
-func (m *Middleware) selectMessages(h []runtime.HistoryMessage) []runtime.HistoryMessage {
+func (m *Middleware) selectMessages(h []engine.HistoryMessage) []engine.HistoryMessage {
 	w, _ := messageWindow(m.Spec.Scope.Messages)
 	switch {
 	case w == 0:
@@ -106,7 +106,7 @@ func (m *Middleware) selectMessages(h []runtime.HistoryMessage) []runtime.Histor
 
 // messagesData renders history for the wire within the scope; cut
 // reports truncation.
-func (m *Middleware) messagesData(h []runtime.HistoryMessage) (out []wireMessage, cut bool) {
+func (m *Middleware) messagesData(h []engine.HistoryMessage) (out []wireMessage, cut bool) {
 	parts := m.parts()
 	want := func(p string) bool { return slices.Contains(parts, p) }
 	for _, hm := range m.selectMessages(h) {

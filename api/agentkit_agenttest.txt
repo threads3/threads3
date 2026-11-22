@@ -1,0 +1,9 @@
+func AssertInterrupted(testing.TB, *agentkit.Result, ...string) map[string]agentkit.ApprovalRequest
+func AssertNotInterrupted(testing.TB, *agentkit.Result)
+func AssertOutput[T any](testing.TB, *agentkit.Result) T
+func AssertText(testing.TB, *agentkit.Result, string)
+func AssertToolCalled(testing.TB, *agentkit.Result, string, ...map[string]any)
+func AssertToolNotCalled(testing.TB, *agentkit.Result, string)
+func AssertTrajectory(testing.TB, *agentkit.Result, trajectory.Mode, ...trajectory.Call)
+func CountTool(tool.Tool) (tool.Tool, *atomic.Int32)
+func FailOnceTool(tool.Tool, error) (tool.Tool, *atomic.Int32)

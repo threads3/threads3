@@ -20,21 +20,21 @@ import (
 // weatherIn is the tool's input contract — the JSON schema is derived from
 // it (desc/enum tags, omitempty/pointer → optional, nested structs).
 type weatherIn struct {
-	City    string `json:"city" desc:"城市名"`
-	Days    int    `json:"days" desc:"预报天数"`
+	City    string `json:"city" desc:"City name"`
+	Days    int    `json:"days" desc:"Forecast days"`
 	Units   units  `json:"units"`
 	Verbose *bool  `json:"verbose,omitempty"`
 }
 
 type units struct {
-	Temp string `json:"temp" enum:"c,f" desc:"温度单位"`
+	Temp string `json:"temp" enum:"c,f" desc:"Temperature unit"`
 	Wind string `json:"wind,omitempty"`
 }
 
 var weather = tool.Typed(tool.Spec{
-	Name: "weather", Version: "1", Description: "查询天气预报", Effect: tool.EffectReadOnly,
+	Name: "weather", Version: "1", Description: "Weather forecast", Effect: tool.EffectReadOnly,
 }, func(ctx context.Context, c tool.Call, in weatherIn) (tool.Result, error) {
-	return tool.TextResult(fmt.Sprintf("%s：%d 天预报（%s）", in.City, in.Days, in.Units.Temp), false), nil
+	return tool.TextResult(fmt.Sprintf("%s: %d-day forecast (%s)", in.City, in.Days, in.Units.Temp), false), nil
 })
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -46,8 +46,8 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws,
 		Model: demo.Model(live,
-			fake.Step{Message: demo.Call("w1", "weather", `{"city":"上海","days":3,"units":{"temp":"c"}}`)},
-			fake.Step{Message: demo.Text("已查询上海天气")}),
+			fake.Step{Message: demo.Call("w1", "weather", `{"city":"Shanghai","days":3,"units":{"temp":"c"}}`)},
+			fake.Step{Message: demo.Text("Here is the Shanghai forecast.")}),
 		Tools: []tool.Tool{weather}, Coding: true})
 	if err != nil {
 		return err
@@ -55,7 +55,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer cli.Close()
 	def := agent.Definition{Name: "wx", Instructions: "Use weather when asked about the forecast.",
 		Tools: []string{"weather"}, Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	v, err := cli.Run(ctx, def, "查上海 3 天天气")
+	v, err := cli.Run(ctx, def, "Shanghai weather for the next 3 days?")
 	if err != nil {
 		return err
 	}

@@ -15,13 +15,13 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/server"
 	"github.com/threads3/threads3/store"
@@ -34,7 +34,7 @@ const testToken = "test-token"
 // fixture bundles an engine, model, tool and the test server.
 type fixture struct {
 	t   *testing.T
-	e   *runtime.Engine
+	e   *engine.Engine
 	fm  *fake.Model
 	st  store.Store
 	ts  *httptest.Server
@@ -75,7 +75,7 @@ func newFixture(t *testing.T, steps []fake.Step, tools ...tool.Tool) *fixture {
 		}
 	}
 	fm := fake.New(fake.Config{Steps: steps})
-	e, err := runtime.New(context.Background(), runtime.Config{
+	e, err := engine.New(context.Background(), engine.Config{
 		Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fm},
 		Tools:  reg, Workdir: t.TempDir(),
@@ -143,7 +143,7 @@ func (f *fixture) auth() map[string]string {
 }
 
 // submit posts a run and returns the parsed RunRef.
-func (f *fixture) submit(input any, key string) runtime.RunRef {
+func (f *fixture) submit(input any, key string) engine.RunRef {
 	f.t.Helper()
 	body := map[string]any{"agent": "coding", "input": input}
 	h := f.auth()
@@ -154,7 +154,7 @@ func (f *fixture) submit(input any, key string) runtime.RunRef {
 	if resp.StatusCode != http.StatusCreated {
 		f.t.Fatalf("submit: %d %s", resp.StatusCode, b)
 	}
-	var ref runtime.RunRef
+	var ref engine.RunRef
 	if err := json.Unmarshal(b, &ref); err != nil {
 		f.t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func (f *fixture) submit(input any, key string) runtime.RunRef {
 }
 
 // waitStatus polls Get until the run reaches status (or is terminal).
-func (f *fixture) waitStatus(runID, want string) runtime.RunView {
+func (f *fixture) waitStatus(runID, want string) engine.RunView {
 	f.t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -170,7 +170,7 @@ func (f *fixture) waitStatus(runID, want string) runtime.RunView {
 		if resp.StatusCode != 200 {
 			f.t.Fatalf("get: %d %s", resp.StatusCode, b)
 		}
-		var v runtime.RunView
+		var v engine.RunView
 		json.Unmarshal(b, &v)
 		if v.Record.Status == want || store.TerminalRun(v.Record.Status) {
 			return v
@@ -207,7 +207,7 @@ func TestRunLifecycle(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("replay: %d %s", resp.StatusCode, b)
 	}
-	var ref2 runtime.RunRef
+	var ref2 engine.RunRef
 	json.Unmarshal(b, &ref2)
 	if ref2.RunID != ref.RunID {
 		t.Fatalf("idempotent replay created %s, want %s", ref2.RunID, ref.RunID)
@@ -370,10 +370,10 @@ func TestRunHistory(t *testing.T) {
 		t.Fatalf("history: %d %s", resp.StatusCode, b)
 	}
 	var out struct {
-		Points []runtime.HistoryPoint `json:"points"`
+		Points []engine.HistoryPoint `json:"points"`
 	}
 	json.Unmarshal(b, &out)
-	if len(out.Points) != 1 || out.Points[0].Kind != runtime.HistoryUser || out.Points[0].Summary != "go" || !out.Points[0].Forkable {
+	if len(out.Points) != 1 || out.Points[0].Kind != engine.HistoryUser || out.Points[0].Summary != "go" || !out.Points[0].Forkable {
 		t.Fatalf("points = %s", b)
 	}
 }
@@ -588,7 +588,7 @@ func TestSteerAndCancelLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e, err := runtime.New(context.Background(), runtime.Config{
+	e, err := engine.New(context.Background(), engine.Config{
 		Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": blockModel},
 		Tools:  tool.NewRegistry(), Workdir: t.TempDir(),
@@ -751,7 +751,7 @@ func TestCrossScopeIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e, err := runtime.New(context.Background(), runtime.Config{
+	e, err := engine.New(context.Background(), engine.Config{
 		Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{
 			"fake": fake.New(fake.Config{Steps: []fake.Step{
@@ -790,11 +790,11 @@ func TestCrossScopeIsolation(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("submit: %d %s", resp.StatusCode, b)
 	}
-	var ref runtime.RunRef
+	var ref engine.RunRef
 	json.Unmarshal(b, &ref)
 
 	// Engine-level cross-scope Watch → not_found.
-	ctxB := runtime.WithScope(context.Background(), "scopeB")
+	ctxB := engine.WithScope(context.Background(), "scopeB")
 	if _, err := e.Watch(ctxB, ref.RunID, 0); schema.CodeOf(err) != schema.CodeNotFound {
 		t.Fatalf("engine watch cross-scope: %v", err)
 	}
@@ -828,7 +828,7 @@ func TestCrossScopeIsolation(t *testing.T) {
 		t.Fatalf("own scope get: %d", resp.StatusCode)
 	}
 	// the authenticated caller is the run's principal
-	if v, err := e.Get(runtime.WithScope(context.Background(), "scopeA"), ref.RunID); err != nil || v.Record.Principal != "actor-a" {
+	if v, err := e.Get(engine.WithScope(context.Background(), "scopeA"), ref.RunID); err != nil || v.Record.Principal != "actor-a" {
 		t.Fatalf("principal: %q %v", v.Record.Principal, err)
 	}
 }
@@ -901,7 +901,7 @@ func TestChildEventsOverHTTP(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("get child: %d %s", resp.StatusCode, b)
 	}
-	var cv runtime.RunView
+	var cv engine.RunView
 	if err := json.Unmarshal(b, &cv); err != nil {
 		t.Fatal(err)
 	}
@@ -993,7 +993,7 @@ func TestMemoryEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e, err := runtime.New(context.Background(), runtime.Config{
+	e, err := engine.New(context.Background(), engine.Config{
 		Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{
 			"fake": fake.New(fake.Config{Steps: []fake.Step{
@@ -1064,7 +1064,7 @@ func TestGraphInputOverHTTP(t *testing.T) {
 	defer st.Close()
 	g := graph.New("gi", "1").State("input", "").State("a", "").
 		Interrupt("ask", "a").StartFrom("ask").OutputKey("a").Build()
-	e, err := runtime.New(context.Background(), runtime.Config{
+	e, err := engine.New(context.Background(), engine.Config{
 		Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fake.New(fake.Config{})},
 		Tools:  tool.NewRegistry(), Workdir: t.TempDir(),
@@ -1091,7 +1091,7 @@ func TestGraphInputOverHTTP(t *testing.T) {
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("submit: %d %s", resp.StatusCode, b)
 	}
-	var ref runtime.RunRef
+	var ref engine.RunRef
 	json.Unmarshal(b, &ref)
 
 	// Poll until the interrupt parks the run.
@@ -1242,11 +1242,11 @@ func TestAgentSourceAndUsage(t *testing.T) {
 	if resp.StatusCode != 201 {
 		t.Fatalf("submit dyn: %d %s", resp.StatusCode, b)
 	}
-	var ref runtime.RunRef
+	var ref engine.RunRef
 	json.Unmarshal(b, &ref)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := f.e.WaitTerminal(runtime.WithScope(ctx, "local"), ref.RunID); err != nil {
+	if _, err := f.e.WaitTerminal(engine.WithScope(ctx, "local"), ref.RunID); err != nil {
 		t.Fatal(err)
 	}
 	_, b = f.req("GET", "/v1/agents", nil, f.auth())
@@ -1381,11 +1381,11 @@ func TestRunInputsRoute(t *testing.T) {
 	if src.got["city"] != "成都" {
 		t.Fatalf("inputs not forwarded: %v", src.got)
 	}
-	var ref runtime.RunRef
+	var ref engine.RunRef
 	json.Unmarshal(b, &ref)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	v, err := f.e.WaitTerminal(runtime.WithScope(ctx, "local"), ref.RunID)
+	v, err := f.e.WaitTerminal(engine.WithScope(ctx, "local"), ref.RunID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1420,7 +1420,7 @@ func TestUserMemoryPerPrincipal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+	e, err := engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fake.New(fake.Config{})}, Tools: tool.NewRegistry(), Workdir: t.TempDir(),
 		Memory: memory.NewProjectStore(st, "")})
 	if err != nil {

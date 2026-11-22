@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/model/modeltest"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -38,17 +39,14 @@ func TestStreamThinkingToolsAndSignatures(t *testing.T) {
 	defer srv.Close()
 	c := New(Config{APIKey: "k-123", BaseURL: srv.URL, Model: "gemini-2.5-flash"})
 	temp := 0.5
-	st, err := c.Stream(context.Background(), &model.Request{System: "be brief", Temperature: &temp, ToolChoice: "required",
+	msg, evs := modeltest.Stream(t, c, &model.Request{System: "be brief", Temperature: &temp, ToolChoice: "required",
 		Thinking: &model.Thinking{Effort: "low"},
 		Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "weather?"},
 			{Type: schema.BlockImage, MediaType: "image/png", Data: []byte{1, 2}}}}},
 		Tools: []model.ToolDef{{Name: "weather", Description: "w", InputSchema: json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}}}`)},
 			{Name: "noargs", InputSchema: json.RawMessage(`{"type":"object"}`)}}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	var thinking, text, args string
-	msg, err := model.Collect(st, func(ev model.StreamEvent) {
+	for _, ev := range evs {
 		switch ev.Type {
 		case model.EventThinkingDelta:
 			thinking += ev.Delta
@@ -57,9 +55,6 @@ func TestStreamThinkingToolsAndSignatures(t *testing.T) {
 		case model.EventToolCallDelta:
 			args += ev.Delta
 		}
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if path != "/models/gemini-2.5-flash:streamGenerateContent?alt=sse" || key != "k-123" {
 		t.Fatalf("path %s key %q", path, key)
@@ -100,13 +95,10 @@ func TestStreamThinkingToolsAndSignatures(t *testing.T) {
 	c2 := New(Config{BaseURL: srv2.URL, Model: "m"})
 	result := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, ToolCallID: call.ToolCallID, ToolName: "weather",
 		Content: []schema.Block{{Type: schema.BlockText, Text: "sunny"}}}}}
-	st, err = c2.Stream(context.Background(), &model.Request{ResponseFormat: &model.ResponseFormat{Name: "a", Schema: json.RawMessage(`{"type":"object"}`)},
+	m2, _ := modeltest.Stream(t, c2, &model.Request{ResponseFormat: &model.ResponseFormat{Name: "a", Schema: json.RawMessage(`{"type":"object"}`)},
 		Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "weather?"}}}, *msg, result}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m2, err := model.Collect(st, nil); err != nil || schema.Text(m2.Content) != "Sunny." || m2.StopReason != schema.StopEndTurn {
-		t.Fatalf("%+v %v", m2, err)
+	if schema.Text(m2.Content) != "Sunny." || m2.StopReason != schema.StopEndTurn {
+		t.Fatalf("%+v", m2)
 	}
 	contents := got["contents"].([]any)
 	modelParts := contents[1].(map[string]any)["parts"].([]any)

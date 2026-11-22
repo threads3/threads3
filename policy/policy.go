@@ -85,6 +85,56 @@ func commandMatches(prefixes []string, input json.RawMessage) bool {
 	return false
 }
 
+// safeRedirects are whole-word redirections a compound command may carry
+// (they only merge or drop output streams).
+var safeRedirects = map[string]bool{"2>&1": true, "1>&2": true, ">/dev/null": true, "2>/dev/null": true, "&>/dev/null": true}
+
+// compoundMeta are the characters a compound command may not contain once
+// its safe redirections are removed: substitutions, other redirections,
+// subshells, groups, escapes and newlines.
+const compoundMeta = "$`<>(){}\\\n\r"
+
+// compoundMatches reports whether every command of a chain or pipeline
+// (split on ; & | — so && || too) is a simple command starting with one of
+// prefixes. A bare "cd [dir]" step needs no prefix, but at least one other
+// step must match: "cd web && pnpm test 2>&1 | tail -20" matches
+// ["pnpm test", "tail"]. Safe redirections aside, a single command matches
+// like commandMatches.
+func compoundMatches(prefixes []string, input json.RawMessage) bool {
+	var in struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(input, &in) != nil || strings.ContainsAny(in.Command, "\n\r") {
+		return false
+	}
+	words := strings.Fields(in.Command)
+	kept := words[:0:0]
+	for _, w := range words {
+		if !safeRedirects[w] {
+			kept = append(kept, w)
+		}
+	}
+	cmd := strings.Join(kept, " ")
+	if cmd == "" || strings.ContainsAny(cmd, compoundMeta) {
+		return false
+	}
+	matched := false
+	for _, seg := range strings.FieldsFunc(cmd, func(r rune) bool { return r == ';' || r == '&' || r == '|' }) {
+		f := strings.Fields(seg)
+		switch {
+		case len(f) == 0:
+		case f[0] == "cd" && len(f) <= 2:
+		default:
+			step, _ := json.Marshal(map[string]string{"command": seg})
+			if !commandMatches(prefixes, step) {
+				return false
+			}
+			matched = true
+		}
+	}
+	return matched
+}
+
 // DefaultApprovalTTL bounds how long a pending approval stays valid.
 const DefaultApprovalTTL = 24 * time.Hour
 
@@ -102,6 +152,10 @@ type Env struct {
 	// Sandboxed is true when exec-class calls run inside a sandbox;
 	// auto-edit then auto-approves them.
 	Sandboxed bool
+	// Unsandboxed is true when unsandboxed execution is forbidden on this
+	// host (e.g. a multi-tenant server): outside_sandbox-classed calls are
+	// denied whatever the mode or rules say.
+	Unsandboxed bool
 }
 
 // Evaluate decides a tool call: among rules whose glob matches the tool
@@ -115,9 +169,21 @@ func Evaluate(cfg Config, spec tool.Spec, input json.RawMessage, env Env) Decisi
 	if spec.Classify != nil {
 		class = spec.Classify(input)
 	}
+	if class == tool.ClassOutsideSandbox && env.Unsandboxed {
+		return DecisionDeny
+	}
+	// the command prefixes of every allow rule applying to this call: a
+	// compound command matches when each of its steps is allowed by one
+	var prefixes []string
+	for _, r := range cfg.Rules {
+		if len(r.Command) > 0 && r.Decision == DecisionAllow && ruleApplies(r, spec.Name, class) {
+			prefixes = append(prefixes, r.Command...)
+		}
+	}
+	cmdOK := len(prefixes) > 0 && compoundMatches(prefixes, input)
 	best := Decision("")
 	for _, r := range cfg.Rules {
-		if len(r.Command) > 0 && (r.Decision != DecisionAllow || !commandMatches(r.Command, input)) {
+		if len(r.Command) > 0 && (r.Decision != DecisionAllow || !cmdOK) {
 			continue
 		}
 		if class != "" {
@@ -155,6 +221,20 @@ func Evaluate(cfg Config, spec tool.Spec, input json.RawMessage, env Env) Decisi
 		}
 	}
 	return modeDefault(cfg.Mode, spec.Effect, env)
+}
+
+// ruleApplies reports whether an allow rule's tool pattern covers a call of
+// tool name with policy class (Evaluate's matching).
+func ruleApplies(r Rule, name, class string) bool {
+	if class != "" {
+		if !strings.Contains(r.Tool, ":") && r.Tool != "*" {
+			return false
+		}
+		ok, err := path.Match(r.Tool, name+":"+class)
+		return err == nil && ok
+	}
+	ok, err := path.Match(r.Tool, name)
+	return err == nil && ok
 }
 
 // Stricter merges two policy configs into the more restrictive one:

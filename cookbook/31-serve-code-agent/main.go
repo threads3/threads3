@@ -15,10 +15,10 @@ import (
 	"github.com/threads3/threads3/client"
 	"github.com/threads3/threads3/cookbook/internal/demo"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/serve"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
@@ -69,8 +69,8 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	fmt.Fprintf(out, "serving forecaster on %s\n", addr)
 
 	c := client.New("http://"+addr, "t")
-	ref, err := c.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "forecaster"},
-		Input: runtime.TextInput("What's the weather in Oslo?")})
+	ref, err := c.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "forecaster"},
+		Input: engine.TextInput("What's the weather in Oslo?")})
 	if err != nil {
 		return err
 	}

@@ -12,11 +12,11 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/server"
 	"github.com/threads3/threads3/store"
@@ -52,7 +52,7 @@ func TestCodeAgentOnTheEngine(t *testing.T) {
 		return c
 	}
 	def := deep.EngineDefinition("helper", helper, policy.Config{Mode: policy.ModeFullAuto})
-	ctx := runtime.WithScope(context.Background(), "local")
+	ctx := engine.WithScope(context.Background(), "local")
 
 	m1 := fake.New(fake.Config{Steps: []fake.Step{engineCall("c1", "lookup", `{"q":"secret"}`)}})
 	c := open(m1, map[string]deep.EngineAgent{"helper": helper})
@@ -60,7 +60,7 @@ func TestCodeAgentOnTheEngine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var v runtime.RunView
+	var v engine.RunView
 	waitUntil(t, func() bool { v, _ = c.Get(ctx, ref.RunID); return len(v.Pending) == 1 })
 	if !strings.Contains(m1.Requests()[0].System, "CODE-MW") {
 		t.Fatalf("own middleware missing: %q", m1.Requests()[0].System)
@@ -72,7 +72,7 @@ func TestCodeAgentOnTheEngine(t *testing.T) {
 	c = open(m2, map[string]deep.EngineAgent{"helper": helper})
 	defer c.Close()
 	v, _ = c.Get(ctx, ref.RunID)
-	if err := c.Decide(ctx, runtime.Decision{CallID: v.Pending[0].CallID, Approve: true, Actor: "test"}); err != nil {
+	if err := c.Decide(ctx, engine.Decision{CallID: v.Pending[0].CallID, Approve: true, Actor: "test"}); err != nil {
 		t.Fatal(err)
 	}
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -95,7 +95,7 @@ func TestCodeAgentErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	ctx := runtime.WithScope(context.Background(), "local")
+	ctx := engine.WithScope(context.Background(), "local")
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	def := deep.EngineDefinition("ghost", deep.EngineAgent{}, policy.Config{Mode: policy.ModeFullAuto})
@@ -164,14 +164,14 @@ func TestEngineRespondDecision(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ctx := runtime.WithScope(context.Background(), "local")
+		ctx := engine.WithScope(context.Background(), "local")
 		ref, _ := c.Start(ctx, deep.EngineDefinition("asker", a, pol), "go", "")
-		var v runtime.RunView
+		var v engine.RunView
 		waitUntil(t, func() bool { v, _ = c.Get(ctx, ref.RunID); return len(v.Pending) == 1 })
-		if err := c.Decide(ctx, runtime.Decision{CallID: v.Pending[0].CallID, Respond: true, Approve: true, Message: "x"}); err == nil {
+		if err := c.Decide(ctx, engine.Decision{CallID: v.Pending[0].CallID, Respond: true, Approve: true, Message: "x"}); err == nil {
 			t.Fatal("respond with approve accepted")
 		}
-		if err := c.Decide(ctx, runtime.Decision{CallID: v.Pending[0].CallID, Respond: true, Message: "blue", Actor: "test"}); err != nil {
+		if err := c.Decide(ctx, engine.Decision{CallID: v.Pending[0].CallID, Respond: true, Message: "blue", Actor: "test"}); err != nil {
 			t.Fatal(err)
 		}
 		wctx, cancel := context.WithTimeout(ctx, 30*time.Second)

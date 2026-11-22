@@ -13,6 +13,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/govern"
 	"github.com/threads3/threads3/govern/remote"
 	"github.com/threads3/threads3/hooks"
@@ -20,7 +21,6 @@ import (
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
@@ -225,7 +225,7 @@ func TestRemoteMiddlewareInTheEngine(t *testing.T) {
 	}
 	fm := fake.New(fake.Config{Steps: []fake.Step{toolUse("c1", `{"q":"blocked"}`), toolUse("c2", `{"q":"ada"}`),
 		{Message: &schema.Message{ID: "m-done", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}}}})
-	e, err := runtime.New(context.Background(), runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
+	e, err := engine.New(context.Background(), engine.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
 		Tools: reg, Workdir: t.TempDir(), AgentMiddleware: []agentkit.Middleware{agentkit.Restrict(govern.PermsTenant, m.Agentkit())}, Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -233,8 +233,8 @@ func TestRemoteMiddlewareInTheEngine(t *testing.T) {
 	t.Cleanup(func() { e.Close() })
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "support", Model: "fake", Tools: []string{"lookup"},
-		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "support", Model: "fake", Tools: []string{"lookup"},
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}

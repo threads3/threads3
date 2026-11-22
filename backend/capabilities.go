@@ -134,6 +134,7 @@ type BatchWriter interface {
 	WriteFiles(ctx context.Context, files map[string][]byte) error
 }
 
+// BatchReader reads many files in one round trip (see BatchWriter).
 type BatchReader interface {
 	// ReadFiles returns the files found (absent paths are left out).
 	ReadFiles(ctx context.Context, paths []string) (map[string][]byte, error)

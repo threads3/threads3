@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/model/modeltest"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -42,20 +43,10 @@ func clientFor(srv *httptest.Server, extra func(*Config)) *Client {
 	return New(cfg)
 }
 
+// collect streams req and checks the reply against the model contract.
 func collect(t *testing.T, c *Client, req *model.Request) (*schema.Message, []model.StreamEvent) {
 	t.Helper()
-	st, err := c.Stream(context.Background(), req)
-	if err != nil {
-		t.Fatalf("Stream: %v", err)
-	}
-	var deltas []model.StreamEvent
-	msg, err := model.Collect(st, func(e model.StreamEvent) {
-		deltas = append(deltas, e)
-	})
-	if err != nil {
-		t.Fatalf("Collect: %v", err)
-	}
-	return msg, deltas
+	return modeltest.Stream(t, c, req)
 }
 
 const textSSE = `data: {"id":"chatcmpl-1","model":"gpt-test","created":1700000000,"choices":[{"index":0,"delta":{"role":"assistant","content":"Hel"},"finish_reason":null}]}

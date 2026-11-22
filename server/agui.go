@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
@@ -228,7 +228,7 @@ func (m *aguiMapper) event(ev schema.Event) bool {
 	return false
 }
 
-func (m *aguiMapper) view() (runtime.RunView, bool) {
+func (m *aguiMapper) view() (engine.RunView, bool) {
 	v, err := m.s.cfg.Engine.Get(m.r.Context(), m.runID)
 	return v, err == nil
 }
@@ -318,7 +318,7 @@ func (s *srv) postAGUI(w http.ResponseWriter, r *http.Request) {
 		s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput, "agui: no user message"))
 		return
 	}
-	req := runtime.SubmitRequest{RequestID: r.Header.Get("Idempotency-Key"), Definition: def, Input: runtime.TextInput(text)}
+	req := engine.SubmitRequest{RequestID: r.Header.Get("Idempotency-Key"), Definition: def, Input: engine.TextInput(text)}
 	if in.ThreadID != "" {
 		if _, ok, err := s.cfg.Engine.LatestRunOfTask(r.Context(), in.ThreadID); err == nil && ok {
 			req.TaskID = in.ThreadID

@@ -16,9 +16,10 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/hooks"
+	"github.com/threads3/threads3/i18n"
 	"github.com/threads3/threads3/policy"
 
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
@@ -78,26 +79,26 @@ type TraceError struct {
 // graph needs (policy, tools, sandbox) from the run's stored definition —
 // never the agent's current draft.
 type FlowGraph struct {
-	Digest     string               `json:"digest,omitempty"`
-	Chain      []runtime.ChainEntry `json:"chain,omitempty"`
-	Warnings   []string             `json:"warnings,omitempty"`
-	Model      string               `json:"model,omitempty"`
-	Fallbacks  int                  `json:"fallbacks,omitempty"`
-	MaxTurns   int                  `json:"max_turns,omitempty"`
-	PolicyMode string               `json:"policy_mode,omitempty"`
-	AlwaysAsk  []string             `json:"always_ask,omitempty"`
-	WebAccess  string               `json:"web_access,omitempty"` // ask | any | list, derived from the compiled rules
-	Tools      []string             `json:"tools,omitempty"`
-	Sandbox    string               `json:"sandbox,omitempty"`
-	Network    bool                 `json:"sandbox_network,omitempty"`
-	Env        string               `json:"environment,omitempty"`
-	GuardPre   int                  `json:"guard_pre,omitempty"`
-	GuardPost  int                  `json:"guard_post,omitempty"`
+	Digest     string              `json:"digest,omitempty"`
+	Chain      []engine.ChainEntry `json:"chain,omitempty"`
+	Warnings   []string            `json:"warnings,omitempty"`
+	Model      string              `json:"model,omitempty"`
+	Fallbacks  int                 `json:"fallbacks,omitempty"`
+	MaxTurns   int                 `json:"max_turns,omitempty"`
+	PolicyMode string              `json:"policy_mode,omitempty"`
+	AlwaysAsk  []string            `json:"always_ask,omitempty"`
+	WebAccess  string              `json:"web_access,omitempty"` // ask | any | list, derived from the compiled rules
+	Tools      []string            `json:"tools,omitempty"`
+	Sandbox    string              `json:"sandbox,omitempty"`
+	Network    bool                `json:"sandbox_network,omitempty"`
+	Env        string              `json:"environment,omitempty"`
+	GuardPre   int                 `json:"guard_pre,omitempty"`
+	GuardPost  int                 `json:"guard_post,omitempty"`
 }
 
 // flowGraph assembles the graph facts from the stored run definition and the
 // chain the run recorded (nil for definitions with no middleware).
-func flowGraph(def agent.Definition, chain *runtime.ChainInfo) *FlowGraph {
+func flowGraph(def agent.Definition, chain *engine.ChainInfo) *FlowGraph {
 	g := &FlowGraph{
 		Model:      def.Model,
 		Fallbacks:  len(def.FallbackModels),
@@ -150,7 +151,7 @@ func flowGraph(def agent.Definition, chain *runtime.ChainInfo) *FlowGraph {
 
 // Service builds traces from an engine.
 type Service struct {
-	Engine *runtime.Engine
+	Engine *engine.Engine
 }
 
 // Build returns the trace of runID (scope comes from ctx).
@@ -209,9 +210,9 @@ func isTerminal(status string) bool {
 
 type builder struct {
 	ctx    context.Context
-	eng    *runtime.Engine
+	eng    *engine.Engine
 	origin time.Time
-	chain  *runtime.ChainInfo // the root run's middleware.chain event
+	chain  *engine.ChainInfo // the root run's middleware.chain event
 }
 
 func (b *builder) off(t time.Time) int64 {
@@ -222,7 +223,7 @@ func (b *builder) off(t time.Time) int64 {
 	return d
 }
 
-func readEvents(ctx context.Context, eng *runtime.Engine, runID string) []schema.Event {
+func readEvents(ctx context.Context, eng *engine.Engine, runID string) []schema.Event {
 	// Replay is immediate; the deadline only bounds the wait on a live run.
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
@@ -277,37 +278,49 @@ type graphData struct {
 	Error   string `json:"error"`
 }
 
+// hookNodeLabels and mwLabels name middleware spans; the names are
+// English formats the host localizes (i18n, e.g. i18n/zh).
 var hookNodeLabels = map[string]string{
-	"before_agent":      "请求开始",
-	"before_model":      "调用模型前",
-	"after_model":       "调用模型后",
-	"wrap_model_call":   "模型调用包裹",
-	"system_prompt":     "系统提示词",
-	"prepare_tool_call": "工具入参预处理",
-	"before_tool_call":  "工具调用前",
-	"wrap_tool_call":    "工具执行时",
-	"after_tool_call":   "工具调用后",
-	"after_agent":       "运行结束",
+	"before_agent":      "Run start",
+	"before_model":      "Before model call",
+	"after_model":       "After model call",
+	"wrap_model_call":   "Around model call",
+	"system_prompt":     "System prompt",
+	"prepare_tool_call": "Tool input preparation",
+	"before_tool_call":  "Before tool call",
+	"wrap_tool_call":    "During tool call",
+	"after_tool_call":   "After tool call",
+	"after_agent":       "Run end",
 }
 
 var mwLabels = map[string]string{
-	"keyword_reply":       "关键词直接回复",
-	"model_limit":         "模型调用上限",
-	"tool_selector":       "智能选工具",
-	"clear_tool_results":  "清理旧工具输出",
-	"reply_redact":        "回复内容遮盖",
-	"reply_check":         "回复校验",
-	"rubric":              "AI 评分自检",
-	"truncate_args":       "旧工具入参裁剪",
-	"compact_tool":        "按需压缩工具",
-	"unsupported_content": "多模态兼容降级",
-	"tool_limit":          "工具调用上限",
-	"tool_retry":          "失败自动重试",
-	"run_notify":          "运行结束通知",
-	"dynamic_prompt":      "动态提示词",
-	"tool_guard":          "工具护栏",
-	"skills":              "技能（内核能力）",
-	"memory":              "长期记忆（内核能力）",
+	"keyword_reply":       "Keyword reply",
+	"model_limit":         "Model call limit",
+	"tool_selector":       "Tool selector",
+	"tool_search":         "Tool search",
+	"clear_tool_results":  "Clear old tool results",
+	"reply_redact":        "Reply redaction",
+	"reply_check":         "Reply check",
+	"rubric":              "Rubric self-check",
+	"truncate_args":       "Truncate old tool arguments",
+	"compact_tool":        "Compact tool",
+	"unsupported_content": "Unsupported content fallback",
+	"tool_limit":          "Tool call limit",
+	"tool_retry":          "Tool retry",
+	"run_notify":          "Run notification",
+	"pii":                 "PII masking",
+	"dynamic_prompt":      "Dynamic prompt",
+	"tool_guard":          "Tool guard",
+	"skills":              "Skills (built-in capability)",
+	"memory":              "Long-term memory (built-in capability)",
+}
+
+// label localizes a label of hookNodeLabels / mwLabels ("" = none).
+func label(labels map[string]string, key string) string {
+	if l := labels[key]; l != "" {
+		return i18n.T(l)
+	}
+	return ""
 }
 
 var autoRuleIDRe = regexp.MustCompile(`^r_[a-z0-9]{4,12}$`)
@@ -326,7 +339,7 @@ func resolveRuleNames(def store.RunRecord) map[string]string {
 		if r.ID != "" {
 			name := r.Name
 			if name == "" {
-				name = "规则 " + itoa(i+1)
+				name = i18n.Sprintf("rule %d", i+1)
 			}
 			out[r.ID] = name
 		}
@@ -339,13 +352,13 @@ func cleanRuleName(matcher string, byID map[string]string) string {
 		return n
 	}
 	if autoRuleIDRe.MatchString(matcher) {
-		return "规则 1"
+		return i18n.Sprintf("rule %d", 1)
 	}
 	return matcher
 }
 
 // run builds the spans of one run and returns the time of its last event.
-func (b *builder) run(v runtime.RunView, depth int) ([]Span, time.Time) {
+func (b *builder) run(v engine.RunView, depth int) ([]Span, time.Time) {
 	t := newRunTrace(b, v, depth)
 	for _, ev := range readEvents(b.ctx, b.eng, t.runID) {
 		t.event(ev)
@@ -393,14 +406,14 @@ type runTrace struct {
 	ioGraph           map[string][]string
 
 	mwModel          []pendingMW // middleware notes waiting for their model span
-	chainWarn        []string    // runtime.LintChain findings (middleware.chain)
+	chainWarn        []string    // agentkit.LintChain findings (middleware.chain)
 	hookSeq          int
 	pendingCallNotes map[string][]map[string]any
 	graphRetries     map[string][]map[string]any
 	graphCached      map[string]bool
 }
 
-func newRunTrace(b *builder, v runtime.RunView, depth int) *runTrace {
+func newRunTrace(b *builder, v engine.RunView, depth int) *runTrace {
 	t := &runTrace{b: b, runID: v.Record.ID, depth: depth, manByTurn: map[int]store.ManifestRecord{},
 		calls: map[string]store.CallRecord{}, ruleNames: resolveRuleNames(v.Record), names: map[string]string{},
 		last: v.Record.CreatedAt, prev: v.Record.CreatedAt,
@@ -426,11 +439,11 @@ func (t *runTrace) makeMW(d map[string]any, startMS, endMS int64) Span {
 	mw, _ := d["middleware"].(string)
 	cid, _ := d["call_id"].(string)
 	note, _ := d["note"].(string)
-	hLabel := hookNodeLabels[hookNode]
+	hLabel := label(hookNodeLabels, hookNode)
 	if hLabel == "" {
 		hLabel = hookNode
 	}
-	rLabel := mwLabels[mw]
+	rLabel := label(mwLabels, mw)
 	if rLabel == "" {
 		rLabel = mw
 	}
@@ -545,7 +558,7 @@ func (t *runTrace) event(ev schema.Event) {
 		t.compact = at
 	case schema.EventContextCompacted:
 		t.contextCompacted(at)
-	case runtime.EventRunHandoff:
+	case engine.EventRunHandoff:
 		t.handoff(ev, at)
 	case schema.EventHistoryEdited:
 		t.historyEdited(ev, at)
@@ -553,13 +566,13 @@ func (t *runTrace) event(ev schema.Event) {
 		var d graphData
 		_ = json.Unmarshal(ev.Data, &d)
 		t.graphStart[d.StepKey] = at
-	case runtime.EventGraphNodeRetry:
+	case engine.EventGraphNodeRetry:
 		var d map[string]any
 		_ = json.Unmarshal(ev.Data, &d)
 		if k, _ := d["step_key"].(string); k != "" {
 			t.graphRetries[k] = append(t.graphRetries[k], d)
 		}
-	case runtime.EventGraphNodeCached:
+	case engine.EventGraphNodeCached:
 		var d map[string]any
 		_ = json.Unmarshal(ev.Data, &d)
 		if k, _ := d["step_key"].(string); k != "" {
@@ -594,7 +607,7 @@ func (t *runTrace) hookRan(ev schema.Event, at time.Time) {
 	if tr.Event == hooks.EventPostToolUse {
 		hookNode = "after_tool_call"
 	}
-	hLabel := hookNodeLabels[hookNode]
+	hLabel := label(hookNodeLabels, hookNode)
 	rule := cleanRuleName(tr.Matcher, t.ruleNames)
 	name := hLabel
 	if rule != "" {
@@ -659,7 +672,7 @@ func (t *runTrace) middlewareApplied(ev schema.Event, at time.Time) {
 }
 
 func (t *runTrace) middlewareChain(ev schema.Event) {
-	var d runtime.ChainInfo
+	var d engine.ChainInfo
 	if json.Unmarshal(ev.Data, &d) != nil {
 		return
 	}
@@ -681,14 +694,13 @@ func (t *runTrace) middlewareTiming(ev schema.Event, at time.Time) {
 	if json.Unmarshal(ev.Data, &d) != nil {
 		return
 	}
-	note := fmt.Sprintf("中间件共耗时 %d ms", d.TotalMS)
-	for i, sl := range d.Slow {
-		if i == 0 {
-			note += "；较慢："
-		} else {
-			note += "、"
-		}
-		note += fmt.Sprintf("%s/%s %d ms", sl.Middleware, sl.Hook, sl.MS)
+	note := i18n.Sprintf("middleware took %d ms", d.TotalMS)
+	var slow []string
+	for _, sl := range d.Slow {
+		slow = append(slow, fmt.Sprintf("%s/%s %d ms", sl.Middleware, sl.Hook, sl.MS))
+	}
+	if len(slow) > 0 {
+		note += i18n.Sprintf("; slowest: %s", strings.Join(slow, i18n.T(", ")))
 	}
 	t.mwModel = append(t.mwModel, pendingMW{d: map[string]any{"middleware": "engine", "hook": "timing", "note": note,
 		"decision": "timing", "total_ms": d.TotalMS}, at: at})
@@ -739,7 +751,7 @@ func (t *runTrace) messageCompleted(ev schema.Event, at time.Time) {
 	if d.FallbackFrom != "" {
 		sp.Detail["fallback_from"] = d.FallbackFrom
 		sp.Detail["fallback_reason"] = d.FallbackReason
-		sp.Name = "备用 " + sp.Name
+		sp.Name = i18n.Sprintf("fallback %s", sp.Name)
 	}
 	if d.Usage != nil {
 		sp.Detail["usage"] = d.Usage
@@ -832,7 +844,7 @@ func (t *runTrace) contextCompacted(at time.Time) {
 	if t.compact.IsZero() {
 		t.compact = at
 	}
-	sp := Span{ID: t.runID + "#compact" + itoa(len(t.spans)), Kind: "compact", Name: "上下文压缩",
+	sp := Span{ID: t.runID + "#compact" + itoa(len(t.spans)), Kind: "compact", Name: i18n.T("Context compaction"),
 		StartMS: t.b.off(t.compact), EndMS: t.b.off(at), Status: "succeeded"}
 	if len(t.ioCompact) > 0 {
 		sp.Detail = map[string]any{"model_io": t.ioCompact}
@@ -851,10 +863,10 @@ func (t *runTrace) handoff(ev schema.Event, at time.Time) {
 	sp := Span{ID: t.runID + "#handoff", Kind: "handoff", StartMS: ms, EndMS: ms, Status: "succeeded",
 		Detail: map[string]any{"from": d.From, "to": d.To, "agent": d.Agent}}
 	if d.From == t.runID {
-		sp.Name, sp.RunID = "交接给 "+d.Agent, d.To
+		sp.Name, sp.RunID = i18n.Sprintf("handoff to %s", d.Agent), d.To
 		sp.Detail["direction"] = "out"
 	} else {
-		sp.Name, sp.RunID = "接手交接", d.From
+		sp.Name, sp.RunID = i18n.T("took over a handoff"), d.From
 		sp.Detail["direction"] = "in"
 	}
 	t.spans = append(t.spans, sp)
@@ -864,9 +876,9 @@ func (t *runTrace) historyEdited(ev schema.Event, at time.Time) {
 	var d map[string]any
 	_ = json.Unmarshal(ev.Data, &d)
 	mw, _ := d["middleware"].(string)
-	name := "中间件折叠历史"
-	if l := mwLabels[mw]; l != "" {
-		name += "（" + l + "）"
+	name := i18n.T("middleware folded the history")
+	if l := label(mwLabels, mw); l != "" {
+		name = i18n.Sprintf("middleware folded the history (%s)", l)
 	}
 	ms := t.b.off(at)
 	t.spans = append(t.spans, Span{ID: t.runID + "#histedit" + itoa(len(t.spans)), Kind: "compact", Name: name,
@@ -914,7 +926,7 @@ func (t *runTrace) finish() {
 	}
 	// chain warnings belong to the run's first model call
 	for _, w := range t.chainWarn {
-		note := map[string]any{"middleware": "engine", "hook": "chain_lint", "note": "中间件链检查：" + w, "decision": "lint"}
+		note := map[string]any{"middleware": "engine", "hook": "chain_lint", "note": i18n.Sprintf("middleware chain check: %s", w), "decision": "lint"}
 		i := slices.IndexFunc(t.spans, func(sp Span) bool { return sp.Kind == "model" })
 		if i < 0 {
 			t.spans = append(t.spans, t.makeMW(note, 0, 0))
@@ -942,7 +954,7 @@ func (t *runTrace) finish() {
 }
 
 // nestChildren nests sub-agent runs inside the tool span that started them.
-func (b *builder) nestChildren(t *runTrace, v runtime.RunView, depth int) {
+func (b *builder) nestChildren(t *runTrace, v engine.RunView, depth int) {
 	if depth >= maxDepth {
 		return
 	}

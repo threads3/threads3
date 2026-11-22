@@ -15,10 +15,10 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
 )
@@ -54,8 +54,8 @@ func run(ctx context.Context, live bool, in io.Reader, out io.Writer) error {
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws, NoMCP: true, NoHooks: true,
 		Model: demo.Model(live,
-			fake.CallID("w1", "write_note", map[string]string{"path": "note.txt", "text": "备忘内容"}),
-			fake.Reply("已写入 note.txt")),
+			fake.CallID("w1", "write_note", map[string]string{"path": "note.txt", "text": "remember the milk"}),
+			fake.Reply("Wrote note.txt.")),
 		Tools: []tool.Tool{writeNote}})
 	if err != nil {
 		return err
@@ -67,7 +67,7 @@ func run(ctx context.Context, live bool, in io.Reader, out io.Writer) error {
 		Name: "demo", Instructions: "Write notes when asked.",
 		Tools:  []string{"write_note"},
 		Policy: policy.Config{Mode: policy.ModeSuggest}}
-	ref, err := cli.Start(ctx, def, "写一下 note.txt", "")
+	ref, err := cli.Start(ctx, def, "Write note.txt", "")
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,7 @@ func run(ctx context.Context, live bool, in io.Reader, out io.Writer) error {
 		fmt.Fprintf(out, "Approve %s? [y/N] ", ap.CallID)
 		line, _ := r.ReadString('\n')
 		ok := strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
-		if err := cli.Decide(ctx, runtime.Decision{
+		if err := cli.Decide(ctx, engine.Decision{
 			CallID: ap.CallID, Approve: ok, Actor: "cookbook"}); err != nil {
 			fmt.Fprintln(out, "decide:", err)
 		}

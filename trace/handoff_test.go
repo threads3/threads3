@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
@@ -36,15 +36,15 @@ func TestHandoffIsASpanOnBothRuns(t *testing.T) {
 			Content: []schema.Block{{Type: schema.BlockText, Text: "billing answer"}}}},
 	}})
 	full := policy.Config{Mode: policy.ModeFullAuto}
-	e, err := runtime.New(ctx, runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
+	e, err := engine.New(ctx, engine.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1},
 		SubAgents: map[string]agent.Definition{"billing": {Name: "billing", Model: "fake", Policy: full}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.Close() })
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "front", Model: "fake", Handoffs: []string{"billing"}, Policy: full},
-		Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "front", Model: "fake", Handoffs: []string{"billing"}, Policy: full},
+		Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestHandoffIsASpanOnBothRuns(t *testing.T) {
 		t.Fatalf("no handoff span in %s: %+v", runID, tr.Spans)
 		return trace.Span{}
 	}
-	if sp := handoff(ref.RunID); sp.Name != "交接给 billing" || sp.RunID != next || sp.Detail["direction"] != "out" {
+	if sp := handoff(ref.RunID); sp.Name != "handoff to billing" || sp.RunID != next || sp.Detail["direction"] != "out" {
 		t.Fatalf("source span: %+v", sp)
 	}
 	if sp := handoff(next); sp.RunID != ref.RunID || sp.Detail["direction"] != "in" {

@@ -70,6 +70,10 @@ func DenyMessage(m policy.Mode, class string) string {
 		return ClassReason(class)
 	case "git_discard":
 		return "tool call denied by policy: this command would discard uncommitted changes (git checkout/restore/reset --hard/clean/stash drop). Uncommitted changes may be the user's work. Do not retry it: undo your own edits with edit_file, use git switch to change branches, or ask the user."
+	case tool.ClassOutsideSandbox:
+		if m != policy.ModePlan {
+			return "tool call denied by policy: running outside the sandbox is not permitted here (full-auto never asks, or the host requires a sandbox). Do not retry with outside_sandbox; run it inside the sandbox or ask the user to run it."
+		}
 	}
 	if m == policy.ModePlan {
 		return "tool call denied by policy: plan mode is read-only; do not retry it, write the plan instead"
@@ -86,6 +90,8 @@ func ClassReason(class string) string {
 		return "web search needs the user's approval. Do not retry it or work around it."
 	case "git_discard":
 		return "discards uncommitted changes"
+	case tool.ClassOutsideSandbox:
+		return "runs outside the sandbox (network access, writes outside the workspace)"
 	case "question":
 		return "question for the user: approve with an \"answer\" argument"
 	}

@@ -4,23 +4,32 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
 // BenchmarkLongThread: one Invoke of n tool-call turns on the in-memory
-// saver (the kernel + agentkit loop alone, no engine or database).
+// saver (the kernel + agentkit loop alone, no engine or database) and on
+// a SQLite file (durable: every model reply and tool result is on disk
+// before the next step).
 func BenchmarkLongThread(b *testing.B) {
+	benchLongThread(b, "memory", []int{50, 200, 800})
+	benchLongThread(b, "sqlite", []int{50, 200})
+}
+
+func benchLongThread(b *testing.B, saver string, sizes []int) {
 	echo := tool.Func(tool.Spec{Name: "echo", Version: "1", Effect: tool.EffectReadOnly, Description: "echo"},
 		func(_ context.Context, c tool.Call) (tool.Result, error) {
 			return tool.TextResult("ok "+string(c.Input), false), nil
 		})
-	for _, n := range []int{50, 200, 800} {
-		b.Run(fmt.Sprintf("turns=%d", n), func(b *testing.B) {
+	for _, n := range sizes {
+		b.Run(fmt.Sprintf("saver=%s/turns=%d", saver, n), func(b *testing.B) {
 			for i := 0; i < b.N; i++ {
 				b.StopTimer()
 				steps := make([]fake.Step, 0, n+1)
@@ -30,12 +39,25 @@ func BenchmarkLongThread(b *testing.B) {
 							{Type: schema.BlockToolUse, ToolCallID: fmt.Sprintf("c%d", j), ToolName: "echo", Input: json.RawMessage(`{"q":"some query text"}`)}}}})
 				}
 				steps = append(steps, text("done"))
-				a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), agentkit.WithTools(echo), agentkit.WithMaxSteps(4*n+20))
+				opts := []agentkit.Option{agentkit.WithTools(echo), agentkit.WithMaxSteps(4*n + 20)}
+				closeSaver := func() {}
+				if saver == "sqlite" {
+					s, err := sqlite.Open(filepath.Join(b.TempDir(), fmt.Sprint("bench", i, ".db")))
+					if err != nil {
+						b.Fatal(err)
+					}
+					closeSaver = func() { s.Close() }
+					opts = append(opts, agentkit.WithCheckpointer(s))
+				}
+				a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), opts...)
 				if err != nil {
 					b.Fatal(err)
 				}
 				b.StartTimer()
 				res, err := a.Invoke(context.Background(), "", agentkit.Prompt("go"))
+				b.StopTimer()
+				closeSaver()
+				b.StartTimer()
 				if err != nil || res.Text() != "done" {
 					b.Fatalf("%v %q", err, res.Text())
 				}

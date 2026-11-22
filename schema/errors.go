@@ -37,6 +37,11 @@ const (
 	CodeTransactionConflict Code = "transaction_conflict"
 )
 
+// Error makes a Code an errors.Is target: errors.Is(err,
+// schema.CodeRateLimited) reports whether err's chain holds an *Error
+// with that code.
+func (c Code) Error() string { return string(c) }
+
 // Error is threads3's canonical error type. Retryable marks failures the caller
 // may retry; EffectKnown is false when the error was raised before it could
 // be determined whether a side effect happened.
@@ -59,6 +64,12 @@ func (e *Error) Error() string {
 
 // Unwrap returns the underlying cause, if any.
 func (e *Error) Unwrap() error { return e.Cause }
+
+// Is matches a Code target: errors.Is(err, schema.CodeNotFound).
+func (e *Error) Is(target error) bool {
+	c, ok := target.(Code)
+	return ok && e.Code == c
+}
 
 // Errorf formats a new Error. Retryable defaults from the code
 // (rate_limited and provider_unavailable are retryable); EffectKnown

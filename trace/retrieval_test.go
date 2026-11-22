@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 	"github.com/threads3/threads3/trace"
@@ -40,14 +40,14 @@ func TestRetrievalTraceOnToolSpan(t *testing.T) {
 			c.Emit("knowledge.trace", map[string]any{"call_id": c.CallID, "query": "退款", "mode": "hybrid"})
 			return tool.TextResult("[1] …", false), nil
 		}))
-	e, err := runtime.New(ctx, runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
+	e, err := engine.New(ctx, engine.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
 		Tools: reg, Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.Close() })
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Tools: []string{"knowledge_search"},
-		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Tools: []string{"knowledge_search"},
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}

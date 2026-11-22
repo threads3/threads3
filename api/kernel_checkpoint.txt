@@ -1,0 +1,77 @@
+const KindAbandoned
+const KindInterrupt
+const KindJournal
+const KindReconcile
+const KindResult
+const KindResume
+const KindResumeKeyed
+const KindStarted
+const SourceInput
+const SourceLoop
+const SourceUpdate
+field Checkpoint.Appended map[string]json.RawMessage
+field Checkpoint.Base string
+field Checkpoint.CreatedAt time.Time
+field Checkpoint.Depth int
+field Checkpoint.ID string
+field Checkpoint.Next []Task
+field Checkpoint.ParentID string
+field Checkpoint.Same []string
+field Checkpoint.Source string
+field Checkpoint.Step int
+field Checkpoint.ThreadID string
+field Checkpoint.Values map[string]json.RawMessage
+field Record.Data json.RawMessage
+field Record.Kind string
+field Record.TaskID string
+field StepWrite.CheckpointID string
+field StepWrite.Hooks []any
+field StepWrite.Next *Checkpoint
+field StepWrite.Record *Record
+field StepWrite.ThreadID string
+field Task.Deferred bool
+field Task.ID string
+field Task.Node string
+field Task.Writes []Write
+field Write.Channel string
+field Write.Value json.RawMessage
+func AllRecords(context.Context, Saver, string) (map[string][]Record, error)
+func Encrypted(Saver, []byte) (Saver, error)
+func NewMemory() *Memory
+method (*Memory) DeleteCheckpoints(context.Context, string, []string) error
+method (*Memory) DeleteThread(context.Context, string) error
+method (*Memory) Get(context.Context, string, string) (*Checkpoint, error)
+method (*Memory) List(context.Context, string, int) ([]Checkpoint, error)
+method (*Memory) Put(context.Context, Checkpoint) error
+method (*Memory) PutRecord(context.Context, string, string, Record) error
+method (*Memory) Records(context.Context, string, string) ([]Record, error)
+method (*Memory) ThreadRecords(context.Context, string) (map[string][]Record, error)
+method (*Memory) Threads(context.Context, int) ([]string, error)
+method Committer.PutRecordWith(context.Context, string, string, Record, []any) error
+method Locker.LockThread(context.Context, string, bool) (context.Context, func(), error)
+method Pruner.DeleteCheckpoints(context.Context, string, []string) error
+method Saver.DeleteThread(context.Context, string) error
+method Saver.Get(context.Context, string, string) (*Checkpoint, error)
+method Saver.List(context.Context, string, int) ([]Checkpoint, error)
+method Saver.Put(context.Context, Checkpoint) error
+method Saver.PutRecord(context.Context, string, string, Record) error
+method Saver.Records(context.Context, string, string) ([]Record, error)
+method StepCommitter.PutSteps(context.Context, []StepWrite) error
+method ThreadLister.Threads(context.Context, int) ([]string, error)
+method ThreadRecorder.ThreadRecords(context.Context, string) (map[string][]Record, error)
+type Checkpoint struct
+type Committer interface
+type Locker interface
+type Memory struct
+type Pruner interface
+type Record struct
+type Saver interface
+type StepCommitter interface
+type StepWrite struct
+type Task struct
+type ThreadLister interface
+type ThreadRecorder interface
+type Write struct
+var ErrLeaseLost
+var ErrNotFound
+var ErrThreadBusy

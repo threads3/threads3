@@ -18,15 +18,21 @@ concurrency:
 env:
   STATICCHECK_VERSION: v0.6.1 # 2025.1.1
   GOLANGCI_LINT_VERSION: v1.64.8
+  GOVULNCHECK_VERSION: v1.9.0
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # the oldest supported release (go.mod's go directive) and the newest
+        go: ["1.25.x", "stable"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: ${{ matrix.go }}
           cache-dependency-path: "**/go.sum"
       # the Linux exec sandbox (bwrap) needs unprivileged user namespaces,
       # which Ubuntu 24.04 restricts through AppArmor by default
@@ -34,24 +40,72 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: linters
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@$STATICCHECK_VERSION
-          go install github.com/golangci/golangci-lint/cmd/golangci-lint@$GOLANGCI_LINT_VERSION
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
-      - run: staticcheck ./...
-      - run: golangci-lint run ./...
+      # the pinned linters are built for the oldest supported Go
+      - name: linters
+        if: matrix.go == '1.25.x'
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@$STATICCHECK_VERSION
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@$GOLANGCI_LINT_VERSION
+          staticcheck ./...
+          golangci-lint run ./...
       - run: go test -race -count=1 ./...
+      # deep without SQLite (programs keeping threads in PostgreSQL / MySQL)
+      - name: deep without SQLite
+        run: |
+          go vet -tags threads3_nosqlite ./deep/...
+          go test -count=1 -tags threads3_nosqlite -run NoSQLite ./deep/
+      # every package (tests included) must compile on each supported OS;
+      # sandbox, shell hooks and background processes are darwin/linux only
+      - name: cross-compile
+        run: |
+          for os in linux darwin windows; do
+            GOOS=$os GOARCH=amd64 go vet ./...
+          done
+      - name: OpenTelemetry SDK bridge module
+        working-directory: integrations/otel/otelsdk
+        run: |
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./...
+          go test -race -count=1 ./...
+      # the Modal SDK needs a newer Go than the framework
       - name: modal sandbox module
+        if: matrix.go == 'stable'
         working-directory: integrations/sandbox/modal
         run: |
           test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
           go vet ./...
-          staticcheck ./...
-          golangci-lint run --config ../../../.golangci.yml ./...
           go test -race -count=1 ./...
+
+  # Seatbelt (the macOS exec sandbox) only runs here
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - run: go test -count=1 ./...
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: "**/go.sum"
+      - run: go install golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION
+      - run: govulncheck ./...
+      - name: modal sandbox module
+        working-directory: integrations/sandbox/modal
+        run: govulncheck ./...
+      - name: OpenTelemetry SDK bridge module
+        working-directory: integrations/otel/otelsdk
+        run: govulncheck ./...
 
   postgres:
     runs-on: ubuntu-latest

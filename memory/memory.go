@@ -114,7 +114,7 @@ func AgentKind(name string) string {
 }
 
 // KindPrincipalPrefix namespaces user memory to one principal on
-// multi-user hosts ("user:<hash>", see runtime.SubmitRequest.Principal):
+// multi-user hosts ("user:<hash>", see engine.SubmitRequest.Principal):
 // kind=user writes of a run acting for a principal land there, and only
 // runs of the same principal read them.
 const KindPrincipalPrefix = "user:"

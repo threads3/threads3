@@ -1,0 +1,96 @@
+const CaptureLimit
+const EventMessageDone
+const EventTextDelta
+const EventThinkingDelta
+const EventToolCallDelta
+field Attempt.DurationMS int64
+field Attempt.Error string
+field Attempt.Method string
+field Attempt.Request string
+field Attempt.RequestBytes int
+field Attempt.RequestTruncated bool
+field Attempt.Response string
+field Attempt.ResponseBytes int
+field Attempt.ResponseTruncated bool
+field Attempt.StartedAt time.Time
+field Attempt.Status int
+field Attempt.StreamChunks int
+field Attempt.StreamDropped bool
+field Attempt.URL string
+field Capabilities.Audio bool
+field Capabilities.Documents bool
+field Capabilities.Images bool
+field Capabilities.MaxContext int
+field Capabilities.MaxOutput int
+field Capabilities.ParallelTools bool
+field Capabilities.StructuredOutput bool
+field Capabilities.Thinking bool
+field Capabilities.Tools bool
+field Capabilities.Video bool
+field Info.Model string
+field Info.Provider string
+field Request.MaxOutputTokens int
+field Request.Messages []schema.Message
+field Request.Options map[string]json.RawMessage
+field Request.ResponseFormat *ResponseFormat
+field Request.Stop []string
+field Request.System string
+field Request.Temperature *float64
+field Request.Thinking *Thinking
+field Request.ToolChoice string
+field Request.Tools []ToolDef
+field Request.TopP *float64
+field ResponseFormat.Name string
+field ResponseFormat.Schema json.RawMessage
+field RetryConfig.BaseDelay time.Duration
+field RetryConfig.MaxAttempts int
+field RetryConfig.MaxDelay time.Duration
+field RetryConfig.Sleep func(context.Context, time.Duration) error
+field StreamEvent.Delta string
+field StreamEvent.Index int
+field StreamEvent.Message *schema.Message
+field StreamEvent.ToolCallID string
+field StreamEvent.ToolName string
+field StreamEvent.Type string
+field Thinking.BudgetTokens int
+field Thinking.Effort string
+field ToolDef.Description string
+field ToolDef.InputSchema json.RawMessage
+field ToolDef.Name string
+func CaptureDo(context.Context, *http.Client, *http.Request, []byte) (*http.Response, error)
+func Collect(Stream, func(StreamEvent)) (*schema.Message, error)
+func Fallbackable(error) bool
+func FromFunc(Info, Capabilities, func(context.Context, *Request) (*schema.Message, error)) Model
+func NewStream(context.Context, func(context.Context, func(StreamEvent) error) (*schema.Message, error)) Stream
+func Retry(context.Context, RetryConfig, func(context.Context) error) error
+func Same(Model, Model) bool
+func StreamIdle(context.Context) time.Duration
+func Unusable(Model, *Request, int64) string
+func WithCapture(context.Context, *Capture) context.Context
+func WithStreamIdle(context.Context, time.Duration) context.Context
+method (*Capture) Attempts() []Attempt
+method (AuthorizerFunc) Authorize(context.Context, *http.Request, []byte) error
+method (Capabilities) Accepts(schema.BlockType) bool
+method Authorizer.Authorize(context.Context, *http.Request, []byte) error
+method Model.Capabilities() Capabilities
+method Model.Info() Info
+method Model.Stream(context.Context, *Request) (Stream, error)
+method Stream.Close() error
+method Stream.Recv() (StreamEvent, error)
+method TokenEstimator.EstimateTokens(*Request) int64
+type Attempt struct
+type Authorizer interface
+type AuthorizerFunc func(context.Context, *http.Request, []byte) error
+type Capabilities struct
+type Capture struct
+type Info struct
+type Model interface
+type Request struct
+type ResponseFormat struct
+type RetryConfig struct
+type Stream interface
+type StreamEvent struct
+type Thinking struct
+type TokenEstimator interface
+type ToolDef struct
+var DefaultStreamIdle

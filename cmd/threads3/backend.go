@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
@@ -13,12 +13,12 @@ import (
 // the remote HTTP client, so run/repl/resume/runs behave identically in
 // both modes.
 type Backend interface {
-	Submit(ctx context.Context, req runtime.SubmitRequest) (runtime.RunRef, error)
-	Get(ctx context.Context, runID string) (runtime.RunView, error)
+	Submit(ctx context.Context, req engine.SubmitRequest) (engine.RunRef, error)
+	Get(ctx context.Context, runID string) (engine.RunView, error)
 	Watch(ctx context.Context, runID string, afterSeq int64) (<-chan schema.Event, error)
 	Cancel(ctx context.Context, runID string) error
-	Decide(ctx context.Context, d runtime.Decision) error
-	ResolveOperation(ctx context.Context, r runtime.Resolution) (store.ReconciliationRecord, error)
+	Decide(ctx context.Context, d engine.Decision) error
+	ResolveOperation(ctx context.Context, r engine.Resolution) (store.ReconciliationRecord, error)
 	ProvideInput(ctx context.Context, runID, node string, value json.RawMessage) error
 	ListRuns(ctx context.Context, limit int) ([]store.RunRecord, error)
 }

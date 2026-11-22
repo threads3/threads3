@@ -1,0 +1,3 @@
+func Check([]model.StreamEvent, *schema.Message) []string
+func Run(context.Context, model.Model, *model.Request) (*schema.Message, []model.StreamEvent, []string, error)
+func Stream(testing.TB, model.Model, *model.Request) (*schema.Message, []model.StreamEvent)

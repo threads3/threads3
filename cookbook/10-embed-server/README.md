@@ -1,5 +1,5 @@
-# 10-embed-server — 内嵌 HTTP API
+# 10-embed-server — embedded HTTP API
 
-`server.New` 在 `127.0.0.1:0` 起进程内 HTTP API，`client` SDK 走 Submit / Watch / Get 全流程。
+`server.New` serves the HTTP API in-process on `127.0.0.1:0`; the `client` SDK goes through Submit / Watch / Get.
 
-运行：`go run ./cookbook/10-embed-server`（`-live` 用真实供应商）。
+Run: `go run ./cookbook/10-embed-server` (`-live` uses a real provider).

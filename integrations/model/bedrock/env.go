@@ -2,6 +2,7 @@ package bedrock
 
 import (
 	"bufio"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,8 +23,14 @@ const DefaultModel = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
 // and BEDROCK_MAX_CONTEXT override the endpoint and window. Credentials
 // are read once: temporary ones need a new model when they expire.
 func FromEnv(getenv func(string) string, modelName string) (model.Model, error) {
+	return FromEnvWith(getenv, modelName, nil)
+}
+
+// FromEnvWith is FromEnv sending every request through client (nil =
+// http.DefaultClient).
+func FromEnvWith(getenv func(string) string, modelName string, client *http.Client) (model.Model, error) {
 	cfg := Config{Model: modelName, Region: cmpOr(getenv("AWS_REGION"), getenv("AWS_DEFAULT_REGION")),
-		Endpoint: getenv("BEDROCK_ENDPOINT"), BearerToken: getenv("AWS_BEARER_TOKEN_BEDROCK")}
+		Endpoint: getenv("BEDROCK_ENDPOINT"), BearerToken: getenv("AWS_BEARER_TOKEN_BEDROCK"), HTTPClient: client}
 	if cfg.Model == "" {
 		cfg.Model = DefaultModel
 	}

@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/presets"
 	"github.com/threads3/threads3/research"
-	"github.com/threads3/threads3/runtime"
 )
 
 func researchCmd(args []string) {
@@ -56,7 +56,7 @@ func researchCmd(args []string) {
 	}
 	cli, err := local.Open(context.Background(), local.Config{
 		Workspace: ws, Model: presets.BuildModel(spec), Coding: true,
-		Tools: research.Tools(rcfg), Engine: runtime.Config{SandboxRoots: sandboxRoots()},
+		Tools: research.Tools(rcfg), Engine: engine.Config{SandboxRoots: sandboxRoots()},
 	})
 	if err != nil {
 		fatal(err)
@@ -68,11 +68,11 @@ func researchCmd(args []string) {
 	}
 	fmt.Printf("threads3 research | %s | %s | notebook=%s\n", spec.Describe(), src,
 		filepath.Join(ws, *dir))
-	ctx := runtime.WithScope(context.Background(), "local")
+	ctx := engine.WithScope(context.Background(), "local")
 	ref, err := cli.Start(ctx, presets.ResearchDefinition(policy.Mode(*mode)), question, "")
 	if err != nil {
 		fatal(err)
 	}
-	session(ctx, cli.Engine, ref.RunID)
+	session(ctx, cli.Engine, ref.RunID, false)
 	fmt.Printf("\nreport: %s\n", filepath.Join(ws, *dir, "report.md"))
 }

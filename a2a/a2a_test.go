@@ -15,11 +15,11 @@ import (
 	"github.com/threads3/threads3/a2a"
 	"github.com/threads3/threads3/a2ui"
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/server"
 	"github.com/threads3/threads3/tool"
@@ -36,7 +36,7 @@ type fx struct {
 	t  *testing.T
 	ts *httptest.Server
 	fm *fake.Model
-	e  *runtime.Engine
+	e  *engine.Engine
 }
 
 func setup(t *testing.T, mode policy.Mode, steps []fake.Step) *fx {
@@ -56,7 +56,7 @@ func setupWith(t *testing.T, mode policy.Mode, steps []fake.Step, tune func(*a2a
 		func(ctx context.Context, c tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil }))
 	reg.Register(a2ui.Tool())
 	fm := fake.New(fake.Config{Steps: steps})
-	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+	e, err := engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fm}, Tools: reg, Workdir: t.TempDir(),
 		Retry: model.RetryConfig{MaxAttempts: 1, Sleep: func(context.Context, time.Duration) error { return nil }}})
 	if err != nil {

@@ -16,9 +16,10 @@ import (
 	"github.com/threads3/threads3/kernel/kvstore"
 )
 
-// Runnable is a compiled graph. Threads are serialized per Runnable (one
-// Invoke per thread at a time), and across processes when the saver is a
-// checkpoint.Locker (storesaver); WithMultitask picks waiting or refusing.
+// Runnable is a compiled graph, safe for concurrent use. Threads are
+// serialized per Runnable (one Invoke per thread at a time), and across
+// processes when the saver is a checkpoint.Locker (storesaver);
+// WithMultitask picks waiting or refusing.
 type Runnable struct {
 	g             *Graph
 	saver         checkpoint.Saver
@@ -38,7 +39,7 @@ type Runnable struct {
 // thread is already running — the "double texting" strategies of
 // LangGraph's deployment server, here in the library. Interrupting or
 // rolling back the running invocation is the runtime engine's
-// (runtime.SubmitRequest.Multitask).
+// (engine.SubmitRequest.Multitask).
 type MultitaskStrategy int
 
 const (

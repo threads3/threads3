@@ -17,6 +17,14 @@ If you touch storage or the runtime, also run the database suites. They need Pos
 ./scripts/mysqltest.sh        # throwaway MySQL 8.4 container
 ```
 
+Every package, tests included, must also compile on the other supported systems:
+
+```sh
+for os in linux darwin windows; do GOOS=$os GOARCH=amd64 go vet ./...; done
+```
+
+Fuzz targets (`go test -run '^$' -fuzz FuzzName -fuzztime 30s ./pkg/`) guard parsers and security boundaries: `policy` (FuzzCommandMatches), `backend` (FuzzClean, FuzzFilesystemConfinement), `tool` (FuzzTypedDecode), `mcp`, `a2a`, `internal/sse`, `rag/pdf`, `govern/remote`, `integrations/model/bedrock`. Run the relevant one when you touch that code, and add a failing input as an `f.Add` seed when you fix a bug it found.
+
 For live tests against a real model, put a key in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`) and run `go test -tags live ./local/ -run Live`.
 
 ## Ground rules
@@ -28,19 +36,26 @@ For live tests against a real model, put a key in the environment (`ANTHROPIC_AP
   - A side effect interrupted mid-flight is reconciled, not repeated.
   - State writes commit together with the outcome that produced them.
 
-  Contract suites help here: `kernel/checkpoint/checkpointtest`, `store/storetest`, `agentkit/mwtest`.
+  Contract suites help here: `kernel/checkpoint/checkpointtest`, `kernel/kvstore/kvstoretest`, `store/storetest`, `agentkit/mwtest`, `backend/backendtest`, `model/modeltest` (every model adapter's tests stream through `modeltest.Stream`).
 - **Model output is data.** Model and tool output is rendered as text, never executed or rendered as HTML. Tools never see the engine state directory.
 - **Tests run offline.** Use the scripted model (`integrations/model/fake`). Tests must not touch the real home directory: set `THREADS3_CONFIG_DIR` to a temporary directory.
+- **The public API is pinned.** `api/*.txt` lists every exported name of the public packages; `go test ./internal/apicheck` fails when the code differs. Accept a deliberate change with `THREADS3_UPDATE_API=1 go test ./internal/apicheck`, and note removed or changed lines (breaking changes) in `CHANGELOG.md` and `docs/migration.md`.
 - **Examples are tests.** The `Example*` functions in `kernel`, `agentkit` and `deep` are checked by `go test`; update them together with the API. Cookbook entries (`cookbook/NN-name`) each have a test too.
 
 ## Layout
 
 - `kernel`, `agentkit`, `deep` — the public agent API: state graphs, agents with middleware, and the one-call deep agent.
 - `tool`, `model`, `schema`, `integrations/model/*` — the core types and the model providers.
-- `runtime`, `server`, `store`, `govern`, `middleware` — the engine and host layer used by the threads3 platform and app.
+- `engine`, `server`, `store`, `govern`, `middleware` — the engine and host layer used by the threads3 platform and app.
 
 Each package with non-obvious internals keeps its notes in an `AGENTS.md` next to the code. Read it before editing the package, and keep it up to date (under 16 KB).
 
 ## Commit messages
 
 Explain *why* the change is needed, in a few sentences. The diff already shows what changed.
+
+## Releasing
+
+1. Set `version.Version` (`version/version.go`, no leading `v`) and move the `[Unreleased]` notes of `CHANGELOG.md` under `## [X.Y.Z] - date`; `go test ./version` checks both.
+2. Tag the framework `vX.Y.Z` and push the tag: `.github/workflows/release.yml` checks the version, runs the tests and publishes the release with the `threads3` CLI binaries and checksums.
+3. Tag the sub-modules that changed — `integrations/sandbox/modal/vX.Y.Z`, `integrations/otel/otelsdk/vX.Y.Z`; they must require a released framework version, never `v0.0.0` (the release workflow checks).

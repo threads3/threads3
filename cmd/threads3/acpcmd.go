@@ -9,10 +9,10 @@ import (
 
 	"github.com/threads3/threads3/acp"
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/presets"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/sandbox"
 )
 
@@ -37,7 +37,7 @@ func acpCmd(args []string) {
 		fatal(err)
 	}
 	cli, err := local.Open(context.Background(), local.Config{
-		Workspace: ws, Model: presets.BuildModel(spec), Coding: true, Engine: runtime.Config{SandboxRoots: sandboxRoots()},
+		Workspace: ws, Model: presets.BuildModel(spec), Coding: true, Engine: engine.Config{SandboxRoots: sandboxRoots()},
 	})
 	if err != nil {
 		fatal(err)
@@ -50,7 +50,7 @@ func acpCmd(args []string) {
 			}
 			return presets.CodingDefinition(policy.Mode(*mode), sandbox.Mode(*sb)), nil
 		}}
-	ctx := runtime.WithScope(context.Background(), "local")
+	ctx := engine.WithScope(context.Background(), "local")
 	if err := srv.Serve(ctx, os.Stdin, os.Stdout); err != nil {
 		fatal(err)
 	}

@@ -13,10 +13,10 @@ import (
 	"strings"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/govern/remote"
 	"github.com/threads3/threads3/middleware"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
 )
 
 // Config is the declarative (JSON) form of an agent's built-in
@@ -188,13 +188,13 @@ type BuildEnv struct {
 	// selector; nil disables it.
 	ResolveModel func(name string) (model.Model, error)
 	// Notify delivers run_notify callouts; nil disables run_notify.
-	Notify func(ctx context.Context, url string, r runtime.AgentResult) error
+	Notify func(ctx context.Context, url string, r engine.AgentResult) error
 	// External resolves an external middleware (already granted the
 	// permissions its registration was approved for); nil skips them. A
 	// registration that cannot be resolved should come back as a
 	// middleware that fails per its fail mode, so the gap shows in traces.
 	External func(ExternalConfig) (agentkit.Middleware, error)
-	// Permissions restricts every built middleware with runtime.Grant
+	// Permissions restricts every built middleware with agentkit.Restrict
 	// (nil = unrestricted). Use the trust tier of the config's source:
 	// PermsProject for a repository file, PermsTenant for
 	// a platform member's agent config.
@@ -604,7 +604,7 @@ func checkToolSelector(c Config) error {
 // CheckNames reports middleware of c that would share a name in the
 // built chain — a custom named like a built-in or another custom, an
 // external id equal to either — since state namespaces, tool ownership,
-// notes and placement constraints all go by name (runtime.LintChain).
+// notes and placement constraints all go by name (agentkit.LintChain).
 // Hosts call it when a config is saved. Parse does not: a stored config
 // that fails it keeps building exactly as before.
 func (c Config) CheckNames() error {

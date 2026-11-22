@@ -20,6 +20,10 @@ type bashArgs struct {
 	Command         string `json:"command"`
 	Timeout         int    `json:"timeout"` // seconds
 	RunInBackground bool   `json:"run_in_background"`
+	// OutsideSandbox / Justification: classified tool.ClassOutsideSandbox;
+	// the engine runs an allowed call without the sandbox.
+	OutsideSandbox bool   `json:"outside_sandbox"`
+	Justification  string `json:"justification"`
 }
 
 func (bashTool) Spec() tool.Spec {
@@ -32,13 +36,18 @@ func (bashTool) Spec() tool.Spec {
 		Description: "Run a shell command in the workspace (bash -c). " +
 			"Combined output is truncated to 64 KiB; the result includes the exit code. " +
 			"With run_in_background the command detaches and returns a process_id " +
-			"for bash_output / kill_process.",
+			"for bash_output / kill_process. " +
+			"Commands usually run in a sandbox (no outbound network, writes only inside the workspace). " +
+			"Only when a command failed because of the sandbox (e.g. a package install or git push needing the network), " +
+			"retry it with outside_sandbox: true and a one-line justification; the user must approve it.",
 		InputSchema: json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"command":{"type":"string"},
-				"timeout":{"type":"integer","minimum":1},
-				"run_in_background":{"type":"boolean"}
+				"timeout":{"type":"integer","minimum":1,"description":"seconds (default 120, max 600)"},
+				"run_in_background":{"type":"boolean"},
+				"outside_sandbox":{"type":"boolean","description":"run without the sandbox (needs the user's approval); only after a sandbox failure"},
+				"justification":{"type":"string","description":"why the command needs to run outside the sandbox"}
 			},
 			"required":["command"],
 			"additionalProperties":false

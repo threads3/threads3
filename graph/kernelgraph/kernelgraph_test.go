@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/graph/kernelgraph"
 	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -293,7 +293,7 @@ func TestNodeCacheMatchesEngineRules(t *testing.T) {
 			return jraw(42), nil
 		}},
 		Exec:  kernelgraph.Std{Tools: []tool.Tool{read, write}},
-		Cache: runtime.NewMemNodeCache(100), // the engine's cache fits
+		Cache: engine.NewMemNodeCache(100), // the engine's cache fits
 	})
 	for _, thread := range []string{"t1", "t2"} {
 		if _, err := wf.Run(ctx, thread, "same input"); err != nil {

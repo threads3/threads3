@@ -14,10 +14,10 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/client"
 	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/server"
 )
@@ -30,7 +30,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer os.RemoveAll(ws)
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws,
-		Model:     demo.Model(live, fake.Step{Message: demo.Text("来自内嵌 server 的回答")}),
+		Model:     demo.Model(live, fake.Step{Message: demo.Text("An answer from the embedded server.")}),
 		Coding:    true})
 	if err != nil {
 		return err
@@ -50,7 +50,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	fmt.Fprintf(out, "server: %s\n", base)
 
 	c := client.New(base, "t")
-	ref, err := c.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("hi")})
+	ref, err := c.Submit(ctx, engine.SubmitRequest{Definition: def, Input: engine.TextInput("hi")})
 	if err != nil {
 		return err
 	}

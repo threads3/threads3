@@ -83,3 +83,24 @@ func TestErrorUnwrapCause(t *testing.T) {
 		t.Fatalf("Error() = %q", e.Error())
 	}
 }
+
+func TestErrorsIsMatchesCodes(t *testing.T) {
+	err := fmt.Errorf("call: %w", Errorf(CodeRateLimited, "slow down"))
+	if !errors.Is(err, CodeRateLimited) {
+		t.Fatal("errors.Is(err, CodeRateLimited) = false")
+	}
+	if errors.Is(err, CodeNotFound) {
+		t.Fatal("matched another code")
+	}
+	// the cause stays reachable
+	cause := errors.New("boom")
+	if w := Wrap(cause, CodeInternal, "x"); !errors.Is(w, cause) || !errors.Is(w, CodeInternal) {
+		t.Fatal("Wrap lost its cause or code")
+	}
+	if errors.Is(errors.New("plain"), CodeInternal) {
+		t.Fatal("a plain error has no code")
+	}
+	if fmt.Sprint(CodeNotFound) != "not_found" {
+		t.Fatalf("Code prints as %q", fmt.Sprint(CodeNotFound))
+	}
+}

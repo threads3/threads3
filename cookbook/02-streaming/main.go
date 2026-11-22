@@ -34,7 +34,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Workspace: ws, StateDir: "",
 		Model: demo.Model(live,
 			fake.Step{Message: demo.Call("d1", "dice", `{}`)},
-			fake.Step{Message: demo.Text("掷出 4 点")}),
+			fake.Step{Message: demo.Text("You rolled a 4.")}),
 		Tools: []tool.Tool{dice}, Coding: true})
 	if err != nil {
 		return err
@@ -42,7 +42,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer cli.Close()
 	def := agent.Definition{Name: "roller", Instructions: "Use dice when asked.",
 		Tools: []string{"dice"}, Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	ref, err := cli.Start(ctx, def, "掷个骰子", "")
+	ref, err := cli.Start(ctx, def, "Roll a die", "")
 	if err != nil {
 		return err
 	}

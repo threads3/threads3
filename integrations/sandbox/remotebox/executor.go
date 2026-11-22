@@ -34,7 +34,7 @@ type Config struct {
 	Log     *slog.Logger
 }
 
-// Executor implements runtime.RemoteExecutor: each (scope, task,
+// Executor implements engine.RemoteExecutor: each (scope, task,
 // environment) gets its own sandbox, so sessions never see each other's
 // files and a runaway command only burns its own sandbox.
 type Executor struct {
@@ -72,7 +72,7 @@ func NewExecutor(cfg Config) *Executor {
 	return x
 }
 
-// Handles implements runtime.RemoteExecutor.
+// Handles implements engine.RemoteExecutor.
 func (x *Executor) Handles(name string) bool { return slices.Contains(Tools, name) }
 
 // Live reports the number of live sandboxes.
@@ -197,7 +197,7 @@ func (x *Executor) ensure(ctx context.Context, b *box, scope, task, env string) 
 	return nil
 }
 
-// Execute implements runtime.RemoteExecutor.
+// Execute implements engine.RemoteExecutor.
 func (x *Executor) Execute(ctx context.Context, scope, env string, spec tool.Spec, c tool.Call) (tool.Result, error) {
 	if spec.Name == "todo_write" { // pure plan bookkeeping: nothing to run remotely
 		for _, t := range coding.ShellTools() {

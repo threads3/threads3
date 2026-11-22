@@ -28,9 +28,9 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/hooks"
 	"github.com/threads3/threads3/internal/clip"
-	"github.com/threads3/threads3/runtime"
 )
 
 // Protocol is the protocol version this package speaks.
@@ -578,7 +578,7 @@ func (m *Middleware) AfterToolCall(ctx context.Context, c *ToolCall, text string
 
 // AfterAgent notifies the service of a finished run (the response body's
 // decision must be empty).
-func (m *Middleware) AfterAgent(ctx context.Context, r runtime.AgentResult) error {
+func (m *Middleware) AfterAgent(ctx context.Context, r engine.AgentResult) error {
 	if !m.hooked(HookAfterAgent) {
 		return nil
 	}

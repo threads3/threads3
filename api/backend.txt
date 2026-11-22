@@ -1,0 +1,61 @@
+const HeadSize
+const MaxLine
+field ExecResult.ExitCode int
+field ExecResult.Output string
+field ExecResult.TimedOut bool
+field FileInfo.IsDir bool
+field FileInfo.ModTime time.Time
+field FileInfo.Path string
+field FileInfo.Size int64
+field GrepMatch.Line int
+field GrepMatch.Path string
+field GrepMatch.Text string
+field GrepQuery.Dir string
+field GrepQuery.Glob string
+field GrepQuery.Max int
+field GrepQuery.Pattern string
+field Lines.Head []byte
+field Lines.Lines []string
+field Lines.Total int
+field ShellRules.AllowRead []string
+field ShellRules.DenyRead []string
+field ShellRules.DenyWrite []string
+func Children([]FileInfo, string) []FileInfo
+func Clean(string) string
+func Composite(Backend, map[string]Backend) Backend
+func ExecuteStream(context.Context, Executor, string, time.Duration, func([]byte)) (ExecResult, error)
+func Filesystem(string) Backend
+func Ignored(string, string) bool
+func LocalShell(string, sandbox.Spec) Backend
+func ReadFiles(context.Context, Backend, []string) (map[string][]byte, error)
+func Route(Backend, string) Backend
+func ScanLines(io.Reader, int, int) (Lines, error)
+func Under(string, string) bool
+func WriteFiles(context.Context, Backend, map[string][]byte) error
+method Backend.Delete(context.Context, string) error
+method Backend.List(context.Context, string, bool) ([]FileInfo, error)
+method Backend.Read(context.Context, string) ([]byte, error)
+method Backend.Write(context.Context, string, []byte) error
+method BatchReader.ReadFiles(context.Context, []string) (map[string][]byte, error)
+method BatchWriter.WriteFiles(context.Context, map[string][]byte) error
+method Executor.Execute(context.Context, string, time.Duration) (ExecResult, error)
+method Grepper.Grep(context.Context, GrepQuery) ([]GrepMatch, error)
+method LineReader.ReadLines(context.Context, string, int, int) (Lines, error)
+method ShellRestrictor.RestrictShell(ShellRules) Backend
+method StreamExecutor.ExecuteStream(context.Context, string, time.Duration, func([]byte)) (ExecResult, error)
+type Backend interface
+type BatchReader interface
+type BatchWriter interface
+type ExecResult struct
+type Executor interface
+type FileInfo struct
+type GrepMatch struct
+type GrepQuery struct
+type Grepper interface
+type LineReader interface
+type Lines struct
+type ShellRestrictor interface
+type ShellRules struct
+type StreamExecutor interface
+var ErrUnsupported
+var IgnoredDirs

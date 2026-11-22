@@ -1,0 +1,32 @@
+field Env.Getenv func(string) string
+field Env.HTTPClient *http.Client
+field Env.Model string
+field Options.APIKey string
+field Options.BaseURL string
+field Options.Getenv func(string) string
+field Options.HTTPClient *http.Client
+field Spec.APIKey string
+field Spec.BaseURL string
+field Spec.HTTPClient *http.Client
+field Spec.Headers map[string]string
+field Spec.Kind string
+field Spec.MaxContext int
+field Spec.Model string
+field Spec.OpenAIAPI string
+field Spec.ProviderName string
+field Spec.SendReasoningContent bool
+func Build(Spec) model.Model
+func Open(string) (model.Model, error)
+func OpenWith(string, Options) (model.Model, error)
+func Parse(string) (Spec, error)
+func Register(string, Factory)
+func RegisterWith(string, FactoryWith)
+func Resolve(func(string) string, string, string, string, string) (Spec, error)
+method (Spec) Describe() string
+type Env struct
+type Factory func(func(string) string, string) (model.Model, error)
+type FactoryWith func(Env) (model.Model, error)
+type Options struct
+type Spec struct
+var ErrMissingAPIKey
+var ErrNoProvider

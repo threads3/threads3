@@ -1,6 +1,6 @@
 // Package agenthttp exposes any agentkit.Agent or deep.Agent over HTTP
 // and Server-Sent Events without requiring the full multi-tenant engine
-// (runtime/local/server). It is intended for Go services embedding a
+// (engine/local/server). It is intended for Go services embedding a
 // library-mode agent directly behind net/http:
 //
 //	mux.Handle("/agent/", http.StripPrefix("/agent", agenthttp.New(a)))

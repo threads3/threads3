@@ -62,9 +62,20 @@ Not in LangChain: `agentkit.Restrict` runs untrusted (tenant / third-party) midd
 
 A deep agent built in Go can be served with the engine's durability, approvals and events: `deep.EngineDefinition` (or `serve.Run`, see the README).
 
+## Upgrading from v0.1.0
+
+### Removed → replacement since v0.1.0
+
+| Removed | Use instead |
+|---|---|
+| package `runtime` (`runtime.Engine`, `runtime.Config`, `runtime.New`, …) | package `engine`, same API: `engine.Engine`, `engine.Config`, `engine.New` — the name no longer shadows the standard library's `runtime`. Rename the import `github.com/threads3/threads3/runtime` → `github.com/threads3/threads3/engine` and the qualifier `runtime.` → `engine.` (`gofmt -r` cannot tell the packages apart; a search-and-replace on files importing the threads3 package does) |
+| `deep.InterpreterConfig` | `interpreter.Config` in package `deep/interpreter`: `deep.WithInterpreter(interpreter.New(interpreter.Config{…}))` — the interpreter runtime is linked only by programs that import it |
+
+New since v0.1.0, nothing to change: `provider.OpenWith` (keys, endpoint and HTTP client from code), `model.FromFunc` / `model.NewStream` (custom providers), the contract suites `modeltest.Stream` and `backendtest.Run`, `errors.Is(err, schema.CodeNotFound)`, `otel.Propagate` / `otel.ContextWithParent` / `otel.TraceParent`.
+
 ## Upgrading from the pre-rewrite threads3 APIs
 
-The engine's agent runs now run on agentkit, and agentkit middleware is the only middleware interface. The runtime's own middleware interface and the runtime built-ins were removed; nothing reads the old stored formats (pre-1.0: no data migration — rebuild state directories and databases written by older versions).
+The engine's agent runs now run on agentkit, and agentkit middleware is the only middleware interface. The engine's own middleware interface and its built-ins were removed (the engine package was called `runtime` then; it is `engine` since v0.2); nothing reads the old stored formats (pre-1.0: no data migration — rebuild state directories and databases written by older versions).
 
 ### Removed → replacement
 
@@ -73,16 +84,16 @@ The engine's agent runs now run on agentkit, and agentkit middleware is the only
 | `runtime.Middleware` (and its hook interfaces `runtime.BeforeModelHook`, `runtime.WrapModelCallHook`, `runtime.BeforeToolCallHook`, …) | `agentkit.Middleware` with `agentkit.BeforeModelHook`, `agentkit.WrapModelCallHook`, `agentkit.WrapToolCallHook`, … |
 | `runtime.ModelCall`, `runtime.ToolCall`, `runtime.ModelNext` | `agentkit.Context` (node hooks), `agentkit.ModelRequest` / `agentkit.ModelHandler` (wrap_model_call), `agentkit.ToolCall` / `agentkit.ToolHandler` (wrap_tool_call) |
 | `runtime.AsAgentkit` | nothing to adapt: pass `agentkit.Middleware` directly |
-| `runtime.Config.Middleware`, `runtime.Config.DefinitionMiddleware`, `runtime.Engine.SetMiddleware` | `runtime.Config.AgentMiddleware`, `runtime.Config.DefinitionAgentMiddleware`, `runtime.Engine.SetAgentMiddleware` |
+| `runtime.Config.Middleware`, `runtime.Config.DefinitionMiddleware`, `runtime.Engine.SetMiddleware` | `engine.Config.AgentMiddleware`, `engine.Config.DefinitionAgentMiddleware`, `engine.Engine.SetAgentMiddleware` |
 | `runtime.Phase`, `runtime.Placement`, `runtime.FailMode` | `agentkit.Phase`, `agentkit.Placement`, `agentkit.FailMode` (`agentkit.WithPlacement`, `agentkit.WithFailMode`) |
 | `runtime.HistoryEdit` (history edit proposals) | write the `agentkit.Messages` channel from a node hook (needs the `history_edit` permission under `agentkit.Restrict`) |
-| `runtime.SkillsCapability`, `runtime.MemoryCapability` | the engine assembles skills and memory as deep capability middleware from `Definition.Skills` / `runtime.Config.Skills` and the memory store |
+| `runtime.SkillsCapability`, `runtime.MemoryCapability` | the engine assembles skills and memory as deep capability middleware from `Definition.Skills` / `engine.Config.Skills` and the memory store |
 | `middleware.Stack` | `agentkit.Stack` (`agentkit.NewStack`), or `govern.Config.Stack` |
 | `middleware.ToolEmulator` | `prebuilt.ToolEmulator` |
 | the runtime implementations behind the `middleware` config types (e.g. the `BeforeModel` of `middleware.TruncateArgs`, `middleware.CompactTool`) | `prebuilt.TruncateArgs`, `prebuilt.CompactTool` — the config types stay and `govern.Config.BuildAgentkit` builds them |
 | `middleware.Guard` / `middleware.NewGuard` | `prebuilt.Hooks` (PreToolUse / PostToolUse) and `prebuilt.Policy` |
 | `middleware/mwtest` | `agentkit/mwtest` (`mwtest.Check`, `mwtest.Problems`) |
-| `runtime/kernelloop.go` (the kernel turn loop) | the engine's loop is agentkit (`runtime/agentloop.go`); nothing to call |
+| `runtime/kernelloop.go` (the kernel turn loop) | the engine's loop is agentkit (`engine/agentloop.go`); nothing to call |
 
 `middleware/` keeps only the built-ins' configuration types; `govern.Config.BuildAgentkit` (also `govern.Config.Build`, `govern.Config.BuildChain`) builds them as agentkit middleware. The external middleware protocol (`middleware/v1`) is unchanged on the wire.
 

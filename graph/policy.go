@@ -173,7 +173,7 @@ func validateCache(ctx string, n Node) error {
 }
 
 // NodeCache stores graph node outputs for Node.Cache (design 22 F3): the
-// one interface the engine (runtime.NodeCache) and the kernel compiler
+// one interface the engine (engine.NodeCache) and the kernel compiler
 // (kernelgraph.Cache) share. Get misses on expired entries; a cache never
 // fails a run. kernelgraph.CacheOf adapts any kernel.Cache (the kernel's
 // node-result cache, e.g. kernel.NewMemoryCache) to it.

@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/trace"
 )
@@ -30,15 +30,15 @@ func TestChainWarningsOnFirstModelSpan(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: &schema.Message{ID: "m1", Role: schema.RoleAssistant,
 		StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}}}})
-	e, err := runtime.New(ctx, runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
+	e, err := engine.New(ctx, engine.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
 		Workdir: t.TempDir(), AgentMiddleware: []agentkit.Middleware{(&remote.Middleware{Spec: remote.Spec{ID: "inert"}}).Agentkit()},
 		Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.Close() })
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake",
-		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake",
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}

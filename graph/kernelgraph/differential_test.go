@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/graph/kernelgraph"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -74,7 +74,7 @@ func TestSameResultAsTheEngine(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	e, err := runtime.New(ctx, runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fake.New(fake.Config{})},
+	e, err := engine.New(ctx, engine.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fake.New(fake.Config{})},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Graphs: all, Funcs: funcs})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestSameResultAsTheEngine(t *testing.T) {
 
 	for name, g := range cases {
 		t.Run(name, func(t *testing.T) {
-			ref, err := e.Submit(ctx, runtime.SubmitRequest{Input: runtime.TextInput("hello"), Definition: agent.Definition{
+			ref, err := e.Submit(ctx, engine.SubmitRequest{Input: engine.TextInput("hello"), Definition: agent.Definition{
 				Name: "g", Instructions: "x", Model: "fake", Graph: name, Policy: policy.Config{Mode: policy.ModeFullAuto}}})
 			if err != nil {
 				t.Fatal(err)

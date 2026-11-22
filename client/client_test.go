@@ -14,11 +14,11 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/client"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/server"
 	"github.com/threads3/threads3/store"
@@ -47,7 +47,7 @@ func toolMsg(callID, name string, input json.RawMessage) *schema.Message {
 	}
 }
 
-func newFixture(t *testing.T, steps []fake.Step, tools ...tool.Tool) (*runtime.Engine, http.Handler, *client.Client) {
+func newFixture(t *testing.T, steps []fake.Step, tools ...tool.Tool) (*engine.Engine, http.Handler, *client.Client) {
 	t.Helper()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -61,7 +61,7 @@ func newFixture(t *testing.T, steps []fake.Step, tools ...tool.Tool) (*runtime.E
 		}
 	}
 	fm := fake.New(fake.Config{Steps: steps})
-	e, err := runtime.New(context.Background(), runtime.Config{
+	e, err := engine.New(context.Background(), engine.Config{
 		Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fm},
 		Tools:  reg, Workdir: t.TempDir(),
@@ -102,7 +102,7 @@ func ctx(t *testing.T) context.Context {
 	return c
 }
 
-func waitStatus(t *testing.T, c *client.Client, runID, want string) runtime.RunView {
+func waitStatus(t *testing.T, c *client.Client, runID, want string) engine.RunView {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -141,10 +141,10 @@ func TestClientSubmitGetList(t *testing.T) {
 	}, echoTool())
 	_, c := serve(t, h)
 
-	ref, err := c.Submit(ctx(t), runtime.SubmitRequest{
+	ref, err := c.Submit(ctx(t), engine.SubmitRequest{
 		RequestID:  "k1",
 		Definition: codingDef("echo"),
-		Input:      runtime.TextInput("go")})
+		Input:      engine.TextInput("go")})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -153,19 +153,19 @@ func TestClientSubmitGetList(t *testing.T) {
 		t.Fatalf("result = %q", v.Record.Result)
 	}
 	// Idempotent replay → same run id.
-	ref2, err := c.Submit(ctx(t), runtime.SubmitRequest{
+	ref2, err := c.Submit(ctx(t), engine.SubmitRequest{
 		RequestID:  "k1",
 		Definition: codingDef("echo"),
-		Input:      runtime.TextInput("go")})
+		Input:      engine.TextInput("go")})
 	if err != nil || ref2.RunID != ref.RunID {
 		t.Fatalf("replay: %v %+v", err, ref2)
 	}
 	// Same key + different body → state_conflict, preserved as
 	// *schema.Error.
-	_, err = c.Submit(ctx(t), runtime.SubmitRequest{
+	_, err = c.Submit(ctx(t), engine.SubmitRequest{
 		RequestID:  "k1",
 		Definition: codingDef("echo"),
-		Input:      runtime.TextInput("different")})
+		Input:      engine.TextInput("different")})
 	var se *schema.Error
 	if !errors.As(err, &se) || se.Code != schema.CodeStateConflict {
 		t.Fatalf("conflict err = %v", err)
@@ -182,8 +182,8 @@ func TestClientWatchFull(t *testing.T) {
 		{Message: textMsg("done")},
 	}, echoTool())
 	_, c := serve(t, h)
-	ref, err := c.Submit(ctx(t), runtime.SubmitRequest{
-		Definition: codingDef("echo"), Input: runtime.TextInput("go")})
+	ref, err := c.Submit(ctx(t), engine.SubmitRequest{
+		Definition: codingDef("echo"), Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -268,8 +268,8 @@ func TestClientWatchDropReconnect(t *testing.T) {
 	})
 	_, c := serve(t, wrapped)
 
-	ref, err := c.Submit(ctx(t), runtime.SubmitRequest{
-		Definition: codingDef("echo"), Input: runtime.TextInput("go")})
+	ref, err := c.Submit(ctx(t), engine.SubmitRequest{
+		Definition: codingDef("echo"), Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -317,8 +317,8 @@ func TestClientDecideAndCancel(t *testing.T) {
 	}, gate)
 	_, c := serve(t, h)
 
-	ref, err := c.Submit(ctx(t), runtime.SubmitRequest{
-		Definition: codingDef("gate"), Input: runtime.TextInput("go")})
+	ref, err := c.Submit(ctx(t), engine.SubmitRequest{
+		Definition: codingDef("gate"), Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatalf("submit: %v", err)
 	}
@@ -328,14 +328,14 @@ func TestClientDecideAndCancel(t *testing.T) {
 	}
 	pend := v.Pending[0]
 	// Args-hash mismatch → conflict.
-	err = c.Decide(ctx(t), runtime.Decision{
+	err = c.Decide(ctx(t), engine.Decision{
 		CallID: pend.CallID, Approve: true, ExpectedArgsHash: "nope"})
 	var se *schema.Error
 	if !errors.As(err, &se) || se.Code != schema.CodeStateConflict {
 		t.Fatalf("hash mismatch err = %v", err)
 	}
 	// Approve with the right hash.
-	if err := c.Decide(ctx(t), runtime.Decision{
+	if err := c.Decide(ctx(t), engine.Decision{
 		CallID: pend.CallID, Approve: true,
 		ExpectedArgsHash: pend.ArgsHash}); err != nil {
 		t.Fatalf("decide: %v", err)
@@ -373,7 +373,7 @@ func TestClientWatchTree(t *testing.T) {
 	_, c := serve(t, h)
 	def := codingDef("task")
 	def.Policy = policy.Config{Mode: policy.ModeFullAuto}
-	ref, err := e.Submit(ctx(t), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx(t), engine.SubmitRequest{Definition: def, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}

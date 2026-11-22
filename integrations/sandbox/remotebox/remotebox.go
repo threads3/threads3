@@ -1,5 +1,5 @@
 // Package remotebox serves remote sandboxes (E2B, Docker/Podman, Daytona,
-// Runloop, Modal) to both hosts: the engine's runtime.RemoteExecutor
+// Runloop, Modal) to both hosts: the engine's engine.RemoteExecutor
 // (Executor: one sandbox per scope, task and environment, the coding
 // tools run inside) and deep agents' deep.SandboxProvider (DeepProvider:
 // files plus execute). A provider implements only Driver/Instance — create,

@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/internal/clip"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -37,7 +37,7 @@ func sampleCall() ModelView {
 	}
 	return ModelView{RunID: "run_sample", TaskID: "task_sample", Turn: 2, Model: "default", System: "You are a customer support assistant.",
 		Tools: []model.ToolDef{{Name: "lookup_order", Description: "Look up an order", InputSchema: json.RawMessage(`{"type":"object"}`)}},
-		History: []runtime.HistoryMessage{
+		History: []engine.HistoryMessage{
 			{Seq: 1, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockText, Text: "Where is my order A1024?"})},
 			{Seq: 2, Message: msg(schema.RoleAssistant, schema.Block{Type: schema.BlockToolUse, ToolCallID: "call_1", ToolName: "lookup_order", Input: json.RawMessage(`{"order_id":"A1024"}`)})},
 			{Seq: 3, Message: msg(schema.RoleUser, schema.Block{Type: schema.BlockToolResult, ToolCallID: "call_1",
@@ -224,13 +224,13 @@ func (m *Middleware) Conformance(ctx context.Context, perms agentkit.Permissions
 			_ = json.Unmarshal(first.Decision, &dec)
 			if dec.FoldHistory != nil {
 				c := sampleCall()
-				var kept []runtime.HistoryMessage
+				var kept []engine.HistoryMessage
 				for _, h := range c.History {
 					if h.Seq > dec.FoldHistory.Through {
 						kept = append(kept, h)
 					}
 				}
-				folded := append([]runtime.HistoryMessage{{Seq: 4, Message: schema.Message{Role: schema.RoleUser,
+				folded := append([]engine.HistoryMessage{{Seq: 4, Message: schema.Message{Role: schema.RoleUser,
 					Content: []schema.Block{{Type: schema.BlockText, Text: dec.FoldHistory.Summary}}}}}, kept...)
 				c.History = folded
 				again := m.Probe(ctx, hook, m.modelData(c), perms)
@@ -246,7 +246,7 @@ func (m *Middleware) Conformance(ctx context.Context, perms agentkit.Permissions
 // ReplayData builds hook's data from a real run, within the scope: for the
 // model hooks from its stored messages (the reply is the last assistant
 // text for after_model), for the tool hooks from one of its calls.
-func (m *Middleware) ReplayData(hook string, def ReplayDefinition, history []runtime.HistoryMessage, call *ToolCall, result string, isErr bool, status, final string) (map[string]any, error) {
+func (m *Middleware) ReplayData(hook string, def ReplayDefinition, history []engine.HistoryMessage, call *ToolCall, result string, isErr bool, status, final string) (map[string]any, error) {
 	switch hook {
 	case HookBeforeAgent, HookBeforeModel:
 		c := ModelView{Turn: 1, Model: def.Model, System: def.System, History: history}

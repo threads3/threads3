@@ -10,11 +10,11 @@ import (
 	"strings"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/hooks"
 	"github.com/threads3/threads3/internal/clip"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -115,10 +115,10 @@ func turn(msgs []schema.Message) int {
 	return n
 }
 
-func historyOf(msgs []schema.Message) []runtime.HistoryMessage {
-	out := make([]runtime.HistoryMessage, len(msgs))
+func historyOf(msgs []schema.Message) []engine.HistoryMessage {
+	out := make([]engine.HistoryMessage, len(msgs))
 	for i, m := range msgs {
-		out[i] = runtime.HistoryMessage{Seq: int64(i + 1), Message: m}
+		out[i] = engine.HistoryMessage{Seq: int64(i + 1), Message: m}
 	}
 	return out
 }
@@ -429,7 +429,7 @@ func (a *akRemote) AfterAgent(ctx context.Context, c *agentkit.Context) error {
 		}
 	}
 	ref := runRef(c.Runtime)
-	return a.m.AfterAgent(ctx, runtime.AgentResult{RunID: ref.RunID, TaskID: ref.TaskID, Status: "succeeded", Result: result})
+	return a.m.AfterAgent(ctx, engine.AgentResult{RunID: ref.RunID, TaskID: ref.TaskID, Status: "succeeded", Result: result})
 }
 
 var (

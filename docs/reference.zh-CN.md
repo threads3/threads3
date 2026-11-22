@@ -1,8 +1,7 @@
 # threads3
 
-本地 Go agent 框架：model 适配、tools、policy、durable store(SQLite/PostgreSQL)、runtime 编排、
-子 Agent、Skills、后台进程、本地入口与 CLI。设计文档：`../agent-design-v0.3/07-m1-design.md`（M1）、
-`08-m2-design.md`（M2）、`06-review-v0.4.md`（M0 基线）。
+本地 Go agent 框架：model 适配、tools、policy、durable store(SQLite/PostgreSQL/MySQL)、runtime 编排、
+子 Agent、Skills、后台进程、本地入口与 CLI。English: [reference.md](reference.md)。
 
 ## 快速上手：三层 API（对标 Deep Agents / LangChain / LangGraph）
 
@@ -39,7 +38,7 @@ report, _ := agentkit.Output[Report](res) // 配合 deep.WithOutput[Report]() �
 
 ## Structured output
 
-`Definition.Output` enforces a JSON-schema final answer: the engine injects a synthetic `final_answer` tool; a schema-valid call ends the run with `record.output` (canonical JSON), invalid input feeds the validation error back for a retry, a text-only turn is nudged once then `output_invalid`, and the wrap-up is restricted to that tool. `RunRecord.Output` persists in all stores; `run.finished` events and the API projection carry it. Behaviour is pinned by `runtime/structured_test.go`.
+`Definition.Output` enforces a JSON-schema final answer: the engine injects a synthetic `final_answer` tool; a schema-valid call ends the run with `record.output` (canonical JSON), invalid input feeds the validation error back for a retry, a text-only turn is nudged once then `output_invalid`, and the wrap-up is restricted to that tool. `RunRecord.Output` persists in all stores; `run.finished` events and the API projection carry it. Behaviour is pinned by `engine/structured_test.go`.
 
 ## Model fallback & OpenTelemetry
 
@@ -66,7 +65,7 @@ PostToolUse 的 stdout 会以 `[hook] …` 附加到工具结果。`threads3 hoo
 
 ## 中间件
 
-用 Go 扩展 Agent 循环。中间件只有一套：`agentkit.Middleware`（钩子名与执行顺序同 LangChain `create_agent` / Deep Agents）。库里的 agentkit / deep agent 和引擎（`runtime.Config.AgentMiddleware` / `DefinitionAgentMiddleware`，`local.Config` 同名字段）用的是同一批中间件。
+用 Go 扩展 Agent 循环。中间件只有一套：`agentkit.Middleware`（钩子名与执行顺序同 LangChain `create_agent` / Deep Agents）。库里的 agentkit / deep agent 和引擎（`engine.Config.AgentMiddleware` / `DefinitionAgentMiddleware`，`local.Config` 同名字段）用的是同一批中间件。
 
 **1. 钩子与顺序**（`agentkit` 包）
 
@@ -117,7 +116,7 @@ cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, AgentMiddleware:
 | 70 | `run_notify` | after_agent | open | network |
 <!-- builtin-stack:end -->
 
-- 所有中间件都是 agentkit 中间件（`agentkit.Middleware`，钩子见 `agentkit/AGENTS.md`），由 `govern.Config.Build` 构建，交给引擎的 `Config.AgentMiddleware` / `DefinitionAgentMiddleware`。内核能力（`skills` / `memory`）在定义列出 `skill` / `memory_*` 工具时由引擎放在最前；同名中间件替换它，`runtime.Without(name)` 移除它。
+- 所有中间件都是 agentkit 中间件（`agentkit.Middleware`，钩子见 `agentkit/AGENTS.md`），由 `govern.Config.Build` 构建，交给引擎的 `Config.AgentMiddleware` / `DefinitionAgentMiddleware`。内核能力（`skills` / `memory`）在定义列出 `skill` / `memory_*` 工具时由引擎放在最前；同名中间件替换它；定义不列这些工具就不会加上它们。
 - 由此得到的关键顺序：预算（`model_limit`）先于一切请求整形；`tool_limit` 包在 `tool_retry` 外，所以被拦下的调用不会被重试；回复整形按 `reply_redact` → `reply_check` → `rubric` 执行，校验和评分看到的是已遮盖的回复。
 - 自定义中间件未声明位置时排在最后（Phase 0），即 `before_*` 最晚、`after_*` 最早、`wrap_*` 最内层；用 `agentkit.WithPlacement` / `Placement()` 或 `agentkit.Stack` 的 `InsertAfter/InsertBefore/Replace/Remove` 调整。失败策略：agentkit 中间件出错默认让本次调用失败（closed），`agentkit.WithFailMode(mw, agentkit.FailOpen)` 改为记一条 note 后跳过。本表由 `govern/stack_doc_test.go` 钉住。
 
@@ -136,7 +135,7 @@ cli, _ := local.Open(ctx, local.Config{Workspace: ws, Model: m, AgentMiddleware:
 
 **5. 治理层**（`govern` 包，只有宿主需要）
 
-面向非开发者的声明式配置：`govern.Parse` / `Config.Build` 解析和构建 JSON 配置，`Catalog` 提供 UI 用的内置目录，`RegisterTyped` 注册自定义工厂，`PermsProject` / `PermsTenant` 是信任分级预设，`govern/remote` 是外部中间件协议。`Config.Build` 产出 agentkit 中间件（内置、自定义注册、外部中间件都是），`BuildChain` 给引擎用。`middleware` 包只保留内置项的配置类型。平台和通用 Agent 用它；直接用 Go 组装中间件链时不需要，`runtime` 也不依赖它。示例见 `cookbook/15-middleware`。
+面向非开发者的声明式配置：`govern.Parse` / `Config.Build` 解析和构建 JSON 配置，`Catalog` 提供 UI 用的内置目录，`RegisterTyped` 注册自定义工厂，`PermsProject` / `PermsTenant` 是信任分级预设，`govern/remote` 是外部中间件协议。`Config.Build` 产出 agentkit 中间件（内置、自定义注册、外部中间件都是），`BuildChain` 给引擎用。`middleware` 包只保留内置项的配置类型。平台和通用 Agent 用它；直接用 Go 组装中间件链时不需要，`engine` 也不依赖它。示例见 `cookbook/15-middleware`。
 
 
 ## 作为库使用
@@ -166,7 +165,7 @@ v, err := cli.Run(ctx, agent.Definition{
 fmt.Println(v.Record.Result)
 ```
 
-概念地图：`local.Client` 一行封装 → `runtime.Engine` 调度 run（task=会话 / run=一次执行）；`tool.Tool`+`Effect` 定义副作用面；`policy` 决定 allow/ask/deny；`store` 持久化一切（SQLite/PG）；`sandbox` 约束 exec 类工具；`graph` 编排多节点工作流。
+概念地图：`local.Client` 一行封装 → `engine.Engine` 调度 run（task=会话 / run=一次执行）；`tool.Tool`+`Effect` 定义副作用面；`policy` 决定 allow/ask/deny；`store` 持久化一切（SQLite/PG）；`sandbox` 约束 exec 类工具；`graph` 编排多节点工作流。
 
 ## 快速开始
 
@@ -277,7 +276,7 @@ export THREADS3_DATABASE_URL="postgres://user@host/db"   # DSN 只从环境变�
 ## 子 Agent（M2a）
 
 - 定义包含 `task` 工具时，引擎经 `deep.Assemble` 给它 deep 的子 Agent 能力（P6）：模型调用 `task {description, subagent_type, fork?, response_schema?}` 派生子 Run——`description` 是完整任务（子 Agent 只看到它，`fork` 时另带父对话）；子 run 是独立的持久化 run（`parent_run_id`/`parent_call_id` 记录谱系），父调用阻塞到子 run 终态并把最终文本（有 `response_schema` 时为校验过的 JSON）作为结果返回。
-- `subagent_type` 为 `general-purpose`（由父定义派生：去掉 `task`、换通用子 Agent 提示；有 `SubAgents` 白名单时须列出它）或白名单里的名字（裸名字 = 已注册协作者，来自 `runtime.Config.SubAgents` / `SubAgentSource`，保留自己的工具集；带描述 / 提示 / 模型的 = 内联声明）。标了 `Background` 的协作者另可经 `start_async_task` 在后台运行（`check_async_task` / `update_async_task` / `cancel_async_task` / `list_async_tasks`；父回合结束时等待它们，结果作为通知送回）。**权限只能收紧**：policy mode 取父子更严、sandbox 取更严、network 需双方都开、Budget 继承父；`MaxSubagentDepth` 默认 1。
+- `subagent_type` 为 `general-purpose`（由父定义派生：去掉 `task`、换通用子 Agent 提示；有 `SubAgents` 白名单时须列出它）或白名单里的名字（裸名字 = 已注册协作者，来自 `engine.Config.SubAgents` / `SubAgentSource`，保留自己的工具集；带描述 / 提示 / 模型的 = 内联声明）。标了 `Background` 的协作者另可经 `start_async_task` 在后台运行（`check_async_task` / `update_async_task` / `cancel_async_task` / `list_async_tasks`；父回合结束时等待它们，结果作为通知送回）。**权限只能收紧**：policy mode 取父子更严、sandbox 取更严、network 需双方都开、Budget 继承父；`MaxSubagentDepth` 默认 1。
 - 同一批最多并发 4 个 `task` 调用（read_only 分组）；子 run 的 token 用量会计入父 run。父 run 结束（含成功/失败/取消）时仍在运行的子 run 被取消；崩溃恢复后 `task` 重派发会命中同一个子 run（请求键 `task:<callID>` 去重），不会重复创建。
 - CLI/HTTP 在 `child.started` 后并行 Watch 子 run，提示前缀 `[sub:<description>]`，只显示子 run 的工具调用摘要与最终状态。`RunView.Children` 给出子 run 列表；HTTP 客户端不能伪造 parent 字段（server 自己构造 SubmitRequest）。
 
@@ -328,12 +327,11 @@ export THREADS3_DATABASE_URL="postgres://user@host/db"   # DSN 只从环境变�
 - 与自主 Agent 共用同一 runtime：同样的事件（`graph.node_started`/`graph.node_completed`/`graph.interrupted`）、审批（graph 工具调用走同一 `dispatchCall` 管线，turn 记负数）、预算、取消（传播到 agent 节点的子 Run）与崩溃恢复（compute/model 重执行、agent 按幂等 RequestID 重挂接、tool 走 unknown 核对、interrupt 保持等待）。
 - 持久化：`graph_checkpoints`（CAS version）+ `graph_steps`（`branch/node#iteration` 唯一，记 input/output/child_run_id/call_id）；`RunView.Graph` 暴露 state/frontier/steps。
 - 人工输入：`Engine.ProvideInput(ctx, runID, node, value)`、HTTP `POST /v1/runs/{id}/graph-input`、CLI 自动提示三路均可恢复 interrupt。
-- 使用：`agent.Definition.Graph = "<name>"`，`runtime.Config{Graphs, Funcs}` 注册；`runtime.New` 启动时全量 `Validate`。示例见 `cookbook/26`、`27`。
+- 使用：`agent.Definition.Graph = "<name>"`，`engine.Config{Graphs, Funcs}` 注册；`engine.New` 启动时全量 `Validate`。示例见 `cookbook/26`、`27`。
 
 ## 状态（M1b）与限制
 
 - HTTP 服务仅 Bearer token 鉴权，无 TLS（由反向代理负责，远程使用需自行加 TLS 终结）
-- bwrap 参数构造有单元测试但未在真实 Linux 上验证
 - 崩溃恢复：dispatching 中的写操作标记 unknown 需人工 `ResolveOperation`
 
 ## 通用研究（M3a）
@@ -365,7 +363,7 @@ threads3 --remote URL --token-file 用户token --env dev_xxx "任务" # 指定�
 
 ## A2A、触发器、MySQL（M3c）
 
-- **A2A 1.0**：`threads3 serve --a2a [--public-url https://host]` 会把 coding Agent 以 A2A JSON-RPC 的形式暴露在 `/a2a/v1`（需要 Bearer token 和 `A2A-Version: 1.0` 请求头），Agent Card 放在 `/.well-known/agent-card.json`。支持 SendMessage（默认阻塞）、SendStreamingMessage、GetTask、ListTasks（游标翻页）、CancelTask、SubscribeToTask。需要审批的调用会表现为 `TASK_STATE_INPUT_REQUIRED`，只有所有者能审批。暂不支持推送通知和文件 part。
+- **A2A 1.0**：`threads3 serve --a2a [--public-url https://host]` 会把 coding Agent 以 A2A JSON-RPC 的形式暴露在 `/a2a/v1`（需要 Bearer token 和 `A2A-Version: 1.0` 请求头），Agent Card 放在 `/.well-known/agent-card.json`。支持 SendMessage（默认阻塞）、SendStreamingMessage、GetTask、ListTasks（游标翻页）、CancelTask、SubscribeToTask、推送通知与文件 part（图片、PDF、文本）。需要审批的调用会表现为 `TASK_STATE_INPUT_REQUIRED`，只有所有者能审批。
 - **触发器**：
   ```sh
   threads3 triggers --remote URL --token-file F add daily-report --cron "0 9 * * 1-5" --tz Asia/Shanghai "总结昨天的提交"

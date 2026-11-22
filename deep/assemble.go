@@ -68,7 +68,7 @@ type Host struct {
 	// instructions for host child runs ("" = deep's).
 	GeneralPrompt string
 	// Children, when set, runs task() sub-agents as host child runs
-	// (the engine: runtime.Engine.RunChildTask — run records, approvals,
+	// (the engine: engine.Engine.RunChildTask — run records, approvals,
 	// budget, recovery, trace) instead of child threads.
 	Children func(ctx context.Context, c tool.Call, child agent.Definition, prompt, description, key string) tool.Result
 	// Background, when set, serves SubAgent.Background sub-agents
@@ -150,7 +150,7 @@ func (h Host) CheckDefinition(def agent.Definition) error {
 		return fmt.Errorf("deep: agent %q is a code agent; configure it in its options, not in the definition", def.Agent)
 	}
 	if _, ok := h.Agents[def.Agent]; !ok {
-		return fmt.Errorf("deep: code agent %q is not registered on this instance (runtime.Config.Deep.Agents / local.Config.DeepAgents)", def.Agent)
+		return fmt.Errorf("deep: code agent %q is not registered on this instance (engine.Config.Deep.Agents / local.Config.DeepAgents)", def.Agent)
 	}
 	return nil
 }
