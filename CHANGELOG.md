@@ -6,7 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-22
+
 ### Added
+- **Persistent approval rules:** package `permissions` keeps allow / ask / deny rules in `<configDir>/permissions.json` (user), `.threads3/permissions.local.json` (project, private) and `.threads3/permissions.json` (shared with the repository: its allow rules apply only after the user trusts that exact file; deny and ask rules always). `local.Open` evaluates them at every approval gate, so edits apply mid-run (`Client.Permissions()`; `Suggest` proposes a command-prefix rule for an approved bash call).
+- **User-defined sub-agents:** package `agents` loads `<name>.md` files (frontmatter `description`, optional `tools` / `model`) from `.threads3/agents/` and `<configDir>/agents/` (project overrides user); `local.Open` offers them to `task` (`Client.Agents()`, `Config.NoAgents`).
 - **The public API is pinned:** `api/*.txt` snapshots every exported name of the public packages (`internal/apicheck`), so breaking changes show in review and must land in CHANGELOG / migration notes (`THREADS3_UPDATE_API=1 go test ./internal/apicheck` accepts them).
 - **Durability benchmarks:** the fan-out and long-thread benchmarks take a `saver=sqlite` dimension — a durable thread costs ~0.1–0.3 ms per recorded step vs in-memory (`tools/bench`).
 - **Fuzz targets for the model adapters:** each decoder (Anthropic SSE, OpenAI chat and Responses, Gemini) is fuzzed for panics, termination and marshal-valid output.
@@ -22,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Documentation: concurrency safety of `kernel.Runnable`, `agentkit.Agent` and `deep.Agent`; README sections on extending the framework and running it in production.
 
 ### Changed
+- **Segmented checkpoints:** every 64th checkpoint of a thread is an anchor — a delta against the previous anchor — instead of a full copy, and only every 64th anchor is full, so the bytes a long thread stores grow linearly (4200 steps of 100-byte items: 16 MB → 2.7 MB; an 800-turn agentkit thread allocates 35 → 24 MB). The stored form is unchanged: threads written by 0.1 read and continue, and 0.1 reads threads written by 0.2. `WithHistoryLimit(n)` may keep up to n + 127 checkpoints (the delta chains of the kept ones).
 - **The engine package is `engine`** (was `runtime`, which shadowed the standard library's): `github.com/threads3/threads3/engine`, same API — `engine.Engine`, `engine.Config`, `engine.New`. Rename the import and the `runtime.` qualifier in files importing the threads3 package.
 - **The QuickJS interpreter is opt-in:** `deep.WithInterpreter` takes a `deep.Interpreter`; the QuickJS one is `interpreter.New(interpreter.Config{…})` in package `deep/interpreter` (was `deep.WithInterpreter(deep.InterpreterConfig{…})`). Programs that do not use it no longer link QuickJS/wazero (≈4.5 MB smaller deep binaries); `internal/layering` keeps it that way.
 - `trace` span names are English formats localized through `i18n` (the Chinese ones moved to `i18n/zh`).
@@ -56,5 +61,6 @@ First public release.
 - **Developer experience & testing:** concise typed tool constructors (`tool.ReadOnly`, `tool.Write`, `tool.External`, `tool.New`, `tool.UserError`), single-package `deep` ergonomics (`Chat`, `StreamChat`, `StreamText`, `Approve`, multimodal `PromptWith`/`ImageFile`/`PDFFile`/`ImageURL`, re-exported event kinds and approval helpers), first-class `EventToolStart` / `EventToolResult` stream events, built-in `prebuilt.Logging` (`slog`) middleware, lightweight zero-engine HTTP+SSE adapter (`agentkit/agenthttp`), one-call debugger helpers (`InspectHandler` / `ServeInspector`), scripted testing DSL (`fake.Script`, `fake.Call`, `fake.Reply`) with `agentkit/agenttest` assertions, sentinel provider errors (`provider.ErrNoProvider`, `provider.ErrMissingAPIKey`), and `serve.Agent` / `serve.Config.ModelSpec`.
 - **Documentation & engineering policies:** `SECURITY.md`, `CONTRIBUTING.md`, `LICENSE` (Apache-2.0), categorized `cookbook/README.md`, and automated doc/layering checks.
 
-[Unreleased]: https://github.com/threads3/threads3/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/threads3/threads3/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/threads3/threads3/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/threads3/threads3/releases/tag/v0.1.0

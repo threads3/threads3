@@ -62,7 +62,7 @@ Not in LangChain: `agentkit.Restrict` runs untrusted (tenant / third-party) midd
 
 A deep agent built in Go can be served with the engine's durability, approvals and events: `deep.EngineDefinition` (or `serve.Run`, see the README).
 
-## Upgrading from v0.1.0
+## Upgrading from v0.1.0 to v0.2.0
 
 ### Removed → replacement since v0.1.0
 
