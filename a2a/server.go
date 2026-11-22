@@ -16,14 +16,14 @@ import (
 
 	"github.com/threads3/threads3/a2ui"
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
 
 // Config configures the A2A server.
 type Config struct {
-	Engine *runtime.Engine
+	Engine *engine.Engine
 	// Agent is the definition every A2A task runs with. Its policy applies
 	// unchanged: tool calls needing approval park the task in
 	// TASK_STATE_INPUT_REQUIRED until the owner decides via threads3.
@@ -95,7 +95,7 @@ func (s *Server) a2uiAgent() bool {
 }
 
 // uiOffered reports whether the run's latest A2A input offered a renderer.
-func (s *Server) uiOffered(v runtime.RunView) bool {
+func (s *Server) uiOffered(v engine.RunView) bool {
 	if on, ok := s.ui.Load(v.Record.ID); ok {
 		return on.(bool)
 	}
@@ -478,7 +478,7 @@ func (s *Server) push(ctx context.Context, method string, raw json.RawMessage) (
 	if _, e := s.task(ctx, p.TaskID, intp(0)); e != nil {
 		return nil, e
 	}
-	scope := runtime.ScopeOf(ctx)
+	scope := engine.ScopeOf(ctx)
 	switch method {
 	case "CreateTaskPushNotificationConfig":
 		return s.cfg.Push.create(scope, p.TaskPushNotificationConfig)
@@ -547,7 +547,7 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 		if store.TerminalRun(v.Record.Status) {
 			return nil, rpcErr(CodeUnsupportedOperation, "task %s is terminal; send a new message with its contextId to continue the conversation", m.TaskID)
 		}
-		if err := e2.Steer(ctx, runtime.SteerInput{InputID: reqID, RunID: m.TaskID, Content: content}); err != nil {
+		if err := e2.Steer(ctx, engine.SteerInput{InputID: reqID, RunID: m.TaskID, Content: content}); err != nil {
 			return nil, mapErr(err, m.TaskID)
 		}
 		runID = m.TaskID
@@ -564,7 +564,7 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 			return nil, rpcErr(CodeUnsupportedOperation, "context %s has an active task %s; send to that taskId instead", m.ContextID, prev.ID)
 		}
 		def := s.cfg.Agent
-		ref, err := e2.Enqueue(ctx, runtime.EnqueueInput{InputID: reqID, TaskID: m.ContextID, Definition: &def, Content: content})
+		ref, err := e2.Enqueue(ctx, engine.EnqueueInput{InputID: reqID, TaskID: m.ContextID, Definition: &def, Content: content})
 		if err != nil {
 			return nil, mapErr(err, "")
 		}
@@ -573,7 +573,7 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 		}
 		runID = ref.RunID
 	default:
-		ref, err := e2.Submit(ctx, runtime.SubmitRequest{RequestID: reqID, Definition: s.cfg.Agent, Input: content})
+		ref, err := e2.Submit(ctx, engine.SubmitRequest{RequestID: reqID, Definition: s.cfg.Agent, Input: content})
 		if err != nil {
 			return nil, mapErr(err, "")
 		}
@@ -584,7 +584,7 @@ func (s *Server) sendMessage(ctx context.Context, p SendMessageRequest) (*Task, 
 	if pc := cfg.TaskPushNotificationConfig; pc != nil {
 		c := *pc
 		c.TaskID = runID
-		if _, e := s.cfg.Push.create(runtime.ScopeOf(ctx), c); e != nil {
+		if _, e := s.cfg.Push.create(engine.ScopeOf(ctx), c); e != nil {
 			return nil, e
 		}
 	}
@@ -617,13 +617,13 @@ func stateOf(r store.RunRecord) string {
 	return StateFailed
 }
 
-func agentMsg(v runtime.RunView, text string) *Message {
+func agentMsg(v engine.RunView, text string) *Message {
 	return &Message{MessageID: "status-" + v.Record.ID + "-" + strconv.FormatInt(v.Record.Version, 10),
 		ContextID: v.Record.TaskID, TaskID: v.Record.ID, Role: RoleAgent, Parts: []Part{TextPart(text)}}
 }
 
 // toTask renders a run view as an A2A task.
-func toTask(v runtime.RunView, historyLength *int) *Task {
+func toTask(v engine.RunView, historyLength *int) *Task {
 	r := v.Record
 	t := &Task{ID: r.ID, ContextID: r.TaskID,
 		Status: TaskStatus{State: stateOf(r), Timestamp: r.UpdatedAt.UTC().Format(time.RFC3339)}}
@@ -688,7 +688,7 @@ func (s *Server) task(ctx context.Context, id string, historyLength *int) (*Task
 
 // toTask adds the A2UI artifact for renderers that offered A2UI: the
 // messages the run's render_ui calls sent, as one DataPart.
-func (s *Server) toTask(v runtime.RunView, historyLength *int) *Task {
+func (s *Server) toTask(v engine.RunView, historyLength *int) *Task {
 	t := toTask(v, historyLength)
 	if !s.a2uiAgent() || !s.uiOffered(v) {
 		return t

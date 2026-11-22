@@ -1,4 +1,4 @@
-// Package server exposes a runtime.Engine over HTTP/SSE as described by
+// Package server exposes a engine.Engine over HTTP/SSE as described by
 // the design contract §4.2–§4.3: token auth, CORS allow-list, idempotent
 // run submission and a resumable event stream.
 package server
@@ -19,17 +19,17 @@ import (
 
 	"github.com/threads3/threads3/a2a"
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/remote"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/trigger"
 )
 
 // Config configures the HTTP handler.
 type Config struct {
-	Engine *runtime.Engine
+	Engine *engine.Engine
 	// Agents maps names to definitions; run requests reference agents by
 	// name — arbitrary definitions are never accepted over the wire.
 	Agents map[string]agent.Definition
@@ -277,13 +277,13 @@ func (s *srv) serve(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithValue(r.Context(), scopeKey, scope)
 	ctx = context.WithValue(ctx, actorKey, actor)
 	if scope != "" {
-		ctx = runtime.WithScope(ctx, scope)
+		ctx = engine.WithScope(ctx, scope)
 	}
 	// multi-user hosts (Authenticate): runs act for the authenticated
 	// caller unless an in-process wrapper already attributed the request
 	// (e.g. an API-key gateway forwarding with the server token)
-	if s.cfg.Authenticate != nil && runtime.PrincipalOf(ctx) == "" {
-		ctx = runtime.WithPrincipal(ctx, actor)
+	if s.cfg.Authenticate != nil && engine.PrincipalOf(ctx) == "" {
+		ctx = engine.WithPrincipal(ctx, actor)
 	}
 	for _, m := range s.cfg.Mounts {
 		if m.matches(r.URL.Path) {
@@ -383,7 +383,7 @@ type blocks []schema.Block
 func (b *blocks) UnmarshalJSON(data []byte) error {
 	var s string
 	if err := json.Unmarshal(data, &s); err == nil {
-		*b = runtime.TextInput(s)
+		*b = engine.TextInput(s)
 		return nil
 	}
 	var bs []schema.Block
@@ -412,7 +412,7 @@ func (s *srv) postRun(w http.ResponseWriter, r *http.Request) {
 		MultitaskStrategy string `json:"multitask_strategy,omitempty"`
 		// Fork starts a new task from a run's history before a user message
 		// (optionally with edits, interrupting an active source); no task_id.
-		Fork *runtime.ForkFrom `json:"fork,omitempty"`
+		Fork *engine.ForkFrom `json:"fork,omitempty"`
 	}
 	if !s.decode(w, r, &body) {
 		return
@@ -453,7 +453,7 @@ func (s *srv) postRun(w http.ResponseWriter, r *http.Request) {
 		}
 		def.Environment = body.Environment
 	}
-	ref, err := s.cfg.Engine.Submit(r.Context(), runtime.SubmitRequest{
+	ref, err := s.cfg.Engine.Submit(r.Context(), engine.SubmitRequest{
 		RequestID:  r.Header.Get("Idempotency-Key"),
 		TaskID:     body.TaskID,
 		Definition: def,
@@ -611,7 +611,7 @@ func (s *srv) postRunInput(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
-	err := s.cfg.Engine.Steer(r.Context(), runtime.SteerInput{
+	err := s.cfg.Engine.Steer(r.Context(), engine.SteerInput{
 		InputID: body.InputID, RunID: r.PathValue("id"),
 		Content: body.Input,
 	})
@@ -663,7 +663,7 @@ func (s *srv) postTaskInput(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
-	ref, err := s.cfg.Engine.Enqueue(r.Context(), runtime.EnqueueInput{
+	ref, err := s.cfg.Engine.Enqueue(r.Context(), engine.EnqueueInput{
 		InputID: body.InputID, TaskID: r.PathValue("id"),
 		Content: body.Input,
 	})
@@ -706,7 +706,7 @@ func (s *srv) postDecision(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
-	err := s.cfg.Engine.Decide(r.Context(), runtime.Decision{
+	err := s.cfg.Engine.Decide(r.Context(), engine.Decision{
 		Input:            body.Input,
 		Message:          body.Message,
 		Respond:          body.Respond,
@@ -733,7 +733,7 @@ func (s *srv) postResolution(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
-	rec, err := s.cfg.Engine.ResolveOperation(r.Context(), runtime.Resolution{
+	rec, err := s.cfg.Engine.ResolveOperation(r.Context(), engine.Resolution{
 		CallID:           r.PathValue("call_id"),
 		Action:           body.Action,
 		Note:             body.Note,
@@ -760,13 +760,13 @@ func (s *srv) getReconciliations(w http.ResponseWriter, r *http.Request) {
 // ownMemory: another principal's user memory is invisible to the caller
 // (multi-user hosts; "user" = the caller's own).
 func ownMemory(r *http.Request, kind string) bool {
-	return !memory.IsPrincipalKind(kind) || kind == memory.PrincipalKind(runtime.PrincipalOf(r.Context()))
+	return !memory.IsPrincipalKind(kind) || kind == memory.PrincipalKind(engine.PrincipalOf(r.Context()))
 }
 
 func (s *srv) getMemories(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
-	if kind == memory.KindUser && runtime.PrincipalOf(r.Context()) != "" {
-		kind = memory.PrincipalKind(runtime.PrincipalOf(r.Context()))
+	if kind == memory.KindUser && engine.PrincipalOf(r.Context()) != "" {
+		kind = memory.PrincipalKind(engine.PrincipalOf(r.Context()))
 	}
 	entries, err := s.cfg.Engine.Memories(r.Context(), kind)
 	if err != nil {
@@ -809,8 +809,8 @@ func (s *srv) postMemory(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
-	if body.Kind == memory.KindUser && runtime.PrincipalOf(r.Context()) != "" {
-		body.Kind = memory.PrincipalKind(runtime.PrincipalOf(r.Context()))
+	if body.Kind == memory.KindUser && engine.PrincipalOf(r.Context()) != "" {
+		body.Kind = memory.PrincipalKind(engine.PrincipalOf(r.Context()))
 	}
 	if !ownMemory(r, body.Kind) {
 		s.writeErr(w, r, schema.Errorf(schema.CodeInvalidInput, "memory kind %q is another user's", body.Kind))
@@ -850,7 +850,7 @@ func (s *srv) postConsolidate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	refs, err := s.cfg.Engine.ConsolidateMemory(r.Context(), body.Agent, runtime.ConsolidateOptions{Model: body.Model})
+	refs, err := s.cfg.Engine.ConsolidateMemory(r.Context(), body.Agent, engine.ConsolidateOptions{Model: body.Model})
 	if err != nil {
 		s.writeErr(w, r, err)
 		return
@@ -1241,9 +1241,9 @@ func (s *srv) postDecisions(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &body) {
 		return
 	}
-	ds := make([]runtime.Decision, 0, len(body.Decisions))
+	ds := make([]engine.Decision, 0, len(body.Decisions))
 	for _, d := range body.Decisions {
-		ds = append(ds, runtime.Decision{CallID: d.CallID, Approve: d.Approve, Actor: actorOf(r),
+		ds = append(ds, engine.Decision{CallID: d.CallID, Approve: d.Approve, Actor: actorOf(r),
 			ExpectedVersion: d.ExpectedVersion, ExpectedArgsHash: d.ExpectedArgsHash, Input: d.Input, Message: d.Message, Respond: d.Respond})
 	}
 	if err := s.cfg.Engine.DecideBatch(r.Context(), ds); err != nil {

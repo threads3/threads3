@@ -1,0 +1,26 @@
+field Config.Capabilities model.Capabilities
+field Config.Info model.Info
+field Config.Steps []Step
+field Step.Deltas []model.StreamEvent
+field Step.Err error
+field Step.Message *schema.Message
+field ToolUse.Args any
+field ToolUse.ID string
+field ToolUse.Name string
+func Call(string, any) Step
+func CallID(string, string, any) Step
+func Calls(...ToolUse) Step
+func Error(error) Step
+func New(Config) *Model
+func Reply(string) Step
+func Script(...Step) *Model
+func Thinking(string, string) Step
+method (*Model) Capabilities() model.Capabilities
+method (*Model) Info() model.Info
+method (*Model) Requests() []*model.Request
+method (*Model) Stream(context.Context, *model.Request) (model.Stream, error)
+type Config struct
+type Model struct
+type Step struct
+type ToolUse struct
+var DefaultCapabilities

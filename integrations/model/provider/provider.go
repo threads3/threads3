@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -47,6 +48,9 @@ type Spec struct {
 	// (OpenAI-compatible vendor presets).
 	MaxContext           int
 	SendReasoningContent bool
+	// HTTPClient sends every request of the built model (nil =
+	// http.DefaultClient).
+	HTTPClient *http.Client
 
 	built model.Model // a registered provider's model (Register)
 }
@@ -54,15 +58,38 @@ type Spec struct {
 // Factory builds a model of a registered provider; getenv reads its keys.
 type Factory func(getenv func(string) string, modelName string) (model.Model, error)
 
+// Env is what a provider factory builds a model from (RegisterWith).
+type Env struct {
+	// Getenv reads the provider's keys and settings.
+	Getenv func(string) string
+	// Model is the model name ("" = the provider's default).
+	Model string
+	// HTTPClient sends every request (nil = http.DefaultClient).
+	HTTPClient *http.Client
+}
+
+// FactoryWith builds a model of a registered provider (RegisterWith).
+type FactoryWith func(Env) (model.Model, error)
+
 var (
 	regMu     sync.RWMutex
-	factories = map[string]Factory{}
+	factories = map[string]FactoryWith{}
 )
 
 // Register adds a provider name ("bedrock", "azure", ...) to Resolve,
 // Parse and Open ("bedrock:anthropic.claude-…"); nil f removes it. It
 // wins over the built-in presets and the OpenAI-compatible fallback.
+// RegisterWith also hands the factory OpenWith's HTTP client.
 func Register(name string, f Factory) {
+	if f == nil {
+		RegisterWith(name, nil)
+		return
+	}
+	RegisterWith(name, func(e Env) (model.Model, error) { return f(e.Getenv, e.Model) })
+}
+
+// RegisterWith is Register for a factory taking the whole Env.
+func RegisterWith(name string, f FactoryWith) {
 	regMu.Lock()
 	defer regMu.Unlock()
 	if f == nil {
@@ -72,7 +99,7 @@ func Register(name string, f Factory) {
 	factories[strings.ToLower(name)] = f
 }
 
-func factory(name string) Factory {
+func factory(name string) FactoryWith {
 	if name == "" {
 		return nil
 	}
@@ -97,6 +124,10 @@ var defaultModels = map[string]string{
 // OpenAI-compatible protocol (for deepseek etc.); "ollama" is the local
 // Ollama server (OLLAMA_HOST, default http://localhost:11434; no key).
 func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI string) (Spec, error) {
+	return resolve(getenv, nil, provider, modelName, baseURL, openaiAPI)
+}
+
+func resolve(getenv func(string) string, client *http.Client, provider, modelName, baseURL, openaiAPI string) (Spec, error) {
 	var spec Spec
 	switch {
 	case provider != "":
@@ -118,11 +149,11 @@ func Resolve(getenv func(string) string, provider, modelName, baseURL, openaiAPI
 		if modelName == "" {
 			modelName = getenv("THREADS3_MODEL")
 		}
-		m, err := f(getenv, modelName)
+		m, err := f(Env{Getenv: getenv, Model: modelName, HTTPClient: client})
 		if err != nil {
 			return spec, err
 		}
-		return Spec{Kind: "registered", ProviderName: strings.ToLower(provider), Model: cmp.Or(modelName, m.Info().Model), built: m}, nil
+		return Spec{Kind: "registered", ProviderName: strings.ToLower(provider), Model: cmp.Or(modelName, m.Info().Model), HTTPClient: client, built: m}, nil
 	}
 	switch provider {
 	case "anthropic", "claude":
@@ -296,12 +327,12 @@ func Build(spec Spec) model.Model {
 	switch spec.Kind {
 	case "anthropic":
 		return anthropic.New(anthropic.Config{
-			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model})
+			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient})
 	case "gemini":
-		return gemini.New(gemini.Config{APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model})
+		return gemini.New(gemini.Config{APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient})
 	default:
 		return openai.New(openai.Config{
-			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model,
+			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient,
 			ProviderName: spec.ProviderName, API: spec.OpenAIAPI,
 			Headers: spec.Headers, MaxContext: spec.MaxContext,
 			SendReasoningContent: spec.SendReasoningContent,
@@ -333,6 +364,54 @@ func Open(s string) (model.Model, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Build(spec), nil
+}
+
+// Options customize OpenWith.
+type Options struct {
+	// Getenv replaces os.Getenv for keys and settings: a secrets
+	// manager, per-tenant configuration, tests.
+	Getenv func(string) string
+	// APIKey is the provider's key, taken instead of its environment
+	// variable (*_API_KEY; AWS_BEARER_TOKEN_BEDROCK for Bedrock). The spec
+	// must then name the provider ("openai:gpt-5").
+	APIKey string
+	// BaseURL replaces the provider's endpoint (gateways, proxies, a test
+	// server).
+	BaseURL string
+	// HTTPClient sends every request, token requests of cloud providers
+	// included (timeouts, proxies, instrumented transports); nil =
+	// http.DefaultClient.
+	HTTPClient *http.Client
+}
+
+// OpenWith is Open with keys, endpoint and HTTP client chosen by the
+// caller instead of the process environment:
+//
+//	m, err := provider.OpenWith("anthropic:claude-sonnet-4-5", provider.Options{APIKey: tenant.Key, HTTPClient: client})
+func OpenWith(s string, o Options) (model.Model, error) {
+	name, modelName, _ := strings.Cut(strings.TrimSpace(s), ":")
+	getenv := o.Getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	if o.APIKey != "" {
+		if name == "" {
+			return nil, schema.Errorf(schema.CodeInvalidInput, "provider: an API key needs a provider name (e.g. \"openai:gpt-5\")")
+		}
+		env := getenv
+		getenv = func(k string) string {
+			if strings.HasSuffix(k, "_API_KEY") || k == "AWS_BEARER_TOKEN_BEDROCK" {
+				return o.APIKey
+			}
+			return env(k)
+		}
+	}
+	spec, err := resolve(getenv, o.HTTPClient, name, modelName, o.BaseURL, "")
+	if err != nil {
+		return nil, err
+	}
+	spec.HTTPClient = o.HTTPClient
 	return Build(spec), nil
 }
 

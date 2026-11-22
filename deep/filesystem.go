@@ -66,10 +66,12 @@ func AskFor(ops []Operation, paths ...string) Permission {
 	return Permission{Operations: ops, Paths: paths, Ask: true}
 }
 
-// Allow and Deny build permission rules.
+// Allow builds a rule letting matching operations through.
 func Allow(ops []Operation, paths ...string) Permission {
 	return Permission{Operations: ops, Paths: paths}
 }
+
+// Deny builds a rule refusing matching operations.
 func Deny(ops []Operation, paths ...string) Permission {
 	return Permission{Operations: ops, Paths: paths, Deny: true}
 }
@@ -508,7 +510,7 @@ func (f *filesystem) all() []tool.Tool {
 				}
 				return tool.TextResult(capLines(out, maxListed, "files"), false), nil
 			}),
-		tool.Typed(tool.Spec{Name: ToolGrep, Version: "1", Effect: ro, Description: "Search file contents with a regular expression (skips " + strings.Join(IgnoredDirs, ", ") + " unless searched directly)."},
+		tool.Typed(tool.Spec{Name: ToolGrep, Version: "1", Effect: ro, Description: "Search file contents with a regular expression (skips " + strings.Join(IgnoredDirs, ", ") + " unless searched directly; .gitignore applies)."},
 			func(ctx context.Context, c tool.Call, in grepIn) (tool.Result, error) {
 				re, err := regexp.Compile(in.Pattern)
 				if err != nil {

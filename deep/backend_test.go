@@ -3,9 +3,7 @@ package deep_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/backend/backendtest"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel/kvstore"
@@ -24,54 +24,19 @@ import (
 	"github.com/threads3/threads3/tools/coding"
 )
 
-func paths(fs []deep.FileInfo) []string {
-	var out []string
-	for _, f := range fs {
-		p := f.Path
-		if f.IsDir {
-			p += "/"
-		}
-		out = append(out, p)
-	}
-	return out
-}
-
-// backendContract runs the protocol on a backend usable outside an agent.
-func backendContract(t *testing.T, b deep.Backend) {
-	t.Helper()
-	if _, err := b.Read(ctx, "/missing.md"); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing: %v", err)
-	}
-	for p, c := range map[string]string{"/a.md": "A", "/dir/b.md": "B", "/dir/sub/c.md": "C"} {
-		if err := b.Write(ctx, p, []byte(c)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if data, err := b.Read(ctx, "/dir/sub/c.md"); err != nil || string(data) != "C" {
-		t.Fatalf("read: %q %v", data, err)
-	}
-	top, err := b.List(ctx, "/", false)
-	if err != nil || !slices.Equal(paths(top), []string{"/a.md", "/dir/"}) {
-		t.Fatalf("ls /: %v %v", paths(top), err)
-	}
-	all, _ := b.List(ctx, "/dir", true)
-	if !slices.Equal(paths(all), []string{"/dir/b.md", "/dir/sub/c.md"}) {
-		t.Fatalf("recursive: %v", paths(all))
-	}
-	if err := b.Delete(ctx, "/dir"); err != nil {
-		t.Fatal(err)
-	}
-	if left, _ := b.List(ctx, "/", true); !slices.Equal(paths(left), []string{"/a.md"}) {
-		t.Fatalf("after delete: %v", paths(left))
-	}
-}
-
+// Every backend usable outside an agent passes the exported contract.
 func TestBackendsContract(t *testing.T) {
-	t.Run("filesystem", func(t *testing.T) { backendContract(t, deep.FilesystemBackend(t.TempDir())) })
-	t.Run("store", func(t *testing.T) { backendContract(t, deep.StoreBackend(kvstore.NewMemory(nil), nil)) })
+	t.Run("filesystem", func(t *testing.T) {
+		backendtest.Run(t, func(t *testing.T) backend.Backend { return deep.FilesystemBackend(t.TempDir()) })
+	})
+	t.Run("store", func(t *testing.T) {
+		backendtest.Run(t, func(t *testing.T) backend.Backend { return deep.StoreBackend(kvstore.NewMemory(nil), nil) })
+	})
 	t.Run("composite", func(t *testing.T) {
-		backendContract(t, deep.CompositeBackend(deep.FilesystemBackend(t.TempDir()),
-			map[string]deep.Backend{"/dir/sub/": deep.StoreBackend(kvstore.NewMemory(nil), nil)}))
+		backendtest.Run(t, func(t *testing.T) backend.Backend {
+			return deep.CompositeBackend(deep.FilesystemBackend(t.TempDir()),
+				map[string]deep.Backend{"/dir/sub/": deep.StoreBackend(kvstore.NewMemory(nil), nil)})
+		})
 	})
 }
 
@@ -550,5 +515,35 @@ func TestBinaryOffload(t *testing.T) {
 	}
 	if restored != 2 {
 		t.Fatalf("media restored in the request: %d", restored)
+	}
+}
+
+// Bytes that are not UTF-8 survive the thread state's JSON checkpoints.
+func TestStateBackendKeepsBinaryFiles(t *testing.T) {
+	bin := []byte{0, 0xff, 0xfe, 'x', 0x80}
+	sb := deep.StateBackend()
+	put := tool.Func(tool.Spec{Name: "put", Version: "1", Effect: tool.EffectWorkspaceWrite, Description: "put"},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			return tool.TextResult("ok", false), sb.Write(ctx, "/img.bin", bin)
+		})
+	get := tool.Func(tool.Spec{Name: "get", Version: "1", Effect: tool.EffectReadOnly, Description: "get"},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			got, err := sb.Read(ctx, "/img.bin")
+			return tool.TextResult(fmt.Sprintf("%x", got), false), err
+		})
+	m := fake.New(fake.Config{Steps: []fake.Step{call("p", "put", `{}`), call("g", "get", `{}`), text("done")}})
+	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(put, get))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "g"); got != fmt.Sprintf("%x", bin) {
+		t.Fatalf("read back %s, want %x", got, bin)
+	}
+	if f := deep.Files.Get(res.State)["/img.bin"]; f == nil || string(f.Bytes()) != string(bin) {
+		t.Fatalf("state file = %+v", f)
 	}
 }

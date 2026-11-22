@@ -1,0 +1,84 @@
+const ClassOutsideSandbox
+const EffectExec Effect
+const EffectExternalWrite Effect
+const EffectReadOnly Effect
+const EffectWorkspaceWrite Effect
+const NoTimeout
+embed RecoverableTool Tool
+field Call.Agent string
+field Call.AttemptID string
+field Call.CallID string
+field Call.Custom func(string, any)
+field Call.Emit func(string, any)
+field Call.HiddenPaths []string
+field Call.HiddenReadable []string
+field Call.IdempotencyKey string
+field Call.Input json.RawMessage
+field Call.Principal string
+field Call.Procs ProcessStarter
+field Call.Progress func(string)
+field Call.RunID string
+field Call.Sandbox *sandbox.Spec
+field Call.Scope string
+field Call.TaskID string
+field Call.Workdir string
+field ProcessSpec.Command string
+field ProcessSpec.Sandbox *sandbox.Spec
+field ProcessSpec.Workdir string
+field Result.Content []schema.Block
+field Result.IsError bool
+field Result.Usage *schema.Usage
+field Spec.Classify func(json.RawMessage) string
+field Spec.DeferLoading bool
+field Spec.Description string
+field Spec.Effect Effect
+field Spec.Idempotent bool
+field Spec.InputSchema json.RawMessage
+field Spec.Name string
+field Spec.Timeout time.Duration
+field Spec.Version string
+func CallFrom(context.Context) (Call, bool)
+func External[In, Out any](string, string, func(context.Context, In) (Out, error), ...Option) Tool
+func Func(Spec, func(context.Context, Call) (Result, error)) Tool
+func NewRegistry() *Registry
+func New[In, Out any](string, string, func(context.Context, In) (Out, error), ...Option) Tool
+func ReadOnly[In, Out any](string, string, func(context.Context, In) (Out, error), ...Option) Tool
+func Renamed(Tool, string, map[string]string) Tool
+func RenamedDescribed(Tool, string, map[string]string, map[string]string) Tool
+func SchemaOf(any) json.RawMessage
+func TextResult(string, bool) Result
+func Typed[In any](Spec, func(context.Context, Call, In) (Result, error)) Tool
+func UserError(string, ...any) error
+func Validate(Spec, json.RawMessage) error
+func WithCall(context.Context, Call) context.Context
+func WithClassify(func(json.RawMessage) string) Option
+func WithDeferLoading() Option
+func WithEffect(Effect) Option
+func WithIdempotent() Option
+func WithTimeout(time.Duration) Option
+func WithVersion(string) Option
+func Write[In, Out any](string, string, func(context.Context, In) (Out, error), ...Option) Tool
+method (*Registry) All() []Tool
+method (*Registry) Defs() []model.ToolDef
+method (*Registry) Get(string) (Tool, bool)
+method (*Registry) Put(Tool) error
+method (*Registry) Register(Tool) error
+method (*Registry) Remove(string) bool
+method LocalRouter.RunsLocally(json.RawMessage) bool
+method ProcessStarter.Start(context.Context, ProcessSpec) (string, int, error)
+method RecoverableTool.Reconcile(context.Context, Call) (Result, bool, error)
+method StartWaiter.AwaitStarted(context.Context, string, time.Duration) (bool, int, string, error)
+method Tool.Execute(context.Context, Call) (Result, error)
+method Tool.Spec() Spec
+type Call struct
+type Effect string
+type LocalRouter interface
+type Option func(*Spec)
+type ProcessSpec struct
+type ProcessStarter interface
+type RecoverableTool interface
+type Registry struct
+type Result struct
+type Spec struct
+type StartWaiter interface
+type Tool interface

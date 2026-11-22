@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -48,5 +48,5 @@ func TestRouterUnconfiguredEnvironmentNeverRunsLocally(t *testing.T) {
 	if r.HandlesIn("docker", "web_fetch") {
 		t.Fatal("a tool the backend would not run stays local")
 	}
-	var _ runtime.EnvRemoteExecutor = r
+	var _ engine.EnvRemoteExecutor = r
 }

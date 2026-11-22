@@ -16,8 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/netguard"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
@@ -30,7 +30,7 @@ import (
 
 // PusherConfig configures a Pusher.
 type PusherConfig struct {
-	Engine *runtime.Engine
+	Engine *engine.Engine
 	// Path persists the configurations (JSON, 0600; credentials are
 	// secrets). "" keeps them in memory. Load/Save, when set, replace the
 	// file (e.g. a shared document store).
@@ -254,7 +254,7 @@ func (p *Pusher) watch(scope, taskID string) {
 	go func() {
 		defer p.wg.Done()
 		defer func() { p.mu.Lock(); delete(p.watching, k); p.mu.Unlock() }()
-		ctx := runtime.WithScope(p.ctx, scope)
+		ctx := engine.WithScope(p.ctx, scope)
 		eng := p.cfg.Engine
 		v, err := eng.Get(ctx, taskID)
 		if err != nil {
@@ -262,7 +262,7 @@ func (p *Pusher) watch(scope, taskID string) {
 			return
 		}
 		last := ""
-		notify := func(v runtime.RunView) bool {
+		notify := func(v engine.RunView) bool {
 			state := stateOf(v.Record)
 			if state != last {
 				last = state

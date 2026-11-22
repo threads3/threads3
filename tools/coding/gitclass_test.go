@@ -1,6 +1,9 @@
 package coding
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+)
 
 func TestClassifyCommand(t *testing.T) {
 	positive := []string{
@@ -47,6 +50,21 @@ func TestClassifyCommand(t *testing.T) {
 	for _, c := range negative {
 		if got := classifyCommand(c); got != "" {
 			t.Errorf("negative %q → %q", c, got)
+		}
+	}
+}
+
+func TestClassifyOutsideSandbox(t *testing.T) {
+	cases := map[string]string{
+		`{"command":"npm install","outside_sandbox":true}`:                     "outside_sandbox",
+		`{"command":"git checkout .","outside_sandbox":true}`:                  "git_discard",
+		`{"command":"git status"}`:                                             "",
+		`{"command":"npm install","outside_sandbox":false}`:                    "",
+		`{"command":"npm install","outside_sandbox":true,"justification":"x"}`: "outside_sandbox",
+	}
+	for in, want := range cases {
+		if got := classifyBash(json.RawMessage(in)); got != want {
+			t.Errorf("%s → %q, want %q", in, got, want)
 		}
 	}
 }

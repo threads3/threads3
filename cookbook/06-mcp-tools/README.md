@@ -1,5 +1,5 @@
-# 06-mcp-tools — MCP 工具
+# 06-mcp-tools — MCP tools
 
-进程内起一个 Streamable-HTTP MCP 服务器（`internal/mcptest`），`mcp.Connect` 连上后 `mcptool.FromServer` 把远端工具注册进引擎，Agent 直接调用。
+An in-process Streamable-HTTP MCP server (`internal/mcptest`): `mcp.Connect` connects to it, `mcptool.FromServer` registers its tools with the engine, and the agent calls them.
 
-运行：`go run ./cookbook/06-mcp-tools`（`-live` 用真实供应商）。
+Run: `go run ./cookbook/06-mcp-tools` (`-live` uses a real provider).

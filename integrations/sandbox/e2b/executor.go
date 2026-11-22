@@ -38,7 +38,7 @@ type Config struct {
 	Log      *slog.Logger
 }
 
-// Executor implements runtime.RemoteExecutor over E2B microVMs (one per
+// Executor implements engine.RemoteExecutor over E2B microVMs (one per
 // scope, task and environment).
 type Executor = remotebox.Executor
 

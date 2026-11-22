@@ -158,7 +158,9 @@ func WithOutput[T any]() Option {
 	return WithResponseSchema(tool.SchemaOf(reflect.New(reflect.TypeFor[T]()).Elem().Interface()))
 }
 
-// Agent is a compiled agent.
+// Agent is a compiled agent. It is safe for concurrent use: build one per
+// configuration and share it; invocations of different threads run in
+// parallel, invocations of the same thread one at a time (WithMultitask).
 type Agent struct {
 	cfg       config
 	model     model.Model

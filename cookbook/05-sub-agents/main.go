@@ -11,10 +11,10 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -31,10 +31,10 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws,
 		Model: demo.Model(live,
-			fake.Step{Message: demo.Call("t1", "task", `{"description":"一句话说明 threads3 的 store","subagent_type":"researcher"}`)},
-			fake.Step{Message: demo.Text("孩子回答：store 是后端无关的存储")},
-			fake.Step{Message: demo.Text("研究结论已收集")}),
-		Coding: true, Engine: runtime.Config{SubAgents: map[string]agent.Definition{"researcher": researcher}},
+			fake.Step{Message: demo.Call("t1", "task", `{"description":"Explain threads3's store in one sentence","subagent_type":"researcher"}`)},
+			fake.Step{Message: demo.Text("Child answer: the store is backend-agnostic storage.")},
+			fake.Step{Message: demo.Text("Research collected.")}),
+		Coding: true, Engine: engine.Config{SubAgents: map[string]agent.Definition{"researcher": researcher}},
 	})
 	if err != nil {
 		return err
@@ -44,7 +44,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Name: "lead", Instructions: "Delegate research via task.",
 		Tools: []string{"task"}, SubAgents: []agent.SubAgent{{Name: "researcher"}},
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	v, err := cli.Run(ctx, parent, "调研一下 store")
+	v, err := cli.Run(ctx, parent, "Research the store")
 	if err != nil {
 		return err
 	}

@@ -20,12 +20,12 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/client"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/internal/clip"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/presets"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
@@ -35,6 +35,9 @@ const usage = `threads3 — durable coding agent
 
 usage:
   threads3 [flags] [prompt ...]     run a prompt (no prompt = REPL on one task)
+  threads3 -json [prompt ...]       stream run events as JSON lines (CI);
+                                  approvals still prompt on stderr; exit 1 on failure
+  threads3 version                print the framework version and Go toolchain
   threads3 serve [serve flags]    start the HTTP/SSE server (agent "coding")
   threads3 research [--corpus DIR] "question"   general deep research with verifiable citations
   threads3 device --server URL --token-file F -w DIR   run this machine as a remote environment
@@ -151,10 +154,15 @@ func main() {
 	remote := fs.String("remote", "", "server URL (http://host:port) — use a remote threads3 serve instead of opening local state")
 	tokenFile := fs.String("token-file", "", "bearer token file for --remote")
 	env := fs.String("env", "", "remote device id to execute on (--remote only; see `threads3 devices`)")
+	jsonOut := fs.Bool("json", false, "print run events as JSON lines on stdout (CI/headless); prompts go to stderr, exit code reflects the run")
 	fs.Parse(os.Args[1:])
 	args := fs.Args()
 	sbMode := parseSandbox(*sandboxFlag)
 
+	if len(args) > 0 && args[0] == "version" {
+		fmt.Println(versionLine())
+		return
+	}
 	if len(args) > 0 && args[0] == "new" {
 		newCmd(args[1:])
 		return
@@ -233,7 +241,7 @@ func main() {
 		cli, err := local.Open(context.Background(), local.Config{
 			Workspace: ws, StateDir: *stateDir,
 			Model:  presets.BuildModel(spec),
-			Coding: true, Engine: runtime.Config{SandboxRoots: sandboxRoots()},
+			Coding: true, Engine: engine.Config{SandboxRoots: sandboxRoots()},
 		})
 		if err != nil {
 			fatal(err)
@@ -249,7 +257,7 @@ func main() {
 	}
 	defer closeBackend()
 
-	ctx := runtime.WithScope(context.Background(), *scope)
+	ctx := engine.WithScope(context.Background(), *scope)
 	var def agent.Definition
 	if localCli != nil {
 		def = codingDef(*mode, sbMode, localCli.MCPToolNames()...)
@@ -269,14 +277,14 @@ func main() {
 	case len(args) >= 3 && args[0] == "runs" && args[1] == "show":
 		runsShow(ctx, be, args[2])
 	case len(args) >= 2 && args[0] == "resume":
-		session(ctx, be, args[1])
+		session(ctx, be, args[1], *jsonOut)
 	case len(args) > 0:
-		ref, err := be.Submit(ctx, runtime.SubmitRequest{
-			Definition: def, Input: runtime.TextInput(strings.Join(args, " "))})
+		ref, err := be.Submit(ctx, engine.SubmitRequest{
+			Definition: def, Input: engine.TextInput(strings.Join(args, " "))})
 		if err != nil {
 			fatal(err)
 		}
-		session(ctx, be, ref.RunID)
+		session(ctx, be, ref.RunID, *jsonOut)
 	default:
 		repl(ctx, be, def)
 	}
@@ -293,6 +301,11 @@ type sessionUI struct {
 	be Backend
 	mu sync.Mutex
 	wg sync.WaitGroup
+	// json mode: raw events on stdout, prompts on stderr.
+	json   bool
+	enc    *json.Encoder
+	out    io.Writer
+	status map[string]string
 	// sawText marks run IDs whose text was already streamed this
 	// session, so run.finished doesn't print the result twice.
 	sawText map[string]bool
@@ -301,14 +314,21 @@ type sessionUI struct {
 // session watches a run to completion, streaming output and handling
 // approval / reconcile prompts. Sub-agent runs announced by
 // child.started are followed in parallel goroutines with [sub:] prefixes.
-func session(ctx context.Context, be Backend, runID string) {
+func session(ctx context.Context, be Backend, runID string, jsonOut bool) {
 	watchSignals()
 	setCurrent(be, runID)
 	defer clearCurrent()
 
 	wctx, wcancel := context.WithCancel(ctx)
 	defer wcancel()
-	s := &sessionUI{be: be, sawText: map[string]bool{}}
+	s := &sessionUI{be: be, sawText: map[string]bool{}, json: jsonOut}
+	if jsonOut {
+		s.enc = json.NewEncoder(os.Stdout)
+		s.out = os.Stderr // approval prompts must not corrupt the JSON stream
+		s.status = map[string]string{}
+	} else {
+		s.out = os.Stdout
+	}
 	defer func() {
 		wcancel()
 		s.wg.Wait()
@@ -320,6 +340,9 @@ func session(ctx context.Context, be Backend, runID string) {
 	for ev := range ch {
 		s.handleEvent(wctx, runID, ev, "")
 		if ev.Type == schema.EventRunFinished {
+			if jsonOut && s.status[runID] != string(store.RunSucceeded) {
+				os.Exit(1) // failed/cancelled run: a real exit code for CI
+			}
 			return
 		}
 	}
@@ -350,6 +373,10 @@ func (s *sessionUI) watchChild(ctx context.Context, runID, desc string) {
 // prefix is "" for the watched run and "[sub:desc] " for a child run —
 // child events only show tool-call summaries and the final status.
 func (s *sessionUI) handleEvent(ctx context.Context, runID string, ev schema.Event, prefix string) {
+	if s.json {
+		s.handleEventJSON(ctx, runID, ev, prefix)
+		return
+	}
 	switch ev.Type {
 	case schema.EventMessageDelta:
 		if prefix != "" {
@@ -520,12 +547,12 @@ func (s *sessionUI) promptApprovals(runID, prefix string) {
 				summary = c.Name + " " + clip.Ellipsis(string(c.Input), 80)
 			}
 		}
-		fmt.Printf("%sApprove %s? [y/N] ", prefix, summary)
+		fmt.Fprintf(s.out, "%sApprove %s? [y/N] ", prefix, summary)
 		line, _ := stdin.ReadString('\n')
 		ok := strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
-		if err := s.be.Decide(context.Background(), runtime.Decision{
+		if err := s.be.Decide(context.Background(), engine.Decision{
 			CallID: ap.CallID, Approve: ok, Actor: "cli"}); err != nil {
-			fmt.Println("decide:", err)
+			fmt.Fprintln(s.out, "decide:", err)
 		}
 	}
 }
@@ -541,12 +568,12 @@ func (s *sessionUI) promptGraphInput(runID, prefix string) {
 		if st.Status != store.GraphStepWaiting {
 			continue
 		}
-		fmt.Printf("%s[graph] input for node %s: ", prefix, st.Node)
+		fmt.Fprintf(s.out, "%s[graph] input for node %s: ", prefix, st.Node)
 		line, _ := stdin.ReadString('\n')
 		value, _ := json.Marshal(strings.TrimSpace(line))
 		if err := s.be.ProvideInput(context.Background(), runID,
 			st.Node, value); err != nil {
-			fmt.Println("graph input:", err)
+			fmt.Fprintln(s.out, "graph input:", err)
 		}
 	}
 }
@@ -562,27 +589,27 @@ func (s *sessionUI) promptReconcile(runID, prefix string) {
 		if c.Status != store.CallUnknown {
 			continue
 		}
-		fmt.Printf("%scall %s (%s) outcome unknown — "+
+		fmt.Fprintf(s.out, "%scall %s (%s) outcome unknown — "+
 			"[q]requery/[a]pplied/[n]ot-applied/[r]etry-risk/[x]abandon? ",
 			prefix, c.CallID, c.Name)
 		line, _ := stdin.ReadString('\n')
 		action := map[string]string{
-			"q": runtime.ResolveRequery,
-			"a": runtime.ResolveConfirmApplied,
-			"n": runtime.ResolveConfirmNotApplied,
-			"r": runtime.ResolveAuthorizeRetry,
-			"x": runtime.ResolveAbandon,
+			"q": engine.ResolveRequery,
+			"a": engine.ResolveConfirmApplied,
+			"n": engine.ResolveConfirmNotApplied,
+			"r": engine.ResolveAuthorizeRetry,
+			"x": engine.ResolveAbandon,
 		}[strings.ToLower(strings.TrimSpace(line))]
 		if action == "" {
-			action = runtime.ResolveAbandon
+			action = engine.ResolveAbandon
 		}
-		res := runtime.Resolution{CallID: c.CallID, Action: action}
+		res := engine.Resolution{CallID: c.CallID, Action: action}
 		switch action {
-		case runtime.ResolveConfirmApplied, runtime.ResolveConfirmNotApplied:
+		case engine.ResolveConfirmApplied, engine.ResolveConfirmNotApplied:
 			fmt.Printf("%sdeclaration (required): ", prefix)
 			n, _ := stdin.ReadString('\n')
 			res.Note = strings.TrimSpace(n)
-		case runtime.ResolveAuthorizeRetry:
+		case engine.ResolveAuthorizeRetry:
 			fmt.Printf("%sacknowledge duplicate-effect risk? [y/N] ", prefix)
 			n, _ := stdin.ReadString('\n')
 			res.RiskAcknowledged = strings.EqualFold(
@@ -604,14 +631,14 @@ func repl(ctx context.Context, be Backend, def agent.Definition) {
 		if errors.Is(err, io.EOF) || line == "" {
 			return
 		}
-		ref, err := be.Submit(ctx, runtime.SubmitRequest{
-			TaskID: taskID, Definition: def, Input: runtime.TextInput(line)})
+		ref, err := be.Submit(ctx, engine.SubmitRequest{
+			TaskID: taskID, Definition: def, Input: engine.TextInput(line)})
 		if err != nil {
 			fmt.Println("submit:", err)
 			continue
 		}
 		taskID = ref.TaskID
-		session(ctx, be, ref.RunID)
+		session(ctx, be, ref.RunID, false)
 	}
 }
 
@@ -635,4 +662,47 @@ func runsShow(ctx context.Context, be Backend, runID string) {
 	}
 	b, _ := json.MarshalIndent(v, "", "  ")
 	fmt.Println(string(b))
+}
+
+// handleEventJSON emits each event as one JSON line (streaming-json like
+// `claude -p --output-format stream-json`) while still driving approval,
+// graph-input and reconcile prompts on stderr.
+func (s *sessionUI) handleEventJSON(ctx context.Context, runID string, ev schema.Event, prefix string) {
+	s.mu.Lock()
+	_ = s.enc.Encode(ev)
+	s.mu.Unlock()
+	switch ev.Type {
+	case schema.EventChildStarted:
+		var d childStartedEvent
+		if json.Unmarshal(ev.Data, &d) == nil && d.ChildRunID != "" {
+			s.wg.Add(1)
+			go s.watchChild(ctx, d.ChildRunID, d.Description)
+		}
+	case schema.EventRunStateChanged:
+		var d struct {
+			To         string `json:"to"`
+			WaitReason string `json:"wait_reason"`
+		}
+		if json.Unmarshal(ev.Data, &d) == nil && d.To == store.RunWaiting {
+			s.mu.Lock()
+			switch d.WaitReason {
+			case store.WaitApproval:
+				s.promptApprovals(runID, prefix)
+			case store.WaitInput:
+				s.promptGraphInput(runID, prefix)
+			default:
+				s.promptReconcile(runID, prefix)
+			}
+			s.mu.Unlock()
+		}
+	case schema.EventRunFinished:
+		var d struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(ev.Data, &d) == nil {
+			s.mu.Lock()
+			s.status[runID] = d.Status
+			s.mu.Unlock()
+		}
+	}
 }

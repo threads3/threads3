@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/threads3/threads3/internal/clip"
@@ -29,6 +28,12 @@ import (
 const (
 	EventPreToolUse  = "PreToolUse"
 	EventPostToolUse = "PostToolUse"
+	// Lifecycle events: hooks with matcher "" or "*" run at the point
+	// named (a tool glob never matches them). UserPromptSubmit's deny
+	// verdict blocks the prompt; SessionStart and Stop are informational.
+	EventUserPromptSubmit = "UserPromptSubmit"
+	EventSessionStart     = "SessionStart"
+	EventStop             = "Stop"
 )
 
 // Hook is one command bound to a matcher glob.
@@ -121,15 +126,22 @@ func loadFile(path, scope string, res *Result) error {
 	}
 	res.Paths = append(res.Paths, path)
 	for ev, list := range fc.Hooks {
-		if ev != EventPreToolUse && ev != EventPostToolUse {
+		switch ev {
+		case EventPreToolUse, EventPostToolUse, EventUserPromptSubmit, EventSessionStart, EventStop:
+		default:
 			res.Skipped = append(res.Skipped, fmt.Sprintf("unknown event %q in %s", ev, path))
 			continue
 		}
+		toolEvent := ev == EventPreToolUse || ev == EventPostToolUse
 		for i, h := range list {
-			if h.Matcher == "" || h.Command == "" {
+			if h.Command == "" || (toolEvent && h.Matcher == "") {
 				res.Skipped = append(res.Skipped,
-					fmt.Sprintf("hooks %s: %s[%d] needs matcher+command", path, ev, i))
+					fmt.Sprintf("hooks %s: %s[%d] needs %s", path, ev, i,
+						map[bool]string{true: "matcher+command", false: "command"}[toolEvent]))
 				continue
+			}
+			if !toolEvent {
+				h.Matcher = "*" // lifecycle hooks have no tool to match
 			}
 			h.Scope, h.Path = scope, path
 			res.ByEvent[ev] = append(res.ByEvent[ev], h)
@@ -179,6 +191,10 @@ type Input struct {
 	TaskID  string          `json:"task_id"`
 	Workdir string          `json:"workdir"`
 	Result  *PostResult     `json:"result,omitempty"`
+	// Prompt is the user message (UserPromptSubmit).
+	Prompt string `json:"prompt,omitempty"`
+	// Status is the terminal run status (Stop).
+	Status string `json:"status,omitempty"`
 }
 
 // PostResult carries the tool outcome to PostToolUse hooks.
@@ -207,7 +223,7 @@ func Run(ctx context.Context, h Hook, event string, in Input) Outcome {
 	defer cancel()
 	start := time.Now()
 	cmd := exec.Command("bash", "-c", h.Command) // user's own command; not sandboxed
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setProcessGroup(cmd)
 	cmd.Dir = in.Workdir
 	cmd.Env = append(os.Environ(),
 		"THREADS3_HOOK_EVENT="+event,
@@ -228,7 +244,7 @@ func Run(ctx context.Context, h Hook, event string, in Input) Outcome {
 	select {
 	case err = <-errCh:
 	case <-ctx.Done():
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // whole group
+		killProcessGroup(cmd) // whole group
 		err = <-errCh
 		if ctx.Err() == context.DeadlineExceeded {
 			out := Outcome{Stdout: so.String(), Stderr: se.String(), Duration: time.Since(start)}
@@ -245,7 +261,7 @@ func Run(ctx context.Context, h Hook, event string, in Input) Outcome {
 		return out
 	}
 	out.Reason = strings.TrimSpace(out.Stderr)
-	if event == EventPreToolUse {
+	if event == EventPreToolUse || event == EventUserPromptSubmit {
 		switch out.ExitCode {
 		case 0:
 			var v struct {
@@ -298,17 +314,63 @@ type TracesEvent struct {
 
 // Runner evaluates a loaded hook set against a tool call.
 type Runner struct {
-	pre  []Hook
-	post []Hook
+	pre, post []Hook
+	lifecycle map[string][]Hook
 }
 
 // NewRunner builds a Runner from a Load result.
 func NewRunner(res *Result) *Runner {
-	return &Runner{pre: res.ByEvent[EventPreToolUse], post: res.ByEvent[EventPostToolUse]}
+	return &Runner{pre: res.ByEvent[EventPreToolUse], post: res.ByEvent[EventPostToolUse],
+		lifecycle: map[string][]Hook{
+			EventUserPromptSubmit: res.ByEvent[EventUserPromptSubmit],
+			EventSessionStart:     res.ByEvent[EventSessionStart],
+			EventStop:             res.ByEvent[EventStop],
+		}}
 }
 
 // Len reports how many hooks are configured.
-func (r *Runner) Len() int { return len(r.pre) + len(r.post) }
+func (r *Runner) Len() int {
+	n := len(r.pre) + len(r.post)
+	for _, hs := range r.lifecycle {
+		n += len(hs)
+	}
+	return n
+}
+
+// RunEvent runs one lifecycle event's hooks in config order. Matchers
+// "" and "*" apply (a tool glob never matches). UserPromptSubmit merges
+// decisions like Pre (deny > ask > none); the other events' outcomes are
+// informational.
+func (r *Runner) RunEvent(ctx context.Context, event string, in Input) PreOutcome {
+	var out PreOutcome
+	in.Event = event
+	for _, h := range r.lifecycle[event] {
+		if h.Matcher != "" && h.Matcher != "*" {
+			continue
+		}
+		o := Run(ctx, h, event, in)
+		tr := Trace{Event: event, Matcher: h.Matcher,
+			ExitCode: o.ExitCode, DurationMS: o.Duration.Milliseconds()}
+		if o.Err != nil {
+			tr.Err = o.Err.Error()
+		} else {
+			switch o.Decision {
+			case DecDeny:
+				tr.Decision = "deny"
+			case DecAsk:
+				tr.Decision = "ask"
+			}
+		}
+		if s := out1024(o.Stdout + o.Stderr); s != "" {
+			tr.Output = s
+		}
+		out.Traces = append(out.Traces, tr)
+		if o.Decision > out.Decision {
+			out.Decision, out.Reason = o.Decision, out1024(o.Reason)
+		}
+	}
+	return out
+}
 
 // PreOutcome is the merged PreToolUse verdict plus per-hook traces.
 type PreOutcome struct {

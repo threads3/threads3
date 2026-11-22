@@ -25,10 +25,10 @@ type State struct {
 func run(ctx context.Context, _ bool, out io.Writer) error {
 	g := kernel.NewStateGraph[State]().
 		AddNode("draft", func(_ context.Context, s State) (State, error) {
-			return State{Drafts: []string{"关于「" + s.Topic + "」的段落"}}, nil
+			return State{Drafts: []string{"a paragraph on " + s.Topic}}, nil
 		}).
 		AddNode("review", func(ctx context.Context, s State) (State, error) {
-			verdict, err := kernel.InterruptAs[string](ctx, fmt.Sprintf("请审阅 %d 段草稿", len(s.Drafts)))
+			verdict, err := kernel.InterruptAs[string](ctx, fmt.Sprintf("review %d drafts", len(s.Drafts)))
 			if err != nil {
 				return State{}, err // pause: returned as is
 			}
@@ -57,7 +57,7 @@ func run(ctx context.Context, _ bool, out io.Writer) error {
 	fmt.Fprintf(out, "drafts: %s\n", strings.Join(s.Drafts, " / "))
 	fmt.Fprintf(out, "paused: %s\n", pending[0].Value)
 
-	s, _, err = r.Run(ctx, thread, kernel.Resume("通过"))
+	s, _, err = r.Run(ctx, thread, kernel.Resume("looks good"))
 	if err != nil {
 		return err
 	}

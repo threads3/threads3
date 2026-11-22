@@ -1,6 +1,6 @@
 // Package remote executes tool calls on user devices (design 11): the
 // server-side Hub queues operations per device and implements
-// runtime.RemoteExecutor; a device process (Device) connects outbound,
+// engine.RemoteExecutor; a device process (Device) connects outbound,
 // long-polls for operations, executes them in its own workspace and
 // sandbox, and reports results. Exactly-once execution per operation
 // id rests on the device's write-ahead journal.

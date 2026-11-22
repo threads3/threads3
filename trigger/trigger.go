@@ -21,7 +21,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
@@ -31,7 +31,7 @@ const (
 	KindSchedule = "schedule"
 	KindWebhook  = "webhook"
 	// KindConsolidate runs memory consolidation for Agent on the Cron
-	// schedule (runtime.ConsolidateMemory with the agent's model); no prompt.
+	// schedule (Engine.ConsolidateMemory with the agent's model); no prompt.
 	KindConsolidate = "consolidate"
 )
 
@@ -65,7 +65,7 @@ type Trigger struct {
 // triggers against an engine.
 type Manager struct {
 	path   string
-	engine *runtime.Engine
+	engine *engine.Engine
 	// resolve finds the definition a trigger names (at fire time, so a
 	// versioned registry's active version is used).
 	resolve func(scope, name string) (agent.Definition, bool)
@@ -123,7 +123,7 @@ func (m *Manager) Reload() error {
 
 // Open loads the registry at path. agents are the definitions triggers
 // may name (the server's agent registry).
-func Open(path string, e *runtime.Engine, agents map[string]agent.Definition, log *slog.Logger) (*Manager, error) {
+func Open(path string, e *engine.Engine, agents map[string]agent.Definition, log *slog.Logger) (*Manager, error) {
 	m := &Manager{path: path, engine: e, now: time.Now, log: log, trigs: map[string]Trigger{},
 		resolve: func(_, name string) (agent.Definition, bool) { d, ok := agents[name]; return d, ok }}
 	if m.log == nil {
@@ -317,7 +317,7 @@ func (m *Manager) Tick(ctx context.Context) {
 }
 
 func (m *Manager) fireSlot(ctx context.Context, t Trigger, slot time.Time) {
-	sctx := runtime.WithScope(ctx, t.Scope)
+	sctx := engine.WithScope(ctx, t.Scope)
 	skip := false
 	if t.Overlap == OverlapSkip && t.LastRunID != "" {
 		if v, err := m.engine.Get(sctx, t.LastRunID); err == nil && !store.TerminalRun(v.Record.Status) {
@@ -328,7 +328,7 @@ func (m *Manager) fireSlot(ctx context.Context, t Trigger, slot time.Time) {
 	if !skip {
 		input := fmt.Sprintf("%s\n\n(Started by schedule %q for slot %s.)", t.Prompt, t.Name, slot.UTC().Format(time.RFC3339))
 		def, ok := m.agent(t.Scope, t.Agent)
-		var ref runtime.RunRef
+		var ref engine.RunRef
 		var err error
 		switch {
 		case !ok:
@@ -336,14 +336,14 @@ func (m *Manager) fireSlot(ctx context.Context, t Trigger, slot time.Time) {
 		case t.Kind == KindConsolidate:
 			// one run per user with new sessions (none when nothing is
 			// new); a user whose previous run is still active is skipped
-			var refs []runtime.RunRef
-			if refs, err = m.engine.ConsolidateMemory(sctx, t.Agent, runtime.ConsolidateOptions{Model: def.Model}); len(refs) > 0 {
+			var refs []engine.RunRef
+			if refs, err = m.engine.ConsolidateMemory(sctx, t.Agent, engine.ConsolidateOptions{Model: def.Model}); len(refs) > 0 {
 				ref = refs[0]
 			}
 		default:
-			ref, err = m.engine.Submit(sctx, runtime.SubmitRequest{
+			ref, err = m.engine.Submit(sctx, engine.SubmitRequest{
 				RequestID:  "trigger:" + t.ID + ":" + strconv.FormatInt(slot.Unix(), 10),
-				Definition: def, Input: runtime.TextInput(input)})
+				Definition: def, Input: engine.TextInput(input)})
 		}
 		if err != nil {
 			errMsg = err.Error()
@@ -376,13 +376,13 @@ func (m *Manager) fireSlot(ctx context.Context, t Trigger, slot time.Time) {
 // Fire handles a webhook delivery: token check, then a run whose input is
 // the prompt plus the payload marked as untrusted data. deliveryID (from
 // Idempotency-Key / X-Delivery-ID) deduplicates redeliveries.
-func (m *Manager) Fire(ctx context.Context, id, token, deliveryID string, payload []byte) (runtime.RunRef, error) {
+func (m *Manager) Fire(ctx context.Context, id, token, deliveryID string, payload []byte) (engine.RunRef, error) {
 	m.mu.Lock()
 	t, ok := m.trigs[id]
 	m.mu.Unlock()
 	// Unknown trigger and bad token are indistinguishable to the caller.
 	if !ok || t.Kind != KindWebhook || subtle.ConstantTimeCompare([]byte(hash(token)), []byte(t.TokenHash)) != 1 {
-		return runtime.RunRef{}, schema.Errorf(schema.CodeUnauthorized, "invalid webhook token")
+		return engine.RunRef{}, schema.Errorf(schema.CodeUnauthorized, "invalid webhook token")
 	}
 	if deliveryID == "" {
 		deliveryID = randHex(12)
@@ -391,11 +391,11 @@ func (m *Manager) Fire(ctx context.Context, id, token, deliveryID string, payloa
 		t.Prompt, t.Name, payload)
 	def, ok := m.agent(t.Scope, t.Agent)
 	if !ok {
-		return runtime.RunRef{}, schema.Errorf(schema.CodeNotFound, "agent %q no longer exists", t.Agent)
+		return engine.RunRef{}, schema.Errorf(schema.CodeNotFound, "agent %q no longer exists", t.Agent)
 	}
-	ref, err := m.engine.Submit(runtime.WithScope(ctx, t.Scope), runtime.SubmitRequest{
+	ref, err := m.engine.Submit(engine.WithScope(ctx, t.Scope), engine.SubmitRequest{
 		RequestID:  "hook:" + t.ID + ":" + deliveryID,
-		Definition: def, Input: runtime.TextInput(input)})
+		Definition: def, Input: engine.TextInput(input)})
 	if err != nil {
 		return ref, err
 	}

@@ -327,3 +327,30 @@ data: {"type":"response.completed","response":{"id":"r1","status":"completed","o
 		t.Fatalf("image_url: %q", parts[1].ImageURL)
 	}
 }
+
+// Streamed reasoning is the summary: the done item does not add it again,
+// and summary parts are joined by newlines in the stream as in the item.
+func TestResponsesReasoningSummaryPartsStreamOnce(t *testing.T) {
+	srv := newRespServer(t, `
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"first"}
+
+event: response.reasoning_summary_text.delta
+data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"second"}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"first"},{"type":"summary_text","text":"second"}]}}
+
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","content":[{"type":"output_text","text":"ok"}]}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":5,"output_tokens":5}}}
+
+`)
+	m, _ := collect(t, respClient(srv), &model.Request{Thinking: &model.Thinking{Effort: "low"},
+		Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}})
+	if len(m.Content) == 0 || m.Content[0].Thinking != "first\nsecond" {
+		t.Fatalf("thinking = %+v", m.Content)
+	}
+}

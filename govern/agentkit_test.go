@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/govern"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -60,7 +60,7 @@ func TestBuildAgentkitCoversCatalog(t *testing.T) {
 	}
 	m := fake.New(fake.Config{})
 	env := govern.BuildEnv{ResolveModel: func(string) (model.Model, error) { return m, nil },
-		Notify: func(context.Context, string, runtime.AgentResult) error { return nil }}
+		Notify: func(context.Context, string, engine.AgentResult) error { return nil }}
 	got := map[string]bool{}
 	for _, mw := range cfg.BuildAgentkit(env) {
 		got[mw.Name()] = true

@@ -18,7 +18,7 @@ var DefaultRemoteTools = []string{"read_file", "write_file", "edit_file",
 	"list_dir", "glob", "grep", "bash", "todo_write"}
 
 // Hub is the server side of the device channel. It implements
-// runtime.RemoteExecutor.
+// engine.RemoteExecutor.
 type Hub struct {
 	Registry *Registry
 	// OfflineAfter is how long a device may go without polling before
@@ -53,7 +53,7 @@ func NewHub(reg *Registry) *Hub {
 	return h
 }
 
-// Handles implements runtime.RemoteExecutor.
+// Handles implements engine.RemoteExecutor.
 func (h *Hub) Handles(name string) bool { return h.tools[name] }
 
 func (h *Hub) state(id string) *devState {
@@ -86,7 +86,7 @@ func (h *Hub) Online(id string) (online bool, lastSeen time.Time, generation int
 	return h.onlineLocked(d), d.lastSeen, d.generation
 }
 
-// Execute implements runtime.RemoteExecutor: queue the call as an
+// Execute implements engine.RemoteExecutor: queue the call as an
 // operation for the device and wait for its report.
 func (h *Hub) Execute(ctx context.Context, scope, env string, spec tool.Spec, c tool.Call) (tool.Result, error) {
 	dev, ok := h.Registry.Get(scope, env)

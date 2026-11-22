@@ -1,0 +1,11 @@
+func ContextWithParent(context.Context, string) context.Context
+func FromEnv(string) (*Exporter, error)
+func FromEnvFunc(func(string) string, string) (*Exporter, error)
+func New(string, map[string]string, string) *Exporter
+func Propagate(http.Handler) http.Handler
+func TraceParent(context.Context) string
+method (*Exporter) Close()
+method (*Exporter) Dropped() int64
+method (*Exporter) Middleware() agentkit.Middleware
+method (*Exporter) Sink() func(string, schema.Event)
+type Exporter struct

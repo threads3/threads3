@@ -11,12 +11,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agents"
 	"github.com/threads3/threads3/blob"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/hooks"
 	"github.com/threads3/threads3/instructions"
 	"github.com/threads3/threads3/integrations/otel"
@@ -27,7 +30,7 @@ import (
 	"github.com/threads3/threads3/mcp/mcptool"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/permissions"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/store"
@@ -42,7 +45,7 @@ type Config struct {
 	// (sub-agents, graphs, middleware, hooks, sandbox defaults, multi-instance
 	// guard, …); local.Open sets Store, Models, Tools, Workdir, StateDir,
 	// Blobs, Skills, Memory, Instructions and Logger itself.
-	Engine runtime.Config
+	Engine engine.Config
 	// Workspace is the directory tools operate in (required).
 	Workspace string
 	// StateDir holds state.db and the LOCK file; defaults to
@@ -96,6 +99,9 @@ type Config struct {
 	// one —, stdio environment, probe timeout); Log and LogDir default to
 	// the logger and <stateDir>/mcp.
 	MCPOptions mcp.Options
+	// NoAgents disables loading user-defined sub-agents
+	// (<configDir>/agents and <workspace>/.threads3/agents).
+	NoAgents bool
 	// NoHooks disables tool-hook loading (<configDir>/hooks.json plus a
 	// trusted <workspace>/.threads3/hooks.json). An Engine.Hooks runner
 	// set by the caller also replaces the loaded one.
@@ -131,7 +137,7 @@ type Config struct {
 // Client is a running local threads3 instance: flock + store + engine.
 type Client struct {
 	otel *otel.Exporter
-	*runtime.Engine
+	*engine.Engine
 	st         store.Store
 	lk         *flock.Lock
 	release    func()
@@ -146,7 +152,9 @@ type Client struct {
 	stopSkills func()
 	ws, cfgDir string
 	stateDir   string
+	perms      *permissions.Loader
 	noInstr    bool
+	noAgents   bool
 	mcpOpts    mcp.Options
 	instrOpts  instructions.Options
 }
@@ -189,8 +197,15 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	// Keep runtime state out of git status: skills/ and mcp.json are
 	// user-authored config and stay unignored.
 	gi := filepath.Join(stateDir, ".gitignore")
-	if _, err := os.Stat(gi); os.IsNotExist(err) {
-		_ = os.WriteFile(gi, []byte("state.db*\nLOCK\nblobs/\nprocs/\nmcp/\nserver.token\nserver.addr\n"), 0o644)
+	if raw, err := os.ReadFile(gi); os.IsNotExist(err) {
+		_ = os.WriteFile(gi, []byte("state.db*\nLOCK\nblobs/\nprocs/\nmcp/\nserver.token\nserver.addr\n"+permissions.LocalGitignore), 0o644)
+	} else if err == nil && !strings.Contains(string(raw), "permissions.local.json") {
+		// personal approval rules must never be committed
+		f, err := os.OpenFile(gi, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err == nil {
+			_, _ = f.WriteString(permissions.LocalGitignore)
+			_ = f.Close()
+		}
 	}
 	var lk *flock.Lock
 	st := cfg.Store
@@ -224,7 +239,7 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	var mounts []coding.Mount
 	if cfg.Coding {
 		// offloaded tool output is readable as /results/<sha>.txt
-		mounts = append([]coding.Mount{runtime.ResultsMount(st, blobs)}, cfg.FileMounts...)
+		mounts = append([]coding.Mount{engine.ResultsMount(st, blobs)}, cfg.FileMounts...)
 		for _, t := range append(deep.CodingFileTools(mounts...), coding.ShellToolsWith(cfg.Shell)...) {
 			reg.Register(t)
 		}
@@ -316,7 +331,11 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Model != nil {
 		models["default"] = cfg.Model
 	}
+	perms := permissions.NewLoader(cfgDir, ws)
 	rcfg := cfg.Engine
+	if rcfg.PolicyRules == nil {
+		rcfg.PolicyRules = perms.Rules
+	}
 	rcfg.Store, rcfg.Models, rcfg.DefaultModel = st, models, "default"
 	rcfg.Tools, rcfg.Workdir, rcfg.Logger = reg, ws, cfg.Logger
 	rcfg.Blobs, rcfg.ResultsMount, rcfg.StateDir = blobs, cfg.Coding, stateDir
@@ -366,7 +385,21 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 	// deep agents (definitions with deep capabilities) are assembled by
 	// the engine; the code agents and remote sub-agents are this host's
 	rcfg.Deep.Agents, rcfg.Deep.Remote = cfg.DeepAgents, cfg.RemoteSubAgents
-	e, err := runtime.New(ctx, rcfg)
+	// Named sub-agents from <configDir>/agents/*.md and
+	// <workspace>/.threads3/agents/*.md (loaded per lookup: file edits
+	// apply to the next spawn without a restart).
+	if rcfg.SubAgentSource == nil && !cfg.NoAgents {
+		dirs := agentsDirs(ws, cfgDir)
+		rcfg.SubAgentSource = func(_, name string) (agent.Definition, bool) {
+			for _, a := range agents.Load(dirs[0], dirs[1]) {
+				if a.Name == name {
+					return agents.DefinitionOf(a), true
+				}
+			}
+			return agent.Definition{}, false
+		}
+	}
+	e, err := engine.New(ctx, rcfg)
 	if err != nil {
 		closeMCP()
 		st.Close()
@@ -387,7 +420,8 @@ func Open(ctx context.Context, cfg Config) (*Client, error) {
 		Engine:     e, st: st, lk: lk, release: release,
 		mcpServers: mcpServers, mcpLines: mcpLines, mcpTools: mcpToolNames,
 		hooksRes: hookRes, hookLines: hookLines,
-		mcpFailed: mcpFailed, skills: sc, ws: ws, cfgDir: cfgDir, noInstr: cfg.NoInstructions,
+		mcpFailed: mcpFailed, skills: sc, ws: ws, cfgDir: cfgDir, noInstr: cfg.NoInstructions, noAgents: cfg.NoAgents,
+		perms:    perms,
 		stateDir: stateDir, mcpOpts: mcpOpts, instrOpts: cfg.InstructionOptions,
 	}, nil
 }
@@ -405,6 +439,10 @@ func CodingToolNames() []string {
 		"web_fetch", "web_search")
 }
 
+// Permissions exposes the live approval-rule store (settings UIs and the
+// "always allow" decision write here; the engine reads Rules() per gate).
+func (c *Client) Permissions() *permissions.Loader { return c.perms }
+
 // Available keeps the names the engine offers (Engine.LookupTool: a
 // preset's tool list minus what this instance turned off, e.g.
 // NoWebTools / NoMemory).
@@ -419,11 +457,11 @@ func (c *Client) Available(names []string) []string {
 }
 
 // Start submits a simple text run on the default definition.
-func (c *Client) Start(ctx context.Context, def agent.Definition, text, requestID string) (runtime.RunRef, error) {
-	return c.Submit(ctx, runtime.SubmitRequest{
+func (c *Client) Start(ctx context.Context, def agent.Definition, text, requestID string) (engine.RunRef, error) {
+	return c.Submit(ctx, engine.SubmitRequest{
 		RequestID:  requestID,
 		Definition: def,
-		Input:      runtime.TextInput(text),
+		Input:      engine.TextInput(text),
 	})
 }
 
@@ -431,10 +469,10 @@ func (c *Client) Start(ctx context.Context, def agent.Definition, text, requestI
 func (c *Client) Store() store.Store { return c.st }
 
 // Run starts a run and waits for its terminal view — Start + WaitTerminal.
-func (c *Client) Run(ctx context.Context, def agent.Definition, prompt string) (runtime.RunView, error) {
+func (c *Client) Run(ctx context.Context, def agent.Definition, prompt string) (engine.RunView, error) {
 	ref, err := c.Start(ctx, def, prompt, "")
 	if err != nil {
-		return runtime.RunView{}, err
+		return engine.RunView{}, err
 	}
 	return c.WaitTerminal(ctx, ref.RunID)
 }
@@ -671,4 +709,19 @@ func (c *Client) Close() error {
 		err = sterr
 	}
 	return err
+}
+
+// agentsDirs lists the sub-agent directories in load order (user first so
+// the project's same-named files win).
+func agentsDirs(ws, cfgDir string) [2]string {
+	return [2]string{filepath.Join(cfgDir, "agents"), filepath.Join(ws, ".threads3", "agents")}
+}
+
+// Agents lists the user-defined sub-agents (project overrides user).
+func (c *Client) Agents() []agents.Agent {
+	if c.noAgents {
+		return nil
+	}
+	d := agentsDirs(c.ws, c.cfgDir)
+	return agents.Load(d[0], d[1])
 }

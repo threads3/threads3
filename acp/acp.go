@@ -20,7 +20,7 @@ import (
 	"sync/atomic"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/version"
@@ -32,7 +32,7 @@ const ProtocolVersion = 1
 // Server bridges one client connection to an engine: either Engine +
 // Definition (in process), or any Backend (e.g. an app server over HTTP).
 type Server struct {
-	Engine *runtime.Engine
+	Engine *engine.Engine
 	// Definition returns the agent for a new session (cwd = the client's
 	// absolute working directory).
 	Definition func(cwd string) (agent.Definition, error)
@@ -60,9 +60,9 @@ type Backend interface {
 	// OpenSession starts an ACP session for the client's working directory.
 	OpenSession(ctx context.Context, cwd string) (Session, error)
 	Watch(ctx context.Context, runID string, afterSeq int64) (<-chan schema.Event, error)
-	Get(ctx context.Context, runID string) (runtime.RunView, error)
+	Get(ctx context.Context, runID string) (engine.RunView, error)
 	Cancel(ctx context.Context, runID string) error
-	Decide(ctx context.Context, d runtime.Decision) error
+	Decide(ctx context.Context, d engine.Decision) error
 }
 
 // TreeWatcher is an optional Backend method: Watch plus the run's
@@ -79,7 +79,7 @@ type Session interface {
 
 // engineBackend serves Server.Engine with Server.Definition.
 type engineBackend struct {
-	*runtime.Engine
+	*engine.Engine
 	def func(cwd string) (agent.Definition, error)
 }
 
@@ -92,13 +92,13 @@ func (b engineBackend) OpenSession(_ context.Context, cwd string) (Session, erro
 }
 
 type engineSession struct {
-	e    *runtime.Engine
+	e    *engine.Engine
 	def  agent.Definition
 	task string
 }
 
 func (s *engineSession) Prompt(ctx context.Context, input []schema.Block) (string, error) {
-	ref, err := s.e.Submit(ctx, runtime.SubmitRequest{TaskID: s.task, Definition: s.def, Input: input})
+	ref, err := s.e.Submit(ctx, engine.SubmitRequest{TaskID: s.task, Definition: s.def, Input: input})
 	if err != nil {
 		return "", err
 	}
@@ -344,7 +344,7 @@ func (s *Server) prompt(ctx context.Context, raw json.RawMessage) (any, *rpcErro
 	if err != nil {
 		return nil, &rpcError{Code: -32603, Message: err.Error()}
 	}
-	ref := runtime.RunRef{RunID: runID}
+	ref := engine.RunRef{RunID: runID}
 	watch := b.Watch
 	if tw, ok := b.(TreeWatcher); ok {
 		watch = tw.WatchTree
@@ -520,13 +520,13 @@ func (s *Server) askPermission(ctx context.Context, sess *session, callID, name 
 		}
 		approve = json.Unmarshal(res, &r) == nil && r.Outcome.Outcome == "selected" && r.Outcome.OptionID == "allow-once"
 	}
-	s.decide(ctx, sess, runtime.Decision{CallID: callID, Approve: approve, Actor: "acp"})
+	s.decide(ctx, sess, engine.Decision{CallID: callID, Approve: approve, Actor: "acp"})
 }
 
 // decide records the person's verdict. A failure (expired, decided
 // elsewhere, store down) leaves the approval pending: it is logged and
 // shown in the session instead of vanishing.
-func (s *Server) decide(ctx context.Context, sess *session, d runtime.Decision) {
+func (s *Server) decide(ctx context.Context, sess *session, d engine.Decision) {
 	err := s.backend().Decide(context.WithoutCancel(ctx), d)
 	if err == nil {
 		return
@@ -559,7 +559,7 @@ func (s *Server) askQuestion(ctx context.Context, sess *session, runID, callID s
 		"toolCall":  map[string]any{"toolCallId": callID, "title": q.Question, "kind": "think", "rawInput": input},
 		"options":   opts,
 	})
-	d := runtime.Decision{CallID: callID, Actor: "acp",
+	d := engine.Decision{CallID: callID, Actor: "acp",
 		Message: "the user will answer in the chat: end your turn now and wait for their next message"}
 	var r struct {
 		Outcome struct {
@@ -574,7 +574,7 @@ func (s *Server) askQuestion(ctx context.Context, sess *session, runID, callID s
 			if json.Unmarshal(input, &m) == nil {
 				m["answer"], _ = json.Marshal(q.Options[i])
 				if b, merr := json.Marshal(m); merr == nil {
-					d = runtime.Decision{CallID: callID, Actor: "acp", Approve: true, Input: b}
+					d = engine.Decision{CallID: callID, Actor: "acp", Approve: true, Input: b}
 				}
 			}
 		}

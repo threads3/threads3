@@ -243,6 +243,7 @@ type respEvent struct {
 	ItemID       string          `json:"item_id"`
 	OutputIndex  int             `json:"output_index"`
 	ContentIndex int             `json:"content_index"`
+	SummaryIndex int             `json:"summary_index"`
 	Code         string          `json:"code"`
 	Message      string          `json:"message"`
 	Response     *respObject     `json:"response"`
@@ -280,6 +281,7 @@ type itemState struct {
 	text   bytes.Buffer
 	args   bytes.Buffer
 	think  bytes.Buffer
+	part   int // summary part being streamed (reasoning)
 	callID string
 	name   string
 	done   bool
@@ -386,9 +388,14 @@ func (s *responsesStream) handle(ev sse.Event) bool {
 			Type: model.EventTextDelta, Index: it.idx, Delta: re.Delta})
 	case "response.reasoning_summary_text.delta":
 		it := s.itemFor(re.OutputIndex)
-		it.think.WriteString(re.Delta)
+		delta := re.Delta
+		if it.think.Len() > 0 && re.SummaryIndex != it.part {
+			delta = "\n" + delta // summary parts are joined by newlines, as in the done item
+		}
+		it.part = re.SummaryIndex
+		it.think.WriteString(delta)
 		s.queue = append(s.queue, model.StreamEvent{
-			Type: model.EventThinkingDelta, Index: it.idx, Delta: re.Delta})
+			Type: model.EventThinkingDelta, Index: it.idx, Delta: delta})
 	case "response.function_call_arguments.delta":
 		it := s.itemFor(re.OutputIndex)
 		it.args.WriteString(re.Delta)
@@ -447,6 +454,9 @@ func (s *responsesStream) onItemDone(re respEvent) {
 			it.args.WriteString(item.Arguments)
 		}
 	case "reasoning":
+		if it.think.Len() > 0 {
+			break // streamed already: the deltas are the summary
+		}
 		for _, p := range item.Summary {
 			if p.Type == "summary_text" && p.Text != "" {
 				if it.think.Len() > 0 {

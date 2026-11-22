@@ -11,11 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/presets"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
 )
@@ -104,7 +104,7 @@ func TestStateDirIsUnreachableForFileToolsAndSandboxedBash(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(runtime.WithScope(context.Background(), "local"), 60*time.Second)
+	ctx, cancel := context.WithTimeout(engine.WithScope(context.Background(), "local"), 60*time.Second)
 	defer cancel()
 	if _, err := c.WaitTerminal(ctx, ref.RunID); err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestOpenInstallsUserHooks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v, err := c.Run(runtime.WithScope(context.Background(), "local"), presets.CodingDefinition(policy.ModeFullAuto, sandbox.ModeNone), "go")
+		v, err := c.Run(engine.WithScope(context.Background(), "local"), presets.CodingDefinition(policy.ModeFullAuto, sandbox.ModeNone), "go")
 		c.Close()
 		if err != nil || len(v.Calls) != 1 {
 			t.Fatalf("%v %+v", err, v.Calls)

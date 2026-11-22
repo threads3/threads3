@@ -1,9 +1,12 @@
 package provider
 
 import (
+	"net/http"
+
 	"github.com/threads3/threads3/integrations/model/azure"
 	"github.com/threads3/threads3/integrations/model/bedrock"
 	"github.com/threads3/threads3/integrations/model/vertex"
+	"github.com/threads3/threads3/model"
 )
 
 // compatPreset is an OpenAI-compatible vendor with its own endpoint, key
@@ -25,15 +28,15 @@ type compatPreset struct {
 var compatPresets = map[string]compatPreset{}
 
 // cloudProviders build through their own packages (cloud credentials).
-var cloudProviders = map[string]Factory{
-	"azure":   azure.FromEnv,   // azure:<deployment>
-	"vertex":  vertex.FromEnv,  // vertex:gemini-2.5-pro | vertex:claude-…@…
-	"bedrock": bedrock.FromEnv, // bedrock:<model id or inference profile>
+var cloudProviders = map[string]func(getenv func(string) string, modelName string, client *http.Client) (model.Model, error){
+	"azure":   azure.FromEnvWith,   // azure:<deployment>
+	"vertex":  vertex.FromEnvWith,  // vertex:gemini-2.5-pro | vertex:claude-…@…
+	"bedrock": bedrock.FromEnvWith, // bedrock:<model id or inference profile>
 }
 
 func init() {
 	for name, f := range cloudProviders {
-		Register(name, f)
+		RegisterWith(name, func(e Env) (model.Model, error) { return f(e.Getenv, e.Model, e.HTTPClient) })
 	}
 	for _, p := range []struct {
 		aliases []string

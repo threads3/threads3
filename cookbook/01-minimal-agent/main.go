@@ -25,7 +25,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws, Coding: true, NoMCP: true, NoHooks: true,
-		Model: demo.Model(live, fake.Reply("你好！我是 fake model（加 -live 和 API key 可用真实模型）"))})
+		Model: demo.Model(live, fake.Reply("Hello! I am the fake model (use -live and an API key for a real one)."))})
 	if err != nil {
 		return err
 	}
@@ -34,7 +34,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	def := agent.Definition{
 		Name: "demo", Instructions: "You are a helpful assistant. Be brief.",
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	ref, err := cli.Start(ctx, def, "简单打个招呼", "")
+	ref, err := cli.Start(ctx, def, "Say hello", "")
 	if err != nil {
 		return err
 	}

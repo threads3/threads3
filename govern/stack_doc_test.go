@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/govern"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
 )
 
 // allBuiltins enables every built-in of Config.
@@ -33,9 +33,10 @@ const allBuiltins = `{
 	"run_notify":{"url":"https://example.invalid/hook"}
 }`
 
-// TestReadmeDocumentsTheBuiltinStack pins the default-stack table of the
-// docs/reference.zh-CN.md (## 中间件) to the order, phases, hooks, fail modes and
-// permissions the built-ins actually declare.
+// TestReadmeDocumentsTheBuiltinStack pins the default-stack tables of
+// docs/reference.md (## Middleware) and docs/reference.zh-CN.md (## 中间件)
+// to the order, phases, hooks, fail modes and permissions the built-ins
+// actually declare.
 func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
 	c, err := govern.Parse([]byte(allBuiltins))
 	if err != nil {
@@ -44,7 +45,7 @@ func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
 	fm := fake.New(fake.Config{})
 	chain, err := c.BuildChecked(govern.BuildEnv{
 		ResolveModel: func(string) (model.Model, error) { return fm, nil },
-		Notify:       func(context.Context, string, runtime.AgentResult) error { return nil },
+		Notify:       func(context.Context, string, engine.AgentResult) error { return nil },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -54,40 +55,44 @@ func TestReadmeDocumentsTheBuiltinStack(t *testing.T) {
 	}
 	reqs := c.Requirements()
 	info := agentkit.DescribeChain(chain)
-	var want []string
-	for _, e := range info.Entries {
-		fail := "closed" // agentkit: an error fails the call unless fail-open
-		if e.Fail == "open" {
-			fail = "open"
+	for _, doc := range []struct{ path, noHooks, capability string }{
+		{"../docs/reference.md", "— (tool + prompt)", "(capability)"},
+		{"../docs/reference.zh-CN.md", "—（工具 + 提示词）", "（内核）"},
+	} {
+		var want []string
+		for _, e := range info.Entries {
+			fail := "closed" // agentkit: an error fails the call unless fail-open
+			if e.Fail == "open" {
+				fail = "open"
+			}
+			hooks := strings.Join(e.Hooks, ", ")
+			if hooks == "" {
+				hooks = doc.noHooks
+			}
+			var perms []string
+			for _, p := range reqs[e.Name] {
+				perms = append(perms, string(p))
+			}
+			want = append(want, fmt.Sprintf("| %d | `%s` | %s | %s | %s |", e.Phase, e.Name, hooks, fail, orDash(strings.Join(perms, ", "))))
 		}
-		hooks := strings.Join(e.Hooks, ", ")
-		if hooks == "" {
-			hooks = "—（工具 + 提示词）"
+		raw, err := os.ReadFile(doc.path)
+		if err != nil {
+			t.Fatal(err)
 		}
-		var perms []string
-		for _, p := range reqs[e.Name] {
-			perms = append(perms, string(p))
+		_, rest, ok := strings.Cut(string(raw), "<!-- builtin-stack:start -->")
+		block, _, ok2 := strings.Cut(rest, "<!-- builtin-stack:end -->")
+		if !ok || !ok2 {
+			t.Fatalf("%s: builtin-stack markers missing", doc.path)
 		}
-		want = append(want, fmt.Sprintf("| %d | `%s` | %s | %s | %s |", e.Phase, e.Name, hooks, fail, orDash(strings.Join(perms, ", "))))
-	}
-
-	raw, err := os.ReadFile("../docs/reference.zh-CN.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, rest, ok := strings.Cut(string(raw), "<!-- builtin-stack:start -->")
-	block, _, ok2 := strings.Cut(rest, "<!-- builtin-stack:end -->")
-	if !ok || !ok2 {
-		t.Fatal("docs/reference.zh-CN.md: builtin-stack markers missing")
-	}
-	var got []string
-	for _, line := range strings.Split(block, "\n") {
-		if strings.HasPrefix(line, "| ") && strings.Contains(line, "`") && !strings.Contains(line, "（内核）") {
-			got = append(got, strings.TrimSpace(line))
+		var got []string
+		for _, line := range strings.Split(block, "\n") {
+			if strings.HasPrefix(line, "| ") && strings.Contains(line, "`") && !strings.Contains(line, doc.capability) {
+				got = append(got, strings.TrimSpace(line))
+			}
 		}
-	}
-	if strings.Join(got, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("docs/reference.zh-CN.md default-stack table is out of date; want rows:\n%s\n\ngot:\n%s", strings.Join(want, "\n"), strings.Join(got, "\n"))
+		if strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("%s default-stack table is out of date; want rows:\n%s\n\ngot:\n%s", doc.path, strings.Join(want, "\n"), strings.Join(got, "\n"))
+		}
 	}
 }
 

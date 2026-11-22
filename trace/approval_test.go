@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
@@ -41,14 +41,14 @@ func TestPendingApprovalIsAWaitingSpan(t *testing.T) {
 		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil })); err != nil {
 		t.Fatal(err)
 	}
-	e, err := runtime.New(ctx, runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
+	e, err := engine.New(ctx, engine.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
 		Tools: reg, Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.Close() })
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Tools: []string{"deploy"},
-		Policy: policy.Config{Mode: policy.ModeSuggest}}, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Tools: []string{"deploy"},
+		Policy: policy.Config{Mode: policy.ModeSuggest}}, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestPendingApprovalIsAWaitingSpan(t *testing.T) {
 	if got := approvals(); len(got) != 1 || got[0].Status != "waiting" || got[0].CallID != "c1" || got[0].Name != "deploy" {
 		t.Fatalf("pending approval spans: %+v", got)
 	}
-	if err := e.Decide(ctx, runtime.Decision{CallID: "c1", Approve: true}); err != nil {
+	if err := e.Decide(ctx, engine.Decision{CallID: "c1", Approve: true}); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := e.WaitTerminal(ctx, ref.RunID); err != nil || v.Record.Status != store.RunSucceeded {

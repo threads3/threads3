@@ -13,18 +13,18 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/govern"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
 type ticketIn struct {
-	ID string `json:"id" desc:"工单编号"`
+	ID string `json:"id" desc:"Ticket id"`
 }
 
 // 1. Vertical capability middleware: bundles its own tool + system-prompt
@@ -39,9 +39,9 @@ func (ticketLookup) SystemPrompt(kernel.State) string {
 
 func (ticketLookup) Tools() []tool.Tool {
 	return []tool.Tool{tool.Typed(tool.Spec{
-		Name: "get_ticket", Version: "1", Description: "查询工单状态", Effect: tool.EffectReadOnly,
+		Name: "get_ticket", Version: "1", Description: "Ticket status", Effect: tool.EffectReadOnly,
 	}, func(ctx context.Context, c tool.Call, in ticketIn) (tool.Result, error) {
-		return tool.TextResult(fmt.Sprintf("工单 %s：处理中（负责人：王工）", in.ID), false), nil
+		return tool.TextResult(fmt.Sprintf("Ticket %s: in progress (owner: Wang)", in.ID), false), nil
 	})}
 }
 
@@ -60,8 +60,8 @@ type watermarkCfg struct {
 }
 
 func init() {
-	govern.RegisterTyped("watermark", "回复水印", "after_model", "在最终回复末尾附加水印标签",
-		watermarkCfg{Tag: "[内部工单助手]"}, []string{"自定义扩展"},
+	govern.RegisterTyped("watermark", "Reply watermark", "after_model", "Appends a watermark tag to the final reply",
+		watermarkCfg{Tag: "[internal ticket assistant]"}, []string{"custom"},
 		func(cfg watermarkCfg, _ govern.BuildEnv) (agentkit.Middleware, error) {
 			return agentkit.WrapModelCall("watermark", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
 				resp, err := next(ctx, r)
@@ -97,7 +97,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 
 	declCfg, err := govern.Parse([]byte(`{
 		"tool_limit": {"per_run": {"get_ticket": 3}},
-		"custom": [{"name": "watermark", "config": {"tag": "[已核验]"}}]
+		"custom": [{"name": "watermark", "config": {"tag": "[verified]"}}]
 	}`))
 	if err != nil {
 		return err
@@ -108,8 +108,8 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Workspace: ws,
 		Model: demo.Model(live,
 			fake.Step{Message: demo.Call("c1", "get_ticket", `{"id":"T-1024"}`)},
-			fake.Step{Message: demo.Text("工单 T-1024 正在处理中。")}),
-		Coding: true, Engine: runtime.Config{AgentMiddleware: append([]agentkit.Middleware{ticketCapability}, chain.Agent...)},
+			fake.Step{Message: demo.Text("Ticket T-1024 is in progress.")}),
+		Coding: true, Engine: engine.Config{AgentMiddleware: append([]agentkit.Middleware{ticketCapability}, chain.Agent...)},
 	})
 	if err != nil {
 		return err
@@ -119,10 +119,10 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	// Note: def.Tools does not need to list "get_ticket" — ticketCapability provides it!
 	def := agent.Definition{
 		Name:         "support",
-		Instructions: "你是工单助手。",
+		Instructions: "You are a ticket assistant.",
 		Policy:       policy.Config{Mode: policy.ModeFullAuto},
 	}
-	v, err := cli.Run(ctx, def, "查一下 T-1024 的进度")
+	v, err := cli.Run(ctx, def, "What is the status of T-1024?")
 	if err != nil {
 		return err
 	}

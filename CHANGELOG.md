@@ -7,6 +7,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **The public API is pinned:** `api/*.txt` snapshots every exported name of the public packages (`internal/apicheck`), so breaking changes show in review and must land in CHANGELOG / migration notes (`THREADS3_UPDATE_API=1 go test ./internal/apicheck` accepts them).
+- **Durability benchmarks:** the fan-out and long-thread benchmarks take a `saver=sqlite` dimension — a durable thread costs ~0.1–0.3 ms per recorded step vs in-memory (`tools/bench`).
+- **Fuzz targets for the model adapters:** each decoder (Anthropic SSE, OpenAI chat and Responses, Gemini) is fuzzed for panics, termination and marshal-valid output.
+- **`deep` without SQLite:** threads stay durable by default (SQLite at `.threads3/deep.db`), and programs that keep them in PostgreSQL or MySQL (`deep.WithStore`) or elsewhere can build with `-tags threads3_nosqlite` to leave SQLite out of the binary (≈6 MB and its compile time); an agent then has to name its store.
+- **Custom model providers in a few lines:** `model.FromFunc(info, caps, fn)` turns any request → message function (a non-streaming API, a local model, a router) into a `model.Model`; `model.NewStream` is the streaming plumbing (deltas, `message_done`, cancellation on `Close`) every adapter shares.
+- **Contract suites for extensions:** `model/modeltest` (`modeltest.Stream`, `Check`) checks the stream contract agents rely on — every built-in adapter's tests now run it; `backend/backendtest` (`backendtest.Run`) checks a `backend.Backend` (and `Executor` / `Grepper` when implemented).
+- **Credentials from code:** `provider.OpenWith(spec, provider.Options{Getenv, APIKey, BaseURL, HTTPClient})` — per-tenant keys, gateways and instrumented HTTP clients without touching the process environment; `provider.RegisterWith` factories receive the client (`provider.Env`); `Spec.HTTPClient`; `bedrock`/`vertex`/`azure` `FromEnvWith`.
+- **Errors match codes:** `errors.Is(err, schema.CodeRateLimited)` (`schema.Code` is an `errors.Is` target).
+- **OpenTelemetry SDK bridge:** module `integrations/otel/otelsdk` (`otelsdk.Middleware`) traces agentkit / deep agents through the application's TracerProvider and MeterProvider — spans nest under the invoking request, sub-agents under their tool call — with the GenAI metrics `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`; a module of its own, so the framework keeps no OpenTelemetry dependency.
+- **Trace propagation:** `otel.ContextWithParent` / `otel.Propagate` put library-mode agent spans into the caller's W3C trace; `otel.TraceParent(ctx)` gives tools their span for outgoing requests.
+- `threads3 version` prints the framework version, Go toolchain and build revision.
+- Fuzz targets for the policy command allowlist, backend path cleaning and confinement, and typed tool decoding; pkg.go.dev examples for approvals, sub-agents, the interpreter, `provider.OpenWith`, `model.FromFunc` and trace propagation.
+- Documentation: concurrency safety of `kernel.Runnable`, `agentkit.Agent` and `deep.Agent`; README sections on extending the framework and running it in production.
+
+### Changed
+- **The engine package is `engine`** (was `runtime`, which shadowed the standard library's): `github.com/threads3/threads3/engine`, same API — `engine.Engine`, `engine.Config`, `engine.New`. Rename the import and the `runtime.` qualifier in files importing the threads3 package.
+- **The QuickJS interpreter is opt-in:** `deep.WithInterpreter` takes a `deep.Interpreter`; the QuickJS one is `interpreter.New(interpreter.Config{…})` in package `deep/interpreter` (was `deep.WithInterpreter(deep.InterpreterConfig{…})`). Programs that do not use it no longer link QuickJS/wazero (≈4.5 MB smaller deep binaries); `internal/layering` keeps it that way.
+- `trace` span names are English formats localized through `i18n` (the Chinese ones moved to `i18n/zh`).
+
+### Fixed
+- The framework builds on Windows again: `agentkit/prebuilt` and `deep` reached `hooks`, which used Unix-only process-group calls. Background processes and the exec sandbox remain darwin/linux features; CI now vets every package (tests included) for linux, darwin and windows.
+- `backend.Filesystem`: concurrent writes of one file no longer fail (each write has its own temporary file; temporaries are hidden from listings).
+- `deep.StoreBackend` and `deep.StateBackend` keep files that are not UTF-8 (images, PDFs) intact instead of replacing invalid bytes (`FileData.Data`, `FileData.Bytes`).
+- OpenAI Responses: streamed reasoning summaries are no longer duplicated in the final message, and summary parts are separated by newlines in the stream as in the message.
+- `backend.Clean` is idempotent (a path like `"/a/. /"` cleaned to a different path on a second pass).
+- `integrations/sandbox/modal` requires a published framework release instead of `v0.0.0`, so the module can be fetched outside this repository.
+
+### Security
+- `golang.org/x/text` v0.29.0 → v0.41.0 (GO-2026-6629, GO-2026-5970; reachable through the PostgreSQL store and `rag/pdf`). CI runs `govulncheck`.
+- `integrations/sandbox/modal`: `golang.org/x/net` v0.58.0 → v0.60.0 (GO-2026-6603, GO-2026-6611, GO-2026-6612, GO-2026-6617, reachable through the Modal SDK's gRPC client). The fix needs Go 1.26, so the Modal module now requires Go 1.26; the framework itself still supports Go 1.25.
+
+### CI and releases
+- Tests run on the oldest supported Go (1.25) and the newest; a macOS job runs the Seatbelt sandbox; `govulncheck` on every change.
+- Tags publish a GitHub release (`.github/workflows/release.yml`): the tag must match `version.Version` and have a CHANGELOG section (`version` test), and the `threads3` CLI is attached for linux/darwin/windows × amd64/arm64 with checksums.
+
+## [0.1.0] - 2026-11-22
+
+First public release.
+
+### Added
 - **Layered agent APIs:** `kernel` (durable Pregel state graphs, subgraphs, node cache, functional `@entrypoint`/`@task` API, `DurabilitySync`/`Async`/`Exit`, `BeginEffect`/`Reconcile`, cross-process thread leases, `kernel/inspect` debugger UI), `agentkit` (tool-calling agents, middleware hooks, `Restrict` permissions, `mwtest` contract checker, `prebuilt` middleware, typed state schemas, structured output), and `deep` (one-call deep agent with planning, filesystem backends, sync/async sub-agents, skills, memory, QuickJS interpreter, harness profiles, MCP).
 - **Declarative workflows on the kernel:** `graph/kernelgraph` compiles stored `graph.Graph` JSON documents onto the durable kernel.
 - **Zero-SDK model and protocol integrations:** stdlib-only adapters for Anthropic, OpenAI (Chat & Responses), Gemini, Azure OpenAI, Vertex AI, Amazon Bedrock (Converse Stream), OpenAI-compatible vendors, MCP (stdio & Streamable HTTP), A2A 1.0, ACP, AG-UI, A2UI 1.0, and OTLP/HTTP OpenTelemetry export.
@@ -15,3 +55,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **CLI & serving:** `threads3 new` project scaffolder, `threads3 inspect`, `serve.Run` for serving Go-built deep agents over HTTP/A2A, and runnable `cookbook/` examples.
 - **Developer experience & testing:** concise typed tool constructors (`tool.ReadOnly`, `tool.Write`, `tool.External`, `tool.New`, `tool.UserError`), single-package `deep` ergonomics (`Chat`, `StreamChat`, `StreamText`, `Approve`, multimodal `PromptWith`/`ImageFile`/`PDFFile`/`ImageURL`, re-exported event kinds and approval helpers), first-class `EventToolStart` / `EventToolResult` stream events, built-in `prebuilt.Logging` (`slog`) middleware, lightweight zero-engine HTTP+SSE adapter (`agentkit/agenthttp`), one-call debugger helpers (`InspectHandler` / `ServeInspector`), scripted testing DSL (`fake.Script`, `fake.Call`, `fake.Reply`) with `agentkit/agenttest` assertions, sentinel provider errors (`provider.ErrNoProvider`, `provider.ErrMissingAPIKey`), and `serve.Agent` / `serve.Config.ModelSpec`.
 - **Documentation & engineering policies:** `SECURITY.md`, `CONTRIBUTING.md`, `LICENSE` (Apache-2.0), categorized `cookbook/README.md`, and automated doc/layering checks.
+
+[Unreleased]: https://github.com/threads3/threads3/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/threads3/threads3/releases/tag/v0.1.0

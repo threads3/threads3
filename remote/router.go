@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/threads3/runtime"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -15,7 +15,7 @@ import (
 // run of Tools, the tools the backend would execute.
 type Route struct {
 	Prefix  string
-	Exec    runtime.RemoteExecutor
+	Exec    engine.RemoteExecutor
 	Missing string
 	Tools   []string
 }
@@ -24,7 +24,7 @@ type Route struct {
 // other environments go to Default (device ids → the Hub).
 type Router struct {
 	Routes  []Route
-	Default runtime.RemoteExecutor
+	Default engine.RemoteExecutor
 }
 
 func (r Router) route(env string) (Route, bool) {
@@ -46,7 +46,7 @@ func (r Router) Handles(name string) bool {
 	return r.Default != nil && r.Default.Handles(name)
 }
 
-// HandlesIn implements runtime.EnvRemoteExecutor: a routed environment's
+// HandlesIn implements engine.EnvRemoteExecutor: a routed environment's
 // own backend decides (an unconfigured one claims its Tools, so they fail
 // with Missing instead of running locally), others the Default.
 func (r Router) HandlesIn(env, name string) bool {
@@ -59,7 +59,7 @@ func (r Router) HandlesIn(env, name string) bool {
 	return r.Default != nil && r.Default.Handles(name)
 }
 
-// Execute implements runtime.RemoteExecutor.
+// Execute implements engine.RemoteExecutor.
 func (r Router) Execute(ctx context.Context, scope, env string, spec tool.Spec, c tool.Call) (tool.Result, error) {
 	ex := r.Default
 	if rt, ok := r.route(env); ok {

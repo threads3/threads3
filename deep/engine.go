@@ -69,7 +69,7 @@ func generalOffered(def agent.Definition) bool {
 
 // EngineAgent is a deep agent built in Go (any Option: tools, middleware,
 // backends, function sub-agents, permissions with When, ...) served by the
-// engine under a name (Host.Agents, runtime.Config.Deep.Agents): its
+// engine under a name (Host.Agents, engine.Config.Deep.Agents): its
 // definition only names it (EngineDefinition), so every instance and
 // restart must register the same name — a run that finds none fails with
 // the name in the error. Checkpointing, summarization and the engine's

@@ -8,7 +8,7 @@ require (
 	github.com/jackc/pgx/v5 v5.9.2
 	github.com/ledongthuc/pdf v0.0.0-20261010181851-4e1f3a8729f5
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
-	golang.org/x/text v0.29.0
+	golang.org/x/text v0.41.0
 	modernc.org/sqlite v1.59.0
 )
 

@@ -264,3 +264,50 @@ func TestCommandPrefixRule(t *testing.T) {
 		t.Fatalf("deny with command: %s", got)
 	}
 }
+
+// Chains and pipelines match when every step is allowed by some rule of
+// the tool (bare cd steps aside); safe stream redirections are ignored.
+func TestCompoundCommandRule(t *testing.T) {
+	bash := tool.Spec{Name: "bash", Effect: tool.EffectExec}
+	cfg := Config{Mode: ModeSuggest, Rules: []Rule{
+		{Tool: "bash", Decision: DecisionAllow, Command: []string{"go test", "go vet"}},
+		{Tool: "b*", Decision: DecisionAllow, Command: []string{"tail"}},
+		{Tool: "other", Decision: DecisionAllow, Command: []string{"rm"}},
+	}}
+	cases := map[string]Decision{
+		`{"command":"go test ./... 2>&1 | tail -20"}`:       DecisionAllow,
+		`{"command":"cd sub && go vet ./... && go test ."}`: DecisionAllow,
+		`{"command":"go test ./... >/dev/null ; tail x &"}`: DecisionAllow,
+		`{"command":"cd sub"}`:                              DecisionAsk,
+		`{"command":"cd a b && go test"}`:                   DecisionAsk,
+		`{"command":"go test && rm -rf ~"}`:                 DecisionAsk, // rm is another tool's rule
+		`{"command":"go test | sh"}`:                        DecisionAsk,
+		`{"command":"go test > out.txt"}`:                   DecisionAsk,
+		`{"command":"go test $(id)"}`:                       DecisionAsk,
+		`{"command":"go test 2>&1 | tail\nrm -rf ~"}`:       DecisionAsk,
+		`{"command":"(go test)"}`:                           DecisionAsk,
+	}
+	for in, want := range cases {
+		if got := Evaluate(cfg, bash, json.RawMessage(in), Env{}); got != want {
+			t.Errorf("%s: got %s want %s", in, got, want)
+		}
+	}
+	// a deny rule still wins over a matching chain
+	cfg.Rules = append(cfg.Rules, Rule{Tool: "bash", Decision: DecisionDeny})
+	if got := Evaluate(cfg, bash, json.RawMessage(`{"command":"go test"}`), Env{}); got != DecisionDeny {
+		t.Fatalf("deny: %s", got)
+	}
+	// classified calls only use rules naming the class
+	cls := tool.Spec{Name: "bash", Effect: tool.EffectExec, Classify: func(json.RawMessage) string { return "outside_sandbox" }}
+	cfg.Rules = []Rule{{Tool: "bash", Decision: DecisionAllow, Command: []string{"npm install"}}}
+	if got := Evaluate(cfg, cls, json.RawMessage(`{"command":"npm install"}`), Env{}); got != DecisionAsk {
+		t.Fatalf("plain rule unlocked a class: %s", got)
+	}
+	cfg.Rules = []Rule{{Tool: "bash:outside_sandbox", Decision: DecisionAllow, Command: []string{"npm install"}}}
+	if got := Evaluate(cfg, cls, json.RawMessage(`{"command":"npm install && npm install x"}`), Env{}); got != DecisionAllow {
+		t.Fatalf("class rule: %s", got)
+	}
+	if got := Evaluate(cfg, bash, json.RawMessage(`{"command":"ls"}`), Env{}); got != DecisionAsk {
+		t.Fatalf("deny with command: %s", got)
+	}
+}

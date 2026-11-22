@@ -12,11 +12,11 @@ import (
 
 	"github.com/threads3/threads3/acp"
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -44,7 +44,7 @@ func TestACPPromptTurn(t *testing.T) {
 		{Message: &schema.Message{ID: "m2", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
 			Content: []schema.Block{{Type: schema.BlockText, Text: "all done"}}}},
 	}})
-	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+	e, err := engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fm}, Tools: reg, Workdir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -157,7 +157,7 @@ func TestACPSubagentApproval(t *testing.T) {
 		say("child done"),
 		say("all done"),
 	}})
-	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+	e, err := engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fm}, Tools: reg, Workdir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestACPAskUser(t *testing.T) {
 		{Message: &schema.Message{ID: "m2", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
 			Content: []schema.Block{{Type: schema.BlockText, Text: "ok"}}}},
 	}})
-	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+	e, err := engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fm}, Tools: tool.NewRegistry(), Workdir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +322,7 @@ func TestACPAskUser(t *testing.T) {
 	}
 }
 
-func firstRun(t *testing.T, e *runtime.Engine) string {
+func firstRun(t *testing.T, e *engine.Engine) string {
 	t.Helper()
 	runs, err := e.ListRuns(context.Background(), 1)
 	if err != nil || len(runs) == 0 {

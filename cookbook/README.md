@@ -16,8 +16,10 @@ Start here if you are embedding threads3 as a Go library:
 | [`00-deep-agent`](00-deep-agent) | `deep` | One-call deep agent: planning, files, streaming (`EventToolResult` / `EventText`), SQLite persistence |
 | [`29-kernel-graph`](29-kernel-graph) | `kernel` | Typed `StateGraph[S]`, reducer tags, parallel `Send` fan-out, human-in-the-loop `Interrupt`, checkpoints |
 | [`30-inspector`](30-inspector) | `kernel/inspect` | Local debugger UI (graph topology, checkpoint timeline, state diffs, approvals, replay & fork) |
+| [`32-custom-model`](32-custom-model) | `model` | Your own provider with `model.FromFunc` (a per-request router), checked by `model/modeltest` |
+| [`33-custom-backend`](33-custom-backend) | `backend` + `deep` | Your own file backend (a versioned store) for the file tools, checked by `backend/backendtest` |
 
-Runnable GoDoc examples also live in `deep/example_test.go`, `agentkit/example_test.go`, `kernel/example_test.go`, `tool/simple_test.go`, and `integrations/model/fake/script_test.go`.
+Runnable GoDoc examples also live in `deep/example_test.go`, `deep/interpreter/example_test.go`, `agentkit/example_test.go`, `kernel/example_test.go`, `model/stream_test.go`, `tool/simple_test.go`, and `integrations/model/fake/script_test.go`.
 
 ## Track 2 — Serving Code Agents in Production
 
@@ -26,7 +28,7 @@ Runnable GoDoc examples also live in `deep/example_test.go`, `agentkit/example_t
 | [`31-serve-code-agent`](31-serve-code-agent) | `serve` + `deep` | Serving a Go-built deep agent over HTTP+SSE (and A2A) with durability, approvals, and client SDK |
 | [`10-embed-server`](10-embed-server) | `server` + `local` | Embedding the HTTP+SSE engine server into your own Go binary |
 
-## Track 3 — Engine / Host Runtime (`local`, `runtime`, `graph`, `govern`)
+## Track 3 — Engine / Host Runtime (`local`, `engine`, `graph`, `govern`)
 
 Examples targeting the full multi-tenant engine and declarative host features (used by the threads3 platform and coding app):
 

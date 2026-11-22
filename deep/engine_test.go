@@ -19,12 +19,12 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/server"
 	"github.com/threads3/threads3/store"
@@ -32,7 +32,7 @@ import (
 )
 
 // deepEngine is an engine serving deep agent definitions.
-func deepEngine(t *testing.T, steps ...fake.Step) (*runtime.Engine, *fake.Model) {
+func deepEngine(t *testing.T, steps ...fake.Step) (*engine.Engine, *fake.Model) {
 	t.Helper()
 	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
@@ -40,8 +40,8 @@ func deepEngine(t *testing.T, steps ...fake.Step) (*runtime.Engine, *fake.Model)
 	}
 	t.Cleanup(func() { st.Close() })
 	fm := fake.New(fake.Config{Steps: steps})
-	var e *runtime.Engine
-	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+	var e *engine.Engine
+	e, err = engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +96,7 @@ func TestEngineServesDeepAgentDefinitions(t *testing.T) {
 		SubAgents: []agent.SubAgent{{Name: "critic", Description: "reviews drafts"}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("write a report")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: def, Input: engine.TextInput("write a report")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +193,10 @@ func TestRemoteTaskWakesTheSupervisorOnTheEngine(t *testing.T) {
 		{Message: &schema.Message{ID: "p1", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "started"}}}},
 		{Message: &schema.Message{ID: "p2", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "the report is in"}}}},
 	}})
-	var e *runtime.Engine
-	deepCfg := runtime.DeepConfig{Remote: map[string]deep.RemoteSubAgent{"analyst": {Name: "analyst", Description: "remote analyst",
+	var e *engine.Engine
+	deepCfg := engine.DeepConfig{Remote: map[string]deep.RemoteSubAgent{"analyst": {Name: "analyst", Description: "remote analyst",
 		Agent: a2a.RemoteTasks{C: &a2a.Client{URL: ts.URL + "/a2a/v1", Token: "tok"}}}}}
-	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+	e, err = engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}, Deep: deepCfg})
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestRemoteTaskWakesTheSupervisorOnTheEngine(t *testing.T) {
 	t.Cleanup(func() { e.Close() })
 	def := agent.Definition{Name: "boss", Model: "fake", Policy: policy.Config{Mode: policy.ModeFullAuto},
 		NoGeneralPurpose: true, Remote: []string{"analyst"}}
-	ref, err := e.Submit(context.Background(), runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("start it")})
+	ref, err := e.Submit(context.Background(), engine.SubmitRequest{Definition: def, Input: engine.TextInput("start it")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,9 +291,9 @@ func TestEngineDeletesDeepSubagentThreads(t *testing.T) {
 		{Message: &schema.Message{ID: "m-sub", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "looks fine"}}}},
 		{Message: &schema.Message{ID: "m-end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
 	}})
-	var e *runtime.Engine
+	var e *engine.Engine
 	saver := storesaver.New(st, "deep-subagents")
-	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+	e, err = engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +303,7 @@ func TestEngineDeletesDeepSubagentThreads(t *testing.T) {
 		SubAgents: []agent.SubAgent{{Name: "critic", Description: "reviews"}}, NoGeneralPurpose: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("plan")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: def, Input: engine.TextInput("plan")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +328,8 @@ func TestDeepSubagentAsEngineChildRun(t *testing.T) {
 		{Message: &schema.Message{ID: "m-sub", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "looks fine"}}}},
 		{Message: &schema.Message{ID: "m-end", Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
 	}})
-	var e *runtime.Engine
-	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+	var e *engine.Engine
+	e, err = engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -339,7 +339,7 @@ func TestDeepSubagentAsEngineChildRun(t *testing.T) {
 		SubAgents: []agent.SubAgent{{Name: "critic", Description: "reviews", SystemPrompt: "You review."}}, NoGeneralPurpose: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("plan")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: def, Input: engine.TextInput("plan")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,8 +372,8 @@ func TestDeepBackgroundTaskAsEngineChildRun(t *testing.T) {
 		engineCall("c1", "start_async_task", `{"description":"research the topic","subagent_type":"scout"}`), end("m1", "started"),
 	}})
 	kid := fake.New(fake.Config{Steps: []fake.Step{end("k1", "scout report")}})
-	var e *runtime.Engine
-	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": main, "kid": kid},
+	var e *engine.Engine
+	e, err = engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": main, "kid": kid},
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func TestDeepBackgroundTaskAsEngineChildRun(t *testing.T) {
 		SubAgents: []agent.SubAgent{{Name: "scout", Description: "researches", Model: "kid", Background: true}}, NoGeneralPurpose: true}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: def, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,8 +436,8 @@ func TestEngineCodingToolsAreDeeps(t *testing.T) {
 	for _, tl := range deep.CodingTools() {
 		reg.Register(tl)
 	}
-	var e *runtime.Engine
-	e, err = runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
+	var e *engine.Engine
+	e, err = engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake", Models: map[string]model.Model{"fake": fm},
 		Tools: reg, Workdir: work, StateDir: filepath.Join(work, ".threads3"), Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -447,7 +447,7 @@ func TestEngineCodingToolsAreDeeps(t *testing.T) {
 		Tools: []string{"read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "bash", "todo_write"}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: def, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}

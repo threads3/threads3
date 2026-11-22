@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/model/modeltest"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -58,13 +59,9 @@ func TestConverseStream(t *testing.T) {
 			{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, ToolCallID: "a", IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: "bad"}}}}},
 		}}
 	var deltas []string
-	st, err := c.Stream(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg, err := model.Collect(st, func(ev model.StreamEvent) { deltas = append(deltas, ev.Type+":"+ev.Delta) })
-	if err != nil {
-		t.Fatal(err)
+	msg, evs := modeltest.Stream(t, c, req)
+	for _, ev := range evs {
+		deltas = append(deltas, ev.Type+":"+ev.Delta)
 	}
 	if path != "/model/us.anthropic.claude-sonnet-4-5-20250929-v1%3A0/converse-stream" ||
 		!strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential=AK/20260102/us-west-2/bedrock/aws4_request, SignedHeaders=host;x-amz-date, Signature=") {

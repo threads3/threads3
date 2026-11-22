@@ -67,33 +67,33 @@ func TestCoreLayerBoundaries(t *testing.T) {
 	}{
 		{
 			from:   []string{"schema"},
-			forbid: []string{"model", "tool", "kernel", "agentkit", "deep", "graph", "runtime", "middleware", "govern", "server", "local", "store"},
+			forbid: []string{"model", "tool", "kernel", "agentkit", "deep", "graph", "engine", "middleware", "govern", "server", "local", "store"},
 			why:    "schema is the dependency-free foundation",
 		},
 		{
 			from:   []string{"model"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "runtime", "middleware", "govern", "server", "local"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "engine", "middleware", "govern", "server", "local"},
 			why:    "model must stay below tool and execution layers",
 		},
 		{
 			from:   []string{"kernel"},
-			forbid: []string{"agentkit", "deep", "graph", "runtime", "middleware", "govern", "server", "local"},
+			forbid: []string{"agentkit", "deep", "graph", "engine", "middleware", "govern", "server", "local"},
 			why:    "kernel is layer 1 and must not depend on higher layers",
 		},
 		{
 			from:   []string{"agentkit"},
-			forbid: []string{"deep", "graph", "runtime", "middleware", "govern", "server", "local"},
+			forbid: []string{"deep", "graph", "engine", "middleware", "govern", "server", "local"},
 			why:    "agentkit is layer 2 and must not depend on layer 3 or engine layers",
 		},
 		{
 			from:   []string{"deep"},
-			forbid: []string{"graph", "runtime", "middleware", "govern", "server", "local"},
+			forbid: []string{"graph", "engine", "middleware", "govern", "server", "local"},
 			why:    "deep is layer 3 and must not depend on engine/host layers",
 		},
 		{
 			from:   []string{"graph"},
-			forbid: []string{"deep", "runtime", "middleware", "govern", "server", "local"},
-			why:    "graph must not import runtime or host layers",
+			forbid: []string{"deep", "engine", "middleware", "govern", "server", "local"},
+			why:    "graph must not import the engine or host layers",
 		},
 	}
 	pkgs := moduleImports(t)
@@ -107,6 +107,41 @@ func TestCoreLayerBoundaries(t *testing.T) {
 					t.Errorf("%s imports %s (%s)", strings.TrimPrefix(pkg, mod), strings.TrimPrefix(imp, mod), r.why)
 				}
 			}
+		}
+	}
+}
+
+// TestHeavyRuntimesAreOptIn keeps the interpreter runtime (QuickJS on
+// wazero, ~4.5 MB) out of programs that only build agents: it is linked
+// through deep/interpreter or the engine's js_eval, never by the layers.
+func TestHeavyRuntimesAreOptIn(t *testing.T) {
+	heavy := []string{"github.com/tetratelabs/wazero", "github.com/fastschema/qjs"}
+	for _, pkg := range []string{"kernel", "agentkit", "agentkit/prebuilt", "deep", "tool", "model"} {
+		out, err := exec.Command("go", "list", "-deps", mod+pkg).Output()
+		if err != nil {
+			t.Skip("go list unavailable:", err)
+		}
+		for _, dep := range strings.Fields(string(out)) {
+			for _, h := range heavy {
+				if dep == h || strings.HasPrefix(dep, h+"/") {
+					t.Errorf("%s links %s: keep it behind an opt-in package", pkg, dep)
+					break
+				}
+			}
+		}
+	}
+}
+
+// TestDeepWithoutSQLite: built with -tags threads3_nosqlite, deep links no
+// SQLite (programs keeping threads in PostgreSQL or MySQL).
+func TestDeepWithoutSQLite(t *testing.T) {
+	out, err := exec.Command("go", "list", "-tags", "threads3_nosqlite", "-deps", mod+"deep").Output()
+	if err != nil {
+		t.Skip("go list unavailable:", err)
+	}
+	for _, dep := range strings.Fields(string(out)) {
+		if strings.HasPrefix(dep, "modernc.org/") || strings.HasSuffix(dep, "/checkpoint/sqlite") {
+			t.Errorf("deep links %s with threads3_nosqlite", dep)
 		}
 	}
 }

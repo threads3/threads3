@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/sandbox"
 )
 
@@ -103,10 +104,18 @@ type ExecResult struct {
 // Deleter-less backends return ErrUnsupported from Delete.
 var ErrUnsupported = errors.New("backend: operation not supported by this backend")
 
-// cleanPath makes p a clean absolute virtual path ("" and relative paths
-// resolve under "/"; ".." cannot climb above the root).
+// Clean makes p a clean absolute virtual path ("" and relative paths
+// resolve under "/"; ".." cannot climb above the root; surrounding spaces
+// are dropped). It is idempotent: a cleaned path cleans to itself, so a
+// path checked once names the same file wherever it is cleaned again.
 func Clean(p string) string {
-	return path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(p), "./"))
+	for {
+		c := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(p), "./"))
+		if c == p {
+			return c
+		}
+		p = c
+	}
 }
 
 // under reports whether p is dir or below it.
@@ -179,12 +188,23 @@ func (b *dirBackend) Write(_ context.Context, p string, data []byte) error {
 			return err
 		}
 	}
-	tmp := name + ".tmp~"
+	// a temporary name of its own per write: concurrent writes of one file
+	// must not rename each other's temporary away (last rename wins)
+	tmp := name + "." + strings.TrimPrefix(id.New(""), "_") + tmpSuffix
 	if err := r.WriteFile(tmp, data, 0o644); err != nil {
+		_ = r.Remove(tmp)
 		return err
 	}
-	return r.Rename(tmp, name)
+	if err := r.Rename(tmp, name); err != nil {
+		_ = r.Remove(tmp)
+		return err
+	}
+	return nil
 }
+
+// tmpSuffix ends the temporary files of writes in progress (hidden from
+// listings).
+const tmpSuffix = ".tmp~"
 
 func (b *dirBackend) Delete(_ context.Context, p string) error {
 	if p == "/" {
@@ -221,7 +241,21 @@ func (b *dirBackend) List(_ context.Context, dir string, recursive bool) ([]File
 	}
 	defer r.Close()
 	var out []FileInfo
-	err = fs.WalkDir(r.FS(), rel(dir), func(q string, d fs.DirEntry, err error) error {
+	start := rel(dir)
+	ig := &ignores{}
+	var stack []ignoreFrame
+	if recursive {
+		// .gitignore files from the searched directory up apply to
+		// everything below; deeper ones are loaded during the walk.
+		for _, anc := range ignoreAncestors(start) {
+			data, rerr := r.ReadFile(path.Join(anc, ".gitignore"))
+			if rerr != nil {
+				data = nil
+			}
+			ig.load(anc, data)
+		}
+	}
+	err = fs.WalkDir(r.FS(), start, func(q string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				return fs.SkipAll
@@ -232,8 +266,28 @@ func (b *dirBackend) List(_ context.Context, dir string, recursive bool) ([]File
 		if q == "." {
 			vp = "/"
 		}
-		if vp == dir {
+		if vp == dir || !d.IsDir() && strings.HasSuffix(q, tmpSuffix) {
 			return nil
+		}
+		if recursive {
+			for len(stack) > 0 && !underDir(stack[len(stack)-1].dir, q) {
+				ig.pats = ig.pats[:len(ig.pats)-stack[len(stack)-1].n]
+				stack = stack[:len(stack)-1]
+			}
+			if d.IsDir() {
+				if ig.ignored(q, true) {
+					return fs.SkipDir
+				}
+				n0 := len(ig.pats)
+				data, rerr := r.ReadFile(q + "/.gitignore")
+				if rerr != nil {
+					data = nil
+				}
+				ig.load(q, data)
+				stack = append(stack, ignoreFrame{dir: q, n: len(ig.pats) - n0})
+			} else if ig.ignored(q, false) {
+				return nil
+			}
 		}
 		info, ierr := d.Info()
 		if ierr != nil {

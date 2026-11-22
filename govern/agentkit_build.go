@@ -7,8 +7,8 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/runtime"
 )
 
 // BuildAgentkit builds the config's built-in entries as agentkit
@@ -118,7 +118,7 @@ func (c Config) agentStack(env BuildEnv) *agentkit.Stack {
 	if n := c.RunNotify; n != nil && n.URL != "" && env.Notify != nil {
 		url, notify := n.URL, env.Notify
 		out = append(out, prebuilt.RunNotify(func(ctx context.Context, r prebuilt.RunReport) error {
-			return notify(ctx, url, runtime.AgentResult{TaskID: r.Thread, RunID: r.Thread, Status: "succeeded", Result: r.Answer})
+			return notify(ctx, url, engine.AgentResult{TaskID: r.Thread, RunID: r.Thread, Status: "succeeded", Result: r.Answer})
 		}))
 	}
 	if env.Permissions != nil {

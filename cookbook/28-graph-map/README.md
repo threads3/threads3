@@ -1,5 +1,5 @@
-# 28-graph-map — Map 节点
+# 28-graph-map — map nodes
 
-graph 的 `map` 节点对数组每个元素并发跑子图（concurrency 限制、结果有序），演示函数节点 + map + 状态收集。
+A graph `map` node runs a subgraph for every element of an array concurrently (bounded concurrency, results in order): function nodes + map + collecting state.
 
-运行：`go run ./cookbook/28-graph-map`（`-live` 用真实供应商）。
+Run: `go run ./cookbook/28-graph-map` (`-live` uses a real provider).

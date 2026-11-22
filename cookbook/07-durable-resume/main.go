@@ -62,7 +62,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	// finishes with the next scripted step.
 	cli2, err := local.Open(ctx, local.Config{
 		Workspace: ws, StateDir: state,
-		Model: demo.Model(live, fake.Step{Message: demo.Text("恢复完成")}),
+		Model: demo.Model(live, fake.Step{Message: demo.Text("Recovered and finished.")}),
 		Tools: []tool.Tool{slowTool}, Coding: true})
 	if err != nil {
 		return err

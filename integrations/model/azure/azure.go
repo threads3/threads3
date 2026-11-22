@@ -64,11 +64,17 @@ func New(cfg Config) (model.Model, error) {
 // AZURE_CLIENT_SECRET), AZURE_OPENAI_API, AZURE_OPENAI_MAX_CONTEXT;
 // deployment "" = AZURE_OPENAI_DEPLOYMENT.
 func FromEnv(getenv func(string) string, deployment string) (model.Model, error) {
+	return FromEnvWith(getenv, deployment, nil)
+}
+
+// FromEnvWith is FromEnv sending every request — token requests included
+// — through client (nil = http.DefaultClient).
+func FromEnvWith(getenv func(string) string, deployment string, client *http.Client) (model.Model, error) {
 	if deployment == "" {
 		deployment = getenv("AZURE_OPENAI_DEPLOYMENT")
 	}
 	cfg := Config{Endpoint: getenv("AZURE_OPENAI_ENDPOINT"), Deployment: deployment,
-		APIKey: getenv("AZURE_OPENAI_API_KEY"), API: getenv("AZURE_OPENAI_API")}
+		APIKey: getenv("AZURE_OPENAI_API_KEY"), API: getenv("AZURE_OPENAI_API"), HTTPClient: client}
 	if cfg.Endpoint == "" {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "AZURE_OPENAI_ENDPOINT not set")
 	}
@@ -76,7 +82,7 @@ func FromEnv(getenv func(string) string, deployment string) (model.Model, error)
 		return nil, schema.Errorf(schema.CodeInvalidInput, "azure: no deployment (azure:<deployment> or AZURE_OPENAI_DEPLOYMENT)")
 	}
 	if t, id, sec := getenv("AZURE_TENANT_ID"), getenv("AZURE_CLIENT_ID"), getenv("AZURE_CLIENT_SECRET"); cfg.APIKey == "" && t != "" && id != "" && sec != "" {
-		cfg.Credential = cloudauth.AzureClientCredentials(t, id, sec, getenv("AZURE_AUTHORITY_HOST"), nil)
+		cfg.Credential = cloudauth.AzureClientCredentials(t, id, sec, getenv("AZURE_AUTHORITY_HOST"), client)
 	}
 	cfg.MaxContext, _ = strconv.Atoi(getenv("AZURE_OPENAI_MAX_CONTEXT"))
 	return New(cfg)

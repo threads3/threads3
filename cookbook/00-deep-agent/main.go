@@ -26,7 +26,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	m := demo.Model(live,
 		fake.Call("todo_write", map[string]any{"todos": []map[string]string{{"content": "draft the haiku", "status": "in_progress"}}}),
 		fake.Call("write_file", map[string]any{"file_path": "/haiku.md", "content": "goroutines hum\nchannels carry the spring rain\nthe scheduler naps"}),
-		fake.Reply("我写好了一首关于 Go 的俳句，保存在 /haiku.md。"))
+		fake.Reply("I wrote a haiku about Go and saved it to /haiku.md."))
 
 	a, err := deep.New(m,
 		deep.WithSystemPrompt("You are a helpful assistant. Save what you write to a file."),
@@ -37,13 +37,13 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer a.Close()
 
 	// Stream with a range-over-func iterator.
-	for ev, err := range a.StreamChat(ctx, "quickstart", "写一首关于 Go 的俳句并保存") {
+	for ev, err := range a.StreamChat(ctx, "quickstart", "Write a haiku about Go and save it") {
 		if err != nil {
 			return err
 		}
 		switch ev.Kind {
 		case deep.EventToolResult:
-			fmt.Fprintf(out, "· %s 完成\n", ev.Tool.Name)
+			fmt.Fprintf(out, "· %s done\n", ev.Tool.Name)
 		case deep.EventText:
 			fmt.Fprint(out, ev.Text)
 		}

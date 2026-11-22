@@ -27,7 +27,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	if err := os.MkdirAll(skillDir, 0755); err != nil {
 		return err
 	}
-	skill := "---\nname: greeter\ndescription: 用固定格式打招呼\n---\n\n总是回答：你好，<名字>！\n"
+	skill := "---\nname: greeter\ndescription: Greets in a fixed format\n---\n\nAlways answer: Hello, <name>!\n"
 	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skill), 0644); err != nil {
 		return err
 	}
@@ -35,7 +35,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Workspace: ws,
 		Model: demo.Model(live,
 			fake.Step{Message: demo.Call("s1", "skill", `{"name":"greeter"}`)},
-			fake.Step{Message: demo.Text("你好，世界！")}),
+			fake.Step{Message: demo.Text("Hello, world!")}),
 		Coding: true})
 	if err != nil {
 		return err
@@ -43,7 +43,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	defer cli.Close()
 	def := agent.Definition{Name: "sk", Instructions: "Load the greeter skill before greeting.",
 		Tools: []string{"skill"}, Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	v, err := cli.Run(ctx, def, "和世界打招呼")
+	v, err := cli.Run(ctx, def, "Greet the world")
 	if err != nil {
 		return err
 	}

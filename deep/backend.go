@@ -1,6 +1,7 @@
 package deep
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/backend"
@@ -52,10 +54,29 @@ func ignored(p, dir string) bool { return backend.Ignored(p, dir) }
 
 // ——— StateBackend ———
 
-// FileData is one file of StateBackend.
+// FileData is one file of StateBackend: text in Content, a file that is
+// not UTF-8 (an image, a PDF) in Data — JSON checkpoints would replace
+// its invalid bytes. Bytes returns either.
 type FileData struct {
 	Content  string    `json:"content"`
+	Data     []byte    `json:"data,omitempty"`
 	Modified time.Time `json:"modified"`
+}
+
+// Bytes is the file's content.
+func (f *FileData) Bytes() []byte {
+	if f.Data != nil {
+		return f.Data
+	}
+	return []byte(f.Content)
+}
+
+// newFileData keeps data as text when it is UTF-8.
+func newFileData(data []byte) *FileData {
+	if utf8.Valid(data) {
+		return &FileData{Content: string(data), Modified: time.Now().UTC()}
+	}
+	return &FileData{Data: bytes.Clone(data), Modified: time.Now().UTC()}
 }
 
 // Files is StateBackend's channel: path → file; a nil entry in an update
@@ -91,14 +112,14 @@ func (stateBackend) Read(ctx context.Context, p string) ([]byte, error) {
 	if !ok || f == nil {
 		return nil, fs.ErrNotExist
 	}
-	return []byte(f.Content), nil
+	return f.Bytes(), nil
 }
 
 func (stateBackend) Write(ctx context.Context, p string, data []byte) error {
 	if _, ok := agentkit.ToolState(ctx); !ok {
 		return errors.New("deep: StateBackend needs an agent tool call")
 	}
-	agentkit.ToolWrites(ctx, Files.Set(map[string]*FileData{p: {Content: string(data), Modified: time.Now().UTC()}}))
+	agentkit.ToolWrites(ctx, Files.Set(map[string]*FileData{p: newFileData(data)}))
 	return nil
 }
 
@@ -119,7 +140,7 @@ func (stateBackend) List(ctx context.Context, dir string, recursive bool) ([]Fil
 	var files []FileInfo
 	for k, f := range stateFiles(ctx) {
 		if f != nil && under(k, dir) {
-			files = append(files, FileInfo{Path: k, Size: int64(len(f.Content)), ModTime: f.Modified})
+			files = append(files, FileInfo{Path: k, Size: int64(len(f.Bytes())), ModTime: f.Modified})
 		}
 	}
 	if recursive {
@@ -170,9 +191,20 @@ func (b *storeBackend) space(ctx context.Context) []string {
 	return b.ns(rt)
 }
 
+// storedFile is a StoreBackend item: text in Content (indexed for
+// search), anything that is not UTF-8 in Data (JSON would replace the
+// invalid bytes).
 type storedFile struct {
 	Content  string    `json:"content"`
+	Data     []byte    `json:"data,omitempty"`
 	Modified time.Time `json:"modified"`
+}
+
+func (f storedFile) bytes() []byte {
+	if f.Data != nil {
+		return f.Data
+	}
+	return []byte(f.Content)
 }
 
 func (b *storeBackend) Read(ctx context.Context, p string) ([]byte, error) {
@@ -187,11 +219,15 @@ func (b *storeBackend) Read(ctx context.Context, p string) ([]byte, error) {
 	if err := it.Decode(&f); err != nil {
 		return nil, err
 	}
-	return []byte(f.Content), nil
+	return f.bytes(), nil
 }
 
 func (b *storeBackend) Write(ctx context.Context, p string, data []byte) error {
-	return b.st.Put(ctx, b.space(ctx), p, storedFile{Content: string(data), Modified: time.Now().UTC()}, kvstore.IndexFields("content"))
+	f := storedFile{Content: string(data), Modified: time.Now().UTC()}
+	if !utf8.Valid(data) {
+		f = storedFile{Data: bytes.Clone(data), Modified: f.Modified}
+	}
+	return b.st.Put(ctx, b.space(ctx), p, f, kvstore.IndexFields("content"))
 }
 
 func (b *storeBackend) all(ctx context.Context) ([]kvstore.Item, error) {
@@ -227,7 +263,7 @@ func (b *storeBackend) List(ctx context.Context, dir string, recursive bool) ([]
 		}
 		var f storedFile
 		_ = it.Decode(&f)
-		files = append(files, FileInfo{Path: it.Key, Size: int64(len(f.Content)), ModTime: f.Modified})
+		files = append(files, FileInfo{Path: it.Key, Size: int64(len(f.bytes())), ModTime: f.Modified})
 	}
 	if recursive {
 		slices.SortFunc(files, func(a, b FileInfo) int { return strings.Compare(a.Path, b.Path) })

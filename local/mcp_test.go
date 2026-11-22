@@ -13,12 +13,12 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/internal/mcptest"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/mcp"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
@@ -59,7 +59,7 @@ func textMsgL(s string) *schema.Message {
 		Content: []schema.Block{{Type: schema.BlockText, Text: s}}}
 }
 
-func waitTerminal(t *testing.T, e *runtime.Engine, runID string) store.RunRecord {
+func waitTerminal(t *testing.T, e *engine.Engine, runID string) store.RunRecord {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
@@ -114,8 +114,8 @@ func TestMCPEndToEnd(t *testing.T) {
 		Name: "t", Tools: toolNames,
 		Policy: policy.Config{Mode: policy.Mode("auto-edit")},
 	}
-	ref, err := cli.Submit(context.Background(), runtime.SubmitRequest{
-		RequestID: "r1", Definition: def, Input: runtime.TextInput("go"),
+	ref, err := cli.Submit(context.Background(), engine.SubmitRequest{
+		RequestID: "r1", Definition: def, Input: engine.TextInput("go"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -158,8 +158,8 @@ func TestMCPApprovalMatrix(t *testing.T) {
 		Name: "t", Tools: cli.MCPToolNames(),
 		Policy: policy.Config{Mode: policy.Mode("auto-edit")},
 	}
-	ref, err := cli.Submit(context.Background(), runtime.SubmitRequest{
-		RequestID: "r-approval", Definition: def, Input: runtime.TextInput("go"),
+	ref, err := cli.Submit(context.Background(), engine.SubmitRequest{
+		RequestID: "r-approval", Definition: def, Input: engine.TextInput("go"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestMCPApprovalMatrix(t *testing.T) {
 		cli.Close()
 		t.Fatal("external_write MCP tool did not wait for approval under auto-edit")
 	}
-	if err := cli.Decide(context.Background(), runtime.Decision{
+	if err := cli.Decide(context.Background(), engine.Decision{
 		CallID: callID, Approve: true, Actor: "test"}); err != nil {
 		t.Fatal(err)
 	}
@@ -204,8 +204,8 @@ func TestMCPApprovalMatrix(t *testing.T) {
 		Name: "t", Tools: cli2.MCPToolNames(),
 		Policy: policy.Config{Mode: policy.Mode("auto-edit")},
 	}
-	ref2, err := cli2.Submit(context.Background(), runtime.SubmitRequest{
-		RequestID: "r-readonly", Definition: def2, Input: runtime.TextInput("go"),
+	ref2, err := cli2.Submit(context.Background(), engine.SubmitRequest{
+		RequestID: "r-readonly", Definition: def2, Input: engine.TextInput("go"),
 	})
 	if err != nil {
 		t.Fatal(err)

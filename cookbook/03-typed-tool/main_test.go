@@ -13,7 +13,7 @@ func TestRun(t *testing.T) {
 	if err := run(context.Background(), false, &buf); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "3 天预报") {
-		t.Fatalf("output missing %q:\n%s", "3 天预报", buf.String())
+	if !strings.Contains(buf.String(), "3-day forecast") {
+		t.Fatalf("output missing %q:\n%s", "3-day forecast", buf.String())
 	}
 }

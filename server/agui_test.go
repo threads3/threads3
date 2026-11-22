@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
 )
@@ -187,8 +187,8 @@ func TestAGUISubagent(t *testing.T) {
 		{Message: textMsg("child says hi")},
 		{Message: textMsg("parent done")},
 	})
-	ref, err := f.e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "p", Model: "fake", Tools: []string{"task"},
-		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	ref, err := f.e.Submit(context.Background(), engine.SubmitRequest{Definition: agent.Definition{Name: "p", Model: "fake", Tools: []string{"task"},
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,8 +220,8 @@ func TestAGUISubagentApproval(t *testing.T) {
 		{Message: textMsg("child finished")},
 		{Message: textMsg("parent done")},
 	}, danger)
-	ref, err := f.e.Submit(context.Background(), runtime.SubmitRequest{Definition: agent.Definition{Name: "p", Model: "fake", Tools: []string{"task", "danger"},
-		Policy: policy.Config{Mode: policy.ModeSuggest, Rules: []policy.Rule{{Tool: "task", Decision: policy.DecisionAllow}}}}, Input: runtime.TextInput("go")})
+	ref, err := f.e.Submit(context.Background(), engine.SubmitRequest{Definition: agent.Definition{Name: "p", Model: "fake", Tools: []string{"task", "danger"},
+		Policy: policy.Config{Mode: policy.ModeSuggest, Rules: []policy.Rule{{Tool: "task", Decision: policy.DecisionAllow}}}}, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestAGUISubagentApproval(t *testing.T) {
 				t.Fatalf("approval event: %+v", ev.Value)
 			}
 			asked = true
-			if err := f.e.Decide(context.Background(), runtime.Decision{CallID: "d1", Approve: true}); err != nil {
+			if err := f.e.Decide(context.Background(), engine.Decision{CallID: "d1", Approve: true}); err != nil {
 				t.Fatal(err)
 			}
 		case ev.Name == "approval_resolved":

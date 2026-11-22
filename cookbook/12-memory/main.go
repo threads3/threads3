@@ -25,9 +25,9 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws,
 		Model: demo.Model(live,
-			fake.Step{Message: demo.Call("m1", "memory_write", `{"content":"用户喜欢乌龙茶","kind":"project"}`)},
-			fake.Step{Message: demo.Call("m2", "memory_search", `{"query":"乌龙"}`)},
-			fake.Step{Message: demo.Text("记住并找回了偏好")}),
+			fake.Step{Message: demo.Call("m1", "memory_write", `{"content":"The user likes oolong tea","kind":"project"}`)},
+			fake.Step{Message: demo.Call("m2", "memory_search", `{"query":"oolong"}`)},
+			fake.Step{Message: demo.Text("Remembered the preference and found it again.")}),
 		Coding: true})
 	if err != nil {
 		return err
@@ -36,7 +36,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	def := agent.Definition{Name: "memo", Instructions: "Use the memory tools.",
 		Tools:  []string{"memory_write", "memory_search"},
 		Policy: policy.Config{Mode: policy.ModeFullAuto}}
-	v, err := cli.Run(ctx, def, "记住我喜欢乌龙茶然后找回来")
+	v, err := cli.Run(ctx, def, "Remember that I like oolong tea, then look it up")
 	if err != nil {
 		return err
 	}

@@ -26,6 +26,7 @@ import (
 
 	"github.com/threads3/threads3/a2a"
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/store/mysql"
 	"github.com/threads3/threads3/integrations/store/postgres"
 	"github.com/threads3/threads3/local"
@@ -33,7 +34,6 @@ import (
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/presets"
 	"github.com/threads3/threads3/remote"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/server"
 	"github.com/threads3/threads3/trigger"
@@ -376,7 +376,7 @@ func MainWith(args []string, opts Options) error {
 	lcfg := local.Config{
 		Models:    extraModels,
 		Workspace: ws, StateDir: *stateDir,
-		Model: mdl, Coding: true, Engine: runtime.Config{SandboxRoots: presets.SandboxRoots()},
+		Model: mdl, Coding: true, Engine: engine.Config{SandboxRoots: presets.SandboxRoots()},
 	}
 	if hub != nil { // never a typed nil in the interface
 		lcfg.Engine.Remote = hub

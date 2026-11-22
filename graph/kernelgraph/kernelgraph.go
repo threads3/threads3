@@ -82,7 +82,7 @@ func joinBranch(parent, child string) string {
 	return parent + "/" + child
 }
 
-// Cache stores node outputs: graph.NodeCache, which runtime.NodeCache
+// Cache stores node outputs: graph.NodeCache, which engine.NodeCache
 // also is.
 type Cache = graph.NodeCache
 

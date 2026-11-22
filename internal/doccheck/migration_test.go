@@ -26,7 +26,7 @@ var pkgDirs = map[string]string{
 	"kvstore":     "kernel/kvstore",
 	"inspect":     "kernel/inspect",
 	"deep":        "deep",
-	"runtime":     "runtime",
+	"engine":      "engine",
 	"govern":      "govern",
 	"middleware":  "middleware",
 	"serve":       "serve",
@@ -40,6 +40,13 @@ var pkgDirs = map[string]string{
 	"agenttest":   "agentkit/agenttest",
 	"rag":         "rag",
 	"openai":      "integrations/embedding/openai",
+	"interpreter": "deep/interpreter",
+	"modeltest":   "model/modeltest",
+	"backend":     "backend",
+	"backendtest": "backend/backendtest",
+	"otel":        "integrations/otel",
+	"schema":      "schema",
+	"store":       "store",
 }
 
 // exported collects a package's exported names: top-level declarations

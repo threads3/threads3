@@ -267,7 +267,7 @@ func NewPolicyRunner(p Policy, effectOf func(tool string) string, opts ...Option
 	return pr, nil
 }
 
-// Pre implements runtime.HookRunner: strictest matching rule wins.
+// Pre implements engine.HookRunner: strictest matching rule wins.
 func (pr *PolicyRunner) Pre(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir string) PreOutcome {
 	var out PreOutcome
 	for i := range pr.rules {
@@ -337,7 +337,7 @@ func (r *compiledRule) allConds(input json.RawMessage, result string) bool {
 
 const truncSuffix = "…[truncated by policy]"
 
-// Post implements runtime.HookRunner: matching rules rewrite the working
+// Post implements engine.HookRunner: matching rules rewrite the working
 // text in order; `result` conditions see the text before that rule ran.
 func (pr *PolicyRunner) Post(ctx context.Context, toolName string, input json.RawMessage, runID, taskID, workdir, resText string, isErr bool) PostOutcome {
 	var out PostOutcome

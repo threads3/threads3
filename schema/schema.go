@@ -165,7 +165,7 @@ const (
 	EventModelFallback = "model.fallback"
 	// EventModelIO announces a stored raw provider exchange (modelio.Summary).
 	EventModelIO = "model.io"
-	// EventMiddlewareApplied records a middleware decision (runtime.MiddlewareNote).
+	// EventMiddlewareApplied records a middleware decision (engine.MiddlewareNote).
 	EventMiddlewareApplied = "middleware.applied"
 	// EventMiddlewareState persists a middleware state write ({middleware, key, value}).
 	EventMiddlewareState = "middleware.state"
@@ -173,7 +173,7 @@ const (
 	// ({turn, total_ms, slow:[{middleware, hook, ms}]}; only when ≥ 1 ms).
 	EventMiddlewareTiming = "middleware.timing"
 	// EventMiddlewareChain records, once per run, the middleware chain the
-	// run started with (runtime.ChainInfo: entries + digest).
+	// run started with (engine.ChainInfo: entries + digest).
 	EventMiddlewareChain = "middleware.chain"
 	// EventHistoryEdited records a committed middleware HistoryEdit (the
 	// folded seq range, the new context start and the summary message).

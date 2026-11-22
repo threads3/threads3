@@ -13,7 +13,7 @@ func TestRun(t *testing.T) {
 	if err := run(context.Background(), false, &buf); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(buf.String(), "[已核验]") {
+	if !strings.Contains(buf.String(), "[verified]") {
 		t.Fatalf("unexpected output:\n%s", buf.String())
 	}
 }

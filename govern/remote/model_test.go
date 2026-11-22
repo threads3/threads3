@@ -13,6 +13,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/mwtest"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/govern"
 	"github.com/threads3/threads3/govern/remote"
 	"github.com/threads3/threads3/integrations/model/fake"
@@ -20,14 +21,13 @@ import (
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
 )
 
 type harness struct {
-	e      *runtime.Engine
+	e      *engine.Engine
 	models map[string]*fake.Model
 }
 
@@ -58,7 +58,7 @@ func newHarness(t *testing.T, chain []agentkit.Middleware, tools []tool.Tool, st
 	for k, v := range h.models {
 		ms[k] = v
 	}
-	h.e, err = runtime.New(context.Background(), runtime.Config{Store: st, Models: ms, DefaultModel: "fake", Tools: reg,
+	h.e, err = engine.New(context.Background(), engine.Config{Store: st, Models: ms, DefaultModel: "fake", Tools: reg,
 		Workdir: t.TempDir(), AgentMiddleware: chain, Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
 		t.Fatal(err)
@@ -67,12 +67,12 @@ func newHarness(t *testing.T, chain []agentkit.Middleware, tools []tool.Tool, st
 	return h
 }
 
-func (h harness) run(t *testing.T, tools ...string) runtime.RunView {
+func (h harness) run(t *testing.T, tools ...string) engine.RunView {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	ref, err := h.e.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "support", Model: "fake", Tools: tools,
-		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("hello there")})
+	ref, err := h.e.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "support", Model: "fake", Tools: tools,
+		Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: engine.TextInput("hello there")})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,6 +1,6 @@
 # framework acp — agent notes
 
-Moved from `framework/runtime/AGENTS.md` (read `framework/AGENTS.md` first).
+Moved from `framework/engine/AGENTS.md` (read `framework/AGENTS.md` first).
 
 - ACP (design 21 T4, `framework/acp`): `acp.Server{Engine, Definition(cwd)}` serves Agent Client Protocol v1 (JSON-RPC 2.0, newline-delimited) — initialize, session/new (one task per session), session/prompt (Submit + Watch → session/update agent_message_chunk/agent_thought_chunk/tool_call/tool_call_update/plan; stopReason end_turn|cancelled, failures as JSON-RPC errors), session/cancel; engine approvals → session/request_permission (allow once / reject; anything else rejects). CLI `threads3 acp [-w DIR --mode suggest]` on stdio. `acp.Server.Backend` (OpenSession/Watch/Get/Cancel/Decide + `Session.Prompt`) replaces Engine/Definition — the app serves ACP over its HTTP API with it (`app/acpbridge`). serveapp listens before the hook (port 0 works, `Env.Addr` is the real address), writes `<state dir>/server.addr` while serving and calls `Options.Ready(addr, token)`. Test: `acp/acp_test.go`.
 - Sub-agents (`TreeWatcher`): child text → agent_thought_chunk; child tool calls and approvals go through the normal relay with `runID` switched to the child run (`ev.RunID`), so `rawInput`/results come from the child and its approvals become session/request_permission. Test: `TestACPSubagentApproval`.

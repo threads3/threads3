@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
@@ -72,7 +72,7 @@ func (c *clock) add(d time.Duration) {
 }
 
 type env struct {
-	e      *runtime.Engine
+	e      *engine.Engine
 	agents map[string]agent.Definition
 	path   string
 	clk    *clock
@@ -98,7 +98,7 @@ func newEnv(t *testing.T, mode policy.Mode, steps int) *env {
 	reg := tool.NewRegistry()
 	reg.Register(tool.Func(tool.Spec{Name: "danger", Version: "1", Effect: tool.EffectExternalWrite},
 		func(ctx context.Context, c tool.Call) (tool.Result, error) { return tool.TextResult("x", false), nil }))
-	e, err := runtime.New(context.Background(), runtime.Config{Store: st, DefaultModel: "fake",
+	e, err := engine.New(context.Background(), engine.Config{Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fake.New(fake.Config{Steps: fs})}, Tools: reg, Workdir: t.TempDir(),
 		Retry: model.RetryConfig{MaxAttempts: 1, Sleep: func(context.Context, time.Duration) error { return nil }}})
 	if err != nil {
@@ -120,9 +120,9 @@ func (v *env) open(t *testing.T) *Manager {
 	return m
 }
 
-func runs(t *testing.T, e *runtime.Engine) []store.RunRecord {
+func runs(t *testing.T, e *engine.Engine) []store.RunRecord {
 	t.Helper()
-	rs, err := e.ListRuns(runtime.WithScope(context.Background(), "local"), 100)
+	rs, err := e.ListRuns(engine.WithScope(context.Background(), "local"), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestScheduleFiresOncePerSlot(t *testing.T) {
 	// Let the 11:00 run finish (overlap=skip would otherwise skip).
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if _, err := v.e.WaitTerminal(runtime.WithScope(wctx, "local"), m2.List("local")[0].LastRunID); err != nil {
+	if _, err := v.e.WaitTerminal(engine.WithScope(wctx, "local"), m2.List("local")[0].LastRunID); err != nil {
 		t.Fatal(err)
 	}
 	// Down for 5 hours: one catch-up run for the latest slot only.
@@ -203,7 +203,7 @@ func TestScheduleOverlapSkip(t *testing.T) {
 	first := m.List("local")[0].LastRunID
 	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if v2, err := v.e.Wait(runtime.WithScope(wctx, "local"), first); err != nil || v2.Record.Status != store.RunWaiting {
+	if v2, err := v.e.Wait(engine.WithScope(wctx, "local"), first); err != nil || v2.Record.Status != store.RunWaiting {
 		t.Fatalf("first run not waiting: %v %v", v2.Record.Status, err)
 	}
 	v.clk.add(10 * time.Minute)
@@ -236,7 +236,7 @@ func TestWebhook(t *testing.T) {
 	if r1.RunID != r2.RunID || len(runs(t, v.e)) != 1 {
 		t.Fatal("redelivery started a second run")
 	}
-	view, _ := v.e.Get(runtime.WithScope(ctx, "local"), r1.RunID)
+	view, _ := v.e.Get(engine.WithScope(ctx, "local"), r1.RunID)
 	in := view.Messages[0].Message.Content[0].Text
 	if !strings.Contains(in, "untrusted data") || !strings.Contains(in, `"status":"failed"`) || !strings.Contains(in, "Triage the CI failure.") {
 		t.Fatalf("input: %s", in)
@@ -268,7 +268,7 @@ func TestConsolidateSchedule(t *testing.T) {
 	if err != nil || tr.Prompt != "" {
 		t.Fatalf("create: %+v %v", tr, err)
 	}
-	ctx := runtime.WithScope(context.Background(), "local")
+	ctx := engine.WithScope(context.Background(), "local")
 	wait := func(id string) {
 		wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -276,7 +276,7 @@ func TestConsolidateSchedule(t *testing.T) {
 			t.Fatalf("run %s: %v %v", id, v2.Record.Status, err)
 		}
 	}
-	ref, _ := v.e.Submit(ctx, runtime.SubmitRequest{Definition: v.agents["bot"], Input: runtime.TextInput("hello")})
+	ref, _ := v.e.Submit(ctx, engine.SubmitRequest{Definition: v.agents["bot"], Input: engine.TextInput("hello")})
 	wait(ref.RunID)
 	v.clk.add(15 * time.Hour) // next midnight
 	m.Tick(ctx)
@@ -285,7 +285,7 @@ func TestConsolidateSchedule(t *testing.T) {
 		t.Fatalf("no consolidation: %+v", got)
 	}
 	wait(got.LastRunID)
-	if r, _ := v.e.Get(ctx, got.LastRunID); r.Record.TaskID != runtime.ConsolidationTask("bot", "") {
+	if r, _ := v.e.Get(ctx, got.LastRunID); r.Record.TaskID != engine.ConsolidationTask("bot", "") {
 		t.Fatalf("task: %s", r.Record.TaskID)
 	}
 	// nothing new the next day: no run, slot handled

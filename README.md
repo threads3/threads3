@@ -1,17 +1,23 @@
 # threads3 — durable agents in Go
 
+[![Go Reference](https://pkg.go.dev/badge/github.com/threads3/threads3.svg)](https://pkg.go.dev/github.com/threads3/threads3) [![CI](https://github.com/threads3/threads3/actions/workflows/ci.yml/badge.svg)](https://github.com/threads3/threads3/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 threads3 is a Go framework for building AI agents, from a one-call "deep agent" to hand-written state graphs. It covers the same ground as **Deep Agents**, **LangChain** and **LangGraph**, written in idiomatic Go, with durability built in: threads survive crashes, finished work never runs twice, and human approvals are first-class.
 
 ```go
-a, _ := deep.Open("anthropic:claude-sonnet-4-5", deep.WithTools(search))
+a, err := deep.Open("anthropic:claude-sonnet-4-5", deep.WithTools(search))
+if err != nil {
+	log.Fatal(err)
+}
 defer a.Close()
-answer, _ := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
+answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ```
 
 - **Three layers, one engine.** `deep` (batteries included) → `agentkit` (tool-calling agents + middleware) → `kernel` (state graphs). Each layer is built on the one below, so you can drop down whenever you need more control.
 - **Durable by default.** Threads are checkpointed per step (SQLite by default, or PostgreSQL/MySQL). A crash resumes where it stopped. Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice.
 - **Go all the way.** Generics (`Channel[T]`, `StateGraph[S]`, `Output[T]`), `iter.Seq2` streaming, struct tags for state reducers and tool schemas, goroutine pipelines with backpressure, `context` cancellation, and `os.Root`-confined file access.
-- **No SDK lock-in.** Anthropic, Gemini and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, Ollama, …) over `net/http`. API keys are read only from environment variables.
+- **No SDK lock-in.** Anthropic, Gemini and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, Ollama, …) over `net/http`. API keys come from environment variables, or from your code per tenant (`provider.OpenWith`) — never from files.
+- **Fast.** On the same machine and in-memory checkpoints, a parallel fan-out costs 10–18 µs per task (LangGraph 1.0: 185–292 µs) and a long agent thread 76–218 µs per turn (LangGraph: 1.4–8.8 ms); see [`tools/bench`](tools/bench).
 
 > Status: pre-1.0. See [Stability](#stability). Coming from LangGraph / LangChain / Deep Agents, or from threads3 code written before the rewrite: see the [migration guide](docs/migration.md).
 
@@ -63,7 +69,7 @@ if res.Interrupted() { // deploy waits for a human (sub-agents' requests include
 fmt.Println(res.Text(), res.Usage().OutputTokens)
 ```
 
-Passing a middleware whose name matches a built-in replaces that built-in in place, the same rule as in Deep Agents. `deep` re-exports the common `agentkit` event kinds, multimodal input helpers (`deep.PromptWith`, `deep.ImageFile`, `deep.PDFFile`, `deep.ImageURL`), and approval helpers (`deep.EventText`, `deep.EventToolStart`, `deep.EventToolResult`, `deep.ApproveAll`, `deep.Output[T]`) so most applications only need to import `deep`. File backends: `StateBackend` (default, checkpointed with the thread), `FilesystemBackend(dir)` (confined to `dir`), `SharedBackend`, and `CompositeBackend(def, map[prefix]Backend)`.
+Passing a middleware whose name matches a built-in replaces that built-in in place, the same rule as in Deep Agents. A code interpreter (Deep Agents' interpreters: JavaScript in a sandboxed QuickJS runtime that calls the agent's tools and sub-agents from code) is opt-in, so programs that do not use it do not link it: `deep.WithInterpreter(interpreter.New(interpreter.Config{Tools: []string{"*"}}))` with package `deep/interpreter`. `deep` re-exports the common `agentkit` event kinds, multimodal input helpers (`deep.PromptWith`, `deep.ImageFile`, `deep.PDFFile`, `deep.ImageURL`), and approval helpers (`deep.EventText`, `deep.EventToolStart`, `deep.EventToolResult`, `deep.ApproveAll`, `deep.Output[T]`) so most applications only need to import `deep`. File backends: `StateBackend` (default, checkpointed with the thread), `FilesystemBackend(dir)` (confined to `dir`), `LocalShellBackend(dir, spec)` (plus a sandboxed `execute` tool), `StoreBackend(store, namespace)` (outlives the thread), `SandboxBackend(cfg)` (remote sandboxes) and `CompositeBackend(def, map[prefix]Backend)`; your own implements `backend.Backend` and passes `backendtest.Run`.
 
 ### Writing tools
 
@@ -251,9 +257,33 @@ agenttest.AssertToolCalled(t, res, "weather", map[string]any{"city": "Oslo"})
 agenttest.AssertText(t, res, "Oslo")
 ```
 
+Keys, endpoints and the HTTP client can also come from your code — per tenant, from a secrets manager, through a proxy or an instrumented transport — with `provider.OpenWith("openai:gpt-5", provider.Options{APIKey: key, BaseURL: url, HTTPClient: client})`.
+
+## Extending threads3
+
+Every extension point is an interface with a contract suite you can run in your own tests (worked examples: [`cookbook/32-custom-model`](cookbook/32-custom-model), [`cookbook/33-custom-backend`](cookbook/33-custom-backend)):
+
+| Extend | Interface | Contract suite |
+|---|---|---|
+| A model provider | `model.Model` — or `model.FromFunc(info, caps, fn)` for any request → message function, `model.NewStream` for streaming ones | `model/modeltest` (`modeltest.Stream(t, m, req)`) |
+| Where file tools keep files | `backend.Backend` (+ optional `Executor`, `Grepper`) | `backend/backendtest` (`backendtest.Run`) |
+| Checkpoints | `checkpoint.Saver` | `kernel/checkpoint/checkpointtest` |
+| Long-term memory store | `kvstore.Store` | `kernel/kvstore/kvstoretest` |
+| Engine storage | `store.Store` | `store/storetest` |
+| Middleware | `agentkit.Middleware` | `agentkit/mwtest` (same behavior on recovery and resume) |
+| Providers by name | `provider.RegisterWith("name", factory)` | — |
+
+## In production
+
+- **Concurrency.** `kernel.Runnable`, `agentkit.Agent` and `deep.Agent` are safe for concurrent use: build one per configuration and share it. Invocations of different threads run in parallel; one thread runs one invocation at a time, across processes too with a shared PostgreSQL/MySQL store (`WithMultitask` picks wait or reject).
+- **Errors.** Failures carry a `schema.Code`: `errors.Is(err, schema.CodeRateLimited)`, `schema.CodeOf(err)`, `schema.IsRetryable(err)`.
+- **Tracing and metrics.** With the OpenTelemetry SDK in your service, `otelsdk.Middleware(otelsdk.Config{})` (module `github.com/threads3/threads3/integrations/otel/otelsdk`) traces agents through your own TracerProvider — spans nest under the request that invoked the agent — and records the GenAI metrics `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`. Without the SDK, `integrations/otel` exports OTLP itself (`exp.Middleware()`), with `otel.Propagate` / `otel.ContextWithParent` to join the caller's W3C trace and `otel.TraceParent(ctx)` to hand a tool's span to the services it calls. Neither records prompts, replies or tool data.
+- **Storage.** `deep` threads are durable by default in a SQLite file; with PostgreSQL or MySQL (`deep.WithStore`) build with `-tags threads3_nosqlite` to keep SQLite out of the binary.
+- **Platforms.** The library builds and runs on Linux, macOS and Windows. The local exec sandbox (Seatbelt on macOS, bubblewrap on Linux) and background processes are Linux/macOS features: elsewhere a sandboxed command or a background process fails with `capability_missing` — it never runs unsandboxed.
+
 ## Beyond the library
 
-The same module also ships an engine runtime and server for production deployments: multi-tenant scopes, approvals with expiry, sandboxed exec (Seatbelt/bwrap), remote execution (sandboxes on E2B, Docker/Podman, Daytona, Runloop and Modal — `integrations/sandbox` — and devices), MCP, A2A, ACP, triggers, OpenTelemetry, and PostgreSQL multi-instance. See [`docs/reference.zh-CN.md`](docs/reference.zh-CN.md) (Chinese reference) and the runnable [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, …).
+The same module also ships an engine runtime and server for production deployments: multi-tenant scopes, approvals with expiry, sandboxed exec (Seatbelt/bwrap), remote execution (sandboxes on E2B, Docker/Podman, Daytona, Runloop and Modal — `integrations/sandbox` — and devices), MCP, A2A, ACP, triggers, OpenTelemetry, and PostgreSQL multi-instance. See the [engine reference](docs/reference.md) ([中文](docs/reference.zh-CN.md)) and the runnable [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, …).
 
 To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without the engine, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`).
 
@@ -265,9 +295,9 @@ To put a deep agent you built in Go behind the full engine server, register it b
 |---|---|
 | `kernel`, `kernel/checkpoint/...` | Beta: API settling, semantics covered by contract tests |
 | `agentkit`, `deep` | Beta: may gain options; breaking changes are noted in release notes |
-| `kernel/inspect`, `rag`, `integrations/embedding/...` | New: API may still change |
+| `kernel/inspect`, `rag`, `integrations/embedding/...`, `deep/interpreter` | New: API may still change |
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
-| `runtime`, `server`, `govern`, `middleware`, `store` | Engine/host APIs used by the threads3 platform and app; changes follow their needs |
+| `engine`, `server`, `govern`, `middleware`, `store` | Engine/host APIs used by the threads3 platform and app; changes follow their needs |
 
 Run `go test ./...` from this directory; storage backends also have `scripts/pgtest.sh` and `scripts/mysqltest.sh`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks every change passes, [SECURITY.md](SECURITY.md) for security reporting and invariants, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 

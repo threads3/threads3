@@ -17,11 +17,11 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 )
 
 const verdictSchema = `{
@@ -82,7 +82,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 			fake.Reply("report v2: threads3 is a durable Go agent framework "+
 				"with SQLite/Postgres stores, approvals and crash recovery"),
 			fake.Reply(`{"pass":true,"notes":"complete"}`)),
-		Engine: runtime.Config{Graphs: map[string]graph.Graph{"hybrid": buildGraph()}, Funcs: map[string]graph.Func{"normalize": normalize}},
+		Engine: engine.Config{Graphs: map[string]graph.Graph{"hybrid": buildGraph()}, Funcs: map[string]graph.Func{"normalize": normalize}},
 	})
 	if err != nil {
 		return err

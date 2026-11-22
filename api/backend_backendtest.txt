@@ -1,0 +1,2 @@
+func Paths([]backend.FileInfo) []string
+func Run(*testing.T, func(*testing.T) backend.Backend)

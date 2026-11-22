@@ -20,6 +20,10 @@ import (
 // json.RawMessage and any carry no type constraint. The top-level object
 // sets additionalProperties:false; decode uses DisallowUnknownFields, so a
 // bad call becomes an IsError result "invalid arguments: …".
+//
+// Like regexp.MustCompile, Typed panics when In cannot be described (not a
+// struct, a recursive type, a map with non-string keys, a func or channel
+// field): a programming error found when the tool is built, not per call.
 func Typed[In any](spec Spec, fn func(ctx context.Context, c Call, in In) (Result, error)) Tool {
 	var zero In
 	t := reflect.TypeOf(zero)

@@ -1,13 +1,13 @@
 # 08 — Approval
 
-`suggest` 模式下写文件工具需要审批 —— run 会进入 `waiting(approval)`，
-`Client.Wait` 返回后由用户通过 `Decide` 决定。
+In `suggest` mode a file-writing tool needs approval: the run goes to `waiting(approval)`,
+`Client.Wait` returns, and the user decides with `Decide`.
 
 ```sh
-go run .            # fake model 提议 write_note → 等待审批 → 按 y/n
-go run . -live      # 真实 provider
+go run .            # the fake model proposes write_note → approval → answer y/n
+go run . -live      # a real provider
 ```
 
-要点：`Wait` 在 run 进入 waiting 时即返回（不必等结束）；
-`Decide{Approve}` 是 CAS —— 并发决定者只有一个成功，其余收到 `state_conflict`；
-deny → model 收到 "denied by user" 的 tool_result。
+Notes: `Wait` returns as soon as the run is waiting (not only at the end);
+`Decide{Approve}` is a compare-and-swap — of concurrent deciders one wins, the others get `state_conflict`;
+deny → the model gets a "denied by user" tool_result.

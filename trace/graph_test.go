@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/hooks"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/trace"
@@ -34,7 +34,7 @@ func TestFlowGraphFromRun(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: &schema.Message{ID: "m1", Role: schema.RoleAssistant,
 		StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}}}})
-	e, err := runtime.New(ctx, runtime.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
+	e, err := engine.New(ctx, engine.Config{Store: st, Models: map[string]model.Model{"fake": fm}, DefaultModel: "fake",
 		Workdir: t.TempDir(), AgentMiddleware: []agentkit.Middleware{(&remote.Middleware{Spec: remote.Spec{ID: "inert"}}).Agentkit()},
 		Retry: model.RetryConfig{MaxAttempts: 1}})
 	if err != nil {
@@ -58,7 +58,7 @@ func TestFlowGraphFromRun(t *testing.T) {
 		Sandbox:    sandbox.ModeReadOnly,
 		Extensions: map[string]json.RawMessage{hooks.DefinitionExtension: guard},
 	}
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: def, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: def, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestFlowGraphFromRun(t *testing.T) {
 	if g.Digest == "" {
 		t.Error("chain digest missing")
 	}
-	if !slices.ContainsFunc(g.Chain, func(c runtime.ChainEntry) bool { return c.Name == "inert" }) {
+	if !slices.ContainsFunc(g.Chain, func(c engine.ChainEntry) bool { return c.Name == "inert" }) {
 		t.Errorf("chain %v lacks the inert middleware", g.Chain)
 	}
 	if len(g.Warnings) == 0 {

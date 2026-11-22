@@ -60,7 +60,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		Workspace: ws,
 		Model: demo.Model(live,
 			fake.Step{Message: demo.Call("e1", tools[0].Spec().Name, `{"text":"hello mcp"}`)},
-			fake.Step{Message: demo.Text("MCP 回显完成")}),
+			fake.Step{Message: demo.Text("MCP echo done.")}),
 		Tools: tools, Coding: true})
 	if err != nil {
 		return err

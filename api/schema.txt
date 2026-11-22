@@ -1,0 +1,148 @@
+const BlockAudio BlockType
+const BlockDocument BlockType
+const BlockImage BlockType
+const BlockRedactedThinking BlockType
+const BlockText BlockType
+const BlockThinking BlockType
+const BlockToolResult BlockType
+const BlockToolUse BlockType
+const BlockVideo BlockType
+const CodeApprovalRequired Code
+const CodeBudgetExhausted Code
+const CodeCancelled Code
+const CodeCapabilityMissing Code
+const CodeContextOverflow Code
+const CodeEffectUnknown Code
+const CodeInternal Code
+const CodeInvalidInput Code
+const CodeInvalidOutput Code
+const CodeModelRefused Code
+const CodeNotFound Code
+const CodeOutputInvalid Code
+const CodePolicyDenied Code
+const CodeProviderUnavailable Code
+const CodeRateLimited Code
+const CodeStateConflict Code
+const CodeTaskBusy Code
+const CodeTransactionConflict Code
+const CodeUnauthorized Code
+const CodeVersionIncompatible Code
+const EventApprovalRequested
+const EventApprovalResolved
+const EventBudgetUpdated
+const EventChildCompleted
+const EventChildStarted
+const EventContextCompacted
+const EventContextCompacting
+const EventCustom
+const EventGraphInterrupted
+const EventGraphNodeCompleted
+const EventGraphNodeStarted
+const EventHistoryEdited
+const EventHookError
+const EventHookRan
+const EventInputAccepted
+const EventInputApplied
+const EventMemoryWritten
+const EventMessageCompleted
+const EventMessageDelta
+const EventMiddlewareApplied
+const EventMiddlewareChain
+const EventMiddlewareState
+const EventMiddlewareTiming
+const EventModelFallback
+const EventModelIO
+const EventOutputNudged
+const EventPlanUpdated
+const EventProcessKilled
+const EventRunCreated
+const EventRunFinished
+const EventRunStateChanged
+const EventSchemaVersion
+const EventSkillLoaded
+const EventToolCompleted
+const EventToolOutput
+const EventToolProposed
+const EventToolReconciled
+const EventToolStarted
+const EventToolUnknown
+const RoleAssistant Role
+const RoleUser Role
+const SourceHandoff
+const SourceInstructions
+const SourceKnowledge
+const SourceMemory
+const StopEndTurn
+const StopMaxTokens
+const StopRefusal
+const StopSequence
+const StopToolUse
+field Block.Content []Block
+field Block.Data []byte
+field Block.Input json.RawMessage
+field Block.IsError bool
+field Block.MediaType string
+field Block.Name string
+field Block.ProviderMeta map[string]json.RawMessage
+field Block.Redacted string
+field Block.Ref string
+field Block.Signature string
+field Block.Source string
+field Block.Text string
+field Block.Thinking string
+field Block.ToolCallID string
+field Block.ToolName string
+field Block.Type BlockType
+field Block.URL string
+field Error.Cause error
+field Error.Code Code
+field Error.Details map[string]any
+field Error.EffectKnown bool
+field Error.Message string
+field Error.Retryable bool
+field Event.CausationID string
+field Event.Data json.RawMessage
+field Event.ID string
+field Event.OccurredAt time.Time
+field Event.Path []string
+field Event.Provisional bool
+field Event.RunID string
+field Event.SchemaVersion string
+field Event.Scope string
+field Event.Seq int64
+field Event.TaskID string
+field Event.Type string
+field Message.Content []Block
+field Message.CreatedAt time.Time
+field Message.ID string
+field Message.Model string
+field Message.Role Role
+field Message.StopReason string
+field Message.Usage *Usage
+field Usage.CacheReadTokens int64
+field Usage.CacheWriteTokens int64
+field Usage.InputTokens int64
+field Usage.Known bool
+field Usage.OutputTokens int64
+field Usage.ReasoningTokens int64
+func CodeOf(error) Code
+func Errorf(Code, string, ...any) *Error
+func IsRetryable(error) bool
+func Text([]Block) string
+func Wrap(error, Code, string, ...any) *Error
+method (*Error) Error() string
+method (*Error) Is(error) bool
+method (*Error) Unwrap() error
+method (*Usage) Add(*Usage)
+method (Block) IsInjectedContext() bool
+method (Block) IsMedia() bool
+method (Block) Omitted() string
+method (Code) Error() string
+type Block struct
+type BlockType string
+type Code string
+type Error struct
+type Event struct
+type Message struct
+type Role string
+type Usage struct

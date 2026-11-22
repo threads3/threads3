@@ -14,10 +14,10 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/internal/sse"
 	"github.com/threads3/threads3/memory"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
@@ -102,7 +102,7 @@ func decodeError(resp *http.Response) error {
 
 // Submit creates a run; req.Definition.Name selects the named agent on
 // the server and RequestID maps to the Idempotency-Key header.
-func (c *Client) Submit(ctx context.Context, req runtime.SubmitRequest) (runtime.RunRef, error) {
+func (c *Client) Submit(ctx context.Context, req engine.SubmitRequest) (engine.RunRef, error) {
 	body := map[string]any{
 		"agent": req.Definition.Name,
 		"input": req.Input,
@@ -115,14 +115,14 @@ func (c *Client) Submit(ctx context.Context, req runtime.SubmitRequest) (runtime
 	}
 	httpReq, err := c.request(ctx, http.MethodPost, "/v1/runs", body)
 	if err != nil {
-		return runtime.RunRef{}, err
+		return engine.RunRef{}, err
 	}
 	if req.RequestID != "" {
 		httpReq.Header.Set("Idempotency-Key", req.RequestID)
 	}
-	var ref runtime.RunRef
+	var ref engine.RunRef
 	if err := c.roundTrip(httpReq, &ref); err != nil {
-		return runtime.RunRef{}, err
+		return engine.RunRef{}, err
 	}
 	return ref, nil
 }
@@ -163,17 +163,17 @@ func (c *Client) roundTrip(req *http.Request, out any) error {
 }
 
 // Get returns the run snapshot.
-func (c *Client) Get(ctx context.Context, runID string) (runtime.RunView, error) {
-	var v runtime.RunView
+func (c *Client) Get(ctx context.Context, runID string) (engine.RunView, error) {
+	var v engine.RunView
 	err := c.do(ctx, http.MethodGet, "/v1/runs/"+runID, nil, &v)
 	return v, err
 }
 
 // History lists the run's fork points (user messages, tool results,
 // committed root graph steps).
-func (c *Client) History(ctx context.Context, runID string) ([]runtime.HistoryPoint, error) {
+func (c *Client) History(ctx context.Context, runID string) ([]engine.HistoryPoint, error) {
 	var out struct {
-		Points []runtime.HistoryPoint `json:"points"`
+		Points []engine.HistoryPoint `json:"points"`
 	}
 	err := c.do(ctx, http.MethodGet, "/v1/runs/"+runID+"/history", nil, &out)
 	return out.Points, err
@@ -200,7 +200,7 @@ func (c *Client) ReadEvents(ctx context.Context, runID string, afterSeq int64, l
 }
 
 // Steer injects input into an active run; returns the input id used.
-func (c *Client) Steer(ctx context.Context, in runtime.SteerInput) error {
+func (c *Client) Steer(ctx context.Context, in engine.SteerInput) error {
 	if in.InputID == "" {
 		in.InputID = id.New("in")
 	}
@@ -210,7 +210,7 @@ func (c *Client) Steer(ctx context.Context, in runtime.SteerInput) error {
 }
 
 // Enqueue queues follow-up input on a task.
-func (c *Client) Enqueue(ctx context.Context, in runtime.EnqueueInput) (runtime.RunRef, error) {
+func (c *Client) Enqueue(ctx context.Context, in engine.EnqueueInput) (engine.RunRef, error) {
 	if in.InputID == "" {
 		in.InputID = id.New("in")
 	}
@@ -220,16 +220,16 @@ func (c *Client) Enqueue(ctx context.Context, in runtime.EnqueueInput) (runtime.
 	err := c.do(ctx, http.MethodPost,
 		"/v1/tasks/"+in.TaskID+"/inputs",
 		map[string]any{"input_id": in.InputID, "input": in.Content}, &out)
-	return runtime.RunRef{TaskID: in.TaskID, RunID: out.RunID}, err
+	return engine.RunRef{TaskID: in.TaskID, RunID: out.RunID}, err
 }
 
 // ContinueTask re-activates a held task.
-func (c *Client) ContinueTask(ctx context.Context, taskID string) (runtime.RunRef, error) {
+func (c *Client) ContinueTask(ctx context.Context, taskID string) (engine.RunRef, error) {
 	var out struct {
 		RunID string `json:"run_id"`
 	}
 	err := c.do(ctx, http.MethodPost, "/v1/tasks/"+taskID+"/continue", nil, &out)
-	return runtime.RunRef{TaskID: taskID, RunID: out.RunID}, err
+	return engine.RunRef{TaskID: taskID, RunID: out.RunID}, err
 }
 
 // Cancel requests run cancellation.
@@ -245,7 +245,7 @@ func (c *Client) Cancel(ctx context.Context, runID string) error {
 }
 
 // Decide resolves a pending approval.
-func (c *Client) Decide(ctx context.Context, d runtime.Decision) error {
+func (c *Client) Decide(ctx context.Context, d engine.Decision) error {
 	body := map[string]any{
 		"approve":            d.Approve,
 		"expected_version":   d.ExpectedVersion,
@@ -266,7 +266,7 @@ func (c *Client) Decide(ctx context.Context, d runtime.Decision) error {
 // ResolveOperation resolves an unknown-effect call and returns the
 // reconciliation audit record applied (or the original on a
 // request_id dedup hit).
-func (c *Client) ResolveOperation(ctx context.Context, r runtime.Resolution) (store.ReconciliationRecord, error) {
+func (c *Client) ResolveOperation(ctx context.Context, r engine.Resolution) (store.ReconciliationRecord, error) {
 	var rec store.ReconciliationRecord
 	err := c.do(ctx, http.MethodPost,
 		"/v1/tool-calls/"+r.CallID+"/resolutions",
@@ -412,9 +412,9 @@ func (c *Client) Memories(ctx context.Context, kind string) ([]memory.Entry, err
 // ConsolidateMemory starts memory consolidation for agent ("" = the
 // latest run's): one run per user with new sessions, none when nothing
 // new finished.
-func (c *Client) ConsolidateMemory(ctx context.Context, agentName string) ([]runtime.RunRef, error) {
+func (c *Client) ConsolidateMemory(ctx context.Context, agentName string) ([]engine.RunRef, error) {
 	var out struct {
-		Runs []runtime.RunRef `json:"runs"`
+		Runs []engine.RunRef `json:"runs"`
 	}
 	err := c.do(ctx, http.MethodPost, "/v1/memories/consolidate", map[string]string{"agent": agentName}, &out)
 	return out.Runs, err

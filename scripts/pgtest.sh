@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # pgtest.sh — spin up a throwaway PostgreSQL cluster in a temp dir, run the
-# Postgres store adapter tests and the runtime suite against it, then stop
+# Postgres store adapter tests and the engine suite against it, then stop
 # and delete the cluster. The server listens on a Unix socket inside the
 # temp dir only — no TCP port is needed or claimed.
 set -euo pipefail
@@ -8,7 +8,7 @@ set -euo pipefail
 # A server given by the caller (CI service container): test against it.
 if [ -n "${THREADS3_PG_DSN:-}" ]; then
     cd "$(dirname "$0")/.."
-    exec go test -race -count=1 ./integrations/store/postgres/ ./runtime/ "$@"
+    exec go test -race -count=1 ./integrations/store/postgres/ ./engine/ "$@"
 fi
 
 PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"
@@ -40,4 +40,4 @@ trap cleanup EXIT
     -o "-p $PORT -k $PGDATA -c listen_addresses=''" start >/dev/null
 
 cd "$(dirname "$0")/.."
-go test -race -count=1 ./integrations/store/postgres/ ./runtime/ "$@"
+go test -race -count=1 ./integrations/store/postgres/ ./engine/ "$@"

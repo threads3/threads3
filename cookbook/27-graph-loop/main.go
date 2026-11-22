@@ -17,10 +17,10 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/cookbook/internal/demo"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/local"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/store"
 )
 
@@ -68,7 +68,7 @@ func run(ctx context.Context, in io.Reader, out io.Writer, delayA, delayB time.D
 
 	cli, err := local.Open(ctx, local.Config{
 		Workspace: ws, NoMCP: true, NoHooks: true,
-		Model: demo.Model(false), Engine: runtime.Config{Graphs: buildGraphs(), Funcs: map[string]graph.Func{
+		Model: demo.Model(false), Engine: engine.Config{Graphs: buildGraphs(), Funcs: map[string]graph.Func{
 			"scan-a": findingsFunc("A", delayA),
 			"scan-b": findingsFunc("B", delayB),
 		}},

@@ -15,12 +15,12 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/remote"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/server"
 	"github.com/threads3/threads3/store"
@@ -33,7 +33,7 @@ type fixture struct {
 	t   *testing.T
 	hub *remote.Hub
 	ts  *httptest.Server
-	e   *runtime.Engine
+	e   *engine.Engine
 	sws string // server workspace
 }
 
@@ -55,7 +55,7 @@ func newFixture(t *testing.T, steps []fake.Step) *fixture {
 		toolReg.Register(tl)
 	}
 	sws := t.TempDir()
-	e, err := runtime.New(context.Background(), runtime.Config{
+	e, err := engine.New(context.Background(), engine.Config{
 		Store: st, DefaultModel: "fake",
 		Models: map[string]model.Model{"fake": fake.New(fake.Config{Steps: steps})},
 		Tools:  toolReg, Workdir: sws, Remote: hub,
@@ -145,7 +145,7 @@ func textMsg(s string) *schema.Message {
 		Content: []schema.Block{{Type: schema.BlockText, Text: s}}}
 }
 
-func waitRun(t *testing.T, e *runtime.Engine, runID string) runtime.RunView {
+func waitRun(t *testing.T, e *engine.Engine, runID string) engine.RunView {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

@@ -29,6 +29,14 @@ const (
 	EffectExternalWrite  Effect = "external_write"
 )
 
+// ClassOutsideSandbox is the policy class of an exec call that asks to run
+// without the exec sandbox (network access, writes outside the workspace).
+// Policy rules unlock it only as "<tool>:outside_sandbox" (suggest and
+// auto-edit ask, full-auto denies); the engine drops the sandbox for a call
+// only when its Spec.Classify returns this class, i.e. after the policy (or
+// the person asked) allowed exactly that.
+const ClassOutsideSandbox = "outside_sandbox"
+
 // Spec describes a tool to the runtime and the model.
 type Spec struct {
 	Name        string `json:"name"`

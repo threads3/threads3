@@ -1,0 +1,7 @@
+field Config.MaxCalls int
+field Config.MaxWall time.Duration
+field Config.MemoryMB int
+field Config.Timeout time.Duration
+field Config.Tools []string
+func New(Config) deep.Interpreter
+type Config struct

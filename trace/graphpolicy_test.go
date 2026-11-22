@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/runtime"
 	"github.com/threads3/threads3/tool"
 	"github.com/threads3/threads3/trace"
 )
@@ -40,13 +40,13 @@ func TestGraphRetriesOnSpan(t *testing.T) {
 	node := g.Nodes["n"]
 	node.Retry = &graph.RetryPolicy{MaxAttempts: 2, BackoffMS: 1}
 	g.Nodes["n"] = node
-	e, err := runtime.New(ctx, runtime.Config{Store: st, Models: map[string]model.Model{"fake": fake.New(fake.Config{})}, DefaultModel: "fake",
+	e, err := engine.New(ctx, engine.Config{Store: st, Models: map[string]model.Model{"fake": fake.New(fake.Config{})}, DefaultModel: "fake",
 		Tools: tool.NewRegistry(), Workdir: t.TempDir(), Graphs: map[string]graph.Graph{"g": g}, Funcs: map[string]graph.Func{"flaky": flaky}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { e.Close() })
-	ref, err := e.Submit(ctx, runtime.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Graph: "g", Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: runtime.TextInput("go")})
+	ref, err := e.Submit(ctx, engine.SubmitRequest{Definition: agent.Definition{Name: "a", Model: "fake", Graph: "g", Policy: policy.Config{Mode: policy.ModeFullAuto}}, Input: engine.TextInput("go")})
 	if err != nil {
 		t.Fatal(err)
 	}

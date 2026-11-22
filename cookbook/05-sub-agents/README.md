@@ -1,5 +1,5 @@
-# 05-sub-agents — 子代理
+# 05-sub-agents — sub-agents
 
-父 Agent 通过 `task` 工具把工作委派给命名子代理（`Definition.SubAgents` 白名单 + `Config.SubAgents` 定义表），子代理是独立的持久 run，输出打印父子 run 树。
+The parent agent delegates work to a named sub-agent with the `task` tool (`Definition.SubAgents` allowlist + the `Config.SubAgents` definitions); each sub-agent is a durable run of its own, and the output prints the parent/child run tree.
 
-运行：`go run ./cookbook/05-sub-agents`（`-live` 用真实供应商）。
+Run: `go run ./cookbook/05-sub-agents` (`-live` uses a real provider).

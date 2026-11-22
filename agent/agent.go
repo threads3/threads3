@@ -56,7 +56,7 @@ type Definition struct {
 	Policy policy.Config `json:"policy"`
 	Budget Budget        `json:"budget,omitempty"`
 	// Compaction tunes when the engine compacts this agent's context
-	// (nil = the engine's runtime.Config.CompactAt). It cannot turn
+	// (nil = the engine's engine.Config.CompactAt). It cannot turn
 	// compaction off: a context over the window would fail the run.
 	Compaction *Compaction `json:"compaction,omitempty"`
 	// Sandbox confines exec-class tools; ModeNone means trusted-local.
@@ -77,7 +77,7 @@ type Definition struct {
 	// driven by the graph executor instead of the agent turn loop.
 	Graph string `json:"graph,omitempty"`
 	// Environment names a remote device environment; its remote-capable
-	// tools execute there (runtime.Config.Remote) instead of locally.
+	// tools execute there (engine.Config.Remote) instead of locally.
 	Environment string `json:"environment,omitempty"`
 	// SubAgents are the sub-agents the `task` tool may spawn: a bare Name
 	// resolves a registered collaborator (which keeps its own tool set),
@@ -110,7 +110,7 @@ type Definition struct {
 	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
 	// Workdir is the absolute directory this run's tools and sandbox work in;
 	// "" selects the engine workdir. It must lie strictly inside one of
-	// runtime.Config.WorkdirRoots. Sub-agents always inherit the parent's.
+	// engine.Config.WorkdirRoots. Sub-agents always inherit the parent's.
 	Workdir string `json:"workdir,omitempty"`
 	// Output declares a structured final answer: the engine offers a
 	// synthetic final-answer tool whose input schema is Output.Schema; a
