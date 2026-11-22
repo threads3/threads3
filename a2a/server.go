@@ -19,6 +19,7 @@ import (
 	"github.com/threads3/threads3/engine"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/version"
 )
 
 // Config configures the A2A server.
@@ -133,7 +134,7 @@ func rendererOffers(m Message) bool {
 // New returns a Server.
 func New(cfg Config) *Server {
 	if cfg.Version == "" {
-		cfg.Version = "0.1.0"
+		cfg.Version = version.Version
 	}
 	if cfg.Name == "" {
 		cfg.Name = "threads3 agent"

@@ -19,14 +19,14 @@ python3 -m venv /tmp/lgvenv && /tmp/lgvenv/bin/pip install langgraph==1.0.2 lang
 
 Numbers depend on the machine; compare both sides on the same one.
 
-Apple M3, 2026-11-15 (LangGraph 1.0.2 vs this tree):
+Apple M3, 2026-11-22 (LangGraph 1.0.2 on Python 3.14 vs this tree; Go: `-benchtime 2-3s -count 3`, median of three):
 
 | | LangGraph | threads3 |
 |---|---|---|
-| fan-out, µs per task (10 / 50 / 200 tasks) | 292 / 185 / 241 | 10 / 10 / 18 |
-| long thread, µs per turn (50 / 200 / 800 turns) | 1390 / 2553 / 8840 | 76 / 93 / 218 |
+| fan-out, µs per task (10 / 50 / 200 tasks) | 191 / 119 / 148 | 6 / 6 / 12 |
+| long thread, µs per turn (50 / 200 / 800 turns) | 886 / 1577 / 4546 | 46 / 70 / 96 |
 
-On the same machine, durable threads (saver=sqlite, WAL, every outcome
-fsync'd): fan-out ~0.12–0.15 ms per task; long thread ~0.31 ms per turn —
-roughly 10–15× the in-memory cost, i.e. durability adds ~0.1–0.3 ms per
-recorded step.
+Durable threads (saver=sqlite, WAL, every outcome fsync'd): fan-out ~0.10–0.12 ms
+per task; long thread ~0.39–0.47 ms per turn — durability adds
+~0.1–0.4 ms per recorded step. Allocation per long thread is linear in its
+turns (segmented checkpoints: 800 turns ≈ 24 MB).
