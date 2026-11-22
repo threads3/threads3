@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/modal-labs/modal-client/go v0.11.1
-	github.com/threads3/threads3 v0.1.0
+	github.com/threads3/threads3 v0.2.0
 )
 
 require (
