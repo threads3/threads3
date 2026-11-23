@@ -196,11 +196,7 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request, thread string, in 
 	if !wantsStream(r) {
 		res, err := h.a.Invoke(r.Context(), thread, in, opts...)
 		if err != nil {
-			status := http.StatusInternalServerError
-			if errors.Is(err, kernel.ErrThreadBusy) {
-				status = http.StatusConflict
-			}
-			writeErr(w, status, err.Error())
+			writeErr(w, statusOf(err), err.Error())
 			return
 		}
 		resp := ChatResponse{
@@ -223,6 +219,8 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request, thread string, in 
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	writeSSE(w, fl, "started", map[string]string{"thread_id": thread})
 
@@ -278,8 +276,37 @@ func writeSSE(w http.ResponseWriter, fl http.Flusher, event string, payload any)
 	fl.Flush()
 }
 
+func statusOf(err error) int {
+	if errors.Is(err, kernel.ErrThreadBusy) || errors.Is(err, kernel.ErrLeaseLost) {
+		return http.StatusConflict
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
+	switch schema.CodeOf(err) {
+	case schema.CodeInvalidInput:
+		return http.StatusBadRequest
+	case schema.CodeUnauthorized:
+		return http.StatusUnauthorized
+	case schema.CodePolicyDenied:
+		return http.StatusForbidden
+	case schema.CodeNotFound:
+		return http.StatusNotFound
+	case schema.CodeStateConflict, schema.CodeTaskBusy, schema.CodeTransactionConflict:
+		return http.StatusConflict
+	case schema.CodeRateLimited:
+		return http.StatusTooManyRequests
+	case schema.CodeCapabilityMissing:
+		return http.StatusNotImplemented
+	case schema.CodeProviderUnavailable:
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusInternalServerError
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }

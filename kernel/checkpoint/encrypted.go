@@ -12,8 +12,13 @@ import (
 	"strings"
 )
 
-// encPrefix marks an encrypted value (a JSON string "enc:v1:<base64>").
-const encPrefix = "enc:v1:"
+// encPrefix marks an encrypted value:
+//   - "enc:v2:<base64>" binds storage context (thread, checkpoint, field/key) as AES-GCM AAD.
+//   - "enc:v1:<base64>" is accepted on read for backwards compatibility (empty AAD).
+const (
+	encPrefixV1 = "enc:v1:"
+	encPrefix   = "enc:v2:"
+)
 
 // Encrypted wraps s so that every channel value, task write and record a
 // thread persists is sealed with AES-256-GCM under key (32 bytes) —
@@ -105,7 +110,11 @@ type encSaver struct {
 	aead cipher.AEAD
 }
 
-func (e *encSaver) seal(v json.RawMessage) (json.RawMessage, error) {
+func aadBytes(parts ...string) []byte {
+	return []byte("v2\x00" + strings.Join(parts, "\x00"))
+}
+
+func (e *encSaver) seal(v json.RawMessage, aad []byte) (json.RawMessage, error) {
 	if v == nil {
 		return nil, nil
 	}
@@ -113,37 +122,49 @@ func (e *encSaver) seal(v json.RawMessage) (json.RawMessage, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	out := e.aead.Seal(nonce, nonce, v, nil)
+	out := e.aead.Seal(nonce, nonce, v, aad)
 	return json.Marshal(encPrefix + base64.StdEncoding.EncodeToString(out))
 }
 
-func (e *encSaver) open(v json.RawMessage) (json.RawMessage, error) {
+func (e *encSaver) open(v json.RawMessage, aad []byte) (json.RawMessage, error) {
 	var s string
 	if len(v) == 0 {
 		return v, nil
 	}
-	if v[0] != '"' || json.Unmarshal(v, &s) != nil || !strings.HasPrefix(s, encPrefix) {
+	if v[0] != '"' || json.Unmarshal(v, &s) != nil {
 		return nil, errors.New("checkpoint: value is not encrypted")
 	}
-	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, encPrefix))
+	var b64 string
+	var openAAD []byte
+	switch {
+	case strings.HasPrefix(s, encPrefix):
+		b64 = strings.TrimPrefix(s, encPrefix)
+		openAAD = aad
+	case strings.HasPrefix(s, encPrefixV1):
+		b64 = strings.TrimPrefix(s, encPrefixV1)
+		openAAD = nil
+	default:
+		return nil, errors.New("checkpoint: value is not encrypted")
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
 	n := e.aead.NonceSize()
 	if err != nil || len(raw) < n {
 		return nil, errors.New("checkpoint: corrupt encrypted value")
 	}
-	plain, err := e.aead.Open(nil, raw[:n], raw[n:], nil)
+	plain, err := e.aead.Open(nil, raw[:n], raw[n:], openAAD)
 	if err != nil {
-		return nil, errors.New("checkpoint: cannot decrypt (wrong key?)")
+		return nil, errors.New("checkpoint: cannot decrypt (wrong key or mismatched context)")
 	}
 	return plain, nil
 }
 
-func (e *encSaver) mapValues(m map[string]json.RawMessage, f func(json.RawMessage) (json.RawMessage, error)) (map[string]json.RawMessage, error) {
+func (e *encSaver) mapValues(m map[string]json.RawMessage, kind, threadID, cpID string, f func(json.RawMessage, []byte) (json.RawMessage, error)) (map[string]json.RawMessage, error) {
 	if m == nil {
 		return nil, nil
 	}
 	out := make(map[string]json.RawMessage, len(m))
 	for k, v := range m {
-		x, err := f(v)
+		x, err := f(v, aadBytes(kind, threadID, cpID, k))
 		if err != nil {
 			return nil, err
 		}
@@ -152,19 +173,19 @@ func (e *encSaver) mapValues(m map[string]json.RawMessage, f func(json.RawMessag
 	return out, nil
 }
 
-func (e *encSaver) checkpoint(cp Checkpoint, f func(json.RawMessage) (json.RawMessage, error)) (Checkpoint, error) {
+func (e *encSaver) checkpoint(cp Checkpoint, f func(json.RawMessage, []byte) (json.RawMessage, error)) (Checkpoint, error) {
 	var err error
-	if cp.Values, err = e.mapValues(cp.Values, f); err != nil {
+	if cp.Values, err = e.mapValues(cp.Values, "cp-val", cp.ThreadID, cp.ID, f); err != nil {
 		return cp, err
 	}
-	if cp.Appended, err = e.mapValues(cp.Appended, f); err != nil {
+	if cp.Appended, err = e.mapValues(cp.Appended, "cp-app", cp.ThreadID, cp.ID, f); err != nil {
 		return cp, err
 	}
 	next := make([]Task, len(cp.Next))
 	for i, t := range cp.Next {
 		ws := make([]Write, len(t.Writes))
 		for j, w := range t.Writes {
-			if w.Value, err = f(w.Value); err != nil {
+			if w.Value, err = f(w.Value, aadBytes("cp-task", cp.ThreadID, cp.ID, t.ID, w.Channel)); err != nil {
 				return cp, err
 			}
 			ws[j] = w
@@ -176,6 +197,10 @@ func (e *encSaver) checkpoint(cp Checkpoint, f func(json.RawMessage) (json.RawMe
 		cp.Next = next
 	}
 	return cp, nil
+}
+
+func recordAAD(threadID, checkpointID string, r Record) []byte {
+	return aadBytes("rec", threadID, checkpointID, r.TaskID, r.Kind)
 }
 
 func (e *encSaver) Put(ctx context.Context, cp Checkpoint) error {
@@ -210,7 +235,7 @@ func (e *encSaver) List(ctx context.Context, threadID string, limit int) ([]Chec
 
 func (e *encSaver) PutRecord(ctx context.Context, threadID, checkpointID string, r Record) error {
 	var err error
-	if r.Data, err = e.seal(r.Data); err != nil {
+	if r.Data, err = e.seal(r.Data, recordAAD(threadID, checkpointID, r)); err != nil {
 		return err
 	}
 	return e.s.PutRecord(ctx, threadID, checkpointID, r)
@@ -222,7 +247,7 @@ func (e *encSaver) Records(ctx context.Context, threadID, checkpointID string) (
 		return nil, err
 	}
 	for i := range recs {
-		if recs[i].Data, err = e.open(recs[i].Data); err != nil {
+		if recs[i].Data, err = e.open(recs[i].Data, recordAAD(threadID, checkpointID, recs[i])); err != nil {
 			return nil, err
 		}
 	}
@@ -235,9 +260,9 @@ func (e *encSaver) ThreadRecords(ctx context.Context, threadID string) (map[stri
 	if err != nil {
 		return nil, err
 	}
-	for _, recs := range all {
+	for cpID, recs := range all {
 		for i := range recs {
-			if recs[i].Data, err = e.open(recs[i].Data); err != nil {
+			if recs[i].Data, err = e.open(recs[i].Data, recordAAD(threadID, cpID, recs[i])); err != nil {
 				return nil, err
 			}
 		}
@@ -256,7 +281,7 @@ type encCommitter struct {
 
 func (x encCommitter) PutRecordWith(ctx context.Context, threadID, checkpointID string, r Record, hooks []any) error {
 	var err error
-	if r.Data, err = x.e.seal(r.Data); err != nil {
+	if r.Data, err = x.e.seal(r.Data, recordAAD(threadID, checkpointID, r)); err != nil {
 		return err
 	}
 	return x.c.PutRecordWith(ctx, threadID, checkpointID, r, hooks)
@@ -273,7 +298,7 @@ func (x encStepper) PutSteps(ctx context.Context, steps []StepWrite) error {
 		if st.Record != nil {
 			r := *st.Record
 			var err error
-			if r.Data, err = x.e.seal(r.Data); err != nil {
+			if r.Data, err = x.e.seal(r.Data, recordAAD(st.ThreadID, st.CheckpointID, r)); err != nil {
 				return err
 			}
 			st.Record = &r

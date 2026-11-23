@@ -19,6 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Per-saver isolated checkpoint cache:** `kernel`'s resolved delta-checkpoint cache is now partitioned by `Saver` identity with an O(1) eviction list, preventing cross-saver/cross-key plaintext sharing.
 
 ### Security
+- **`checkpoint.Encrypted` context-bound AAD (`enc:v2:`):** AES-256-GCM sealing now binds `(thread_id, checkpoint_id, field/key)` into AAD to prevent cross-thread/cross-channel ciphertext swapping while staying backwards-compatible with legacy `enc:v1:` entries on read.
+- **`mcp.OAuth` SSRF guard & concurrent refresh coalescing:** defaults to `netguard.Client` (blocking private/loopback/metadata discovery targets unless a custom `HTTPClient` is provided), validates discovery URLs, and serializes per-key token refreshes so concurrent calls never trigger OAuth 2.1 refresh-token-rotation revocations.
+- **`kernel/inspect` CSRF protection:** mutating `POST` endpoints reject cross-origin/cross-site browser requests and non-JSON `Content-Type` payloads.
+- **`mcp` SSE memory cap & `agenthttp` headers/status mapping:** `readSSEResponse` caps accumulated multi-line SSE payloads at 16 MiB; `agenthttp` maps `schema.Code` errors to proper HTTP statuses (400/404/409/429/501/504) and sets `X-Accel-Buffering: no` and `X-Content-Type-Options: nosniff`.
 - **`policy.Stricter` allow-rule intersection:** allow rules from a looser config are preserved only when permitted by both configs, preventing an allow rule from bypassing a stricter mode (e.g. `suggest`) or `full-auto`'s classified-input refusal.
 - **`netguard.SameOrigin` strict origin checks:** redirect `SameOrigin` now verifies scheme, case-insensitive hostname, and effective port (`80`/`443` defaults), blocking HTTPS-to-HTTP downgrades and cross-port redirects.
 - **`sandbox/bwrap` symlink resolution:** bubblewrap arguments now resolve symlinks consistently with Seatbelt across workspace, read/writable roots, and deny/allow paths.
