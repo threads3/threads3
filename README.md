@@ -141,9 +141,15 @@ Prebuilt middleware lives in `agentkit/prebuilt`, named after LangChain's built-
 | LLMToolSelector, tool search | `prebuilt.LLMToolSelector`, `prebuilt.ToolSearch` |
 | PII, Rubric, LLMToolEmulator | `prebuilt.PII`, `prebuilt.Rubric`, `prebuilt.ToolEmulator` |
 | HumanInTheLoop, prompt caching | `agentkit.HumanInTheLoop`, `prebuilt.PromptCaching` |
+| Cost budget, tool & semantic caching | `prebuilt.CostBudget` (`model.DefaultPricing`), `prebuilt.ToolCache`, `prebuilt.SemanticCache` |
 | — | `prebuilt.Logging`, `prebuilt.ReplyRedact`, `prebuilt.ReplyCheck`, `prebuilt.KeywordReply`, `prebuilt.RunNotify`, `prebuilt.UnsupportedContent` |
 
-Untrusted middleware (a tenant's, a third party's) runs under `agentkit.Restrict(perms, mw)`: without the permission, ending the run, editing the reply, routing the model, answering a tool call and similar effects are undone and noted. `agentkit/mwtest` checks that a middleware behaves the same when a thread is recovered or resumed. A declarative `govern.Config` builds the same catalog with `cfg.BuildAgentkit(env)`.
+Untrusted middleware (a tenant's, a third party's) runs under `agentkit.Restrict(perms, mw)`: without the permission, ending the run, editing the reply, routing the model, answering a tool call and similar effects are undone and noted. `agentkit/mwtest` checks that a middleware behaves the same when a thread is recovered or resumed.
+
+Additional agent ergonomics & orchestration packages:
+- **Session handles, streaming & debugging:** `a.Thread(id)` / `a.NewThread()`, `a.StreamCollect` / `a.StreamChatCollect` (stream events while returning the final `*Result`), `agentkit.StreamOutput[T]` (incremental partial JSON streaming), symmetric `a.Approve` / `a.Reject` / `a.Decide`, `deep.OpenWith` (per-tenant keys/endpoints), `tool.NoArgs` + `min`/`max`/`pattern`/`default` struct tags, and `agentkit.WithDebug(os.Stderr)`.
+- **Multi-agent teams (`agentkit/multi`):** `multi.NewSwarm` (decentralized sticky-handoff specialists on one durable thread) and `multi.ParallelEnsemble` (concurrent multi-model / multi-agent synthesis).
+- **Library evaluations (`agentkit/evals`):** `evals.Runner` with concurrent `Pass@k` sampling, deterministic graders (`evals.Contains`, `evals.Trajectory`, `evals.JSONValid`), fail-closed `evals.LLMJudge`, and latency/token/cost summary tables.
 
 ## Layer 1 — `kernel`: durable state graphs
 
@@ -183,6 +189,7 @@ The kernel also provides:
 - **Streaming.** `Events` is a range-over-func pipeline with backpressure; `Emit` sends custom events from inside a node.
 - **Concurrency.** Tasks in a step run in parallel up to `WithMaxConcurrency`; the first failure cancels its siblings; `RetryPolicy` sets per-node retries.
 - **Side-effect safety.** `BeginEffect` marks a side effect that must never run twice. `OnCommit[store.Tx]` commits a node's domain writes in the same transaction as its outcome (with `storesaver`).
+- **Durable timers, external events & state upcasting.** `kernel.Sleep` / `kernel.SleepUntil` and `kernel.WaitEvent` / `kernel.WaitEventAs` pause threads without holding goroutines and resume via `kernel.NewScheduler` (`PollOnce` / `Deliver`); `kernel.WithUpcaster` migrates persisted checkpoints across schema or node-name upgrades.
 - **Durability modes.** `WithDurability(kernel.DurabilitySync)` (default: every outcome stored as it ends), `DurabilityAsync` (stored in the background while the next step runs) or `DurabilityExit` (stored once, when the invocation ends); also per invocation via `Config.Durability`. Steps with `OnCommit` hooks always commit at once.
 - **Debugger.** `a.InspectHandler()` (or `a.ServeInspector(ctx, ":7433")`, wrapping `kernel/inspect.Handler`) serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, Model I/O (automatically wired when built with `WithModelLog`), pending approvals (approve / reject / resume), replay from any checkpoint and forks; `cookbook/30-inspector -serve` is a runnable demo.
 - **Savers.** `checkpoint.NewMemory()`, `checkpoint/sqlite`, and `checkpoint/storesaver` (SQLite, PostgreSQL or MySQL through the framework store).
@@ -292,7 +299,7 @@ Every extension point is an interface with a contract suite you can run in your 
 
 ## Beyond the library
 
-To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`).
+To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`). To expose your `tool.Tool` slices or agents (`mcpserver.AgentTool`) as a standard MCP Server for Claude Desktop, Cursor, or any MCP client, use `mcpserver.New` (`ServeStdio` or Streamable HTTP `Handler()`).
 
 Runnable core library examples live in [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, `30-inspector`, `32-custom-model`, `33-custom-backend`). Multi-tenant server runtimes, declarative governance stacks, A2A/ACP servers, and CLIs are built on top of this library as separate companion modules (`github.com/threads3/runtime`).
 
@@ -302,7 +309,7 @@ Runnable core library examples live in [`cookbook/`](cookbook) (`00-deep-agent`,
 |---|---|
 | `kernel`, `kernel/checkpoint/...` | Beta: API settling, semantics covered by contract tests |
 | `agentkit`, `deep` | Beta: may gain options; breaking changes are noted in release notes |
-| `kernel/inspect`, `rag`, `integrations/embedding/...`, `deep/interpreter` | New: API may still change |
+| `kernel/inspect`, `agentkit/evals`, `agentkit/multi`, `mcp/mcpserver`, `rag`, `integrations/embedding/...`, `deep/interpreter` | New: API may still change |
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
 | `store`, `integrations/store/...` | Shared persistence contract and SQLite/PostgreSQL/MySQL adapters |
 

@@ -13,14 +13,14 @@ Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent frame
 - `backend/` — virtual filesystem backend protocol (`Backend`, `Executor`, `Grepper`, `Filesystem` on `os.Root`, `LocalShell`, `Composite`); `backend/backendtest` contract suite.
 - `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin` checking scheme + lowercase host + effective port).
 - `kernel/` — LangGraph-style durable Pregel state-graph kernel (`StateGraph[S]`, subgraphs, node cache, functional `@entrypoint`/`@task`, `DurabilitySync`/`Async`/`Exit`, `BeginEffect`/`Reconcile`, per-saver isolated delta-checkpoint cache, `kernel/inspect` debugger UI, `kernel/checkpoint`, `kernel/kvstore`): see `kernel/AGENTS.md`.
-- `agentkit/` — LangChain `create_agent` on the kernel (middleware hooks, `Restrict` permissions, `mwtest`, `agenttest`, `agenthttp`, `trajectory`, `prebuilt` built-ins): see `agentkit/AGENTS.md`.
+- `agentkit/` — LangChain `create_agent` on the kernel (middleware hooks, `Restrict` permissions, `mwtest`, `agenttest`, `agenthttp`, `evals`, `multi`, `trajectory`, `prebuilt` built-ins incl. `CostBudget`/`ToolCache`/`SemanticCache`, `Thread`, `StreamCollect`, `StreamOutput[T]`, `WithDebug`): see `agentkit/AGENTS.md`.
 - `deep/` — Deep Agents `create_deep_agent` on agentkit (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP): see `deep/AGENTS.md`.
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
 - `graph/` — durable declarative workflow graphs + `graph/kernelgraph` compiler onto `kernel`: see `graph/AGENTS.md`.
 - `skills/` — skill catalog (`*/SKILL.md`, `LoadFS`/`Merge`/`Watch`, `skill_write`).
 - `memory/` — long-term memory stores + `memory_write`/`memory_search`/`memory_delete` tools: see `memory/AGENTS.md`.
 - `hooks/` — PreToolUse/PostToolUse tool hooks (`hooks.json`, sha-pinned project hooks, declarative `hooks.Policy`): see `hooks/AGENTS.md`.
-- `mcp/` — stdlib-only dual-era MCP client (stdio & Streamable HTTP, OAuth RFC 9728/8414) + `mcp/mcptool`.
+- `mcp/` — stdlib-only dual-era MCP client (stdio & Streamable HTTP, OAuth RFC 9728/8414 with `netguard` SSRF guard and per-key refresh coalescing) + `mcp/mcptool` + `mcp/mcpserver` (stdlib MCP server over stdio/HTTP + `AgentTool`).
 - `rag/` — retrieval on `kvstore` (loaders incl. docx, splitter, `Index`, `SearchTool`): see `rag/AGENTS.md`.
 - `rag/pdf/` — **separate Go sub-module** (`github.com/threads3/threads3/rag/pdf`): PDF loader (`ledongthuc/pdf` + `golang.org/x/text`).
 - `tools/coding/`, `tools/web/` — coding workspace helpers and guarded `web_fetch`/`web_search`: see `tools/coding/AGENTS.md`.
