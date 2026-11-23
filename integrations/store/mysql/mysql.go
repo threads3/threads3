@@ -27,8 +27,8 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
-	"github.com/threads3/threads3/internal/kernelsql"
-	"github.com/threads3/threads3/internal/sqlstore"
+	"github.com/threads3/threads3/integrations/store/mysql/internal/kernelsql"
+	"github.com/threads3/threads3/integrations/store/mysql/internal/sqlstore"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )

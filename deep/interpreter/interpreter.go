@@ -26,8 +26,8 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
-	"github.com/threads3/threads3/internal/interp"
-	"github.com/threads3/threads3/internal/jsrt"
+	"github.com/threads3/threads3/deep/interpreter/internal/interp"
+	"github.com/threads3/threads3/deep/interpreter/internal/jsrt"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"

@@ -1,81 +1,52 @@
 # threads3 — agent notes
 
-Module: `github.com/threads3/threads3`, Go 1.25.
+Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent framework library (`kernel` → `agentkit` → `deep`, declarative `graph/kernelgraph`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`, `cmd/threads3`) lives in `../runtime` (`github.com/threads3/runtime`).
 
 ## Layout
 
-- `schema/` — blocks, messages, usage, events, error codes (foundation, no deps). `BlockDocument` (PDF: MediaType + Data + Name): anthropic sends `document`, openai chat `file` / responses `input_file` only with `Config.Documents` (presets: official OpenAI, OpenRouter; else a text note), `Capabilities.Documents` gates fallback candidates; `read_file` returns PDFs (≤10 MiB, `%PDF-`) as a document block, A2A raw PDF parts too. `BlockAudio`/`BlockVideo` (read_file detects wav/mp3/ogg/flac/m4a/mp4/webm ≤10 MiB): sent when `Capabilities.Audio/Video` (openai `Config.Audio` → input_audio), else `Block.Omitted()`.
-- `model/` — streaming model interface + retry helper; `NewStream` (producer → Stream: deltas, message_done, Close cancels), `FromFunc` (request → message func as a Model); `model/modeltest` = the stream contract (`Stream`/`Check`; every adapter's tests stream through it); `Authorizer` (cloud auth hook); every provider call through `CaptureDo` is idle-guarded (`StreamIdle`: no headers / no bytes for `DefaultStreamIdle` = 10 min → retryable provider_unavailable; `WithStreamIdle(ctx, d)`, negative = off). `tools/bench/` = LangGraph comparison scripts.
-- `internal/` — shared internals: sse, apierr, flock, id, tokens (the one token estimator), configdir, mcptest (fake MCP servers), htmltext, trustpin (sha-pinned project-config trust), clip (UTF-8-safe cuts), layering (test: core never imports composition layers), doccheck (migration-guide identifiers), apicheck (`api/*.txt` = pinned public API), frontmatter, jsrt (QuickJS under both interpreters), sqlstore (store.Store shared by SQLite + MySQL: adapters keep DDL/migrations + a `Dialect`), kernelsql.
-- `version/` — `version.Version` const reported to peers (MCP clientInfo).
-- `blob/` — content-addressed blob store (`blob:sha256:…`) for offloaded tool output.
-- `sandbox/` — exec sandbox: Seatbelt (darwin) / bwrap (linux); unavailable elsewhere. Signals are sandbox-scoped (seatbelt `deny signal` + `allow signal (target same-sandbox)`, bwrap `--unshare-pid`): a sandboxed `kill <pid>` cannot reach user processes; own children still die.
-- `integrations/` — model adapters (`model/{anthropic,openai,gemini,azure,vertex,bedrock,fake,provider}`, `cloudauth`), sandboxes (`sandbox/{remotebox,e2b,docker,daytona,runloop,sandboxes}`, `sandbox/modal` = own module), stores, otel, embedding, browser: see `integrations/AGENTS.md`.
-- `tool/` — tool spec/call/result, registry, JSON-schema validation; `tool.Renamed(t, name, fields)` presents a tool under another name / argument names (tool dialects). `tool.Typed[In]` derives the input schema from a Go struct (`json`/`desc`/`enum` tags; omitempty/pointer → optional; nested structs/maps/slices/time.Time) and decodes calls with DisallowUnknownFields → `invalid arguments` IsError.
-- `policy/` — mode + rules → allow/ask/deny. `Rule.Command` (allow rules only) matches a simple command (no `;&|`$<>(){}\` or newlines) whose words start with a prefix. `Spec.Classify(input)` maps a call to a policy class (bash → `git_discard` for checkout/restore/reset --hard/clean/stash drop); classified inputs match only `name:class`, `name:*` or `*` rules (plain `name` never unlocks); unmatched: plan/full-auto deny, suggest/auto-edit ask with `reason` on the approval event.
-- `agent/` — Definition + canonical digest. Sampling: `Definition.Temperature`/`TopP`/`Stop` (omitempty, in the digest) → `model.Request` (agent turns + graph model nodes; derived sub-agents inherit temperature/top_p); adapters drop temperature/top_p on reasoning/thinking requests, Anthropic sends only one of them (temperature wins) and maps an effort-only `Thinking` to a budget (low 2048 / medium 8192 / high 16384, max_tokens raised above it). `Definition.OnRefusal` ("" | "fail"): a reply with `stop_reason: refusal` tries the next usable fallback model (`engine/modelchain.go` `callChain`, the one candidate chain of agent turns and graph model nodes: per-candidate retry, capability skips incl. context size, no fallback after streamed output, `model.fallback` events; even after provisional deltas); when all refused, "fail" → `model_refused` (`refusalErr`), "" keeps it as the answer (`refusal_test.go`). `Definition.Compaction{At, MaxTokens}`: per-agent compaction trigger (`engine/compact.go` `compactLimitsFor`; early triggers are soft; never off).
-- `graph/` — durable workflow graphs: 7 node kinds (`Node.Model` per model node, validated against `Registry.Models`; `Cond` ops eq/ne/exists/truthy/falsy/contains/not_contains/starts_with/ends_with/gt/gte/lt/lte/empty/not_empty; parallel nests, branch steps replay/resume on recovery), `{{key}}` templates, reducers, `Validate`/`Digest`; retry / timeout / on_error / defaults / cache: `graph/AGENTS.md`. Must NOT import `engine` (the engine imports graph).
-- `instructions/` — project instruction loading (AGENTS.md chain, durable injection).
-- `skills/` — skill catalog (`*/SKILL.md` frontmatter, progressive loading via `skill` tool). `Definition.Skills` (names/globs, empty = all; a sub-agent without its own inherits its parent's) selects from the engine catalog (`Catalog.Filter`; served by deep's skills capability: prompt listing, `skill` tool, include_tools gating — `Host.Skills`); `Engine.SetSkills` swaps the catalog live (needs `Config.Skills` at New); `skills.Watch` re-scans dirs by `Fingerprint` — `local.Open` runs it on the default dirs (5 s). `LoadFS`/`Merge`: skills from any fs.FS (resources path-contained). `Config.SkillWriter` registers `skill_write` {name, description, instructions, files} (external_write; builds SKILL.md; the host stores/refuses and reloads).
-- `agents/` — user-defined sub-agents (`<dir>/<name>.md`, frontmatter description/tools/model; project dir overrides user); `local.Open` wires them into `Engine.Config.SubAgentSource` (loaded per spawn) and `Client.Agents()`; a file child without tools inherits the parent's minus task.
-- `permissions/` — persistent approval rules: `<configDir>/permissions.json` (user), `.threads3/permissions.local.json` (project-private), trust-pinned `.threads3/permissions.json` (shared; allow only after trust, deny/ask always); `Loader` merges (deny>ask>allow), `Suggest` proposes a bash command prefix; `local.Open` sets `EngineConfig.PolicyRules` (evaluated per gate, so edits apply mid-run) and `Client.Permissions()`.
-- `commands/` — custom slash commands: `<workspace>/.threads3/commands/**/*.md` (project) + `<configDir>/commands/**/*.md` (user), namespaced by dirs (`git/pr.md` → `git:pr`), `description`/`argument-hint` frontmatter, `$ARGUMENTS`/`$1..$9` expansion.
-- `memory/` — long-term memory: project entries in the store, user entries in `<configDir>/memories.json` (locked, atomic); `memory_write`/`memory_search`/`memory_delete` tools.
-- `mcp/` — stdlib-only dual-era MCP client (modern 2026-07-28 per-request `_meta` + legacy 2025-11-25 handshake) over stdio & Streamable HTTP; `ServerConfig.Auth` (`Authenticator`: `BearerFunc` per caller, `OAuth` = stored token → refresh → client_credentials, token endpoint discovered from the 401 via RFC 9728/8414, `TokenStore` keyed per user; one retry on 401; interactive authorization-code flows are the host's, saved into the store; `auth_test.go`); `mcp/mcptool` adapts server tools into the registry.
-- `store/` — backend-agnostic records + tx interfaces; `store/storetest` = contract suite.
-- `integrations/store/sqlite/` — modernc.org/sqlite backend (WAL, single writer, `BEGIN IMMEDIATE`). Store schema v2 (all backends): `kernel_store.expires_ms/ttl_ms` (kvstore TTL; `kernel/kvstore/AGENTS.md`); a v2 database refuses older binaries.
-- `integrations/store/postgres/` — pgx/v5 backend (READ COMMITTED, tx-retry on 40001/40P01, advisory-lock coordinator guard).
-- `scripts/pgtest.sh` — throwaway PG 17 cluster + `THREADS3_PG_DSN` test run (the engine suite swaps stores via `testStore`).
-- `engine/` — the engine: scheduler, turn loop, approvals, steer/enqueue, watch, recovery, sub-agents, graphs, background processes, reconciliation, fork, state-dir protection: see `engine/AGENTS.md`.
-- `Engine.SetModel/RemoveModel/ModelNames`: models can be (un)registered at run time (RWMutex-guarded map; runs resolve their model every turn, a removed model fails the next call with `capability_missing`).
-- `tools/web/` — `web_fetch` (`Config.MaxBytes/MaxChars`; guarded GET + htmltext, untrusted-data warning wrapper) + `web_search` (SearXNG `THREADS3_SEARXNG_URL` / Brave `BRAVE_API_KEY`, key never logged); domain approval via `<configDir>/web-allow.json` (`web-allow.json` mtime-cached) + Classify `new_domain`/`query` driving policy ask/deny.
-- `tools/coding/` — engine shell tools, shared file helpers, `Workspace` backend, mounts: see `tools/coding/AGENTS.md`.
-- `kernel/` (LangGraph-style graph kernel), `agentkit/` (create_agent), `deep/` (create_deep_agent) — the layered API (the engine runs on agentkit): see `kernel/AGENTS.md`. Provider resolution (`integrations/model/provider`, `presets` forwards to it): `integrations/AGENTS.md`.
-- `rag/` — retrieval on the kernel store: loaders (`Loaders` by extension: txt/md/html/csv/json/jsonl/docx (`ExtractDOCX`, stdlib); `rag/pdf` adds .pdf when imported — ToUnicode/CID content-stream walker, `Extract` pages, `ErrNoText`, `Garbled`; the platform knowledge base uses both), `LoadFile`/`LoadDir`, `Splitter` (recursive, rune-safe, overlap), `Index{Store kvstore.Store, Namespace, Splitter}` (`Add` replaces a document's chunks, `Search` by the store's Embedder — pgvector on PG — or words, `Delete`), `SearchTool` (`search_documents`, numbered cited passages). `integrations/embedding/openai` — OpenAI-compatible `/embeddings` client (`kvstore.Embedder`, batching).
-- `netguard/` — shared SSRF guard (`Client(opts)` + `Blocked`): dial-time control refusing loopback/private/link-local/CGNAT/multicast/unspecified + IPv4-mapped equivalents unless `AllowPrivate`; redirect cap + non-http(s) refuse + `SameOrigin` option. Used by tools/web + platform nettools/toolsets.
-- Middleware: one interface, `agentkit.Middleware` (the general agent's `middleware.json`: `middleware/AGENTS.md`; raw model exchanges `modelio`: `server/AGENTS.md`) (`agentkit/prebuilt` built-ins); the engine runs `Config.AgentMiddleware` / `DefinitionAgentMiddleware`; `govern/` (declarative layer) + `govern/remote` (external protocol), `middleware/` = built-in config types: see `middleware/AGENTS.md`.
-- `ask_user`: a question that always becomes an approval (question card / ACP permission): see `engine/AGENTS-advanced.md`.
-- Skill frontmatter `agents: a, b` restricts a skill to those definition names (`Catalog.For`, applied before `Definition.Skills` in `skillsFor`).
-- Approvals: `Engine.DecideBatch` + `POST /v1/approvals/decisions {decisions:[...]}` apply several verdicts in one transaction (all or nothing); platform and app show 全部批准/全部拒绝 when a turn has more than one pending call.
-- `integrations/otel` — OTLP/HTTP JSON spans without the SDK (engine sink + library-mode middleware, W3C trace propagation): `integrations/AGENTS.md`.
+- `schema/` — blocks, messages, usage, events, error codes (foundation, no deps). `BlockDocument` (PDF), `BlockAudio`, `BlockVideo` (`Capabilities.Accepts`, `Block.Omitted()`).
+- `model/` — streaming model interface + retry helper; `NewStream`, `FromFunc`, `Authorizer`, `CaptureDo` (`StreamIdle`); `model/modeltest` = the stream contract. `tools/bench/` = LangGraph comparison scripts.
+- `tool/` — tool spec/call/result, registry, JSON-schema validation; `tool.Renamed`, `tool.Typed[In]`, `tool.ReadOnly`/`Write`/`External`/`New`/`UserError`.
+- `policy/` — mode + rules → allow/ask/deny (`Rule.Command`, `Spec.Classify`, `policy.Stricter` intersects allow rules so looser configs never bypass stricter modes).
+- `agent/` — `Definition` + canonical digest (sampling, `OnRefusal`, `Compaction`).
+- `sandbox/` — fail-closed exec sandbox: Seatbelt (darwin) / bwrap (linux; symlink-resolved); unavailable elsewhere. Signals are sandbox-scoped.
+- `backend/` — virtual filesystem backend protocol (`Backend`, `Executor`, `Grepper`, `Filesystem` on `os.Root`, `LocalShell`, `Composite`); `backend/backendtest` contract suite.
+- `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin` checking scheme + lowercase host + effective port).
+- `kernel/` — LangGraph-style durable Pregel state-graph kernel (`StateGraph[S]`, subgraphs, node cache, functional `@entrypoint`/`@task`, `DurabilitySync`/`Async`/`Exit`, `BeginEffect`/`Reconcile`, per-saver isolated delta-checkpoint cache, `kernel/inspect` debugger UI, `kernel/checkpoint`, `kernel/kvstore`): see `kernel/AGENTS.md`.
+- `agentkit/` — LangChain `create_agent` on the kernel (middleware hooks, `Restrict` permissions, `mwtest`, `agenttest`, `agenthttp`, `trajectory`, `prebuilt` built-ins): see `agentkit/AGENTS.md`.
+- `deep/` — Deep Agents `create_deep_agent` on agentkit (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP): see `deep/AGENTS.md`.
+- `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
+- `graph/` — durable declarative workflow graphs + `graph/kernelgraph` compiler onto `kernel`: see `graph/AGENTS.md`.
+- `skills/` — skill catalog (`*/SKILL.md`, `LoadFS`/`Merge`/`Watch`, `skill_write`).
+- `memory/` — long-term memory stores + `memory_write`/`memory_search`/`memory_delete` tools: see `memory/AGENTS.md`.
 - `hooks/` — PreToolUse/PostToolUse tool hooks (`hooks.json`, sha-pinned project hooks, declarative `hooks.Policy`): see `hooks/AGENTS.md`.
-- `local/` — `local.Open`: flock + SQLite + engine in one call (each implicit default can be turned off or replaced: `NoMCP`, `NoHooks` (hooks.json is installed into the engine at Open), `NoSkills`, `NoMemory`, `NoInstructions`, `NoWebTools`, `Web`, `MCPOptions`, `InstructionOptions` (`instructions.LoadWith`: file names, caps), `Shell`, `Getenv`; `Client.Available`); `Client.Skills()/Instructions()/MCPStatus()/ConfigDir()/Workspace()` expose the same loaders the engine uses.
-- `serve/` — Go-built deep agents over HTTP/A2A in one call (design 24).
-- `docs/migration.md` — migration guide; `internal/doccheck` checks its identifiers (exist / removed ones gone).
-- `cmd/threads3` — CLI (`threads3 new` scaffolds a tested deep-agent project, `newcmd.go`); `cookbook/` — runnable examples (`NN-name/main.go` each with `run(ctx,live,out)` + test; shared `cookbook/internal/demo` picks fake-or-live models).
-- `server/` — HTTP+SSE API (notes: `server/AGENTS.md`; `server/spa` serves the platform/app UIs); `client/` — Go SDK for it; `acp/` — Agent Client Protocol server (notes: `acp/AGENTS.md`).
-- `presets/` — shared coding-agent definition, system prompt, sandbox roots and provider resolution (CLI, server and evals all use it).
-- `evals/coding/` — coding eval set (`testdata/tasks`, hidden tests, independent `grade.sh`, `selftest.sh`) and runner `cmd/evalrun`. Run `./evals/coding/selftest.sh` after editing any task.
-- `trace/` — run waterfall from engine records/events (model, tool, approval, compaction, graph, handoff spans; `Service{Engine}.Build`); `evals/check` — test-case checks + LLM judge (`Evaluate`, `ParseVerdict`).
-- `research/` — general research reference: notebook (sources / verbatim evidence / claims), search (corpus, SearXNG), fetch, machine-checked report (`research.Check`). `presets.ResearchDefinition`, CLI `threads3 research`.
-- `evals/research/` — research eval (fictional-entity corpora, `grade` package, runner `cmd/researchrun`).
-- `server/` `GET /v1/usage?bucket=hour|day` adds `series` (contiguous UTC buckets: runs by outcome, tokens, active time); `serveapp` (the `threads3 serve` composition root platform/app reuse): catalog entries accept `pricing` (USD/Mtok), `Env.PublicURL`; `Options.Agents` (named agents; default the coding preset), `Options.A2A` (served agent + card + A2UI), `Options.NoDevices`, `Options.Out` (banner writer).
-- `a2ui/` — A2UI v1.0 (agent-to-UI): configurable `Validator` (catalog, limits, URL policy), `render_ui` (`Tool`/`NewTool`), tool-result UI (`Result`), `Rendered`/`RenderedBy`, action text, A2A extension (`a2a.Config.A2UI`): see `a2ui/AGENTS.md`.
-- `i18n/` — the framework writes English; `i18n.Errorf/Sprintf/T` translate via the default `Catalog` (`SetDefault`; per request `(*Error).In`). `i18n/zh` = Chinese (platform/app set it, tests too); `zh_test.go` checks verbs and key use.
-- `a2a/` — A2A 1.0 server (JSON-RPC binding, push notifications, file parts): see `a2a/AGENTS.md`.
-- `trigger/` — cron/`@every` schedules + webhooks (`/v1/hooks/{id}`, hook-token auth); deterministic per-slot request ids.
-- `integrations/store/mysql/` — MySQL 8.4 prototype (go-sql-driver/mysql; utf8mb4_0900_bin, generated-column active-run index, clientFoundRows, GET_LOCK guard). `scripts/mysqltest.sh` (podman/docker) runs contract + engine suites.
-- `remote/` — remote execution (design 11): `Hub` (server side, implements `engine.RemoteExecutor`, long-poll device channel `/v1/device/*`), `Registry` (devices.json, hashed tokens), `Device` (executor loop with write-ahead journal → exactly-once per op id). CLI `threads3 device`, `threads3 devices`, `--remote … --env DEVICE`. `Router` routes environments by prefix; it implements `engine.EnvRemoteExecutor.HandlesIn(env, tool)` (the engine prefers it over `Handles`): an unconfigured route claims its `Route.Tools`, so a run on an unconfigured sandbox gets `capability_missing`, never a local run.
+- `mcp/` — stdlib-only dual-era MCP client (stdio & Streamable HTTP, OAuth RFC 9728/8414) + `mcp/mcptool`.
+- `rag/` — retrieval on `kvstore` (loaders incl. docx, splitter, `Index`, `SearchTool`): see `rag/AGENTS.md`.
+- `rag/pdf/` — **separate Go sub-module** (`github.com/threads3/threads3/rag/pdf`): PDF loader (`ledongthuc/pdf` + `golang.org/x/text`).
+- `tools/coding/`, `tools/web/` — coding workspace helpers and guarded `web_fetch`/`web_search`: see `tools/coding/AGENTS.md`.
+- `store/` — backend-agnostic persistence contract (`Store`, minimal `KernelStore`/`KernelStoreOf`, `Tx`, `KernelTx`); `store/storetest` contract suite.
+- `integrations/` — model adapters, cloudauth, embeddings, browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes (`remotebox`, `e2b`, `docker`, `daytona`, `runloop`, sub-module `integrations/sandbox/modal`), stores (`integrations/store/sqlite`, plus **separate sub-modules** `integrations/store/postgres` and `integrations/store/mysql`): see `integrations/AGENTS.md`.
+- `i18n/`, `version/` — localization primitives and semantic version contract.
+- `cookbook/` — runnable core-library examples (Track 1: `00-deep-agent`, `29-kernel-graph`, `30-inspector`, `32-custom-model`, `33-custom-backend`).
+- `internal/` — shared internals (`apicheck`, `apierr`, `clip`, `configdir`, `doccheck`, `frontmatter`, `htmltext`, `id`, `kernelsql`, `layering`, `mcptest`, `sqlstore`, `sse`, `tokens`, `trustpin`).
+- `docs/migration.md` — migration guide; `internal/doccheck` verifies its identifiers.
 
 ## Verify
 
 ```sh
 gofmt -l . && go vet ./... && go test -race -count=1 ./...
-go build ./cmd/threads3
-for os in linux darwin windows; do GOOS=$os GOARCH=amd64 go vet ./...; done   # every package builds everywhere
-./scripts/pgtest.sh                          # Postgres adapter + engine suite on a temp cluster
-./scripts/mysqltest.sh                       # MySQL adapter + engine suite in a throwaway container
-go test -tags live ./local/ -run Live -v   # needs ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENROUTER_API_KEY
+for os in linux darwin windows; do GOOS=$os GOARCH=amd64 go vet ./...; done
+go vet -tags threads3_nosqlite ./deep/... && go test -count=1 -tags threads3_nosqlite -run NoSQLite ./deep/
+for m in deep/interpreter rag/pdf integrations/store/postgres integrations/store/mysql integrations/otel/otelsdk integrations/sandbox/modal; do
+  (cd "$m" && go vet ./... && go test -race -count=1 ./...)
+done
+./scripts/pgtest.sh
+./scripts/mysqltest.sh
 ```
-
-Live tests pick a provider from env: Anthropic → OpenAI → OpenRouter.
-`THREADS3_LIVE_MODEL` overrides the OpenRouter model (default
-`nvidia/nemotron-3-ultra-550b-a55b:free`). Keys come only from env vars —
-never write them into files.
 
 ## Conventions
 
-- No vendor SDKs; only third-party deps: `modernc.org/sqlite`, `santhosh-tekuri/jsonschema/v6`, `github.com/jackc/pgx/v5` (Postgres only), `github.com/go-sql-driver/mysql` (MySQL prototype only), `github.com/fastschema/qjs` (+ `tetratelabs/wazero`; the js_eval interpreter only, design 21 T2), `github.com/ledongthuc/pdf` (+ `golang.org/x/text`; `rag/pdf` only — PDF object parsing, text comes from our own walker). MCP is implemented from the spec on stdlib (`mcp/`), no MCP SDK.
+- Minimal main-module deps (`go.mod`): only `santhosh-tekuri/jsonschema/v6` and `modernc.org/sqlite`. Heavy optional drivers/runtimes live in independent sub-modules (`deep/interpreter`, `rag/pdf`, `integrations/store/postgres`, `integrations/store/mysql`, `integrations/sandbox/modal`, `integrations/otel/otelsdk`).
 - Tests never touch the real home: set `THREADS3_CONFIG_DIR` (see `internal/configdir`).
-- All side effects go through engine tool calls — never bypass the engine. The engine package is `engine` (was `runtime` until v0.1). `deep` without SQLite: `-tags threads3_nosqlite` (`store_sqlite.go` / `store_nosqlite.go`; `internal/layering` checks it).
-- The authoritative design docs live in `../agent-design-v0.3/` (07-m1-design.md for M1, 06-review-v0.4.md for M0).
+- Public APIs of the core packages are pinned in `api/*.txt` (`go test ./internal/apicheck`).
+- `deep` without SQLite: `-tags threads3_nosqlite` (`internal/layering` checks it).

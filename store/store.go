@@ -243,6 +243,42 @@ type Store interface {
 	Close() error
 }
 
+// KernelStore is the minimal persistence contract required by library-mode
+// kernel components (checkpoints, thread leases, and long-term KV store)
+// without pulling in engine domain tables (tasks, runs, messages,
+// approvals, graph steps). Any full Store can be adapted via KernelStoreOf.
+type KernelStore interface {
+	TransactKernel(ctx context.Context, fn func(KernelTx) error) error
+	ReadKernel(ctx context.Context, fn func(KernelTx) error) error
+	Close() error
+}
+
+// KernelStoreOf adapts a full Store to the minimal KernelStore interface,
+// using Reader.Read when available for read-only transactions.
+func KernelStoreOf(st Store) KernelStore {
+	if st == nil {
+		return nil
+	}
+	return kernelStoreAdapter{st: st}
+}
+
+type kernelStoreAdapter struct{ st Store }
+
+func (a kernelStoreAdapter) TransactKernel(ctx context.Context, fn func(KernelTx) error) error {
+	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+}
+
+func (a kernelStoreAdapter) ReadKernel(ctx context.Context, fn func(KernelTx) error) error {
+	if r, ok := a.st.(interface {
+		Read(context.Context, func(Tx) error) error
+	}); ok {
+		return r.Read(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+	}
+	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+}
+
+func (a kernelStoreAdapter) Close() error { return a.st.Close() }
+
 // Tx is the domain-level transaction surface.
 type Tx interface {
 	Meta() MetaTx

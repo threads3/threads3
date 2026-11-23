@@ -19,7 +19,7 @@ import (
 )
 
 // Tools are the coding tools that run inside a sandbox.
-var Tools = []string{"bash", "read_file", "write_file", "edit_file", "list_dir", "glob", "grep", "todo_write"}
+var Tools = []string{"bash", "read_file", "write_file", "edit_file", "apply_patch", "list_dir", "glob", "grep", "todo_write"}
 
 // NetSuffix on an environment ("e2b:net") lets its sandboxes reach the
 // internet.
@@ -370,6 +370,31 @@ func (x *Executor) run(ctx context.Context, sb Instance, name string, c tool.Cal
 			return tool.Result{}, err
 		}
 		return tool.TextResult(fmt.Sprintf("edited %s (%d replacement(s))", a.Path, n), false), nil
+	case "apply_patch":
+		a, err := decode[struct {
+			Patch string `json:"patch"`
+		}](c)
+		if err != nil {
+			return errRes("bad input: %v", err), nil
+		}
+		ops, err := coding.ParsePatch(a.Patch)
+		if err != nil {
+			return errRes("apply_patch: %v", err), nil
+		}
+		changes, err := coding.PlanPatch(ops, x.abs, func(p string) ([]byte, error) { return sb.ReadFile(ctx, p) })
+		if err != nil {
+			return errRes("apply_patch: %v (nothing was changed)", err), nil
+		}
+		for _, ch := range changes {
+			if ch.Delete {
+				if _, err := sb.Exec(ctx, "rm -f -- "+ShQuote(ch.Path), "/", nil); err != nil {
+					return tool.Result{}, err
+				}
+			} else if err := sb.WriteFile(ctx, ch.Path, ch.Content); err != nil {
+				return tool.Result{}, err
+			}
+		}
+		return tool.TextResult(coding.PatchResult(changes), false), nil
 	case "list_dir":
 		a, err := decode[struct {
 			Path string `json:"path"`

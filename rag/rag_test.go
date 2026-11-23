@@ -194,3 +194,53 @@ func TestDOCXLoader(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestIndexReplaceDeleteAndEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	st := kvstore.NewMemory(nil)
+	ix := &rag.Index{Store: st}
+
+	// Missing directory / file returns an error.
+	if _, err := rag.LoadFile(filepath.Join(t.TempDir(), "missing.txt")); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+	if _, err := rag.LoadDir(filepath.Join(t.TempDir(), "missing-dir")); err == nil {
+		t.Fatal("expected error for missing dir")
+	}
+
+	// Empty document produces no chunks and does not fail.
+	if n, err := ix.Add(ctx, rag.Document{ID: "empty", Text: "   "}); err != nil || n != 0 {
+		t.Fatalf("add empty doc: n=%d err=%v", n, err)
+	}
+
+	// Adding with the same ID replaces old chunks completely.
+	if _, err := ix.Add(ctx, rag.Document{ID: "doc1", Title: "V1", Text: "old zebra content"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ix.Add(ctx, rag.Document{ID: "doc1", Title: "V2", Text: "new giraffe content"}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := ix.Search(ctx, "zebra", 5, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("old chunks lingered after replace: %+v", hits)
+	}
+	hits, err = ix.Search(ctx, "giraffe", 5, nil)
+	if err != nil || len(hits) != 1 || hits[0].Title != "V2" {
+		t.Fatalf("expected replaced doc hit: %v %+v", err, hits)
+	}
+
+	// Deleting removes all chunks; deleting again is a safe no-op.
+	if err := ix.Delete(ctx, "doc1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Delete(ctx, "doc1"); err != nil {
+		t.Fatalf("second delete failed: %v", err)
+	}
+	hits, err = ix.Search(ctx, "giraffe", 5, nil)
+	if err != nil || len(hits) != 0 {
+		t.Fatalf("deleted doc still returned: %v %+v", err, hits)
+	}
+}

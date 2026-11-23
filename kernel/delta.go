@@ -2,9 +2,11 @@ package kernel
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 
@@ -61,54 +63,95 @@ func (s segment) next(id string, vs vals, anchor bool) segment {
 	return segment{hops: s.hops + 1, anchor: s.anchor}
 }
 
-// resolved is the process-wide cache of resolved checkpoint values, keyed
-// by thread and checkpoint id (ids are unique and a checkpoint never
-// changes, so every Runnable and saver can share it: an engine worker
-// building a fresh agent still finds the run's latest checkpoint here).
+// resolved caches resolved checkpoint values keyed by (saver identity,
+// thread, checkpoint id): Runnables sharing the same Saver instance
+// (e.g. an engine worker rebuilding an agent on the same storesaver)
+// share warm checkpoints, while distinct Savers (different scopes,
+// tenants, or encryption wrappers) never share plaintext state.
 var resolved fullCache
 
-// fullCache keeps resolved checkpoint values by thread and id.
+type fullCacheKey struct {
+	saver  uintptr
+	thread string
+	id     string
+}
+
+// saverID returns a stable identity for the Runnable's Saver so distinct
+// Saver instances have isolated cache partitions. Non-pointer Savers fall
+// back to the Runnable's own pointer.
+func (r *Runnable) saverID() uintptr {
+	if r.saver != nil {
+		v := reflect.ValueOf(r.saver)
+		switch v.Kind() {
+		case reflect.Pointer, reflect.Map, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+			if p := v.Pointer(); p != 0 {
+				return p
+			}
+		}
+	}
+	return reflect.ValueOf(r).Pointer()
+}
+
+// fullCache keeps resolved checkpoint values bounded by entry count and
+// approximate byte size with O(1) FIFO eviction.
 type fullCache struct {
 	mu    sync.Mutex
-	vals  map[string]fullEntry
-	order []string
+	vals  map[fullCacheKey]*list.Element
+	order list.List
 	bytes int
 }
 
 type fullEntry struct {
+	key    fullCacheKey
 	values vals
 	seg    segment
 	size   int
 }
 
-func (c *fullCache) get(thread, id string) (fullEntry, bool) {
+func (c *fullCache) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	e, ok := c.vals[thread+"\x00"+id]
-	return e, ok
+	c.vals = nil
+	c.order.Init()
+	c.bytes = 0
 }
 
-func (c *fullCache) put(thread, id string, e fullEntry) {
+func (c *fullCache) get(saver uintptr, thread, id string) (fullEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.vals[fullCacheKey{saver: saver, thread: thread, id: id}]
+	if !ok {
+		return fullEntry{}, false
+	}
+	return el.Value.(fullEntry), true
+}
+
+func (c *fullCache) put(saver uintptr, thread, id string, e fullEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.vals == nil {
-		c.vals = map[string]fullEntry{}
+		c.vals = map[fullCacheKey]*list.Element{}
 	}
-	k := thread + "\x00" + id
-	if old, ok := c.vals[k]; ok {
-		c.bytes -= old.size
-	} else {
-		c.order = append(c.order, k)
-	}
+	k := fullCacheKey{saver: saver, thread: thread, id: id}
+	e.key = k
+	e.size = 0
 	for _, v := range e.values {
 		e.size += v.size
 	}
-	c.vals[k] = e
+	if old, ok := c.vals[k]; ok {
+		c.bytes -= old.Value.(fullEntry).size
+		old.Value = e
+		c.order.MoveToBack(old)
+	} else {
+		c.vals[k] = c.order.PushBack(e)
+	}
 	c.bytes += e.size
-	for len(c.order) > 1 && (len(c.order) > fullCacheSize || c.bytes > fullCacheMax) {
-		c.bytes -= c.vals[c.order[0]].size
-		delete(c.vals, c.order[0])
-		c.order = c.order[1:]
+	for c.order.Len() > 1 && (c.order.Len() > fullCacheSize || c.bytes > fullCacheMax) {
+		front := c.order.Front()
+		fe := front.Value.(fullEntry)
+		c.bytes -= fe.size
+		delete(c.vals, fe.key)
+		c.order.Remove(front)
 	}
 }
 
@@ -157,7 +200,7 @@ func (r *Runnable) putCheckpointWith(ctx context.Context, cp *frame, base *frame
 		return err
 	}
 	cp.Depth, cp.seg = stored.Depth, seg
-	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: cp.vals, seg: seg})
+	resolved.put(r.saverID(), cp.ThreadID, cp.ID, fullEntry{values: cp.vals, seg: seg})
 	return nil
 }
 
@@ -243,10 +286,11 @@ func (r *Runnable) coldChain(ctx context.Context, cp *checkpoint.Checkpoint) (ma
 	if cp.Base == "" || cp.Depth < 2 {
 		return nil, nil
 	}
-	if _, ok := resolved.get(cp.ThreadID, cp.ID); ok {
+	sid := r.saverID()
+	if _, ok := resolved.get(sid, cp.ThreadID, cp.ID); ok {
 		return nil, nil
 	}
-	if _, ok := resolved.get(cp.ThreadID, cp.Base); ok {
+	if _, ok := resolved.get(sid, cp.ThreadID, cp.Base); ok {
 		return nil, nil
 	}
 	sv := r.sv(ctx)
@@ -260,7 +304,7 @@ func (r *Runnable) coldChain(ctx context.Context, cp *checkpoint.Checkpoint) (ma
 	}
 	var chain []*checkpoint.Checkpoint // newest first
 	for id := cp.Base; id != ""; {
-		if _, ok := resolved.get(cp.ThreadID, id); ok {
+		if _, ok := resolved.get(sid, cp.ThreadID, id); ok {
 			break
 		}
 		c := byID[id]
@@ -307,19 +351,20 @@ func (r *Runnable) resolve(ctx context.Context, cp *checkpoint.Checkpoint, known
 	stored := *cp
 	f := &frame{Checkpoint: &stored}
 	stored.Values, stored.Base, stored.Same, stored.Appended = nil, "", nil, nil
-	if e, ok := resolved.get(cp.ThreadID, cp.ID); ok {
+	sid := r.saverID()
+	if e, ok := resolved.get(sid, cp.ThreadID, cp.ID); ok {
 		f.vals, f.seg = e.values, e.seg
 		return f, nil
 	}
 	if cp.Base == "" {
 		f.vals = leaves(cp.Values)
 		f.seg = fullSegment(cp.ID, f.vals)
-		resolved.put(cp.ThreadID, cp.ID, fullEntry{values: f.vals, seg: f.seg})
+		resolved.put(sid, cp.ThreadID, cp.ID, fullEntry{values: f.vals, seg: f.seg})
 		return f, nil
 	}
 	var base vals
 	var bseg segment
-	if e, ok := resolved.get(cp.ThreadID, cp.Base); ok {
+	if e, ok := resolved.get(sid, cp.ThreadID, cp.Base); ok {
 		base, bseg = e.values, e.seg
 	} else if b := known[cp.Base]; b != nil {
 		base, bseg = b.vals, b.seg
@@ -349,7 +394,7 @@ func (r *Runnable) resolve(ctx context.Context, cp *checkpoint.Checkpoint, known
 	f.vals = vs
 	// a delta against an older checkpoint than its parent is an anchor
 	f.seg = bseg.next(cp.ID, vs, cp.Base != cp.ParentID)
-	resolved.put(cp.ThreadID, cp.ID, fullEntry{values: vs, seg: f.seg})
+	resolved.put(sid, cp.ThreadID, cp.ID, fullEntry{values: vs, seg: f.seg})
 	return f, nil
 }
 

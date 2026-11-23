@@ -7,8 +7,8 @@ set -euo pipefail
 
 # A server given by the caller (CI service container): test against it.
 if [ -n "${THREADS3_PG_DSN:-}" ]; then
-    cd "$(dirname "$0")/.."
-    exec go test -race -count=1 ./integrations/store/postgres/ ./engine/ "$@"
+    cd "$(dirname "$0")/../integrations/store/postgres"
+    exec go test -race -count=1 ./... "$@"
 fi
 
 PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"
@@ -39,5 +39,5 @@ trap cleanup EXIT
 "$PGBIN/pg_ctl" -D "$PGDATA" -l "$PGDATA/log" \
     -o "-p $PORT -k $PGDATA -c listen_addresses=''" start >/dev/null
 
-cd "$(dirname "$0")/.."
-go test -race -count=1 ./integrations/store/postgres/ ./engine/ "$@"
+cd "$(dirname "$0")/../integrations/store/postgres"
+go test -race -count=1 ./... "$@"

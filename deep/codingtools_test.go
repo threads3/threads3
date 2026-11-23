@@ -56,7 +56,7 @@ func cRun(t *testing.T, name, dir, input string) tool.Result {
 }
 
 func TestToolsRegistered(t *testing.T) {
-	want := []string{"read_file", "write_file", "edit_file", "list_dir",
+	want := []string{"read_file", "write_file", "edit_file", "apply_patch", "list_dir",
 		"glob", "grep", "bash", "todo_write"}
 	if got := deep.CodingTools(); len(got) != len(want) {
 		t.Fatalf("tools = %d", len(got))
@@ -65,6 +65,42 @@ func TestToolsRegistered(t *testing.T) {
 		if cGet(n) == nil {
 			t.Fatalf("missing %s", n)
 		}
+	}
+}
+
+func TestApplyPatchTool(t *testing.T) {
+	dir := cWS(t)
+	in := func(p string) string { b, _ := json.Marshal(map[string]string{"patch": p}); return string(b) }
+	res := cRun(t, "apply_patch", dir, in("*** Begin Patch\n*** Update File: hello.txt\n l1\n-l2\n+L2\n l3\n*** Add File: sub/new.go\n+package sub\n*** Delete File: sub/deep.go\n*** End Patch"))
+	if res.IsError || res.Content[0].Text != "applied patch:\nM hello.txt\nA sub/new.go\nD sub/deep.go" {
+		t.Fatalf("%+v", res)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "hello.txt")); string(b) != "l1\nL2\nl3\n" {
+		t.Fatalf("hello.txt = %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "sub/new.go")); string(b) != "package sub\n" {
+		t.Fatalf("new.go = %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sub/deep.go")); !os.IsNotExist(err) {
+		t.Fatal("deep.go not deleted")
+	}
+	// all or nothing: the second file's hunk fails, the first stays untouched
+	res = cRun(t, "apply_patch", dir, in("*** Begin Patch\n*** Update File: hello.txt\n-l1\n+X\n*** Update File: sub/new.go\n-nope\n+x\n*** End Patch"))
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "nothing was changed") {
+		t.Fatalf("%+v", res)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "hello.txt")); string(b) != "l1\nL2\nl3\n" {
+		t.Fatalf("partially applied: %q", b)
+	}
+	// paths stay confined to the workspace
+	for _, p := range []string{"../escape.txt", "/etc/hosts"} {
+		res = cRun(t, "apply_patch", dir, in("*** Begin Patch\n*** Add File: "+p+"\n+x\n*** End Patch"))
+		if !res.IsError {
+			t.Fatalf("%s: escape accepted: %+v", p, res)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(dir), "escape.txt")); err == nil {
+		t.Fatal("wrote outside the workspace")
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -122,22 +124,32 @@ func Client(opts Options) *http.Client {
 				return fmt.Errorf("redirect to a non-http URL refused")
 			}
 			if opts.SameOrigin && len(via) > 0 &&
-				!sameHost(via[0].URL.Host, r.URL.Host) {
-				return fmt.Errorf("redirect to a different host refused")
+				!sameOrigin(via[0].URL, r.URL) {
+				return fmt.Errorf("redirect to a different origin refused")
 			}
 			return nil
 		},
 	}
 }
 
-func sameHost(a, b string) bool {
-	ha, _, ea := net.SplitHostPort(a)
-	hb, _, eb := net.SplitHostPort(b)
-	if ea != nil {
-		ha = a
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
 	}
-	if eb != nil {
-		hb = b
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
 	}
-	return ha == hb
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		return "80"
+	}
+	return ""
 }

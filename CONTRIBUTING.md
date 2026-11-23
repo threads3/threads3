@@ -23,9 +23,9 @@ Every package, tests included, must also compile on the other supported systems:
 for os in linux darwin windows; do GOOS=$os GOARCH=amd64 go vet ./...; done
 ```
 
-Fuzz targets (`go test -run '^$' -fuzz FuzzName -fuzztime 30s ./pkg/`) guard parsers and security boundaries: `policy` (FuzzCommandMatches), `backend` (FuzzClean, FuzzFilesystemConfinement), `tool` (FuzzTypedDecode), `mcp`, `a2a`, `internal/sse`, `rag/pdf`, `govern/remote`, `integrations/model/bedrock`. Run the relevant one when you touch that code, and add a failing input as an `f.Add` seed when you fix a bug it found.
+Fuzz targets (`go test -run '^$' -fuzz FuzzName -fuzztime 30s ./pkg/`) guard parsers and security boundaries: `policy` (FuzzCommandMatches), `backend` (FuzzClean, FuzzFilesystemConfinement), `tool` (FuzzTypedDecode), `mcp`, `internal/sse`, `rag/pdf`, `integrations/model/bedrock`. Run the relevant one when you touch that code, and add a failing input as an `f.Add` seed when you fix a bug it found.
 
-For live tests against a real model, put a key in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`) and run `go test -tags live ./local/ -run Live`.
+For live tests against a real model, put a key in the environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`) and run `go test -tags live ./deep/ -run Live`.
 
 ## Ground rules
 
@@ -46,7 +46,9 @@ For live tests against a real model, put a key in the environment (`ANTHROPIC_AP
 
 - `kernel`, `agentkit`, `deep` — the public agent API: state graphs, agents with middleware, and the one-call deep agent.
 - `tool`, `model`, `schema`, `integrations/model/*` — the core types and the model providers.
-- `engine`, `server`, `store`, `govern`, `middleware` — the engine and host layer used by the threads3 platform and app.
+- `graph`, `graph/kernelgraph`, `store`, `integrations/store/*`, `rag`, `mcp` — declarative workflows, storage backends, retrieval, and MCP.
+
+The full multi-tenant engine, HTTP/A2A/ACP server, governance layer, and `threads3` CLI live in the separate `github.com/threads3/runtime` module (`../runtime`).
 
 Each package with non-obvious internals keeps its notes in an `AGENTS.md` next to the code. Read it before editing the package, and keep it up to date (under 16 KB).
 

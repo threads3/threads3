@@ -9,23 +9,23 @@ import (
 	"sync/atomic"
 
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/presets"
 	"github.com/threads3/threads3/schema"
 )
 
 // Model returns a scripted fake model unless live is set — then it resolves
-// the provider the same way the CLI does (env keys; error when none).
+// the provider from the environment (error when none).
 func Model(live bool, steps ...fake.Step) model.Model {
 	if !live {
 		return fake.New(fake.Config{Steps: steps})
 	}
-	spec, err := presets.ResolveProvider(os.Getenv, "", "", "", "")
+	m, err := provider.Open("")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "live:", err)
 		os.Exit(2)
 	}
-	return presets.BuildModel(spec)
+	return m
 }
 
 var msgSeq atomic.Int64

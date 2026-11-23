@@ -44,6 +44,7 @@ func bwrapArgs(s Spec) []string {
 	var bound []string // host paths mounted over the base view and the scratch /tmp
 	if s.RestrictReads {
 		for _, r := range s.ReadRoots {
+			r = resolve(r)
 			if _, err := os.Stat(r); err == nil {
 				args = append(args, "--ro-bind", r, r)
 				bound = append(bound, r)
@@ -55,25 +56,29 @@ func bwrapArgs(s Spec) []string {
 		bind = "--bind"
 	}
 	if s.Workspace != "" {
-		args = append(args, bind, s.Workspace, s.Workspace)
-		bound = append(bound, s.Workspace)
+		ws := resolve(s.Workspace)
+		args = append(args, bind, ws, ws)
+		bound = append(bound, ws)
 	}
 	for _, w := range s.WritableRoots {
+		w = resolve(w)
 		if _, err := os.Stat(w); err == nil {
 			args = append(args, "--bind", w, w)
 			bound = append(bound, w)
 		}
 	}
+	tmpRoot := resolve("/tmp")
 	visible := func(p string) bool {
 		switch {
 		case underAny(p, bound):
 			return true
-		case under(p, "/tmp"), under(p, "/dev"), under(p, "/proc"):
+		case under(p, "/tmp"), under(p, tmpRoot), under(p, "/dev"), under(p, "/proc"):
 			return false
 		}
 		return !s.RestrictReads || underAny(p, bwrapSystemDirs)
 	}
-	for _, d := range s.DenyWrite {
+	for _, raw := range s.DenyWrite {
+		d := resolve(raw)
 		if _, err := os.Stat(d); err == nil && visible(d) {
 			args = append(args, "--ro-bind", d, d)
 		}
@@ -81,11 +86,17 @@ func bwrapArgs(s Spec) []string {
 	// DenyRead: hide the path behind an empty read-only tmpfs (a file:
 	// /dev/null), then re-bind the AllowRead exceptions read-only on top.
 	var hidden []string
-	for _, d := range s.DenyRead {
+	seenHidden := map[string]bool{}
+	for _, raw := range s.DenyRead {
+		d := resolve(raw)
+		if seenHidden[d] {
+			continue
+		}
 		st, err := os.Stat(d)
 		if err != nil {
 			continue
 		}
+		seenHidden[d] = true
 		if st.IsDir() {
 			args = append(args, "--tmpfs", d)
 			hidden = append(hidden, d)
@@ -93,7 +104,8 @@ func bwrapArgs(s Spec) []string {
 			args = append(args, "--ro-bind", "/dev/null", d)
 		}
 	}
-	for _, a := range s.AllowRead {
+	for _, raw := range s.AllowRead {
+		a := resolve(raw)
 		if _, err := os.Stat(a); err == nil && visible(a) {
 			args = append(args, "--ro-bind", a, a)
 		}

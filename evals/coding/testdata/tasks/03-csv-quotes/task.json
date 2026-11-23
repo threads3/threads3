@@ -1,1 +1,0 @@
-{"id":"03-csv-quotes","category":"bugfix","split":"dev","prompt":"Our mini CSV splitter mishandles quoted fields (see the failing test). Fix it without using encoding/csv, and keep all existing tests passing.","timeout_sec":600,"max_turns":30,"protected":["split_test.go"]}

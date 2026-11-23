@@ -126,6 +126,16 @@ func RunExecutor(t *testing.T, d remotebox.Driver, workdir string) {
 	if got := call("t1", "bash", `{"command":"ls src && pwd"}`); !strings.Contains(got, "main.go") || !strings.Contains(got, workdir) {
 		t.Fatalf("bash: %q", got)
 	}
+	patch, _ := json.Marshal(map[string]string{"patch": "*** Begin Patch\n*** Update File: src/main.go\n-func main() { println(1) }\n+func main() { println(2) }\n*** Add File: src/util.go\n+package main\n*** End Patch"})
+	if got := call("t1", "apply_patch", string(patch)); !strings.Contains(got, "M src/main.go") || !strings.Contains(got, "A src/util.go") {
+		t.Fatalf("apply_patch: %q", got)
+	}
+	if got := call("t1", "read_file", `{"path":"src/main.go"}`); !strings.Contains(got, "println(2)") {
+		t.Fatalf("read_file after apply_patch: %q", got)
+	}
+	if got := call("t1", "read_file", `{"path":"src/util.go"}`); !strings.Contains(got, "package main") {
+		t.Fatalf("added file: %q", got)
+	}
 	if got := call("t2", "read_file", `{"path":"src/main.go"}`); !strings.Contains(got, "no such file") {
 		t.Fatalf("tasks share a sandbox: %q", got)
 	}

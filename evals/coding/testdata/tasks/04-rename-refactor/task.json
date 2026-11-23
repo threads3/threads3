@@ -1,1 +1,0 @@
-{"id":"04-rename-refactor","category":"refactor","split":"dev","prompt":"Rename the function calcTotal to Total (exported) everywhere in this module, including all callers and tests. Behavior must not change; make sure it builds and tests pass.","timeout_sec":600,"max_turns":30,"protected":[]}

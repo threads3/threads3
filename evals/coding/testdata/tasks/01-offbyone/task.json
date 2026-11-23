@@ -1,1 +1,0 @@
-{"id":"01-offbyone","category":"bugfix","split":"dev","prompt":"`go test ./...` fails. Find and fix the bug, then verify with the tests.","timeout_sec":600,"max_turns":30,"protected":["calc_test.go"]}

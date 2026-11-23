@@ -1,1 +1,0 @@
-{"id":"12-ledger-large-output","category":"debugging","split":"holdout","prompt":"`go test ./...` fails while loading data/ledger.csv (the test output is very long). Find out why and fix the parser so the whole ledger loads correctly. The data file is correct and must not be edited.","timeout_sec":900,"max_turns":40,"protected":["data/ledger.csv","ledger_test.go"]}

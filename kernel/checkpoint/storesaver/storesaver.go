@@ -128,7 +128,9 @@ func (s *Saver) LockThread(ctx context.Context, threadID string, wait bool) (con
 
 func (s *Saver) lease(ctx context.Context, threadID, owner string) (ok bool, err error) {
 	err = s.st.Transact(ctx, func(tx store.Tx) error {
-		ok, err = tx.Kernel().Lease(ctx, s.scope, threadID, owner, time.Now(), s.ttl)
+		// Pass zero time so network databases (PostgreSQL, MySQL) use their
+		// own server clock rather than the caller's wall clock.
+		ok, err = tx.Kernel().Lease(ctx, s.scope, threadID, owner, time.Time{}, s.ttl)
 		return err
 	})
 	return ok, err
