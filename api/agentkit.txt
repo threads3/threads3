@@ -128,6 +128,9 @@ field Note.Hook string
 field Note.Middleware string
 field Note.Note string
 field NoteEvent.Note Note
+field PartialOutput.Complete bool
+field PartialOutput.Raw string
+field PartialOutput.Value T
 field Placement.After []string
 field Placement.Before []string
 field Placement.Phase Phase
@@ -210,6 +213,7 @@ func Only(iter.Seq2[Event, error], ...EventKind) iter.Seq2[Event, error]
 func Output[T any](*Result) (T, error)
 func PDFBytes(string, []byte) Part
 func PDFFile(string) Part
+func ParsePartialJSON[T any](string) (T, bool)
 func PendingToolUses([]schema.Message) []ToolUse
 func PermissionsOf(Middleware) []Permission
 func Prompt(string) Input
@@ -222,6 +226,7 @@ func Resume(any) Input
 func ResumeEach(map[string]any) Input
 func RuntimeOf(context.Context) *Runtime
 func StateContext(context.Context, kernel.State) context.Context
+func StreamOutput[T any](context.Context, *Agent, string, Input, ...InvokeOption) iter.Seq2[PartialOutput[T], error]
 func SubagentLifecycle(context.Context, string, string, bool, string)
 func Tee(iter.Seq2[Event, error], int, int) []<-chan StreamItem
 func TextOf(schema.Message) string
@@ -383,6 +388,7 @@ type Note struct
 type NoteEvent struct
 type Option func(*config) error
 type Part struct
+type PartialOutput[T any] struct
 type Permission string
 type Permissions []Permission
 type Phase int

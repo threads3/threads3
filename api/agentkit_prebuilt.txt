@@ -32,6 +32,12 @@ field ContextEditingConfig.Keep int
 field ContextEditingConfig.PreviewLines int
 field ContextEditingConfig.Trigger int
 field ContextEditingConfig.TriggerFraction float64
+field CostBudgetConfig.FallbackModel model.Model
+field CostBudgetConfig.MaxCostUSD float64
+field CostBudgetConfig.Pricing model.PriceTable
+field CostBudgetConfig.Scope string
+field CostBudgetConfig.SoftFraction float64
+field CostBudgetConfig.WrapUpPrompt string
 field HandoffAgent.Description string
 field HandoffAgent.Model model.Model
 field HandoffAgent.Name string
@@ -95,6 +101,11 @@ field RunReport.Agent string
 field RunReport.Answer string
 field RunReport.Context any
 field RunReport.Thread string
+field SemanticCacheConfig.MaxHistoryMessages int
+field SemanticCacheConfig.Namespace []string
+field SemanticCacheConfig.Store kvstore.Store
+field SemanticCacheConfig.TTL time.Duration
+field SemanticCacheConfig.Threshold float64
 field SummarizationConfig.Archive func(context.Context, *agentkit.ModelRequest, string, []schema.Message) (string, []kernel.Write, error)
 field SummarizationConfig.KeepFraction float64
 field SummarizationConfig.KeepMessages int
@@ -102,6 +113,11 @@ field SummarizationConfig.Model model.Model
 field SummarizationConfig.Prompt string
 field SummarizationConfig.Trigger int
 field SummarizationConfig.TriggerFraction float64
+field ToolCacheConfig.Cache kernel.Cache
+field ToolCacheConfig.IncludeNonReadOnly bool
+field ToolCacheConfig.MaxEntries int
+field ToolCacheConfig.TTL time.Duration
+field ToolCacheConfig.Tools []string
 field ToolCallLimitConfig.Run map[string]int
 field ToolCallLimitConfig.Thread map[string]int
 field ToolRetryConfig.Backoff time.Duration
@@ -135,6 +151,7 @@ func CompactTool() agentkit.Middleware
 func CompileContentRules(ContentRules) (*ContentMatcher, error)
 func ContextEditing(ContextEditingConfig) agentkit.Middleware
 func ContextLimit(int64, int64, float64) int64
+func CostBudget(CostBudgetConfig) agentkit.Middleware
 func Cut([]schema.Message, int64, int) int
 func DenyMessage(policy.Mode, string) string
 func FoldStart(kernel.State, []schema.Message) int
@@ -164,9 +181,11 @@ func ReplyCheck(...CheckRule) agentkit.Middleware
 func ReplyRedact(...RedactRule) agentkit.Middleware
 func Rubric(RubricConfig) agentkit.Middleware
 func RunNotify(func(context.Context, RunReport) error) agentkit.Middleware
+func SemanticCache(SemanticCacheConfig) agentkit.Middleware
 func Summarization(SummarizationConfig) agentkit.Middleware
 func Summarize(context.Context, model.Model, *model.Request) (*schema.Message, error)
 func SummaryRequest(string, []schema.Message) *model.Request
+func ToolCache(ToolCacheConfig) agentkit.Middleware
 func ToolCallLimit(ToolCallLimitConfig) agentkit.Middleware
 func ToolEmulator(model.Model, ...string) agentkit.Middleware
 func ToolError(func(*agentkit.ToolCall, error) string) agentkit.Middleware
@@ -186,6 +205,7 @@ type CheckRule struct
 type ContentMatcher struct
 type ContentRules struct
 type ContextEditingConfig struct
+type CostBudgetConfig struct
 type HandoffAgent struct
 type HandoffArgs struct
 type HookRunner interface
@@ -205,7 +225,9 @@ type ReplyRule struct
 type RubricConfig struct
 type RubricOutcome struct
 type RunReport struct
+type SemanticCacheConfig struct
 type SummarizationConfig struct
+type ToolCacheConfig struct
 type ToolCallLimitConfig struct
 type ToolRetryConfig struct
 type ToolSearchConfig struct

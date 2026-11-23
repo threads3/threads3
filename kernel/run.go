@@ -31,6 +31,7 @@ type Runnable struct {
 	store         kvstore.Store
 	subs          map[string]*Runnable // AddSubgraph nodes, compiled with this saver
 	cache         Cache
+	upcaster      Upcaster
 	locksMu       sync.Mutex
 	locks         map[string]*threadLock // reference-counted: freed when unused
 }
