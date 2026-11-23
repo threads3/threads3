@@ -1,10 +1,6 @@
 package kernel
 
-import (
-	"maps"
-
-	"github.com/threads3/threads3/kernel/checkpoint"
-)
+import "github.com/threads3/threads3/kernel/checkpoint"
 
 // Upcaster migrates a materialized Checkpoint loaded from storage to the
 // current graph schema (e.g. transforming channel values, renaming keys,
@@ -39,10 +35,5 @@ func (r *Runnable) applyUpcast(f *frame) (*frame, error) {
 	}
 	migrated.Values = nil
 	outCP := migrated
-	// Keep the original map reference intact if caller didn't alter Next.
-	if outCP.Next == nil && f.Next != nil {
-		outCP.Next = nil
-	}
-	_ = maps.Clone[map[string]*val]
 	return &frame{Checkpoint: &outCP, vals: outVals, seg: f.seg}, nil
 }

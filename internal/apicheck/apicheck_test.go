@@ -25,10 +25,11 @@ import (
 // rows of the README's stability table and the extension contracts).
 var public = []string{
 	"kernel", "kernel/checkpoint", "kernel/kvstore",
-	"agentkit", "agentkit/prebuilt", "agentkit/agenttest", "agentkit/mwtest",
+	"agentkit", "agentkit/prebuilt", "agentkit/agenttest", "agentkit/mwtest", "agentkit/evals", "agentkit/multi",
 	"deep", "deep/interpreter",
 	"tool", "model", "model/modeltest", "schema",
 	"backend", "backend/backendtest",
+	"mcp/mcpserver",
 	"integrations/model/provider", "integrations/model/fake", "integrations/otel",
 }
 
