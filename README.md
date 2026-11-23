@@ -24,17 +24,26 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ## Install
 
 ```sh
-go get github.com/threads3/threads3@latest     # Go 1.25+ (required by pgx/v5 & modernc.org/sqlite)
+go get github.com/threads3/threads3@latest     # Go 1.25+
 ```
 
-Or scaffold a project with a tested example agent:
+The core module depends only on `jsonschema/v6` and `modernc.org/sqlite` (use `-tags threads3_nosqlite` to exclude SQLite). Optional heavy integrations live in independent sub-modules so you only pull what you use:
+
+| Sub-module | Purpose |
+|---|---|
+| `github.com/threads3/threads3/deep/interpreter` | Sandboxed QuickJS/WASM code interpreter (`fastschema/qjs`) |
+| `github.com/threads3/threads3/rag/pdf` | PDF document loader for `rag` |
+| `github.com/threads3/threads3/integrations/store/postgres` | PostgreSQL (+ pgvector) store backend (`pgx/v5`) |
+| `github.com/threads3/threads3/integrations/store/mysql` | MySQL 8.4 store backend |
+| `github.com/threads3/threads3/integrations/otel/otelsdk` | OpenTelemetry SDK TracerProvider / MeterProvider bridge |
+| `github.com/threads3/threads3/integrations/sandbox/modal` | Modal remote sandbox driver (Go 1.26+) |
+
+Try the runnable offline cookbook examples right away (no network or API keys needed by default; pass `-live` with a provider key):
 
 ```sh
-go install github.com/threads3/threads3/cmd/threads3@latest
-threads3 new myagent && cd myagent && go mod tidy
-export ANTHROPIC_API_KEY=...       # or OPENAI_API_KEY / GEMINI_API_KEY / OPENROUTER_API_KEY
-go run . "What time is it in Tokyo?"
-go test ./...                      # scripted model: no network, no keys
+go run ./cookbook/00-deep-agent
+go run ./cookbook/29-kernel-graph
+go run ./cookbook/30-inspector -serve
 ```
 
 ## Layer 3 — `deep`: a complete agent in one call
@@ -175,7 +184,7 @@ The kernel also provides:
 - **Concurrency.** Tasks in a step run in parallel up to `WithMaxConcurrency`; the first failure cancels its siblings; `RetryPolicy` sets per-node retries.
 - **Side-effect safety.** `BeginEffect` marks a side effect that must never run twice. `OnCommit[store.Tx]` commits a node's domain writes in the same transaction as its outcome (with `storesaver`).
 - **Durability modes.** `WithDurability(kernel.DurabilitySync)` (default: every outcome stored as it ends), `DurabilityAsync` (stored in the background while the next step runs) or `DurabilityExit` (stored once, when the invocation ends); also per invocation via `Config.Durability`. Steps with `OnCommit` hooks always commit at once.
-- **Debugger.** `a.InspectHandler()` (or `a.ServeInspector(ctx, ":7433")`, wrapping `kernel/inspect.Handler`) serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, Model I/O (automatically wired when built with `WithModelLog`), pending approvals (approve / reject / resume), replay from any checkpoint and forks. `threads3 inspect serve` opens a local `deep.db` read-only; `cookbook/30-inspector -serve` is a runnable demo.
+- **Debugger.** `a.InspectHandler()` (or `a.ServeInspector(ctx, ":7433")`, wrapping `kernel/inspect.Handler`) serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, Model I/O (automatically wired when built with `WithModelLog`), pending approvals (approve / reject / resume), replay from any checkpoint and forks; `cookbook/30-inspector -serve` is a runnable demo.
 - **Savers.** `checkpoint.NewMemory()`, `checkpoint/sqlite`, and `checkpoint/storesaver` (SQLite, PostgreSQL or MySQL through the framework store).
 - **One invocation per thread, across processes.** With `storesaver`, a thread holds a lease in the store, so several servers sharing one database never run the same thread at once; a holder that loses its lease cannot write. `WithMultitask` picks what a second invocation does: wait (`MultitaskEnqueue`, default) or fail with `ErrThreadBusy` (`MultitaskReject`). In LangGraph these "double texting" strategies come with the deployment server; here they are part of the library (`agentkit.WithMultitask`, `deep.WithMultitask`).
 
@@ -285,7 +294,7 @@ Every extension point is an interface with a contract suite you can run in your 
 
 To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`).
 
-For full multi-tenant production deployments (the durable engine runtime, HTTP/SSE server, approvals with expiry, remote device hub, A2A, ACP, triggers, declarative governance middleware, and the `threads3` CLI), see the companion `github.com/threads3/runtime` module (`../runtime`, docs in `../runtime/docs/reference.md`). Runnable core library examples live in [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, `30-inspector`, `32-custom-model`, `33-custom-backend`).
+Runnable core library examples live in [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, `30-inspector`, `32-custom-model`, `33-custom-backend`). Multi-tenant server runtimes, declarative governance stacks, A2A/ACP servers, and CLIs are built on top of this library as separate companion modules (`github.com/threads3/runtime`).
 
 ## Stability
 

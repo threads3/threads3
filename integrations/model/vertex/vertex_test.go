@@ -3,6 +3,7 @@ package vertex_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -80,3 +81,33 @@ func TestVertex(t *testing.T) {
 		t.Fatal(err, m)
 	}
 }
+
+func TestVertexErrorsAndTokenFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":{"message":"quota exceeded"}}`, http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "q"}}}}}
+	for _, mdl := range []string{"claude-sonnet-4-5@20250929", "gemini-2.5-pro"} {
+		m, err := vertex.New(vertex.Config{Project: "p1", Model: mdl, Token: cloudauth.Static("tok"), Host: srv.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Stream(context.Background(), req); !errors.Is(err, schema.CodeRateLimited) {
+			t.Fatalf("%s: expected CodeRateLimited, got %v", mdl, err)
+		}
+	}
+
+	m, err := vertex.New(vertex.Config{Project: "p1", Model: "gemini-2.5-pro", Token: errTokenSource{errors.New("adc failure")}, Host: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Stream(context.Background(), req); err == nil {
+		t.Fatal("expected token failure")
+	}
+}
+
+type errTokenSource struct{ err error }
+
+func (e errTokenSource) Token(context.Context) (string, error) { return "", e.err }

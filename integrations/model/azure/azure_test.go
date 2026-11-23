@@ -3,6 +3,7 @@ package azure_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -78,3 +79,32 @@ func TestEntraID(t *testing.T) {
 		t.Fatal("no endpoint accepted")
 	}
 }
+
+func TestAzureRateLimitAndTokenFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, `{"error":{"message":"slow down"}}`, http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	m, err := azure.New(azure.Config{Endpoint: srv.URL, Deployment: "dep", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "q"}}}}}
+	if _, err := m.Stream(context.Background(), req); !errors.Is(err, schema.CodeRateLimited) {
+		t.Fatalf("expected CodeRateLimited, got %v", err)
+	}
+
+	m2, err := azure.New(azure.Config{Endpoint: srv.URL, Deployment: "dep", Credential: errTokenSource{errors.New("entra unavailable")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m2.Stream(context.Background(), req); err == nil {
+		t.Fatal("expected credential error")
+	}
+}
+
+type errTokenSource struct{ err error }
+
+func (e errTokenSource) Token(context.Context) (string, error) { return "", e.err }

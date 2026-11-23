@@ -7,9 +7,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **`apply_patch` coding tool:** several files added, updated (hunks located by context lines, whitespace-tolerant), renamed or deleted in one call, in the Codex patch format; validated as a whole before anything is written. Part of `deep.CodingTools` (engine, devices, remote sandboxes via `remotebox`); deep agents get it only when `FilesystemConfig.Tools` lists `deep.ToolApplyPatch`. Parser / planner in `tools/coding` (`ParsePatch`, `PlanPatch`, `PatchPaths`); the engine's same-turn mutation guard covers every file of a patch.
-- **Per-model coding profiles:** `presets.CodingProfiles` / `DefaultCodingProfiles` — short system-prompt additions for Claude, GPT / o-series, Gemini and open models, plus the user's `<configDir>/model-profiles.json`; wired into `threads3`, `threads3 serve` (default coding agent) and the coding evals (`evalrun -profiles=false` = baseline; `THREADS3_MODEL_PROFILES=off` disables the built-ins). `engine.ModelProfile.Matches` also matches the model id's last path segment, case-insensitively (`claude-*` names `anthropic/claude-…` behind a router).
-- **Coding evals:** six new tasks (24 in total: cross-package feature, Python money rounding, error-propagation migration, test writing graded by mutants, path-traversal fix, worker-pool cancellation), `cmd/polyglot` converts the public Aider polyglot benchmark (70 Go + Python exercises) into eval tasks, `selftest.sh [dir]`, `test_pattern` for Python tasks.
+- **`apply_patch` coding tool:** several files added, updated (hunks located by context lines, whitespace-tolerant), renamed or deleted in one call, in the Codex patch format; validated as a whole before anything is written. Part of `deep.CodingTools`; deep agents get it when `FilesystemConfig.Tools` lists `deep.ToolApplyPatch`. Parser / planner in `tools/coding` (`ParsePatch`, `PlanPatch`, `PatchPaths`).
+- **Minimal kernel persistence interface (`store.KernelStore`):** `store.KernelStore` and `store.KernelStoreOf(Store)` expose just `KernelTx` transactions for library-mode checkpointers and KV stores without requiring engine domain tables.
+- **Crash-recovery chaos tests:** deterministic fault-injection tests across `kernel` and `agentkit` fail storage at every checkpoint/record boundary and verify exactly-once tool execution and `KindOutcomeUnknown` reconciliation on recovery.
+- **Release hygiene:** added `NOTICE` (Apache-2.0) and `scripts/release-check.sh` to validate version tags, sub-module pins, API golden files, and documentation links before release.
+
+### Changed
+- **Focused pure-library module:** extracted the multi-tenant host engine, HTTP/A2A/ACP servers, declarative governance layer, evals, and `threads3` CLI out of `github.com/threads3/threads3` into the companion `github.com/threads3/runtime` module; single-consumer host packages moved to their owning apps.
+- **Heavy optional integrations split into sub-modules:** `deep/interpreter` (`fastschema/qjs`/`wazero`), `rag/pdf` (`ledongthuc/pdf`/`x/text`), `integrations/store/postgres` (`pgx/v5`), and `integrations/store/mysql` (`go-sql-driver/mysql`) are now independent Go sub-modules. The main module now requires only `jsonschema/v6` and `modernc.org/sqlite`.
+- **Database server-clock thread leases:** `storesaver` passes zero time so PostgreSQL (`clock_timestamp()`) and MySQL (`CURRENT_TIMESTAMP(3)`) evaluate thread-lease expiry on the database clock instead of caller wall clocks, preventing NTP-skew takeovers.
+- **Per-saver isolated checkpoint cache:** `kernel`'s resolved delta-checkpoint cache is now partitioned by `Saver` identity with an O(1) eviction list, preventing cross-saver/cross-key plaintext sharing.
+
+### Security
+- **`policy.Stricter` allow-rule intersection:** allow rules from a looser config are preserved only when permitted by both configs, preventing an allow rule from bypassing a stricter mode (e.g. `suggest`) or `full-auto`'s classified-input refusal.
+- **`netguard.SameOrigin` strict origin checks:** redirect `SameOrigin` now verifies scheme, case-insensitive hostname, and effective port (`80`/`443` defaults), blocking HTTPS-to-HTTP downgrades and cross-port redirects.
+- **`sandbox/bwrap` symlink resolution:** bubblewrap arguments now resolve symlinks consistently with Seatbelt across workspace, read/writable roots, and deny/allow paths.
+
+### Fixed
+- **`agentkit` checkpointer/lease errors in guarded tools:** `toolNode` now propagates `kernel.BeginEffect` storage failures and `kernel.ErrLeaseLost` as step errors (allowing safe crash recovery) instead of swallowing them as `IsError` tool results sent back to the model.
 
 ## [0.2.0] - 2026-11-22
 
