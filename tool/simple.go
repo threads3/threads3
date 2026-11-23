@@ -93,6 +93,15 @@ func External[In, Out any](name, description string, fn func(ctx context.Context
 	return New(name, description, fn, append([]Option{WithEffect(EffectExternalWrite)}, opts...)...)
 }
 
+// NoArgs builds a typed Tool that takes no arguments (empty JSON object
+// schema), avoiding empty struct{} parameter boilerplate. Defaults to
+// EffectReadOnly (override via WithEffect / WithTimeout / ...).
+func NoArgs[Out any](name, description string, fn func(ctx context.Context) (Out, error), opts ...Option) Tool {
+	return New(name, description, func(ctx context.Context, _ struct{}) (Out, error) {
+		return fn(ctx)
+	}, opts...)
+}
+
 func formatOutput(v any) (Result, error) {
 	switch x := v.(type) {
 	case Result:

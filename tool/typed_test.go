@@ -137,3 +137,54 @@ func TestTypedEmptyInputIsEmptyObject(t *testing.T) {
 		t.Fatalf("empty input: %+v %v", res, err)
 	}
 }
+
+func TestTypedConstraintTags(t *testing.T) {
+	type query struct {
+		Limit int      `json:"limit" min:"1" max:"100" default:"20"`
+		Code  string   `json:"code" min:"3" max:"8" pattern:"^[A-Z]+$" default:"ABC"`
+		Tags  []string `json:"tags,omitempty" min:"1" max:"3"`
+		Flag  bool     `json:"flag,omitempty" default:"true"`
+	}
+	tl := Typed(Spec{Name: "search"}, func(_ context.Context, _ Call, in query) (Result, error) {
+		return TextResult(in.Code, false), nil
+	})
+	sp := tl.Spec()
+	var sc map[string]any
+	if err := json.Unmarshal(sp.InputSchema, &sc); err != nil {
+		t.Fatal(err)
+	}
+	props := sc["properties"].(map[string]any)
+	limit := props["limit"].(map[string]any)
+	if limit["minimum"] != float64(1) || limit["maximum"] != float64(100) || limit["default"] != float64(20) {
+		t.Fatalf("limit schema: %+v", limit)
+	}
+	code := props["code"].(map[string]any)
+	if code["minLength"] != float64(3) || code["maxLength"] != float64(8) || code["pattern"] != "^[A-Z]+$" || code["default"] != "ABC" {
+		t.Fatalf("code schema: %+v", code)
+	}
+	tags := props["tags"].(map[string]any)
+	if tags["minItems"] != float64(1) || tags["maxItems"] != float64(3) {
+		t.Fatalf("tags schema: %+v", tags)
+	}
+	flag := props["flag"].(map[string]any)
+	if flag["default"] != true {
+		t.Fatalf("flag schema: %+v", flag)
+	}
+
+	// JSON Schema validator enforces the derived constraints at runtime.
+	if err := Validate(sp, json.RawMessage(`{"limit":10,"code":"HELLO","tags":["a"]}`)); err != nil {
+		t.Fatalf("valid input rejected: %v", err)
+	}
+	for _, bad := range []string{
+		`{"limit":0,"code":"HELLO"}`,
+		`{"limit":101,"code":"HELLO"}`,
+		`{"limit":10,"code":"ab"}`,
+		`{"limit":10,"code":"lower"}`,
+		`{"limit":10,"code":"HELLO","tags":[]}`,
+		`{"limit":10,"code":"HELLO","tags":["a","b","c","d"]}`,
+	} {
+		if err := Validate(sp, json.RawMessage(bad)); err == nil {
+			t.Errorf("invalid input %s unexpectedly accepted", bad)
+		}
+	}
+}

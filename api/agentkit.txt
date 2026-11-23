@@ -215,6 +215,7 @@ func PermissionsOf(Middleware) []Permission
 func Prompt(string) Input
 func PromptWith(string, ...Part) (Input, error)
 func RefusalsFail() RestrictOption
+func RejectAll(*Result, string) Input
 func Requests(*Result) map[string]ApprovalRequest
 func Restrict([]Permission, Middleware, ...RestrictOption) Middleware
 func Resume(any) Input
@@ -238,6 +239,7 @@ func WithChannels(...kernel.ChannelDef) Option
 func WithCheckpointer(checkpoint.Saver) Option
 func WithCommit[Tx any](func(context.Context, Tx, Commit) error) Option
 func WithContext(any) InvokeOption
+func WithDebug(io.Writer) Option
 func WithDurability(kernel.Durability) Option
 func WithFailMode(Middleware, FailMode) Middleware
 func WithHistoryLimit(int) Option
@@ -269,18 +271,24 @@ method (*Agent) Approve(context.Context, string, *Result, ...InvokeOption) (*Res
 method (*Agent) Batch(context.Context, []Input, int, ...InvokeOption) []BatchResult
 method (*Agent) Chat(context.Context, string, string, ...InvokeOption) (*Result, error)
 method (*Agent) ChatWith(context.Context, string, string, ...Part) (*Result, error)
+method (*Agent) Decide(context.Context, string, *Result, func(ApprovalRequest) Decision, ...InvokeOption) (*Result, error)
 method (*Agent) Graph() *kernel.Runnable
 method (*Agent) InspectHandler(...inspect.Options) http.Handler
 method (*Agent) Invoke(context.Context, string, Input, ...InvokeOption) (*Result, error)
 method (*Agent) Mermaid() string
 method (*Agent) Name() string
+method (*Agent) NewThread() *Thread
+method (*Agent) Reject(context.Context, string, *Result, string, ...InvokeOption) (*Result, error)
 method (*Agent) Run(context.Context, string, ...InvokeOption) (string, error)
 method (*Agent) ServeInspector(context.Context, string, ...inspect.Options) error
 method (*Agent) State(context.Context, string) (*kernel.Snapshot, error)
 method (*Agent) Steer(context.Context, string, ...schema.Message) error
 method (*Agent) Stream(context.Context, string, Input, ...InvokeOption) iter.Seq2[Event, error]
 method (*Agent) StreamChat(context.Context, string, string, ...InvokeOption) iter.Seq2[Event, error]
+method (*Agent) StreamChatCollect(context.Context, string, string, func(Event), ...InvokeOption) (*Result, error)
+method (*Agent) StreamCollect(context.Context, string, Input, func(Event), ...InvokeOption) (*Result, error)
 method (*Agent) StreamText(context.Context, string, string, ...InvokeOption) iter.Seq2[string, error]
+method (*Agent) Thread(string) *Thread
 method (*Context) Jump() Jump
 method (*Context) JumpTo(Jump)
 method (*Context) Messages() []schema.Message
@@ -289,6 +297,7 @@ method (*Context) Writes() []kernel.Write
 method (*MemoryModelLog) Calls(string) []ModelCall
 method (*MemoryModelLog) ModelCalls(string) any
 method (*MemoryModelLog) Record(context.Context, ModelCall)
+method (*Result) Approvals() map[string]ApprovalRequest
 method (*Result) Interrupted() bool
 method (*Result) Text() string
 method (*Result) Usage() schema.Usage
@@ -306,6 +315,19 @@ method (*StateSchema[S]) Channels() []kernel.ChannelDef
 method (*StateSchema[S]) Get(kernel.State) S
 method (*StateSchema[S]) Name() string
 method (*StateSchema[S]) Set(S) []kernel.Write
+method (*Thread) Approve(context.Context, *Result, ...InvokeOption) (*Result, error)
+method (*Thread) Chat(context.Context, string, ...InvokeOption) (*Result, error)
+method (*Thread) Continue(context.Context, ...InvokeOption) (*Result, error)
+method (*Thread) Decide(context.Context, *Result, func(ApprovalRequest) Decision, ...InvokeOption) (*Result, error)
+method (*Thread) ID() string
+method (*Thread) Invoke(context.Context, Input, ...InvokeOption) (*Result, error)
+method (*Thread) Reject(context.Context, *Result, string, ...InvokeOption) (*Result, error)
+method (*Thread) State(context.Context) (*kernel.Snapshot, error)
+method (*Thread) Stream(context.Context, Input, ...InvokeOption) iter.Seq2[Event, error]
+method (*Thread) StreamChat(context.Context, string, ...InvokeOption) iter.Seq2[Event, error]
+method (*Thread) StreamChatCollect(context.Context, string, func(Event), ...InvokeOption) (*Result, error)
+method (*Thread) StreamCollect(context.Context, Input, func(Event), ...InvokeOption) (*Result, error)
+method (*Thread) StreamText(context.Context, string, ...InvokeOption) iter.Seq2[string, error]
 method (Permissions) Has(Permission) bool
 method (Permissions) Missing([]Permission) []Permission
 method AfterAgentHook.AfterAgent(context.Context, *Context) error
@@ -376,6 +398,7 @@ type StateSchema[S any] struct
 type SteerQueue interface
 type StreamItem struct
 type StreamedToolCall struct
+type Thread struct
 type Timing struct
 type TimingEvent struct
 type ToolCall struct

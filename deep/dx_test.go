@@ -1,7 +1,10 @@
 package deep_test
 
 import (
+	"bytes"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -63,5 +66,38 @@ func TestDeepSinglePackageDX(t *testing.T) {
 	}
 	if text.String() != "Staging is live." {
 		t.Fatalf("text = %q", text.String())
+	}
+}
+
+func TestDeepOpenWithDebugAndThread(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tenant-key" {
+			t.Errorf("unexpected auth header: %q", r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi tenant\"}}]}\n\n" +
+			"data: {\"id\":\"1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+			"data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	var dbg bytes.Buffer
+	a, err := deep.OpenWith("openai:gpt-5", deep.ProviderOptions{
+		APIKey:     "tenant-key",
+		BaseURL:    srv.URL,
+		HTTPClient: srv.Client(),
+	}, deep.InMemory(), deep.WithDebug(&dbg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	th := a.Thread("tenant-1")
+	res, err := th.StreamChatCollect(context.Background(), "hello", nil)
+	if err != nil || res.Text() != "hi tenant" || res.Thread != "tenant-1" {
+		t.Fatalf("OpenWith result: err=%v text=%q thread=%q", err, res.Text(), res.Thread)
+	}
+	if !strings.Contains(dbg.String(), "model openai:gpt-5") {
+		t.Fatalf("debug output missing model line: %s", dbg.String())
 	}
 }

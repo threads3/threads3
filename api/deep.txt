@@ -180,6 +180,7 @@ func NewHarness(model.Model, ...Option) (*Harness, error)
 func NewHarnesses(Host) *Harnesses
 func NewProfiles() *Profiles
 func Open(string, ...Option) (*Agent, error)
+func OpenWith(string, ProviderOptions, ...Option) (*Agent, error)
 func Output[T any](*Result) (T, error)
 func PerAgent(*agentkit.Runtime) []string
 func PerThread(*agentkit.Runtime) []string
@@ -203,6 +204,7 @@ func WithAsyncSubAgents(...AsyncSubAgent) Option
 func WithBackend(Backend) Option
 func WithBinaryOffload(string) Option
 func WithCheckpointer(checkpoint.Saver) Option
+func WithDebug(io.Writer) Option
 func WithDurability(kernel.Durability) Option
 func WithFileToolDialect(string) Option
 func WithFileTools(...string) Option
@@ -320,6 +322,7 @@ type Permission struct
 type Profile struct
 type ProfileSettings struct
 type Profiles struct
+type ProviderOptions = provider.Options
 type RemoteAgent interface
 type RemoteSubAgent struct
 type Result = agentkit.Result
@@ -335,6 +338,7 @@ type SubAgentRunner func(context.Context, tool.Call, TaskRequest) (tool.Result, 
 type SummarizationConfig = prebuilt.SummarizationConfig
 type TaskEvent struct
 type TaskRequest struct
+type Thread = agentkit.Thread
 type ToolCallDelta = agentkit.ToolCallDelta
 type ToolEvent = agentkit.ToolEvent
 type UIState struct
@@ -362,6 +366,7 @@ var Prompt
 var PromptWith
 var Read
 var ReadWrite
+var RejectAll
 var Requests
 var Resume
 var ResumeEach

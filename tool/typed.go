@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -137,12 +138,12 @@ func jsonName(f reflect.StructField) (string, map[string]bool, bool) {
 	return name, opts, false
 }
 
-// fieldSchema maps a Go type to a JSON schema, honouring desc/enum tags.
+// fieldSchema maps a Go type to a JSON schema, honouring desc/enum/min/max/pattern/default tags.
 func fieldSchema(t reflect.Type, in map[reflect.Type]bool, f reflect.StructField) json.RawMessage {
 	base := typeSchema(t, in)
 	var m map[string]any
 	if err := json.Unmarshal(base, &m); err != nil {
-		return base // opaque schema (e.g. {}) — desc/enum can't apply
+		return base // opaque schema (e.g. {}) — tags can't apply
 	}
 	if d := f.Tag.Get("desc"); d != "" {
 		m["description"] = d
@@ -152,8 +153,75 @@ func fieldSchema(t reflect.Type, in map[reflect.Type]bool, f reflect.StructField
 		m["type"] = "string"
 		m["enum"] = vals
 	}
+	typ, _ := m["type"].(string)
+	if v := f.Tag.Get("min"); v != "" {
+		applyBound(m, typ, v, true)
+	}
+	if v := f.Tag.Get("max"); v != "" {
+		applyBound(m, typ, v, false)
+	}
+	if p := f.Tag.Get("pattern"); p != "" && typ == "string" {
+		m["pattern"] = p
+	}
+	if def := f.Tag.Get("default"); def != "" {
+		m["default"] = parseDefault(typ, def)
+	}
 	out, _ := json.Marshal(m)
 	return out
+}
+
+func applyBound(m map[string]any, typ, raw string, isMin bool) {
+	switch typ {
+	case "integer", "number":
+		if n, err := strconv.ParseFloat(raw, 64); err == nil {
+			if isMin {
+				m["minimum"] = n
+			} else {
+				m["maximum"] = n
+			}
+		}
+	case "string":
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			if isMin {
+				m["minLength"] = n
+			} else {
+				m["maxLength"] = n
+			}
+		}
+	case "array":
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 {
+			if isMin {
+				m["minItems"] = n
+			} else {
+				m["maxItems"] = n
+			}
+		}
+	}
+}
+
+func parseDefault(typ, raw string) any {
+	switch typ {
+	case "integer":
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+			return n
+		}
+	case "number":
+		if n, err := strconv.ParseFloat(raw, 64); err == nil {
+			return n
+		}
+	case "boolean":
+		if b, err := strconv.ParseBool(raw); err == nil {
+			return b
+		}
+	case "string":
+		return raw
+	default:
+		var v any
+		if json.Unmarshal([]byte(raw), &v) == nil {
+			return v
+		}
+	}
+	return raw
 }
 
 func typeSchema(t reflect.Type, in map[reflect.Type]bool) json.RawMessage {
