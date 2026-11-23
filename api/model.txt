@@ -29,6 +29,10 @@ field Capabilities.Tools bool
 field Capabilities.Video bool
 field Info.Model string
 field Info.Provider string
+field Pricing.CacheReadPerMTok float64
+field Pricing.CacheWritePerMTok float64
+field Pricing.InputPerMTok float64
+field Pricing.OutputPerMTok float64
 field Request.MaxOutputTokens int
 field Request.Messages []schema.Message
 field Request.Options map[string]json.RawMessage
@@ -59,6 +63,7 @@ field ToolDef.InputSchema json.RawMessage
 field ToolDef.Name string
 func CaptureDo(context.Context, *http.Client, *http.Request, []byte) (*http.Response, error)
 func Collect(Stream, func(StreamEvent)) (*schema.Message, error)
+func DefaultPricing() PriceTable
 func Fallbackable(error) bool
 func FromFunc(Info, Capabilities, func(context.Context, *Request) (*schema.Message, error)) Model
 func NewStream(context.Context, func(context.Context, func(StreamEvent) error) (*schema.Message, error)) Stream
@@ -71,6 +76,8 @@ func WithStreamIdle(context.Context, time.Duration) context.Context
 method (*Capture) Attempts() []Attempt
 method (AuthorizerFunc) Authorize(context.Context, *http.Request, []byte) error
 method (Capabilities) Accepts(schema.BlockType) bool
+method (PriceTable) Lookup(Info) (Pricing, bool)
+method (Pricing) Cost(schema.Usage) (float64, bool)
 method Authorizer.Authorize(context.Context, *http.Request, []byte) error
 method Model.Capabilities() Capabilities
 method Model.Info() Info
@@ -85,6 +92,8 @@ type Capabilities struct
 type Capture struct
 type Info struct
 type Model interface
+type PriceTable map[string]Pricing
+type Pricing struct
 type Request struct
 type ResponseFormat struct
 type RetryConfig struct

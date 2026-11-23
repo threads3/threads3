@@ -274,7 +274,11 @@ func (r *Runnable) getCheckpoint(ctx context.Context, thread, id string) (*frame
 	if err != nil {
 		return nil, err
 	}
-	return r.resolve(ctx, cp, known)
+	f, err := r.resolve(ctx, cp, known)
+	if err != nil {
+		return nil, err
+	}
+	return r.applyUpcast(f)
 }
 
 // coldChain resolves the checkpoints a delta is encoded against when none
@@ -340,7 +344,12 @@ func (r *Runnable) listCheckpoints(ctx context.Context, thread string, limit int
 		if err != nil {
 			return nil, err
 		}
-		out[i], known[f.ID] = f, f
+		known[f.ID] = f
+		uf, err := r.applyUpcast(f)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = uf
 	}
 	return out, nil
 }

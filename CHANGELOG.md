@@ -16,6 +16,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `Agent.Thread(id)` / `Agent.NewThread()` lightweight session handle (`t.Chat`, `t.StreamChatCollect`, `t.Approve`, `t.Reject`, `t.Decide`, `t.Continue`, `t.State`); symmetric `Agent.Reject` / `Agent.Decide`, `RejectAll`, and `(*Result).Approvals()`.
   - `deep.OpenWith(spec, deep.ProviderOptions{...}, opts...)` for per-tenant keys/endpoints/HTTP clients without leaving package `deep`, plus `agentkit.WithDebug(w)` / `deep.WithDebug(w)` for one-line human-readable terminal traces.
   - `tool.NoArgs` for zero-argument tools and `min`/`max`/`pattern`/`default` struct tag derivation in `tool.Typed` / `tool.SchemaOf`.
+- **Framework capability additions:**
+  - **Cost-aware pricing & budgets:** `model.Pricing`, `model.PriceTable`, `model.DefaultPricing()`, and `prebuilt.CostBudget` (USD spend tracking with soft-threshold fallback model routing and hard-cap tool-free wrap-up).
+  - **Tool & semantic caching:** `prebuilt.ToolCache` (canonical JSON input + TTL cache for read-only tools) and `prebuilt.SemanticCache` (`kvstore.Store`-backed similarity response cache).
+  - **Native stdlib MCP Server (`mcp/mcpserver`):** exposes `tool.Tool` slices and `agentkit`/`deep` agents (`mcpserver.AgentTool`) over stdio and Streamable HTTP speaking both modern (`2026-07-28`) and legacy (`2025-11-25`) MCP handshakes.
+  - **Library evaluation runner (`agentkit/evals`):** datasets, concurrent `Pass@k` sampling, deterministic graders (`Contains`, `NotContains`, `ExactMatch`, `Regex`, `JSONValid`, `Trajectory`), fail-closed `LLMJudge`, latency P50/P95, token/cost estimation, and terminal table reporting.
+  - **Durable timers, external event waits & checkpoint upcasting (`kernel`):** `kernel.Sleep`/`SleepUntil`, `kernel.WaitEvent`/`WaitEventAs`, `kernel.PendingWaits`, `kernel.Scheduler` (`PollOnce`, `Deliver`, `Run`), and `kernel.WithUpcaster` for zero-downtime state/node-name migration of persisted threads.
+  - **Multi-agent patterns & streaming partial structured output:** `agentkit/multi` (`NewSwarm` sticky-handoff team and `ParallelEnsemble` concurrent consensus/synthesis) and `agentkit.ParsePartialJSON[T]` / `agentkit.StreamOutput[T]` for incremental structured UI updates.
 
 ### Changed
 - **Focused pure-library module:** extracted the multi-tenant host engine, HTTP/A2A/ACP servers, declarative governance layer, evals, and `threads3` CLI out of `github.com/threads3/threads3` into the companion `github.com/threads3/runtime` module; single-consumer host packages moved to their owning apps.

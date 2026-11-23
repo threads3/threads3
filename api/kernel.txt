@@ -10,6 +10,8 @@ const EventValues EventKind
 const MultitaskEnqueue MultitaskStrategy
 const MultitaskReject
 const START
+const WaitKindEvent WaitKind
+const WaitKindSleep WaitKind
 embed Number ~int | ~int8 | ~int16 | ~int32 | ~int64 | ~uint | ~uint8 | ~uint16 | ~uint32 | ~uint64 | ~float32 | ~float64
 embed StateGraph *Graph
 embed TypedRunnable *Runnable
@@ -44,6 +46,13 @@ field PendingInterrupt.Static string
 field PendingInterrupt.TaskID string
 field PendingInterrupt.Unknown bool
 field PendingInterrupt.Value json.RawMessage
+field PendingWait.InterruptID string
+field PendingWait.Key string
+field PendingWait.Kind WaitKind
+field PendingWait.Node string
+field PendingWait.TaskID string
+field PendingWait.Topic string
+field PendingWait.WakeAt time.Time
 field Reconcile.Applied bool
 field Reconcile.Note string
 field Result.CheckpointID string
@@ -83,6 +92,10 @@ field Topology.Nodes []string
 field TopologyEdge.From string
 field TopologyEdge.Kind string
 field TopologyEdge.To string
+field WaitPayload.Key string
+field WaitPayload.Kind WaitKind
+field WaitPayload.Topic string
+field WaitPayload.WakeAt time.Time
 field Write.Channel string
 field Write.Value json.RawMessage
 func AfterCommit(context.Context, func())
@@ -90,6 +103,7 @@ func Append[E any]([]E, []E) []E
 func BeginEffect(context.Context, any) (Reconcile, error)
 func ContextAs[T any](context.Context) (T, bool)
 func DecodeState[T any](State) (T, error)
+func DeliverEvent(string, any) *Input
 func Emit(context.Context, any)
 func Field(string, any) Write
 func GetRuntime(context.Context) (Runtime, bool)
@@ -107,17 +121,24 @@ func NewChannel[T any](string) Channel[T]
 func NewEntrypoint[In, Out any](string, func(context.Context, In) (Out, error), ...CompileOption) (*Entrypoint[In, Out], error)
 func NewMemoryCache(int) *MemoryCache
 func NewReducedChannel[T any](string, func(T, T) T) Channel[T]
+func NewScheduler(*Runnable) *Scheduler
 func NewSchema[S any]() (*Schema[S], error)
 func NewStateGraph[S any]() *StateGraph[S]
 func NewTask[In, Out any](string, func(context.Context, In) (Out, error)) *Task[In, Out]
 func OnCommit[Tx any](context.Context, func(context.Context, Tx) error)
+func PendingWaits([]PendingInterrupt) []PendingWait
 func Previous[T any](context.Context) (T, bool)
 func Resume(any) *Input
 func ResumeEach(map[string]any) *Input
+func Sleep(context.Context, string, time.Duration) error
+func SleepUntil(context.Context, string, time.Time) error
 func Sum[N Number](N, N) N
 func Thread(string) Config
 func Update(...Write) *Command
 func Values(...Write) *Input
+func WaitEvent(context.Context, string, string) (json.RawMessage, error)
+func WaitEventAs[T any](context.Context, string, string) (T, error)
+func WakeSleep(string) *Input
 func WithCache(Cache) CompileOption
 func WithCachePolicy(CachePolicy) NodeOption
 func WithCheckpointer(checkpoint.Saver) CompileOption
@@ -130,6 +151,7 @@ func WithMultitask(MultitaskStrategy) CompileOption
 func WithRecursionLimit(int) CompileOption
 func WithRetry(RetryPolicy) NodeOption
 func WithStore(kvstore.Store) CompileOption
+func WithUpcaster(Upcaster) CompileOption
 method (*Entrypoint[In, Out]) Continue(context.Context, Config) (Out, []PendingInterrupt, error)
 method (*Entrypoint[In, Out]) Invoke(context.Context, Config, In) (Out, []PendingInterrupt, error)
 method (*Entrypoint[In, Out]) Resume(context.Context, Config, any) (Out, []PendingInterrupt, error)
@@ -161,6 +183,10 @@ method (*Runnable) Saver() checkpoint.Saver
 method (*Runnable) Stream(context.Context, Config, *Input, func(Event) error) (*Result, error)
 method (*Runnable) Topology() Topology
 method (*Runnable) UpdateState(context.Context, Config, string, ...Write) (Config, error)
+method (*Scheduler) Deliver(context.Context, string, string, any) (*Result, bool, error)
+method (*Scheduler) PollOnce(context.Context) (int, error)
+method (*Scheduler) Run(context.Context, time.Duration) error
+method (*Scheduler) WithClock(func() time.Time) *Scheduler
 method (*Schema[S]) Channels() []ChannelDef
 method (*Schema[S]) Decode(State) (S, error)
 method (*Schema[S]) Writes(S) []Write
@@ -215,11 +241,13 @@ type NodeError struct
 type NodeOption func(*nodeSpec)
 type Number interface
 type PendingInterrupt struct
+type PendingWait struct
 type Reconcile struct
 type Result struct
 type RetryPolicy struct
 type Runnable struct
 type Runtime struct
+type Scheduler struct
 type Schema[S any] struct
 type Send struct
 type Snapshot struct
@@ -231,6 +259,9 @@ type Task[In, Out any] struct
 type Topology struct
 type TopologyEdge struct
 type TypedRunnable[S any] struct
+type Upcaster func(checkpoint.Checkpoint) (checkpoint.Checkpoint, error)
+type WaitKind string
+type WaitPayload struct
 type Write struct
 var ErrInvalidGraph
 var ErrInvalidUpdate
