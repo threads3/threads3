@@ -2,7 +2,10 @@ package memory_test
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -143,5 +146,47 @@ func TestRouter(t *testing.T) {
 	}
 	if err := r.Delete(ctx, p.ID); err != nil {
 		t.Fatalf("router delete project: %v", err)
+	}
+}
+
+func TestFileStoreConcurrencyAndCorruptJSON(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "nested", "memories.json")
+	fs := memory.NewFileStore(path, memory.KindUser)
+
+	// Missing file lists cleanly as empty.
+	if list, err := fs.List(ctx, ""); err != nil || len(list) != 0 {
+		t.Fatalf("empty list: %v %v", err, list)
+	}
+
+	// Concurrent writers must not lose entries or corrupt the file.
+	var wg sync.WaitGroup
+	for i := range 12 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := fs.Add(ctx, memory.Entry{Kind: memory.KindUser, Content: fmt.Sprintf("item-%d", i)}); err != nil {
+				t.Errorf("concurrent add %d: %v", i, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	list, err := fs.List(ctx, "")
+	if err != nil || len(list) != 12 {
+		t.Fatalf("after concurrent adds: len=%d err=%v", len(list), err)
+	}
+
+	// Search limit is respected.
+	hits, err := fs.Search(ctx, "item", 3)
+	if err != nil || len(hits) != 3 {
+		t.Fatalf("search limit 3: len=%d err=%v", len(hits), err)
+	}
+
+	// Corrupt JSON surfaces an error rather than silently wiping.
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.List(ctx, ""); err == nil {
+		t.Fatal("corrupt JSON must return an error")
 	}
 }

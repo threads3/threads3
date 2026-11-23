@@ -29,7 +29,7 @@ The three layers map one to one: `kernel` is LangGraph, `agentkit` is LangChain'
 | `durability="sync\|async\|exit"` | `kernel.Durability` (`kernel.DurabilitySync`, `kernel.DurabilityAsync`, `kernel.DurabilityExit`) |
 | `@entrypoint` / `@task` | `kernel.NewEntrypoint` / `kernel.NewTask` |
 | Double texting (Agent Server) | `kernel.WithMultitask` over `storesaver` leases — part of the library |
-| LangGraph Studio | `kernel/inspect` (`threads3 inspect serve`) |
+| LangGraph Studio | `kernel/inspect` (`Agent.ServeInspector` / `cookbook/30-inspector`) |
 
 Not in LangGraph: `kernel.BeginEffect` marks a side effect that must never run twice; an interrupted one pauses for an applied / rerun verdict (`kernel.Reconcile`). `kernel.OnCommit` commits a node's domain writes in the same transaction as its outcome.
 

@@ -21,4 +21,4 @@ Start here if you are embedding threads3 as a Go library:
 
 Runnable GoDoc examples also live in `deep/example_test.go`, `deep/interpreter/example_test.go`, `agentkit/example_test.go`, `kernel/example_test.go`, `model/stream_test.go`, `tool/simple_test.go`, and `integrations/model/fake/script_test.go`.
 
-Engine / host runtime examples (Track 2 & Track 3: `local`, `engine`, `server`, `serve`, `govern`, `graph`) live in `../runtime/cookbook/`.
+Engine / host runtime examples (Track 2 & Track 3: `local`, `engine`, `server`, `serve`, `govern`, `graph`) live in the companion `github.com/threads3/runtime` module (`cookbook/`).

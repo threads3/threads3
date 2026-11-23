@@ -718,8 +718,12 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 	kernel.Emit(ctx, delta{Agent: a.cfg.name, Kind: kindToolStart, Tool: &ToolEvent{ID: u.ID, Name: u.Name, Input: u.Input}})
 	res, err := handler(ctx, call)
 	if err != nil {
-		if kernel.IsInterrupt(err) || ctx.Err() != nil {
-			return nil, err // a pause, or a cancelled run: the call is not finished
+		var ie infraErr
+		if errors.As(err, &ie) {
+			return nil, ie.err // checkpointer / durability failure: abort step so recovery retries
+		}
+		if kernel.IsInterrupt(err) || ctx.Err() != nil || errors.Is(err, kernel.ErrLeaseLost) {
+			return nil, err // a pause, lost lease, or cancelled run: the call is not finished
 		}
 		res = tool.TextResult("error: "+err.Error(), true)
 	}
@@ -766,7 +770,10 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 	if guarded(spec) && !a.cfg.noEffectGuard {
 		rc, err := kernel.BeginEffect(ctx, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown})
 		if err != nil {
-			return tool.Result{}, err
+			if kernel.IsInterrupt(err) {
+				return tool.Result{}, err
+			}
+			return tool.Result{}, infraErr{err}
 		}
 		if rc.Applied {
 			return tool.TextResult(strings.TrimSpace("This call was interrupted, and an operator confirmed it took effect. "+rc.Note), false), nil
@@ -779,6 +786,11 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 	}
 	return c.Tool.Execute(tool.WithCall(ctx, call), call)
 }
+
+type infraErr struct{ err error }
+
+func (e infraErr) Error() string { return e.err.Error() }
+func (e infraErr) Unwrap() error { return e.err }
 
 // guarded tools must not run twice after a crash: exec and external
 // writes that are not declared idempotent (workspace writes re-run).

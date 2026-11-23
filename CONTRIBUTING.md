@@ -48,7 +48,7 @@ For live tests against a real model, put a key in the environment (`ANTHROPIC_AP
 - `tool`, `model`, `schema`, `integrations/model/*` — the core types and the model providers.
 - `graph`, `graph/kernelgraph`, `store`, `integrations/store/*`, `rag`, `mcp` — declarative workflows, storage backends, retrieval, and MCP.
 
-The full multi-tenant engine, HTTP/A2A/ACP server, governance layer, and `threads3` CLI live in the separate `github.com/threads3/runtime` module (`../runtime`).
+The full multi-tenant engine, HTTP/A2A/ACP server, governance layer, and CLI live in the companion `github.com/threads3/runtime` module.
 
 Each package with non-obvious internals keeps its notes in an `AGENTS.md` next to the code. Read it before editing the package, and keep it up to date (under 16 KB).
 
@@ -58,6 +58,6 @@ Explain *why* the change is needed, in a few sentences. The diff already shows w
 
 ## Releasing
 
-1. Set `version.Version` (`version/version.go`, no leading `v`) and move the `[Unreleased]` notes of `CHANGELOG.md` under `## [X.Y.Z] - date`; `go test ./version` checks both.
-2. Tag the framework `vX.Y.Z` and push the tag: `.github/workflows/release.yml` checks the version, runs the tests and publishes the release with the `threads3` CLI binaries and checksums.
-3. Tag the sub-modules that changed — `integrations/sandbox/modal/vX.Y.Z`, `integrations/otel/otelsdk/vX.Y.Z`; they must require a released framework version, never `v0.0.0` (the release workflow checks).
+1. Set `version.Version` (`version/version.go`, no leading `v`) and move the `[Unreleased]` notes of `CHANGELOG.md` under `## [X.Y.Z] - date`; run `./scripts/release-check.sh` to verify version consistency, API pins, doc checks, and sub-module `go.mod` requirements.
+2. Tag the framework `vX.Y.Z` and push the tag: `.github/workflows/release.yml` checks the version, runs the tests, and publishes the GitHub release notes.
+3. Tag each sub-module that changed — `deep/interpreter/vX.Y.Z`, `rag/pdf/vX.Y.Z`, `integrations/store/postgres/vX.Y.Z`, `integrations/store/mysql/vX.Y.Z`, `integrations/sandbox/modal/vX.Y.Z`, `integrations/otel/otelsdk/vX.Y.Z`; each must require a released framework version, never `v0.0.0`.
