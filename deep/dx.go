@@ -1,12 +1,15 @@
 package deep
 
 import (
+	"io"
+
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/schema"
 )
 
-// Re-exported agentkit types so callers building standard deep agents
-// only need to import package deep.
+// Re-exported agentkit and provider types so callers building standard
+// deep agents only need to import package deep.
 type (
 	Event           = agentkit.Event
 	EventKind       = agentkit.EventKind
@@ -15,11 +18,13 @@ type (
 	Result          = agentkit.Result
 	Input           = agentkit.Input
 	InvokeOption    = agentkit.InvokeOption
+	Thread          = agentkit.Thread
 	ApprovalRequest = agentkit.ApprovalRequest
 	Decision        = agentkit.Decision
 	DecisionType    = agentkit.DecisionType
 	InterruptConfig = agentkit.InterruptConfig
 	Part            = agentkit.Part
+	ProviderOptions = provider.Options
 )
 
 // Re-exported stream event kinds and approval decision types.
@@ -64,11 +69,16 @@ var (
 	ResumeEach   = agentkit.ResumeEach
 	Continue     = agentkit.Continue
 	ApproveAll   = agentkit.ApproveAll
+	RejectAll    = agentkit.RejectAll
 	Requests     = agentkit.Requests
 	Decide       = agentkit.Decide
 	WithContext  = agentkit.WithContext
 	NewModelLog  = agentkit.NewModelLog
 )
+
+// WithDebug attaches a compact human-readable trace writer (model calls,
+// token counts, latencies, tool calls) to w (nil defaults to os.Stderr).
+func WithDebug(w io.Writer) Option { return WithAgentOptions(agentkit.WithDebug(w)) }
 
 // Output decodes the structured answer of type T produced with WithOutput[T].
 func Output[T any](r *Result) (T, error) { return agentkit.Output[T](r) }

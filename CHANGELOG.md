@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Minimal kernel persistence interface (`store.KernelStore`):** `store.KernelStore` and `store.KernelStoreOf(Store)` expose just `KernelTx` transactions for library-mode checkpointers and KV stores without requiring engine domain tables.
 - **Crash-recovery chaos tests:** deterministic fault-injection tests across `kernel` and `agentkit` fail storage at every checkpoint/record boundary and verify exactly-once tool execution and `KindOutcomeUnknown` reconciliation on recovery.
 - **Release hygiene:** added `NOTICE` (Apache-2.0) and `scripts/release-check.sh` to validate version tags, sub-module pins, API golden files, and documentation links before release.
+- **Developer experience (DX) ergonomics:**
+  - `Agent.StreamCollect` / `StreamChatCollect` stream events to a callback and return the final `*Result` (with `Thread`, `Text()`, `Usage()`, `Approvals()`, and `State`) in one call without a follow-up `State` lookup.
+  - `Agent.Thread(id)` / `Agent.NewThread()` lightweight session handle (`t.Chat`, `t.StreamChatCollect`, `t.Approve`, `t.Reject`, `t.Decide`, `t.Continue`, `t.State`); symmetric `Agent.Reject` / `Agent.Decide`, `RejectAll`, and `(*Result).Approvals()`.
+  - `deep.OpenWith(spec, deep.ProviderOptions{...}, opts...)` for per-tenant keys/endpoints/HTTP clients without leaving package `deep`, plus `agentkit.WithDebug(w)` / `deep.WithDebug(w)` for one-line human-readable terminal traces.
+  - `tool.NoArgs` for zero-argument tools and `min`/`max`/`pattern`/`default` struct tag derivation in `tool.Typed` / `tool.SchemaOf`.
 
 ### Changed
 - **Focused pure-library module:** extracted the multi-tenant host engine, HTTP/A2A/ACP servers, declarative governance layer, evals, and `threads3` CLI out of `github.com/threads3/threads3` into the companion `github.com/threads3/runtime` module; single-consumer host packages moved to their owning apps.

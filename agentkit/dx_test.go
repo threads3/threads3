@@ -1,6 +1,7 @@
 package agentkit_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -117,5 +118,88 @@ func TestChatStreamTextApproveAndInspector(t *testing.T) {
 	}
 	if !errors.Is(gotErr, agentkit.ErrInterrupted) {
 		t.Fatalf("expected ErrInterrupted, got %v", gotErr)
+	}
+	// StreamText with empty thread ID names the generated thread on interrupt.
+	m4 := fake.Script(fake.Call("send", nil), fake.Reply("done"))
+	a4, _ := agentkit.New(m4,
+		agentkit.WithTools(send),
+		agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send": {}})),
+	)
+	gotErr = nil
+	for _, err := range a4.StreamText(context.Background(), "", "send") {
+		if err != nil {
+			gotErr = err
+		}
+	}
+	if !errors.Is(gotErr, agentkit.ErrInterrupted) || strings.HasSuffix(gotErr.Error(), "on thread ") {
+		t.Fatalf("expected generated thread id in error, got %v", gotErr)
+	}
+}
+
+func TestStreamCollectRejectDecideThreadAndDebug(t *testing.T) {
+	ctx := context.Background()
+	ping := tool.NoArgs("ping", "Ping service", func(context.Context) (string, error) {
+		return "pong", nil
+	})
+	var ranSend bool
+	send := tool.External("send", "Send mail", func(context.Context, struct{}) (string, error) {
+		ranSend = true
+		return "sent", nil
+	})
+	var debugBuf bytes.Buffer
+	m := fake.Script(
+		fake.Call("ping", nil),
+		fake.Reply("ponged"),
+		fake.Call("send", nil),
+		fake.Reply("rejected ok"),
+	)
+	a, err := agentkit.New(m,
+		agentkit.WithTools(ping, send),
+		agentkit.WithDebug(&debugBuf),
+		agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send": {}})),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	th := a.NewThread()
+	if th.ID() == "" {
+		t.Fatal("NewThread must generate an ID")
+	}
+
+	var streamed strings.Builder
+	var sawToolResult bool
+	res, err := th.StreamChatCollect(ctx, "ping it", func(ev agentkit.Event) {
+		if ev.Kind == agentkit.EventText {
+			streamed.WriteString(ev.Text)
+		}
+		if ev.Kind == agentkit.EventToolResult && ev.Tool.Name == "ping" {
+			sawToolResult = true
+		}
+	})
+	if err != nil || res.Thread != th.ID() || res.Text() != "ponged" || streamed.String() != "ponged" || !sawToolResult {
+		t.Fatalf("StreamChatCollect: err=%v thread=%q text=%q streamed=%q tool=%v", err, res.Thread, res.Text(), streamed.String(), sawToolResult)
+	}
+
+	// Second turn triggers approval; Reject cancels the tool call cleanly.
+	res, err = th.Chat(ctx, "send mail")
+	if err != nil || !res.Interrupted() || len(res.Approvals()) != 1 {
+		t.Fatalf("expected 1 approval: err=%v reqs=%+v", err, res.Approvals())
+	}
+	res, err = th.Reject(ctx, res, "not allowed")
+	if err != nil || res.Interrupted() || ranSend || res.Text() != "rejected ok" {
+		t.Fatalf("Reject: err=%v interrupted=%v ranSend=%v text=%q", err, res.Interrupted(), ranSend, res.Text())
+	}
+
+	// Debug output recorded both model and tool calls.
+	dbg := debugBuf.String()
+	if !strings.Contains(dbg, "model fake:") || !strings.Contains(dbg, "tool ping(") || !strings.Contains(dbg, "INTERRUPT") {
+		t.Fatalf("unexpected debug output:\n%s", dbg)
+	}
+
+	// Thread.State reads persisted snapshot.
+	snap, err := th.State(ctx)
+	if err != nil || snap.ThreadID != th.ID() {
+		t.Fatalf("Thread.State: %v %+v", err, snap)
 	}
 }

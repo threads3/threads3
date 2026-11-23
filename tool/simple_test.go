@@ -80,4 +80,18 @@ func TestSimpleConstructors(t *testing.T) {
 	if err != nil || res.IsError || res.Content[0].Text != "sent mail" {
 		t.Fatalf("external result = %+v err=%v", res, err)
 	}
+
+	noArgs := tool.NoArgs("status", "Current status", func(context.Context) (string, error) {
+		return "healthy", nil
+	})
+	if noArgs.Spec().Effect != tool.EffectReadOnly {
+		t.Fatalf("noArgs effect = %q", noArgs.Spec().Effect)
+	}
+	if err := tool.Validate(noArgs.Spec(), json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("validate empty object: %v", err)
+	}
+	res, err = noArgs.Execute(context.Background(), tool.Call{})
+	if err != nil || res.IsError || res.Content[0].Text != "healthy" {
+		t.Fatalf("noArgs result = %+v err=%v", res, err)
+	}
 }

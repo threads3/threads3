@@ -42,6 +42,7 @@ func External[In, Out any](string, string, func(context.Context, In) (Out, error
 func Func(Spec, func(context.Context, Call) (Result, error)) Tool
 func NewRegistry() *Registry
 func New[In, Out any](string, string, func(context.Context, In) (Out, error), ...Option) Tool
+func NoArgs[Out any](string, string, func(context.Context) (Out, error), ...Option) Tool
 func ReadOnly[In, Out any](string, string, func(context.Context, In) (Out, error), ...Option) Tool
 func Renamed(Tool, string, map[string]string) Tool
 func RenamedDescribed(Tool, string, map[string]string, map[string]string) Tool

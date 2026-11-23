@@ -358,6 +358,17 @@ func Open(modelSpec string, opts ...Option) (*Agent, error) {
 	return New(m, opts...)
 }
 
+// OpenWith resolves modelSpec using explicit provider options (per-tenant
+// APIKey, BaseURL, custom HTTPClient or Getenv) instead of process
+// environment variables, and builds the agent.
+func OpenWith(modelSpec string, pOpts ProviderOptions, opts ...Option) (*Agent, error) {
+	m, err := provider.OpenWith(modelSpec, pOpts)
+	if err != nil {
+		return nil, err
+	}
+	return New(m, opts...)
+}
+
 // Harness is a deep agent's harness without the agent: its middleware
 // stack (todo list, filesystem, sub-agents, summarization, skills,
 // memory, ...) plus the configured tools and system prompt. Hosts that run
