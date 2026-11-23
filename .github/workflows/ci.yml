@@ -64,12 +64,11 @@ jobs:
           for os in linux darwin windows; do
             GOOS=$os GOARCH=amd64 go vet ./...
           done
-      - name: OpenTelemetry SDK bridge module
-        working-directory: integrations/otel/otelsdk
+      - name: optional sub-modules
         run: |
-          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-          go vet ./...
-          go test -race -count=1 ./...
+          for m in deep/interpreter rag/pdf integrations/store/postgres integrations/store/mysql integrations/otel/otelsdk; do
+            (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
+          done
       # the Modal SDK needs a newer Go than the framework
       - name: modal sandbox module
         if: matrix.go == 'stable'
@@ -100,12 +99,11 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - run: go install golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION
       - run: govulncheck ./...
-      - name: modal sandbox module
-        working-directory: integrations/sandbox/modal
-        run: govulncheck ./...
-      - name: OpenTelemetry SDK bridge module
-        working-directory: integrations/otel/otelsdk
-        run: govulncheck ./...
+      - name: sub-modules
+        run: |
+          for m in deep/interpreter rag/pdf integrations/store/postgres integrations/store/mysql integrations/sandbox/modal integrations/otel/otelsdk; do
+            (cd "$m" && govulncheck ./...) || exit 1
+          done
 
   postgres:
     runs-on: ubuntu-latest

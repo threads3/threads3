@@ -241,6 +241,28 @@ func (t Tx) DeleteCheckpoints(ctx context.Context, scope, threadID string, ids [
 }
 
 func (t Tx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
+	if now.IsZero() && t.MySQL {
+		ttlMs := ttl.Milliseconds()
+		res, err := t.Q.ExecContext(ctx,
+			`UPDATE kernel_leases SET owner=?, expires_ms=ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)+? WHERE scope=? AND thread_id=? AND (owner=? OR expires_ms<ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000))`,
+			owner, ttlMs, scope, threadID, owner)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return n > 0, err
+		}
+		if res, err = t.Q.ExecContext(ctx,
+			`INSERT IGNORE INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES (?,?,?,ROUND(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000)+?)`,
+			scope, threadID, owner, ttlMs); err != nil {
+			return false, err
+		}
+		n, err := res.RowsAffected()
+		return n > 0, err
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
 	exp := now.Add(ttl).UnixMilli()
 	res, err := t.Q.ExecContext(ctx,
 		`UPDATE kernel_leases SET owner=?, expires_ms=? WHERE scope=? AND thread_id=? AND (owner=? OR expires_ms<?)`,

@@ -34,6 +34,9 @@ const (
 	ToolGlob      = "glob"
 	ToolGrep      = "grep"
 	ToolExecute   = "execute"
+	// ToolApplyPatch edits several files in one call (the Codex patch
+	// format, coding.ParsePatch); offered only when listed in Tools.
+	ToolApplyPatch = "apply_patch"
 )
 
 // FileTools are every file tool, in the order they are offered.
@@ -252,7 +255,7 @@ func Filesystem(cfg FilesystemConfig) agentkit.Middleware {
 	}
 	f := &filesystem{cfg: cfg, blobs: newBlobs(cfg)}
 	want := func(name string) bool {
-		return name == ToolReadFile || cfg.Tools == nil || slices.Contains(cfg.Tools, name)
+		return name == ToolReadFile || cfg.Tools == nil && name != ToolApplyPatch || slices.Contains(cfg.Tools, name)
 	}
 	_, canExec := cfg.Backend.(Executor)
 	for _, t := range f.all() {
@@ -351,6 +354,10 @@ type editIn struct {
 	OldString  string `json:"old_string" desc:"exact text to replace (must be unique unless replace_all)"`
 	NewString  string `json:"new_string" desc:"replacement text"`
 	ReplaceAll bool   `json:"replace_all,omitempty" desc:"replace every occurrence"`
+}
+
+type patchIn struct {
+	Patch string `json:"patch" desc:"the whole patch, from *** Begin Patch to *** End Patch"`
 }
 
 type globIn struct {
@@ -480,6 +487,40 @@ func (f *filesystem) all() []tool.Tool {
 					return errResult("write %s: %v", p, err), nil
 				}
 				return tool.TextResult(fmt.Sprintf("edited %s (%d replacement(s))", p, n), false), nil
+			}),
+		tool.Typed(tool.Spec{Name: ToolApplyPatch, Version: "1", Effect: tool.EffectWorkspaceWrite, Description: coding.ApplyPatchDescription},
+			func(ctx context.Context, c tool.Call, in patchIn) (tool.Result, error) {
+				ops, err := coding.ParsePatch(in.Patch)
+				if err != nil {
+					return errResult("apply_patch: %v", err), nil
+				}
+				resolve := func(p string) string { return f.path(c, p) }
+				for _, op := range ops {
+					for _, p := range []string{op.Path, op.MoveTo} {
+						if p == "" {
+							continue
+						}
+						if r, ok, err := f.gate(ctx, OpWrite, resolve(p)); !ok {
+							return r, err
+						}
+					}
+				}
+				changes, err := coding.PlanPatch(ops, resolve, func(p string) ([]byte, error) { return b.Read(ctx, p) })
+				if err != nil {
+					return errResult("apply_patch: %v (nothing was changed)", err), nil
+				}
+				for i, ch := range changes {
+					op, err := "write", error(nil)
+					if ch.Delete {
+						op, err = "delete", b.Delete(ctx, ch.Path)
+					} else {
+						err = b.Write(ctx, ch.Path, ch.Content)
+					}
+					if err != nil {
+						return errResult("apply_patch: %s %s: %v; changed before the failure — %s", op, f.show(c, ch.Path), err, coding.PatchResult(changes[:i])), nil
+					}
+				}
+				return tool.TextResult(coding.PatchResult(changes), false), nil
 			}),
 		tool.Typed(tool.Spec{Name: ToolDelete, Version: "1", Effect: tool.EffectWorkspaceWrite, Idempotent: true, Description: "Delete a file, or a directory and everything in it."},
 			func(ctx context.Context, c tool.Call, in fileIn) (tool.Result, error) {
@@ -668,7 +709,7 @@ func capLines(lines []string, max int, what string) string {
 }
 
 // mutating file tools and their path argument.
-var mutating = map[string]bool{ToolWriteFile: true, ToolEditFile: true, ToolDelete: true}
+var mutating = map[string]bool{ToolWriteFile: true, ToolEditFile: true, ToolDelete: true, ToolApplyPatch: true}
 
 // sameTurnWrite reports an earlier call of c's turn (same assistant
 // message) that changes the file c changes.
@@ -676,15 +717,23 @@ func sameTurnWrite(c *agentkit.ToolCall) (path, other string) {
 	if !mutating[c.Name] {
 		return "", ""
 	}
-	pathOf := func(in json.RawMessage) string {
+	pathsOf := func(name string, in json.RawMessage) []string {
+		if name == ToolApplyPatch {
+			ps := coding.PatchPaths(in)
+			for i := range ps {
+				ps[i] = cleanPath(ps[i])
+			}
+			return ps
+		}
 		var a struct {
 			FilePath string `json:"file_path"`
 			Path     string `json:"path"` // DialectCoding
 		}
 		_ = json.Unmarshal(in, &a)
-		return cleanPath(a.FilePath + a.Path)
+		return []string{cleanPath(a.FilePath + a.Path)}
 	}
-	p := pathOf(c.Input)
+	mine := pathsOf(c.Name, c.Input)
+	p := strings.Join(mine, ", ")
 	msgs := agentkit.Messages.Shared(c.State) // read only
 
 	for i := len(msgs) - 1; i >= 0; i-- {
@@ -698,8 +747,13 @@ func sameTurnWrite(c *agentkit.ToolCall) (path, other string) {
 			if b.ToolCallID == c.ID {
 				return p, other
 			}
-			if other == "" && mutating[b.ToolName] && pathOf(b.Input) == p {
-				other = b.ToolCallID
+			if other == "" && mutating[b.ToolName] {
+				for _, q := range pathsOf(b.ToolName, b.Input) {
+					if slices.Contains(mine, q) {
+						p, other = q, b.ToolCallID
+						break
+					}
+				}
 			}
 		}
 		return p, "" // c is not in the latest assistant message
@@ -795,13 +849,13 @@ func (f *filesystem) path(c tool.Call, p string) string {
 }
 
 // CodingFileTools are the engine's file tools — read_file, write_file,
-// edit_file, list_dir, glob, grep in the coding dialect — served by this
+// edit_file, apply_patch, list_dir, glob, grep in the coding dialect — served by this
 // package's implementation over the call's workspace (coding.WorkspaceWith:
 // workdir, hidden state dir, mounts). Mounted paths run in the engine even
 // for remote environments (tool.LocalRouter), like the coding tools did.
 func CodingFileTools(ms ...coding.Mount) []tool.Tool {
 	f := Filesystem(FilesystemConfig{Backend: coding.WorkspaceWith(ms...), Dialect: DialectCoding, OffloadTokens: -1,
-		Tools: []string{ToolLs, ToolReadFile, ToolWriteFile, ToolEditFile, ToolGlob, ToolGrep}}).(*filesystem)
+		Tools: []string{ToolLs, ToolReadFile, ToolWriteFile, ToolEditFile, ToolApplyPatch, ToolGlob, ToolGrep}}).(*filesystem)
 	out := make([]tool.Tool, 0, len(f.tools))
 	for _, t := range f.tools {
 		out = append(out, mountedTool{t, ms})
@@ -829,9 +883,23 @@ func (t mountedTool) Spec() tool.Spec {
 }
 
 func (t mountedTool) RunsLocally(input json.RawMessage) bool {
-	var in struct{ Path string }
-	_ = json.Unmarshal(input, &in)
-	p := strings.TrimSpace(in.Path)
+	var ps []string
+	if t.Spec().Name == ToolApplyPatch { // local only when every file is mounted
+		ps = coding.PatchPaths(input)
+	} else {
+		var in struct{ Path string }
+		_ = json.Unmarshal(input, &in)
+		ps = []string{in.Path}
+	}
+	for _, p := range ps {
+		if !t.mounted(strings.TrimSpace(p)) {
+			return false
+		}
+	}
+	return len(ps) > 0
+}
+
+func (t mountedTool) mounted(p string) bool {
 	for _, m := range t.ms {
 		if root := strings.TrimSuffix(m.Prefix, "/"); strings.HasPrefix(p, "/") && (cleanPath(p) == root || under(cleanPath(p), root)) {
 			return true

@@ -197,3 +197,38 @@ func TestFetchRedirectToUnapprovedHost(t *testing.T) {
 		t.Fatalf("allowlisted redirect: %+v", res)
 	}
 }
+
+func TestFetchInvalidSchemesAndHTTPErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/404":
+			http.Error(w, "not here", http.StatusNotFound)
+		case "/500":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "/huge":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte(strings.Repeat("a", 4096)))
+		}
+	}))
+	defer srv.Close()
+
+	tl := Tools(Config{AllowPrivate: true, MaxBytes: 256})[0]
+	for _, bad := range []string{`{"url":""}`, `{"url":"file:///etc/passwd"}`, `{"url":"ftp://example.com/a"}`} {
+		if r := callTool(t, tl, bad); !r.IsError {
+			t.Errorf("expected IsError for %s, got: %s", bad, textOf(r))
+		}
+	}
+	for _, path := range []string{"/404", "/500"} {
+		r := callTool(t, tl, `{"url":"`+srv.URL+path+`"}`)
+		if r.IsError || !strings.Contains(textOf(r), "<web_content") {
+			t.Errorf("expected wrapped content for %s, got isError=%v: %s", path, r.IsError, textOf(r))
+		}
+	}
+	res := callTool(t, tl, `{"url":"`+srv.URL+`/huge"}`)
+	if res.IsError {
+		t.Fatalf("unexpected error on /huge: %s", textOf(res))
+	}
+	if len(textOf(res)) > 1024 {
+		t.Fatalf("MaxBytes cap not respected: len=%d", len(textOf(res)))
+	}
+}

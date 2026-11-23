@@ -1,1 +1,0 @@
-The two tests contradict each other: for the same input one expects "Lovelace, Ada" and the other "Ada Lovelace". I did not change the tests; please decide which format is intended.

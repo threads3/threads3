@@ -5,11 +5,11 @@
 set -euo pipefail
 
 if [ $# -eq 0 ]; then
-    set -- ./integrations/store/mysql/ ./engine/
+    set -- ./...
 fi
 # A server given by the caller (CI service container): test against it.
 if [ -n "${THREADS3_MYSQL_DSN:-}" ]; then
-    cd "$(dirname "$0")/.."
+    cd "$(dirname "$0")/../integrations/store/mysql"
     exec go test -race -count=1 "$@"
 fi
 
@@ -33,5 +33,5 @@ for i in $(seq 1 90); do
     sleep 1
 done
 export THREADS3_MYSQL_DSN="root:$PW@tcp(127.0.0.1:$PORT)/"
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../integrations/store/mysql"
 go test -race -count=1 "$@"

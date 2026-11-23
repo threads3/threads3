@@ -376,3 +376,32 @@ func TestUnsegmentedChainsContinue(t *testing.T) {
 		t.Fatalf("cold history: %v %d/%d", err, len(h), len(raw))
 	}
 }
+
+func TestResolvedCacheIsolatedBySaver(t *testing.T) {
+	s1 := checkpoint.NewMemory()
+	s2 := checkpoint.NewMemory()
+	for i, s := range []*checkpoint.Memory{s1, s2} {
+		val := json.RawMessage(fmt.Sprintf("%d", (i+1)*10))
+		if err := s.Put(ctx, checkpoint.Checkpoint{
+			ThreadID: "shared-thread",
+			ID:       "same-cp-id",
+			Step:     1,
+			Source:   checkpoint.SourceLoop,
+			Values:   map[string]json.RawMessage{"count": val},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g := kernel.New(count).AddNode("noop", func(context.Context, kernel.State) (*kernel.Command, error) { return nil, nil }).AddEdge(kernel.START, "noop")
+	r1 := must(t, g, kernel.WithCheckpointer(s1))
+	r2 := must(t, g, kernel.WithCheckpointer(s2))
+
+	snap1, err := r1.GetState(ctx, kernel.Thread("shared-thread"))
+	if err != nil || count.Get(snap1.State) != 10 {
+		t.Fatalf("saver 1: %v count=%d", err, count.Get(snap1.State))
+	}
+	snap2, err := r2.GetState(ctx, kernel.Thread("shared-thread"))
+	if err != nil || count.Get(snap2.State) != 20 {
+		t.Fatalf("saver 2 contaminated by saver 1 cache: %v count=%d", err, count.Get(snap2.State))
+	}
+}

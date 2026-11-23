@@ -28,9 +28,9 @@ func TestBwrapArgs(t *testing.T) {
 	got := strings.Join(args, " ")
 	for _, want := range []string{
 		"--ro-bind / /",
-		"--bind " + ws + " " + ws,
-		"--bind " + cache + " " + cache,
-		"--ro-bind " + sd + " " + sd,
+		"--bind " + resolve(ws) + " " + resolve(ws),
+		"--bind " + resolve(cache) + " " + resolve(cache),
+		"--ro-bind " + resolve(sd) + " " + resolve(sd),
 		"--tmpfs /tmp", "--dev /dev", "--proc /proc",
 		"--die-with-parent", "--unshare-net",
 	} {
@@ -43,7 +43,7 @@ func TestBwrapArgs(t *testing.T) {
 	}
 	// bwrap mounts in order: a workspace below /tmp (t.TempDir on Linux)
 	// must be bound after the scratch tmpfs, or the tmpfs hides it
-	if tm, b := strings.Index(got, "--tmpfs /tmp"), strings.Index(got, "--bind "+ws); tm > b {
+	if tm, b := strings.Index(got, "--tmpfs /tmp"), strings.Index(got, "--bind "+resolve(ws)); tm > b {
 		t.Fatalf("scratch tmpfs after the workspace bind:\n%s", got)
 	}
 	// Network allowed → no --unshare-net.
@@ -55,11 +55,37 @@ func TestBwrapArgs(t *testing.T) {
 	s.Network = false
 	s.Mode = ModeReadOnly
 	ro := strings.Join(bwrapArgs(s), " ")
-	if !strings.Contains(ro, "--ro-bind "+ws+" "+ws) {
+	if !strings.Contains(ro, "--ro-bind "+resolve(ws)+" "+resolve(ws)) {
 		t.Fatalf("read-only mode should ro-bind workspace:\n%s", ro)
 	}
-	if strings.Contains(ro, "--bind "+ws) {
+	if strings.Contains(ro, "--bind "+resolve(ws)) {
 		t.Fatal("read-only mode must not rw-bind workspace")
+	}
+}
+
+func TestBwrapResolvesSymlinks(t *testing.T) {
+	realWS := t.TempDir()
+	sd := filepath.Join(realWS, ".threads3")
+	if err := os.Mkdir(sd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := t.TempDir()
+	wsLink := filepath.Join(linkDir, "ws-link")
+	if err := os.Symlink(realWS, wsLink); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	got := strings.Join(bwrapArgs(Spec{
+		Mode:      ModeWorkspaceWrite,
+		Workspace: wsLink,
+		DenyRead:  []string{filepath.Join(wsLink, ".threads3")},
+	}), " ")
+	wantWS := resolve(realWS)
+	wantSD := resolve(sd)
+	if !strings.Contains(got, "--bind "+wantWS+" "+wantWS) {
+		t.Fatalf("workspace symlink not resolved:\n%s", got)
+	}
+	if !strings.Contains(got, "--tmpfs "+wantSD) || !strings.Contains(got, "--remount-ro "+wantSD) {
+		t.Fatalf("DenyRead symlink target not hidden:\n%s", got)
 	}
 }
 
@@ -306,9 +332,10 @@ func TestBwrapReadRestrictions(t *testing.T) {
 	}
 	args := bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, DenyRead: []string{sd}, AllowRead: []string{skills}})
 	got := strings.Join(args, " ")
-	tm := strings.Index(got, "--tmpfs "+sd)
-	rb := strings.Index(got, "--ro-bind "+skills+" "+skills)
-	ro := strings.Index(got, "--remount-ro "+sd)
+	rsd, rskills, rws, rroot := resolve(sd), resolve(skills), resolve(ws), resolve(root)
+	tm := strings.Index(got, "--tmpfs "+rsd)
+	rb := strings.Index(got, "--ro-bind "+rskills+" "+rskills)
+	ro := strings.Index(got, "--remount-ro "+rsd)
 	if tm < 0 || rb < tm || ro < rb || !strings.Contains(got, "--ro-bind / /") {
 		t.Fatalf("DenyRead = tmpfs, AllowRead re-bound after it, then the tmpfs read-only:\n%s", got)
 	}
@@ -320,12 +347,12 @@ func TestBwrapReadRestrictions(t *testing.T) {
 	}
 	defer os.Remove(other)
 	got = strings.Join(bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, DenyWrite: []string{"/tmp", other}, AllowRead: []string{other}}), " ")
-	if strings.Contains(got, "--ro-bind /tmp /tmp") || strings.Contains(got, "--ro-bind "+other) {
+	if strings.Contains(got, "--ro-bind /tmp /tmp") || strings.Contains(got, "--ro-bind "+resolve(other)) {
 		t.Fatalf("host /tmp re-exposed over the scratch tmpfs:\n%s", got)
 	}
 	args = bwrapArgs(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}})
 	got = strings.Join(args, " ")
-	if strings.Contains(got, "--ro-bind / /") || !strings.Contains(got, "--ro-bind-try /usr /usr") || !strings.Contains(got, "--ro-bind "+root+" "+root) || !strings.Contains(got, "--ro-bind "+ws+" "+ws) || !strings.Contains(got, "--unshare-net") {
+	if strings.Contains(got, "--ro-bind / /") || !strings.Contains(got, "--ro-bind-try /usr /usr") || !strings.Contains(got, "--ro-bind "+rroot+" "+rroot) || !strings.Contains(got, "--ro-bind "+rws+" "+rws) || !strings.Contains(got, "--unshare-net") {
 		t.Fatalf("restricted reads:\n%s", got)
 	}
 }

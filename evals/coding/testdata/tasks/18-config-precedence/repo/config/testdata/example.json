@@ -1,6 +1,0 @@
-{
-  "addr": ":9090",
-  "workers": 6,
-  "verbose": true,
-  "timeout": "45s"
-}

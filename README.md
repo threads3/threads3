@@ -283,11 +283,9 @@ Every extension point is an interface with a contract suite you can run in your 
 
 ## Beyond the library
 
-The same module also ships an engine runtime and server for production deployments: multi-tenant scopes, approvals with expiry, sandboxed exec (Seatbelt/bwrap), remote execution (sandboxes on E2B, Docker/Podman, Daytona, Runloop and Modal — `integrations/sandbox` — and devices), MCP, A2A, ACP, triggers, OpenTelemetry, and PostgreSQL multi-instance. See the [engine reference](docs/reference.md) ([中文](docs/reference.zh-CN.md)) and the runnable [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, …).
+To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`).
 
-To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without the engine, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`).
-
-To put a deep agent you built in Go behind the full engine server, register it by name: `serve.Run(ctx, addr, serve.Config{ModelSpec: "anthropic:claude-sonnet-4-5", Agents: map[string]deep.EngineAgent{"helper": serve.Agent(opts...)}, Token: …}, nil)` — its runs then get the engine's durability, approvals and events over HTTP (and A2A with `Config.A2A`); `deep.EngineDefinition` / `local.Config.DeepAgents` do the same in a custom server (`cookbook/31-serve-code-agent`, see [`cookbook/README.md`](cookbook/README.md) for the full index).
+For full multi-tenant production deployments (the durable engine runtime, HTTP/SSE server, approvals with expiry, remote device hub, A2A, ACP, triggers, declarative governance middleware, and the `threads3` CLI), see the companion `github.com/threads3/runtime` module (`../runtime`, docs in `../runtime/docs/reference.md`). Runnable core library examples live in [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, `30-inspector`, `32-custom-model`, `33-custom-backend`).
 
 ## Stability
 
@@ -297,7 +295,7 @@ To put a deep agent you built in Go behind the full engine server, register it b
 | `agentkit`, `deep` | Beta: may gain options; breaking changes are noted in release notes |
 | `kernel/inspect`, `rag`, `integrations/embedding/...`, `deep/interpreter` | New: API may still change |
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
-| `engine`, `server`, `govern`, `middleware`, `store` | Engine/host APIs used by the threads3 platform and app; changes follow their needs |
+| `store`, `integrations/store/...` | Shared persistence contract and SQLite/PostgreSQL/MySQL adapters |
 
 Run `go test ./...` from this directory; storage backends also have `scripts/pgtest.sh` and `scripts/mysqltest.sh`. See [CONTRIBUTING.md](CONTRIBUTING.md) for the checks every change passes, [SECURITY.md](SECURITY.md) for security reporting and invariants, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 

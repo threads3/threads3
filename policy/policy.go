@@ -238,19 +238,86 @@ func ruleApplies(r Rule, name, class string) bool {
 }
 
 // Stricter merges two policy configs into the more restrictive one:
-// the tighter mode wins (plan > suggest > auto-edit > full-auto), rules are
-// unioned (deny beats ask beats allow inside Evaluate), and the shorter
-// approval TTL applies (zero reads as DefaultApprovalTTL).
+// the tighter mode wins (plan > suggest > auto-edit > full-auto),
+// deny/ask rules are unioned, allow rules are kept only when permitted by
+// both configs (so an allow rule from a looser config cannot bypass a
+// stricter mode), and the shorter approval TTL applies (zero reads as
+// DefaultApprovalTTL).
 func Stricter(a, b Config) Config {
 	out := a
 	if modeRank(b.Mode) > modeRank(a.Mode) {
 		out.Mode = b.Mode
 	}
-	out.Rules = append(append([]Rule{}, a.Rules...), b.Rules...)
+	out.Rules = stricterRules(a, b)
 	if ttl(b.ApprovalTTL) < ttl(a.ApprovalTTL) {
 		out.ApprovalTTL = b.ApprovalTTL
 	}
 	return out
+}
+
+func stricterRules(a, b Config) []Rule {
+	var out []Rule
+	for _, r := range a.Rules {
+		if r.Decision != DecisionAllow || configAllowsRule(b, r) {
+			out = append(out, r)
+		}
+	}
+	for _, r := range b.Rules {
+		if r.Decision != DecisionAllow || configAllowsRule(a, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// configAllowsRule reports whether cfg permits everything allowed by r
+// (ignoring cfg's own deny/ask rules, which are already kept in the union).
+func configAllowsRule(cfg Config, r Rule) bool {
+	if cfg.Mode == ModePlan {
+		return false
+	}
+	if cfg.Mode == ModeFullAuto && !strings.Contains(r.Tool, ":") && r.Tool != "*" {
+		return true
+	}
+	for _, o := range cfg.Rules {
+		if o.Decision != DecisionAllow {
+			continue
+		}
+		if ruleCovers(o, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleCovers reports whether allow rule wide permits every call permitted by sub.
+func ruleCovers(wide, sub Rule) bool {
+	if wide.Tool != sub.Tool {
+		if wide.Tool != "*" {
+			return false
+		}
+	}
+	if len(wide.Command) == 0 {
+		return true
+	}
+	if len(sub.Command) == 0 {
+		return false
+	}
+	for _, sc := range sub.Command {
+		sc = strings.Join(strings.Fields(sc), " ")
+		covered := false
+		for _, wc := range wide.Command {
+			wc = strings.Join(strings.Fields(wc), " ")
+			if wc != "" && (sc == wc || strings.HasPrefix(sc, wc+" ")) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	return true
 }
 
 // modeRank orders modes by restrictiveness; unknown modes fail closed

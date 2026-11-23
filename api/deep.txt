@@ -39,6 +39,7 @@ const TaskRunning
 const TaskStopped
 const TaskSuccess
 const TaskWaiting
+const ToolApplyPatch
 const ToolDelete
 const ToolEditFile
 const ToolExecute

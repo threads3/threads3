@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/threads3/internal/kernelsql"
+	"github.com/threads3/threads3/integrations/store/postgres/internal/kernelsql"
 	"github.com/threads3/threads3/store"
 )
 
@@ -150,6 +150,18 @@ func (t kernelTx) DeleteCheckpoints(ctx context.Context, scope, threadID string,
 }
 
 func (t kernelTx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
+	if now.IsZero() {
+		tag, err := t.q.Exec(ctx,
+			`INSERT INTO kernel_leases (scope, thread_id, owner, expires_ms)
+			 VALUES ($1,$2,$3,(EXTRACT(EPOCH FROM clock_timestamp())*1000)::BIGINT + $4)
+			 ON CONFLICT (scope, thread_id) DO UPDATE SET owner=EXCLUDED.owner, expires_ms=EXCLUDED.expires_ms
+			 WHERE kernel_leases.owner=EXCLUDED.owner OR kernel_leases.expires_ms<(EXTRACT(EPOCH FROM clock_timestamp())*1000)::BIGINT`,
+			scope, threadID, owner, ttl.Milliseconds())
+		if err != nil {
+			return false, err
+		}
+		return tag.RowsAffected() > 0, nil
+	}
 	tag, err := t.q.Exec(ctx,
 		`INSERT INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES ($1,$2,$3,$4)
 		 ON CONFLICT (scope, thread_id) DO UPDATE SET owner=EXCLUDED.owner, expires_ms=EXCLUDED.expires_ms

@@ -153,6 +153,43 @@ func TestStricter(t *testing.T) {
 	if got.ApprovalTTL != time.Minute {
 		t.Fatalf("ttl vs default = %s", got.ApprovalTTL)
 	}
+	// An allow rule from a looser policy must not bypass a stricter mode.
+	bash := tool.Spec{Name: "bash", Effect: tool.EffectExec}
+	merged := Stricter(
+		Config{Mode: ModeAutoEdit, Rules: []Rule{{Tool: "bash", Decision: DecisionAllow}}},
+		Config{Mode: ModeSuggest},
+	)
+	if d := Evaluate(merged, bash, nil, Env{}); d != DecisionAsk {
+		t.Fatalf("allow rule leaked past suggest mode: got %v, want ask", d)
+	}
+	// Child cannot escalate past parent suggest via an allow rule.
+	merged = Stricter(
+		Config{Mode: ModeSuggest},
+		Config{Mode: ModeFullAuto, Rules: []Rule{{Tool: "bash", Decision: DecisionAllow}}},
+	)
+	if d := Evaluate(merged, bash, nil, Env{}); d != DecisionAsk {
+		t.Fatalf("child allow rule escalated past parent suggest: got %v, want ask", d)
+	}
+	// Allow rule permitted by both (e.g. parent allow + child full-auto, or both allow) is preserved.
+	merged = Stricter(
+		Config{Mode: ModeSuggest, Rules: []Rule{{Tool: "bash", Decision: DecisionAllow, Command: []string{"git status"}}}},
+		Config{Mode: ModeFullAuto},
+	)
+	if d := Evaluate(merged, bash, json.RawMessage(`{"command":"git status -s"}`), Env{}); d != DecisionAllow {
+		t.Fatalf("shared command allow dropped: got %v, want allow", d)
+	}
+	if d := Evaluate(merged, bash, json.RawMessage(`{"command":"rm -rf ."}`), Env{}); d != DecisionAsk {
+		t.Fatalf("unmatched command must still ask: got %v", d)
+	}
+	// Wildcard allow cannot bypass full-auto's refusal of classified inputs unless both allow it.
+	classified := tool.Spec{Name: "bash", Effect: tool.EffectExec, Classify: func(json.RawMessage) string { return "git_discard" }}
+	merged = Stricter(
+		Config{Mode: ModeSuggest, Rules: []Rule{{Tool: "*", Decision: DecisionAllow}}},
+		Config{Mode: ModeFullAuto},
+	)
+	if d := Evaluate(merged, classified, nil, Env{}); d == DecisionAllow {
+		t.Fatalf("wildcard allow bypassed full-auto classified refusal: got %v", d)
+	}
 }
 
 func TestPlanModeDeniesWritesEvenWithAllowRules(t *testing.T) {

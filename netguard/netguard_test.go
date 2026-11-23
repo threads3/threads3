@@ -2,6 +2,7 @@ package netguard
 
 import (
 	"net/netip"
+	"net/url"
 	"testing"
 )
 
@@ -37,5 +38,32 @@ func TestGuardControl(t *testing.T) {
 	}
 	if err := GuardControl(true)("tcp", "10.0.0.5:80", nil); err != nil {
 		t.Fatal("allow-private must lift the guard")
+	}
+}
+
+func TestSameOrigin(t *testing.T) {
+	mustURL := func(raw string) *url.URL {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://example.com/a", "https://EXAMPLE.COM:443/b", true},
+		{"http://example.com:80/a", "http://example.com/b", true},
+		{"https://example.com/a", "http://example.com/b", false},       // scheme downgrade
+		{"https://example.com/a", "https://example.com:8443/b", false}, // different port
+		{"https://example.com/a", "https://other.com/b", false},        // different host
+		{"https://[::1]:443/a", "https://[::1]/b", true},
+		{"https://[::1]:443/a", "https://[::1]:8443/b", false},
+	}
+	for _, tc := range cases {
+		if got := sameOrigin(mustURL(tc.a), mustURL(tc.b)); got != tc.want {
+			t.Errorf("sameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
 	}
 }
