@@ -3,6 +3,9 @@ package checkpoint_test
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/base64"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -94,5 +97,62 @@ func TestEncryptedSaverSealsWhatItStores(t *testing.T) {
 	inner.Put(ctx, checkpoint.Checkpoint{ThreadID: "plain", ID: "c0", Values: map[string]json.RawMessage{"msg": json.RawMessage(`"hi"`)}})
 	if _, err := s.Get(ctx, "plain", "c0"); err == nil {
 		t.Fatal("a plain checkpoint read through the encrypted saver")
+	}
+}
+
+// TestEncryptedSaverBindsContextAAD verifies that enc:v2 ciphertexts cannot be
+// transplanted across threads, channels, checkpoints, or records, while legacy
+// enc:v1 entries remain readable.
+func TestEncryptedSaverBindsContextAAD(t *testing.T) {
+	ctx := context.Background()
+	key := bytes.Repeat([]byte{9}, 32)
+	inner := checkpoint.NewMemory()
+	s, err := checkpoint.Encrypted(inner, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := json.RawMessage(`"tenant-a-secret"`)
+	if err := s.Put(ctx, checkpoint.Checkpoint{
+		ThreadID: "thread-a",
+		ID:       "cp1",
+		Values:   map[string]json.RawMessage{"msg": secret},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRecord(ctx, "thread-a", "cp1", checkpoint.Record{
+		TaskID: "0:n:0", Kind: checkpoint.KindResult, Data: secret,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rawCP, _ := inner.Get(ctx, "thread-a", "cp1")
+	rawRecs, _ := inner.Records(ctx, "thread-a", "cp1")
+	ct := rawCP.Values["msg"]
+
+	// 1. Copy ciphertext into another thread -> must fail AAD verification.
+	_ = inner.Put(ctx, checkpoint.Checkpoint{ThreadID: "thread-b", ID: "cp1", Values: map[string]json.RawMessage{"msg": ct}})
+	if _, err := s.Get(ctx, "thread-b", "cp1"); err == nil {
+		t.Fatal("cross-thread ciphertext swap succeeded")
+	}
+	// 2. Copy ciphertext into another channel on the same thread -> must fail.
+	_ = inner.Put(ctx, checkpoint.Checkpoint{ThreadID: "thread-a", ID: "cp1-swap", Values: map[string]json.RawMessage{"other": ct}})
+	if _, err := s.Get(ctx, "thread-a", "cp1-swap"); err == nil {
+		t.Fatal("cross-channel ciphertext swap succeeded")
+	}
+	// 3. Copy record ciphertext into another thread -> must fail.
+	_ = inner.PutRecord(ctx, "thread-b", "cp1", rawRecs[0])
+	if _, err := s.Records(ctx, "thread-b", "cp1"); err == nil {
+		t.Fatal("cross-thread record ciphertext swap succeeded")
+	}
+
+	// 4. Legacy enc:v1 ciphertext (nil AAD) remains readable for backwards compatibility.
+	blk, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(blk)
+	nonce := make([]byte, gcm.NonceSize())
+	legacySealed := gcm.Seal(nonce, nonce, json.RawMessage(`"legacy-ok"`), nil)
+	v1Raw, _ := json.Marshal("enc:v1:" + base64.StdEncoding.EncodeToString(legacySealed))
+	_ = inner.Put(ctx, checkpoint.Checkpoint{ThreadID: "legacy", ID: "c0", Values: map[string]json.RawMessage{"msg": v1Raw}})
+	got, err := s.Get(ctx, "legacy", "c0")
+	if err != nil || string(got.Values["msg"]) != `"legacy-ok"` {
+		t.Fatalf("legacy enc:v1 read failed: %v %+v", err, got)
 	}
 }

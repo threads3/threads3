@@ -10,8 +10,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/threads3/threads3/kernel"
@@ -156,9 +159,36 @@ func (h *handler) history(w http.ResponseWriter, req *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]Snapshot{"history": out})
 }
 
+// rejectCrossSite guards state-mutating POST endpoints against cross-site
+// browser requests (CSRF / no-cors form POSTs against a local debugger).
+func rejectCrossSite(w http.ResponseWriter, req *http.Request) bool {
+	if sfs := strings.TrimSpace(req.Header.Get("Sec-Fetch-Site")); sfs == "cross-site" {
+		writeErr(w, http.StatusForbidden, errors.New("cross-site request refused"))
+		return true
+	}
+	if origin := strings.TrimSpace(req.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, req.Host) {
+			writeErr(w, http.StatusForbidden, errors.New("cross-origin request refused"))
+			return true
+		}
+	}
+	if ct := strings.TrimSpace(req.Header.Get("Content-Type")); ct != "" {
+		mt, _, err := mime.ParseMediaType(ct)
+		if err != nil || mt != "application/json" {
+			writeErr(w, http.StatusUnsupportedMediaType, errors.New("Content-Type must be application/json"))
+			return true
+		}
+	}
+	return false
+}
+
 func (h *handler) fork(w http.ResponseWriter, req *http.Request) {
 	if h.o.ReadOnly {
 		writeErr(w, http.StatusForbidden, errors.New("read-only"))
+		return
+	}
+	if rejectCrossSite(w, req) {
 		return
 	}
 	var body struct {
@@ -185,6 +215,9 @@ func (h *handler) fork(w http.ResponseWriter, req *http.Request) {
 func (h *handler) run(w http.ResponseWriter, req *http.Request) {
 	if h.o.ReadOnly {
 		writeErr(w, http.StatusForbidden, errors.New("read-only"))
+		return
+	}
+	if rejectCrossSite(w, req) {
 		return
 	}
 	var body struct {

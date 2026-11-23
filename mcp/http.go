@@ -189,12 +189,17 @@ func requestID(msg any) json.RawMessage {
 	return nil
 }
 
+// maxSSEDataBytes bounds the accumulated payload of one SSE event so a
+// misbehaving server sending continuous data: lines without a blank-line
+// terminator cannot exhaust memory.
+const maxSSEDataBytes = 16 << 20
+
 // readSSEResponse scans an SSE event stream for the JSON-RPC response
 // whose id matches want. Cancelling the request context closes the body,
 // which the spec defines as the HTTP cancellation signal.
 func readSSEResponse(r io.Reader, want json.RawMessage) (*rpcMessage, error) {
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	sc.Buffer(make([]byte, 1<<20), maxSSEDataBytes)
 	var data strings.Builder
 	flush := func() (*rpcMessage, error) {
 		if data.Len() == 0 {
@@ -219,7 +224,11 @@ func readSSEResponse(r io.Reader, want json.RawMessage) (*rpcMessage, error) {
 	for sc.Scan() {
 		line := sc.Text()
 		if strings.HasPrefix(line, "data:") {
-			data.WriteString(strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+			chunk := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+			if data.Len()+len(chunk) > maxSSEDataBytes {
+				return nil, fmt.Errorf("mcp http: SSE event exceeds %d bytes", maxSSEDataBytes)
+			}
+			data.WriteString(chunk)
 			continue
 		}
 		if line == "" {

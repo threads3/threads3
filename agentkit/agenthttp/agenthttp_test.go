@@ -12,6 +12,8 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/agenthttp"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -59,7 +61,8 @@ func TestChatApproveStreamAndThreadEndpoints(t *testing.T) {
 	req = httptest.NewRequest(http.MethodPost, "/approve?stream=1", bytes.NewBufferString(`{"thread_id":"t1","approve_all":true}`))
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/event-stream") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "text/event-stream") ||
+		rec.Header().Get("X-Accel-Buffering") != "no" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("POST /approve?stream=1 = %d %v %s", rec.Code, rec.Header(), rec.Body.String())
 	}
 	body := rec.Body.String()
@@ -75,5 +78,23 @@ func TestChatApproveStreamAndThreadEndpoints(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"threads":true`) {
 		t.Fatalf("GET /inspect/info = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSchemaErrorStatusMapping(t *testing.T) {
+	m := model.FromFunc(model.Info{Provider: "fake", Model: "m"}, model.Capabilities{},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			return nil, schema.Errorf(schema.CodeRateLimited, "slow down")
+		})
+	a, err := agentkit.New(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := agenthttp.New(a)
+	req := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(`{"prompt":"hi"}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("status=%d headers=%v body=%s", rec.Code, rec.Header(), rec.Body.String())
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,7 +79,7 @@ func connectWith(t *testing.T, url string, auth Authenticator) *Server {
 // accepting is replaced on the next call.
 func TestOAuthClientCredentialsWithDiscovery(t *testing.T) {
 	o := newOAuthServer(t)
-	auth := &OAuth{ClientID: "c", ClientSecret: "s3cret"}
+	auth := &OAuth{ClientID: "c", ClientSecret: "s3cret", HTTPClient: o.hs.Client()}
 	srv := connectWith(t, o.hs.URL+"/mcp", auth)
 	if res, err := srv.CallTool(context.Background(), "echo", map[string]any{"a": "b"}); err != nil || !strings.Contains(textOf(res), "b") {
 		t.Fatalf("call: %v %q", err, textOf(res))
@@ -98,7 +99,7 @@ func TestOAuthPerUserTokens(t *testing.T) {
 	o := newOAuthServer(t)
 	store := &MemoryTokens{}
 	type userKey struct{}
-	auth := &OAuth{ClientID: "c", TokenURL: o.hs.URL + "/auth/token", Store: store,
+	auth := &OAuth{ClientID: "c", TokenURL: o.hs.URL + "/auth/token", Store: store, HTTPClient: o.hs.Client(),
 		Key: func(ctx context.Context) string { u, _ := ctx.Value(userKey{}).(string); return u }}
 	o.valid.Store("alice-at")
 	store.Save(context.Background(), "alice", Token{AccessToken: "alice-at", RefreshToken: "r1", Expiry: time.Now().Add(time.Hour)})
@@ -124,5 +125,79 @@ func TestChallengeParam(t *testing.T) {
 	}
 	if got := challengeParam(h, "error"); got != "invalid_token" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Default OAuth HTTP client blocks private/loopback SSRF targets returned in
+// untrusted 401 WWW-Authenticate resource_metadata headers.
+func TestOAuthDefaultClientBlocksPrivateSSRF(t *testing.T) {
+	o := newOAuthServer(t)
+	auth := &OAuth{ClientID: "c", ClientSecret: "s3cret"} // nil HTTPClient -> default netguard client
+	resp := &http.Response{
+		StatusCode: http.StatusUnauthorized,
+		Header: http.Header{
+			"Www-Authenticate": {fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource/mcp"`, o.hs.URL)},
+		},
+	}
+	if auth.Unauthorized(context.Background(), resp) {
+		t.Fatal("default OAuth client must refuse loopback discovery URL")
+	}
+}
+
+// Concurrent callers sharing an expired token coalesce into a single refresh
+// request (preventing OAuth 2.1 refresh-token-rotation replay revocations).
+func TestOAuthConcurrentRefreshCoalesces(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(25 * time.Millisecond)
+		n := hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  fmt.Sprintf("fresh-%d", n),
+			"refresh_token": fmt.Sprintf("rot-%d", n),
+			"expires_in":    3600,
+		})
+	}))
+	defer srv.Close()
+
+	st := &MemoryTokens{}
+	_ = st.Save(context.Background(), "u1", Token{
+		AccessToken:  "stale",
+		RefreshToken: "r0",
+		Expiry:       time.Now().Add(-time.Minute),
+	})
+	auth := &OAuth{
+		ClientID:   "c",
+		TokenURL:   srv.URL,
+		Store:      st,
+		Key:        func(context.Context) string { return "u1" },
+		HTTPClient: srv.Client(),
+	}
+
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodPost, "https://example.com/mcp", nil)
+			if err := auth.Authorize(context.Background(), req); err != nil {
+				t.Errorf("authorize: %v", err)
+			}
+			if req.Header.Get("Authorization") != "Bearer fresh-1" {
+				t.Errorf("got auth %q, want Bearer fresh-1", req.Header.Get("Authorization"))
+			}
+		}()
+	}
+	wg.Wait()
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("token endpoint hit %d times, want 1", got)
+	}
+}
+
+func TestReadSSEResponseCapsEventSize(t *testing.T) {
+	// Stream continuous data: lines exceeding maxSSEDataBytes without a blank line.
+	chunk := "data: " + strings.Repeat("x", 1<<16) + "\n"
+	big := strings.Repeat(chunk, (maxSSEDataBytes/(1<<16))+2) + "\n"
+	if _, err := readSSEResponse(strings.NewReader(big), nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected SSE size cap error, got %v", err)
 	}
 }

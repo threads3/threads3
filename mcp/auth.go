@@ -11,7 +11,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/threads3/threads3/netguard"
 )
+
+var defaultOAuthClient = netguard.Client(netguard.Options{Timeout: 20 * time.Second})
 
 // Authenticator authorizes the HTTP requests of a server connection
 // (ServerConfig.Auth): Authorize sets credentials on each request (ctx is
@@ -95,13 +99,30 @@ type OAuth struct {
 	// token (default: one shared token).
 	Store TokenStore
 	Key   func(ctx context.Context) string
-	// HTTPClient talks to the authorization server (default
-	// http.DefaultClient; use an SSRF-guarded one for untrusted servers).
+	// HTTPClient talks to the authorization server (default: SSRF-guarded
+	// netguard.Client blocking private/loopback/metadata addresses; supply
+	// a custom client to reach private/local auth servers).
 	HTTPClient *http.Client
 
-	mu       sync.Mutex
-	endpoint string
-	now      func() time.Time
+	mu        sync.Mutex
+	endpoint  string
+	now       func() time.Time
+	renewMu   sync.Mutex
+	renewLock map[string]*sync.Mutex
+}
+
+func (o *OAuth) keyLock(key string) *sync.Mutex {
+	o.renewMu.Lock()
+	defer o.renewMu.Unlock()
+	if o.renewLock == nil {
+		o.renewLock = map[string]*sync.Mutex{}
+	}
+	l := o.renewLock[key]
+	if l == nil {
+		l = &sync.Mutex{}
+		o.renewLock[key] = l
+	}
+	return l
 }
 
 func (o *OAuth) key(ctx context.Context) string {
@@ -131,16 +152,30 @@ func (o *OAuth) client() *http.Client {
 	if o.HTTPClient != nil {
 		return o.HTTPClient
 	}
-	return http.DefaultClient
+	return defaultOAuthClient
 }
 
 func (o *OAuth) Authorize(ctx context.Context, req *http.Request) error {
-	tok, ok, err := o.store().Load(ctx, o.key(ctx))
+	key := o.key(ctx)
+	tok, ok, err := o.store().Load(ctx, key)
 	if err != nil {
 		return err
 	}
 	if !ok || !tok.fresh(o.clock()) {
-		if tok, err = o.renew(ctx, tok); err != nil {
+		lk := o.keyLock(key)
+		lk.Lock()
+		// Double-check: another concurrent caller for the same key may have
+		// already rotated the refresh token while we waited.
+		tok, ok, err = o.store().Load(ctx, key)
+		if err != nil {
+			lk.Unlock()
+			return err
+		}
+		if !ok || !tok.fresh(o.clock()) {
+			tok, err = o.renew(ctx, tok)
+		}
+		lk.Unlock()
+		if err != nil {
 			if errors.Is(err, errNoEndpoint) {
 				return nil // unknown yet: the server's 401 names it
 			}
@@ -238,11 +273,22 @@ func (o *OAuth) renew(ctx context.Context, tok Token) (Token, error) {
 	return out, o.store().Save(ctx, o.key(ctx), out)
 }
 
+func validHTTPURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("mcp oauth: invalid endpoint URL %q", raw)
+	}
+	return u, nil
+}
+
 // discover finds the token endpoint from a 401's resource_metadata.
 func (o *OAuth) discover(ctx context.Context, resp *http.Response) (string, error) {
 	meta := challengeParam(resp.Header.Get("WWW-Authenticate"), "resource_metadata")
 	if meta == "" {
 		return "", errNoEndpoint
+	}
+	if _, err := validHTTPURL(meta); err != nil {
+		return "", err
 	}
 	var pr struct {
 		AuthorizationServers []string `json:"authorization_servers"`
@@ -250,7 +296,7 @@ func (o *OAuth) discover(ctx context.Context, resp *http.Response) (string, erro
 	if err := o.getJSON(ctx, meta, &pr); err != nil || len(pr.AuthorizationServers) == 0 {
 		return "", fmt.Errorf("mcp oauth: protected resource metadata: %v", err)
 	}
-	issuer, err := url.Parse(pr.AuthorizationServers[0])
+	issuer, err := validHTTPURL(pr.AuthorizationServers[0])
 	if err != nil {
 		return "", err
 	}
@@ -262,6 +308,9 @@ func (o *OAuth) discover(ctx context.Context, resp *http.Response) (string, erro
 	}
 	if err := o.getJSON(ctx, wk.String(), &as); err != nil || as.TokenEndpoint == "" {
 		return "", fmt.Errorf("mcp oauth: authorization server metadata: %v", err)
+	}
+	if _, err := validHTTPURL(as.TokenEndpoint); err != nil {
+		return "", err
 	}
 	return as.TokenEndpoint, nil
 }

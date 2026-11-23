@@ -227,3 +227,40 @@ func TestInspectModelIO(t *testing.T) {
 		t.Fatalf("calls: %v", got)
 	}
 }
+
+func TestInspectRejectsCrossSitePOST(t *testing.T) {
+	r := graph(t, checkpoint.NewMemory())
+	h := inspect.Handler(r, inspect.Options{})
+
+	cases := []struct {
+		name   string
+		origin string
+		sfs    string
+		ct     string
+		want   int
+	}{
+		{"cross-origin", "https://evil.example", "", "application/json", http.StatusForbidden},
+		{"cross-site fetch metadata", "", "cross-site", "application/json", http.StatusForbidden},
+		{"text/plain no-cors form", "", "", "text/plain", http.StatusUnsupportedMediaType},
+		{"same-origin allowed", "http://127.0.0.1:7433", "same-origin", "application/json", http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "http://127.0.0.1:7433/threads/t-csrf/run", strings.NewReader(`{"input":{"count":1}}`))
+			if tc.origin != "" {
+				req.Header.Set("Origin", tc.origin)
+			}
+			if tc.sfs != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.sfs)
+			}
+			if tc.ct != "" {
+				req.Header.Set("Content-Type", tc.ct)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+}
