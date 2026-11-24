@@ -15,6 +15,7 @@
   <nav class="views" aria-label="views">
     <button id="tab-threads" class="view active" type="button">Threads</button>
     <button id="tab-graph" class="view" type="button">Graph</button>
+    <button id="tab-chain" class="view" type="button" hidden>Middleware</button>
   </nav>
   <div class="spacer"></div>
   <label class="toggle" title="Reload the thread every 2 seconds"><input id="auto" type="checkbox"><span id="auto-label">Auto-refresh</span></label>
@@ -48,6 +49,12 @@
     <summary class="card-head"><strong id="mermaid-title">Mermaid source</strong></summary>
     <pre id="graph" class="code"></pre>
   </details>
+</main>
+<main id="view-chain" class="graph-view" hidden>
+  <div class="card">
+    <div class="card-head"><strong id="chain-title">Middleware chain</strong><span id="chain-hint" class="muted small">active middleware in execution order</span></div>
+    <div id="chain-body" class="card-body"></div>
+  </div>
 </main>
 <div id="toast" role="status" hidden></div>
 </body>

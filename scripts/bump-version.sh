@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# bump-version.sh — updates version/version.go and aligns all optional
+# sub-module go.mod requirements on github.com/threads3/threads3 to vX.Y.Z.
+#
+# Usage: ./scripts/bump-version.sh 0.4.0
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+	echo "usage: $0 <version>  (e.g. 0.4.0 or v0.4.0)" >&2
+	exit 1
+fi
+
+ver="${1#v}"
+if [[ ! $ver =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+	echo "FAIL: invalid semver $1" >&2
+	exit 1
+fi
+
+cd "$(dirname "$0")/.."
+
+submods=(
+	kernel/checkpoint/sqlite
+	integrations/store/sqlite
+	integrations/store/postgres
+	integrations/store/mysql
+	deep/interpreter
+	rag/pdf
+	integrations/otel/otelsdk
+	integrations/sandbox/modal
+)
+
+perl -pi -e "s/^const Version = \".*\"\$/const Version = \"$ver\"/" version/version.go
+echo "Updated version/version.go -> $ver"
+
+for m in "${submods[@]}"; do
+	modfile="$m/go.mod"
+	if [[ ! -f $modfile ]]; then
+		echo "FAIL: missing $modfile" >&2
+		exit 1
+	fi
+	perl -pi -e "s#(github\\.com/threads3/threads3) v[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?#\\1 v$ver#g" "$modfile"
+	echo "Updated $modfile -> github.com/threads3/threads3 v$ver"
+done
+
+cat <<EOF
+
+Next steps:
+  1. Add a "## [$ver] - $(date +%Y-%m-%d)" section to CHANGELOG.md.
+  2. Run ./scripts/release-check.sh.
+  3. Commit and tag the main module and sub-modules:
+       git tag v$ver
+$(for m in "${submods[@]}"; do echo "       git tag $m/v$ver"; done)
+EOF

@@ -169,24 +169,79 @@ func TestMigrationGuideNamesRealAPIs(t *testing.T) {
 	}
 }
 
-// TestReadmeLinksTheMigrationGuide keeps the guide reachable.
-func TestReadmeLinksTheMigrationGuide(t *testing.T) {
+// TestReadmeLinksDocs keeps the core docs reachable from README.md.
+func TestReadmeLinksDocs(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(b), "docs/migration.md") {
-		t.Fatal("README.md does not link docs/migration.md")
+	for _, doc := range []string{"docs/README.md", "docs/migration.md", "docs/guides.md", "docs/deep-middleware.md", "cookbook/README.md"} {
+		if !strings.Contains(string(b), doc) {
+			t.Errorf("README.md does not link %s", doc)
+		}
 	}
 }
 
-// TestReadmeIdentifiersExist checks that every Go identifier mentioned in
-// README.md for known framework packages exists in the source.
-func TestReadmeIdentifiersExist(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
-	if err != nil {
-		t.Fatal(err)
+var (
+	mdLinkRe     = regexp.MustCompile(`\[[^\]]+\]\(([^)\s]+)\)`)
+	inlineCodeRe = regexp.MustCompile("`[^`]+`")
+)
+
+// TestMarkdownRelativeLinksExist checks that relative Markdown links in
+// user-facing docs resolve to existing files or directories.
+func TestMarkdownRelativeLinksExist(t *testing.T) {
+	docs := []string{"README.md", "CONTRIBUTING.md", "cookbook/README.md", "docs/README.md", "docs/guides.md", "docs/deep-middleware.md", "docs/migration.md"}
+	checked := 0
+	for _, doc := range docs {
+		fullDoc := filepath.Join("..", "..", filepath.FromSlash(doc))
+		b, err := os.ReadFile(fullDoc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(fullDoc)
+		inFence := false
+		for i, ln := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(ln), "```") {
+				inFence = !inFence
+				continue
+			}
+			if inFence {
+				continue
+			}
+			// Keep link labels intact while stripping standalone inline code spans
+			// so Go generic calls like `Output[T](res)` are not treated as links.
+			clean := inlineCodeRe.ReplaceAllStringFunc(ln, func(s string) string {
+				return strings.Repeat("x", len(s))
+			})
+			for _, m := range mdLinkRe.FindAllStringSubmatch(clean, -1) {
+				target := m[1]
+				if strings.HasPrefix(target, "http://") || strings.HasPrefix(target, "https://") ||
+					strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "#") {
+					continue
+				}
+				if p, _, ok := strings.Cut(target, "#"); ok {
+					target = p
+				}
+				if target == "" {
+					continue
+				}
+				resolved := filepath.Join(dir, filepath.FromSlash(target))
+				if _, err := os.Stat(resolved); err != nil {
+					t.Errorf("%s:%d: broken relative link %q (%v)", doc, i+1, m[1], err)
+				}
+				checked++
+			}
+		}
 	}
+	if checked < 10 {
+		t.Fatalf("checked only %d relative links across user docs", checked)
+	}
+}
+
+// TestDocsIdentifiersExist checks that every Go identifier mentioned in
+// the prose docs (README.md, docs/guides.md, docs/deep-middleware.md)
+// for known framework packages exists in the source.
+func TestDocsIdentifiersExist(t *testing.T) {
 	cache := map[string]map[string]bool{}
 	names := func(pkg string) map[string]bool {
 		if _, ok := cache[pkg]; !ok {
@@ -194,23 +249,31 @@ func TestReadmeIdentifiersExist(t *testing.T) {
 		}
 		return cache[pkg]
 	}
-	for i, ln := range strings.Split(string(b), "\n") {
-		for _, m := range identRe.FindAllStringSubmatch(ln, -1) {
-			pkg := m[1]
-			if _, known := pkgDirs[pkg]; !known {
-				continue
-			}
-			id := m[2]
-			if m[3] != "" {
-				id += "." + m[3]
-			}
-			if !names(pkg)[id] {
-				t.Errorf("README.md:%d: %s.%s does not exist", i+1, pkg, id)
+	for _, doc := range []string{"README.md", "docs/guides.md", "docs/deep-middleware.md"} {
+		b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(doc)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for i, ln := range strings.Split(string(b), "\n") {
+			for _, m := range identRe.FindAllStringSubmatch(ln, -1) {
+				pkg := m[1]
+				if _, known := pkgDirs[pkg]; !known {
+					continue
+				}
+				found++
+				id := m[2]
+				if m[3] != "" {
+					id += "." + m[3]
+				}
+				if !names(pkg)[id] {
+					t.Errorf("%s:%d: %s.%s does not exist", doc, i+1, pkg, id)
+				}
 			}
 		}
-	}
-	if len(cache) < 5 {
-		t.Fatalf("checked only %d packages in README.md", len(cache))
+		if found < 5 {
+			t.Fatalf("checked only %d identifiers in %s", found, doc)
+		}
 	}
 }
 

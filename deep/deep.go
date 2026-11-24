@@ -1,7 +1,8 @@
 // Package deep builds a full-featured agent in one call (Deep Agents'
 // create_deep_agent): planning, a file system, sub-agents, history
 // summarization, skills, memory and human approval, on the durable
-// kernel with SQLite threads by default.
+// kernel (in-memory checkpoints by default; pass WithCheckpointer or
+// WithStore for SQLite, PostgreSQL or MySQL).
 //
 //	a, err := deep.Open("anthropic:claude-sonnet-4-5",
 //		deep.WithSystemPrompt("You are a research assistant."),
@@ -67,7 +68,8 @@ type Agent struct {
 	closer io.Closer
 }
 
-// Close releases the default SQLite store (no-op for others).
+// Close releases resources owned by the agent (a registered default
+// file store or MCP connections; no-op otherwise).
 func (a *Agent) Close() error {
 	if a.closer != nil {
 		return a.closer.Close()
@@ -278,7 +280,8 @@ func WithMCPServers(servers ...mcp.ServerConfig) Option {
 	return func(c *config) error { c.mcp = append(c.mcp, servers...); return nil }
 }
 
-// WithCheckpointer stores threads in s instead of the default SQLite file.
+// WithCheckpointer stores threads in s instead of the default in-memory
+// checkpointer.
 func WithCheckpointer(s checkpoint.Saver) Option {
 	return func(c *config) error { c.saver = s; return nil }
 }
@@ -418,7 +421,8 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 
 // NewHarness builds the harness of a deep agent around m (see Harness).
 // Sub-agents run on the configured thread store (WithCheckpointer /
-// InMemory / the default SQLite file); Close releases it.
+// WithStore / InMemory, default in-memory); Close releases owned
+// resources.
 func NewHarness(m model.Model, opts ...Option) (*Harness, error) {
 	_, h, _, err := buildHarness(m, opts...)
 	return h, err

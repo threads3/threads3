@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Middleware chain introspection (`Agent.Chain` & `kernel/inspect`):** `(*agentkit.Agent).Chain()` (and embedded `(*deep.Agent).Chain()`) returns the agent's active `agentkit.ChainInfo`; `Agent.InspectHandler` automatically populates `inspect.Options.Chain`, serving `GET /chain` and a dedicated **Middleware** tab in the embedded debugger UI.
+- **Developer guides, root GoDoc & production cookbook:** added `doc.go` (`package threads3` for `pkg.go.dev`), `docs/guides.md`, `docs/deep-middleware.md` (both verified by `internal/doccheck`), and `cookbook/10-production-agent` (multitask, fallback, cost budget, `a.Chain()`, HITL approval, and `KindOutcomeUnknown` crash reconciliation).
+- **`agentkit/agenthttp` production endpoints:** added `GET /healthz`, `POST /continue` (`ContinueRequest`, SSE-capable crash/checkpoint resumption), and optional multimodal `Parts` (`Part`) on `POST /chat`.
+- **Release pipeline hardening:** wired `./scripts/release-check.sh` and sub-module test runs into `.github/workflows/release.yml` and added `scripts/bump-version.sh` to keep `version/version.go` and all 8 sub-module `go.mod` pins aligned.
+
+### Fixed
+- **Storage documentation consistency:** updated remaining comments and README lines that still described SQLite as the default checkpointer after the v0.3.0 zero-SQLite module split.
+
 ## [0.3.0] - 2026-11-23
 
 ### Added

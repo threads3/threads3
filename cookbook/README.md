@@ -1,6 +1,6 @@
 # Cookbook
 
-Runnable examples of threads3. Every example runs **offline by default** using `integrations/model/fake`; pass `-live` with a provider API key environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY`) to hit a real model.
+Runnable examples of threads3 (part of the [Documentation Index](../docs/README.md)). Every example runs **offline by default** using `integrations/model/fake`; pass `-live` with a provider API key environment variable (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, or `OPENROUTER_API_KEY`) to hit a real model.
 
 ```sh
 go run ./cookbook/01-deep-agent          # offline (fake model)
@@ -20,6 +20,7 @@ go run ./cookbook/01-deep-agent -live    # real provider
 | [`07-mcp-server`](07-mcp-server) | `mcp/mcpserver` | Exposing Go tools and agents (`AgentTool`) as a stdlib MCP server over Streamable HTTP |
 | [`08-multi-agent`](08-multi-agent) | `agentkit/multi` | Sticky-handoff `NewSwarm` specialists and concurrent `ParallelEnsemble` synthesis |
 | [`09-evals-rag`](09-evals-rag) | `rag` + `agentkit/evals` | Hybrid BM25+RRF document retrieval paired with the concurrent `evals.Runner` |
+| [`10-production-agent`](10-production-agent) | `deep` + `agentkit/prebuilt` | End-to-end production template: multitask, fallback, cost budget, `a.Chain()`, HITL approval, and `KindOutcomeUnknown` crash reconciliation |
 
 Runnable GoDoc examples also live in `deep/example_test.go`, `deep/interpreter/example_test.go`, `agentkit/example_test.go`, `agentkit/agenthttp/example_test.go`, `agentkit/evals/example_test.go`, `agentkit/multi/example_test.go`, `kernel/example_test.go`, `kernel/checkpoint/example_test.go`, `mcp/mcpserver/example_test.go`, `rag/example_test.go`, `model/stream_test.go`, `tool/simple_test.go`, and `integrations/model/fake/script_test.go`.
 

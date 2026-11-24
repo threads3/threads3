@@ -1,6 +1,6 @@
-# framework integrations — agent notes
+# integrations — agent notes
 
-Moved from `framework/AGENTS.md` (read that first). Every adapter is standard library only unless noted; keys come only from environment variables (or the cloud tools' credential files) and never reach errors or logs.
+Read `../AGENTS.md` first. Every adapter is standard library only unless noted; keys come only from environment variables (or the cloud tools' credential files) and never reach errors or logs.
 
 ## Models
 

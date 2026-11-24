@@ -7,8 +7,10 @@
 //
 // Endpoints:
 //
-//	POST /chat             {"thread_id":"...", "prompt":"..."} (add ?stream=1 or Accept: text/event-stream for SSE)
+//	GET  /healthz          {"status":"ok"} liveness / readiness probe
+//	POST /chat             {"thread_id":"...", "prompt":"...", "parts":[...]} (add ?stream=1 or Accept: text/event-stream for SSE)
 //	POST /approve          {"thread_id":"...", "approve_all":true | "decisions":{...}} (also supports SSE)
+//	POST /continue         {"thread_id":"..."} resume an interrupted/incomplete checkpoint without new input (also supports SSE)
 //	GET  /threads/{id}     latest thread messages and pending approvals
 //	/inspect/              optional kernel/inspect debugger UI when Options.Inspect is true
 package agenthttp
@@ -51,10 +53,27 @@ type Options struct {
 	InspectOptions inspect.Options
 }
 
+// Part is one optional multimodal attachment in ChatRequest.
+// Supported Type values: "text", "image" (URL or base64 Data), and "pdf" / "document" (base64 Data).
+type Part struct {
+	Type      string `json:"type"`
+	Text      string `json:"text,omitempty"`
+	URL       string `json:"url,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+	Data      []byte `json:"data,omitempty"`
+	Name      string `json:"name,omitempty"`
+}
+
 // ChatRequest is the JSON body of POST /chat.
 type ChatRequest struct {
 	ThreadID string `json:"thread_id,omitempty"`
 	Prompt   string `json:"prompt"`
+	Parts    []Part `json:"parts,omitempty"`
+}
+
+// ContinueRequest is the JSON body of POST /continue.
+type ContinueRequest struct {
+	ThreadID string `json:"thread_id"`
 }
 
 // ApproveRequest is the JSON body of POST /approve.
@@ -94,8 +113,12 @@ func New(a Runner, opts ...Options) http.Handler {
 	}
 	h := &handler{a: a, o: o}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
 	mux.HandleFunc("POST /chat", h.postChat)
 	mux.HandleFunc("POST /approve", h.postApprove)
+	mux.HandleFunc("POST /continue", h.postContinue)
 	mux.HandleFunc("GET /threads/{id}", h.getThread)
 	if o.Inspect {
 		mux.Handle("/inspect/", http.StripPrefix("/inspect", a.InspectHandler(o.InspectOptions)))
@@ -145,15 +168,75 @@ func (h *handler) postChat(w http.ResponseWriter, r *http.Request) {
 	if !h.decodeJSON(w, r, &req) {
 		return
 	}
-	if strings.TrimSpace(req.Prompt) == "" {
-		writeErr(w, http.StatusBadRequest, "prompt is required")
+	if strings.TrimSpace(req.Prompt) == "" && len(req.Parts) == 0 {
+		writeErr(w, http.StatusBadRequest, "prompt or parts is required")
 		return
+	}
+	var (
+		in  agentkit.Input
+		err error
+	)
+	if len(req.Parts) == 0 {
+		in = agentkit.Prompt(req.Prompt)
+	} else {
+		parts := make([]agentkit.Part, 0, len(req.Parts))
+		for i, p := range req.Parts {
+			ap, perr := toAgentPart(p)
+			if perr != nil {
+				writeErr(w, http.StatusBadRequest, fmt.Sprintf("parts[%d]: %s", i, perr))
+				return
+			}
+			parts = append(parts, ap)
+		}
+		in, err = agentkit.PromptWith(req.Prompt, parts...)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	thread := req.ThreadID
 	if thread == "" {
 		thread = id.New("thread")
 	}
-	h.run(w, r, thread, agentkit.Prompt(req.Prompt))
+	h.run(w, r, thread, in)
+}
+
+func toAgentPart(p Part) (agentkit.Part, error) {
+	switch strings.ToLower(strings.TrimSpace(p.Type)) {
+	case "text":
+		if p.Text == "" {
+			return agentkit.Part{}, errors.New("text part requires text")
+		}
+		return agentkit.TextPart(p.Text), nil
+	case "image":
+		if p.URL != "" && len(p.Data) > 0 {
+			return agentkit.Part{}, errors.New("image part must set url or data, not both")
+		}
+		if p.URL != "" {
+			return agentkit.ImageURL(p.URL), nil
+		}
+		return agentkit.ImageBytes(p.MediaType, p.Data), nil
+	case "pdf", "document":
+		return agentkit.PDFBytes(p.Name, p.Data), nil
+	default:
+		return agentkit.Part{}, fmt.Errorf("unsupported part type %q (want text, image, or pdf)", p.Type)
+	}
+}
+
+func (h *handler) postContinue(w http.ResponseWriter, r *http.Request) {
+	var req ContinueRequest
+	if !h.decodeJSON(w, r, &req) {
+		return
+	}
+	if strings.TrimSpace(req.ThreadID) == "" {
+		writeErr(w, http.StatusBadRequest, "thread_id is required")
+		return
+	}
+	if _, err := h.a.State(r.Context(), req.ThreadID); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	h.run(w, r, req.ThreadID, agentkit.Continue())
 }
 
 func (h *handler) postApprove(w http.ResponseWriter, r *http.Request) {

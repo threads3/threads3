@@ -72,12 +72,77 @@ func TestChatApproveStreamAndThreadEndpoints(t *testing.T) {
 		}
 	}
 
-	// 4. Optional /inspect/ mount serves debugger /info
+	// 4. Optional /inspect/ mount serves debugger /info (with chain) and /chain
 	req = httptest.NewRequest(http.MethodGet, "/inspect/info", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"threads":true`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"threads":true`) || !strings.Contains(rec.Body.String(), `"chain":true`) {
 		t.Fatalf("GET /inspect/info = %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodGet, "/inspect/chain", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"human_in_the_loop"`) {
+		t.Fatalf("GET /inspect/chain = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. GET /healthz
+	req = httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok"`) {
+		t.Fatalf("GET /healthz = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestMultimodalChatAndContinueEndpoints(t *testing.T) {
+	var seenBlocks []schema.Block
+	m := model.FromFunc(
+		model.Info{Provider: "fake", Model: "m"},
+		model.Capabilities{Images: true, Documents: true},
+		func(_ context.Context, req *model.Request) (*schema.Message, error) {
+			seenBlocks = req.Messages[len(req.Messages)-1].Content
+			return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "analyzed"}}}, nil
+		},
+	)
+	a, err := agentkit.New(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := agenthttp.New(a)
+
+	// Multimodal chat with image URL + inline PDF
+	payload := `{"thread_id":"mm1","prompt":"check these","parts":[{"type":"image","url":"https://example.com/a.png"},{"type":"pdf","name":"doc.pdf","data":"JVBERi0xLjQ="}]}`
+	req := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(payload))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"analyzed"`) {
+		t.Fatalf("multimodal /chat = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(seenBlocks) != 3 || seenBlocks[1].Type != schema.BlockImage || seenBlocks[2].Type != schema.BlockDocument {
+		t.Fatalf("blocks = %+v", seenBlocks)
+	}
+
+	// Invalid part type rejected with 400
+	req = httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(`{"parts":[{"type":"bogus"}]}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid part = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// POST /continue on existing thread succeeds; unknown thread returns 404
+	req = httptest.NewRequest(http.MethodPost, "/continue", strings.NewReader(`{"thread_id":"mm1"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /continue existing = %d %s", rec.Code, rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, "/continue", strings.NewReader(`{"thread_id":"missing"}`))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("POST /continue missing = %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -1,0 +1,37 @@
+# Documentation Index
+
+All Markdown documentation in `github.com/threads3/threads3` is organized into three distinct tiers by audience so you can jump straight to what you need.
+
+## 1. User & Developer Documentation
+
+Start here when building agents or services with `threads3`:
+
+| Document | Purpose |
+|---|---|
+| [`README.md`](../README.md) | Overview of the three layers (`deep` → `agentkit` → `kernel`), installation, optional sub-modules, models, and stability table. |
+| [`docs/guides.md`](guides.md) | Task-oriented guides: choosing a layer, production persistence & side-effect safety, debugging prompts/middleware, and customizing or restricting middleware. |
+| [`docs/deep-middleware.md`](deep-middleware.md) | Complete reference for `deep`'s built-in middleware stack: exact assembly order, default thresholds, tools, channels, and override/removal options. |
+| [`docs/migration.md`](migration.md) | Concept mapping from LangGraph / LangChain / Deep Agents (Python), plus breaking-change upgrade notes across `threads3` versions. |
+
+## 2. Runnable Examples & Benchmarks
+
+| Document | Purpose |
+|---|---|
+| [`cookbook/README.md`](../cookbook/README.md) | Index of all 10 offline-runnable examples (`01-deep-agent` through `10-production-agent`), plus GoDoc example locations. |
+| [`cookbook/04-custom-model/README.md`](../cookbook/04-custom-model/README.md) | Notes on building a custom `model.Model` verified by `model/modeltest`. |
+| [`cookbook/05-custom-backend/README.md`](../cookbook/05-custom-backend/README.md) | Notes on building a custom `backend.Backend` verified by `backend/backendtest`. |
+| [`tools/bench/README.md`](../tools/bench/README.md) | Benchmark methodology and LangGraph comparison numbers (`Fanout`, `LongThread`, in-memory vs SQLite WAL). |
+
+## 3. Repository Governance & Maintainer Notes
+
+| Document | Purpose |
+|---|---|
+| [`CHANGELOG.md`](../CHANGELOG.md) | Release history and `[Unreleased]` changes. |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Verification commands, fuzz targets, coding ground rules, and release checklist. |
+| [`SECURITY.md`](../SECURITY.md) | Vulnerability reporting and framework security invariants. |
+| [`CODE_OF_CONDUCT.md`](../CODE_OF_CONDUCT.md) | Community code of conduct. |
+| [`api/README.md`](../api/README.md) | How exported public API golden snapshots (`api/*.txt`) and `internal/apicheck` work. |
+
+### Internal Package Notes (`AGENTS.md`)
+
+Package-level `AGENTS.md` files are concise **internal engineering notes** (kept under 16 KB each) for contributors and coding agents working inside a package — application developers do not need to read them. See [`AGENTS.md`](../AGENTS.md) for the complete index of package notes.

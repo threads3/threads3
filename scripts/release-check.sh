@@ -39,7 +39,7 @@ for m in "${submods[@]}"; do
 done
 
 # 3. No monorepo-relative links or removed CLI commands in public docs
-for doc in README.md CONTRIBUTING.md docs/migration.md cookbook/README.md; do
+for doc in README.md CONTRIBUTING.md docs/README.md docs/migration.md docs/guides.md docs/deep-middleware.md cookbook/README.md; do
 	if grep -nE '(\.\./runtime|threads3/cmd/threads3|threads3 new |threads3 inspect )' "$doc"; then
 		echo "FAIL: stale monorepo/CLI reference in $doc" >&2
 		exit 1
