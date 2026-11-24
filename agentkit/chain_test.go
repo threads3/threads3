@@ -61,6 +61,21 @@ func TestDescribeAndLintChain(t *testing.T) {
 	}
 }
 
+func TestAgentChain(t *testing.T) {
+	a, err := agentkit.New(fake.New(fake.Config{Steps: []fake.Step{text("ok")}}),
+		agentkit.WithMiddleware(noop("first"), noop("second")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := a.Chain()
+	if len(info.Entries) != 2 || info.Entries[0].Name != "first" || info.Entries[1].Name != "second" {
+		t.Fatalf("entries = %+v", info.Entries)
+	}
+	if !strings.HasPrefix(info.Digest, "sha256:") || len(info.Warnings) != 0 {
+		t.Fatalf("digest=%s warnings=%v", info.Digest, info.Warnings)
+	}
+}
+
 func TestFailModes(t *testing.T) {
 	boom := errors.New("boom")
 	failing := agentkit.BeforeModel("flaky", func(_ context.Context, c *agentkit.Context) error {

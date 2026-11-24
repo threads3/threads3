@@ -247,6 +247,10 @@ func TestReplaceBuiltinByName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer a.Close()
+	if info := a.Chain(); len(info.Entries) == 0 || info.Entries[0].Name != deep.NameTodoList {
+		t.Fatalf("chain = %+v", info.Entries)
+	}
 	a.Invoke(ctx, "", agentkit.Prompt("x"))
 	req := m.Requests()[0]
 	if strings.Contains(req.System, "## Planning") || !strings.Contains(req.System, "CUSTOM PLAN") {

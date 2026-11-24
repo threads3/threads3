@@ -1,4 +1,4 @@
-# framework kernel — agent notes
+# kernel — agent notes
 
 LangGraph-style durable state-graph kernel. Read `../AGENTS.md` first. The kernel is the base of the in-place runtime rewrite (stages: P1 kernel → P2 `agentkit` (create_agent) + `deep` (create_deep_agent) → P3 runtime turn loop on the kernel with the `engine.Engine` API unchanged → P4 `graph/` workflows compiled to the kernel → P5 open-source packaging). `kernel` must not import `engine`, `graph` or `middleware`.
 

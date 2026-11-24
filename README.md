@@ -14,12 +14,14 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ```
 
 - **Three layers, one engine.** `deep` (batteries included) → `agentkit` (tool-calling agents + middleware) → `kernel` (state graphs). Each layer is built on the one below, so you can drop down whenever you need more control.
-- **Durable by default.** Threads are checkpointed per step (SQLite by default, or PostgreSQL/MySQL). A crash resumes where it stopped. Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice.
+- **Durable by design.** Threads are checkpointed per step (in-memory by default for zero database driver dependencies; plug in SQLite, PostgreSQL or MySQL sub-modules for persistent threads). A crash resumes where it stopped. Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice.
 - **Go all the way.** Generics (`Channel[T]`, `StateGraph[S]`, `Output[T]`), `iter.Seq2` streaming, struct tags for state reducers and tool schemas, goroutine pipelines with backpressure, `context` cancellation, and `os.Root`-confined file access.
 - **No SDK lock-in.** Anthropic, Gemini and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, Ollama, …) over `net/http`. API keys come from environment variables, or from your code per tenant (`provider.OpenWith`) — never from files.
 - **Fast.** On the same machine and in-memory checkpoints, a parallel fan-out costs 10–18 µs per task (LangGraph 1.0: 185–292 µs) and a long agent thread 76–218 µs per turn (LangGraph: 1.4–8.8 ms); see [`tools/bench`](tools/bench).
 
-> Status: pre-1.0. See [Stability](#stability). Coming from LangGraph / LangChain / Deep Agents, or from threads3 code written before the rewrite: see the [migration guide](docs/migration.md).
+> Status: pre-1.0. See [Stability](#stability) and the [Documentation Index](docs/README.md):
+> - **Guides:** [Developer guides](docs/guides.md) · [`deep` middleware stack reference](docs/deep-middleware.md) · [Migration guide](docs/migration.md)
+> - **Examples:** [Cookbook (`01`–`10`)](cookbook/README.md) · [Benchmarks](tools/bench/README.md)
 
 ## Install
 
@@ -71,7 +73,7 @@ a, err := deep.Open("openai:gpt-5",
 	deep.WithSkills("./skills"),
 	deep.WithInterruptOn("deploy"),
 	deep.WithBackend(deep.FilesystemBackend("./workspace")), // default: files live in the thread state
-	// deep.WithStore(pgStore, "tenant-a"),                 // threads in PostgreSQL instead of .threads3/deep.db
+	// deep.WithStore(pgStore, "tenant-a"),                 // persistent threads in PostgreSQL (default: in-memory)
 )
 defer a.Close()
 
@@ -82,7 +84,7 @@ if res.Interrupted() { // deploy waits for a human (sub-agents' requests include
 fmt.Println(res.Text(), res.Usage().OutputTokens)
 ```
 
-Passing a middleware whose name matches a built-in replaces that built-in in place, the same rule as in Deep Agents. A code interpreter (Deep Agents' interpreters: JavaScript in a sandboxed QuickJS runtime that calls the agent's tools and sub-agents from code) is opt-in, so programs that do not use it do not link it: `deep.WithInterpreter(interpreter.New(interpreter.Config{Tools: []string{"*"}}))` with package `deep/interpreter`. `deep` re-exports the common `agentkit` event kinds, multimodal input helpers (`deep.PromptWith`, `deep.ImageFile`, `deep.PDFFile`, `deep.ImageURL`), and approval helpers (`deep.EventText`, `deep.EventToolStart`, `deep.EventToolResult`, `deep.ApproveAll`, `deep.Output[T]`) so most applications only need to import `deep`. File backends: `StateBackend` (default, checkpointed with the thread), `FilesystemBackend(dir)` (confined to `dir`), `LocalShellBackend(dir, spec)` (plus a sandboxed `execute` tool), `StoreBackend(store, namespace)` (outlives the thread), `SandboxBackend(cfg)` (remote sandboxes) and `CompositeBackend(def, map[prefix]Backend)`; your own implements `backend.Backend` and passes `backendtest.Run`.
+Passing a middleware whose name matches a built-in replaces that built-in in place, the same rule as in Deep Agents (see the full stack order, thresholds and override options in [`docs/deep-middleware.md`](docs/deep-middleware.md), or inspect any constructed agent's active stack with `a.Chain()`). A code interpreter (Deep Agents' interpreters: JavaScript in a sandboxed QuickJS runtime that calls the agent's tools and sub-agents from code) is opt-in, so programs that do not use it do not link it: `deep.WithInterpreter(interpreter.New(interpreter.Config{Tools: []string{"*"}}))` with package `deep/interpreter`. `deep` re-exports the common `agentkit` event kinds, multimodal input helpers (`deep.PromptWith`, `deep.ImageFile`, `deep.PDFFile`, `deep.ImageURL`), and approval helpers (`deep.EventText`, `deep.EventToolStart`, `deep.EventToolResult`, `deep.ApproveAll`, `deep.Output[T]`) so most applications only need to import `deep`. File backends: `StateBackend` (default, checkpointed with the thread), `FilesystemBackend(dir)` (confined to `dir`), `LocalShellBackend(dir, spec)` (plus a sandboxed `execute` tool), `StoreBackend(store, namespace)` (outlives the thread), `SandboxBackend(cfg)` (remote sandboxes) and `CompositeBackend(def, map[prefix]Backend)`; your own implements `backend.Backend` and passes `backendtest.Run`.
 
 ### Writing tools
 
@@ -151,7 +153,7 @@ Prebuilt middleware lives in `agentkit/prebuilt`, named after LangChain's built-
 Untrusted middleware (a tenant's, a third party's) runs under `agentkit.Restrict(perms, mw)`: without the permission, ending the run, editing the reply, routing the model, answering a tool call and similar effects are undone and noted. `agentkit/mwtest` checks that a middleware behaves the same when a thread is recovered or resumed.
 
 Additional agent ergonomics & orchestration packages:
-- **Session handles, streaming & debugging:** `a.Thread(id)` / `a.NewThread()`, `a.StreamCollect` / `a.StreamChatCollect` (stream events while returning the final `*Result`), `agentkit.StreamOutput[T]` (incremental partial JSON streaming), symmetric `a.Approve` / `a.Reject` / `a.Decide`, `deep.OpenWith` (per-tenant keys/endpoints), `tool.NoArgs` + `min`/`max`/`pattern`/`default` struct tags, and `agentkit.WithDebug(os.Stderr)`.
+- **Session handles, streaming & debugging:** `a.Thread(id)` / `a.NewThread()`, `a.StreamCollect` / `a.StreamChatCollect` (stream events while returning the final `*Result`), `agentkit.StreamOutput[T]` (incremental partial JSON streaming), symmetric `a.Approve` / `a.Reject` / `a.Decide`, `deep.OpenWith` (per-tenant keys/endpoints), `tool.NoArgs` + `min`/`max`/`pattern`/`default` struct tags, `a.Chain()` (active middleware chain introspection), and `agentkit.WithDebug(os.Stderr)`.
 - **Multi-agent teams (`agentkit/multi`):** `multi.NewSwarm` (decentralized sticky-handoff specialists on one durable thread) and `multi.ParallelEnsemble` (concurrent multi-model / multi-agent synthesis).
 - **Library evaluations (`agentkit/evals`):** `evals.Runner` with concurrent `Pass@k` sampling, deterministic graders (`evals.Contains`, `evals.Trajectory`, `evals.JSONValid`), fail-closed `evals.LLMJudge`, and latency/token/cost summary tables.
 
@@ -303,9 +305,9 @@ Every extension point is an interface with a contract suite you can run in your 
 
 ## Beyond the library
 
-To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`) with built-in production middleware (`agenthttp.Chain`, `WithBearerAuth`, `WithAuth`, `WithRateLimit`, `WithConcurrencyLimit`, `WithCORS`). To expose your `tool.Tool` slices or agents (`mcpserver.AgentTool`) as a standard MCP Server for Claude Desktop, Cursor, or any MCP client, use `mcpserver.New` (`ServeStdio` or Streamable HTTP `Handler()`).
+To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`GET /healthz`, `POST /chat` with optional multimodal `parts`, `POST /approve`, `POST /continue`, `GET /threads/{id}`, optional `/inspect/`) with built-in production middleware (`agenthttp.Chain`, `WithBearerAuth`, `WithAuth`, `WithRateLimit`, `WithConcurrencyLimit`, `WithCORS`). To expose your `tool.Tool` slices or agents (`mcpserver.AgentTool`) as a standard MCP Server for Claude Desktop, Cursor, or any MCP client, use `mcpserver.New` (`ServeStdio` or Streamable HTTP `Handler()`).
 
-Runnable core library examples live in [`cookbook/`](cookbook) (`01-deep-agent` through `09-evals-rag`). Multi-tenant server runtimes, declarative governance stacks, A2A/ACP servers, and CLIs are built on top of this library as separate companion modules (`github.com/threads3/runtime`).
+Runnable core library examples live in [`cookbook/`](cookbook) (`01-deep-agent` through `10-production-agent`). Multi-tenant server runtimes, declarative governance stacks, A2A/ACP servers, and CLIs are built on top of this library as separate companion modules (`github.com/threads3/runtime`).
 
 ## Stability
 

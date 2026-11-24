@@ -306,6 +306,9 @@ func (a *Agent) InspectHandler(opts ...inspect.Options) http.Handler {
 			o.ModelLog = ml
 		}
 	}
+	if o.Chain == nil {
+		o.Chain = a.Chain()
+	}
 	return inspect.Handler(a.r, o)
 }
 

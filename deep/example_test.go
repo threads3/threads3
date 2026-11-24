@@ -17,7 +17,7 @@ func Example() {
 	)
 	a, err := deep.New(m,
 		deep.WithSystemPrompt("You are a research assistant."),
-		deep.InMemory()) // default: durable SQLite threads in .threads3/deep.db
+		deep.InMemory()) // explicit in-memory threads (the default unless WithCheckpointer / WithStore is set)
 	if err != nil {
 		panic(err)
 	}

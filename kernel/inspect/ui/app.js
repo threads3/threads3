@@ -144,7 +144,17 @@ const ZH = {
  "Cached input tokens": "缓存命中 token",
  "Errors": "错误",
  "Whole thread": "整个线程",
- "This step": "本步"
+ "This step": "本步",
+ "Middleware": "中间件",
+ "Middleware chain": "中间件链",
+ "active middleware in execution order": "按执行顺序展示当前生效的中间件",
+ "No middleware configured.": "未配置中间件。",
+ "Warnings": "警告",
+ "Hooks": "钩子",
+ "Tools": "工具",
+ "Permissions": "权限",
+ "Digest": "摘要",
+ "restricted": "权限受限"
 }
 let LANG = (() => {
   try { const v = localStorage.getItem('threads3-inspector-lang'); if (v === 'zh' || v === 'en') return v } catch {}
@@ -155,7 +165,7 @@ const t = (s) => (LANG === 'zh' && ZH[s] !== undefined ? ZH[s] : s)
 const stepLabel = (n) => (LANG === 'zh' ? '第 ' + n + ' 步' : 'Step ' + n)
 
 const S = {
-  info: { read_only: true, threads: false }, threads: [], thread: '', history: [], sel: '', tab: 'overview', topo: null,
+  info: { read_only: true, threads: false, chain: false }, threads: [], thread: '', history: [], sel: '', tab: 'overview', topo: null, chain: null,
   live: { running: new Set(), ran: new Set(), lines: [], active: false },
   node: '', // timeline filter: steps where this node ran
   limit: 100, // timeline page size (Load older raises it)
@@ -937,12 +947,63 @@ async function loadGraph() {
   } catch (e) { $('graph').textContent = e.message }
 }
 
+function renderChain() {
+  const box = $('chain-body')
+  if (!S.chain) { box.replaceChildren(loading(t('Loading…'))); return }
+  const entries = Array.isArray(S.chain.middleware) ? S.chain.middleware : []
+  const warnings = Array.isArray(S.chain.warnings) ? S.chain.warnings : []
+  const kids = []
+  if (S.chain.digest) {
+    kids.push(el('div', { class: 'row small' }, el('span', { class: 'muted' }, t('Digest') + ': '), el('span', { class: 'mono' }, S.chain.digest), copyBtn(S.chain.digest, 'chain digest')))
+  }
+  if (warnings.length) {
+    kids.push(el('div', { class: 'card' },
+      el('div', { class: 'card-head' }, el('strong', {}, t('Warnings')), el('span', { class: 'badge warn' }, String(warnings.length))),
+      el('div', { class: 'card-body' }, ...warnings.map((w) => el('div', { class: 'small' }, w)))))
+  }
+  if (!entries.length) {
+    kids.push(el('div', { class: 'empty' }, t('No middleware configured.')))
+  } else {
+    for (let i = 0; i < entries.length; i++) {
+      const m = entries[i]
+      const badges = []
+      if (m.phase) badges.push(el('span', { class: 'badge info' }, 'phase ' + m.phase))
+      if (m.fail) badges.push(el('span', { class: 'badge ' + (m.fail === 'open' ? 'warn' : '') }, 'fail-' + m.fail))
+      if (m.restricted) badges.push(el('span', { class: 'badge warn' }, t('restricted')))
+      const rows = []
+      if (m.hooks && m.hooks.length) rows.push(kv(t('Hooks'), m.hooks.map((h) => el('span', { class: 'chip' }, h))))
+      if (m.tools && m.tools.length) rows.push(kv(t('Tools'), m.tools.map((n) => el('span', { class: 'chip' }, n))))
+      if (m.permissions && m.permissions.length) rows.push(kv(t('Permissions'), m.permissions.map((p) => el('span', { class: 'chip' }, p))))
+      kids.push(el('div', { class: 'card' },
+        el('div', { class: 'card-head' },
+          el('strong', {}, (i + 1) + '. ' + (m.name || '')),
+          m.type ? el('span', { class: 'muted small mono' }, m.type) : null,
+          ...badges,
+          el('span', { class: 'spacer' }),
+          m.config_digest ? el('span', { class: 'muted small mono', title: 'config digest' }, m.config_digest) : null),
+        rows.length ? el('div', { class: 'summary' }, ...rows) : null))
+    }
+  }
+  box.replaceChildren(...kids)
+}
+
+async function loadChain() {
+  if (!S.info.chain) return
+  try {
+    S.chain = await api('chain')
+    renderChain()
+  } catch (e) { $('chain-body').replaceChildren(el('div', { class: 'empty' }, e.message)) }
+}
+
 function showView(name) {
   $('view-threads').hidden = name !== 'threads'
   $('view-graph').hidden = name !== 'graph'
+  $('view-chain').hidden = name !== 'chain'
   $('tab-threads').classList.toggle('active', name === 'threads')
   $('tab-graph').classList.toggle('active', name === 'graph')
+  $('tab-chain').classList.toggle('active', name === 'chain')
   if (name === 'graph') loadGraph()
+  if (name === 'chain') loadChain()
 }
 
 let timer
@@ -1002,6 +1063,8 @@ function applyStatic() {
   $('lang').textContent = LANG === 'zh' ? 'EN' : '中'
   $('tab-threads').textContent = t('Threads')
   $('tab-graph').textContent = t('Graph')
+  $('tab-chain').textContent = t('Middleware')
+  $('tab-chain').hidden = !S.info.chain
   $('auto-label').textContent = t('Auto-refresh')
   $('thread-filter').placeholder = t('Filter threads')
   $('thread-id').placeholder = t('Open thread by id')
@@ -1010,6 +1073,8 @@ function applyStatic() {
   $('graph-title').textContent = t('Graph')
   $('graph-hint').textContent = t('compiled topology — dashed edges are conditional routes and fan-outs')
   $('mermaid-title').textContent = t('Mermaid source')
+  $('chain-title').textContent = t('Middleware chain')
+  $('chain-hint').textContent = t('active middleware in execution order')
   if (!S.thread) $('thread-title').textContent = t('No thread selected')
   const mode = $('mode')
   mode.textContent = t(S.info.read_only ? 'read-only' : 'read-write')
@@ -1024,6 +1089,7 @@ function setLang(l) {
   if (S.history.length) renderHistory()
   renderDetail()
   if (S.topo) $('graph-svg').replaceChildren(drawGraph(S.topo, marker(selected()), filterNode))
+  if (S.chain) renderChain()
 }
 
 async function start() {
@@ -1033,6 +1099,7 @@ async function start() {
   applyStatic()
   $('tab-threads').addEventListener('click', () => showView('threads'))
   $('tab-graph').addEventListener('click', () => showView('graph'))
+  $('tab-chain').addEventListener('click', () => showView('chain'))
   $('auto').addEventListener('change', (e) => auto(e.target.checked))
   $('refresh').addEventListener('click', () => { loadThreads(); loadHistory(false) })
   $('thread-filter').addEventListener('input', renderThreads)

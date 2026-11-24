@@ -20,20 +20,23 @@ jobs:
         with:
           go-version-file: go.mod
           cache-dependency-path: "**/go.sum"
-      - name: check version
+      - name: check version and release hygiene
         run: |
           tag=${GITHUB_REF_NAME}
           want=$(sed -n 's/^const Version = "\(.*\)"$/\1/p' version/version.go)
           test "$tag" = "v$want" || { echo "tag $tag does not match version.Version $want"; exit 1; }
-          go test -count=1 ./version/
-          # published sub-modules must require a released framework
-          if grep -rn --include=go.mod 'github.com/threads3/threads3 v0.0.0' .; then exit 1; fi
+          ./scripts/release-check.sh
       # the Linux exec sandbox (bwrap) needs unprivileged user namespaces
       - name: sandbox
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - run: go test -count=1 ./...
+      - name: test framework and sub-modules
+        run: |
+          go test -count=1 ./...
+          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk; do
+            (cd "$m" && go vet ./... && go test -count=1 ./...) || exit 1
+          done
       - name: release notes
         run: |
           # the CHANGELOG section of this version, without its heading

@@ -274,6 +274,7 @@ func WrapModelCalls([]Middleware, ModelHandler) ModelHandler
 func WrapToolCall(string, func(context.Context, *ToolCall, ToolHandler) (tool.Result, error)) Middleware
 method (*Agent) Approve(context.Context, string, *Result, ...InvokeOption) (*Result, error)
 method (*Agent) Batch(context.Context, []Input, int, ...InvokeOption) []BatchResult
+method (*Agent) Chain() ChainInfo
 method (*Agent) Chat(context.Context, string, string, ...InvokeOption) (*Result, error)
 method (*Agent) ChatWith(context.Context, string, string, ...Part) (*Result, error)
 method (*Agent) Decide(context.Context, string, *Result, func(ApprovalRequest) Decision, ...InvokeOption) (*Result, error)

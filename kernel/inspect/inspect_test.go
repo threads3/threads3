@@ -228,6 +228,28 @@ func TestInspectModelIO(t *testing.T) {
 	}
 }
 
+func TestInspectChainEndpoint(t *testing.T) {
+	r := graph(t, checkpoint.NewMemory())
+	plain := inspect.Handler(r, inspect.Options{})
+	if info := call(t, plain, "GET", "/info", "", 200); info["chain"] != false {
+		t.Fatalf("plain info: %v", info)
+	}
+	call(t, plain, "GET", "/chain", "", 404)
+
+	chain := map[string]any{
+		"digest":     "sha256:abc",
+		"middleware": []map[string]any{{"name": "todo_list", "hooks": []string{"wrap_tool_call"}}},
+	}
+	h := inspect.Handler(r, inspect.Options{Chain: chain})
+	if info := call(t, h, "GET", "/info", "", 200); info["chain"] != true {
+		t.Fatalf("chain info: %v", info)
+	}
+	got := call(t, h, "GET", "/chain", "", 200)
+	if got["digest"] != "sha256:abc" || len(got["middleware"].([]any)) != 1 {
+		t.Fatalf("chain: %v", got)
+	}
+}
+
 func TestInspectRejectsCrossSitePOST(t *testing.T) {
 	r := graph(t, checkpoint.NewMemory())
 	h := inspect.Handler(r, inspect.Options{})

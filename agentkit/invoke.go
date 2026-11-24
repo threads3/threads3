@@ -397,3 +397,7 @@ func (a *Agent) Mermaid() string { return a.r.Mermaid() }
 
 // Name is the agent's name.
 func (a *Agent) Name() string { return a.cfg.name }
+
+// Chain describes the agent's active middleware chain in execution order
+// (names, hooks, tools, fail modes, restrictions, digest and lint warnings).
+func (a *Agent) Chain() ChainInfo { return DescribeChain(a.cfg.mws) }

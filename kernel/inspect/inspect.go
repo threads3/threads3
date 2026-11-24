@@ -36,6 +36,10 @@ type Options struct {
 	// they were sent and answered (agentkit.NewModelLog with
 	// agentkit/deep WithModelLog); nil hides it.
 	ModelLog ModelLog
+	// Chain serves the Middleware tab (GET /chain): any JSON-encodable
+	// description of the active middleware chain (agentkit.ChainInfo,
+	// populated automatically by agentkit.Agent.InspectHandler); nil hides it.
+	Chain any
 }
 
 // ModelLog lists a thread's recorded model calls (any JSON-encodable list).
@@ -68,8 +72,9 @@ func snapshotOf(s kernel.Snapshot) Snapshot {
 // Handler serves:
 //
 //	GET  /                                         the debugger UI (ui/)
-//	GET  /info                                     {"read_only", "threads"}
+//	GET  /info                                     {"read_only", "threads", "model_io", "chain"}
 //	GET  /graph                                    {"mermaid": "...", "topology": {nodes, edges}}
+//	GET  /chain                                    active middleware chain (with Options.Chain)
 //	GET  /threads?limit=n                          {"threads": [...]}
 //	GET  /threads/{id}/state?checkpoint=c          Snapshot
 //	GET  /threads/{id}/model-io                    {"calls": [...]} with Options.ModelLog
@@ -88,10 +93,17 @@ func Handler(r *kernel.Runnable, o Options) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /info", func(w http.ResponseWriter, _ *http.Request) {
 		_, listable := o.Saver.(checkpoint.ThreadLister)
-		writeJSON(w, http.StatusOK, map[string]bool{"read_only": o.ReadOnly, "threads": listable, "model_io": o.ModelLog != nil})
+		writeJSON(w, http.StatusOK, map[string]bool{"read_only": o.ReadOnly, "threads": listable, "model_io": o.ModelLog != nil, "chain": o.Chain != nil})
 	})
 	mux.HandleFunc("GET /graph", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"mermaid": r.Mermaid(), "topology": r.Topology()})
+	})
+	mux.HandleFunc("GET /chain", func(w http.ResponseWriter, _ *http.Request) {
+		if o.Chain == nil {
+			writeErr(w, http.StatusNotFound, errors.New("no middleware chain configured"))
+			return
+		}
+		writeJSON(w, http.StatusOK, o.Chain)
 	})
 	mux.HandleFunc("GET /threads", h.threads)
 	mux.HandleFunc("GET /threads/{id}/state", h.state)
