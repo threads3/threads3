@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,7 +12,7 @@ import (
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/graph/kernelgraph"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
+	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -202,7 +201,6 @@ func TestRetryTimeoutOnErrorAndDefaults(t *testing.T) {
 }
 
 func TestCrashRecoveryResumesMapItems(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "wf.db")
 	var runs atomic.Int32
 	var fail atomic.Bool
 	fail.Store(true)
@@ -220,12 +218,8 @@ func TestCrashRecoveryResumesMapItems(t *testing.T) {
 	root := graph.New("root", "1").State("input", "").State("xs", "").State("vs", "").
 		Map("each", "xs", "item", "item", "idx", 1, 0, "vs").
 		InitStateValue("xs", jraw([]int{0, 1, 2, 3})).StartFrom("each").OutputKey("vs").Build()
+	s := checkpoint.NewMemory()
 	open := func() *kernelgraph.Workflow {
-		s, err := sqlite.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { s.Close() })
 		return compile(t, root, kernelgraph.Options{Funcs: map[string]graph.Func{"work": work}, Checkpointer: s,
 			Graphs: func(string) (graph.Graph, bool) { return item, true }})
 	}

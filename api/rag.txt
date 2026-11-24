@@ -1,0 +1,80 @@
+const BM25B
+const BM25K1
+const MaxDocxXML
+const MaxExpansions
+const RRFK
+embed Hit Chunk
+field Chunk.DocID string
+field Chunk.Metadata map[string]any
+field Chunk.N int
+field Chunk.Source string
+field Chunk.Text string
+field Chunk.Title string
+field Document.ID string
+field Document.Metadata map[string]any
+field Document.Source string
+field Document.Text string
+field Document.Title string
+field HTTPReranker.BaseURL string
+field HTTPReranker.Client *http.Client
+field HTTPReranker.Key string
+field HTTPReranker.ModelName string
+field Hit.Score float64
+field Index.Namespace []string
+field Index.Splitter Splitter
+field Index.Store kvstore.Store
+field Splitter.Overlap int
+field Splitter.Size int
+field ToolConfig.Description string
+field ToolConfig.Hybrid bool
+field ToolConfig.K int
+field ToolConfig.Name string
+field Turn.Assistant string
+field Turn.User string
+func BM25IDF(float64, float64) float64
+func BM25Max([]string, float64, func(string) float64) float64
+func BM25Term(float64, float64, float64, float64) float64
+func ChunkParagraphs(string, int, int) []string
+func ExtractDOCX([]byte) (string, error)
+func FormatHits([]Hit) string
+func HitAt(int, int) bool
+func IsCJK(rune) bool
+func LoadCSV(string, []byte) ([]Document, error)
+func LoadDOCX(string, []byte) ([]Document, error)
+func LoadDir(string, ...string) ([]Document, error)
+func LoadFile(string) ([]Document, error)
+func LoadHTML(string, []byte) ([]Document, error)
+func LoadJSON(string, []byte) ([]Document, error)
+func LoadText(string, []byte) ([]Document, error)
+func ParseRewrite(string, string, bool) (string, []string, error)
+func RRF(int) float64
+func ReciprocalRank(int) float64
+func RewritePrompt([]Turn, string, bool) string
+func SearchTool(*Index, ToolConfig) tool.Tool
+func Tokenize(string) []string
+func WeightedFusion(float64, float64, float64, float64) float64
+method (*HTTPReranker) Rerank(context.Context, string, []string) ([]float64, error)
+method (*Index) Add(context.Context, ...Document) (int, error)
+method (*Index) Delete(context.Context, string) error
+method (*Index) Search(context.Context, string, int, map[string]any) ([]Hit, error)
+method (*Index) SearchHybrid(context.Context, string, int, map[string]any) ([]Hit, error)
+method (Splitter) Split(string) []string
+method Reranker.Rerank(context.Context, string, []string) ([]float64, error)
+type Chunk struct
+type Document struct
+type HTTPReranker struct
+type Hit struct
+type Index struct
+type Loader func(string, []byte) ([]Document, error)
+type Reranker interface
+type Splitter struct
+type ToolConfig struct
+type Turn struct
+var ErrDOCXTooBig
+var ErrNoStore
+var ErrNoText
+var ErrNotDOCX
+var ErrUnsupported
+var Loaders
+var MaxFileSize int64
+var ParagraphBreak

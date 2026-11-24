@@ -4,7 +4,16 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directories: ["/", "/integrations/sandbox/modal", "/integrations/otel/otelsdk"]
+    directories:
+      - "/"
+      - "/kernel/checkpoint/sqlite"
+      - "/integrations/store/sqlite"
+      - "/integrations/store/postgres"
+      - "/integrations/store/mysql"
+      - "/deep/interpreter"
+      - "/rag/pdf"
+      - "/integrations/sandbox/modal"
+      - "/integrations/otel/otelsdk"
     schedule:
       interval: weekly
     cooldown:

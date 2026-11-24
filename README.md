@@ -27,23 +27,27 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 go get github.com/threads3/threads3@latest     # Go 1.25+
 ```
 
-The core module depends only on `jsonschema/v6` and `modernc.org/sqlite` (use `-tags threads3_nosqlite` to exclude SQLite). Optional heavy integrations live in independent sub-modules so you only pull what you use:
+The core module depends only on `jsonschema/v6`. Optional heavy integrations and database drivers live in independent sub-modules so you only pull what you use:
 
 | Sub-module | Purpose |
 |---|---|
-| `github.com/threads3/threads3/deep/interpreter` | Sandboxed QuickJS/WASM code interpreter (`fastschema/qjs`) |
-| `github.com/threads3/threads3/rag/pdf` | PDF document loader for `rag` |
+| `github.com/threads3/threads3/kernel/checkpoint/sqlite` | Single-file SQLite checkpointer (`modernc.org/sqlite`) |
+| `github.com/threads3/threads3/integrations/store/sqlite` | SQLite `store.Store` backend (`modernc.org/sqlite`) |
 | `github.com/threads3/threads3/integrations/store/postgres` | PostgreSQL (+ pgvector) store backend (`pgx/v5`) |
 | `github.com/threads3/threads3/integrations/store/mysql` | MySQL 8.4 store backend |
+| `github.com/threads3/threads3/deep/interpreter` | Sandboxed QuickJS/WASM code interpreter (`fastschema/qjs`) |
+| `github.com/threads3/threads3/rag/pdf` | PDF document loader for `rag` |
 | `github.com/threads3/threads3/integrations/otel/otelsdk` | OpenTelemetry SDK TracerProvider / MeterProvider bridge |
 | `github.com/threads3/threads3/integrations/sandbox/modal` | Modal remote sandbox driver (Go 1.26+) |
 
 Try the runnable offline cookbook examples right away (no network or API keys needed by default; pass `-live` with a provider key):
 
 ```sh
-go run ./cookbook/00-deep-agent
-go run ./cookbook/29-kernel-graph
-go run ./cookbook/30-inspector -serve
+go run ./cookbook/01-deep-agent
+go run ./cookbook/02-kernel-graph
+go run ./cookbook/03-inspector -serve
+go run ./cookbook/06-http-sse
+go run ./cookbook/07-mcp-server
 ```
 
 ## Layer 3 — `deep`: a complete agent in one call
@@ -191,7 +195,7 @@ The kernel also provides:
 - **Side-effect safety.** `BeginEffect` marks a side effect that must never run twice. `OnCommit[store.Tx]` commits a node's domain writes in the same transaction as its outcome (with `storesaver`).
 - **Durable timers, external events & state upcasting.** `kernel.Sleep` / `kernel.SleepUntil` and `kernel.WaitEvent` / `kernel.WaitEventAs` pause threads without holding goroutines and resume via `kernel.NewScheduler` (`PollOnce` / `Deliver`); `kernel.WithUpcaster` migrates persisted checkpoints across schema or node-name upgrades.
 - **Durability modes.** `WithDurability(kernel.DurabilitySync)` (default: every outcome stored as it ends), `DurabilityAsync` (stored in the background while the next step runs) or `DurabilityExit` (stored once, when the invocation ends); also per invocation via `Config.Durability`. Steps with `OnCommit` hooks always commit at once.
-- **Debugger.** `a.InspectHandler()` (or `a.ServeInspector(ctx, ":7433")`, wrapping `kernel/inspect.Handler`) serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, Model I/O (automatically wired when built with `WithModelLog`), pending approvals (approve / reject / resume), replay from any checkpoint and forks; `cookbook/30-inspector -serve` is a runnable demo.
+- **Debugger.** `a.InspectHandler()` (or `a.ServeInspector(ctx, ":7433")`, wrapping `kernel/inspect.Handler`) serves a debugger UI and JSON API (a small LangGraph Studio): threads, the checkpoint timeline, state with per-step changes, the conversation, Model I/O (automatically wired when built with `WithModelLog`), pending approvals (approve / reject / resume), replay from any checkpoint and forks; `cookbook/03-inspector -serve` is a runnable demo.
 - **Savers.** `checkpoint.NewMemory()`, `checkpoint/sqlite`, and `checkpoint/storesaver` (SQLite, PostgreSQL or MySQL through the framework store).
 - **One invocation per thread, across processes.** With `storesaver`, a thread holds a lease in the store, so several servers sharing one database never run the same thread at once; a holder that loses its lease cannot write. `WithMultitask` picks what a second invocation does: wait (`MultitaskEnqueue`, default) or fail with `ErrThreadBusy` (`MultitaskReject`). In LangGraph these "double texting" strategies come with the deployment server; here they are part of the library (`agentkit.WithMultitask`, `deep.WithMultitask`).
 
@@ -219,7 +223,7 @@ out, _, _ := wf.Resume(ctx, kernel.Thread("essay-1"), true) // draft is not writ
 
 ### Retrieval
 
-`rag` loads documents (text, Markdown, HTML, CSV, JSON/JSONL, whole directories; register more `Loaders`), splits them (`Splitter`), stores chunks in any kernel store (`rag.Index`; ranked by the store's embedder — pgvector on PostgreSQL — or by words) and gives agents a `search_documents` tool with numbered, cited passages. `integrations/embedding/openai` is an OpenAI-compatible embeddings client.
+`rag` loads documents (text, Markdown, HTML, CSV, JSON/JSONL, whole directories; register more `Loaders`), splits them (`Splitter`), stores chunks in any kernel store (`rag.Index`; ranked by the store's embedder — pgvector on PostgreSQL — or hybrid semantic + BM25 RRF via `Index.SearchHybrid`) and gives agents a `search_documents` tool with numbered, cited passages. `integrations/embedding/openai` is an OpenAI-compatible embeddings client with built-in presets (`openai.Ollama`, `openai.Gemini`, `openai.OpenRouter`, `openai.FromEnv`).
 
 ```go
 emb, _ := openai.New(openai.Config{APIKey: os.Getenv("OPENAI_API_KEY"), Model: "text-embedding-3-small"})
@@ -277,7 +281,7 @@ Keys, endpoints and the HTTP client can also come from your code — per tenant,
 
 ## Extending threads3
 
-Every extension point is an interface with a contract suite you can run in your own tests (worked examples: [`cookbook/32-custom-model`](cookbook/32-custom-model), [`cookbook/33-custom-backend`](cookbook/33-custom-backend)):
+Every extension point is an interface with a contract suite you can run in your own tests (worked examples: [`cookbook/04-custom-model`](cookbook/04-custom-model), [`cookbook/05-custom-backend`](cookbook/05-custom-backend)):
 
 | Extend | Interface | Contract suite |
 |---|---|---|
@@ -294,14 +298,14 @@ Every extension point is an interface with a contract suite you can run in your 
 - **Concurrency.** `kernel.Runnable`, `agentkit.Agent` and `deep.Agent` are safe for concurrent use: build one per configuration and share it. Invocations of different threads run in parallel; one thread runs one invocation at a time, across processes too with a shared PostgreSQL/MySQL store (`WithMultitask` picks wait or reject).
 - **Errors.** Failures carry a `schema.Code`: `errors.Is(err, schema.CodeRateLimited)`, `schema.CodeOf(err)`, `schema.IsRetryable(err)`.
 - **Tracing and metrics.** With the OpenTelemetry SDK in your service, `otelsdk.Middleware(otelsdk.Config{})` (module `github.com/threads3/threads3/integrations/otel/otelsdk`) traces agents through your own TracerProvider — spans nest under the request that invoked the agent — and records the GenAI metrics `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`. Without the SDK, `integrations/otel` exports OTLP itself (`exp.Middleware()`), with `otel.Propagate` / `otel.ContextWithParent` to join the caller's W3C trace and `otel.TraceParent(ctx)` to hand a tool's span to the services it calls. Neither records prompts, replies or tool data.
-- **Storage.** `deep` threads are durable by default in a SQLite file; with PostgreSQL or MySQL (`deep.WithStore`) build with `-tags threads3_nosqlite` to keep SQLite out of the binary.
+- **Storage.** Threads keep checkpoints in memory by default with zero database driver dependencies. Import `kernel/checkpoint/sqlite` (`deep.WithCheckpointer`) or `integrations/store/{sqlite,postgres,mysql}` (`deep.WithStore`) for durable storage, or register a default file store with `deep.RegisterDefaultStore`.
 - **Platforms.** The library builds and runs on Linux, macOS and Windows. The local exec sandbox (Seatbelt on macOS, bubblewrap on Linux) and background processes are Linux/macOS features: elsewhere a sandboxed command or a background process fails with `capability_missing` — it never runs unsandboxed.
 
 ## Beyond the library
 
-To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`). To expose your `tool.Tool` slices or agents (`mcpserver.AgentTool`) as a standard MCP Server for Claude Desktop, Cursor, or any MCP client, use `mcpserver.New` (`ServeStdio` or Streamable HTTP `Handler()`).
+To expose any `agentkit.Agent` or `deep.Agent` directly over HTTP+SSE without a separate server runtime, mount `agenthttp.New(a)` (`POST /chat`, `POST /approve`, `GET /threads/{id}`, optional `/inspect/`) with built-in production middleware (`agenthttp.Chain`, `WithBearerAuth`, `WithAuth`, `WithRateLimit`, `WithConcurrencyLimit`, `WithCORS`). To expose your `tool.Tool` slices or agents (`mcpserver.AgentTool`) as a standard MCP Server for Claude Desktop, Cursor, or any MCP client, use `mcpserver.New` (`ServeStdio` or Streamable HTTP `Handler()`).
 
-Runnable core library examples live in [`cookbook/`](cookbook) (`00-deep-agent`, `29-kernel-graph`, `30-inspector`, `32-custom-model`, `33-custom-backend`). Multi-tenant server runtimes, declarative governance stacks, A2A/ACP servers, and CLIs are built on top of this library as separate companion modules (`github.com/threads3/runtime`).
+Runnable core library examples live in [`cookbook/`](cookbook) (`01-deep-agent` through `09-evals-rag`). Multi-tenant server runtimes, declarative governance stacks, A2A/ACP servers, and CLIs are built on top of this library as separate companion modules (`github.com/threads3/runtime`).
 
 ## Stability
 

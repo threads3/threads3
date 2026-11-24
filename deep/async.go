@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -464,6 +465,9 @@ func reported(notified []string, id string) bool {
 // until it ends, then wakes the supervisor's task (WithWake).
 func (s *asyncSubAgents) watch(ctx context.Context, ra RemoteAgent, rid, taskID string) {
 	if _, self := ra.(selfWaking); self || s.wake == nil {
+		return
+	}
+	if _, wakes := ra.(hostbridge.Waker); wakes {
 		return
 	}
 	s.mu.Lock()

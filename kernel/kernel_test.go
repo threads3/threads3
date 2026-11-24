@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -13,7 +12,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
+	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/kernel/kvstore"
 )
 
@@ -227,16 +226,11 @@ func TestResumeEachParallel(t *testing.T) {
 }
 
 func TestRecoveryRunsOnlyUnfinishedTasks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "k.db")
+	s := checkpoint.NewMemory()
 	var aRuns, bRuns atomic.Int32
 	failB := atomic.Bool{}
 	failB.Store(true)
 	build := func() *kernel.Runnable {
-		s, err := sqlite.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { s.Close() })
 		return must(t, kernel.New(log, count).
 			AddNode("a", func(context.Context, kernel.State) (*kernel.Command, error) {
 				aRuns.Add(1)

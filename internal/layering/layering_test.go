@@ -1,7 +1,6 @@
-// Package layering pins the framework's dependency direction: the library
-// packages never import the composition layers built on them (presets,
-// research, evals, serveapp, serve, cmd), so products and reference apps
-// cannot pull their needs back into the core.
+// Package layering pins the framework's dependency direction: core library
+// packages stay strictly layered (schema → model → kernel → agentkit → deep)
+// and never import runnable examples (cookbook) or optional heavy runtimes.
 package layering
 
 import (
@@ -12,11 +11,10 @@ import (
 
 const mod = "github.com/threads3/threads3/"
 
-// composition layers and the packages allowed to import them
+// non-library example packages that library packages must never import
 var (
-	layers = []string{"presets", "research", "evals", "serveapp", "serve", "cmd"}
-	// importers that are themselves composition layers or examples
-	allowed = []string{"presets", "research", "evals", "serveapp", "serve", "cmd", "cookbook"}
+	layers  = []string{"cookbook"}
+	allowed = []string{"cookbook"}
 )
 
 func under(pkg string, roots []string) bool {
@@ -67,33 +65,33 @@ func TestCoreLayerBoundaries(t *testing.T) {
 	}{
 		{
 			from:   []string{"schema"},
-			forbid: []string{"model", "tool", "kernel", "agentkit", "deep", "graph", "engine", "middleware", "govern", "server", "local", "store"},
+			forbid: []string{"model", "tool", "kernel", "agentkit", "deep", "graph", "store"},
 			why:    "schema is the dependency-free foundation",
 		},
 		{
 			from:   []string{"model"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "engine", "middleware", "govern", "server", "local"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph"},
 			why:    "model must stay below tool and execution layers",
 		},
 		{
 			from:   []string{"kernel"},
-			forbid: []string{"agentkit", "deep", "graph", "engine", "middleware", "govern", "server", "local"},
+			forbid: []string{"agentkit", "deep", "graph"},
 			why:    "kernel is layer 1 and must not depend on higher layers",
 		},
 		{
 			from:   []string{"agentkit"},
-			forbid: []string{"deep", "graph", "engine", "middleware", "govern", "server", "local"},
-			why:    "agentkit is layer 2 and must not depend on layer 3 or engine layers",
+			forbid: []string{"deep", "graph"},
+			why:    "agentkit is layer 2 and must not depend on layer 3 or graph",
 		},
 		{
 			from:   []string{"deep"},
-			forbid: []string{"graph", "engine", "middleware", "govern", "server", "local"},
-			why:    "deep is layer 3 and must not depend on engine/host layers",
+			forbid: []string{"graph"},
+			why:    "deep is layer 3 and must not depend on graph",
 		},
 		{
 			from:   []string{"graph"},
-			forbid: []string{"deep", "engine", "middleware", "govern", "server", "local"},
-			why:    "graph must not import the engine or host layers",
+			forbid: []string{"deep"},
+			why:    "graph must not depend on deep",
 		},
 	}
 	pkgs := moduleImports(t)
@@ -132,16 +130,16 @@ func TestHeavyRuntimesAreOptIn(t *testing.T) {
 	}
 }
 
-// TestDeepWithoutSQLite: built with -tags threads3_nosqlite, deep links no
-// SQLite (programs keeping threads in PostgreSQL or MySQL).
-func TestDeepWithoutSQLite(t *testing.T) {
-	out, err := exec.Command("go", "list", "-tags", "threads3_nosqlite", "-deps", mod+"deep").Output()
+// TestMainModuleHasNoSQLite keeps modernc.org/sqlite out of the main
+// framework module (SQLite adapters live in independent sub-modules).
+func TestMainModuleHasNoSQLite(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", mod+"...").Output()
 	if err != nil {
 		t.Skip("go list unavailable:", err)
 	}
 	for _, dep := range strings.Fields(string(out)) {
-		if strings.HasPrefix(dep, "modernc.org/") || strings.HasSuffix(dep, "/checkpoint/sqlite") {
-			t.Errorf("deep links %s with threads3_nosqlite", dep)
+		if strings.HasPrefix(dep, "modernc.org/") {
+			t.Errorf("main framework module links %s: keep SQLite in sub-modules", dep)
 		}
 	}
 }

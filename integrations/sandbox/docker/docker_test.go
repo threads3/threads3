@@ -10,8 +10,11 @@ import (
 )
 
 // TestContract runs the remotebox contract on real containers when a
-// container CLI with the default image is available.
+// container CLI with the default image is available (skipped under -short).
 func TestContract(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real container test in -short mode")
+	}
 	d := New(Config{})
 	bin, err := d.binary()
 	if err != nil {
@@ -27,10 +30,20 @@ func TestContract(t *testing.T) {
 }
 
 func TestDeepProvider(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real container test in -short mode")
+	}
 	d := New(Config{})
 	bin, err := d.binary()
 	if err != nil || exec.Command(bin, "image", "inspect", DefaultImage).Run() != nil {
 		t.Skip("no container CLI / image")
 	}
 	remoteboxtest.RunDeep(t, d)
+}
+
+func TestConfigDefaults(t *testing.T) {
+	d := New(Config{})
+	if d.Name() != "Docker" {
+		t.Fatalf("Name() = %q, want Docker", d.Name())
+	}
 }

@@ -13,6 +13,7 @@ type ToolConfig struct {
 	Name        string // default "search_documents"
 	Description string // default: a generic description
 	K           int    // default results (default 5, the model may ask for ≤ 20)
+	Hybrid      bool   // use SearchHybrid (semantic + BM25 RRF fusion)
 }
 
 type searchIn struct {
@@ -41,7 +42,15 @@ func SearchTool(ix *Index, cfg ToolConfig) tool.Tool {
 			if in.K > 0 {
 				k = min(in.K, 20)
 			}
-			hits, err := ix.Search(ctx, in.Query, k, nil)
+			var (
+				hits []Hit
+				err  error
+			)
+			if cfg.Hybrid {
+				hits, err = ix.SearchHybrid(ctx, in.Query, k, nil)
+			} else {
+				hits, err = ix.Search(ctx, in.Query, k, nil)
+			}
 			if err != nil {
 				return tool.TextResult("search failed: "+err.Error(), true), nil
 			}

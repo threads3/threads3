@@ -1,0 +1,377 @@
+const ApprovalApproved
+const ApprovalDenied
+const ApprovalExpired
+const ApprovalPending
+const CallAwaitingApproval
+const CallCancelled
+const CallDenied
+const CallDispatching
+const CallFailed
+const CallPrepared
+const CallSucceeded
+const CallUnknown
+const DispatchActive
+const DispatchHeld
+const GraphStepCancelled
+const GraphStepFailed
+const GraphStepRunning
+const GraphStepSucceeded
+const GraphStepWaiting
+const InputAccepted
+const InputApplied
+const InputClaimed
+const InputEnqueue
+const InputQueued
+const InputSteer
+const InputWithdrawn
+const MemoryProject
+const MemoryUser
+const ResourceExited
+const ResourceKilled
+const ResourceLost
+const ResourceProcess
+const ResourceRunning
+const RunCancelled
+const RunDraining
+const RunFailed
+const RunQueued
+const RunRunning
+const RunSucceeded
+const RunWaiting
+const SourceExecutorObserved
+const SourceProviderObserved
+const SourceUserAsserted
+const WaitApproval
+const WaitChild
+const WaitInput
+const WaitReconcile
+const WaitSubagents
+field ApprovalRecord.Actor string
+field ApprovalRecord.ArgsHash string
+field ApprovalRecord.CallID string
+field ApprovalRecord.DecidedAt *time.Time
+field ApprovalRecord.Decision string
+field ApprovalRecord.ExpiresAt *time.Time
+field ApprovalRecord.RunID string
+field ApprovalRecord.Scope string
+field ApprovalRecord.Version int64
+field CallRecord.ArgsHash string
+field CallRecord.Attempt int
+field CallRecord.CallID string
+field CallRecord.Effect tool.Effect
+field CallRecord.Idempotent bool
+field CallRecord.Idx int
+field CallRecord.Input json.RawMessage
+field CallRecord.Name string
+field CallRecord.Note string
+field CallRecord.Result *tool.Result
+field CallRecord.RunID string
+field CallRecord.Scope string
+field CallRecord.Status string
+field CallRecord.Turn int
+field CallRecord.UpdatedAt time.Time
+field ErrorInfo.Code schema.Code
+field ErrorInfo.Message string
+field EventQuery.AfterSeq int64
+field EventQuery.Limit int
+field EventQuery.RunID string
+field EventQuery.Scope string
+field GraphCheckpointRecord.Checkpoint int64
+field GraphCheckpointRecord.Frontier []string
+field GraphCheckpointRecord.RunID string
+field GraphCheckpointRecord.Scope string
+field GraphCheckpointRecord.State map[string]json.RawMessage
+field GraphCheckpointRecord.UpdatedAt time.Time
+field GraphCheckpointRecord.Visits map[string]int
+field GraphStepRecord.Branch string
+field GraphStepRecord.CallID string
+field GraphStepRecord.ChildRunID string
+field GraphStepRecord.Error string
+field GraphStepRecord.FinishedAt *time.Time
+field GraphStepRecord.Input json.RawMessage
+field GraphStepRecord.Iteration int
+field GraphStepRecord.Node string
+field GraphStepRecord.Output json.RawMessage
+field GraphStepRecord.RunID string
+field GraphStepRecord.Scope string
+field GraphStepRecord.Seq int64
+field GraphStepRecord.StartedAt time.Time
+field GraphStepRecord.State json.RawMessage
+field GraphStepRecord.Status string
+field GraphStepRecord.StepKey string
+field InputRecord.Content []schema.Block
+field InputRecord.CreatedAt time.Time
+field InputRecord.ID string
+field InputRecord.Mode string
+field InputRecord.PayloadHash string
+field InputRecord.QueueSeq int64
+field InputRecord.Scope string
+field InputRecord.Status string
+field InputRecord.TargetRun string
+field InputRecord.TaskID string
+field KVListQuery.AliveAt time.Time
+field KVListQuery.Filter map[string]json.RawMessage
+field KVListQuery.Limit int
+field KVListQuery.Near []float32
+field KVListQuery.NoVectors bool
+field KVListQuery.Offset int
+field KVListQuery.Words []string
+field KVRecord.CreatedAt time.Time
+field KVRecord.ExpiresAt time.Time
+field KVRecord.IndexText string
+field KVRecord.Key string
+field KVRecord.Namespace string
+field KVRecord.Scope string
+field KVRecord.TTL time.Duration
+field KVRecord.UpdatedAt time.Time
+field KVRecord.Value json.RawMessage
+field KVRecord.Vector json.RawMessage
+field KernelCheckpointRecord.Body json.RawMessage
+field KernelCheckpointRecord.ID string
+field KernelCheckpointRecord.Scope string
+field KernelCheckpointRecord.Seq int64
+field KernelCheckpointRecord.ThreadID string
+field KernelRecord.Data json.RawMessage
+field KernelRecord.Kind string
+field KernelRecord.TaskID string
+field ManifestRecord.ActualInputTokens int64
+field ManifestRecord.ContextStartSeq int64
+field ManifestRecord.CreatedAt time.Time
+field ManifestRecord.DroppedUserTexts int
+field ManifestRecord.EstTokens int64
+field ManifestRecord.KeptUserTexts int
+field ManifestRecord.Kind string
+field ManifestRecord.LastSeq int64
+field ManifestRecord.MessageCount int
+field ManifestRecord.Model string
+field ManifestRecord.RunID string
+field ManifestRecord.Scope string
+field ManifestRecord.StrategyVersion string
+field ManifestRecord.Turn int
+field MemoryRecord.Content string
+field MemoryRecord.CreatedAt time.Time
+field MemoryRecord.ID string
+field MemoryRecord.Kind string
+field MemoryRecord.Scope string
+field MemoryRecord.Source string
+field MessageRecord.Message schema.Message
+field MessageRecord.RunID string
+field MessageRecord.Seq int64
+field ReconciliationRecord.Action string
+field ReconciliationRecord.Actor string
+field ReconciliationRecord.CallID string
+field ReconciliationRecord.CreatedAt time.Time
+field ReconciliationRecord.Note string
+field ReconciliationRecord.RequestID string
+field ReconciliationRecord.Scope string
+field ReconciliationRecord.Seq int64
+field ReconciliationRecord.Source string
+field RequestRecord.BodyHash string
+field RequestRecord.Key string
+field RequestRecord.Response json.RawMessage
+field RequestRecord.Route string
+field RequestRecord.Scope string
+field ResourceRecord.Command string
+field ResourceRecord.CreatedAt time.Time
+field ResourceRecord.ExitCode *int
+field ResourceRecord.ID string
+field ResourceRecord.Kind string
+field ResourceRecord.LogPath string
+field ResourceRecord.PGID int
+field ResourceRecord.PID int
+field ResourceRecord.ReadOffset int64
+field ResourceRecord.RunID string
+field ResourceRecord.Scope string
+field ResourceRecord.StartedAtOS string
+field ResourceRecord.Status string
+field ResourceRecord.TaskID string
+field ResourceRecord.UpdatedAt time.Time
+field RunChange.RunID string
+field RunChange.Scope string
+field RunRecord.ActiveTime time.Duration
+field RunRecord.CancelRequested bool
+field RunRecord.ContextStartSeq int64
+field RunRecord.CreatedAt time.Time
+field RunRecord.Definition agent.Definition
+field RunRecord.DefinitionDigest string
+field RunRecord.Error *ErrorInfo
+field RunRecord.FinishedAt *time.Time
+field RunRecord.ID string
+field RunRecord.Output json.RawMessage
+field RunRecord.OwnerEpoch int64
+field RunRecord.ParentCallID string
+field RunRecord.ParentRunID string
+field RunRecord.PreviousRunID string
+field RunRecord.Principal string
+field RunRecord.Result string
+field RunRecord.Scope string
+field RunRecord.Status string
+field RunRecord.TaskID string
+field RunRecord.Turn int
+field RunRecord.UpdatedAt time.Time
+field RunRecord.Usage schema.Usage
+field RunRecord.Version int64
+field RunRecord.WaitReason string
+field TaskRecord.CreatedAt time.Time
+field TaskRecord.DispatchPolicy string
+field TaskRecord.ID string
+field TaskRecord.QueueSeq int64
+field TaskRecord.Scope string
+field TaskRecord.UpdatedAt time.Time
+func CallHasResult(string) bool
+func KVFilterExact(map[string]json.RawMessage) bool
+func KernelStoreOf(Store) KernelStore
+func TerminalRun(string) bool
+method ApprovalTx.Create(context.Context, *ApprovalRecord) error
+method ApprovalTx.Decide(context.Context, string, string, string, string, int64, time.Time) (ApprovalRecord, error)
+method ApprovalTx.Get(context.Context, string, string) (ApprovalRecord, error)
+method ApprovalTx.ListExpired(context.Context, string, time.Time) ([]ApprovalRecord, error)
+method ApprovalTx.PendingForRun(context.Context, string, string) ([]ApprovalRecord, error)
+method BlobRefTx.HasForTask(context.Context, string, string, string) (bool, error)
+method BlobRefTx.Register(context.Context, string, string, string) error
+method CallTx.Exists(context.Context, string) (bool, error)
+method CallTx.Get(context.Context, string, string) (CallRecord, error)
+method CallTx.Insert(context.Context, *CallRecord) error
+method CallTx.ListByRun(context.Context, string, string) ([]CallRecord, error)
+method CallTx.SaveResult(context.Context, string, string, int, *tool.Result, string, string) (bool, error)
+method CallTx.Update(context.Context, *CallRecord) error
+method EventTx.Append(context.Context, *schema.Event) (int64, error)
+method EventTx.List(context.Context, EventQuery) ([]schema.Event, error)
+method GraphTx.GetCheckpoint(context.Context, string, string) (GraphCheckpointRecord, error)
+method GraphTx.GetStep(context.Context, string, string, string) (GraphStepRecord, error)
+method GraphTx.InsertStep(context.Context, *GraphStepRecord) error
+method GraphTx.ListSteps(context.Context, string, string) ([]GraphStepRecord, error)
+method GraphTx.PutCheckpoint(context.Context, *GraphCheckpointRecord, int64) error
+method GraphTx.UpdateStep(context.Context, *GraphStepRecord) error
+method InputTx.AcceptedSteer(context.Context, string, string) ([]InputRecord, error)
+method InputTx.Get(context.Context, string, string) (InputRecord, error)
+method InputTx.Insert(context.Context, *InputRecord) (*InputRecord, bool, error)
+method InputTx.NextQueueSeq(context.Context, string, string) (int64, error)
+method InputTx.OldestQueuedEnqueue(context.Context, string, string) (InputRecord, bool, error)
+method InputTx.UpdateStatus(context.Context, string, string, []string, string) (InputRecord, error)
+method KernelStore.Close() error
+method KernelStore.ReadKernel(context.Context, func(KernelTx) error) error
+method KernelStore.TransactKernel(context.Context, func(KernelTx) error) error
+method KernelThreadRecords.ThreadRecords(context.Context, string, string) (map[string][]KernelRecord, error)
+method KernelTx.DeleteCheckpoints(context.Context, string, string, []string) error
+method KernelTx.DeleteThread(context.Context, string, string) error
+method KernelTx.DeleteThreadTree(context.Context, string, string) error
+method KernelTx.GetCheckpoint(context.Context, string, string, string) (KernelCheckpointRecord, error)
+method KernelTx.HoldsLease(context.Context, string, string, string) (bool, error)
+method KernelTx.KVDelete(context.Context, string, string, string) error
+method KernelTx.KVGet(context.Context, string, string, string) (KVRecord, error)
+method KernelTx.KVList(context.Context, string, string, KVListQuery) ([]KVRecord, error)
+method KernelTx.KVPut(context.Context, *KVRecord) error
+method KernelTx.KVSweep(context.Context, string, time.Time) (int64, error)
+method KernelTx.KVTouch(context.Context, string, string, string, time.Time) error
+method KernelTx.Lease(context.Context, string, string, string, time.Time, time.Duration) (bool, error)
+method KernelTx.ListCheckpoints(context.Context, string, string, int) ([]KernelCheckpointRecord, error)
+method KernelTx.PutCheckpoint(context.Context, *KernelCheckpointRecord) error
+method KernelTx.PutRecord(context.Context, string, string, string, KernelRecord) error
+method KernelTx.Records(context.Context, string, string, string) ([]KernelRecord, error)
+method KernelTx.ReleaseLease(context.Context, string, string, string) error
+method Liveness.DeadEpochs(context.Context, time.Time) ([]int64, error)
+method Liveness.Forget(context.Context, int64) error
+method Liveness.Heartbeat(context.Context, int64, time.Time) error
+method Liveness.LiveEpochs(context.Context, time.Time) ([]int64, error)
+method ManifestTx.Insert(context.Context, *ManifestRecord) error
+method ManifestTx.ListByRun(context.Context, string, string) ([]ManifestRecord, error)
+method MemoryTx.Delete(context.Context, string, string) error
+method MemoryTx.Get(context.Context, string, string) (MemoryRecord, error)
+method MemoryTx.Insert(context.Context, *MemoryRecord) error
+method MemoryTx.List(context.Context, string, string) ([]MemoryRecord, error)
+method MessageTx.Append(context.Context, *MessageRecord) error
+method MessageTx.AppendBlocks(context.Context, string, string, int64, []schema.Block) error
+method MessageTx.List(context.Context, string, string) ([]MessageRecord, error)
+method MessageTx.ListFrom(context.Context, string, string, int64) ([]MessageRecord, error)
+method MessageTx.NextSeq(context.Context, string, string) (int64, error)
+method MetaTx.Epoch(context.Context) (int64, error)
+method MetaTx.NextEpoch(context.Context) (int64, error)
+method MetaTx.SchemaVersion(context.Context) (int, error)
+method Notifier.Listen(context.Context) (<-chan RunChange, error)
+method ReconciliationTx.Dedupe(context.Context, *ReconciliationRecord) (ReconciliationRecord, bool, error)
+method ReconciliationTx.List(context.Context, string, string) ([]ReconciliationRecord, error)
+method RequestTx.Check(context.Context, string, string, string) (RequestRecord, bool, error)
+method RequestTx.Put(context.Context, *RequestRecord) error
+method ResourceTx.Get(context.Context, string, string) (ResourceRecord, error)
+method ResourceTx.Insert(context.Context, *ResourceRecord) error
+method ResourceTx.ListByRun(context.Context, string, string, []string) ([]ResourceRecord, error)
+method ResourceTx.ListByStatus(context.Context, string, []string) ([]ResourceRecord, error)
+method ResourceTx.Update(context.Context, *ResourceRecord) error
+method RunTx.Create(context.Context, *RunRecord) error
+method RunTx.Get(context.Context, string, string) (RunRecord, error)
+method RunTx.LatestByTask(context.Context, string, string) (RunRecord, bool, error)
+method RunTx.ListByStatus(context.Context, string, []string) ([]RunRecord, error)
+method RunTx.ListByTask(context.Context, string, string) ([]RunRecord, error)
+method RunTx.ListChildren(context.Context, string, string) ([]RunRecord, error)
+method RunTx.ListRecent(context.Context, string, int) ([]RunRecord, error)
+method RunTx.Update(context.Context, *RunRecord, int64) error
+method Savepointer.Savepoint(context.Context, func(Tx) error) error
+method Store.Close() error
+method Store.ReadEvents(context.Context, EventQuery) ([]schema.Event, error)
+method Store.ReadRun(context.Context, string, string) (RunRecord, error)
+method Store.Transact(context.Context, func(Tx) error) error
+method TaskTx.Ensure(context.Context, string, string) (TaskRecord, error)
+method TaskTx.Get(context.Context, string, string) (TaskRecord, error)
+method TaskTx.NextQueueSeq(context.Context, string) (int64, error)
+method TaskTx.SetDispatchPolicy(context.Context, string, string, string) error
+method Tx.Approvals() ApprovalTx
+method Tx.BlobRefs() BlobRefTx
+method Tx.Calls() CallTx
+method Tx.Events() EventTx
+method Tx.Graph() GraphTx
+method Tx.Inputs() InputTx
+method Tx.Kernel() KernelTx
+method Tx.Manifests() ManifestTx
+method Tx.Memories() MemoryTx
+method Tx.Messages() MessageTx
+method Tx.Meta() MetaTx
+method Tx.Reconciliations() ReconciliationTx
+method Tx.Requests() RequestTx
+method Tx.Resources() ResourceTx
+method Tx.Runs() RunTx
+method Tx.Tasks() TaskTx
+type ApprovalRecord struct
+type ApprovalTx interface
+type BlobRefTx interface
+type CallRecord struct
+type CallTx interface
+type ErrorInfo struct
+type EventQuery struct
+type EventTx interface
+type GraphCheckpointRecord struct
+type GraphStepRecord struct
+type GraphTx interface
+type InputRecord struct
+type InputTx interface
+type KVListQuery struct
+type KVRecord struct
+type KernelCheckpointRecord struct
+type KernelRecord struct
+type KernelStore interface
+type KernelThreadRecords interface
+type KernelTx interface
+type Liveness interface
+type ManifestRecord struct
+type ManifestTx interface
+type MemoryRecord struct
+type MemoryTx interface
+type MessageRecord struct
+type MessageTx interface
+type MetaTx interface
+type Notifier interface
+type ReconciliationRecord struct
+type ReconciliationTx interface
+type RequestRecord struct
+type RequestTx interface
+type ResourceRecord struct
+type ResourceTx interface
+type RunChange struct
+type RunRecord struct
+type RunTx interface
+type Savepointer interface
+type Store interface
+type TaskRecord struct
+type TaskTx interface
+type Tx interface
+var TerminalRunStatuses

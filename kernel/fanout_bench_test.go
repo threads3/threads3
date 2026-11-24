@@ -3,34 +3,22 @@ package kernel_test
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"testing"
 
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
 )
 
-// benchSaver is a checkpointer for the benchmarks: process memory (the
-// kernel alone; compare with LangGraph's in-memory saver) or a SQLite file
-// (durable threads: every task outcome is on disk as it ends).
-func benchSaver(b *testing.B, kind string) checkpoint.Saver {
-	if kind == "memory" {
-		return checkpoint.NewMemory()
-	}
-	s, err := sqlite.Open(filepath.Join(b.TempDir(), "bench.db"))
-	if err != nil {
-		b.Fatal(err)
-	}
-	b.Cleanup(func() { s.Close() })
-	return s
-}
+// benchSaver is the in-memory checkpointer for benchmarks (compare with
+// LangGraph's in-memory saver; SQLite benchmarks live in
+// kernel/checkpoint/sqlite).
+func benchSaver(*testing.B, string) checkpoint.Saver { return checkpoint.NewMemory() }
 
 // Fan-out: one superstep runs N parallel tasks (LangGraph Send), the whole
 // run per iteration; the langgraph side is tools/bench/fanout.py run
 // against langgraph 1.0.2 (in-memory).
 func BenchmarkFanout(b *testing.B) {
-	for _, saver := range []string{"memory", "sqlite"} {
+	for _, saver := range []string{"memory"} {
 		for _, n := range []int{10, 50, 200} {
 			b.Run(fmt.Sprintf("saver=%s/tasks=%d", saver, n), func(b *testing.B) {
 				var out = kernel.NewReducedChannel("out", kernel.Append[int])

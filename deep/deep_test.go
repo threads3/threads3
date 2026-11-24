@@ -3,7 +3,6 @@ package deep_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,8 +12,8 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
-	sqlitestore "github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -182,9 +181,24 @@ func TestFilesystemBackendStaysInRoot(t *testing.T) {
 	}
 }
 
-func TestDefaultSQLiteSurvivesRestart(t *testing.T) {
+func TestRegisterDefaultStoreWithStateDir(t *testing.T) {
 	dir := t.TempDir()
 	m := fake.New(fake.Config{Steps: []fake.Step{text("first"), text("second")}})
+
+	// Without a registered default store, WithStateDir fails loudly.
+	if _, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose()); err == nil || !strings.Contains(err.Error(), "deep.WithCheckpointer") {
+		t.Fatalf("expected error when no default store is registered, got %v", err)
+	}
+
+	// Registering a default store opener lets WithStateDir persist across restarts.
+	shared := checkpoint.NewMemory()
+	var openedPath string
+	deep.RegisterDefaultStore(func(p string) (checkpoint.Saver, func() error, error) {
+		openedPath = p
+		return shared, func() error { return nil }, nil
+	})
+	t.Cleanup(func() { deep.RegisterDefaultStore(nil) })
+
 	a, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
 	if err != nil {
 		t.Fatal(err)
@@ -193,8 +207,8 @@ func TestDefaultSQLiteSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.Close()
-	if _, err := os.Stat(filepath.Join(dir, "deep.db")); err != nil {
-		t.Fatal(err)
+	if openedPath != filepath.Join(dir, "deep.db") {
+		t.Fatalf("openedPath = %q", openedPath)
 	}
 	b, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
 	if err != nil {
@@ -242,66 +256,6 @@ func TestReplaceBuiltinByName(t *testing.T) {
 		if td.Name == "todo_write" {
 			t.Fatal("replaced middleware's tool still offered")
 		}
-	}
-}
-
-func TestWithStoreKeepsThreadsInTheFrameworkStore(t *testing.T) {
-	st, err := sqlitestore.Open(filepath.Join(t.TempDir(), "s.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two")}})
-	for i, want := range []int{2, 4} {
-		a, err := deep.New(m, deep.WithStore(st, "tenant"), deep.WithoutGeneralPurpose())
-		if err != nil {
-			t.Fatal(err)
-		}
-		res, err := a.Invoke(ctx, "t", agentkit.Prompt("q"))
-		if err != nil || len(res.Messages) != want {
-			t.Fatalf("round %d: %d messages %v", i, len(res.Messages), err)
-		}
-		a.Close()
-	}
-}
-
-// Agents sharing a store run a thread one at a time; with reject a second
-// Invoke on a running thread fails instead of waiting.
-func TestMultitaskRejectAcrossAgentsSharingAStore(t *testing.T) {
-	st, err := sqlitestore.Open(filepath.Join(t.TempDir(), "s.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	started, release := make(chan struct{}), make(chan struct{})
-	wait := tool.Func(tool.Spec{Name: "wait", Version: "1", Effect: tool.EffectReadOnly, Description: "waits"},
-		func(context.Context, tool.Call) (tool.Result, error) {
-			close(started)
-			<-release
-			return tool.TextResult("waited", false), nil
-		})
-	a, err := deep.New(fake.New(fake.Config{Steps: []fake.Step{call("c1", "wait", `{}`), text("done")}}),
-		deep.WithStore(st, "tenant"), deep.WithoutGeneralPurpose(), deep.WithTools(wait))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := deep.New(fake.New(fake.Config{Steps: []fake.Step{text("other")}}),
-		deep.WithStore(st, "tenant"), deep.WithoutGeneralPurpose(), deep.WithMultitask(kernel.MultitaskReject))
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); done <- err }()
-	<-started
-	if _, err := b.Invoke(ctx, "t", agentkit.Prompt("again")); !errors.Is(err, kernel.ErrThreadBusy) {
-		t.Fatalf("second agent: %v, want ErrThreadBusy", err)
-	}
-	close(release)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	if res, err := b.Invoke(ctx, "t", agentkit.Prompt("again")); err != nil || res.Text() != "other" {
-		t.Fatalf("after the first finished: %v", err)
 	}
 }
 

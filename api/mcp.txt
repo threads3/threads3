@@ -1,0 +1,98 @@
+const ClientName
+const EraLegacy Era
+const EraModern Era
+const MetaClientCaps
+const MetaClientInfo
+const MetaProtocolVersion
+const MetaServerInfo
+const ProtoLegacy
+const ProtoModern
+field HeaderParam.Arg string
+field HeaderParam.Header string
+field LoadResult.Configs []ServerConfig
+field LoadResult.Skipped []string
+field OAuth.ClientID string
+field OAuth.ClientSecret string
+field OAuth.HTTPClient *http.Client
+field OAuth.Key func(context.Context) string
+field OAuth.Scopes []string
+field OAuth.Store TokenStore
+field OAuth.TokenURL string
+field Options.Env []string
+field Options.HTTPClient *http.Client
+field Options.Log func(string, ...any)
+field Options.LogDir string
+field Options.ProbeTimeout time.Duration
+field Options.Stderr io.Writer
+field ServerConfig.Args []string
+field ServerConfig.Auth Authenticator
+field ServerConfig.Command string
+field ServerConfig.Disabled bool
+field ServerConfig.Effect string
+field ServerConfig.Env map[string]string
+field ServerConfig.Headers map[string]string
+field ServerConfig.Name string
+field ServerConfig.Project bool
+field ServerConfig.ReadOnlyTools []string
+field ServerConfig.TrustAnnotations bool
+field ServerConfig.URL string
+field Token.AccessToken string
+field Token.Expiry time.Time
+field Token.RefreshToken string
+field ToolAnnotations.DestructiveHint bool
+field ToolAnnotations.IdempotentHint bool
+field ToolAnnotations.OpenWorldHint bool
+field ToolAnnotations.ReadOnlyHint bool
+field ToolAnnotations.Title string
+field ToolDef.Annotations ToolAnnotations
+field ToolDef.Description string
+field ToolDef.HeaderParams []HeaderParam
+field ToolDef.InputSchema json.RawMessage
+field ToolDef.Name string
+field ToolDef.OutputSchema json.RawMessage
+field ToolDef.Title string
+func ConfigDir() string
+func Connect(context.Context, ServerConfig, Options) (*Server, error)
+func DeleteServerEntry(string, string) (bool, error)
+func Load(string, string) (*LoadResult, error)
+func ProjectTrusted(string, string) (bool, error)
+func PutServerEntry(string, string, json.RawMessage) error
+func ReadConfigFile(string) (map[string]json.RawMessage, map[string]json.RawMessage, error)
+func ToolName(string, string) string
+func TrustProject(string, string) (string, error)
+func WriteConfigFile(string, map[string]json.RawMessage) error
+method (*MemoryTokens) Load(context.Context, string) (Token, bool, error)
+method (*MemoryTokens) Save(context.Context, string, Token) error
+method (*OAuth) Authorize(context.Context, *http.Request) error
+method (*OAuth) Unauthorized(context.Context, *http.Response) bool
+method (*Server) Available() bool
+method (*Server) CallTool(context.Context, string, map[string]any) (tool.Result, error)
+method (*Server) Close()
+method (*Server) Config() ServerConfig
+method (*Server) Era() Era
+method (*Server) Name() string
+method (*Server) StatusLine() string
+method (*Server) ToolCount() int
+method (*Server) ToolDefs() []ToolDef
+method (*Server) Version() string
+method (BearerFunc) Authorize(context.Context, *http.Request) error
+method (BearerFunc) Unauthorized(context.Context, *http.Response) bool
+method (ServerConfig) EffectFor(ToolDef) tool.Effect
+method Authenticator.Authorize(context.Context, *http.Request) error
+method Authenticator.Unauthorized(context.Context, *http.Response) bool
+method TokenStore.Load(context.Context, string) (Token, bool, error)
+method TokenStore.Save(context.Context, string, Token) error
+type Authenticator interface
+type BearerFunc func(context.Context) (string, error)
+type Era string
+type HeaderParam struct
+type LoadResult struct
+type MemoryTokens struct
+type OAuth struct
+type Options struct
+type Server struct
+type ServerConfig struct
+type Token struct
+type TokenStore interface
+type ToolAnnotations struct
+type ToolDef struct

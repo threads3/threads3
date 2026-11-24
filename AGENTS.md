@@ -14,21 +14,21 @@ Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent frame
 - `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin` checking scheme + lowercase host + effective port).
 - `kernel/` — LangGraph-style durable Pregel state-graph kernel (`StateGraph[S]`, subgraphs, node cache, functional `@entrypoint`/`@task`, `DurabilitySync`/`Async`/`Exit`, `BeginEffect`/`Reconcile`, per-saver isolated delta-checkpoint cache, `kernel/inspect` debugger UI, `kernel/checkpoint`, `kernel/kvstore`): see `kernel/AGENTS.md`.
 - `agentkit/` — LangChain `create_agent` on the kernel (middleware hooks, `Restrict` permissions, `mwtest`, `agenttest`, `agenthttp`, `evals`, `multi`, `trajectory`, `prebuilt` built-ins incl. `CostBudget`/`ToolCache`/`SemanticCache`, `Thread`, `StreamCollect`, `StreamOutput[T]`, `WithDebug`): see `agentkit/AGENTS.md`.
-- `deep/` — Deep Agents `create_deep_agent` on agentkit (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP): see `deep/AGENTS.md`.
+- `deep/` — Deep Agents `create_deep_agent` on agentkit (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP); `deep/host/` bridges `agent.Definition` assembly for host engines (`Host`, `Assemble`, `FromDefinition`, `Harnesses`, `EngineAgent`): see `deep/AGENTS.md`.
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
 - `graph/` — durable declarative workflow graphs + `graph/kernelgraph` compiler onto `kernel`: see `graph/AGENTS.md`.
 - `skills/` — skill catalog (`*/SKILL.md`, `LoadFS`/`Merge`/`Watch`, `skill_write`).
 - `memory/` — long-term memory stores + `memory_write`/`memory_search`/`memory_delete` tools: see `memory/AGENTS.md`.
 - `hooks/` — PreToolUse/PostToolUse tool hooks (`hooks.json`, sha-pinned project hooks, declarative `hooks.Policy`): see `hooks/AGENTS.md`.
 - `mcp/` — stdlib-only dual-era MCP client (stdio & Streamable HTTP, OAuth RFC 9728/8414 with `netguard` SSRF guard and per-key refresh coalescing) + `mcp/mcptool` + `mcp/mcpserver` (stdlib MCP server over stdio/HTTP + `AgentTool`).
-- `rag/` — retrieval on `kvstore` (loaders incl. docx, splitter, `Index`, `SearchTool`): see `rag/AGENTS.md`.
+- `rag/` — retrieval on `kvstore` (loaders incl. docx, splitter, `Index`, `SearchHybrid` BM25+RRF, `SearchTool`): see `rag/AGENTS.md`.
 - `rag/pdf/` — **separate Go sub-module** (`github.com/threads3/threads3/rag/pdf`): PDF loader (`ledongthuc/pdf` + `golang.org/x/text`).
 - `tools/coding/`, `tools/web/` — coding workspace helpers and guarded `web_fetch`/`web_search`: see `tools/coding/AGENTS.md`.
-- `store/` — backend-agnostic persistence contract (`Store`, minimal `KernelStore`/`KernelStoreOf`, `Tx`, `KernelTx`); `store/storetest` contract suite.
-- `integrations/` — model adapters, cloudauth, embeddings, browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes (`remotebox`, `e2b`, `docker`, `daytona`, `runloop`, sub-module `integrations/sandbox/modal`), stores (`integrations/store/sqlite`, plus **separate sub-modules** `integrations/store/postgres` and `integrations/store/mysql`): see `integrations/AGENTS.md`.
+- `store/` — backend-agnostic persistence contract (`Store`, minimal `KernelStore`/`KernelStoreOf`, `Tx`, `KernelTx`), shared SQL building blocks (`store/kernelsql`, `store/sqlstore`), and `store/storetest` contract suite.
+- `integrations/` — model adapters, cloudauth, embeddings (`openai` + Ollama/Gemini/OpenRouter presets), browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes (`remotebox`, `e2b`, `docker`, `daytona`, `runloop`, sub-module `integrations/sandbox/modal`), stores (**separate sub-modules** `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`; plus checkpointer sub-module `kernel/checkpoint/sqlite`): see `integrations/AGENTS.md`.
 - `i18n/`, `version/` — localization primitives and semantic version contract.
-- `cookbook/` — runnable core-library examples (Track 1: `00-deep-agent`, `29-kernel-graph`, `30-inspector`, `32-custom-model`, `33-custom-backend`).
-- `internal/` — shared internals (`apicheck`, `apierr`, `clip`, `configdir`, `doccheck`, `frontmatter`, `htmltext`, `id`, `kernelsql`, `layering`, `mcptest`, `sqlstore`, `sse`, `tokens`, `trustpin`).
+- `cookbook/` — runnable core-library examples (`01-deep-agent` through `09-evals-rag`).
+- `internal/` — shared internals (`apicheck`, `apierr`, `clip`, `configdir`, `doccheck`, `frontmatter`, `htmltext`, `id`, `layering`, `mcptest`, `sse`, `tokens`, `trustpin`).
 - `docs/migration.md` — migration guide; `internal/doccheck` verifies its identifiers.
 
 ## Verify
@@ -36,8 +36,7 @@ Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent frame
 ```sh
 gofmt -l . && go vet ./... && go test -race -count=1 ./...
 for os in linux darwin windows; do GOOS=$os GOARCH=amd64 go vet ./...; done
-go vet -tags threads3_nosqlite ./deep/... && go test -count=1 -tags threads3_nosqlite -run NoSQLite ./deep/
-for m in deep/interpreter rag/pdf integrations/store/postgres integrations/store/mysql integrations/otel/otelsdk integrations/sandbox/modal; do
+for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk integrations/sandbox/modal; do
   (cd "$m" && go vet ./... && go test -race -count=1 ./...)
 done
 ./scripts/pgtest.sh
@@ -46,7 +45,7 @@ done
 
 ## Conventions
 
-- Minimal main-module deps (`go.mod`): only `santhosh-tekuri/jsonschema/v6` and `modernc.org/sqlite`. Heavy optional drivers/runtimes live in independent sub-modules (`deep/interpreter`, `rag/pdf`, `integrations/store/postgres`, `integrations/store/mysql`, `integrations/sandbox/modal`, `integrations/otel/otelsdk`).
+- Minimal main-module deps (`go.mod`): only `santhosh-tekuri/jsonschema/v6`. Heavy optional drivers/runtimes live in independent sub-modules (`kernel/checkpoint/sqlite`, `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`, `deep/interpreter`, `rag/pdf`, `integrations/sandbox/modal`, `integrations/otel/otelsdk`).
 - Tests never touch the real home: set `THREADS3_CONFIG_DIR` (see `internal/configdir`).
 - Public APIs of the core packages are pinned in `api/*.txt` (`go test ./internal/apicheck`).
-- `deep` without SQLite: `-tags threads3_nosqlite` (`internal/layering` checks it).
+- Main module links no SQLite (`internal/layering` checks it).
