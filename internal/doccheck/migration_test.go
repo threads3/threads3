@@ -1,3 +1,7 @@
+// Package doccheck holds the tests that keep the framework's prose docs
+// (docs/migration.md, README.md, CONTRIBUTING.md) in step with the code:
+// every Go identifier they name must exist, every API listed as removed
+// must be gone.
 package doccheck
 
 import (
@@ -29,6 +33,7 @@ var pkgDirs = map[string]string{
 	"kvstore":     "kernel/kvstore",
 	"inspect":     "kernel/inspect",
 	"deep":        "deep",
+	"host":        "deep/host",
 	"kernelgraph": "graph/kernelgraph",
 	"graph":       "graph",
 	"model":       "model",

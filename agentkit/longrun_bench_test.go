@@ -4,23 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"testing"
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
 // BenchmarkLongThread: one Invoke of n tool-call turns on the in-memory
-// saver (the kernel + agentkit loop alone, no engine or database) and on
-// a SQLite file (durable: every model reply and tool result is on disk
-// before the next step).
+// saver (SQLite benchmarks live in kernel/checkpoint/sqlite).
 func BenchmarkLongThread(b *testing.B) {
 	benchLongThread(b, "memory", []int{50, 200, 800})
-	benchLongThread(b, "sqlite", []int{50, 200})
 }
 
 func benchLongThread(b *testing.B, saver string, sizes []int) {
@@ -40,15 +35,6 @@ func benchLongThread(b *testing.B, saver string, sizes []int) {
 				}
 				steps = append(steps, text("done"))
 				opts := []agentkit.Option{agentkit.WithTools(echo), agentkit.WithMaxSteps(4*n + 20)}
-				closeSaver := func() {}
-				if saver == "sqlite" {
-					s, err := sqlite.Open(filepath.Join(b.TempDir(), fmt.Sprint("bench", i, ".db")))
-					if err != nil {
-						b.Fatal(err)
-					}
-					closeSaver = func() { s.Close() }
-					opts = append(opts, agentkit.WithCheckpointer(s))
-				}
 				a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), opts...)
 				if err != nil {
 					b.Fatal(err)
@@ -56,7 +42,6 @@ func benchLongThread(b *testing.B, saver string, sizes []int) {
 				b.StartTimer()
 				res, err := a.Invoke(context.Background(), "", agentkit.Prompt("go"))
 				b.StopTimer()
-				closeSaver()
 				b.StartTimer()
 				if err != nil || res.Text() != "done" {
 					b.Fatalf("%v %q", err, res.Text())

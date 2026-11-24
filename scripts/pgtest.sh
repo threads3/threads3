@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # pgtest.sh — spin up a throwaway PostgreSQL cluster in a temp dir, run the
-# Postgres store adapter tests and the engine suite against it, then stop
-# and delete the cluster. The server listens on a Unix socket inside the
-# temp dir only — no TCP port is needed or claimed.
+# Postgres store adapter tests against it, then stop and delete the cluster.
+# The server listens on a Unix socket inside the temp dir only — no TCP port
+# is needed or claimed.
 set -euo pipefail
 
 # A server given by the caller (CI service container): test against it.

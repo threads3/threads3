@@ -2,42 +2,52 @@ package store_test
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 
-	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/store"
 )
+
+type stubStore struct {
+	store.Store
+	transacted, read, closed bool
+}
+
+type stubTx struct {
+	store.Tx
+	k store.KernelTx
+}
+
+func (s stubTx) Kernel() store.KernelTx { return s.k }
+
+func (s *stubStore) Transact(_ context.Context, fn func(store.Tx) error) error {
+	s.transacted = true
+	return fn(stubTx{})
+}
+
+func (s *stubStore) Read(_ context.Context, fn func(store.Tx) error) error {
+	s.read = true
+	return fn(stubTx{})
+}
+
+func (s *stubStore) Close() error { s.closed = true; return nil }
 
 func TestKernelStoreOf(t *testing.T) {
 	if store.KernelStoreOf(nil) != nil {
 		t.Fatal("nil store must adapt to nil")
 	}
-	st, err := sqlite.Open(filepath.Join(t.TempDir(), "k.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	st := &stubStore{}
 	ks := store.KernelStoreOf(st)
-	defer ks.Close()
-
 	ctx := context.Background()
-	err = ks.TransactKernel(ctx, func(ktx store.KernelTx) error {
-		return ktx.PutCheckpoint(ctx, &store.KernelCheckpointRecord{
-			Scope:    "s1",
-			ThreadID: "t1",
-			ID:       "cp1",
-			Body:     []byte(`{"id":"cp1"}`),
-		})
-	})
-	if err != nil {
+	if err := ks.TransactKernel(ctx, func(store.KernelTx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	var got store.KernelCheckpointRecord
-	err = ks.ReadKernel(ctx, func(ktx store.KernelTx) (err error) {
-		got, err = ktx.GetCheckpoint(ctx, "s1", "t1", "cp1")
-		return err
-	})
-	if err != nil || got.ID != "cp1" {
-		t.Fatalf("ReadKernel: %v %+v", err, got)
+	if err := ks.ReadKernel(ctx, func(store.KernelTx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !st.transacted || !st.read || !st.closed {
+		t.Fatalf("expected transact/read/close delegation, got %+v", st)
 	}
 }

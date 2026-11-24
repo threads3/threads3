@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/threads3/threads3/integrations/store/postgres/internal/kernelsql"
 	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/store/kernelsql"
 )
 
-// kernelTx implements store.KernelTx (tables: internal/kernelsql.DDL).
+// kernelTx implements store.KernelTx (tables: store/kernelsql.DDL).
 type kernelTx struct{ *sqlTx }
 
 func (t kernelTx) PutCheckpoint(ctx context.Context, rec *store.KernelCheckpointRecord) error {

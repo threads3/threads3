@@ -1,0 +1,7 @@
+# Local runtime state, OS metadata, build and test artifacts
+.threads3/
+.DS_Store
+*.test
+*.out
+/go.work
+/go.work.sum

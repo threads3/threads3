@@ -1,0 +1,156 @@
+package host_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/deep/host"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/schema"
+)
+
+var ctx = context.Background()
+
+func text(s string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
+}
+
+func call(id, name, input string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+}
+
+func hostWith(models map[string]model.Model) host.Host {
+	return host.Host{Models: func(n string) (model.Model, error) {
+		if m, ok := models[n]; ok {
+			return m, nil
+		}
+		return nil, fmt.Errorf("no model %q", n)
+	}}
+}
+
+type hostCompaction struct{}
+
+func (hostCompaction) Name() string                                         { return "host_compaction" }
+func (hostCompaction) BeforeModel(context.Context, *agentkit.Context) error { return nil }
+
+func names(ms []agentkit.Middleware) []string {
+	var out []string
+	for _, m := range ms {
+		out = append(out, m.Name())
+	}
+	return out
+}
+
+func TestFromDefinitionRunsTheDefinition(t *testing.T) {
+	lead := fake.New(fake.Config{Steps: []fake.Step{call("c1", "task", `{"description":"review","subagent_type":"critic"}`), text("done")}})
+	critic := fake.New(fake.Config{Steps: []fake.Step{text("looks fine")}})
+	def := agent.Definition{Name: "lead", Model: "lead", Instructions: "You lead the review.", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{Name: "critic", Description: "reviews drafts", SystemPrompt: "You critique.", Model: "critic"}}, NoGeneralPurpose: true}
+	a, err := host.FromDefinition(def, hostWith(map[string]model.Model{"lead": lead, "critic": critic}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out != "done" {
+		t.Fatalf("run: %q %v", out, err)
+	}
+	req := lead.Requests()[0]
+	if !strings.Contains(req.System, "You lead the review.") || !strings.Contains(req.System, "critic") || strings.Contains(req.System, "general-purpose") {
+		t.Fatalf("system: %.400s", req.System)
+	}
+	if got := critic.Requests(); len(got) != 1 || !strings.Contains(got[0].System, "You critique.") {
+		t.Fatalf("critic requests: %d", len(got))
+	}
+}
+
+func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("c1", "task", `{"description":"write it","subagent_type":"writer"}`),
+		call("s1", "write_file", `{"file_path":"/a.md","content":"x"}`),
+		text("written"), text("done")}})
+	def := agent.Definition{Name: "lead", Policy: policy.Config{Mode: policy.ModeSuggest}, NoGeneralPurpose: true,
+		SubAgents: []agent.SubAgent{{Name: "writer", Description: "writes files"}}}
+	a, err := host.FromDefinition(def, hostWith(map[string]model.Model{"": m}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	r, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	for i := 0; len(r.Interrupts) > 0 && i < 4; i++ {
+		for _, req := range agentkit.Requests(r) {
+			asked = append(asked, req.Tool)
+			for _, n := range req.Nested {
+				asked = append(asked, n.Tool)
+			}
+		}
+		if r, err = a.Invoke(ctx, "t", agentkit.ApproveAll(r)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Join(asked, ","); got != "task,write_file" || r.Messages[len(r.Messages)-1].Content[0].Text != "done" {
+		t.Fatalf("asked %s, interrupts %d", got, len(r.Interrupts))
+	}
+}
+
+func TestAssembleWithEngineStrategies(t *testing.T) {
+	h := hostWith(map[string]model.Model{"a": fake.New(fake.Config{})})
+	def := agent.Definition{Name: "d", Model: "a", Memory: []string{"/AGENTS.md"}}
+	lib, err := host.Assemble(def, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+	for _, want := range []string{"summarization", "policy", "budget", "memory"} {
+		if !slices.Contains(names(lib.Middleware), want) {
+			t.Fatalf("library stack lacks %s: %v", want, names(lib.Middleware))
+		}
+	}
+	eh := h
+	eh.Compaction, eh.Gates = hostCompaction{}, true
+	eng, err := host.Assemble(def, eh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	hs := host.NewHarnesses(eh)
+	defer hs.Close()
+	if got, want := names(hs.Middleware(def)), names(eng.Middleware); !slices.Equal(got, want) {
+		t.Fatalf("Harnesses %v, Assemble %v", got, want)
+	}
+	for _, no := range []string{"summarization", "policy", "budget"} {
+		if slices.Contains(names(eng.Middleware), no) {
+			t.Fatalf("engine stack has %s: %v", no, names(eng.Middleware))
+		}
+	}
+	if !slices.Contains(names(eng.Middleware), "host_compaction") {
+		t.Fatalf("host compaction not in the stack: %v", names(eng.Middleware))
+	}
+	plain, err := host.Assemble(agent.Definition{Name: "p", Model: "a"}, eh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	if got := names(plain.Middleware); !slices.Equal(got, []string{"host_compaction"}) {
+		t.Fatalf("plain stack: %v", got)
+	}
+	if _, err := host.Assemble(agent.Definition{Name: "x", Agent: "ghost"}, h); err == nil || !strings.Contains(err.Error(), "ghost") {
+		t.Fatalf("unregistered code agent: %v", err)
+	}
+	if len(host.SubAgentTools()) == 0 {
+		t.Fatal("SubAgentTools returned empty")
+	}
+}

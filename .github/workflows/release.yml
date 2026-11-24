@@ -1,6 +1,6 @@
 # Publishes a GitHub release for a framework tag (vX.Y.Z): checks that
-# the tag, version.Version and CHANGELOG.md agree, then attaches the
-# threads3 CLI for each supported platform with SHA-256 checksums.
+# the tag, version.Version and CHANGELOG.md agree, runs the test suite,
+# and publishes the release notes from CHANGELOG.md.
 # Sub-module tags (integrations/sandbox/modal/vX.Y.Z) need no release.
 name: release
 

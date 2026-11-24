@@ -52,11 +52,6 @@ jobs:
           staticcheck ./...
           golangci-lint run ./...
       - run: go test -race -count=1 ./...
-      # deep without SQLite (programs keeping threads in PostgreSQL / MySQL)
-      - name: deep without SQLite
-        run: |
-          go vet -tags threads3_nosqlite ./deep/...
-          go test -count=1 -tags threads3_nosqlite -run NoSQLite ./deep/
       # every package (tests included) must compile on each supported OS;
       # sandbox, shell hooks and background processes are darwin/linux only
       - name: cross-compile
@@ -66,7 +61,7 @@ jobs:
           done
       - name: optional sub-modules
         run: |
-          for m in deep/interpreter rag/pdf integrations/store/postgres integrations/store/mysql integrations/otel/otelsdk; do
+          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk; do
             (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
           done
       # the Modal SDK needs a newer Go than the framework
@@ -101,7 +96,7 @@ jobs:
       - run: govulncheck ./...
       - name: sub-modules
         run: |
-          for m in deep/interpreter rag/pdf integrations/store/postgres integrations/store/mysql integrations/sandbox/modal integrations/otel/otelsdk; do
+          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
             (cd "$m" && govulncheck ./...) || exit 1
           done
 

@@ -1,0 +1,39 @@
+const ExtDeep
+const GeneralPrompt
+field EngineAgent.Model string
+field EngineAgent.Options []deep.Option
+field EngineAgent.Version string
+field Host.Agents map[string]EngineAgent
+field Host.Background BackgroundRuns
+field Host.Children func(context.Context, tool.Call, agent.Definition, string, string, string) tool.Result
+field Host.Compaction agentkit.Middleware
+field Host.Gates bool
+field Host.GeneralPrompt string
+field Host.Memory *memory.ToolsConfig
+field Host.Models func(string) (model.Model, error)
+field Host.Options []deep.Option
+field Host.Remote map[string]deep.RemoteSubAgent
+field Host.Saver checkpoint.Saver
+field Host.SkillTools func() []tool.Tool
+field Host.Skills func(agent.Definition) *skills.Catalog
+field Host.SubAgents func(string, string) (agent.Definition, bool)
+field Host.Tools []tool.Tool
+field Host.Wake func(context.Context, agent.Definition, string)
+func Assemble(agent.Definition, Host) (*deep.Harness, error)
+func EngineDefinition(string, EngineAgent, policy.Config) agent.Definition
+func FromDefinition(agent.Definition, Host) (*deep.Agent, error)
+func NewHarnesses(Host) *Harnesses
+func SubAgentTools() []tool.Tool
+method (*Harnesses) Check(agent.Definition) error
+method (*Harnesses) Close() error
+method (*Harnesses) Get(agent.Definition) (*deep.Harness, error)
+method (*Harnesses) Middleware(agent.Definition) []agentkit.Middleware
+method (Host) CheckDefinition(agent.Definition) error
+method BackgroundRuns.Cancel(context.Context, string, string) error
+method BackgroundRuns.Start(context.Context, tool.Call, agent.Definition, string, string, string) (string, error)
+method BackgroundRuns.Status(context.Context, string, string) (string, string, error)
+method BackgroundRuns.Update(context.Context, string, string, string) (string, error)
+type BackgroundRuns interface
+type EngineAgent struct
+type Harnesses struct
+type Host struct

@@ -18,10 +18,12 @@ go test -count=1 ./version/
 
 # 2. Sub-modules must require a released framework version (never v0.0.0)
 submods=(
-	deep/interpreter
-	rag/pdf
+	kernel/checkpoint/sqlite
+	integrations/store/sqlite
 	integrations/store/postgres
 	integrations/store/mysql
+	deep/interpreter
+	rag/pdf
 	integrations/otel/otelsdk
 	integrations/sandbox/modal
 )

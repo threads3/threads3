@@ -60,4 +60,4 @@ Explain *why* the change is needed, in a few sentences. The diff already shows w
 
 1. Set `version.Version` (`version/version.go`, no leading `v`) and move the `[Unreleased]` notes of `CHANGELOG.md` under `## [X.Y.Z] - date`; run `./scripts/release-check.sh` to verify version consistency, API pins, doc checks, and sub-module `go.mod` requirements.
 2. Tag the framework `vX.Y.Z` and push the tag: `.github/workflows/release.yml` checks the version, runs the tests, and publishes the GitHub release notes.
-3. Tag each sub-module that changed — `deep/interpreter/vX.Y.Z`, `rag/pdf/vX.Y.Z`, `integrations/store/postgres/vX.Y.Z`, `integrations/store/mysql/vX.Y.Z`, `integrations/sandbox/modal/vX.Y.Z`, `integrations/otel/otelsdk/vX.Y.Z`; each must require a released framework version, never `v0.0.0`.
+3. Tag each sub-module that changed — `kernel/checkpoint/sqlite/vX.Y.Z`, `integrations/store/sqlite/vX.Y.Z`, `integrations/store/postgres/vX.Y.Z`, `integrations/store/mysql/vX.Y.Z`, `deep/interpreter/vX.Y.Z`, `rag/pdf/vX.Y.Z`, `integrations/sandbox/modal/vX.Y.Z`, `integrations/otel/otelsdk/vX.Y.Z`; each must require a released framework version, never `v0.0.0`.

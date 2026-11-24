@@ -1,0 +1,73 @@
+const MapItem
+const MapMissing
+const MapNotArray
+const MapTooMany
+field Hooks.AfterNode func(context.Context, StepInfo, graph.Node, json.RawMessage, map[string]json.RawMessage, error, string) error
+field Hooks.BeforeNode func(context.Context, StepInfo, graph.Node, map[string]json.RawMessage) error
+field MapError.Count int
+field MapError.Err error
+field MapError.Index int
+field MapError.Items string
+field MapError.Kind string
+field MapError.Limit int
+field MapError.Message string
+field MapError.Node string
+field NodeError.Code string
+field NodeError.Err error
+field NodeError.Node string
+field Options.Cache Cache
+field Options.Checkpointer checkpoint.Saver
+field Options.Exec Executor
+field Options.ExecLeaves bool
+field Options.Funcs map[string]graph.Func
+field Options.Graphs func(string) (graph.Graph, bool)
+field Options.Hooks Hooks
+field Options.Validate *graph.Registry
+field Pause.Graph string
+field Pause.Nested map[string]json.RawMessage
+field Pause.Node string
+field Pause.Prompt string
+field Result.Interrupts []kernel.PendingInterrupt
+field Result.Output json.RawMessage
+field Result.State map[string]json.RawMessage
+field Result.Text string
+field Std.Agents map[string]*agentkit.Agent
+field Std.Middleware []agentkit.Middleware
+field Std.Model model.Model
+field Std.Models map[string]model.Model
+field Std.Tools []tool.Tool
+field StepInfo.Branch string
+field StepInfo.Iteration int
+field StepInfo.Key string
+field StepInfo.Node string
+func Answer(*Result, json.RawMessage) map[string]json.RawMessage
+func CacheOf(kernel.Cache) Cache
+func Compile(graph.Graph, Options) (*Workflow, error)
+func Step(context.Context) (StepInfo, bool)
+method (*MapError) Error() string
+method (*MapError) Unwrap() error
+method (*NodeError) Error() string
+method (*NodeError) Unwrap() error
+method (*Result) Interrupted() bool
+method (*Workflow) Continue(context.Context, string) (*Result, error)
+method (*Workflow) Resume(context.Context, string, map[string]json.RawMessage) (*Result, error)
+method (*Workflow) Run(context.Context, string, string) (*Result, error)
+method (*Workflow) RunAt(context.Context, string, map[string]json.RawMessage, string, map[string]int) (*Result, error)
+method (*Workflow) RunState(context.Context, string, map[string]json.RawMessage) (*Result, error)
+method (*Workflow) Runnable() *kernel.Runnable
+method (Std) Execute(context.Context, graph.Graph, string, graph.Node, map[string]json.RawMessage) (json.RawMessage, error)
+method (Std) ToolEffect(string) (tool.Effect, bool)
+method EffectReporter.ToolEffect(string) (tool.Effect, bool)
+method Executor.Execute(context.Context, graph.Graph, string, graph.Node, map[string]json.RawMessage) (json.RawMessage, error)
+type Cache = graph.NodeCache
+type EffectReporter interface
+type Executor interface
+type Hooks struct
+type MapError struct
+type NodeError struct
+type Options struct
+type Pause struct
+type Result struct
+type Std struct
+type StepInfo struct
+type Workflow struct

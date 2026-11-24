@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/schema"
 )
@@ -19,13 +18,9 @@ func userStore(t *testing.T) *memory.FileStore {
 		filepath.Join(t.TempDir(), "memories.json"), memory.KindUser)
 }
 
-func projectStore(t *testing.T) *memory.ProjectStore {
-	st, err := sqlite.Open(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	return memory.NewProjectStore(st, "s")
+func projectFileStore(t *testing.T) *memory.FileStore {
+	return memory.NewFileStore(
+		filepath.Join(t.TempDir(), "project-memories.json"), memory.KindProject)
 }
 
 // testStore runs the same contract over both backends.
@@ -97,10 +92,6 @@ func testStore(t *testing.T, name string, s memory.Store) {
 	_ = time.Now
 }
 
-func TestProjectStore(t *testing.T) {
-	testStore(t, "project", projectStore(t))
-}
-
 func TestFileStore(t *testing.T) {
 	testStore(t, "file", userStore(t))
 }
@@ -123,7 +114,7 @@ func TestFileStorePersistence(t *testing.T) {
 }
 
 func TestRouter(t *testing.T) {
-	r := &memory.Router{Project: projectStore(t), User: userStore(t)}
+	r := &memory.Router{Project: projectFileStore(t), User: userStore(t)}
 	ctx := context.Background()
 	p, err := r.Add(ctx, memory.Entry{Kind: memory.KindProject, Content: "proj note"})
 	if err != nil {

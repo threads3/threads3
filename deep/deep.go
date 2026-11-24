@@ -15,20 +15,18 @@
 //
 // # Storage
 //
-// Threads are durable by default: a SQLite file at .threads3/deep.db
-// (WithStateDir). WithStore keeps them in PostgreSQL or MySQL through the
-// framework store, WithCheckpointer in any checkpoint.Saver, InMemory in
-// the process. Programs that never use the default can drop SQLite from
-// the binary with -tags threads3_nosqlite.
+// Threads keep checkpoints in memory by default (no database driver is
+// linked into the main module). Pass WithCheckpointer (e.g.
+// kernel/checkpoint/sqlite.Open) or WithStore (SQLite, PostgreSQL or MySQL
+// via integrations/store/*) for durable threads, or register a default
+// file-backed store with RegisterDefaultStore for WithStateDir.
 //
 // # Applications and hosts
 //
 // Applications need New / Open, the With… options, SubAgent, the file
-// backends and the event and approval helpers. The rest serves hosts that
-// run deep agents inside their own engine (the threads3 engine does):
-// Host, Assemble, FromDefinition, Harness, Harnesses, NewHarness,
-// EngineAgent, EngineDefinition, BackgroundRuns, SubAgentRunner,
-// WithSubAgentRunner, CodingTools and CodingFileTools.
+// backends and the event and approval helpers. Hosts that assemble
+// agent.Definition values inside their own engine (such as
+// github.com/threads3/runtime) use package deep/host.
 package deep
 
 import (
@@ -112,6 +110,7 @@ type config struct {
 	interruptOn map[string]agentkit.InterruptConfig
 	saver       checkpoint.Saver
 	stateDir    string
+	stateDirSet bool
 	inMemory    bool
 	summary     SummarizationConfig
 	noSummary   bool
@@ -320,9 +319,11 @@ func WithDurability(d kernel.Durability) Option {
 	return func(c *config) error { c.extra = append(c.extra, agentkit.WithDurability(d)); return nil }
 }
 
-// WithStateDir puts the default SQLite store at dir/deep.db (default
-// ".threads3").
-func WithStateDir(dir string) Option { return func(c *config) error { c.stateDir = dir; return nil } }
+// WithStateDir puts the default file store at dir/deep.db (requires
+// RegisterDefaultStore, e.g. with kernel/checkpoint/sqlite.Open).
+func WithStateDir(dir string) Option {
+	return func(c *config) error { c.stateDir = dir; c.stateDirSet = true; return nil }
+}
 
 // InMemory keeps threads in process memory (tests, throwaway runs).
 func InMemory() Option { return func(c *config) error { c.inMemory = true; return nil } }
@@ -333,7 +334,7 @@ func WithSummarization(s SummarizationConfig) Option {
 }
 
 // WithoutSummarization drops the main agent's context management (a host
-// managing the context itself; deep.Host.Compaction installs the host's
+// managing the context itself; deep/host.Host.Compaction installs the host's
 // in its place); sub-agents keep theirs.
 func WithoutSummarization() Option { return func(c *config) error { c.noSummary = true; return nil } }
 
@@ -468,13 +469,15 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	case saver != nil:
 	case cfg.inMemory:
 		saver = checkpoint.NewMemory()
-	default:
+	case cfg.stateDirSet || defaultStoreOpener() != nil:
 		s, closeStore, err := openDefaultStore(filepath.Join(cfg.stateDir, "deep.db"))
 		if err != nil {
 			return cfg, nil, nil, fmt.Errorf("deep: open thread store: %w", err)
 		}
 		saver = s
 		closers = append(closers, closeStore)
+	default:
+		saver = checkpoint.NewMemory()
 	}
 
 	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}

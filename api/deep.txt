@@ -13,7 +13,6 @@ const EventThinking
 const EventToolCallDelta
 const EventToolResult
 const EventToolStart
-const ExtDeep
 const GeneralPrompt
 const GeneralPurpose
 const MemoryAgent
@@ -63,9 +62,6 @@ field ConsolidateConfig.Context any
 field ConsolidateConfig.MaxChars int
 field ConsolidateConfig.Memory agentkit.Middleware
 field ConsolidateConfig.Model model.Model
-field EngineAgent.Model string
-field EngineAgent.Options []Option
-field EngineAgent.Version string
 field FileData.Content string
 field FileData.Data []byte
 field FileData.Modified time.Time
@@ -82,22 +78,6 @@ field Harness.Middleware []agentkit.Middleware
 field Harness.Name string
 field Harness.System string
 field Harness.Tools []tool.Tool
-field Host.Agents map[string]EngineAgent
-field Host.Background BackgroundRuns
-field Host.Children func(context.Context, tool.Call, agent.Definition, string, string, string) tool.Result
-field Host.Compaction agentkit.Middleware
-field Host.Gates bool
-field Host.GeneralPrompt string
-field Host.Memory *memory.ToolsConfig
-field Host.Models func(string) (model.Model, error)
-field Host.Options []Option
-field Host.Remote map[string]RemoteSubAgent
-field Host.Saver checkpoint.Saver
-field Host.SkillTools func() []tool.Tool
-field Host.Skills func(agent.Definition) *skills.Catalog
-field Host.SubAgents func(string, string) (agent.Definition, bool)
-field Host.Tools []tool.Tool
-field Host.Wake func(context.Context, agent.Definition, string)
 field InterpreterEnv.NeedsApproval func(string) bool
 field InterpreterEnv.Task func(context.Context, tool.Call, TaskRequest) (tool.Result, error)
 field InterpreterEnv.Tools []tool.Tool
@@ -160,7 +140,6 @@ field UIState.Messages int
 field UIState.Todos []coding.TodoItem
 func Allow([]Operation, ...string) Permission
 func AskFor([]Operation, ...string) Permission
-func Assemble(agent.Definition, Host) (*Harness, error)
 func Browser(BrowserConfig) agentkit.Middleware
 func ByTask(iter.Seq2[agentkit.Event, error]) iter.Seq2[TaskEvent, error]
 func CodingFileTools(...coding.Mount) []tool.Tool
@@ -168,16 +147,13 @@ func CodingTools(...coding.Mount) []tool.Tool
 func Consolidate(context.Context, *Agent, ConsolidateConfig, ...string) (string, error)
 func Deny([]Operation, ...string) Permission
 func Download(context.Context, Backend, string) (map[string][]byte, error)
-func EngineDefinition(string, EngineAgent, policy.Config) agent.Definition
 func Filesystem(FilesystemConfig) agentkit.Middleware
-func FromDefinition(agent.Definition, Host) (*Agent, error)
 func InMemory() Option
 func LoadProfiles(io.Reader) error
 func LongTermMemory(LongTermMemoryConfig) agentkit.Middleware
 func Memory(Backend, ...string) agentkit.Middleware
 func New(model.Model, ...Option) (*Agent, error)
 func NewHarness(model.Model, ...Option) (*Harness, error)
-func NewHarnesses(Host) *Harnesses
 func NewProfiles() *Profiles
 func Open(string, ...Option) (*Agent, error)
 func OpenWith(string, ProviderOptions, ...Option) (*Agent, error)
@@ -187,6 +163,7 @@ func PerThread(*agentkit.Runtime) []string
 func PerUser(func(*agentkit.Runtime) string) func(*agentkit.Runtime) []string
 func ProfileFor(model.Model) Profile
 func PromptWithSkills(string, ...string) agentkit.Input
+func RegisterDefaultStore(DefaultStoreOpener)
 func RegisterProfile(string, Profile)
 func SandboxBackend(SandboxConfig) *Sandboxes
 func ShellRules([]Permission) (backend.ShellRules, []string)
@@ -194,7 +171,6 @@ func Skills(Backend, ...string) agentkit.Middleware
 func SkillsWith(SkillsConfig) agentkit.Middleware
 func StateBackend() Backend
 func StoreBackend(kvstore.Store, func(*agentkit.Runtime) []string) Backend
-func SubAgentTools() []tool.Tool
 func ThreadUIState(context.Context, *Agent, string) (UIState, error)
 func TodoList() agentkit.Middleware
 func Upload(context.Context, Backend, map[string][]byte) error
@@ -241,10 +217,6 @@ func WithoutSummarization() Option
 method (*Agent) Close() error
 method (*FileData) Bytes() []byte
 method (*Harness) Close() error
-method (*Harnesses) Check(agent.Definition) error
-method (*Harnesses) Close() error
-method (*Harnesses) Get(agent.Definition) (*Harness, error)
-method (*Harnesses) Middleware(agent.Definition) []agentkit.Middleware
 method (*Profiles) For(model.Model) Profile
 method (*Profiles) Load(io.Reader) error
 method (*Profiles) Register(string, Profile)
@@ -259,11 +231,6 @@ method (*Sandboxes) Read(context.Context, string) ([]byte, error)
 method (*Sandboxes) ReadLines(context.Context, string, int, int) (backend.Lines, error)
 method (*Sandboxes) Release(context.Context, string) error
 method (*Sandboxes) Write(context.Context, string, []byte) error
-method (Host) CheckDefinition(agent.Definition) error
-method BackgroundRuns.Cancel(context.Context, string, string) error
-method BackgroundRuns.Start(context.Context, tool.Call, agent.Definition, string, string, string) (string, error)
-method BackgroundRuns.Status(context.Context, string, string) (string, string, error)
-method BackgroundRuns.Update(context.Context, string, string, string) (string, error)
 method BrowserProvider.Close(context.Context, string) error
 method BrowserProvider.Open(context.Context, string) (BrowserSession, error)
 method BrowserSession.Act(context.Context, string) (string, error)
@@ -283,7 +250,6 @@ type ApprovalRequest = agentkit.ApprovalRequest
 type AsyncSubAgent = SubAgent
 type AsyncTask struct
 type Backend = backend.Backend
-type BackgroundRuns interface
 type BatchReader = backend.BatchReader
 type BatchWriter = backend.BatchWriter
 type BrowserConfig struct
@@ -292,7 +258,7 @@ type BrowserSession interface
 type ConsolidateConfig struct
 type Decision = agentkit.Decision
 type DecisionType = agentkit.DecisionType
-type EngineAgent struct
+type DefaultStoreOpener func(string) (checkpoint.Saver, func() error, error)
 type Event = agentkit.Event
 type EventKind = agentkit.EventKind
 type ExecResult = backend.ExecResult
@@ -305,8 +271,6 @@ type GrepMatch = backend.GrepMatch
 type GrepQuery = backend.GrepQuery
 type Grepper = backend.Grepper
 type Harness struct
-type Harnesses struct
-type Host struct
 type Input = agentkit.Input
 type Interpreter interface
 type InterpreterEnv struct

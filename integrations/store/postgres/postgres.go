@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/threads3/threads3/integrations/store/postgres/internal/kernelsql"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/store/kernelsql"
 )
 
 // SchemaVersion is the current store schema version. Opening a database

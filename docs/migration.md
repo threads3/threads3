@@ -29,7 +29,7 @@ The three layers map one to one: `kernel` is LangGraph, `agentkit` is LangChain'
 | `durability="sync\|async\|exit"` | `kernel.Durability` (`kernel.DurabilitySync`, `kernel.DurabilityAsync`, `kernel.DurabilityExit`) |
 | `@entrypoint` / `@task` | `kernel.NewEntrypoint` / `kernel.NewTask` |
 | Double texting (Agent Server) | `kernel.WithMultitask` over `storesaver` leases — part of the library |
-| LangGraph Studio | `kernel/inspect` (`Agent.ServeInspector` / `cookbook/30-inspector`) |
+| LangGraph Studio | `kernel/inspect` (`Agent.ServeInspector` / `cookbook/03-inspector`) |
 
 Not in LangGraph: `kernel.BeginEffect` marks a side effect that must never run twice; an interrupted one pauses for an applied / rerun verdict (`kernel.Reconcile`). `kernel.OnCommit` commits a node's domain writes in the same transaction as its outcome.
 
@@ -60,7 +60,21 @@ Not in LangChain: `agentkit.Restrict` runs untrusted (tenant / third-party) midd
 | Harness profiles | `deep.RegisterProfile`, `deep.LoadProfiles` |
 | `stream.subagents` | `deep.ByTask` |
 
-A deep agent built in Go can be served with the engine's durability, approvals and events: `deep.EngineDefinition` (or `serve.Run`, see the README).
+A deep agent built in Go can be served with the engine's durability, approvals and events: `host.EngineDefinition` in package `deep/host` (or `serve.Run` in `github.com/threads3/runtime`).
+
+## Upgrading from v0.2.0 to v0.3.0
+
+### Removed → replacement since v0.2.0
+
+| Removed | Use instead |
+|---|---|
+| `deep.Host`, `deep.Assemble`, `deep.FromDefinition`, `deep.Harnesses`, `deep.NewHarnesses`, `deep.EngineAgent`, `deep.EngineDefinition`, `deep.BackgroundRuns`, `deep.ExtDeep`, `deep.SubAgentTools` | Package `deep/host` (`github.com/threads3/threads3/deep/host`): `host.Host`, `host.Assemble`, `host.FromDefinition`, `host.Harnesses`, `host.NewHarnesses`, `host.EngineAgent`, `host.EngineDefinition`, `host.BackgroundRuns`, `host.ExtDeep`, `host.SubAgentTools` |
+
+### Storage sub-module split since v0.2.0
+
+- `integrations/store/sqlite` and `kernel/checkpoint/sqlite` are now independent Go sub-modules (`github.com/threads3/threads3/integrations/store/sqlite` and `github.com/threads3/threads3/kernel/checkpoint/sqlite`), keeping `modernc.org/sqlite` out of the main module. The `-tags threads3_nosqlite` build tag is no longer needed.
+- `deep.New` / `deep.Open` now default to in-memory checkpoints unless you pass `deep.WithCheckpointer` (e.g. `sqlite.Open`), `deep.WithStore`, or register a default file-backed store via `deep.RegisterDefaultStore`.
+- Host engine / server packages (`engine`, `server`, `serveapp`, `local`, `govern`, `middleware`, `a2a`, `acp`, `remote`, `trigger`, `cmd/threads3`) moved to the companion module `github.com/threads3/runtime`.
 
 ## Upgrading from v0.1.0 to v0.2.0
 
@@ -73,7 +87,9 @@ A deep agent built in Go can be served with the engine's durability, approvals a
 
 New since v0.1.0, nothing to change: `provider.OpenWith` (keys, endpoint and HTTP client from code), `model.FromFunc` / `model.NewStream` (custom providers), the contract suites `modeltest.Stream` and `backendtest.Run`, `errors.Is(err, schema.CodeNotFound)`, `otel.Propagate` / `otel.ContextWithParent` / `otel.TraceParent`.
 
-## Upgrading from the pre-rewrite threads3 APIs
+## Upgrading from the pre-rewrite threads3 APIs (companion `runtime` module)
+
+> Note: the multi-tenant `engine`, `govern`, and `middleware` packages referenced in this historical section now live in the companion `github.com/threads3/runtime` module rather than the core `github.com/threads3/threads3` library.
 
 The engine's agent runs now run on agentkit, and agentkit middleware is the only middleware interface. The engine's own middleware interface and its built-ins were removed (the engine package was called `runtime` then; it is `engine` since v0.2); nothing reads the old stored formats (pre-1.0: no data migration — rebuild state directories and databases written by older versions).
 

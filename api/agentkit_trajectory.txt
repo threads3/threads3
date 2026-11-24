@@ -1,0 +1,10 @@
+const Strict Mode
+const Subset Mode
+const Superset Mode
+const Unordered Mode
+field Call.Args json.RawMessage
+field Call.Name string
+func Match([]Call, []Call, Mode) error
+func Of([]schema.Message) []Call
+type Call struct
+type Mode string

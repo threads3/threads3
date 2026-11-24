@@ -6,7 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-23
+
 ### Added
+- **Production HTTP middleware (`agentkit/agenthttp`):** `WithBearerAuth`, `WithAuth`/`PrincipalFrom`, `WithRateLimit`, `WithConcurrencyLimit`, `WithCORS`, and `Chain` for deploying library agents directly behind `net/http`.
+- **Hybrid RAG retrieval & embedding presets:** `rag.Index.SearchHybrid` (semantic + BM25 Reciprocal Rank Fusion) with `rag.ToolConfig.Hybrid`, plus `integrations/embedding/openai` presets (`Ollama`, `Gemini`, `OpenRouter`, `FromEnv`).
+- **Sequential core-library cookbook (`cookbook/01`–`09`):** renumbered Track 1 examples sequentially and added offline runnable examples for `agenthttp`, `mcpserver`, `agentkit/multi`, and `rag` + `agentkit/evals`.
+- **Expanded API snapshot coverage:** added `agentkit/agenthttp`, `agentkit/trajectory`, `deep/host`, `graph/kernelgraph`, `rag`, `mcp`, and `store` to `api/*.txt` (`internal/apicheck`).
 - **`apply_patch` coding tool:** several files added, updated (hunks located by context lines, whitespace-tolerant), renamed or deleted in one call, in the Codex patch format; validated as a whole before anything is written. Part of `deep.CodingTools`; deep agents get it when `FilesystemConfig.Tools` lists `deep.ToolApplyPatch`. Parser / planner in `tools/coding` (`ParsePatch`, `PlanPatch`, `PatchPaths`).
 - **Minimal kernel persistence interface (`store.KernelStore`):** `store.KernelStore` and `store.KernelStoreOf(Store)` expose just `KernelTx` transactions for library-mode checkpointers and KV stores without requiring engine domain tables.
 - **Crash-recovery chaos tests:** deterministic fault-injection tests across `kernel` and `agentkit` fail storage at every checkpoint/record boundary and verify exactly-once tool execution and `KindOutcomeUnknown` reconciliation on recovery.
@@ -26,7 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - **Focused pure-library module:** extracted the multi-tenant host engine, HTTP/A2A/ACP servers, declarative governance layer, evals, and `threads3` CLI out of `github.com/threads3/threads3` into the companion `github.com/threads3/runtime` module; single-consumer host packages moved to their owning apps.
-- **Heavy optional integrations split into sub-modules:** `deep/interpreter` (`fastschema/qjs`/`wazero`), `rag/pdf` (`ledongthuc/pdf`/`x/text`), `integrations/store/postgres` (`pgx/v5`), and `integrations/store/mysql` (`go-sql-driver/mysql`) are now independent Go sub-modules. The main module now requires only `jsonschema/v6` and `modernc.org/sqlite`.
+- **Host assembly bridge moved to `deep/host`:** moved `Host`, `Assemble`, `FromDefinition`, `Harnesses`, `NewHarnesses`, `EngineAgent`, `EngineDefinition`, `BackgroundRuns`, `ExtDeep`, and `SubAgentTools` out of package `deep` into `github.com/threads3/threads3/deep/host` to keep `deep`'s application-facing API lean.
+- **Zero-SQLite core module & SQLite sub-modules:** extracted `integrations/store/sqlite` and `kernel/checkpoint/sqlite` into independent Go sub-modules alongside `deep/interpreter`, `rag/pdf`, `integrations/store/postgres`, `integrations/store/mysql`, `integrations/sandbox/modal`, and `integrations/otel/otelsdk`. The main module now depends only on `santhosh-tekuri/jsonschema/v6` (`-tags threads3_nosqlite` is no longer needed; `deep.New` defaults to in-memory checkpoints unless `WithCheckpointer`, `WithStore`, or `RegisterDefaultStore` is configured). Promoted shared SQL building blocks to `store/kernelsql` and `store/sqlstore`, eliminating vendored copies across store sub-modules.
 - **Database server-clock thread leases:** `storesaver` passes zero time so PostgreSQL (`clock_timestamp()`) and MySQL (`CURRENT_TIMESTAMP(3)`) evaluate thread-lease expiry on the database clock instead of caller wall clocks, preventing NTP-skew takeovers.
 - **Per-saver isolated checkpoint cache:** `kernel`'s resolved delta-checkpoint cache is now partitioned by `Saver` identity with an O(1) eviction list, preventing cross-saver/cross-key plaintext sharing.
 
@@ -97,6 +104,7 @@ First public release.
 - **Developer experience & testing:** concise typed tool constructors (`tool.ReadOnly`, `tool.Write`, `tool.External`, `tool.New`, `tool.UserError`), single-package `deep` ergonomics (`Chat`, `StreamChat`, `StreamText`, `Approve`, multimodal `PromptWith`/`ImageFile`/`PDFFile`/`ImageURL`, re-exported event kinds and approval helpers), first-class `EventToolStart` / `EventToolResult` stream events, built-in `prebuilt.Logging` (`slog`) middleware, lightweight zero-engine HTTP+SSE adapter (`agentkit/agenthttp`), one-call debugger helpers (`InspectHandler` / `ServeInspector`), scripted testing DSL (`fake.Script`, `fake.Call`, `fake.Reply`) with `agentkit/agenttest` assertions, sentinel provider errors (`provider.ErrNoProvider`, `provider.ErrMissingAPIKey`), and `serve.Agent` / `serve.Config.ModelSpec`.
 - **Documentation & engineering policies:** `SECURITY.md`, `CONTRIBUTING.md`, `LICENSE` (Apache-2.0), categorized `cookbook/README.md`, and automated doc/layering checks.
 
-[Unreleased]: https://github.com/threads3/threads3/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/threads3/threads3/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/threads3/threads3/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/threads3/threads3/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/threads3/threads3/releases/tag/v0.1.0

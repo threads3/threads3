@@ -3,21 +3,15 @@ package kernel_test
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint/sqlite"
+	"github.com/threads3/threads3/kernel/checkpoint"
 )
 
 // effectGraph sends one mail per run, guarded by BeginEffect.
-func effectGraph(t *testing.T, path string, sent *atomic.Int32, fail *atomic.Bool) *kernel.Runnable {
-	s, err := sqlite.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close() })
+func effectGraph(t *testing.T, s checkpoint.Saver, sent *atomic.Int32, fail *atomic.Bool) *kernel.Runnable {
 	return must(t, kernel.New(log).
 		AddNode("mail", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
 			rc, err := kernel.BeginEffect(ctx, map[string]string{"to": "team"})
@@ -37,13 +31,13 @@ func effectGraph(t *testing.T, path string, sent *atomic.Int32, fail *atomic.Boo
 }
 
 func TestBeginEffectUnknownOutcomeNeedsVerdict(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "k.db")
+	s := checkpoint.NewMemory()
 	var sent atomic.Int32
 	var fail atomic.Bool
 
 	// A known failure after BeginEffect re-runs normally.
 	fail.Store(true)
-	r := effectGraph(t, path, &sent, &fail)
+	r := effectGraph(t, s, &sent, &fail)
 	if _, err := r.Invoke(ctx, kernel.Thread("known"), kernel.Values()); err == nil {
 		t.Fatal("expected the failure")
 	}
@@ -55,7 +49,7 @@ func TestBeginEffectUnknownOutcomeNeedsVerdict(t *testing.T) {
 	// Dying inside the effect: a "crash" that leaves no outcome. We
 	// simulate it by cancelling the run from inside the node.
 	sent.Store(0)
-	r = effectGraph(t, path, &sent, &fail)
+	r = effectGraph(t, s, &sent, &fail)
 	cctx, cancel := context.WithCancel(ctx)
 	g := kernel.New(log).AddNode("mail", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
 		if _, err := kernel.BeginEffect(ctx, "mail"); err != nil {
@@ -66,8 +60,6 @@ func TestBeginEffectUnknownOutcomeNeedsVerdict(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}).AddEdge(kernel.START, "mail")
-	s, _ := sqlite.Open(path)
-	defer s.Close()
 	crashing := must(t, g, kernel.WithCheckpointer(s))
 	crashing.Invoke(cctx, kernel.Thread("t"), kernel.Values())
 	if sent.Load() != 1 {

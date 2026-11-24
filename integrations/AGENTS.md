@@ -20,7 +20,6 @@ Moved from `framework/AGENTS.md` (read that first). Every adapter is standard li
 - `sandbox/daytona` — Daytona API (`/sandbox` create with labels, `networkBlockAll`, `autoStopInterval` = TTL, `autoDeleteInterval` 0; waits for `started`) + the sandbox's Toolbox API at `toolboxProxyUrl/<id>` (`process/execute` with `bash -lc`, timeout → 408 = timed out; `files/download`, `files/upload-v2`); `DAYTONA_API_KEY`. No output streaming.
 - `sandbox/runloop` — Runloop devboxes (`/v1/devboxes` with `launch_parameters.after_idle` shutdown, waits for `running`; `execute_sync` with `cd` + coreutils `timeout`; `download_file` / `upload_file` multipart; `keep_alive`; `shutdown`); devboxes have network unless `OfflinePolicy` (a network policy id) is set; `RUNLOOP_API_KEY`.
 - `sandbox/modal` — its own Go module (`github.com/modal-labs/modal-client/go` v0.11.1, gRPC; the framework never imports it): app `threads3-sandboxes` (created if missing), registry image, `BlockNetwork` unless `:net`, `IdleTimeout` = TTL, `MaxLifetime` 24h; Filesystem API for files, `Poll` for gone. Live contract: `THREADS3_LIVE=1` + `MODAL_TOKEN_ID/SECRET`. `scripts/verify.sh` verifies the module with the framework.
-- `sandbox/sandboxes` — `Routes(getenv, Options)` → `remote.Route` per provider (`e2b`, `docker` with `THREADS3_DOCKER_SANDBOX=1`, `daytona`, `runloop`; unconfigured ones answer capability_missing naming the variable) + close; hosts put them in a `remote.Router`. The platform routes e2b (its `--e2b-*` flags) plus docker / daytona / runloop from these Routes.
 
 ## Observability
 

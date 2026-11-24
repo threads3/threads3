@@ -13,10 +13,10 @@ import (
 	_ "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
-	"github.com/threads3/threads3/internal/kernelsql"
-	"github.com/threads3/threads3/internal/sqlstore"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
+	"github.com/threads3/threads3/store/kernelsql"
+	"github.com/threads3/threads3/store/sqlstore"
 )
 
 // SchemaVersion is the current store schema version. Opening a database

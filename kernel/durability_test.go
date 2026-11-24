@@ -2,16 +2,11 @@ package kernel_test
 
 import (
 	"context"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 
-	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
-	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/store"
 )
 
 // countingSaver counts the writes that reach the saver.
@@ -151,61 +146,6 @@ func TestUnknownDurabilityIsRefused(t *testing.T) {
 	cfg.Durability = "later"
 	if _, err := r.Invoke(context.Background(), cfg, kernel.Values()); err == nil {
 		t.Fatal("invoke accepted an unknown durability")
-	}
-}
-
-// Under exit durability a step whose OnCommit hook writes host rows still
-// commits at once, atomically with its outcome; the hook-free steps around
-// it are stored at the end.
-func TestDurabilityExitKeepsOnCommitAtomic(t *testing.T) {
-	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-	ctx := context.Background()
-	steps := kernel.NewReducedChannel("steps", kernel.Append[string])
-	exists := func() bool {
-		var found bool
-		_ = st.Transact(ctx, func(tx store.Tx) error {
-			_, err := tx.Tasks().Get(ctx, "acme", "booking-1")
-			found = schema.CodeOf(err) != schema.CodeNotFound
-			return nil
-		})
-		return found
-	}
-	var bookedSeen bool
-	g := kernel.New(steps).
-		AddNode("plan", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
-			return kernel.Update(steps.Set([]string{"plan"})), nil
-		}).
-		AddNode("book", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
-			kernel.OnCommit(ctx, func(ctx context.Context, tx store.Tx) error {
-				_, err := tx.Tasks().Ensure(ctx, "acme", "booking-1")
-				return err
-			})
-			return kernel.Update(steps.Set([]string{"book"})), nil
-		}).
-		AddNode("confirm", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
-			bookedSeen = exists() // the hooked step committed before this one ran
-			return kernel.Update(steps.Set([]string{"confirm"})), nil
-		}).
-		AddEdge(kernel.START, "plan").AddEdge("plan", "book").AddEdge("book", "confirm")
-	r, err := g.Compile(kernel.WithCheckpointer(storesaver.New(st, "acme")), kernel.WithDurability(kernel.DurabilityExit))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := r.Invoke(ctx, kernel.Thread("t"), kernel.Values())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := steps.Get(res.State); len(got) != 3 || !bookedSeen || !exists() {
-		t.Fatalf("steps %v, booked before confirm %v", got, bookedSeen)
-	}
-	again, _ := g.Compile(kernel.WithCheckpointer(storesaver.New(st, "acme")))
-	snap, err := again.GetState(ctx, kernel.Thread("t"))
-	if err != nil || len(steps.Get(snap.State)) != 3 || len(snap.Next) != 0 {
-		t.Fatalf("stored: %v %+v", err, snap)
 	}
 }
 
