@@ -6,10 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-24
+
 ### Added
 - **Middleware chain introspection (`Agent.Chain` & `kernel/inspect`):** `(*agentkit.Agent).Chain()` (and embedded `(*deep.Agent).Chain()`) returns the agent's active `agentkit.ChainInfo`; `Agent.InspectHandler` automatically populates `inspect.Options.Chain`, serving `GET /chain` and a dedicated **Middleware** tab in the embedded debugger UI.
 - **Developer guides, root GoDoc & production cookbook:** added `doc.go` (`package threads3` for `pkg.go.dev`), `docs/guides.md`, `docs/deep-middleware.md` (both verified by `internal/doccheck`), and `cookbook/10-production-agent` (multitask, fallback, cost budget, `a.Chain()`, HITL approval, and `KindOutcomeUnknown` crash reconciliation).
 - **`agentkit/agenthttp` production endpoints:** added `GET /healthz`, `POST /continue` (`ContinueRequest`, SSE-capable crash/checkpoint resumption), and optional multimodal `Parts` (`Part`) on `POST /chat`.
+- **PDF image extraction (`rag/pdf`):** added `pdf.Image` and `pdf.ExtractImages` to extract JPEG (`DCTDecode`) and 8-bit RGB/Gray `FlateDecode` image objects with page numbers from PDFs.
 - **Release pipeline hardening:** wired `./scripts/release-check.sh` and sub-module test runs into `.github/workflows/release.yml` and added `scripts/bump-version.sh` to keep `version/version.go` and all 8 sub-module `go.mod` pins aligned.
 
 ### Fixed
@@ -113,7 +116,8 @@ First public release.
 - **Developer experience & testing:** concise typed tool constructors (`tool.ReadOnly`, `tool.Write`, `tool.External`, `tool.New`, `tool.UserError`), single-package `deep` ergonomics (`Chat`, `StreamChat`, `StreamText`, `Approve`, multimodal `PromptWith`/`ImageFile`/`PDFFile`/`ImageURL`, re-exported event kinds and approval helpers), first-class `EventToolStart` / `EventToolResult` stream events, built-in `prebuilt.Logging` (`slog`) middleware, lightweight zero-engine HTTP+SSE adapter (`agentkit/agenthttp`), one-call debugger helpers (`InspectHandler` / `ServeInspector`), scripted testing DSL (`fake.Script`, `fake.Call`, `fake.Reply`) with `agentkit/agenttest` assertions, sentinel provider errors (`provider.ErrNoProvider`, `provider.ErrMissingAPIKey`), and `serve.Agent` / `serve.Config.ModelSpec`.
 - **Documentation & engineering policies:** `SECURITY.md`, `CONTRIBUTING.md`, `LICENSE` (Apache-2.0), categorized `cookbook/README.md`, and automated doc/layering checks.
 
-[Unreleased]: https://github.com/threads3/threads3/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/threads3/threads3/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/threads3/threads3/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/threads3/threads3/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/threads3/threads3/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/threads3/threads3/releases/tag/v0.1.0

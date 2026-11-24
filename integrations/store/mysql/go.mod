@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/go-sql-driver/mysql v1.10.1
-	github.com/threads3/threads3 v0.3.0
+	github.com/threads3/threads3 v0.3.1
 )
 
 require (
