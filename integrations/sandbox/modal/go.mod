@@ -3,7 +3,7 @@ module github.com/threads3/threads3/integrations/sandbox/modal
 go 1.26.0
 
 require (
-	github.com/modal-labs/modal-client/go v0.11.1
+	github.com/modal-labs/modal-client/go v0.11.2
 	github.com/threads3/threads3 v0.3.1
 )
 
@@ -14,7 +14,7 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/kisielk/og-rek v1.3.0 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
-	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3 // indirect
 	github.com/x448/float16 v0.8.4 // indirect
 	golang.org/x/exp v0.0.0-20250606033433-dcc06ee1d476 // indirect
 	golang.org/x/net v0.60.0 // indirect
