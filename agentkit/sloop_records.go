@@ -80,6 +80,17 @@ type effectRec struct {
 	Abandoned bool            `json:"abandoned,omitempty"`
 }
 
+// snapRec is a recovery shortcut appended in the same batch as the
+// commit it follows (so a torn append can lose the snapshot but never
+// keep it without its commit): the open turn and every non-message
+// channel value after that commit. Values are plain replacements, not
+// reducer writes. Messages stay out — the immutable entries the view
+// needs anyway.
+type snapRec struct {
+	Turn  string      `json:"turn,omitempty"`
+	State []wireWrite `json:"state,omitempty"`
+}
+
 // reconcileRec is the verdict on an effect whose outcome is unknown.
 type reconcileRec struct {
 	Task string `json:"task"`
@@ -103,6 +114,7 @@ var (
 	recJournal   = session.Register("agentkit.journal", func(r journalRec) error { return needTask(r.Task) })
 	recEffect    = session.Register("agentkit.effect", func(r effectRec) error { return needTask(r.Task) })
 	recReconcile = session.Register("agentkit.reconcile", func(r reconcileRec) error { return needTask(r.Task) })
+	recSnap      = session.Register[snapRec]("agentkit.snapshot", nil)
 )
 
 func toWire(ws []kernel.Write) []wireWrite {

@@ -140,6 +140,7 @@ type srun struct {
 	commitID string
 	turn     string
 	pending  []taskSpec
+	noSnap   int // commits since the last snapshot
 
 	mu        sync.Mutex // the task maps, while tasks run in parallel
 	results   map[string]resultRec
@@ -183,7 +184,25 @@ func (r *srun) load(ctx context.Context) error {
 	}
 	state, commitAt := kernel.State{}, -1
 	claimed := map[string]bool{}
-	for i, e := range path {
+	start := 0
+	// a snapshot and its commit are one batch: adopting them skips
+	// folding every older commit (they only build channel state, which
+	// the snapshot carries). Anything before them stays undecoded.
+	if si := lastSnap(path); si > 0 && path[si-1].Type == recCommit.Name() {
+		snap, err := recSnap.Decode(path[si])
+		if err != nil {
+			return err
+		}
+		c, err := recCommit.Decode(path[si-1])
+		if err != nil {
+			return err
+		}
+		state = kernel.State{}.With(fromWire(snap.State)...)
+		r.step, r.commitID, r.pending, r.turn = c.Step, path[si-1].ID, c.Next, snap.Turn
+		commitAt, start = si-1, si+1
+	}
+	for i := start; i < len(path); i++ {
+		e := path[i]
 		switch e.Type {
 		case session.TurnStart.Name():
 			r.turn = e.ID
@@ -675,12 +694,48 @@ func (r *srun) commit(ctx context.Context) error {
 	next := r.schedule(r.step+1, state)
 	c := recCommit.MustNew(commitRec{Step: r.step + 1, Tasks: ran, Next: next})
 	c.ID = entryID()
-	if err := r.record(ctx, false, c); err != nil {
+	batch := []session.Entry{c}
+	r.noSnap++
+	if r.noSnap >= snapEvery {
+		batch = append(batch, recSnap.MustNew(snapRec{Turn: r.turn, State: snapWrites(state, r.a.channels)}))
+		r.noSnap = 0
+	}
+	if err := r.record(ctx, false, batch...); err != nil {
 		return err
 	}
 	r.state, r.step, r.commitID, r.pending = state, r.step+1, c.ID, next
 	r.reset()
 	return nil
+}
+
+// snapEvery is how often (in commits) a recovery snapshot is written.
+// A var so tests can force the adoption path on short threads.
+var snapEvery = 16
+
+// lastSnap is the index of the path's last snapshot entry (-1: none).
+func lastSnap(path []session.Entry) int {
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i].Type == recSnap.Name() {
+			return i
+		}
+	}
+	return -1
+}
+
+// snapWrites is the channel values a snapshot carries: every channel but
+// the messages one (its entries are the log itself). Values are read per
+// channel so the messages chain is never materialized for the snapshot.
+func snapWrites(state kernel.State, defs []kernel.ChannelDef) []wireWrite {
+	var out []wireWrite
+	for _, d := range defs {
+		if d.Name() == Messages.Name() {
+			continue
+		}
+		if raw, ok := state.Raw(d.Name()); ok {
+			out = append(out, wireWrite{Channel: d.Name(), Value: raw})
+		}
+	}
+	return out
 }
 
 // schedule computes the next step's tasks (the kernel's rules): a task's

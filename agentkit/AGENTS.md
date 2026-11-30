@@ -42,4 +42,4 @@ LangChain `create_agent` on the kernel. Read `../kernel/AGENTS.md` first. Design
 - `prebuilt.ModelSelect(pick)`: per-call model choice (runtime context, request); nil keeps the agent model.
 - `prebuilt.Rubric`: `RubricConfig.From(ctx)` per-invocation criteria, persisted in channel `rubric_criteria` for later invocations; each grade emits an iteration note ("iteration n: k/m criteria met").
 
-- Cold-invoke load is O(history) (≈22 µs/turn, `BenchmarkColdInvokeSession`); snapshot design: `session/AGENTS.md`.
+- Cold-invoke load was O(history); `agentkit.snapshot` records cap it (every 16 commits; `session/AGENTS.md`).
