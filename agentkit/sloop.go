@@ -240,6 +240,7 @@ func (r *srun) load(ctx context.Context) error {
 				for _, t := range c.Tasks {
 					if cm, rerr := r.reconstructIn(t, findCall); rerr == nil {
 						cm.Replay = true
+						cm.EntryID = e.ID
 						replayed = append(replayed, cm)
 					}
 				}
@@ -745,7 +746,7 @@ func (r *srun) commit(ctx context.Context) error {
 		return err
 	}
 	if fn := r.a.cfg.commitObserver; fn != nil {
-		r.deliverCommits(ctx, fn, ran)
+		r.deliverCommits(ctx, fn, ran, c.ID)
 	}
 	r.state, r.step, r.commitID, r.pending = state, r.step+1, c.ID, next
 	r.reset()
@@ -758,7 +759,7 @@ func (r *srun) commit(ctx context.Context) error {
 // earlier one (the step paused in between) is reconstructed from the
 // log. A failing observer is noted and the run continues: the log
 // already holds the step.
-func (r *srun) deliverCommits(ctx context.Context, fn func(context.Context, Commit) error, ran []string) {
+func (r *srun) deliverCommits(ctx context.Context, fn func(context.Context, Commit) error, ran []string, entryID string) {
 	r.mu.Lock()
 	ordered := make([]Commit, 0, len(ran))
 	for _, t := range ran {
@@ -771,7 +772,7 @@ func (r *srun) deliverCommits(ctx context.Context, fn func(context.Context, Comm
 		}
 	}
 	r.mu.Unlock()
-	r.deliver(ctx, fn, ordered)
+	r.deliver(ctx, fn, withEntry(ordered, entryID))
 }
 
 func (r *srun) deliver(ctx context.Context, fn func(context.Context, Commit) error, ordered []Commit) {
@@ -781,6 +782,15 @@ func (r *srun) deliver(ctx context.Context, fn func(context.Context, Commit) err
 			EmitNote(ctx, Note{Middleware: "agentkit", Hook: "commit_observer", Note: err.Error()})
 		}
 	}
+}
+
+// withEntry stamps the commit record's entry id on every commit of the
+// step (one entry per step; the task index inside distinguishes them).
+func withEntry(cms []Commit, entryID string) []Commit {
+	for i := range cms {
+		cms[i].EntryID = entryID
+	}
+	return cms
 }
 
 // reconstructCommit rebuilds the commit of a task whose capture is gone

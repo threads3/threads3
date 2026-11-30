@@ -65,6 +65,7 @@ field ChainInfo.Entries []ChainEntry
 field ChainInfo.Warnings []string
 field Commit.Call *ToolUse
 field Commit.Denied bool
+field Commit.EntryID string
 field Commit.Messages []schema.Message
 field Commit.Node string
 field Commit.Replaced bool

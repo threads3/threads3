@@ -35,6 +35,11 @@ type Commit struct {
 	// Replay: the commit is re-delivered from the log during recovery
 	// (WithCommitObserver), not produced by a step that just ran.
 	Replay bool
+	// EntryID is the session entry id of the step's commit record —
+	// the commit's identity in the log, the same whether delivered live
+	// or replayed. Hosts use it as the idempotency key of their
+	// projection cursors. Empty in kernel mode.
+	EntryID string
 }
 
 // WithCommit projects every model and tool step into the host's own
