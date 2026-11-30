@@ -69,6 +69,8 @@ field ToolDispatchData.CallID string
 field ToolDispatchData.Effect string
 field ToolDispatchData.Idempotent bool
 field ToolDispatchData.Name string
+field Tracked.Cursor string
+field Tracked.View V
 field TurnEndData.Error string
 field TurnEndData.Reason string
 field TurnEndData.Start string
@@ -80,6 +82,8 @@ field View.Messages []schema.Message
 field View.Model ModelChange
 field View.Sources []string
 field View.System SystemState
+func AdvanceSession[V any](context.Context, Handle, Projection[V], Tracked[V]) (Tracked[V], error)
+func Advance[V any](Projection[V], Tracked[V], []Entry) (Tracked[V], error)
 func All(context.Context, Handle) ([]Entry, error)
 func BuildView([]Entry) (View, error)
 func Closers(Interruption, time.Time) []Entry
@@ -149,6 +153,7 @@ type Store interface
 type SystemPatch struct
 type SystemState struct
 type ToolDispatchData struct
+type Tracked[V any] struct
 type TurnEndData struct
 type TurnStartData struct
 type Type[T any] struct
