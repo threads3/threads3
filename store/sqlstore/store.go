@@ -63,6 +63,11 @@ func New(write, read *sql.DB, d Dialect) *DB { return &DB{write: write, read: re
 func (s *DB) Writer() *sql.DB { return s.write }
 func (s *DB) Reader() *sql.DB { return s.read }
 
+// MySQL reports the dialect family: hosts layering SQL-backed facilities
+// on the writer (the session store) need the dialect for spellings that
+// differ (INSERT IGNORE vs INSERT OR IGNORE).
+func (s *DB) MySQL() bool { return s.d.MySQL }
+
 // Close releases both pools.
 func (s *DB) Close() error {
 	err1 := s.read.Close()
