@@ -12,6 +12,7 @@ import (
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/tool"
 )
 
 // WithSessionStore runs the agent's threads on a session log instead of
@@ -186,6 +187,7 @@ func (r *srun) load(ctx context.Context) error {
 	}
 	state, commitAt := kernel.State{}, -1
 	claimed := map[string]bool{}
+	var replayed []Commit
 	start := 0
 	// a snapshot and its commit are one batch: adopting them skips
 	// folding every older commit (they only build channel state, which
@@ -216,6 +218,31 @@ func (r *srun) load(ctx context.Context) error {
 			c, err := recCommit.Decode(e)
 			if err != nil {
 				return err
+			}
+			if r.a.cfg.commitObserver != nil {
+				findCall := func(tcID string) (json.RawMessage, bool) {
+					for j := i - 1; j >= 0; j-- {
+						if path[j].Type != session.Message.Name() {
+							continue
+						}
+						m, err := session.Message.Decode(path[j])
+						if err != nil {
+							continue
+						}
+						for _, ub := range m.Content {
+							if ub.Type == schema.BlockToolUse && ub.ToolCallID == tcID {
+								return ub.Input, true
+							}
+						}
+					}
+					return nil, false
+				}
+				for _, t := range c.Tasks {
+					if cm, rerr := r.reconstructIn(t, findCall); rerr == nil {
+						cm.Replay = true
+						replayed = append(replayed, cm)
+					}
+				}
 			}
 			var ws []kernel.Write
 			if c.Input {
@@ -284,6 +311,9 @@ func (r *srun) load(ctx context.Context) error {
 		state = state.With(Messages.Set(v.Messages))
 	}
 	r.state = state
+	if fn := r.a.cfg.commitObserver; fn != nil && len(replayed) > 0 {
+		r.deliver(ctx, fn, replayed)
+	}
 	var orphans []session.Entry
 	for id := range r.since {
 		if !claimed[id] {
@@ -639,9 +669,7 @@ func (r *srun) runTask(ctx context.Context, t taskSpec) error {
 		return fmt.Errorf("agentkit: session %s schedules unknown node %q", r.h.Header().ID, t.Node)
 	}
 	var captured []Commit
-	if r.a.cfg.commitObserver != nil {
-		ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
-	}
+	ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
 	out, err := kernel.RunTask(ctx, env, fn, st)
 	if err != nil {
 		return err
@@ -666,6 +694,10 @@ func (r *srun) runTask(ctx context.Context, t taskSpec) error {
 		return err
 	}
 	res.Writes, res.Messages = toWire(others), ids
+	for _, cm := range captured {
+		res.Denied = res.Denied || cm.Denied
+		res.Replaced = res.Replaced || cm.Replaced
+	}
 	if err := r.record(ctx, false, append(msgs, recResult.MustNew(res))...); err != nil {
 		return err
 	}
@@ -720,22 +752,104 @@ func (r *srun) commit(ctx context.Context) error {
 	return nil
 }
 
-// deliverCommits hands the step's captured commits to the observer in
-// task order, after their commit record is durable. A failing observer
-// is noted and the run continues: the log already holds the step.
+// deliverCommits hands the step's commits to the observer in task order,
+// after their commit record is durable. Tasks that finished in this
+// invocation deliver their captured commits; a task finished in an
+// earlier one (the step paused in between) is reconstructed from the
+// log. A failing observer is noted and the run continues: the log
+// already holds the step.
 func (r *srun) deliverCommits(ctx context.Context, fn func(context.Context, Commit) error, ran []string) {
 	r.mu.Lock()
 	ordered := make([]Commit, 0, len(ran))
 	for _, t := range ran {
-		ordered = append(ordered, r.commits[t]...)
+		if cms := r.commits[t]; len(cms) > 0 {
+			ordered = append(ordered, cms...)
+			continue
+		}
+		if cm, err := r.reconstructCommit(t); err == nil {
+			ordered = append(ordered, cm)
+		}
 	}
 	r.mu.Unlock()
+	r.deliver(ctx, fn, ordered)
+}
+
+func (r *srun) deliver(ctx context.Context, fn func(context.Context, Commit) error, ordered []Commit) {
 	for _, cm := range ordered {
 		cm.Thread = r.thread
 		if err := fn(ctx, cm); err != nil {
 			EmitNote(ctx, Note{Middleware: "agentkit", Hook: "commit_observer", Note: err.Error()})
 		}
 	}
+}
+
+// reconstructCommit rebuilds the commit of a task whose capture is gone
+// (it finished in an earlier invocation) from the log: messages decode
+// from the task's entries, the writes from its outcome record, the tool
+// call is scanned back out of the conversation state, and denied/replaced
+// come from the outcome record's metadata. A reset history (Replaced) is
+// the one lossy corner: the rewritten list is not in the entries, so
+// Messages holds only what the step appended.
+func (r *srun) reconstructCommit(t string) (Commit, error) {
+	return r.reconstructIn(t, func(tcID string) (json.RawMessage, bool) {
+		var in json.RawMessage
+		for _, m := range Messages.Shared(r.state) {
+			for _, ub := range m.Content {
+				if ub.Type == schema.BlockToolUse && ub.ToolCallID == tcID {
+					in = ub.Input
+				}
+			}
+		}
+		return in, in != nil
+	})
+}
+
+// reconstructIn is reconstructCommit with an explicit call finder:
+// replay scans the log backwards (the conversation state is not built
+// yet), a live commit scans the pre-commit state.
+func (r *srun) reconstructIn(t string, findCall func(tcID string) (json.RawMessage, bool)) (Commit, error) {
+	res, ok := r.results[t]
+	if !ok {
+		return Commit{}, fmt.Errorf("agentkit: session %s: task %s has no outcome", r.h.Header().ID, t)
+	}
+	ws, err := r.writesOf(t)
+	if err != nil {
+		return Commit{}, err
+	}
+	node := res.Node
+	if node != "model" && node != "tools" {
+		node = "hooks"
+	}
+	cm := Commit{Node: node, Writes: ws, Replaced: res.Replaced, Denied: res.Denied,
+		Steered: written[string](ws, steerApplied.Name())}
+	for _, mid := range res.Messages {
+		e, ok := r.since[mid]
+		if !ok {
+			return Commit{}, fmt.Errorf("agentkit: session %s: task %s lost message entry %s", r.h.Header().ID, t, mid)
+		}
+		if e.Type == session.Compaction.Name() {
+			continue // the reset marker; the rewritten history is not re-derivable
+		}
+		m, err := session.Message.Decode(e)
+		if err != nil {
+			return Commit{}, err
+		}
+		cm.Messages = append(cm.Messages, m)
+	}
+	if node != "tools" || len(cm.Messages) == 0 {
+		return cm, nil
+	}
+	for _, b := range cm.Messages[0].Content {
+		if b.Type != schema.BlockToolResult {
+			continue
+		}
+		cm.Result = &tool.Result{Content: b.Content, IsError: b.IsError}
+		cm.Call = &ToolUse{ID: b.ToolCallID, Name: b.ToolName}
+		if in, ok := findCall(b.ToolCallID); ok {
+			cm.Call.Input = in
+		}
+	}
+	return cm, nil
 }
 
 // snapEvery is how often (in commits) a recovery snapshot is written.

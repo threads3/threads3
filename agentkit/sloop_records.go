@@ -40,6 +40,8 @@ type commitRec struct {
 
 // resultRec is a finished task: its non-message writes, its routing, and
 // the Message entries (appended with it) holding its message writes.
+// Denied/Replaced are the commit metadata a later invocation cannot
+// re-derive (the commit observer reconstructs commits from the log).
 type resultRec struct {
 	Task     string      `json:"task"`
 	Node     string      `json:"node"`
@@ -47,6 +49,8 @@ type resultRec struct {
 	Goto     []string    `json:"goto,omitempty"`
 	Sends    []taskSpec  `json:"sends,omitempty"`
 	Messages []string    `json:"messages,omitempty"`
+	Denied   bool        `json:"denied,omitempty"`
+	Replaced bool        `json:"replaced,omitempty"`
 }
 
 // pauseRec is a task stopped at an Interrupt (Key set: InterruptFor).
