@@ -32,6 +32,9 @@ type Commit struct {
 	Result *tool.Result
 	// Denied: a middleware refused the call (DenyTool).
 	Denied bool
+	// Replay: the commit is re-delivered from the log during recovery
+	// (WithCommitObserver), not produced by a step that just ran.
+	Replay bool
 }
 
 // WithCommit projects every model and tool step into the host's own
@@ -55,14 +58,38 @@ func WithAfterCommit(fn func(ctx context.Context, c Commit)) Option {
 	return func(c *config) error { c.after = fn; return nil }
 }
 
-// project registers the step's commit hooks (no-op without them).
+// commitCaptureKey carries the per-task capture buffer of the session
+// loop (sloop): commits the nodes build are collected and delivered to
+// the commit observer once the step's commit record is durable — the
+// kernel's transaction hooks do not exist outside a compiled graph.
+type commitCaptureKey struct{}
+
+// project registers the step's commit hooks (no-op without them). In the
+// session loop the commit is captured for the commit observer instead:
+// the kernel's OnCommit hook would fail the task (ErrNoCommitter).
 func (a *Agent) project(ctx context.Context, cm Commit) {
-	if a.cfg.commit != nil {
+	if buf, ok := ctx.Value(commitCaptureKey{}).(*[]Commit); ok && buf != nil {
+		*buf = append(*buf, cm)
+	} else if a.cfg.commit != nil {
 		a.cfg.commit(ctx, cm)
 	}
 	if fn := a.cfg.after; fn != nil {
 		kernel.AfterCommit(ctx, func() { fn(context.WithoutCancel(ctx), cm) })
 	}
+}
+
+// WithCommitObserver delivers every commit the session loop records,
+// once the step's commit record is durable (unlike WithCommit it never
+// shares a transaction with the step — the log is the truth, the
+// observer drives a derived projection). Commits of one step arrive in
+// task order. A failing fn is noted (middleware_note) and the run
+// continues: the log already holds the step, so host projections should
+// be idempotent and cursor-tracked, closing any gap on the next delivery
+// or from the cursor. In kernel mode the observer never fires (use
+// WithCommit / WithAfterCommit); replayed delivery during recovery
+// (Replay=true) is planned and not yet implemented.
+func WithCommitObserver(fn func(ctx context.Context, c Commit) error) Option {
+	return func(c *config) error { c.commitObserver = fn; return nil }
 }
 
 // WithoutEffectGuard turns off agentkit's exactly-once guard for side

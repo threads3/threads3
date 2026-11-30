@@ -63,6 +63,9 @@ type config struct {
 	steer    SteerQueue
 	commit   func(context.Context, Commit)
 	after    func(context.Context, Commit)
+	// commitObserver receives the session loop's commits after they are
+	// durable (WithCommitObserver)
+	commitObserver func(context.Context, Commit) error
 	// noEffectGuard: the host keeps exactly-once dispatch itself
 	noEffectGuard bool
 	batch         func([]ToolUse) int

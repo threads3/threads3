@@ -68,6 +68,7 @@ field Commit.Denied bool
 field Commit.Messages []schema.Message
 field Commit.Node string
 field Commit.Replaced bool
+field Commit.Replay bool
 field Commit.Result *tool.Result
 field Commit.Steered []string
 field Commit.Thread string
@@ -247,6 +248,7 @@ func VideoFile(string) Part
 func WithAfterCommit(func(context.Context, Commit)) Option
 func WithChannels(...kernel.ChannelDef) Option
 func WithCheckpointer(checkpoint.Saver) Option
+func WithCommitObserver(func(context.Context, Commit) error) Option
 func WithCommit[Tx any](func(context.Context, Tx, Commit) error) Option
 func WithContext(any) InvokeOption
 func WithDebug(io.Writer) Option

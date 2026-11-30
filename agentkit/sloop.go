@@ -152,6 +152,7 @@ type srun struct {
 	journal   map[string]map[string]json.RawMessage
 	open      map[string]json.RawMessage // begun effects without an outcome
 	since     map[string]session.Entry   // message entries since the last commit
+	commits   map[string][]Commit        // commits the step's tasks captured (commit observer)
 }
 
 func (a *Agent) newRun(h session.Handle, cfg kernel.Config) *srun {
@@ -168,6 +169,7 @@ func (r *srun) reset() {
 	r.results, r.full, r.pauses = map[string]resultRec{}, map[string][]kernel.Write{}, map[string][]pauseRec{}
 	r.ordered, r.keyed, r.reconcile = map[string][]json.RawMessage{}, map[string]map[string]json.RawMessage{}, map[string]*kernel.Reconcile{}
 	r.journal, r.open, r.since = map[string]map[string]json.RawMessage{}, map[string]json.RawMessage{}, map[string]session.Entry{}
+	r.commits = map[string][]Commit{}
 }
 
 // load rebuilds the committed state and the pending step from the log;
@@ -636,6 +638,10 @@ func (r *srun) runTask(ctx context.Context, t taskSpec) error {
 	if fn == nil {
 		return fmt.Errorf("agentkit: session %s schedules unknown node %q", r.h.Header().ID, t.Node)
 	}
+	var captured []Commit
+	if r.a.cfg.commitObserver != nil {
+		ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
+	}
 	out, err := kernel.RunTask(ctx, env, fn, st)
 	if err != nil {
 		return err
@@ -665,6 +671,9 @@ func (r *srun) runTask(ctx context.Context, t taskSpec) error {
 	}
 	r.mu.Lock()
 	r.results[t.ID], r.full[t.ID] = res, ws
+	if len(captured) > 0 {
+		r.commits[t.ID] = captured
+	}
 	delete(r.open, t.ID)
 	r.mu.Unlock()
 	for _, fn := range out.AfterCommit {
@@ -703,9 +712,30 @@ func (r *srun) commit(ctx context.Context) error {
 	if err := r.record(ctx, false, batch...); err != nil {
 		return err
 	}
+	if fn := r.a.cfg.commitObserver; fn != nil {
+		r.deliverCommits(ctx, fn, ran)
+	}
 	r.state, r.step, r.commitID, r.pending = state, r.step+1, c.ID, next
 	r.reset()
 	return nil
+}
+
+// deliverCommits hands the step's captured commits to the observer in
+// task order, after their commit record is durable. A failing observer
+// is noted and the run continues: the log already holds the step.
+func (r *srun) deliverCommits(ctx context.Context, fn func(context.Context, Commit) error, ran []string) {
+	r.mu.Lock()
+	ordered := make([]Commit, 0, len(ran))
+	for _, t := range ran {
+		ordered = append(ordered, r.commits[t]...)
+	}
+	r.mu.Unlock()
+	for _, cm := range ordered {
+		cm.Thread = r.thread
+		if err := fn(ctx, cm); err != nil {
+			EmitNote(ctx, Note{Middleware: "agentkit", Hook: "commit_observer", Note: err.Error()})
+		}
+	}
 }
 
 // snapEvery is how often (in commits) a recovery snapshot is written.
