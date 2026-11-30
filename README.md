@@ -316,6 +316,7 @@ Runnable core library examples live in [`cookbook/`](cookbook) (`01-deep-agent` 
 | `kernel`, `kernel/checkpoint/...` | Beta: API settling, semantics covered by contract tests |
 | `agentkit`, `deep` | Beta: may gain options; breaking changes are noted in release notes |
 | `kernel/inspect`, `agentkit/evals`, `agentkit/multi`, `mcp/mcpserver`, `rag`, `integrations/embedding/...`, `deep/interpreter` | New: API may still change |
+| `session`, `session/sessiontest` | Experimental: append-only session log (`WithSessionLog` records into it, `WithSessionStore` runs threads on it); format versioned, API may change |
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
 | `store`, `integrations/store/...` | Shared persistence contract and SQLite/PostgreSQL/MySQL adapters |
 

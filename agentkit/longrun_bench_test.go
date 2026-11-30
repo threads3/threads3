@@ -9,16 +9,25 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
 // BenchmarkLongThread: one Invoke of n tool-call turns on the in-memory
 // saver (SQLite benchmarks live in kernel/checkpoint/sqlite).
 func BenchmarkLongThread(b *testing.B) {
-	benchLongThread(b, "memory", []int{50, 200, 800})
+	benchLongThread(b, "memory", []int{50, 200, 800}, nil)
 }
 
-func benchLongThread(b *testing.B, saver string, sizes []int) {
+// BenchmarkLongThreadSessionLog: the same with every request and reply
+// recorded into an in-memory session log (WithSessionLog).
+func BenchmarkLongThreadSessionLog(b *testing.B) {
+	benchLongThread(b, "memory+sessionlog", []int{50, 200, 800}, func() []agentkit.Option {
+		return []agentkit.Option{agentkit.WithSessionLog(agentkit.NewSessionLog(session.NewMemory()))}
+	})
+}
+
+func benchLongThread(b *testing.B, saver string, sizes []int, extra func() []agentkit.Option) {
 	echo := tool.Func(tool.Spec{Name: "echo", Version: "1", Effect: tool.EffectReadOnly, Description: "echo"},
 		func(_ context.Context, c tool.Call) (tool.Result, error) {
 			return tool.TextResult("ok "+string(c.Input), false), nil
@@ -35,6 +44,9 @@ func benchLongThread(b *testing.B, saver string, sizes []int) {
 				}
 				steps = append(steps, text("done"))
 				opts := []agentkit.Option{agentkit.WithTools(echo), agentkit.WithMaxSteps(4*n + 20)}
+				if extra != nil {
+					opts = append(opts, extra()...)
+				}
 				a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), opts...)
 				if err != nil {
 					b.Fatal(err)

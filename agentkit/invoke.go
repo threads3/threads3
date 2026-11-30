@@ -111,7 +111,13 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input, opts ...Inv
 	if thread == "" {
 		thread = id.New("thread")
 	}
-	res, err := a.r.Invoke(ctx, threadConfig(thread, opts), in)
+	var res *kernel.Result
+	var err error
+	if a.cfg.sessions != nil {
+		res, err = a.sessionRun(ctx, threadConfig(thread, opts), in, nil)
+	} else {
+		res, err = a.r.Invoke(ctx, threadConfig(thread, opts), in)
+	}
 	if err == nil {
 		a.prune(ctx, thread)
 	}
@@ -121,7 +127,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input, opts ...Inv
 // prune applies WithHistoryLimit (best effort: a failed prune only keeps
 // more history).
 func (a *Agent) prune(ctx context.Context, thread string) {
-	if a.cfg.history <= 0 {
+	if a.cfg.history <= 0 || a.cfg.sessions != nil {
 		return
 	}
 	if _, ok := a.cfg.saver.(checkpoint.Pruner); ok {
@@ -244,7 +250,11 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input, opts ...Inv
 		thread = id.New("thread") // a new thread, like Invoke
 	}
 	return func(yield func(Event, error) bool) {
-		for ev, err := range a.r.Events(ctx, threadConfig(thread, opts), in) {
+		events := a.r.Events
+		if a.cfg.sessions != nil {
+			events = a.sessionEvents
+		}
+		for ev, err := range events(ctx, threadConfig(thread, opts), in) {
 			if err != nil {
 				yield(Event{}, err)
 				return
@@ -384,11 +394,15 @@ func (a *Agent) Batch(ctx context.Context, inputs []Input, concurrency int, opts
 
 // State returns the thread's latest snapshot.
 func (a *Agent) State(ctx context.Context, thread string) (*kernel.Snapshot, error) {
+	if a.cfg.sessions != nil {
+		return a.sessionState(ctx, thread)
+	}
 	return a.r.GetState(ctx, kernel.Thread(thread))
 }
 
 // Graph exposes the compiled kernel graph (history, time travel,
-// UpdateState).
+// UpdateState). With WithSessionStore it describes the topology only:
+// the threads live in the session store.
 func (a *Agent) Graph() *kernel.Runnable { return a.r }
 
 // Mermaid renders the agent's kernel graph (the middleware hook nodes

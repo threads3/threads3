@@ -1,0 +1,835 @@
+package agentkit
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"sync"
+	"time"
+
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/session"
+)
+
+// WithSessionStore runs the agent's threads on a session log instead of
+// kernel checkpoints: one session per thread (SessionID) holds the
+// conversation as Message entries — the single copy, so session.Load
+// shows the thread as the model sees it — and the scheduler's steps and
+// task outcomes as agentkit.* entries. The agent's graph, middleware and
+// tools are unchanged: every hook, the model call and each tool call run
+// as tasks with kernel semantics (kernel.RunTask: Interrupt and
+// InterruptFor pauses, Journal, BeginEffect and Reconcile, Emit), a
+// finished task is never run again, and a thread resumes from the log
+// alone after a crash.
+//
+// The session's write handle is the thread's lock: a second writer —
+// another process on a NewJSONL store too — waits (MultitaskEnqueue) or
+// fails with kernel.ErrThreadBusy (MultitaskReject). Durability: sync
+// (default) flushes every outcome; async and exit flush when the
+// invocation ends; an effect mark (BeginEffect) is always flushed first.
+//
+// Not with WithCheckpointer or WithCommit (no host transaction to commit
+// in; build projections from the session instead). Graph() then
+// describes the topology only: history and time travel are the
+// session's.
+func WithSessionStore(st session.Store) Option {
+	return func(c *config) error {
+		if st == nil {
+			return errors.New("agentkit: WithSessionStore(nil)")
+		}
+		c.sessions = st
+		return nil
+	}
+}
+
+// SessionID is the session a thread is stored in (WithSessionStore,
+// WithSessionLog): the thread id when it is a valid session id, else
+// "t-" and a hash of it.
+func SessionID(thread string) string { return (&SessionLog{}).SessionID(thread) }
+
+// topology is the agent's graph as the session loop schedules it.
+type topology struct {
+	nodes    map[string]kernel.Node
+	edges    map[string][]string
+	start    string
+	sendFrom string
+	route    func(kernel.State) []kernel.Send
+}
+
+func newTopology() *topology {
+	return &topology{nodes: map[string]kernel.Node{}, edges: map[string][]string{}}
+}
+
+// threadLocks serializes a thread's invocations within the process.
+type threadLocks struct {
+	mu sync.Mutex
+	m  map[string]chan struct{}
+}
+
+func (l *threadLocks) lock(ctx context.Context, thread string, reject bool) (func(), error) {
+	l.mu.Lock()
+	if l.m == nil {
+		l.m = map[string]chan struct{}{}
+	}
+	ch, ok := l.m[thread]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		l.m[thread] = ch
+	}
+	l.mu.Unlock()
+	if reject {
+		select {
+		case ch <- struct{}{}:
+		default:
+			return nil, kernel.ErrThreadBusy
+		}
+	} else {
+		select {
+		case ch <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return func() { <-ch }, nil
+}
+
+func (a *Agent) openSession(ctx context.Context, thread string, reject bool) (session.Handle, error) {
+	id := SessionID(thread)
+	wait := 20 * time.Millisecond
+	for {
+		h, err := a.cfg.sessions.Open(ctx, id, session.ReadWrite)
+		if errors.Is(err, session.ErrNotFound) {
+			h, err = a.cfg.sessions.Create(ctx, session.Header{ID: id, Meta: map[string]string{"thread": thread, "agent": a.cfg.name}})
+			if errors.Is(err, session.ErrExists) {
+				continue // created meanwhile
+			}
+		}
+		if !errors.Is(err, session.ErrAlreadyOwned) {
+			return h, err
+		}
+		if reject {
+			return nil, kernel.ErrThreadBusy
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, time.Second)
+	}
+}
+
+// srun is one invocation (or one read) of a thread on its session.
+type srun struct {
+	a      *Agent
+	h      session.Handle
+	thread string
+	kcfg   kernel.Config
+	sync   bool
+	steps  int // steps run by this invocation
+
+	emitMu sync.Mutex
+	emit   func(kernel.Event) error
+	cancel context.CancelCauseFunc
+
+	state    kernel.State // committed
+	step     int
+	commitID string
+	turn     string
+	pending  []taskSpec
+
+	mu        sync.Mutex // the task maps, while tasks run in parallel
+	results   map[string]resultRec
+	full      map[string][]kernel.Write // results' writes, message writes included
+	pauses    map[string][]pauseRec
+	ordered   map[string][]json.RawMessage
+	keyed     map[string]map[string]json.RawMessage
+	reconcile map[string]*kernel.Reconcile
+	journal   map[string]map[string]json.RawMessage
+	open      map[string]json.RawMessage // begun effects without an outcome
+	since     map[string]session.Entry   // message entries since the last commit
+}
+
+func (a *Agent) newRun(h session.Handle, cfg kernel.Config) *srun {
+	d := cfg.Durability
+	if d == "" {
+		d = a.cfg.durable
+	}
+	r := &srun{a: a, h: h, thread: cfg.ThreadID, kcfg: cfg, sync: d == "" || d == kernel.DurabilitySync}
+	r.reset()
+	return r
+}
+
+func (r *srun) reset() {
+	r.results, r.full, r.pauses = map[string]resultRec{}, map[string][]kernel.Write{}, map[string][]pauseRec{}
+	r.ordered, r.keyed, r.reconcile = map[string][]json.RawMessage{}, map[string]map[string]json.RawMessage{}, map[string]*kernel.Reconcile{}
+	r.journal, r.open, r.since = map[string]map[string]json.RawMessage{}, map[string]json.RawMessage{}, map[string]session.Entry{}
+}
+
+// load rebuilds the committed state and the pending step from the log;
+// a writer then hides message entries no task outcome claims (a torn
+// append).
+func (r *srun) load(ctx context.Context) error {
+	es, err := session.All(ctx, r.h)
+	if err != nil {
+		return err
+	}
+	path, err := session.Path(es, r.h.Leaf())
+	if err != nil {
+		return err
+	}
+	state, commitAt := kernel.State{}, -1
+	claimed := map[string]bool{}
+	for i, e := range path {
+		switch e.Type {
+		case session.TurnStart.Name():
+			r.turn = e.ID
+		case session.TurnEnd.Name():
+			r.turn = ""
+		case session.Message.Name(), session.Compaction.Name():
+			r.since[e.ID] = e
+		case recCommit.Name():
+			c, err := recCommit.Decode(e)
+			if err != nil {
+				return err
+			}
+			var ws []kernel.Write
+			if c.Input {
+				ws = fromWire(c.Writes)
+			}
+			for _, t := range c.Tasks {
+				ws = append(ws, fromWire(r.results[t].Writes)...)
+			}
+			if state, err = state.Apply(r.a.channels, ws...); err != nil {
+				return err
+			}
+			r.step, r.commitID, r.pending, commitAt = c.Step, e.ID, c.Next, i
+			r.reset()
+		case recResult.Name():
+			res, err := recResult.Decode(e)
+			if err != nil {
+				return err
+			}
+			r.results[res.Task] = res
+			delete(r.open, res.Task)
+			for _, m := range res.Messages {
+				claimed[m] = true
+			}
+		case recPause.Name():
+			p, err := recPause.Decode(e)
+			if err != nil {
+				return err
+			}
+			r.pauses[p.Task] = append(r.pauses[p.Task], p)
+		case recResume.Name():
+			rs, err := recResume.Decode(e)
+			if err != nil {
+				return err
+			}
+			r.answer(rs)
+		case recJournal.Name():
+			j, err := recJournal.Decode(e)
+			if err != nil {
+				return err
+			}
+			r.journaled(j.Task, j.Key, j.Value)
+		case recEffect.Name():
+			ef, err := recEffect.Decode(e)
+			if err != nil {
+				return err
+			}
+			if ef.Abandoned {
+				delete(r.open, ef.Task)
+			} else {
+				r.open[ef.Task] = ef.Info
+			}
+		case recReconcile.Name():
+			rc, err := recReconcile.Decode(e)
+			if err != nil {
+				return err
+			}
+			r.reconcile[rc.Task] = &rc.Reconcile
+			delete(r.open, rc.Task)
+		}
+	}
+	if commitAt >= 0 {
+		v, err := session.BuildView(path[:commitAt+1])
+		if err != nil {
+			return err
+		}
+		state = state.With(Messages.Set(v.Messages))
+	}
+	r.state = state
+	var orphans []session.Entry
+	for id := range r.since {
+		if !claimed[id] {
+			orphans = append(orphans, session.ContextEdit.MustNew(session.ContextEditData{Target: id, Omit: true}))
+		}
+	}
+	if len(orphans) > 0 && r.h.Access() == session.ReadWrite {
+		return r.record(ctx, true, orphans...)
+	}
+	return nil
+}
+
+func (r *srun) answer(rs resumeRec) {
+	if rs.Key != "" {
+		if r.keyed[rs.Task] == nil {
+			r.keyed[rs.Task] = map[string]json.RawMessage{}
+		}
+		r.keyed[rs.Task][rs.Key] = rs.Value
+		return
+	}
+	r.ordered[rs.Task] = append(r.ordered[rs.Task], rs.Value)
+}
+
+func (r *srun) journaled(task, key string, v json.RawMessage) {
+	if r.journal[task] == nil {
+		r.journal[task] = map[string]json.RawMessage{}
+	}
+	r.journal[task][key] = v
+}
+
+// record appends es (and flushes in sync mode, or when always).
+func (r *srun) record(ctx context.Context, always bool, es ...session.Entry) error {
+	ctx = context.WithoutCancel(ctx)
+	if _, err := r.h.Append(ctx, es...); err != nil {
+		return err
+	}
+	if r.sync || always {
+		return r.h.Flush(ctx)
+	}
+	return nil
+}
+
+func (r *srun) send(ev kernel.Event) {
+	if r.emit == nil {
+		return
+	}
+	r.emitMu.Lock()
+	defer r.emitMu.Unlock()
+	if err := r.emit(ev); err != nil && r.cancel != nil {
+		r.cancel(err)
+	}
+}
+
+// pause is a pending interrupt with what answering it records.
+type pause struct {
+	kernel.PendingInterrupt
+	key string
+}
+
+// pending lists the pauses of the pending step that wait for an answer.
+func (r *srun) pendingPauses() []pause {
+	var out []pause
+	for _, t := range r.pending {
+		if _, done := r.results[t.ID]; done {
+			continue
+		}
+		if info, ok := r.open[t.ID]; ok {
+			val, _ := json.Marshal(map[string]any{"outcome_unknown": true, "effect": info})
+			out = append(out, pause{PendingInterrupt: kernel.PendingInterrupt{ID: t.ID + "#unknown", Node: t.Node, TaskID: t.ID, Value: val, Unknown: true}})
+			continue
+		}
+		ps := r.pauses[t.ID]
+		if len(ps) == 0 {
+			continue
+		}
+		p := ps[len(ps)-1]
+		if p.Key != "" {
+			if _, ok := r.keyed[t.ID][p.Key]; !ok {
+				out = append(out, pause{PendingInterrupt: kernel.PendingInterrupt{ID: t.ID + "#" + p.Key, Node: t.Node, TaskID: t.ID, Value: p.Value}, key: p.Key})
+			}
+			continue
+		}
+		if len(r.ordered[t.ID]) <= p.Index {
+			out = append(out, pause{PendingInterrupt: kernel.PendingInterrupt{ID: fmt.Sprintf("%s#%d", t.ID, p.Index), Node: t.Node, TaskID: t.ID, Value: p.Value}})
+		}
+	}
+	return out
+}
+
+func interrupts(ps []pause) []kernel.PendingInterrupt {
+	out := make([]kernel.PendingInterrupt, len(ps))
+	for i, p := range ps {
+		out[i] = p.PendingInterrupt
+	}
+	return out
+}
+
+// messageEntries turns writes into Message entries for their messages (a
+// RemoveAll becomes an empty Compaction) and the other writes.
+func messageEntries(ws []kernel.Write) (es []session.Entry, ids []string, others []kernel.Write, err error) {
+	for _, w := range ws {
+		if w.Channel != Messages.Name() {
+			others = append(others, w)
+			continue
+		}
+		var msgs []schema.Message
+		if err := json.Unmarshal(w.Value, &msgs); err != nil {
+			return nil, nil, nil, fmt.Errorf("agentkit: messages write: %w", err)
+		}
+		for _, m := range msgs {
+			var e session.Entry
+			if m.ID == RemoveAll {
+				e, err = session.Compaction.New(session.CompactionData{})
+			} else {
+				e, err = session.Message.New(m)
+			}
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			e.ID = entryID()
+			es, ids = append(es, e), append(ids, e.ID)
+		}
+	}
+	return es, ids, others, nil
+}
+
+// writesOf is a finished task's full writes (its messages read back from
+// their entries for an outcome recorded by an earlier invocation).
+func (r *srun) writesOf(t string) ([]kernel.Write, error) {
+	if ws, ok := r.full[t]; ok {
+		return ws, nil
+	}
+	res := r.results[t]
+	ws := fromWire(res.Writes)
+	if len(res.Messages) == 0 {
+		return ws, nil
+	}
+	var msgs []schema.Message
+	for _, id := range res.Messages {
+		e, ok := r.since[id]
+		if !ok {
+			return nil, fmt.Errorf("agentkit: session %s: task %s lost message entry %s", r.h.Header().ID, t, id)
+		}
+		if e.Type == session.Compaction.Name() {
+			msgs = append(msgs, schema.Message{ID: RemoveAll})
+			continue
+		}
+		m, err := session.Message.Decode(e)
+		if err != nil {
+			return nil, err
+		}
+		msgs = append(msgs, m)
+	}
+	return append([]kernel.Write{Messages.Set(msgs)}, ws...), nil
+}
+
+// newInput starts a new turn with writes; pending tasks are dropped and
+// their recorded messages leave the conversation.
+func (r *srun) newInput(ctx context.Context, writes []kernel.Write) error {
+	var es []session.Entry
+	if r.turn != "" {
+		for _, t := range r.pending {
+			for _, m := range r.results[t.ID].Messages {
+				es = append(es, session.ContextEdit.MustNew(session.ContextEditData{Target: m, Omit: true}))
+			}
+		}
+		es = append(es, session.TurnEnd.MustNew(session.TurnEndData{Start: r.turn, Reason: session.EndCancelled}))
+	}
+	turn := session.TurnStart.MustNew(session.TurnStartData{})
+	turn.ID = entryID()
+	msgs, _, others, err := messageEntries(writes)
+	if err != nil {
+		return err
+	}
+	state, err := r.state.Apply(r.a.channels, writes...)
+	if err != nil {
+		return err
+	}
+	step := 0
+	if r.commitID != "" {
+		step = r.step + 1
+	}
+	next := []taskSpec{{ID: fmt.Sprintf("%d:%s:0", step, r.a.topo.start), Node: r.a.topo.start}}
+	c := recCommit.MustNew(commitRec{Step: step, Input: true, Writes: toWire(others), Next: next})
+	c.ID = entryID()
+	es = append(append(append(es, turn), msgs...), c)
+	if err := r.record(ctx, false, es...); err != nil {
+		return err
+	}
+	r.state, r.step, r.commitID, r.pending, r.turn = state, step, c.ID, next, turn.ID
+	r.reset()
+	return nil
+}
+
+// resume records the answers of in to the pending pauses.
+func (r *srun) resume(ctx context.Context, in *kernel.Input) error {
+	pending := r.pendingPauses()
+	if len(pending) == 0 {
+		return fmt.Errorf("thread %q: %w", r.thread, kernel.ErrNoInterrupt)
+	}
+	one, single := in.Resumed()
+	each := in.ResumedEach()
+	if single && len(pending) > 1 {
+		return fmt.Errorf("kernel: %d interrupts pending; use ResumeEach", len(pending))
+	}
+	var es []session.Entry
+	for _, p := range pending {
+		val := one
+		if !single {
+			v, ok := each[p.ID]
+			if !ok {
+				continue
+			}
+			val = v
+		}
+		if p.Unknown {
+			var rc kernel.Reconcile
+			if err := json.Unmarshal(val, &rc); err != nil {
+				return fmt.Errorf("kernel: %s needs a Reconcile verdict: %w", p.ID, err)
+			}
+			es = append(es, recReconcile.MustNew(reconcileRec{Task: p.TaskID, Reconcile: rc}))
+			r.reconcile[p.TaskID] = &rc
+			delete(r.open, p.TaskID)
+			continue
+		}
+		rs := resumeRec{Task: p.TaskID, Key: p.key, Value: val}
+		es = append(es, recResume.MustNew(rs))
+		r.answer(rs)
+	}
+	if len(es) == 0 {
+		return nil
+	}
+	return r.record(ctx, false, es...)
+}
+
+// runnable lists the pending tasks to run now: not finished, not
+// waiting for an answer, not of unknown outcome.
+func (r *srun) runnable() []taskSpec {
+	waiting := map[string]bool{}
+	for _, p := range r.pendingPauses() {
+		waiting[p.TaskID] = true
+	}
+	var out []taskSpec
+	for _, t := range r.pending {
+		if _, done := r.results[t.ID]; !done && !waiting[t.ID] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// loop runs steps until the thread ends, pauses or fails.
+func (r *srun) loop(ctx context.Context) (*kernel.Result, error) {
+	limit := r.a.cfg.limit
+	for {
+		if len(r.pending) == 0 {
+			if r.turn != "" {
+				if err := r.record(ctx, false, session.TurnEnd.MustNew(session.TurnEndData{Start: r.turn, Reason: session.EndDone})); err != nil {
+					return nil, err
+				}
+				r.turn = ""
+			}
+			return r.result(nil), r.h.Flush(context.WithoutCancel(ctx))
+		}
+		if r.steps >= limit {
+			return r.result(nil), errors.Join(kernel.ErrRecursionLimit, r.h.Flush(context.WithoutCancel(ctx)))
+		}
+		if err := r.runTasks(ctx, r.runnable()); err != nil {
+			return nil, errors.Join(err, r.h.Flush(context.WithoutCancel(ctx)))
+		}
+		if ps := r.pendingPauses(); len(ps) > 0 {
+			r.send(kernel.Event{Kind: kernel.EventInterrupt, Step: r.step, Interrupts: interrupts(ps)})
+			return r.result(ps), r.h.Flush(context.WithoutCancel(ctx))
+		}
+		if err := r.commit(ctx); err != nil {
+			return nil, err
+		}
+		r.steps++
+	}
+}
+
+func (r *srun) result(ps []pause) *kernel.Result {
+	return &kernel.Result{State: r.state, CheckpointID: r.commitID, Step: r.step, Interrupts: interrupts(ps)}
+}
+
+// runTasks runs ts in parallel (WithMaxParallelTools); the first failure
+// cancels the others.
+func (r *srun) runTasks(ctx context.Context, ts []taskSpec) error {
+	if len(ts) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if len(ts) == 1 {
+		return r.runTask(ctx, ts[0])
+	}
+	var sem chan struct{}
+	if n := r.a.cfg.parallel; n > 0 {
+		sem = make(chan struct{}, n)
+	}
+	var wg sync.WaitGroup
+	var once sync.Once
+	var first error
+	for _, t := range ts {
+		wg.Go(func() {
+			if sem != nil {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err := r.runTask(ctx, t); err != nil {
+				once.Do(func() { first = err; cancel(err) })
+			}
+		})
+	}
+	wg.Wait()
+	if first == nil && context.Cause(ctx) != nil {
+		return context.Cause(ctx)
+	}
+	return first
+}
+
+func (r *srun) runTask(ctx context.Context, t taskSpec) error {
+	st := r.state
+	if len(t.Writes) > 0 {
+		st = st.With(fromWire(t.Writes)...)
+	}
+	r.mu.Lock()
+	env := kernel.TaskEnv{
+		Info: kernel.TaskInfo{ThreadID: r.thread, CheckpointID: r.commitID, TaskID: t.ID, Node: t.Node, Step: r.step, Attempt: 1,
+			StepsLeft: r.a.cfg.limit - r.steps},
+		Resumes: r.ordered[t.ID], Keyed: r.keyed[t.ID], Reconcile: r.reconcile[t.ID], Journal: r.journal[t.ID],
+		Context: r.kcfg.Context, Store: r.a.cfg.store,
+		Emit: r.send,
+		Begin: func(info json.RawMessage) error {
+			return r.record(ctx, true, recEffect.MustNew(effectRec{Task: t.ID, Info: info}))
+		},
+		Abandon: func() error { return r.record(ctx, false, recEffect.MustNew(effectRec{Task: t.ID, Abandoned: true})) },
+		Record: func(key string, v json.RawMessage) error {
+			r.mu.Lock()
+			r.journaled(t.ID, key, v)
+			r.mu.Unlock()
+			return r.record(ctx, false, recJournal.MustNew(journalRec{Task: t.ID, Key: key, Value: v}))
+		},
+	}
+	delete(r.reconcile, t.ID) // a verdict applies to one attempt
+	r.mu.Unlock()
+	fn := r.a.topo.nodes[t.Node]
+	if fn == nil {
+		return fmt.Errorf("agentkit: session %s schedules unknown node %q", r.h.Header().ID, t.Node)
+	}
+	out, err := kernel.RunTask(ctx, env, fn, st)
+	if err != nil {
+		return err
+	}
+	if ir := out.Interrupt; ir != nil {
+		p := pauseRec{Task: t.ID, Node: t.Node, Index: ir.Index, Key: ir.Key, Value: ir.Value}
+		r.mu.Lock()
+		r.pauses[t.ID] = append(r.pauses[t.ID], p)
+		r.mu.Unlock()
+		return r.record(ctx, false, recPause.MustNew(p))
+	}
+	var ws []kernel.Write
+	res := resultRec{Task: t.ID, Node: t.Node}
+	if c := out.Command; c != nil {
+		ws, res.Goto = c.Update, c.Goto
+		for _, s := range c.Send {
+			res.Sends = append(res.Sends, taskSpec{Node: s.Node, Writes: toWire(s.Update)})
+		}
+	}
+	msgs, ids, others, err := messageEntries(ws)
+	if err != nil {
+		return err
+	}
+	res.Writes, res.Messages = toWire(others), ids
+	if err := r.record(ctx, false, append(msgs, recResult.MustNew(res))...); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.results[t.ID], r.full[t.ID] = res, ws
+	delete(r.open, t.ID)
+	r.mu.Unlock()
+	for _, fn := range out.AfterCommit {
+		fn()
+	}
+	r.send(kernel.Event{Kind: kernel.EventUpdates, Step: r.step, Node: t.Node, TaskID: t.ID, Writes: ws})
+	return nil
+}
+
+// commit applies the finished step's writes (in task order) and records
+// the next step.
+func (r *srun) commit(ctx context.Context) error {
+	var ws []kernel.Write
+	ran := make([]string, 0, len(r.pending))
+	for _, t := range r.pending {
+		tw, err := r.writesOf(t.ID)
+		if err != nil {
+			return err
+		}
+		ws = append(ws, tw...)
+		ran = append(ran, t.ID)
+	}
+	state, err := r.state.Apply(r.a.channels, ws...)
+	if err != nil {
+		return err
+	}
+	next := r.schedule(r.step+1, state)
+	c := recCommit.MustNew(commitRec{Step: r.step + 1, Tasks: ran, Next: next})
+	c.ID = entryID()
+	if err := r.record(ctx, false, c); err != nil {
+		return err
+	}
+	r.state, r.step, r.commitID, r.pending = state, r.step+1, c.ID, next
+	r.reset()
+	return nil
+}
+
+// schedule computes the next step's tasks (the kernel's rules): a task's
+// Goto / Send replaces its edges, the routing node's successors come from
+// the route on the new state, plain triggers are deduplicated, sends not.
+func (r *srun) schedule(step int, state kernel.State) []taskSpec {
+	var out []taskSpec
+	seen := map[string]bool{}
+	add := func(node string, ws []wireWrite, send bool) {
+		if node == "" || node == kernel.END {
+			return
+		}
+		if !send {
+			if seen[node] {
+				return
+			}
+			seen[node] = true
+		}
+		out = append(out, taskSpec{ID: fmt.Sprintf("%d:%s:%d", step, node, len(out)), Node: node, Writes: ws})
+	}
+	topo := r.a.topo
+	for _, t := range r.pending {
+		res := r.results[t.ID]
+		switch {
+		case len(res.Goto) > 0 || len(res.Sends) > 0:
+			for _, g := range res.Goto {
+				add(g, nil, false)
+			}
+			for _, s := range res.Sends {
+				add(s.Node, s.Writes, true)
+			}
+		case t.Node == topo.sendFrom:
+			for _, s := range topo.route(state) {
+				add(s.Node, toWire(s.Update), true)
+			}
+		default:
+			for _, to := range topo.edges[t.Node] {
+				add(to, nil, false)
+			}
+		}
+	}
+	return out
+}
+
+// sessionRun is one invocation on the thread's session.
+func (a *Agent) sessionRun(ctx context.Context, cfg kernel.Config, in *kernel.Input, emit func(kernel.Event) error) (*kernel.Result, error) {
+	if err := in.Err(); err != nil {
+		return nil, err
+	}
+	if cfg.CheckpointID != "" {
+		return nil, errors.New("agentkit: sessions have no checkpoints (the log is the history); CheckpointID does not apply")
+	}
+	reject := a.cfg.multitask == kernel.MultitaskReject
+	unlock, err := a.slocks.lock(ctx, cfg.ThreadID, reject)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	h, err := a.openSession(ctx, cfg.ThreadID, reject)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	r := a.newRun(h, cfg)
+	r.emit, r.cancel = emit, cancel
+	if err := r.load(ctx); err != nil {
+		return nil, err
+	}
+	_, resumed := in.Resumed()
+	switch {
+	case in.IsContinue():
+		if r.commitID == "" {
+			return nil, fmt.Errorf("thread %q: %w", cfg.ThreadID, kernel.ErrNoThread)
+		}
+	case !resumed && in.ResumedEach() == nil:
+		if err := r.newInput(ctx, in.Writes()); err != nil {
+			return nil, err
+		}
+	default:
+		if r.commitID == "" {
+			return nil, fmt.Errorf("thread %q: %w", cfg.ThreadID, kernel.ErrNoThread)
+		}
+		if err := r.resume(ctx, in); err != nil {
+			return nil, err
+		}
+	}
+	res, err := r.loop(ctx)
+	if err == nil && context.Cause(ctx) != nil && ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
+	return res, err
+}
+
+// sessionEvents streams sessionRun (the run in its own goroutine, a
+// buffered pipeline with backpressure; breaking out cancels it).
+func (a *Agent) sessionEvents(ctx context.Context, cfg kernel.Config, in *kernel.Input) iter.Seq2[kernel.Event, error] {
+	return func(yield func(kernel.Event, error) bool) {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		ch := make(chan kernel.Event, 64)
+		var err error
+		go func() {
+			defer close(ch)
+			_, err = a.sessionRun(ctx, cfg, in, func(ev kernel.Event) error {
+				select {
+				case ch <- ev:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			})
+		}()
+		for ev := range ch {
+			if !yield(ev, nil) {
+				cancel()
+				for range ch {
+				}
+				return
+			}
+		}
+		if err != nil {
+			yield(kernel.Event{}, err)
+		}
+	}
+}
+
+// sessionState is the thread's snapshot read from its session.
+func (a *Agent) sessionState(ctx context.Context, thread string) (*kernel.Snapshot, error) {
+	h, err := a.cfg.sessions.Open(ctx, SessionID(thread), session.ReadOnly)
+	if errors.Is(err, session.ErrNotFound) {
+		return nil, kernel.ErrNoThread
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	r := a.newRun(h, kernel.Thread(thread))
+	if err := r.load(ctx); err != nil {
+		return nil, err
+	}
+	if r.commitID == "" {
+		return nil, kernel.ErrNoThread
+	}
+	snap := &kernel.Snapshot{ThreadID: thread, CheckpointID: r.commitID, Step: r.step, Source: "session", State: r.state,
+		Interrupts: interrupts(r.pendingPauses())}
+	for _, t := range r.pending {
+		snap.Next = append(snap.Next, t.Node)
+	}
+	return snap, nil
+}

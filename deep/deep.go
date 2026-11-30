@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -54,6 +55,7 @@ import (
 	"github.com/threads3/threads3/mcp/mcptool"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
@@ -81,8 +83,9 @@ func (a *Agent) Close() error {
 type Option func(*config) error
 
 type config struct {
-	modelLog    agentkit.ModelLog // also given to sub-agents
-	profiles    *Profiles         // nil = the process-wide registry
+	modelLog    agentkit.ModelLog    // also given to sub-agents
+	sessionLog  *agentkit.SessionLog // also given to sub-agents
+	profiles    *Profiles            // nil = the process-wide registry
 	name        string
 	system      string
 	tools       []tool.Tool
@@ -111,6 +114,7 @@ type config struct {
 	fsCfg       *FilesystemConfig
 	interruptOn map[string]agentkit.InterruptConfig
 	saver       checkpoint.Saver
+	sessions    session.Store
 	stateDir    string
 	stateDirSet bool
 	inMemory    bool
@@ -294,6 +298,16 @@ func WithStore(st store.Store, scope string) Option {
 	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
 }
 
+// WithSessionStore runs the agent's threads — and its sub-agents' — on a
+// session log instead of kernel checkpoints (agentkit.WithSessionStore):
+// one session per thread holds the conversation as Message entries and
+// the scheduler's records, so a thread resumes from the log alone and
+// session.Load shows it as the model sees it. Exclusive with
+// WithCheckpointer / WithStore / InMemory / WithStateDir.
+func WithSessionStore(st session.Store) Option {
+	return func(c *config) error { c.sessions = st; return nil }
+}
+
 // WithKVStore gives the agent and its sub-agents a long-term store shared
 // across threads (LangChain's store=): agentkit Runtime.Store, used by
 // StoreBackend and memory.
@@ -314,6 +328,19 @@ func WithMultitask(s kernel.MultitaskStrategy) Option {
 // the kernel inspector's Model I/O tab (agentkit.WithModelLog).
 func WithModelLog(l agentkit.ModelLog) Option {
 	return func(c *config) error { c.modelLog = l; c.extra = append(c.extra, agentkit.WithModelLog(l)); return nil }
+}
+
+// WithSessionLog records what the model sees — prompt, tools, model and
+// messages of every request, and every reply — into l's session store,
+// for the agent and its sub-agents (one session per thread; sub-agent
+// threads are below the parent's, so their session ids are hashed:
+// agentkit.SessionLog.SessionID). The caller closes l.
+func WithSessionLog(l *agentkit.SessionLog) Option {
+	return func(c *config) error {
+		c.sessionLog = l
+		c.extra = append(c.extra, agentkit.WithSessionLog(l))
+		return nil
+	}
 }
 
 // WithDurability sets when the agent's steps reach the checkpointer
@@ -408,8 +435,9 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	}
 	out := &Agent{closer: h.closer}
 	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
-		agentkit.WithMiddleware(h.Middleware...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv),
-		agentkit.WithHistoryLimit(DefaultHistoryLimit)}, cfg.extra...)
+		agentkit.WithMiddleware(h.Middleware...), agentkit.WithStore(cfg.kv),
+		agentkit.WithHistoryLimit(DefaultHistoryLimit)}, threadsOption(cfg, saver)...)
+	aopts = append(aopts, cfg.extra...)
 	a, err := agentkit.New(m, aopts...)
 	if err != nil {
 		out.Close()
@@ -443,6 +471,15 @@ func (c closeAll) Close() error {
 	return errors.Join(errs...)
 }
 
+// threadsOption is the agentkit thread storage of the agent and its
+// sub-agents: the session log when configured, else the checkpointer.
+func threadsOption(cfg config, saver checkpoint.Saver) []agentkit.Option {
+	if cfg.sessions != nil {
+		return []agentkit.Option{agentkit.WithSessionStore(cfg.sessions)}
+	}
+	return []agentkit.Option{agentkit.WithCheckpointer(saver)}
+}
+
 func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.Saver, error) {
 	if m == nil {
 		return config{}, nil, nil, errors.New("deep: nil model")
@@ -468,20 +505,38 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		cfg.tools = append(cfg.tools, mcptool.FromServer(srv)...)
 	}
 	out.Tools = slices.Clone(cfg.tools)
-	saver := cfg.saver
-	switch {
-	case saver != nil:
-	case cfg.inMemory:
-		saver = checkpoint.NewMemory()
-	case cfg.stateDirSet || defaultStoreOpener() != nil:
-		s, closeStore, err := openDefaultStore(filepath.Join(cfg.stateDir, "deep.db"))
-		if err != nil {
-			return cfg, nil, nil, fmt.Errorf("deep: open thread store: %w", err)
+	if cfg.sessions == nil && cfg.saver == nil && !cfg.inMemory && !cfg.stateDirSet && defaultStoreOpener() == nil &&
+		os.Getenv("THREADS3_AGENTKIT_SESSION") == "1" {
+		// test switch: run deep agents on the session loop (the deep
+		// suite runs in both modes)
+		cfg.sessions = session.NewMemory()
+	}
+	var saver checkpoint.Saver
+	if cfg.sessions != nil {
+		switch {
+		case cfg.saver != nil:
+			return cfg, nil, nil, errors.New("deep: WithSessionStore and WithCheckpointer/WithStore are exclusive")
+		case cfg.inMemory:
+			return cfg, nil, nil, errors.New("deep: WithSessionStore and InMemory are exclusive")
+		case cfg.stateDirSet:
+			return cfg, nil, nil, errors.New("deep: WithSessionStore and WithStateDir are exclusive")
 		}
-		saver = s
-		closers = append(closers, closeStore)
-	default:
-		saver = checkpoint.NewMemory()
+	} else {
+		saver = cfg.saver
+		switch {
+		case saver != nil:
+		case cfg.inMemory:
+			saver = checkpoint.NewMemory()
+		case cfg.stateDirSet || defaultStoreOpener() != nil:
+			st, closeStore, err := openDefaultStore(filepath.Join(cfg.stateDir, "deep.db"))
+			if err != nil {
+				return cfg, nil, nil, fmt.Errorf("deep: open thread store: %w", err)
+			}
+			saver = st
+			closers = append(closers, closeStore)
+		default:
+			saver = checkpoint.NewMemory()
+		}
 	}
 
 	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
@@ -542,10 +597,13 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			system = sprof.BaseSystemPrompt
 		}
 		stack = applyProfile(sprof, stack)
-		sopts := []agentkit.Option{agentkit.WithName(s.Name), agentkit.WithSystemPrompt(system), agentkit.WithTools(tools...),
-			agentkit.WithMiddleware(stack...), agentkit.WithCheckpointer(saver), agentkit.WithStore(cfg.kv), agentkit.WithHistoryLimit(DefaultHistoryLimit)}
+		sopts := append([]agentkit.Option{agentkit.WithName(s.Name), agentkit.WithSystemPrompt(system), agentkit.WithTools(tools...),
+			agentkit.WithMiddleware(stack...), agentkit.WithStore(cfg.kv), agentkit.WithHistoryLimit(DefaultHistoryLimit)}, threadsOption(cfg, saver)...)
 		if cfg.modelLog != nil {
 			sopts = append(sopts, agentkit.WithModelLog(cfg.modelLog))
+		}
+		if cfg.sessionLog != nil {
+			sopts = append(sopts, agentkit.WithSessionLog(cfg.sessionLog))
 		}
 		return agentkit.New(sm, sopts...)
 	}

@@ -50,6 +50,8 @@ var pkgDirs = map[string]string{
 	"otel":        "integrations/otel",
 	"schema":      "schema",
 	"store":       "store",
+	"session":     "session",
+	"sessiontest": "session/sessiontest",
 }
 
 // exported collects a package's exported names: top-level declarations

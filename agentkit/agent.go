@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"slices"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/threads3/threads3/kernel/kvstore"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -52,11 +54,15 @@ type config struct {
 	multitask kernel.MultitaskStrategy
 	durable   kernel.Durability
 	modelLog  ModelLog
-	store     kvstore.Store
-	settings  ModelSettings
-	steer     SteerQueue
-	commit    func(context.Context, Commit)
-	after     func(context.Context, Commit)
+	// sessionLog records model-visible request state (WithSessionLog)
+	sessionLog *SessionLog
+	// sessions holds the threads instead of kernel checkpoints (WithSessionStore)
+	sessions session.Store
+	store    kvstore.Store
+	settings ModelSettings
+	steer    SteerQueue
+	commit   func(context.Context, Commit)
+	after    func(context.Context, Commit)
 	// noEffectGuard: the host keeps exactly-once dispatch itself
 	noEffectGuard bool
 	batch         func([]ToolUse) int
@@ -165,6 +171,10 @@ type Agent struct {
 	prompts   []func(context.Context, kernel.State, *Runtime) string
 	loopEntry string
 	exit      string
+	// session mode (WithSessionStore)
+	topo     *topology
+	channels []kernel.ChannelDef
+	slocks   threadLocks
 }
 
 // New compiles an agent around m.
@@ -181,6 +191,21 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	}
 	if a.cfg.name == "" {
 		a.cfg.name = "agent"
+	}
+	if a.cfg.sessions == nil && a.cfg.saver == nil && a.cfg.commit == nil && os.Getenv("THREADS3_AGENTKIT_SESSION") == "1" {
+		// test switch: run agents without a checkpointer on the session
+		// loop (the agentkit suite runs in both modes)
+		a.cfg.sessions = session.NewMemory()
+	}
+	if a.cfg.sessions != nil {
+		switch {
+		case a.cfg.saver != nil:
+			return nil, errors.New("agentkit: WithSessionStore and WithCheckpointer are exclusive")
+		case a.cfg.commit != nil:
+			return nil, errors.New("agentkit: WithCommit needs a transactional checkpointer, not WithSessionStore")
+		case a.cfg.sessionLog != nil && a.cfg.sessionLog.Store == a.cfg.sessions:
+			return nil, errors.New("agentkit: WithSessionLog cannot share the WithSessionStore store")
+		}
 	}
 	addTool := func(t tool.Tool) error {
 		name := t.Spec().Name
@@ -258,6 +283,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 			return nil, err
 		}
 	}
+	a.channels = channels
 	g := a.build(kernel.New(channels...))
 	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit), kernel.WithMaxConcurrency(a.cfg.parallel),
 		kernel.WithMultitask(a.cfg.multitask), kernel.WithDurability(a.cfg.durable)}
@@ -330,6 +356,19 @@ func (a *Agent) build(g *kernel.Graph) *kernel.Graph {
 	aaNames, aa = reversed(aaNames), reversed(aa)
 
 	node := func(mw, hook string) string { return mw + "." + hook }
+	a.topo = newTopology()
+	addNode := func(n string, fn kernel.Node) {
+		g.AddNode(n, fn)
+		a.topo.nodes[n] = fn
+	}
+	addEdge := func(from, to string) {
+		g.AddEdge(from, to)
+		if from == kernel.START {
+			a.topo.start = to
+		} else {
+			a.topo.edges[from] = append(a.topo.edges[from], to)
+		}
+	}
 	a.loopEntry = "model"
 	if len(bm) > 0 {
 		a.loopEntry = node(bmNames[0], "before_model")
@@ -343,8 +382,8 @@ func (a *Agent) build(g *kernel.Graph) *kernel.Graph {
 		first := then
 		for i := len(fns) - 1; i >= 0; i-- {
 			n := node(names[i], hook)
-			g.AddNode(n, a.hookNode(a.protectNode(names[i], hook, fns[i])))
-			g.AddEdge(n, first)
+			addNode(n, a.hookNode(a.protectNode(names[i], hook, fns[i])))
+			addEdge(n, first)
 			first = n
 		}
 		return first
@@ -358,40 +397,41 @@ func (a *Agent) build(g *kernel.Graph) *kernel.Graph {
 	}
 
 	start := chain(baNames, "before_agent", fnsOf(len(ba), func(i int) func(context.Context, *Context) error { return ba[i].BeforeAgent }), a.loopEntry)
-	g.AddEdge(kernel.START, start)
+	addEdge(kernel.START, start)
 	chain(bmNames, "before_model", fnsOf(len(bm), func(i int) func(context.Context, *Context) error { return bm[i].BeforeModel }), "model")
-	g.AddNode("model", a.modelNode)
+	addNode("model", a.modelNode)
 
 	// after_model hooks run in reverse order; the last one routes.
 	last := "model"
 	for i := range am {
 		n := node(amNames[i], "after_model")
-		g.AddNode(n, a.hookNode(a.protectNode(amNames[i], "after_model", am[i].AfterModel)))
-		g.AddEdge(last, n)
+		addNode(n, a.hookNode(a.protectNode(amNames[i], "after_model", am[i].AfterModel)))
+		addEdge(last, n)
 		last = n
 	}
 	g.AddSendEdges(last, a.route, "tools", a.exit) // declared: drawn by Topology, checked at run time
-	g.AddNode("tools", a.toolNode)
+	a.topo.sendFrom, a.topo.route = last, a.route
+	addNode("tools", a.toolNode)
 	if a.cfg.batch == nil {
-		g.AddEdge("tools", a.loopEntry)
+		addEdge("tools", a.loopEntry)
 	} else {
 		// batched calls: the join sends the next batch of the reply, or
 		// goes back to the model once none is left
-		g.AddNode("tools_done", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
+		addNode("tools_done", func(_ context.Context, s kernel.State) (*kernel.Command, error) {
 			if sends := a.toolSends(s); len(sends) > 0 {
 				return &kernel.Command{Send: sends}, nil
 			}
 			return kernel.Goto(a.loopEntry), nil
 		})
-		g.AddEdge("tools", "tools_done")
+		addEdge("tools", "tools_done")
 	}
 
 	prev := ""
 	for i := range aa {
 		n := node(aaNames[i], "after_agent")
-		g.AddNode(n, a.hookNode(a.protectNode(aaNames[i], "after_agent", aa[i].AfterAgent)))
+		addNode(n, a.hookNode(a.protectNode(aaNames[i], "after_agent", aa[i].AfterAgent)))
 		if prev != "" {
-			g.AddEdge(prev, n)
+			addEdge(prev, n)
 		}
 		prev = n
 	}

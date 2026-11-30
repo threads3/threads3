@@ -80,6 +80,17 @@ field Snapshot.Step int
 field Snapshot.ThreadID string
 field SubgraphMapping.In func(State) []Write
 field SubgraphMapping.Out func(State) []Write
+field TaskEnv.Abandon func() error
+field TaskEnv.Begin func(json.RawMessage) error
+field TaskEnv.Context any
+field TaskEnv.Emit func(Event)
+field TaskEnv.Info TaskInfo
+field TaskEnv.Journal map[string]json.RawMessage
+field TaskEnv.Keyed map[string]json.RawMessage
+field TaskEnv.Reconcile *Reconcile
+field TaskEnv.Record func(string, json.RawMessage) error
+field TaskEnv.Resumes []json.RawMessage
+field TaskEnv.Store kvstore.Store
 field TaskInfo.Attempt int
 field TaskInfo.CheckpointID string
 field TaskInfo.Node string
@@ -87,6 +98,12 @@ field TaskInfo.Step int
 field TaskInfo.StepsLeft int
 field TaskInfo.TaskID string
 field TaskInfo.ThreadID string
+field TaskInterrupt.Index int
+field TaskInterrupt.Key string
+field TaskInterrupt.Value json.RawMessage
+field TaskOutcome.AfterCommit []func()
+field TaskOutcome.Command *Command
+field TaskOutcome.Interrupt *TaskInterrupt
 field Topology.Edges []TopologyEdge
 field Topology.Nodes []string
 field TopologyEdge.From string
@@ -130,6 +147,7 @@ func PendingWaits([]PendingInterrupt) []PendingWait
 func Previous[T any](context.Context) (T, bool)
 func Resume(any) *Input
 func ResumeEach(map[string]any) *Input
+func RunTask(context.Context, TaskEnv, Node, State) (TaskOutcome, error)
 func Sleep(context.Context, string, time.Duration) error
 func SleepUntil(context.Context, string, time.Time) error
 func Sum[N Number](N, N) N
@@ -168,6 +186,11 @@ method (*Graph) InputChannels(...ChannelDef) *Graph
 method (*Graph) Mermaid() string
 method (*Graph) OutputChannels(...ChannelDef) *Graph
 method (*Graph) Topology() Topology
+method (*Input) Err() error
+method (*Input) IsContinue() bool
+method (*Input) Resumed() (json.RawMessage, bool)
+method (*Input) ResumedEach() map[string]json.RawMessage
+method (*Input) Writes() []Write
 method (*MemoryCache) Get(context.Context, string) ([]byte, bool, error)
 method (*MemoryCache) Put(context.Context, string, []byte, time.Duration) error
 method (*NodeError) Error() string
@@ -212,6 +235,7 @@ method (Channel[T]) WithClone(func(T) T) Channel[T]
 method (Config) At(string) Config
 method (Config) WithContext(any) Config
 method (Snapshot) Config() Config
+method (State) Apply([]ChannelDef, ...Write) (State, error)
 method (State) Raw(string) (json.RawMessage, bool)
 method (State) Values() map[string]json.RawMessage
 method (State) With(...Write) State
@@ -254,7 +278,10 @@ type Snapshot struct
 type State struct
 type StateGraph[S any] struct
 type SubgraphMapping struct
+type TaskEnv struct
 type TaskInfo struct
+type TaskInterrupt struct
+type TaskOutcome struct
 type Task[In, Out any] struct
 type Topology struct
 type TopologyEdge struct
@@ -266,6 +293,7 @@ type Write struct
 var ErrInvalidGraph
 var ErrInvalidUpdate
 var ErrLeaseLost
+var ErrNoCommitter
 var ErrNoInterrupt
 var ErrNoThread
 var ErrRecursionLimit

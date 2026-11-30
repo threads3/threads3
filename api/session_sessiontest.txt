@@ -1,0 +1,3 @@
+func Msg(schema.Role, string) session.Entry
+func Projection[V any](*testing.T, session.Projection[V], []session.Entry, func(V, V) bool)
+func Run(*testing.T, func(*testing.T) session.Store)

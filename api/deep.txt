@@ -200,6 +200,8 @@ func WithOutput[T any]() Option
 func WithPermissions(...Permission) Option
 func WithProfiles(*Profiles) Option
 func WithRemoteSubAgents(...RemoteSubAgent) Option
+func WithSessionLog(*agentkit.SessionLog) Option
+func WithSessionStore(session.Store) Option
 func WithSkillToolResolver(func(string, *agentkit.Runtime) []tool.Tool) Option
 func WithSkillTools(...tool.Tool) Option
 func WithSkills(...string) Option

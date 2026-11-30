@@ -156,6 +156,9 @@ func (a *Agent) modelNode(ctx context.Context, s kernel.State) (*kernel.Command,
 	if slices.ContainsFunc(Messages.Shared(s), taken) || slices.ContainsFunc(before, taken) {
 		msg.ID = id.New("msg")
 	}
+	if err := a.logReply(ctx, rt.Thread, append(slices.Clone(before), msg)); err != nil {
+		return nil, err
+	}
 	// a wrapper's writes describe the context the reply was produced from
 	// (e.g. a history fold), so they apply before the reply is appended
 	ws := append(slices.Clone(resp.Writes), Messages.Set([]schema.Message{msg}))
@@ -233,6 +236,9 @@ func (a *Agent) callModel(ctx context.Context, r *ModelRequest) (*ModelResponse,
 		req.Tools = append(req.Tools, model.ToolDef{Name: sp.Name, Description: sp.Description, InputSchema: sp.InputSchema})
 	}
 	a.restoreOutputTool(r, req)
+	if err := a.logRequest(ctx, r, req); err != nil {
+		return nil, err
+	}
 	if a.cfg.modelLog != nil {
 		capture := &model.Capture{}
 		ctx = model.WithCapture(ctx, capture)

@@ -51,7 +51,7 @@ func (a *Agent) StreamCollect(ctx context.Context, thread string, in Input, onEv
 	if thread == "" {
 		thread = id.New("thread")
 	}
-	res, err := a.r.Stream(ctx, threadConfig(thread, opts), in, func(ev kernel.Event) error {
+	fn := func(ev kernel.Event) error {
 		if onEvent == nil {
 			return nil
 		}
@@ -59,7 +59,14 @@ func (a *Agent) StreamCollect(ctx context.Context, thread string, in Input, onEv
 			onEvent(out)
 		}
 		return nil
-	})
+	}
+	var res *kernel.Result
+	var err error
+	if a.cfg.sessions != nil {
+		res, err = a.sessionRun(ctx, threadConfig(thread, opts), in, fn)
+	} else {
+		res, err = a.r.Stream(ctx, threadConfig(thread, opts), in, fn)
+	}
 	if err == nil {
 		a.prune(ctx, thread)
 	}

@@ -143,6 +143,9 @@ field Runtime.Context any
 field Runtime.Models func(string) (model.Model, bool)
 field Runtime.Store kvstore.Store
 field Runtime.Thread string
+field SessionLog.MaxOpen int
+field SessionLog.Store session.Store
+field SessionLog.Strict bool
 field StreamItem.Err error
 field StreamItem.Event Event
 field StreamedToolCall.Agent string
@@ -206,6 +209,7 @@ func New(model.Model, ...Option) (*Agent, error)
 func NewContext(kernel.State, *Runtime) *Context
 func NewMemorySteerQueue() SteerQueue
 func NewModelLog(int) *MemoryModelLog
+func NewSessionLog(session.Store) *SessionLog
 func NewStack(...Middleware) *Stack
 func NewStateSchema[S any]() (*StateSchema[S], error)
 func NewStoreSteerQueue(kvstore.Store) SteerQueue
@@ -225,6 +229,7 @@ func Restrict([]Permission, Middleware, ...RestrictOption) Middleware
 func Resume(any) Input
 func ResumeEach(map[string]any) Input
 func RuntimeOf(context.Context) *Runtime
+func SessionID(string) string
 func StateContext(context.Context, kernel.State) context.Context
 func StreamOutput[T any](context.Context, *Agent, string, Input, ...InvokeOption) iter.Seq2[PartialOutput[T], error]
 func SubagentLifecycle(context.Context, string, string, bool, string)
@@ -261,6 +266,8 @@ func WithOutput[T any]() Option
 func WithPlacement(Middleware, Placement) Middleware
 func WithResponseSchema(json.RawMessage) Option
 func WithSandbox(sandbox.Spec) Option
+func WithSessionLog(*SessionLog) Option
+func WithSessionStore(session.Store) Option
 func WithSteering(SteerQueue) Option
 func WithStore(kvstore.Store) Option
 func WithSystemPrompt(string) Option
@@ -308,6 +315,8 @@ method (*Result) Interrupted() bool
 method (*Result) Text() string
 method (*Result) Usage() schema.Usage
 method (*Runtime) Emit(context.Context, any)
+method (*SessionLog) Close() error
+method (*SessionLog) SessionID(string) string
 method (*Stack) Add(...Middleware) *Stack
 method (*Stack) AddAt(Placement, Middleware) *Stack
 method (*Stack) Build() ([]Middleware, error)
@@ -400,6 +409,7 @@ type RestrictOption func(*restricted)
 type Result struct
 type Runtime struct
 type RuntimePromptProvider interface
+type SessionLog struct
 type Stack struct
 type StateSchema[S any] struct
 type SteerQueue interface
