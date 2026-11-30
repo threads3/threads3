@@ -1,0 +1,592 @@
+package session
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ErrOwnershipLost reports a write handle whose lease was taken over (or
+// could not be renewed for a whole lease TTL): nothing it writes commits
+// after the takeover.
+var ErrOwnershipLost = errors.New("session: write ownership lost")
+
+// SQLDialect selects the placeholder style and insert-or-ignore verb of
+// a SQL store.
+type SQLDialect int
+
+const (
+	SQLite SQLDialect = iota
+	Postgres
+	MySQL
+)
+
+// SQLDDL returns the session tables (and the shared lease table) for a
+// dialect. NewSQL runs them at construction (they are idempotent); hosts
+// provisioning schema themselves may run them ahead and use least-
+// privilege roles for the store.
+func SQLDDL(d SQLDialect) []string {
+	key, opts := "TEXT", ""
+	if d == MySQL {
+		key, opts = "VARCHAR(191)", " ENGINE=InnoDB"
+	}
+	return []string{
+		`CREATE TABLE IF NOT EXISTS kernel_sessions (
+    scope ` + key + ` NOT NULL,
+    id ` + key + ` NOT NULL,
+    version BIGINT NOT NULL,
+    created_ns BIGINT NOT NULL,
+    updated_ns BIGINT NOT NULL,
+    parent ` + key + ` NOT NULL DEFAULT '',
+    forked_at ` + key + ` NOT NULL DEFAULT '',
+    meta TEXT NOT NULL,
+    PRIMARY KEY (scope, id)
+)` + opts,
+		`CREATE TABLE IF NOT EXISTS kernel_session_entries (
+    scope ` + key + ` NOT NULL,
+    session_id ` + key + ` NOT NULL,
+    seq BIGINT NOT NULL,
+    id ` + key + ` NOT NULL,
+    parent ` + key + ` NOT NULL,
+    type VARCHAR(64) NOT NULL,
+    time_ns BIGINT NOT NULL,
+    data TEXT NOT NULL,
+    PRIMARY KEY (scope, session_id, seq),
+    UNIQUE (scope, session_id, id)
+)` + opts,
+		`CREATE TABLE IF NOT EXISTS kernel_leases (
+    scope ` + key + ` NOT NULL,
+    thread_id ` + key + ` NOT NULL,
+    owner ` + key + ` NOT NULL,
+    expires_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, thread_id)
+)` + opts,
+	}
+}
+
+// SQLStore is a Store over database/sql (SQLite, PostgreSQL, MySQL):
+// durable across processes, with write ownership enforced by a lease row
+// per session, so a session has at most one writer across every process
+// sharing the database. Leases expire after SQLLeaseTTL (a crashed holder
+// stops blocking the session) and are renewed while the handle is open;
+// hosts sharing a database need clock skew << the TTL. Every append is
+// one committed transaction re-checked against the lease, so a stalled
+// holder never commits after a takeover.
+type SQLStore struct {
+	db    *sql.DB
+	pg    bool
+	mysql bool
+	scope string
+	ttl   time.Duration
+}
+
+// SQLLeaseTTL is how long a session write lease lives without renewal.
+const SQLLeaseTTL = 30 * time.Second
+
+// SQLOption configures NewSQL.
+type SQLOption func(*SQLStore)
+
+// WithSQLLeaseTTL sets the lease lifetime (default SQLLeaseTTL); tests
+// shorten it to exercise takeovers.
+func WithSQLLeaseTTL(d time.Duration) SQLOption { return func(s *SQLStore) { s.ttl = d } }
+
+// NewSQL returns a Store on db partitioned by scope ("" is fine for
+// single-tenant use), creating its tables when missing. The db stays the
+// caller's (Close of handles never closes it); for SQLite configure a
+// single writer connection and busy_timeout yourself.
+func NewSQL(db *sql.DB, d SQLDialect, scope string, opts ...SQLOption) (Store, error) {
+	s := &SQLStore{db: db, pg: d == Postgres, mysql: d == MySQL, scope: scope, ttl: SQLLeaseTTL}
+	for _, o := range opts {
+		o(s)
+	}
+	for _, ddl := range SQLDDL(d) {
+		if _, err := db.Exec(ddl); err != nil {
+			return nil, fmt.Errorf("session: sql schema: %w", err)
+		}
+	}
+	return s, nil
+}
+
+// q rewrites ? placeholders for PostgreSQL.
+func (s *SQLStore) q(query string) string {
+	if !s.pg {
+		return query
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range query {
+		if r == '?' {
+			n++
+			fmt.Fprintf(&b, "$%d", n)
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// insertIgnore is the dialect's upsert-less insert: rows that already
+// exist are silently skipped.
+func (s *SQLStore) insertIgnore() string {
+	switch {
+	case s.pg:
+		return `INSERT INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES (?,?,?,?) ON CONFLICT DO NOTHING`
+	case s.mysql:
+		return `INSERT IGNORE INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES (?,?,?,?)`
+	}
+	return `INSERT OR IGNORE INTO kernel_leases (scope, thread_id, owner, expires_ms) VALUES (?,?,?,?)`
+}
+
+type sqlHandle struct {
+	st     *SQLStore
+	header Header
+	access Access
+	owner  string
+
+	mu     sync.Mutex
+	lg     *log
+	closed bool
+	lost   bool
+
+	stop chan struct{}
+	done chan struct{}
+}
+
+func (s *SQLStore) Create(ctx context.Context, h Header) (Handle, error) {
+	h, err := newHeader(h)
+	if err != nil {
+		return nil, err
+	}
+	owner := newID() + newID()
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		var x string
+		err := tx.QueryRowContext(ctx, s.q(`SELECT id FROM kernel_sessions WHERE scope=? AND id=?`), s.scope, h.ID).Scan(&x)
+		switch {
+		case err == nil:
+			return ErrExists
+		case !errors.Is(err, sql.ErrNoRows):
+			return err
+		}
+		ok, err := s.lease(ctx, tx, h.ID, owner)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrAlreadyOwned
+		}
+		meta := metaJSON(h.Meta)
+		_, err = tx.ExecContext(ctx, s.q(`INSERT INTO kernel_sessions (scope, id, version, created_ns, updated_ns, parent, forked_at, meta) VALUES (?,?,?,?,?,?,?,?)`),
+			s.scope, h.ID, h.Version, h.Created.UnixNano(), h.Created.UnixNano(), h.Parent, h.ForkedAt, meta)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.handle(h, ReadWrite, owner), nil
+}
+
+func (s *SQLStore) Open(ctx context.Context, id string, access Access) (Handle, error) {
+	var h Header
+	var owner string
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		h, err = s.getHeader(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if access != ReadWrite {
+			return nil
+		}
+		owner = newID() + newID()
+		ok, err := s.lease(ctx, tx, id, owner)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrAlreadyOwned
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	wh := s.handle(h, access, owner)
+	if err := wh.sync(ctx); err != nil {
+		wh.Close()
+		return nil, err
+	}
+	return wh, nil
+}
+
+func (s *SQLStore) handle(h Header, access Access, owner string) *sqlHandle {
+	wh := &sqlHandle{st: s, header: h, access: access, owner: owner, lg: newLog(), stop: make(chan struct{}), done: make(chan struct{})}
+	if access == ReadWrite {
+		go wh.renew()
+	} else {
+		close(wh.done)
+	}
+	return wh
+}
+
+func (s *SQLStore) getHeader(ctx context.Context, tx *sql.Tx, id string) (Header, error) {
+	var h Header
+	var version, created, updated int64
+	var meta string
+	err := tx.QueryRowContext(ctx, s.q(`SELECT id, version, created_ns, parent, forked_at, meta FROM kernel_sessions WHERE scope=? AND id=?`),
+		s.scope, id).Scan(&h.ID, &version, &created, &h.Parent, &h.ForkedAt, &meta)
+	if errors.Is(err, sql.ErrNoRows) {
+		return h, ErrNotFound
+	}
+	if err != nil {
+		return h, err
+	}
+	h.Version, h.Created = int(version), time.Unix(0, created).UTC()
+	_ = updated
+	if meta != "" {
+		_ = json.Unmarshal([]byte(meta), &h.Meta)
+	}
+	return h, nil
+}
+
+func (s *SQLStore) Stat(ctx context.Context, id string) (Info, error) {
+	var info Info
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		h, err := s.getHeader(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		var updated int64
+		if err := tx.QueryRowContext(ctx, s.q(`SELECT updated_ns FROM kernel_sessions WHERE scope=? AND id=?`),
+			s.scope, id).Scan(&updated); err != nil {
+			return err
+		}
+		cnt := int64(0)
+		if err := tx.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM kernel_session_entries WHERE scope=? AND session_id=?`),
+			s.scope, id).Scan(&cnt); err != nil {
+			return err
+		}
+		info = Info{Header: h, Entries: cnt, Updated: time.Unix(0, updated).UTC()}
+		return nil
+	})
+	return info, err
+}
+
+func (s *SQLStore) List(ctx context.Context) ([]Info, error) {
+	var out []Info
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, s.q(`SELECT id, version, created_ns, updated_ns, parent, forked_at, meta,
+			(SELECT COUNT(*) FROM kernel_session_entries e WHERE e.scope=kernel_sessions.scope AND e.session_id=kernel_sessions.id)
+			FROM kernel_sessions WHERE scope=? ORDER BY updated_ns DESC, id`), s.scope)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var info Info
+			var version, created, updated int64
+			var meta string
+			if err := rows.Scan(&info.Header.ID, &version, &created, &updated, &info.Header.Parent, &info.Header.ForkedAt, &meta, &info.Entries); err != nil {
+				return err
+			}
+			info.Header.Version, info.Header.Created = int(version), time.Unix(0, created).UTC()
+			info.Updated = time.Unix(0, updated).UTC()
+			if meta != "" {
+				_ = json.Unmarshal([]byte(meta), &info.Header.Meta)
+			}
+			out = append(out, info)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+func (s *SQLStore) Delete(ctx context.Context, id string) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		var exp int64
+		err := tx.QueryRowContext(ctx, s.q(`SELECT expires_ms FROM kernel_leases WHERE scope=? AND thread_id=?`), s.scope, id).Scan(&exp)
+		if err == nil && exp > time.Now().UnixMilli() {
+			return ErrAlreadyOwned
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		for _, q := range []string{
+			`DELETE FROM kernel_session_entries WHERE scope=? AND session_id=?`,
+			`DELETE FROM kernel_sessions WHERE scope=? AND id=?`,
+			`DELETE FROM kernel_leases WHERE scope=? AND thread_id=?`,
+		} {
+			if _, err := tx.ExecContext(ctx, s.q(q), s.scope, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// tx runs fn in one transaction.
+func (s *SQLStore) tx(ctx context.Context, fn func(*sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	if err := fn(tx); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
+}
+
+// execer is the Exec surface of a transaction or the pool.
+type execer interface {
+	ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error)
+}
+
+// lease takes or renews the session's lease for owner (caller clock).
+func (s *SQLStore) lease(ctx context.Context, tx execer, id, owner string) (bool, error) {
+	exp := time.Now().Add(s.ttl).UnixMilli()
+	res, err := tx.ExecContext(ctx, s.q(`UPDATE kernel_leases SET owner=?, expires_ms=? WHERE scope=? AND thread_id=? AND (owner=? OR expires_ms<?)`),
+		owner, exp, s.scope, id, owner, time.Now().UnixMilli())
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		return n > 0, err
+	}
+	res, err = tx.ExecContext(ctx, s.q(s.insertIgnore()),
+		s.scope, id, owner, exp)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// holdsLease reports whether owner still holds the session's lease.
+func (s *SQLStore) holdsLease(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id, owner string) (bool, error) {
+	var n int
+	err := q.QueryRowContext(ctx, s.q(`SELECT COUNT(*) FROM kernel_leases WHERE scope=? AND thread_id=? AND owner=?`),
+		s.scope, id, owner).Scan(&n)
+	return n > 0, err
+}
+
+func metaJSON(m map[string]string) string {
+	if len(m) == 0 {
+		return "{}"
+	}
+	raw, _ := json.Marshal(m)
+	return string(raw)
+}
+
+// renew refreshes the lease until Close or ownership loss.
+func (h *sqlHandle) renew() {
+	defer close(h.done)
+	tick := time.NewTicker(h.st.ttl / 3)
+	defer tick.Stop()
+	lastOK := time.Now()
+	for {
+		select {
+		case <-h.stop:
+			return
+		case <-tick.C:
+		}
+		ok, err := h.st.lease(context.Background(), txShim{h.st.db}, h.header.ID, h.owner)
+		h.mu.Lock()
+		switch {
+		case err == nil && ok:
+			lastOK = time.Now()
+		case err == nil && !ok:
+			h.lost = true // another owner holds it
+		case time.Since(lastOK) >= h.st.ttl:
+			h.lost = true // unrenewable for a whole TTL
+		}
+		lost := h.lost
+		h.mu.Unlock()
+		if lost {
+			return
+		}
+	}
+}
+
+// txShim runs lease statements outside an explicit transaction (renewal).
+type txShim struct{ db *sql.DB }
+
+func (t txShim) ExecContext(ctx context.Context, q string, args ...any) (sql.Result, error) {
+	return t.db.ExecContext(ctx, q, args...)
+}
+
+func (h *sqlHandle) Header() Header { return cloneHeader(h.header) }
+func (h *sqlHandle) Access() Access { return h.access }
+
+func (h *sqlHandle) usable() error {
+	if h.closed {
+		return ErrClosed
+	}
+	return nil
+}
+
+// writable gates operations that change the log: once the lease is lost
+// they never succeed again.
+func (h *sqlHandle) writable() error {
+	if err := h.usable(); err != nil {
+		return err
+	}
+	if h.lost {
+		return ErrOwnershipLost
+	}
+	return nil
+}
+
+func (h *sqlHandle) Len() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return int64(len(h.lg.entries))
+}
+
+// sync adds entries appended since the handle last looked.
+func (h *sqlHandle) sync(ctx context.Context) error {
+	rows, err := h.st.db.QueryContext(ctx, h.st.q(`SELECT seq, id, parent, type, time_ns, data FROM kernel_session_entries WHERE scope=? AND session_id=? AND seq>=? ORDER BY seq`),
+		h.st.scope, h.header.ID, len(h.lg.entries))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e Entry
+		var ns int64
+		var data string
+		if err := rows.Scan(&e.Seq, &e.ID, &e.Parent, &e.Type, &ns, &data); err != nil {
+			return err
+		}
+		e.Time, e.Data = time.Unix(0, ns).UTC(), json.RawMessage(data)
+		h.lg.add(e)
+	}
+	return rows.Err()
+}
+
+func (h *sqlHandle) Read(ctx context.Context, from int64, n int) ([]Entry, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.usable(); err != nil {
+		return nil, err
+	}
+	if err := h.sync(ctx); err != nil {
+		return nil, err
+	}
+	return h.lg.read(from, n), nil
+}
+
+func (h *sqlHandle) Leaf() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.lg.leaf
+}
+
+func (h *sqlHandle) SetLeaf(id string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.usable(); err != nil {
+		return err
+	}
+	if err := h.sync(context.Background()); err != nil {
+		return err
+	}
+	return h.lg.setLeaf(id)
+}
+
+func (h *sqlHandle) Append(ctx context.Context, es ...Entry) ([]Entry, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.writable(); err != nil {
+		return nil, err
+	}
+	if h.access != ReadWrite {
+		return nil, ErrReadOnly
+	}
+	if err := h.sync(ctx); err != nil {
+		return nil, err
+	}
+	out, err := h.lg.prepare(es, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
+	err = h.st.tx(ctx, func(tx *sql.Tx) error {
+		held, err := h.st.holdsLease(ctx, tx, h.header.ID, h.owner)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return ErrOwnershipLost
+		}
+		var maxSeq int64
+		if err := tx.QueryRowContext(ctx, h.st.q(`SELECT COALESCE(MAX(seq),-1) FROM kernel_session_entries WHERE scope=? AND session_id=?`),
+			h.st.scope, h.header.ID).Scan(&maxSeq); err != nil {
+			return err
+		}
+		if maxSeq != int64(len(h.lg.entries))-1 {
+			return fmt.Errorf("%w: stored entries beyond this handle's view", ErrCorrupt)
+		}
+		for _, e := range out {
+			if _, err := tx.ExecContext(ctx, h.st.q(`INSERT INTO kernel_session_entries (scope, session_id, seq, id, parent, type, time_ns, data) VALUES (?,?,?,?,?,?,?,?)`),
+				h.st.scope, h.header.ID, e.Seq, e.ID, e.Parent, e.Type, e.Time.UnixNano(), string(e.Data)); err != nil {
+				return err
+			}
+		}
+		_, err = tx.ExecContext(ctx, h.st.q(`UPDATE kernel_sessions SET updated_ns=? WHERE scope=? AND id=?`),
+			time.Now().UTC().UnixNano(), h.st.scope, h.header.ID)
+		return err
+	})
+	if err != nil {
+		if errors.Is(err, ErrOwnershipLost) {
+			h.lost = true
+		}
+		return nil, err
+	}
+	h.lg.commit(out)
+	return append([]Entry(nil), out...), nil
+}
+
+func (h *sqlHandle) Flush(ctx context.Context) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := h.writable(); err != nil {
+		return err
+	}
+	if h.access != ReadWrite {
+		return ctx.Err()
+	}
+	// every append is a committed transaction; the barrier verifies the
+	// handle still owns the session
+	held, err := h.st.holdsLease(ctx, h.st.db, h.header.ID, h.owner)
+	if err != nil {
+		return err
+	}
+	if !held {
+		h.lost = true
+		return ErrOwnershipLost
+	}
+	return ctx.Err()
+}
+
+func (h *sqlHandle) Close() error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return nil
+	}
+	h.closed = true
+	h.mu.Unlock()
+	if h.access == ReadWrite {
+		close(h.stop)
+		<-h.done
+		_, _ = h.st.db.Exec(h.st.q(`DELETE FROM kernel_leases WHERE scope=? AND thread_id=? AND owner=?`),
+			h.st.scope, h.header.ID, h.owner)
+	}
+	return nil
+}

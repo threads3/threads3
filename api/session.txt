@@ -7,8 +7,12 @@ const EndDone
 const EndFailed
 const EndInterrupted
 const EndPaused
+const MySQL
+const Postgres
 const ReadOnly Access
 const ReadWrite
+const SQLLeaseTTL
+const SQLite SQLDialect
 const SourceBranchSummary
 const SourceSummary
 const Version
@@ -84,10 +88,18 @@ func Interrupted([]Entry) (Interruption, error)
 func Load(context.Context, Handle) (View, error)
 func NewJSONL(string) Store
 func NewMemory() Store
+func NewSQL(*sql.DB, SQLDialect, string, ...SQLOption) (Store, error)
 func Path([]Entry, string) ([]Entry, error)
 func ProjectFrom[V any](Projection[V], V, []Entry) (V, error)
 func Project[V any](Projection[V], []Entry) (V, error)
 func Register[T any](string, func(T) error) Type[T]
+func SQLDDL(SQLDialect) []string
+func WithSQLLeaseTTL(time.Duration) SQLOption
+method (*SQLStore) Create(context.Context, Header) (Handle, error)
+method (*SQLStore) Delete(context.Context, string) error
+method (*SQLStore) List(context.Context) ([]Info, error)
+method (*SQLStore) Open(context.Context, string, Access) (Handle, error)
+method (*SQLStore) Stat(context.Context, string) (Info, error)
 method (Fold[V]) Fold(V, Entry) (V, error)
 method (Fold[V]) Init() V
 method (SystemState) Apply(SystemPatch) SystemState
@@ -128,6 +140,9 @@ type LabelData struct
 type ModelChange struct
 type PendingCall struct
 type Projection[V any] interface
+type SQLDialect int
+type SQLOption func(*SQLStore)
+type SQLStore struct
 type Section struct
 type SectionPatch struct
 type Store interface
@@ -149,6 +164,7 @@ var ErrExists
 var ErrFutureVersion
 var ErrInvalid
 var ErrNotFound
+var ErrOwnershipLost
 var ErrReadOnly
 var ErrUnknownType
 var Injected
