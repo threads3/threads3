@@ -19,6 +19,7 @@ import (
 	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/tool"
@@ -39,6 +40,9 @@ type Host struct {
 	Models func(name string) (model.Model, error)
 	// Saver stores sub-agent threads (nil = in memory).
 	Saver checkpoint.Saver
+	// Sessions runs sub-agent threads on a session log instead of kernel
+	// checkpoints (deep.WithSessionStore); exclusive with Saver.
+	Sessions session.Store
 	// Tools are offered to the agent and its sub-agents.
 	Tools []tool.Tool
 	// Options are applied to every assembly before the definition's:
@@ -191,7 +195,9 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 	if h.Compaction != nil {
 		opts = append(opts, hostbridge.WithCompaction(h.Compaction).(deep.Option))
 	}
-	if h.Saver != nil {
+	if h.Sessions != nil {
+		opts = append(opts, deep.WithSessionStore(h.Sessions))
+	} else if h.Saver != nil {
 		opts = append(opts, deep.WithCheckpointer(h.Saver))
 	} else {
 		opts = append(opts, deep.InMemory())

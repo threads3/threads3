@@ -14,6 +14,7 @@ field Host.Models func(string) (model.Model, error)
 field Host.Options []deep.Option
 field Host.Remote map[string]deep.RemoteSubAgent
 field Host.Saver checkpoint.Saver
+field Host.Sessions session.Store
 field Host.SkillTools func() []tool.Tool
 field Host.Skills func(agent.Definition) *skills.Catalog
 field Host.SubAgents func(string, string) (agent.Definition, bool)
