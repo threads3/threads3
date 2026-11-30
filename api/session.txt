@@ -98,6 +98,7 @@ func ProjectFrom[V any](Projection[V], V, []Entry) (V, error)
 func Project[V any](Projection[V], []Entry) (V, error)
 func Register[T any](string, func(T) error) Type[T]
 func SQLDDL(SQLDialect) []string
+func WithSQLKey([]byte) SQLOption
 func WithSQLLeaseTTL(time.Duration) SQLOption
 method (*SQLStore) Create(context.Context, Header) (Handle, error)
 method (*SQLStore) Delete(context.Context, string) error

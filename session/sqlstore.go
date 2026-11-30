@@ -1,8 +1,13 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,6 +88,7 @@ type SQLStore struct {
 	mysql bool
 	scope string
 	ttl   time.Duration
+	aead  cipher.AEAD // optional at-rest encryption of entry data
 }
 
 // SQLLeaseTTL is how long a session write lease lives without renewal.
@@ -94,6 +100,68 @@ type SQLOption func(*SQLStore)
 // WithSQLLeaseTTL sets the lease lifetime (default SQLLeaseTTL); tests
 // shorten it to exercise takeovers.
 func WithSQLLeaseTTL(d time.Duration) SQLOption { return func(s *SQLStore) { s.ttl = d } }
+
+// WithSQLKey encrypts entry data at rest (AES-256-GCM, 32-byte key):
+// validation and branching stay in the clear layer, encryption happens
+// at the persistence boundary — types, ids, parents and seqs remain
+// plaintext (the log's structure is not secret), entry payloads are.
+// Entries written without a key read back as they are, so a key can be
+// introduced on an existing store (old entries stay plaintext; there is
+// no lazy re-encryption).
+func WithSQLKey(key []byte) SQLOption {
+	return func(s *SQLStore) {
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			panic(fmt.Errorf("session: sql key: %w", err))
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			panic(fmt.Errorf("session: sql key: %w", err))
+		}
+		s.aead = aead
+	}
+}
+
+// sealedData is the JSON string marker of an encrypted entry payload.
+const sealedData = `"enc1:`
+
+// seal encrypts data into a JSON string carrying the base64 of
+// nonce+ciphertext; without a key data passes through.
+func (s *SQLStore) seal(data json.RawMessage) (json.RawMessage, error) {
+	if s.aead == nil {
+		return data, nil
+	}
+	nonce := make([]byte, s.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	ct := s.aead.Seal(nonce, nonce, data, nil)
+	out := make([]byte, 0, len(sealedData)+base64.StdEncoding.EncodedLen(len(ct))+2)
+	out = append(out, sealedData...)
+	out = base64.StdEncoding.AppendEncode(out, ct)
+	out = append(out, '"')
+	return out, nil
+}
+
+// open reverses seal; data without the marker is plaintext (written
+// before the key was introduced).
+func (s *SQLStore) open(data json.RawMessage) (json.RawMessage, error) {
+	if s.aead == nil || !bytes.HasPrefix(data, []byte(sealedData)) {
+		return data, nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(string(bytes.Trim(data[len(sealedData):], `"`)))
+	if err != nil {
+		return nil, fmt.Errorf("session: encrypted entry: %w", err)
+	}
+	if len(raw) < s.aead.NonceSize() {
+		return nil, errors.New("session: encrypted entry too short")
+	}
+	out, err := s.aead.Open(nil, raw[:s.aead.NonceSize()], raw[s.aead.NonceSize():], nil)
+	if err != nil {
+		return nil, fmt.Errorf("session: encrypted entry: %w", err)
+	}
+	return out, nil
+}
 
 // NewSQL returns a Store on db partitioned by scope ("" is fine for
 // single-tenant use), creating its tables when missing. The db stays the
@@ -464,7 +532,11 @@ func (h *sqlHandle) sync(ctx context.Context) error {
 		if err := rows.Scan(&e.Seq, &e.ID, &e.Parent, &e.Type, &ns, &data); err != nil {
 			return err
 		}
-		e.Time, e.Data = time.Unix(0, ns).UTC(), json.RawMessage(data)
+		e.Time = time.Unix(0, ns).UTC()
+		if e.Data, err = h.st.open(json.RawMessage(data)); err != nil {
+			rows.Close()
+			return err
+		}
 		h.lg.add(e)
 	}
 	return rows.Err()
@@ -533,8 +605,12 @@ func (h *sqlHandle) Append(ctx context.Context, es ...Entry) ([]Entry, error) {
 			return fmt.Errorf("%w: stored entries beyond this handle's view", ErrCorrupt)
 		}
 		for _, e := range out {
+			data, derr := h.st.seal(e.Data)
+			if derr != nil {
+				return derr
+			}
 			if _, err := tx.ExecContext(ctx, h.st.q(`INSERT INTO kernel_session_entries (scope, session_id, seq, id, parent, type, time_ns, data) VALUES (?,?,?,?,?,?,?,?)`),
-				h.st.scope, h.header.ID, e.Seq, e.ID, e.Parent, e.Type, e.Time.UnixNano(), string(e.Data)); err != nil {
+				h.st.scope, h.header.ID, e.Seq, e.ID, e.Parent, e.Type, e.Time.UnixNano(), string(data)); err != nil {
 				return err
 			}
 		}
