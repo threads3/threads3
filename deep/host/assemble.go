@@ -19,8 +19,8 @@ import (
 	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/tool"
 )

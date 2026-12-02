@@ -71,6 +71,31 @@ To keep the core module free of database drivers and CGO dependencies, `kernel`,
 | Single process, local disk | `github.com/threads3/threads3/kernel/checkpoint/sqlite` | `deep.WithCheckpointer(saver)` or `deep.RegisterDefaultStore` + `deep.WithStateDir` | Single process only |
 | Multi-replica service | `github.com/threads3/threads3/integrations/store/postgres` or `.../mysql` (or `.../sqlite`) | `deep.WithStore(st, "tenant-a")` (or `storesaver.New(st, scope)` for `agentkit`/`kernel`) | **Yes** — database-clock thread leases |
 
+### Session logs: append-only thread persistence (`WithSessionStore`, experimental)
+
+Checkpoint savers persist a **snapshot** of the whole thread state per step — the write cost grows linearly with conversation length. `WithSessionStore` runs the thread on an append-only **session log** instead: every model request, tool call, approval, compaction and retry branch is one typed entry, so writes stay constant-size no matter how long the conversation runs. Retries and steered turns live on **branches** of the same log rather than overwriting or duplicating the main line, and recovery is an idempotent replay of entries the projection missed.
+
+```go
+import (
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/store/postgres"
+	"github.com/threads3/threads3/session"
+)
+
+st, _ := postgres.Open(ctx, dsn)          // or integrations/store/sqlite, .../mysql
+sqldb, dialect := st.SQLDB()              // bridges the store's own pool — no second pool
+sessions, _ := session.NewSQL(sqldb, dialect, "tenant-a")
+a, err := deep.Open("openai:gpt-5",
+	deep.WithSessionStore(sessions),
+	deep.WithMultitask(kernel.MultitaskEnqueue), // session SQL stores lease threads exactly like storesaver
+)
+```
+
+- **One log per thread**, including deep sub-agents (sync child threads write their own sessions automatically — kept after the run as the audit record of *how* the sub-agent reached its answer).
+- **Multi-replica safe**: the SQL store acquires the same database-clock leases as `storesaver`, so `MultitaskEnqueue`/`Reject` semantics carry over unchanged.
+- **Encryption at rest**: `session.WithSQLKey(key)` seals entry payloads with AES-256-GCM (`"enc1:…"`) while ids, sequence numbers and branch structure stay readable for operations. Unencrypted entries written before a key was introduced stay readable; a wrong key fails fast on open.
+- **Still experimental**: the API may change before it graduates. Kernel checkpoints remain the persistence format for `kernel` state graphs (`graph` workflows), where state is small key-value data snapshots fit naturally — session logs are the architecture for conversational agent threads.
+
 ### Controlling concurrent requests on the same thread (`WithMultitask`)
 
 When multiple HTTP workers share a PostgreSQL or MySQL store, `storesaver.New` acquires a lease before executing a thread so two replicas never corrupt the same conversation:

@@ -1,8 +1,8 @@
 package provider
 
 import (
-	"strings"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/threads3/threads3/integrations/model/fake"
