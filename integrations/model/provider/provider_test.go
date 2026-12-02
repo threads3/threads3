@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"strings"
 	"errors"
 	"testing"
 
@@ -260,5 +261,24 @@ func TestSentinelErrors(t *testing.T) {
 		if _, err := Resolve(envWith(nil), p, "", "", ""); !errors.Is(err, ErrMissingAPIKey) {
 			t.Fatalf("provider %s: want ErrMissingAPIKey, got %v", p, err)
 		}
+	}
+}
+
+// A fallback provider names ITS key first in the missing-key error —
+// the newcomer mistake (deep.Open("foobar:x")) must not be told only
+// about OPENAI_API_KEY.
+func TestFallbackProviderErrorNamesItsOwnKey(t *testing.T) {
+	_, err := Resolve(envWith(nil), "foobar", "x1", "", "")
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "FOOBAR_API_KEY") || !strings.Contains(msg, "foobar") {
+		t.Fatalf("misleading error: %s", msg)
+	}
+	// the builtin openai path keeps the plain message
+	_, err = Resolve(envWith(nil), "openai", "x", "", "")
+	if err == nil || !strings.Contains(err.Error(), "OPENAI_API_KEY not set") || strings.Contains(err.Error(), "fallback") {
+		t.Fatalf("openai error changed: %v", err)
 	}
 }

@@ -221,6 +221,11 @@ func resolve(getenv func(string) string, client *http.Client, provider, modelNam
 		spec.BaseURL = getenv(env + "_BASE_URL")
 	}
 	if spec.Kind == "openai" && spec.APIKey == "" {
+		if spec.ProviderName != "" && spec.ProviderName != "openai" {
+			return spec, schema.Wrap(ErrMissingAPIKey, schema.CodeInvalidInput,
+				"%s_API_KEY not set: provider %q uses the OpenAI-compatible protocol — set its key or OPENAI_API_KEY",
+				envName(spec.ProviderName), spec.ProviderName)
+		}
 		return spec, schema.Wrap(ErrMissingAPIKey, schema.CodeInvalidInput, "OPENAI_API_KEY not set")
 	}
 
