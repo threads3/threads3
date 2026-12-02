@@ -37,8 +37,13 @@ const (
 // privilege roles for the store.
 func SQLDDL(d SQLDialect) []string {
 	key, opts := "TEXT", ""
+	data := "TEXT"
 	if d == MySQL {
 		key, opts = "VARCHAR(191)", " ENGINE=InnoDB"
+		// MySQL TEXT caps at 64 KiB but entries carry full message payloads
+		// (media blocks before any host-side offload); LONGTEXT matches the
+		// engine store's own message columns. PG/SQLite TEXT is unbounded.
+		data = "LONGTEXT"
 	}
 	return []string{
 		`CREATE TABLE IF NOT EXISTS kernel_sessions (
@@ -60,7 +65,7 @@ func SQLDDL(d SQLDialect) []string {
     parent ` + key + ` NOT NULL,
     type VARCHAR(64) NOT NULL,
     time_ns BIGINT NOT NULL,
-    data TEXT NOT NULL,
+    data ` + data + ` NOT NULL,
     PRIMARY KEY (scope, session_id, seq),
     UNIQUE (scope, session_id, id)
 )` + opts,
