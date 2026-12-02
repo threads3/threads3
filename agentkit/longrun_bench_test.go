@@ -27,6 +27,16 @@ func BenchmarkLongThreadSessionLog(b *testing.B) {
 	})
 }
 
+// BenchmarkLongThreadSessionStore: the thread runs on the session log
+// itself (WithSessionStore) — the log is the only persistence, no
+// checkpoint snapshots at all. This is the architecture where write
+// cost stays constant as the conversation grows.
+func BenchmarkLongThreadSessionStore(b *testing.B) {
+	benchLongThread(b, "sessionstore", []int{50, 200, 800}, func() []agentkit.Option {
+		return []agentkit.Option{agentkit.WithSessionStore(session.NewMemory())}
+	})
+}
+
 func benchLongThread(b *testing.B, saver string, sizes []int, extra func() []agentkit.Option) {
 	echo := tool.Func(tool.Spec{Name: "echo", Version: "1", Effect: tool.EffectReadOnly, Description: "echo"},
 		func(_ context.Context, c tool.Call) (tool.Result, error) {
