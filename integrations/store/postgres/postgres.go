@@ -6,6 +6,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/store/kernelsql"
 )
@@ -243,6 +246,9 @@ CREATE UNIQUE INDEX graph_steps_seq ON graph_steps (scope, run_id, seq);
 // Store is a PostgreSQL-backed store.Store.
 type Store struct {
 	pool *pgxpool.Pool
+	// sqldb is the lazy database/sql bridge for the session store
+	sqldb     *sql.DB
+	sqldbOnce sync.Once
 	// liveMu guards the lazy engine_epochs DDL (liveness.go)
 	liveMu  sync.Mutex
 	liveDDL bool
@@ -286,6 +292,18 @@ func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*Store, error) {
 // VectorSearch reports whether kernel store semantic search runs in the
 // database (pgvector).
 func (s *Store) VectorSearch() bool { return s.vec }
+
+// SQLDB exposes the pool through database/sql for the session log store
+// (session.NewSQL): pgxpool does not implement database/sql interfaces,
+// so the bridge reuses the pool's connections — no second pool, no extra
+// configuration. The returned handle shares the store's lifetime: do not
+// Close it independently.
+func (s *Store) SQLDB() (*sql.DB, session.SQLDialect) {
+	s.sqldbOnce.Do(func() {
+		s.sqldb = stdlib.OpenDBFromPool(s.pool)
+	})
+	return s.sqldb, session.Postgres
+}
 
 // enableVectors adds kernel_store.embedding (pgvector, no fixed
 // dimensions) when the extension is installed or can be created; without
