@@ -89,4 +89,4 @@ func TestSessionSQLKeySealsEntries(t *testing.T) {
 	if err != nil || len(es) != 1 {
 		t.Fatalf("plaintext entry under a keyed store: %v %v", es, err)
 	}
-	}
+}
