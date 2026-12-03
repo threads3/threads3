@@ -1,9 +1,9 @@
 package sqlite_test
 
-// Persistence-architecture comparison on one backend: the same SQLite
-// store carries the thread either as kernel checkpoints (storesaver)
-// or as a session log (WithSessionStore), so the only variable is the
-// architecture — snapshots vs append-only.
+// Long-thread cost of the session architecture on one backend: the
+// same SQLite store carries the thread as a session log
+// (WithSessionStore), so the measurement isolates the append-only
+// write path.
 
 import (
 	"context"
@@ -14,7 +14,6 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
-	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
@@ -35,52 +34,45 @@ func BenchmarkLongThreadPersisted(b *testing.B) {
 		func(_ context.Context, c tool.Call) (tool.Result, error) {
 			return tool.TextResult("ok "+string(c.Input), false), nil
 		})
-	for _, arch := range []string{"checkpoint", "session"} {
-		for _, n := range []int{50, 200} {
-			b.Run(fmt.Sprintf("arch=%s/turns=%d", arch, n), func(b *testing.B) {
-				dir := b.TempDir()
-				run := func(i int) error {
-					steps := benchSteps(n)
-					st, err := sqlite.Open(fmt.Sprintf("%s/bench-%s-%d-%d.db", dir, arch, n, i))
-					if err != nil {
-						return err
-					}
-					defer st.Close()
-					opts := []agentkit.Option{agentkit.WithTools(echo), agentkit.WithMaxSteps(4*n + 20)}
-					switch arch {
-					case "checkpoint":
-						opts = append(opts, agentkit.WithCheckpointer(storesaver.New(st, "bench")))
-					case "session":
-						ss, serr := session.NewSQL(st.Writer(), session.SQLite, "bench")
-						if serr != nil {
-							return serr
-						}
-						opts = append(opts, agentkit.WithSessionStore(ss))
-					}
-					a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), opts...)
-					if err != nil {
-						return err
-					}
-					res, err := a.Invoke(context.Background(), "", agentkit.Prompt("go"))
-					if err != nil {
-						return err
-					}
-					if res.Text() != "done" {
-						return fmt.Errorf("text %q", res.Text())
-					}
-					return nil
+	for _, n := range []int{50, 200} {
+		b.Run(fmt.Sprintf("turns=%d", n), func(b *testing.B) {
+			dir := b.TempDir()
+			run := func(i int) error {
+				steps := benchSteps(n)
+				st, err := sqlite.Open(fmt.Sprintf("%s/bench-%d-%d.db", dir, n, i))
+				if err != nil {
+					return err
 				}
-				if err := run(-1); err != nil { // warm the sql driver path once
+				defer st.Close()
+				opts := []agentkit.Option{agentkit.WithTools(echo), agentkit.WithMaxSteps(4*n + 20)}
+				ss, serr := session.NewSQL(st.Writer(), session.SQLite, "bench")
+				if serr != nil {
+					return serr
+				}
+				opts = append(opts, agentkit.WithSessionStore(ss))
+				a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), opts...)
+				if err != nil {
+					return err
+				}
+				res, err := a.Invoke(context.Background(), "", agentkit.Prompt("go"))
+				if err != nil {
+					return err
+				}
+				if res.Text() != "done" {
+					return fmt.Errorf("text %q", res.Text())
+				}
+				return nil
+			}
+			if err := run(-1); err != nil { // warm the sql driver path once
+				b.Fatal(err)
+			}
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if err := run(i); err != nil {
 					b.Fatal(err)
 				}
-				b.ResetTimer()
-				for i := 0; i < b.N; i++ {
-					if err := run(i); err != nil {
-						b.Fatal(err)
-					}
-				}
-				b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*n), "µs/turn")
-			})
-		}
+			}
+			b.ReportMetric(float64(b.Elapsed().Microseconds())/float64(b.N*n), "µs/turn")
+		})
 	}
 }

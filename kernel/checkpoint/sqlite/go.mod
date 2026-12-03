@@ -3,7 +3,7 @@ module github.com/threads3/threads3/kernel/checkpoint/sqlite
 go 1.25.0
 
 require (
-	github.com/threads3/threads3 v0.3.1
+	github.com/threads3/threads3 v0.4.0
 	modernc.org/sqlite v1.59.0
 )
 

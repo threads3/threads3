@@ -4,7 +4,7 @@ go 1.25.0
 
 require (
 	github.com/fastschema/qjs v0.0.6
-	github.com/threads3/threads3 v0.3.1
+	github.com/threads3/threads3 v0.4.0
 )
 
 require (

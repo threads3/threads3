@@ -22,7 +22,7 @@ func ExampleNew() {
 		fake.Call("eval", map[string]any{"code": "let sum = 0; for (const sku of ['a', 'b']) sum += Number(await tools.price({sku})); return sum"}),
 		fake.Reply("The basket costs 7."),
 	)
-	a, err := deep.New(m, deep.InMemory(), deep.WithTools(price),
+	a, err := deep.New(m, deep.WithTools(price),
 		deep.WithInterpreter(interpreter.New(interpreter.Config{Tools: []string{"price"}})))
 	if err != nil {
 		panic(err)

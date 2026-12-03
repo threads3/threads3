@@ -10,10 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/graph"
 	"github.com/threads3/threads3/graph/kernelgraph"
-	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/kernel/checkpoint/checkpointtest"
@@ -153,38 +151,5 @@ func TestKernelGraphCrashRecoverySQLite(t *testing.T) {
 	res, err := open().Continue(ctx, "t")
 	if err != nil || string(res.Output) != "[0,10,20,30]" || runs.Load() != 4 {
 		t.Fatalf("%+v %v runs=%d", res, err, runs.Load())
-	}
-}
-
-func TestDeepRegisterDefaultStoreSQLite(t *testing.T) {
-	deep.RegisterDefaultStore(func(path string) (checkpoint.Saver, func() error, error) {
-		s, err := sqlite.Open(path)
-		if err != nil {
-			return nil, nil, err
-		}
-		return s, s.Close, nil
-	})
-	t.Cleanup(func() { deep.RegisterDefaultStore(nil) })
-
-	ctx := context.Background()
-	dir := t.TempDir()
-	m := fake.Script(fake.Reply("first"), fake.Reply("second"))
-	a, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Chat(ctx, "t", "one"); err != nil {
-		t.Fatal(err)
-	}
-	a.Close()
-
-	b, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-	res, err := b.Chat(ctx, "t", "two")
-	if err != nil || len(res.Messages) != 4 || res.Text() != "second" {
-		t.Fatalf("%d messages, %q, %v", len(res.Messages), res.Text(), err)
 	}
 }

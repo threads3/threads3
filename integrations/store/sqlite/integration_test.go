@@ -20,6 +20,7 @@ import (
 	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
 )
@@ -155,35 +156,6 @@ func TestOnCommitAtomicAndExitDurability(t *testing.T) {
 	}
 }
 
-func TestAgentKitCommitProjection(t *testing.T) {
-	ctx := context.Background()
-	st := openStore(t)
-	var fail atomic.Bool
-	fail.Store(true)
-	var steps []string
-	look := tool.Func(tool.Spec{Name: "look", Version: "1", Effect: tool.EffectReadOnly, Description: "look"},
-		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("seen", false), nil })
-	m := fake.Script(fake.Call("look", nil), fake.Reply("done"))
-	a, err := agentkit.New(m, agentkit.WithTools(look), agentkit.WithCheckpointer(storesaver.New(st, "s")),
-		agentkit.WithCommit(func(ctx context.Context, tx store.Tx, c agentkit.Commit) error {
-			if c.Node == "tools" && fail.CompareAndSwap(true, false) {
-				return errors.New("projection down")
-			}
-			steps = append(steps, c.Node)
-			return tx.Kernel().KVPut(ctx, &store.KVRecord{Scope: "proj", Namespace: "steps", Key: c.Messages[0].ID, Value: []byte(`{}`), Vector: []byte("null")})
-		}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err == nil {
-		t.Fatal("a failing projection must fail the step")
-	}
-	res, err := a.Invoke(ctx, "t", agentkit.Continue())
-	if err != nil || res.Text() != "done" || len(steps) != 3 {
-		t.Fatalf("%q %v steps=%v", res.Text(), err, steps)
-	}
-}
-
 func TestStoreSaverLeasesAndHeldSteps(t *testing.T) {
 	ctx := context.Background()
 	st := openStore(t)
@@ -255,12 +227,20 @@ func TestStoreSaverLeasesAndHeldSteps(t *testing.T) {
 	}
 }
 
-func TestDeepWithStoreAndMultitask(t *testing.T) {
+func TestDeepWithSessionStoreAndMultitask(t *testing.T) {
 	ctx := context.Background()
-	st := openStore(t)
+	st, err := sqlite.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sess1, err := session.NewSQL(st.Writer(), session.SQLite, "tenant")
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := fake.Script(fake.Reply("one"), fake.Reply("two"))
 	for i, want := range []int{2, 4} {
-		a, err := deep.New(m, deep.WithStore(st, "tenant"), deep.WithoutGeneralPurpose())
+		a, err := deep.New(m, deep.WithSessionStore(sess1), deep.WithoutGeneralPurpose())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -271,7 +251,18 @@ func TestDeepWithStoreAndMultitask(t *testing.T) {
 		a.Close()
 	}
 
-	st2 := openStore(t)
+	st2, err := sqlite.Open(filepath.Join(t.TempDir(), "s2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st2.Close() })
+	sessOf := func() session.Store {
+		ss, err := session.NewSQL(st2.Writer(), session.SQLite, "tenant")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ss
+	}
 	started, release := make(chan struct{}), make(chan struct{})
 	wait := tool.Func(tool.Spec{Name: "wait", Version: "1", Effect: tool.EffectReadOnly, Description: "waits"},
 		func(context.Context, tool.Call) (tool.Result, error) {
@@ -280,9 +271,9 @@ func TestDeepWithStoreAndMultitask(t *testing.T) {
 			return tool.TextResult("waited", false), nil
 		})
 	a, _ := deep.New(fake.Script(fake.Call("wait", nil), fake.Reply("done")),
-		deep.WithStore(st2, "tenant"), deep.WithoutGeneralPurpose(), deep.WithTools(wait))
+		deep.WithSessionStore(sessOf()), deep.WithoutGeneralPurpose(), deep.WithTools(wait))
 	b, _ := deep.New(fake.Script(fake.Reply("other")),
-		deep.WithStore(st2, "tenant"), deep.WithoutGeneralPurpose(), deep.WithMultitask(kernel.MultitaskReject))
+		deep.WithSessionStore(sessOf()), deep.WithoutGeneralPurpose(), deep.WithMultitask(kernel.MultitaskReject))
 	done := make(chan error, 1)
 	go func() { _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); done <- err }()
 	<-started

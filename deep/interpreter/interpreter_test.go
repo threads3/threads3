@@ -62,7 +62,7 @@ func TestInterpreterBridgesToolsAndKeepsState(t *testing.T) {
 		call("e3", "eval", `{"code":"const t = await tools.cityTemp({city: 'oslo'}); const r = await tools.sendMail({}); return t + ' ' + r"}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(lookup, send),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithTools(lookup, send),
 		deep.WithInterruptOn("send_mail"), deep.WithInterpreter(interpreter.New(interpreter.Config{Tools: []string{"*", "send_mail"}})))
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestInterpreterDynamicSubAgents(t *testing.T) {
 		call("e", "eval", `{"code":"const r = []; for (const x of ['A','B']) r.push(await task({description: 'study ' + x, subagent_type: 'analyst'})); return r"}`),
 		text("done"),
 	}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSubAgents(deep.SubAgent{Name: "analyst", Description: "analyses", Model: child}),
 		deep.WithInterpreter(interpreter.New(interpreter.Config{})))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
@@ -108,7 +108,7 @@ func TestInterpreterDynamicSubAgents(t *testing.T) {
 
 func TestInterpreterLimits(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{call("e", "eval", `{"code":"while(true){}"}`), text("done")}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithInterpreter(interpreter.New(interpreter.Config{Timeout: 300_000_000})))
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithInterpreter(interpreter.New(interpreter.Config{Timeout: 300_000_000})))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil || !strings.Contains(toolText(res, "e"), "stopped") {
 		t.Fatalf("%v %q", err, toolText(res, "e"))
@@ -136,7 +136,7 @@ func TestInterpreterNestedApprovalsReachTheirCalls(t *testing.T) {
 		call("e", "eval", `{"code":"const a = await tools.sendMail({to:'one'}); let b; try { b = await tools.sendMail({to:'two'}); } catch (e) { b = 'refused: ' + e.message; } return [a, b]"}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(send),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithTools(send),
 		deep.WithInterruptOn("send_mail"), deep.WithInterpreter(interpreter.New(interpreter.Config{Tools: []string{"send_mail"}})))
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +188,7 @@ func TestInterpreterParallelTasksWithSchema(t *testing.T) {
 	code := `const rs = await Promise.all(['A','B','C'].map((x) => task({description: 'count ' + x, subagentType: 'analyst', responseSchema: {type: 'object', properties: {n: {type: 'integer'}}, required: ['n']}}))); return rs.reduce((s, r) => s + r.n, 0)`
 	raw, _ := json.Marshal(map[string]string{"code": code})
 	m := fake.New(fake.Config{Steps: []fake.Step{call("e", "eval", string(raw)), text("done")}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSubAgents(deep.SubAgent{Name: "analyst", Description: "analyses", Model: child}),
 		deep.WithInterpreter(interpreter.New(interpreter.Config{})))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
