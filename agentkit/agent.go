@@ -292,6 +292,10 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		kernel.WithMultitask(a.cfg.multitask), kernel.WithDurability(a.cfg.durable)}
 	if a.cfg.saver != nil {
 		copts = append(copts, kernel.WithCheckpointer(a.cfg.saver))
+	} else if a.cfg.sessions != nil {
+		// Session mode keeps no kernel checkpoints: fail loud instead of
+		// silently writing to the in-memory default nobody reads.
+		copts = append(copts, kernel.WithCheckpointer(noCheckpointsSaver{}))
 	}
 	if a.cfg.store != nil {
 		copts = append(copts, kernel.WithStore(a.cfg.store))

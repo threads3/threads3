@@ -431,6 +431,7 @@ type ToolUse struct
 type WrapModelCallHook interface
 type WrapToolCallHook interface
 var ErrInterrupted
+var ErrNoCheckpoints
 var ErrNoOutput
 var ErrNoSteering
 var ErrOutsideTool
