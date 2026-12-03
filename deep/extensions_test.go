@@ -2,6 +2,7 @@ package deep_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,3 +72,35 @@ var errDenied = errorString("read-only session")
 type errorString string
 
 func (e errorString) Error() string { return string(e) }
+
+func TestWithExtensionsReachesSubAgents(t *testing.T) {
+	var seen []string
+	h := ext.NewHost()
+	if err := h.Load(ext.Func("guard", func(r *ext.Registry) error {
+		return ext.Subscribe(r, ext.EventToolBefore, func(_ context.Context, ev *ext.ToolCallEvent) error {
+			seen = append(seen, ev.Name)
+			if ev.Name == "write_file" {
+				return errDenied
+			}
+			return nil
+		})
+	})); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t", "task", `{"description":"write a file","subagent_type":"general-purpose"}`),
+		call("w", "write_file", `{"file_path":"/a.md","content":"x"}`),
+		text("child done"),
+		text("ok"),
+	}})
+	a, err := deep.New(m, deep.WithExtensions(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t1", agentkit.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(seen, "write_file") {
+		t.Fatalf("sub-agent tool call bypassed the extension seam: %v", seen)
+	}
+}
