@@ -154,6 +154,14 @@ type srun struct {
 	open      map[string]json.RawMessage // begun effects without an outcome
 	since     map[string]session.Entry   // message entries since the last commit
 	commits   map[string][]Commit        // commits the step's tasks captured (commit observer)
+
+	// staged holds the finished-on-last task's result entries when the
+	// step is one record short of committing: they go out with the
+	// commit record in one append (one fsync per step instead of two).
+	// Every record() prepends them, so pauses, effect marks and loop
+	// exits never strand them; recovery semantics are unchanged —
+	// the entries hit the log in the same order, just batched later.
+	staged []session.Entry
 }
 
 func (a *Agent) newRun(h session.Handle, cfg kernel.Config) *srun {
@@ -345,9 +353,27 @@ func (r *srun) journaled(task, key string, v json.RawMessage) {
 	r.journal[task][key] = v
 }
 
-// record appends es (and flushes in sync mode, or when always).
+// record appends es (and flushes in sync mode, or when always). Any
+// staged entries go first: a step's last result rides along with the
+// next append — most often its own commit — so the pair costs one
+// transaction and one fsync instead of two. Batching never reorders
+// the log: staging only happens once every task of the step finished,
+// after which no task-internal record (journal, effect, pause) can
+// precede it.
 func (r *srun) record(ctx context.Context, always bool, es ...session.Entry) error {
 	ctx = context.WithoutCancel(ctx)
+	r.mu.Lock()
+	if len(r.staged) > 0 {
+		es = append(r.staged, es...)
+		r.staged = nil
+	}
+	r.mu.Unlock()
+	if len(es) == 0 {
+		if r.sync || always {
+			return r.h.Flush(ctx)
+		}
+		return nil
+	}
 	if _, err := r.h.Append(ctx, es...); err != nil {
 		return err
 	}
@@ -699,16 +725,30 @@ func (r *srun) runTask(ctx context.Context, t taskSpec) error {
 		res.Denied = res.Denied || cm.Denied
 		res.Replaced = res.Replaced || cm.Replaced
 	}
-	if err := r.record(ctx, false, append(msgs, recResult.MustNew(res))...); err != nil {
-		return err
-	}
+	// The step's last finishing task stages its entries instead of
+	// appending: the commit follows within the same loop iteration and
+	// takes them along in one transaction — one fsync per step instead
+	// of two. Anything in between (a pause from a sibling cannot exist
+	// here: paused tasks carry no result, so this one would not be the
+	// last) would flush the stage anyway. The memory state updates in
+	// the same critical section as the last-task check, so exactly one
+	// task can ever stage a step's tail.
 	r.mu.Lock()
 	r.results[t.ID], r.full[t.ID] = res, ws
 	if len(captured) > 0 {
 		r.commits[t.ID] = captured
 	}
 	delete(r.open, t.ID)
+	last := len(r.results) == len(r.pending)
+	if last {
+		r.staged = append(msgs, recResult.MustNew(res))
+	}
 	r.mu.Unlock()
+	if !last {
+		if err := r.record(ctx, false, append(msgs, recResult.MustNew(res))...); err != nil {
+			return err
+		}
+	}
 	for _, fn := range out.AfterCommit {
 		fn()
 	}
