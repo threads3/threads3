@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **Session-log persistence graduates from experimental** — `session`, `agentkit.WithSessionStore` / `WithSessionLog`, `deep.WithSessionStore`, `session.NewSQL` and `agentkit.WithCommitObserver` are now stable API. The architecture carried the runtime engines as their default persistence across SQLite, PostgreSQL and MySQL; the write path batches a step's last result into its commit (one transaction and fsync per step), putting durable cost at ~1.2x the checkpoint path with branches, audit and per-entry encryption in exchange (`tools/bench/README.md` publishes the comparison). The format is versioned and reads everything written so far; `THREADS3_AGENTKIT_SESSION=1` still switches the suites. Kernel checkpoints remain the persistence of `kernel` state graphs — session logs are the architecture for conversational threads.
+
 ### Added
 - `integrations/store/postgres`: `Store.SQLDB` bridges the pgx pool into `database/sql` (reusing the pool's connections, no second pool) so `session.NewSQL` — and with it session-log persistence — works on PostgreSQL deployments; MySQL/SQLite stores already expose their writer.
 - `session`: `WithSQLKey` encrypts SQL session entry payloads at rest (AES-256-GCM) — validation and branching stay in the clear layer, sealing happens at the persistence boundary; types, ids and structure remain plaintext, unsealed entries written before the key read back as they are.
