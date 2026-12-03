@@ -109,7 +109,10 @@ func All(ctx context.Context, h Handle) ([]Entry, error) { return h.Read(ctx, 0,
 // Fork creates a session in dst holding the branch of src that ends at
 // entry at ("" = src's leaf): the path's entries keep their ids, types,
 // data and times; the new header names src and at. It returns the new
-// session's write handle.
+// session's write handle — the caller must Close it: on lease-backed
+// stores the handle holds write ownership (renewed in the background)
+// until then, so a leaked handle starves every later opener. Close also
+// flushes, making the copied branch durable.
 func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Handle, error) {
 	es, err := All(ctx, src)
 	if err != nil {
