@@ -179,6 +179,7 @@ field ToolUse.Name string
 func AddMessages([]schema.Message, []schema.Message) []schema.Message
 func AfterAgent(string, func(context.Context, *Context) error) Middleware
 func AfterModel(string, func(context.Context, *Context) error) Middleware
+func AppendHost(context.Context, session.Store, string, ...session.Entry) error
 func ApproveAll(*Result) Input
 func AssistantText(string) schema.Message
 func AudioFile(string) Part

@@ -101,6 +101,16 @@ type reconcileRec struct {
 	kernel.Reconcile
 }
 
+// hostRec claims the entries of a host append (AppendHost): the host's
+// writes outside a run — virtual exchanges, compactions, handoff edits —
+// are intentional, not the torn half of a worker batch. The record rides
+// last in its batch exactly like a result, so recovery applies one rule
+// to both: entries no result AND no host record claims are torn and get
+// hidden. Ids must reference entries of the same batch.
+type hostRec struct {
+	Entries []string `json:"entries"`
+}
+
 var errNoTask = errors.New("no task")
 
 func needTask(t string) error {
@@ -119,6 +129,12 @@ var (
 	recEffect    = session.Register("agentkit.effect", func(r effectRec) error { return needTask(r.Task) })
 	recReconcile = session.Register("agentkit.reconcile", func(r reconcileRec) error { return needTask(r.Task) })
 	recSnap      = session.Register[snapRec]("agentkit.snapshot", nil)
+	recHost      = session.Register("agentkit.host", func(r hostRec) error {
+		if len(r.Entries) == 0 {
+			return errors.New("agentkit: host record claims no entries")
+		}
+		return nil
+	})
 )
 
 func toWire(ws []kernel.Write) []wireWrite {

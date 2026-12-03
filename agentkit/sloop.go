@@ -193,7 +193,7 @@ func (r *srun) load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	state, commitAt := kernel.State{}, -1
+	state, commitAt, hostAt := kernel.State{}, -1, -1
 	claimed := map[string]bool{}
 	var replayed []Commit
 	start := 0
@@ -275,6 +275,15 @@ func (r *srun) load(ctx context.Context) error {
 			for _, m := range res.Messages {
 				claimed[m] = true
 			}
+		case recHost.Name():
+			hr, err := recHost.Decode(e)
+			if err != nil {
+				return err
+			}
+			for _, id := range hr.Entries {
+				claimed[id] = true
+			}
+			hostAt = i
 		case recPause.Name():
 			p, err := recPause.Decode(e)
 			if err != nil {
@@ -312,8 +321,17 @@ func (r *srun) load(ctx context.Context) error {
 			delete(r.open, rc.Task)
 		}
 	}
-	if commitAt >= 0 {
-		v, err := session.BuildView(path[:commitAt+1])
+	// The committed conversation reaches the last commit — or a host
+	// batch after it: a recHost exists only when its whole batch landed,
+	// so extending the boundary there cannot admit a torn entry (a tear
+	// always follows the batch, outside the boundary). Scheduler state
+	// still rebuilds from commits alone.
+	viewEnd := commitAt
+	if hostAt > viewEnd {
+		viewEnd = hostAt
+	}
+	if viewEnd >= 0 {
+		v, err := session.BuildView(path[:viewEnd+1])
 		if err != nil {
 			return err
 		}
