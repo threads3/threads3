@@ -48,6 +48,13 @@ type Commit struct {
 // the checkpointer's transaction of type Tx (store.Tx for storesaver);
 // if it fails, the step is not recorded and runs again. A checkpointer
 // without transactions fails the step.
+//
+// Deprecated: a kernel-checkpoint projection — session-mode threads use
+// WithCommitObserver instead, which is at-least-once rather than
+// transactional (the log is the truth, so projections must be idempotent
+// and cursor-tracked; see its docs). The transactional guarantee has no
+// session equivalent: the projection can never share the log's
+// transaction, and exactly-once is the host cursor's job either way.
 func WithCommit[Tx any](fn func(ctx context.Context, tx Tx, c Commit) error) Option {
 	return func(c *config) error {
 		c.commit = func(ctx context.Context, cm Commit) {

@@ -98,6 +98,14 @@ func WithMiddleware(ms ...Middleware) Option {
 }
 
 // WithCheckpointer persists threads (default: in-process memory).
+//
+// Deprecated: conversational threads converge on the session log —
+// WithSessionStore for anything durable, the default for throwaway runs.
+// Kernel checkpoints remain the persistence of kernel state graphs and
+// workflows; only their use for agent threads is deprecated. See
+// docs/migration.md for what changes (time travel becomes session.Fork,
+// the inspect debugger reads checkpoints only). Removal is not scheduled;
+// migration feedback is welcome.
 func WithCheckpointer(s checkpoint.Saver) Option {
 	return func(c *config) error { c.saver = s; return nil }
 }
@@ -115,6 +123,12 @@ func WithMaxSteps(n int) Option { return func(c *config) error { c.limit = n; re
 // each Invoke / Stream older ones are pruned (kernel Runnable.Prune; the
 // checkpointer must implement checkpoint.Pruner, else nothing is pruned).
 // Time travel reaches back that far; 0 = keep everything (default).
+//
+// Deprecated: a checkpoint concept — session-mode threads have no
+// per-entry pruning yet (the log is append-only; hosts expire whole
+// sessions operationally, e.g. the engine's SessionMaxAge sweep). If you
+// need bounded in-thread history on the session log, say so — the use
+// case shapes the design.
 func WithHistoryLimit(n int) Option { return func(c *config) error { c.history = n; return nil } }
 
 // WithMaxParallelTools bounds how many tool calls of one model turn run at

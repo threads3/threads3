@@ -2,6 +2,12 @@
 // kernel inspector shows its checkpoints, conversation and the pending
 // approval, and (read-write) resumes, replays or forks it. Run with
 // -serve to open the debugger UI at http://127.0.0.1:7477/.
+//
+// The inspector reads kernel checkpoints — it serves state graphs and
+// workflows, whose persistence they remain. Conversational agent threads
+// are converging on the session log (see docs/migration.md): the agent
+// below deliberately uses a checkpointer so the inspector has something
+// to show, which is the one remaining reason to choose that combination.
 package main
 
 import (

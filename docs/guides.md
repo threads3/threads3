@@ -64,12 +64,13 @@ Because `analyze` and `approve_and_post` are separate checkpointed supersteps, p
 
 ### In-memory default vs durable storage
 
-To keep the core module free of database drivers and CGO dependencies, `kernel`, `agentkit`, and `deep` default to **in-memory checkpoints** (`checkpoint.NewMemory`). For durable threads in production, import one of the storage sub-modules:
+To keep the core module free of database drivers and CGO dependencies, `kernel`, `agentkit`, and `deep` default to **in-memory** threads. For durable agent threads in production, use the **session log** (the next section) — the checkpoint table below serves `kernel` state graphs and workflows, where checkpoints remain the model:
 
 | Deployment | Sub-module | Wire it with | Cross-process thread locking? |
 |---|---|---|---|
-| Single process, local disk | `github.com/threads3/threads3/kernel/checkpoint/sqlite` | `deep.WithCheckpointer(saver)` or `deep.RegisterDefaultStore` + `deep.WithStateDir` | Single process only |
-| Multi-replica service | `github.com/threads3/threads3/integrations/store/postgres` or `.../mysql` (or `.../sqlite`) | `deep.WithStore(st, "tenant-a")` (or `storesaver.New(st, scope)` for `agentkit`/`kernel`) | **Yes** — database-clock thread leases |
+| Agent threads (single process, files) | `session` (in the core module) | `session.NewJSONL(dir)` into `deep.WithSessionStore` / `agentkit.WithSessionStore` | **Yes** — flock + in-process owner map |
+| Agent threads (multi-replica service) | `github.com/threads3/threads3/integrations/store/postgres` or `.../mysql` (or `.../sqlite`) | `db, dialect := st.SQLDB()` + `session.NewSQL(db, dialect, scope)` into `WithSessionStore` | **Yes** — database lease rows |
+| Workflows / state graphs | `github.com/threads3/threads3/kernel/checkpoint/sqlite` or the store integrations | `kernel.WithCheckpointer(saver)` / `storesaver.New(st, scope)` | leases via `storesaver` |
 
 ### Session logs: append-only thread persistence (`WithSessionStore`)
 
@@ -110,20 +111,20 @@ a, err := deep.Open("openai:gpt-5",
 - `kernel.MultitaskEnqueue` (default): a second invocation on the same thread waits for the lease.
 - `kernel.MultitaskReject`: returns `kernel.ErrThreadBusy` immediately (mapped to HTTP `409 Conflict` by `agenthttp.New`).
 
-### Atomic domain writes (`agentkit.WithCommit` / `kernel.OnCommit`)
+### Projecting domain writes (`agentkit.WithCommitObserver`)
 
-If your service projects messages or tool executions into its own relational tables alongside checkpoints, register a commit hook so domain rows and checkpoints commit in the **same SQL transaction**:
+If your service projects messages or tool executions into its own tables, register a commit observer: every model and tool step is delivered after its commit is durable, in task order — with replay marks (`Commit.Replay`) when recovery re-delivers, so exactly-once projection is a host cursor keyed on `Commit.EntryID`:
 
 ```go
 a, err := agentkit.New(m,
-	agentkit.WithCheckpointer(storesaver.New(pgStore, "app")),
-	agentkit.WithCommit(func(ctx context.Context, tx store.Tx, cm agentkit.Commit) error {
-		// Runs inside the checkpointer's DB transaction.
-		// If this returns an error, the step rolls back and retries cleanly on agentkit.Continue().
-		return writeAuditRow(ctx, tx, cm.Thread, cm.Node, cm.Messages)
+	agentkit.WithSessionStore(sess),
+	agentkit.WithCommitObserver(func(ctx context.Context, cm agentkit.Commit) error {
+		return writeAuditRowIdempotent(ctx, cm.EntryID, cm.Thread, cm.Node, cm.Messages)
 	}),
 )
 ```
+
+(The transactional variant `WithCommit` ran inside the checkpoint's SQL transaction; it is deprecated with the checkpoint persistence of agent threads — a projection can never share the session log's transaction, so idempotency is the honest contract either way. `kernel.OnCommit` remains available for workflow graphs on checkpoints.)
 
 ### Handling mid-flight crashes on non-idempotent tools
 

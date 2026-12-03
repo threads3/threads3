@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/threads3/threads3/agentkit"
-	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 )
@@ -66,7 +65,7 @@ func Consolidate(ctx context.Context, a *Agent, cfg ConsolidateConfig, threads .
 		name = a.Name()
 	}
 	c, err := agentkit.New(cfg.Model, agentkit.WithName(name), agentkit.WithSystemPrompt(consolidatorPrompt),
-		agentkit.WithMiddleware(cfg.Memory), agentkit.WithCheckpointer(checkpoint.NewMemory()))
+		agentkit.WithMiddleware(cfg.Memory))
 	if err != nil {
 		return "", err
 	}
