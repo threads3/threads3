@@ -1,10 +1,14 @@
-// Production agent template: combines durable checkpointing, multitask
-// serialization, fallback + cost budget governance, middleware chain
-// introspection (a.Chain()), human-in-the-loop approval, and mid-flight
-// crash reconciliation (KindOutcomeUnknown) for non-idempotent external tools.
+// Production agent template: combines durable session-log persistence,
+// multitask serialization, fallback + cost budget governance, middleware
+// chain introspection (a.Chain()), human-in-the-loop approval, and
+// mid-flight crash reconciliation (KindOutcomeUnknown) for non-idempotent
+// external tools.
 //
-// In production, replace checkpoint.NewMemory() with kernel/checkpoint/sqlite
-// or deep.WithStore(pgStore, "tenant-a") for cross-process thread leases.
+// In production, replace session.NewMemory() with a SQL session store:
+// bridge any store sub-module (postgres.Open / mysql / sqlite) with
+// Store.SQLDB into session.NewSQL — same database, cross-process thread
+// leases included. session.NewJSONL(dir) is the zero-dependency file
+// option for single-process deployments.
 package main
 
 import (
@@ -21,12 +25,12 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint"
+	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
-	saver := checkpoint.NewMemory()
+	sessions := session.NewMemory()
 
 	type deployIn struct {
 		Version string `json:"version" desc:"Release tag to deploy"`
@@ -66,7 +70,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	a, err := deep.New(primary,
 		deep.WithName("release-manager"),
 		deep.WithSystemPrompt("You are a release manager. Deploy the requested version, then notify #releases."),
-		deep.WithCheckpointer(saver),
+		deep.WithSessionStore(sessions),
 		deep.WithMultitask(kernel.MultitaskEnqueue),
 		deep.WithoutGeneralPurpose(),
 		deep.WithTools(deploy, notify),
