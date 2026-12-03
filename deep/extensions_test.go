@@ -104,3 +104,16 @@ func TestWithExtensionsReachesSubAgents(t *testing.T) {
 		t.Fatalf("sub-agent tool call bypassed the extension seam: %v", seen)
 	}
 }
+
+func TestWithExtensionsHumanInTheLoopAndInterruptOn(t *testing.T) {
+	h := ext.NewHost()
+	if err := h.Load(ext.Func("approvals", func(r *ext.Registry) error {
+		return r.Middleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"write_file": {}}))
+	})); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{text("ok")}})
+	if _, err := deep.New(m, deep.WithExtensions(h), deep.WithInterruptOn("write_file")); err != nil {
+		t.Fatalf("extension approvals + WithInterruptOn: %v", err)
+	}
+}

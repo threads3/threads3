@@ -515,7 +515,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			interrupt = s.InterruptOn
 		}
 		if len(interrupt) > 0 {
-			stack = append(stack, agentkit.HumanInTheLoop(interrupt))
+			stack = mergeByName(stack, []agentkit.Middleware{agentkit.HumanInTheLoop(interrupt)})
 		}
 		// the sub-agent's own model selects its profile (Deep Agents
 		// applies harness profiles to declarative sub-agents too)
