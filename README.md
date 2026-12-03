@@ -14,7 +14,7 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ```
 
 - **Three layers, one engine.** `deep` (batteries included) → `agentkit` (tool-calling agents + middleware) → `kernel` (state graphs). Each layer is built on the one below, so you can drop down whenever you need more control.
-- **Durable by design.** Threads are checkpointed per step (in-memory by default for zero database driver dependencies; plug in SQLite, PostgreSQL or MySQL sub-modules for persistent threads). A crash resumes where it stopped. Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice.
+- **Durable by design.** Agent threads persist as append-only **session logs** — one log per thread holds the conversation, tool calls, approvals and compactions, so a crash resumes where it stopped and retries or steered turns live on branches instead of overwriting history (in-memory by default for zero database driver dependencies; plug in SQLite, PostgreSQL or MySQL sub-modules for persistent threads). Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice. State graphs (`kernel`) checkpoint per step underneath.
 - **Go all the way.** Generics (`Channel[T]`, `StateGraph[S]`, `Output[T]`), `iter.Seq2` streaming, struct tags for state reducers and tool schemas, goroutine pipelines with backpressure, `context` cancellation, and `os.Root`-confined file access.
 - **No SDK lock-in.** Anthropic, Gemini and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, Ollama, …) over `net/http`. API keys come from environment variables, or from your code per tenant (`provider.OpenWith`) — never from files.
 - **Fast.** On the same machine and in-memory checkpoints, a parallel fan-out costs 10–18 µs per task (LangGraph 1.0: 185–292 µs) and a long agent thread 76–218 µs per turn (LangGraph: 1.4–8.8 ms); see [`tools/bench`](tools/bench).
@@ -45,7 +45,7 @@ The core module depends only on `jsonschema/v6`. Optional heavy integrations and
 Sub-modules version independently of the core module — install them with `@latest` (or their own `<path>/vX.Y.Z` tag), not the core's version number:
 
 ```sh
-go get github.com/threads3/threads3/kernel/checkpoint/sqlite@latest
+go get github.com/threads3/threads3/integrations/store/sqlite@latest
 ```
 
 Try the runnable offline cookbook examples right away (no network or API keys needed by default; pass `-live` with a provider key):
@@ -79,7 +79,7 @@ a, err := deep.Open("openai:gpt-5",
 	deep.WithSkills("./skills"),
 	deep.WithInterruptOn("deploy"),
 	deep.WithBackend(deep.FilesystemBackend("./workspace")), // default: files live in the thread state
-	// deep.WithStore(pgStore, "tenant-a"),                 // persistent threads in PostgreSQL (default: in-memory)
+	// deep.WithSessionStore(sessions),                    // persistent threads: session.NewSQL over your SQLite/PG/MySQL store (default: in-memory)
 )
 defer a.Close()
 
