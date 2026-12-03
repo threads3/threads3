@@ -105,7 +105,7 @@ func TestWithExtensionsReachesSubAgents(t *testing.T) {
 	}
 }
 
-func TestWithExtensionsHumanInTheLoopAndInterruptOn(t *testing.T) {
+func TestWithExtensionsRefusesDeepTailBuiltins(t *testing.T) {
 	h := ext.NewHost()
 	if err := h.Load(ext.Func("approvals", func(r *ext.Registry) error {
 		return r.Middleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"write_file": {}}))
@@ -113,7 +113,8 @@ func TestWithExtensionsHumanInTheLoopAndInterruptOn(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{text("ok")}})
-	if _, err := deep.New(m, deep.WithExtensions(h), deep.WithInterruptOn("write_file")); err != nil {
-		t.Fatalf("extension approvals + WithInterruptOn: %v", err)
+	_, err := deep.New(m, deep.WithExtensions(h), deep.WithInterruptOn("write_file"))
+	if err == nil || !strings.Contains(err.Error(), `"human_in_the_loop"`) {
+		t.Fatalf("an extension approval gate must not be silently replaced: %v", err)
 	}
 }
