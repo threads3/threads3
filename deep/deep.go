@@ -286,6 +286,11 @@ func WithMCPServers(servers ...mcp.ServerConfig) Option {
 
 // WithCheckpointer stores threads in s instead of the default in-memory
 // checkpointer.
+//
+// Deprecated: checkpoint persistence of agent threads converges on the
+// session log — use WithSessionStore with one of the session stores
+// (session.NewMemory / NewJSONL / NewSQL). Migration guide:
+// docs/migration.md. This option is removed in a coming release.
 func WithCheckpointer(s checkpoint.Saver) Option {
 	return func(c *config) error { c.saver = s; return nil }
 }
@@ -294,6 +299,11 @@ func WithCheckpointer(s checkpoint.Saver) Option {
 // MySQL — e.g. postgres.Open) under scope, next to the runtime's tables.
 // A thread runs in one process at a time across every process sharing the
 // store (a lease per thread; see WithMultitask).
+//
+// Deprecated: migrate to WithSessionStore — the same store bridges into
+// database/sql with Store.SQLDB, and session.NewSQL keeps the same
+// leases on the same database. Migration guide: docs/migration.md.
+// This option is removed in a coming release.
 func WithStore(st store.Store, scope string) Option {
 	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
 }
@@ -351,6 +361,10 @@ func WithDurability(d kernel.Durability) Option {
 
 // WithStateDir puts the default file store at dir/deep.db (requires
 // RegisterDefaultStore, e.g. with kernel/checkpoint/sqlite.Open).
+//
+// Deprecated: use WithSessionStore(session.NewJSONL(dir)) — zero-dependency
+// file persistence without a store registration. Migration guide:
+// docs/migration.md. This option is removed in a coming release.
 func WithStateDir(dir string) Option {
 	return func(c *config) error { c.stateDir = dir; c.stateDirSet = true; return nil }
 }

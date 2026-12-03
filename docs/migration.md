@@ -62,6 +62,27 @@ Not in LangChain: `agentkit.Restrict` runs untrusted (tenant / third-party) midd
 
 A deep agent built in Go can be served with the engine's durability, approvals and events: `host.EngineDefinition` in package `deep/host` (or `serve.Run` in `github.com/threads3/runtime`).
 
+## Persistence: checkpoint options deprecated in favor of session logs (unreleased)
+
+Session-log persistence graduated to stable, and with it the agent persistence matrix converges: `deep.InMemory` for throwaway runs and `deep.WithSessionStore` for everything durable. The kernel-checkpoint paths of `deep` are deprecated and will be removed in a coming release:
+
+| Deprecated | Migrate to |
+|---|---|
+| `deep.WithStore(st, scope)` | `db, dialect := st.SQLDB()` + `session.NewSQL(db, dialect, scope)` into `deep.WithSessionStore` — same tables, same leases, same database |
+| `deep.RegisterDefaultStore` + `deep.WithStateDir(dir)` | `session.NewJSONL(dir)` into `deep.WithSessionStore` (zero-dependency files), or open any store sub-module and bridge with `SQLDB` as above |
+| `deep.WithCheckpointer(saver)` | `deep.WithSessionStore` with one of the session stores (`session.NewMemory` / `NewJSONL` / `NewSQL`); a custom `checkpoint.Saver` backend has no session equivalent yet — speak up if you run one |
+
+What changes for a migrated thread:
+
+- **The conversation is the log**: one append-only session per thread holds messages, tool calls, approvals, compactions and retry branches — `session.Load` shows exactly what the model sees, and forks/steers live on branches instead of overwriting history.
+- **Leases carry over**: SQL session stores acquire the same database-clock thread leases as `storesaver`, so `WithMultitask` semantics are unchanged across replicas.
+- **Projections become derived**: `agentkit.WithCommit` (host writes inside the checkpoint transaction) has no session counterpart — projections read the log instead (`agentkit.WithCommitObserver`, at-least-once with a host cursor; or pure `session.Projection`s), so they must be idempotent and crash-safe on their own.
+- **`Graph()` is topology-only** in session mode: history and time travel are the session's own (branches, `session.Fork`) rather than the kernel's checkpoint list.
+- **Retention is yours**: checkpoint threads were pruned to `DefaultHistoryLimit`; the append-only log keeps everything. Prune old sessions operationally (`Store.Delete`) until a retention helper lands.
+- Threads stored as checkpoints do not convert — start new threads on the session store, or keep both options during the transition (they are exclusive per agent, not per process).
+
+`kernel` checkpoints themselves are **not** deprecated: they remain the execution and persistence model of `kernel` state graphs and `graph` workflows, where state is small key-value data snapshots fit naturally. Only their use as the persistence of conversational agent threads is.
+
 ## Upgrading from v0.2.0 to v0.3.0
 
 ### Removed → replacement since v0.2.0

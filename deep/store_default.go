@@ -20,6 +20,10 @@ var (
 // For SQLite persistence, import github.com/threads3/threads3/kernel/checkpoint/sqlite
 // and pass sqlite.Open via WithCheckpointer or RegisterDefaultStore.
 // Passing nil clears the registration.
+//
+// Deprecated: the default file store was the checkpoint-era convenience;
+// WithSessionStore(session.NewJSONL(dir)) persists to files with no
+// registration at all. Migration guide: docs/migration.md.
 func RegisterDefaultStore(open DefaultStoreOpener) {
 	defaultStoreMu.Lock()
 	defaultStoreFn = open

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Deprecated
+- `deep.WithCheckpointer`, `deep.WithStore`, `deep.WithStateDir` and `deep.RegisterDefaultStore`: the kernel-checkpoint persistence of agent threads converges on the session log — `deep.InMemory` for throwaway runs, `deep.WithSessionStore` for everything durable. SQL stores bridge with `Store.SQLDB` into `session.NewSQL` keeping the same leases and tables; `session.NewJSONL` replaces the file convenience with zero registration. The migration guide (`docs/migration.md`) covers what changes for a migrated thread (derived projections instead of `WithCommit`, topology-only `Graph()`, operational retention) — kernel checkpoints themselves stay: they remain the model of `kernel` state graphs and workflows, only their use for conversational threads is deprecated.
+
 ### Changed
 - **Session-log persistence graduates from experimental** — `session`, `agentkit.WithSessionStore` / `WithSessionLog`, `deep.WithSessionStore`, `session.NewSQL` and `agentkit.WithCommitObserver` are now stable API. The architecture carried the runtime engines as their default persistence across SQLite, PostgreSQL and MySQL; the write path batches a step's last result into its commit (one transaction and fsync per step), putting durable cost at ~1.2x the checkpoint path with branches, audit and per-entry encryption in exchange (`tools/bench/README.md` publishes the comparison). The format is versioned and reads everything written so far; `THREADS3_AGENTKIT_SESSION=1` still switches the suites. Kernel checkpoints remain the persistence of `kernel` state graphs — session logs are the architecture for conversational threads.
 
