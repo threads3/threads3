@@ -89,6 +89,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			why:    "agentkit is layer 2 and must not depend on layer 3 or graph",
 		},
 		{
+			from:   []string{"ext"},
+			forbid: []string{"deep", "graph"},
+			why:    "ext assembles agentkit capabilities; deep consumes it (deep.WithExtensions)",
+		},
+		{
 			from:   []string{"deep"},
 			forbid: []string{"graph"},
 			why:    "deep is layer 3 and must not depend on graph",

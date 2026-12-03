@@ -29,7 +29,7 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 go get github.com/threads3/threads3@latest     # Go 1.25+
 ```
 
-The core module depends only on `jsonschema/v6`. Optional heavy integrations and database drivers live in independent sub-modules so you only pull what you use:
+The core module depends only on `jsonschema/v6` and `go.yaml.in/yaml/v3` (extension profiles). Optional heavy integrations and database drivers live in independent sub-modules so you only pull what you use:
 
 | Sub-module | Purpose |
 |---|---|

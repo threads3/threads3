@@ -1,0 +1,109 @@
+const DomainAgent Domain
+const DomainCapability Domain
+const DomainSession Domain
+field Command.Description string
+field Command.Name string
+field Command.Run func(context.Context, string) (string, error)
+field EventSpec.Doc string
+field EventSpec.Domain Domain
+field EventSpec.Interceptable bool
+field EventSpec.Name string
+field EventSpec.Owner string
+field EventSpec.Schema json.RawMessage
+field EventSpec.Version int
+field Layer.Extensions []Row
+field Layer.Name string
+field ModelCallEvent.Messages int
+field ModelCallEvent.System string
+field ModelCallEvent.Thread string
+field ModelCallEvent.Tools []string
+field ModelReplyEvent.Duration time.Duration
+field ModelReplyEvent.Err string
+field ModelReplyEvent.Message *schema.Message
+field ModelReplyEvent.Thread string
+field Row.Config Config
+field Row.Enabled *bool
+field Row.ID string
+field Row.Use string
+field ToolCallEvent.ID string
+field ToolCallEvent.Input json.RawMessage
+field ToolCallEvent.Name string
+field ToolCallEvent.Thread string
+field ToolResultEvent.Denied bool
+field ToolResultEvent.Duration time.Duration
+field ToolResultEvent.Err string
+field ToolResultEvent.ID string
+field ToolResultEvent.Input json.RawMessage
+field ToolResultEvent.Name string
+field ToolResultEvent.Result tool.Result
+field ToolResultEvent.Thread string
+func Boot(...Layer) (*Host, error)
+func Build([]Row) ([]Extension, error)
+func Compose(...Layer) ([]Row, error)
+func Define(string, Factory)
+func Defined() []string
+func Dispatch[T any](context.Context, *Host, Event[T], *T) error
+func Dump([]Row) ([]byte, error)
+func Func(string, func(*Registry) error, ...string) Extension
+func HostFrom(context.Context) (*Host, bool)
+func NewEvent[T any](*Registry, EventSpec) (Event[T], error)
+func NewHost() *Host
+func ParseLayer(string, []byte) (Layer, error)
+func ReadLayer(string) (Layer, error)
+func SessionEvent[T any](*Registry, string, int, func(T) error, string) (session.Type[T], error)
+func Subscribe[T any](*Registry, Event[T], Handler[T]) error
+method (*Host) AgentOptions() []agentkit.Option
+method (*Host) Close() error
+method (*Host) Commands() []Command
+method (*Host) Events() []EventSpec
+method (*Host) Load(...Extension) error
+method (*Host) Loaded() []string
+method (*Host) Middleware() []agentkit.Middleware
+method (*Host) Model(string) (model.Model, error)
+method (*Host) Providers() []string
+method (*Host) RunCommand(context.Context, string, string) (string, error)
+method (*Host) Tools() []tool.Tool
+method (*Host) Unload(string) error
+method (*Host) Version() uint64
+method (*Registry) Command(Command) error
+method (*Registry) Host() *Host
+method (*Registry) Middleware(...agentkit.Middleware) error
+method (*Registry) Model(string, ModelFactory) error
+method (*Registry) Name() string
+method (*Registry) OnDispose(func())
+method (*Registry) Prompt(string, string) error
+method (*Registry) Tool(...tool.Tool) error
+method (Config) Decode(any) error
+method (Event[T]) Name() string
+method (Row) On() bool
+method Extension.Name() string
+method Extension.Register(*Registry) error
+method Requirer.Requires() []string
+type Command struct
+type Config map[string]any
+type Domain string
+type EventSpec struct
+type Event[T any] struct
+type Extension interface
+type Factory func(Config) (Extension, error)
+type Handler[T any] func(context.Context, *T) error
+type Host struct
+type Layer struct
+type ModelCallEvent struct
+type ModelFactory func(string) (model.Model, error)
+type ModelReplyEvent struct
+type Registry struct
+type Requirer interface
+type Row struct
+type ToolCallEvent struct
+type ToolResultEvent struct
+var ErrCycle
+var ErrDuplicate
+var ErrMissingDep
+var ErrNotLoaded
+var ErrRequired
+var ErrUnknown
+var EventModelAfter
+var EventModelBefore
+var EventToolAfter
+var EventToolBefore

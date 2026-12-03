@@ -178,6 +178,7 @@ func WithBackend(Backend) Option
 func WithBinaryOffload(string) Option
 func WithDebug(io.Writer) Option
 func WithDurability(kernel.Durability) Option
+func WithExtensions(*ext.Host) Option
 func WithFileToolDialect(string) Option
 func WithFileTools(...string) Option
 func WithFilesystem(FilesystemConfig) Option
