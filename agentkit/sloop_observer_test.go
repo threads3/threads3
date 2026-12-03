@@ -9,7 +9,6 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
@@ -141,26 +140,6 @@ func TestSessionLoopNoObserverRunsPlain(t *testing.T) {
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil || res.Text() != "all done" {
 		t.Fatalf("%v %q", err, res.Text())
-	}
-}
-
-// kernel-mode construction rejects neither option; the observer simply
-// never fires there.
-func TestCommitObserverSilentInKernelMode(t *testing.T) {
-	ctx := context.Background()
-	c := newCollect()
-	var rr atomic.Int32
-	read, _ := observerTools(&rr, &atomic.Int32{})
-	a, err := agentkit.New(chaosModel(), agentkit.WithTools(read),
-		agentkit.WithCheckpointer(checkpoint.NewMemory()), agentkit.WithCommitObserver(c.fn))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err != nil {
-		t.Fatal(err)
-	}
-	if len(c.cs) != 0 {
-		t.Fatalf("observer fired in kernel mode: %d commits", len(c.cs))
 	}
 }
 

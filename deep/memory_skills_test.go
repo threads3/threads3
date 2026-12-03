@@ -24,7 +24,7 @@ func TestMemoryAndSkillsFromBackend(t *testing.T) {
 		call("s", "skill", `{"name":"haiku"}`),
 		text("ok"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithMemory("/AGENTS.md"), deep.WithSkills("/skills"))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithMemory("/AGENTS.md"), deep.WithSkills("/skills"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestMemoryAndSkillsFromDisk(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "skills", "x"), 0o755)
 	os.WriteFile(filepath.Join(dir, "skills", "x", "SKILL.md"), []byte("---\nname: x\ndescription: disk skill\n---\nbody"), 0o644)
 	m := fake.New(fake.Config{Steps: []fake.Step{text("ok")}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithMemory(filepath.Join(dir, "AGENTS.md")), deep.WithSkills(filepath.Join(dir, "skills")))
 	a.Run(ctx, "q")
 	sys := m.Requests()[0].System
@@ -79,7 +79,7 @@ func TestBackendSkillsAreCached(t *testing.T) {
 	_ = fsb.Write(ctx, "/skills/x/SKILL.md", []byte("---\nname: x\ndescription: cached skill\n---\nbody"))
 	b := &countingBackend{Backend: fsb, reads: map[string]int{}}
 	m := fake.New(fake.Config{Steps: []fake.Step{call("l", "ls", `{}`), call("l2", "ls", `{}`), text("ok")}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithSkills("/skills"))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithSkills("/skills"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestSkillToolsAreGatedBySkillReads(t *testing.T) {
 		call("mcp", "mcp_linear_list_ab12", `{}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSkills(dir),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSkills(dir),
 		deep.WithSkillTools(mk("create_issue", &created)),
 		deep.WithSkillToolResolver(func(name string, _ *agentkit.Runtime) []tool.Tool {
 			if name == "linear_mcp" {
@@ -150,7 +150,7 @@ func TestPinnedSkills(t *testing.T) {
 	os.MkdirAll(filepath.Join(dir, "skills", "haiku"), 0o755)
 	os.WriteFile(filepath.Join(dir, "skills", "haiku", "SKILL.md"), []byte("---\nname: haiku\ndescription: write haiku\n---\nUse 5-7-5."), 0o644)
 	m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two"), text("three")}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSkills(filepath.Join(dir, "skills")))
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSkills(filepath.Join(dir, "skills")))
 	if _, err := a.Invoke(ctx, "t", deep.PromptWithSkills("/haiku about rain", "haiku", "nope")); err != nil {
 		t.Fatal(err)
 	}

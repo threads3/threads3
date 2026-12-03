@@ -38,30 +38,8 @@ type Commit struct {
 	// EntryID is the session entry id of the step's commit record —
 	// the commit's identity in the log, the same whether delivered live
 	// or replayed. Hosts use it as the idempotency key of their
-	// projection cursors. Empty in kernel mode.
+	// projection cursors.
 	EntryID string
-}
-
-// WithCommit projects every model and tool step into the host's own
-// tables in the same transaction as the step's checkpoint record (the
-// engine keeps its messages, calls and events this way): fn runs inside
-// the checkpointer's transaction of type Tx (store.Tx for storesaver);
-// if it fails, the step is not recorded and runs again. A checkpointer
-// without transactions fails the step.
-//
-// Deprecated: a kernel-checkpoint projection — session-mode threads use
-// WithCommitObserver instead, which is at-least-once rather than
-// transactional (the log is the truth, so projections must be idempotent
-// and cursor-tracked; see its docs). The transactional guarantee has no
-// session equivalent: the projection can never share the log's
-// transaction, and exactly-once is the host cursor's job either way.
-func WithCommit[Tx any](fn func(ctx context.Context, tx Tx, c Commit) error) Option {
-	return func(c *config) error {
-		c.commit = func(ctx context.Context, cm Commit) {
-			kernel.OnCommit[Tx](ctx, func(ctx context.Context, tx Tx) error { return fn(ctx, tx, cm) })
-		}
-		return nil
-	}
 }
 
 // WithAfterCommit runs fn once a step is recorded (after its WithCommit
@@ -76,14 +54,12 @@ func WithAfterCommit(fn func(ctx context.Context, c Commit)) Option {
 // kernel's transaction hooks do not exist outside a compiled graph.
 type commitCaptureKey struct{}
 
-// project registers the step's commit hooks (no-op without them). In the
-// session loop the commit is captured for the commit observer instead:
-// the kernel's OnCommit hook would fail the task (ErrNoCommitter).
+// project captures the step's commit for the commit observer: the
+// capture buffer the session loop installs per task collects it, to be
+// delivered once the step's commit record is durable.
 func (a *Agent) project(ctx context.Context, cm Commit) {
 	if buf, ok := ctx.Value(commitCaptureKey{}).(*[]Commit); ok && buf != nil {
 		*buf = append(*buf, cm)
-	} else if a.cfg.commit != nil {
-		a.cfg.commit(ctx, cm)
 	}
 	if fn := a.cfg.after; fn != nil {
 		kernel.AfterCommit(ctx, func() { fn(context.WithoutCancel(ctx), cm) })

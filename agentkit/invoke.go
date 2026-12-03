@@ -13,7 +13,6 @@ import (
 
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -111,28 +110,8 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input, opts ...Inv
 	if thread == "" {
 		thread = id.New("thread")
 	}
-	var res *kernel.Result
-	var err error
-	if a.cfg.sessions != nil {
-		res, err = a.sessionRun(ctx, threadConfig(thread, opts), in, nil)
-	} else {
-		res, err = a.r.Invoke(ctx, threadConfig(thread, opts), in)
-	}
-	if err == nil {
-		a.prune(ctx, thread)
-	}
+	res, err := a.sessionRun(ctx, threadConfig(thread, opts), in, nil)
 	return a.result(thread, res), err
-}
-
-// prune applies WithHistoryLimit (best effort: a failed prune only keeps
-// more history).
-func (a *Agent) prune(ctx context.Context, thread string) {
-	if a.cfg.history <= 0 || a.cfg.sessions != nil {
-		return
-	}
-	if _, ok := a.cfg.saver.(checkpoint.Pruner); ok {
-		_, _ = a.r.Prune(context.WithoutCancel(ctx), thread, a.cfg.history)
-	}
 }
 
 // Run is Invoke on a new thread returning the answer text.
@@ -250,11 +229,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input, opts ...Inv
 		thread = id.New("thread") // a new thread, like Invoke
 	}
 	return func(yield func(Event, error) bool) {
-		events := a.r.Events
-		if a.cfg.sessions != nil {
-			events = a.sessionEvents
-		}
-		for ev, err := range events(ctx, threadConfig(thread, opts), in) {
+		for ev, err := range a.sessionEvents(ctx, threadConfig(thread, opts), in) {
 			if err != nil {
 				yield(Event{}, err)
 				return
@@ -265,7 +240,6 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input, opts ...Inv
 				}
 			}
 		}
-		a.prune(ctx, thread)
 	}
 }
 
@@ -394,15 +368,13 @@ func (a *Agent) Batch(ctx context.Context, inputs []Input, concurrency int, opts
 
 // State returns the thread's latest snapshot.
 func (a *Agent) State(ctx context.Context, thread string) (*kernel.Snapshot, error) {
-	if a.cfg.sessions != nil {
-		return a.sessionState(ctx, thread)
-	}
-	return a.r.GetState(ctx, kernel.Thread(thread))
+	return a.sessionState(ctx, thread)
 }
 
-// Graph exposes the compiled kernel graph (history, time travel,
-// UpdateState). With WithSessionStore it describes the topology only:
-// the threads live in the session store.
+// Graph exposes the compiled kernel graph as topology only: agent
+// threads live in the session store, so history, time travel and
+// UpdateState are unavailable and fail loud with ErrNoCheckpoints
+// rather than dropping writes silently.
 func (a *Agent) Graph() *kernel.Runnable { return a.r }
 
 // Mermaid renders the agent's kernel graph (the middleware hook nodes

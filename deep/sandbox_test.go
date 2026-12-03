@@ -46,7 +46,7 @@ func TestSandboxBackendSeedsScopesAndMasksSecrets(t *testing.T) {
 		text("done"),
 		text("other thread"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(sbx))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(sbx))
 	if err != nil {
 		t.Fatal(err)
 	}

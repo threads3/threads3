@@ -29,7 +29,7 @@ The three layers map one to one: `kernel` is LangGraph, `agentkit` is LangChain'
 | `durability="sync\|async\|exit"` | `kernel.Durability` (`kernel.DurabilitySync`, `kernel.DurabilityAsync`, `kernel.DurabilityExit`) |
 | `@entrypoint` / `@task` | `kernel.NewEntrypoint` / `kernel.NewTask` |
 | Double texting (Agent Server) | `kernel.WithMultitask` over `storesaver` leases — part of the library |
-| LangGraph Studio | `kernel/inspect` (`Agent.ServeInspector` / `cookbook/03-inspector`) |
+| LangGraph Studio | `kernel/inspect` (`Agent.ServeInspector`) — the checkpoint panes serve kernel state graphs and workflows; session threads show topology and Model I/O |
 
 Not in LangGraph: `kernel.BeginEffect` marks a side effect that must never run twice; an interrupted one pauses for an applied / rerun verdict (`kernel.Reconcile`). `kernel.OnCommit` commits a node's domain writes in the same transaction as its outcome.
 
@@ -62,40 +62,39 @@ Not in LangChain: `agentkit.Restrict` runs untrusted (tenant / third-party) midd
 
 A deep agent built in Go can be served with the engine's durability, approvals and events: `host.EngineDefinition` in package `deep/host` (or `serve.Run` in `github.com/threads3/runtime`).
 
-## Persistence: checkpoint options deprecated in favor of session logs (unreleased)
+## Persistence: the kernel-checkpoint thread runtime is retired (unreleased)
 
-Session-log persistence graduated to stable, and with it the agent persistence matrix converges: `deep.InMemory` for throwaway runs and `deep.WithSessionStore` for everything durable. The kernel-checkpoint paths of `deep` are deprecated and will be removed in a coming release:
+Session-log persistence graduated to stable and is now the **only** runtime for conversational threads — the kernel-checkpoint options are removed:
 
-| Deprecated | Migrate to |
+### Removed → replacement (thread persistence)
+
+| Removed | Use instead |
 |---|---|
 | `deep.WithStore(st, scope)` | `db, dialect := st.SQLDB()` + `session.NewSQL(db, dialect, scope)` into `deep.WithSessionStore` — same tables, same leases, same database |
 | `deep.RegisterDefaultStore` + `deep.WithStateDir(dir)` | `session.NewJSONL(dir)` into `deep.WithSessionStore` (zero-dependency files), or open any store sub-module and bridge with `SQLDB` as above |
 | `deep.WithCheckpointer(saver)` | `deep.WithSessionStore` with one of the session stores (`session.NewMemory` / `NewJSONL` / `NewSQL`); a custom `checkpoint.Saver` backend has no session equivalent yet — speak up if you run one |
+| `deep.InMemory()` | nothing — in-memory sessions are the default |
+| `deep.DefaultHistoryLimit` | nothing — the append-only log keeps everything; expire whole sessions operationally (`Store.Delete`, the runtime engine's `SessionMaxAge` sweep) |
+| `agentkit.WithCheckpointer(saver)` | `agentkit.WithSessionStore` — same thread semantics, recovery from the log alone (also the default: a bare agent runs on an in-memory session store) |
+| `agentkit.WithCommit[Tx](fn)` | `agentkit.WithCommitObserver(fn)` — at-least-once with replay marks instead of transactional; projections must be idempotent and cursor-tracked (`Commit.EntryID` is the idempotency key). There is no way to share the log's transaction, by design |
+| `agentkit.WithHistoryLimit(n)` | nothing — the log is append-only; hosts expire whole sessions operationally. Bounded in-thread history is an open design, tell us your use case |
+| `deep/host`'s `Host.Saver` | `Host.Sessions` |
 
 What changes for a migrated thread:
 
 - **The conversation is the log**: one append-only session per thread holds messages, tool calls, approvals, compactions and retry branches — `session.Load` shows exactly what the model sees, and forks/steers live on branches instead of overwriting history.
 - **Leases carry over**: SQL session stores acquire the same database-clock thread leases as `storesaver`, so `WithMultitask` semantics are unchanged across replicas.
-- **Projections become derived**: `agentkit.WithCommit` (host writes inside the checkpoint transaction) has no session counterpart — projections read the log instead (`agentkit.WithCommitObserver`, at-least-once with a host cursor; or pure `session.Projection`s), so they must be idempotent and crash-safe on their own.
-- **`Graph()` is topology-only** in session mode: history and time travel are the session's own (branches, `session.Fork`) rather than the kernel's checkpoint list.
-- **Retention is yours**: checkpoint threads were pruned to `DefaultHistoryLimit`; the append-only log keeps everything. Prune old sessions operationally (`Store.Delete`) until a retention helper lands.
-- Threads stored as checkpoints do not convert — start new threads on the session store, or keep both options during the transition (they are exclusive per agent, not per process).
+- **Projections become derived**: projections read the log instead of sharing the checkpoint transaction (`agentkit.WithCommitObserver`, at-least-once with a host cursor; or pure `session.Projection`s), so they must be idempotent and crash-safe on their own.
+- **`Graph()` is topology-only**: history and time travel are the session's own (branches, `session.Fork`) rather than the kernel's checkpoint list.
+- **Retention is yours**: the append-only log keeps everything. Prune old sessions operationally (`Store.Delete`) or use the runtime engine's `SessionMaxAge`.
+- Threads stored as checkpoints do not convert — start new threads on the session store.
 
-`kernel` checkpoints themselves are **not** deprecated: they remain the execution and persistence model of `kernel` state graphs and `graph` workflows, where state is small key-value data snapshots fit naturally. Only their use as the persistence of conversational agent threads is.
+`kernel` checkpoints themselves are **not** removed: they remain the execution and persistence model of `kernel` state graphs and `graph` workflows, where state is small key-value data snapshots fit naturally — and `kernel/inspect` keeps serving them. Only their use as the persistence of conversational agent threads is retired.
 
-The same convergence reaches the `agentkit` options one layer down (`deep` forwards them):
-
-| Deprecated | Migrate to |
-|---|---|
-| `agentkit.WithCheckpointer(saver)` | `agentkit.WithSessionStore` — same thread semantics, recovery from the log alone |
-| `agentkit.WithCommit[Tx](fn)` | `agentkit.WithCommitObserver(fn)` — at-least-once with replay marks instead of transactional; projections must be idempotent and cursor-tracked (`Commit.EntryID` is the idempotency key). There is no way to share the log's transaction, by design |
-| `agentkit.WithHistoryLimit(n)` | (not deprecated — simply a no-op in session mode) nothing yet: the log is append-only. Hosts expire whole sessions operationally (the runtime engine's `SessionMaxAge` does this); bounded in-thread history is an open design, tell us your use case |
-
-Two honest losses to know before migrating an agentkit thread:
+Two honest losses to know before migrating an agent thread:
 
 - **`kernel/inspect` reads checkpoints only** — the interactive debugger (time travel, fork-with-writes, live runs) does not open session threads. Programmatic audit is *stronger* on sessions (`session.Load` reconstructs every request), but the UI is a checkpoint citizen; a session-native inspector is a candidate, not a commitment.
-- **`UpdateState` seeding/time travel** has no direct equivalent: `session.Fork` branches a thread (stronger — the original keeps its history), `agentkit.AppendHost` appends host writes, but surgically repositioning the scheduler is a checkpoint feature. Session-mode `Graph()` fails these calls loud with `agentkit.ErrNoCheckpoints` rather than dropping them silently.
-
+- **`UpdateState` seeding/time travel** has no direct equivalent: `session.Fork` branches a thread (stronger — the original keeps its history), `agentkit.AppendHost` appends host writes, but surgically repositioning the scheduler is a checkpoint feature. `Graph()` fails these calls loud with `agentkit.ErrNoCheckpoints` rather than dropping them silently.
 
 ## Upgrading from v0.2.0 to v0.3.0
 
@@ -108,7 +107,7 @@ Two honest losses to know before migrating an agentkit thread:
 ### Storage sub-module split since v0.2.0
 
 - `integrations/store/sqlite` and `kernel/checkpoint/sqlite` are now independent Go sub-modules (`github.com/threads3/threads3/integrations/store/sqlite` and `github.com/threads3/threads3/kernel/checkpoint/sqlite`), keeping `modernc.org/sqlite` out of the main module. The `-tags threads3_nosqlite` build tag is no longer needed.
-- `deep.New` / `deep.Open` now default to in-memory checkpoints unless you pass `deep.WithCheckpointer` (e.g. `sqlite.Open`), `deep.WithStore`, or register a default file-backed store via `deep.RegisterDefaultStore`.
+- `deep.New` / `deep.Open` now default to in-memory checkpoints unless you pass a checkpointer option or register a default file-backed store (those checkpoint options were later retired — see the persistence section above).
 - Host engine / server packages (`engine`, `server`, `serveapp`, `local`, `govern`, `middleware`, `a2a`, `acp`, `remote`, `trigger`, `cmd/threads3`) moved to the companion module `github.com/threads3/runtime`.
 
 ## Upgrading from v0.1.0 to v0.2.0
@@ -150,6 +149,6 @@ The engine's agent runs now run on agentkit, and agentkit middleware is the only
 
 ### Behaviour that moved
 
-- Engine semantics are agentkit middleware on the engine's loop: budgets (`prebuilt.Budget`), policy and approvals (`prebuilt.Policy`), tool hooks (`prebuilt.Hooks`), steering (`agentkit.WithSteering`), projections into the domain tables (`agentkit.WithCommit`). The `runtime.Engine` API, events, approvals, recovery and multi-instance behaviour are unchanged.
+- Engine semantics are agentkit middleware on the engine's loop: budgets (`prebuilt.Budget`), policy and approvals (`prebuilt.Policy`), tool hooks (`prebuilt.Hooks`), steering (`agentkit.WithSteering`), projections into the domain tables (`agentkit.WithCommitObserver`). The `runtime.Engine` API, events, approvals, recovery and multi-instance behaviour are unchanged.
 - The engine's file tools are deep's implementation in the coding dialect (`deep.CodingFileTools`, `deep.CodingTools`); names and arguments are the same as before.
 - Context compaction can be tuned per agent with `agent.Definition.Compaction` (window share and an optional token trigger); it cannot be turned off per agent.

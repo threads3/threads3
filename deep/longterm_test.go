@@ -71,7 +71,7 @@ func TestLongTermMemoryScopes(t *testing.T) {
 		text("saved"),
 		text("hello bob"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithName("concierge"), deep.WithoutGeneralPurpose(), deep.WithMiddleware(mw))
+	a, err := deep.New(m, deep.WithName("concierge"), deep.WithoutGeneralPurpose(), deep.WithMiddleware(mw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestConsolidateSavesDurableFacts(t *testing.T) {
 	userOf := func(ctx context.Context) string { u, _ := agentkit.ContextAs[userCtx](ctx); return u.user }
 	mw := deep.LongTermMemory(deep.LongTermMemoryConfig{Store: st, User: userOf})
 	m := fake.New(fake.Config{Steps: []fake.Step{text("I'll remember you like green tea.")}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithName("concierge"), deep.WithoutGeneralPurpose())
+	a, err := deep.New(m, deep.WithName("concierge"), deep.WithoutGeneralPurpose())
 	if err != nil {
 		t.Fatal(err)
 	}

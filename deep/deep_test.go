@@ -13,7 +13,6 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -48,7 +47,7 @@ func TestStateFilesAndTodos(t *testing.T) {
 		call("r", "read_file", `{"file_path":"/notes/a.md"}`),
 		text("saved"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
+	a, err := deep.New(m, deep.WithoutGeneralPurpose())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +72,7 @@ func TestStateFilesAndTodos(t *testing.T) {
 	}
 	// Files are private to the thread.
 	m2 := fake.New(fake.Config{Steps: []fake.Step{call("r", "read_file", `{"file_path":"/notes/a.md"}`), text("x")}})
-	b, _ := deep.New(m2, deep.InMemory(), deep.WithoutGeneralPurpose())
+	b, _ := deep.New(m2, deep.WithoutGeneralPurpose())
 	res, _ = b.Invoke(ctx, "other", agentkit.Prompt("read"))
 	if !strings.Contains(toolText(res, "r"), "not") && !strings.Contains(toolText(res, "r"), "exist") {
 		t.Fatalf("other thread read: %q", toolText(res, "r"))
@@ -94,7 +93,7 @@ func TestSubAgentWithNestedApproval(t *testing.T) {
 		text("child: email sent"),
 		text("parent: all done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithTools(send), deep.WithInterruptOn("send_email"))
+	a, err := deep.New(m, deep.WithTools(send), deep.WithInterruptOn("send_email"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +128,7 @@ func TestParallelSubAgentsStreamIntoParent(t *testing.T) {
 		text("child report"), text("child report"),
 		text("merged"),
 	}})
-	a, err := deep.New(m, deep.InMemory())
+	a, err := deep.New(m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +162,7 @@ func TestFilesystemBackendStaysInRoot(t *testing.T) {
 		call("y", "read_file", `{"file_path":"/../secret.txt"}`),
 		text("ok"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,49 +180,9 @@ func TestFilesystemBackendStaysInRoot(t *testing.T) {
 	}
 }
 
-func TestRegisterDefaultStoreWithStateDir(t *testing.T) {
-	dir := t.TempDir()
-	m := fake.New(fake.Config{Steps: []fake.Step{text("first"), text("second")}})
-
-	// Without a registered default store, WithStateDir fails loudly.
-	if _, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose()); err == nil || !strings.Contains(err.Error(), "deep.WithCheckpointer") {
-		t.Fatalf("expected error when no default store is registered, got %v", err)
-	}
-
-	// Registering a default store opener lets WithStateDir persist across restarts.
-	shared := checkpoint.NewMemory()
-	var openedPath string
-	deep.RegisterDefaultStore(func(p string) (checkpoint.Saver, func() error, error) {
-		openedPath = p
-		return shared, func() error { return nil }, nil
-	})
-	t.Cleanup(func() { deep.RegisterDefaultStore(nil) })
-
-	a, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("one")); err != nil {
-		t.Fatal(err)
-	}
-	a.Close()
-	if openedPath != filepath.Join(dir, "deep.db") {
-		t.Fatalf("openedPath = %q", openedPath)
-	}
-	b, err := deep.New(m, deep.WithStateDir(dir), deep.WithoutGeneralPurpose())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer b.Close()
-	res, err := b.Invoke(ctx, "t", agentkit.Prompt("two"))
-	if err != nil || len(res.Messages) != 4 || res.Text() != "second" {
-		t.Fatalf("%d messages, %q, %v", len(res.Messages), res.Text(), err)
-	}
-}
-
 func TestSummarizationFoldsRequests(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("a1"), text("SUMMARY"), text("a2")}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1}))
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +202,7 @@ func TestSummarizationFoldsRequests(t *testing.T) {
 func TestReplaceBuiltinByName(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("x")}})
 	replacement := agentkit.DynamicPrompt(deep.NameTodoList, func(kernel.State) string { return "CUSTOM PLAN" })
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithMiddleware(replacement))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithMiddleware(replacement))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +231,7 @@ func TestStreamByTask(t *testing.T) {
 			{Type: schema.BlockToolUse, ToolCallID: "t2", ToolName: "task", Input: json.RawMessage(`{"description":"B","subagent_type":"general-purpose"}`)}}}},
 		text("report"), text("report"), text("merged"),
 	}})
-	a, _ := deep.New(m, deep.InMemory())
+	a, _ := deep.New(m)
 	starts, ends, msgs := map[string]string{}, map[string]string{}, map[string]int{}
 	for te, err := range deep.ByTask(a.Stream(ctx, "t", agentkit.Prompt("go"))) {
 		if err != nil {
@@ -300,7 +259,7 @@ func TestTaskForkAndResponseSchema(t *testing.T) {
 		call("t1", "task", `{"description":"rate the plan","subagent_type":"critic","fork":true,"response_schema":{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}}}}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{Name: "critic", Description: "rates", Model: child}))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{Name: "critic", Description: "rates", Model: child}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +289,7 @@ func TestCompiledAndFuncSubAgents(t *testing.T) {
 		call("t2", "task", `{"description":"compute","subagent_type":"pipeline"}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSubAgents(
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(
 		deep.SubAgent{Name: "reviewer", Description: "reviews", Agent: ready},
 		deep.SubAgent{Name: "pipeline", Description: "a workflow", Run: func(_ context.Context, thread, prompt string) (string, error) {
 			calls++
@@ -353,7 +312,7 @@ func TestSubAgentPermissions(t *testing.T) {
 	child := fake.New(fake.Config{Steps: []fake.Step{call("w", "write_file", `{"file_path":"/notes.md","content":"x"}`), text("tried")}})
 	m := fake.New(fake.Config{Steps: []fake.Step{call("t1", "task", `{"description":"write notes","subagent_type":"reader"}`), text("done")}})
 	b := deep.FilesystemBackend(t.TempDir())
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithSubAgents(deep.SubAgent{
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithSubAgents(deep.SubAgent{
 		Name: "reader", Description: "reads only", Model: child,
 		Permissions: []deep.Permission{deep.Deny([]deep.Operation{deep.OpWrite}, "/**")}}))
 	if err != nil {
@@ -374,7 +333,7 @@ func TestThreadUIState(t *testing.T) {
 		call("c3", "write_file", `{"file_path":"/final.md","content":"x"}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithInterruptOn("write_file"))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithInterruptOn("write_file"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +367,7 @@ func TestModelLogIncludesSubAgents(t *testing.T) {
 		text("done"),
 	}})
 	log := agentkit.NewModelLog(0)
-	a, err := deep.New(m, deep.InMemory(), deep.WithModelLog(log))
+	a, err := deep.New(m, deep.WithModelLog(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +399,7 @@ func TestPlanKeepsSystemPromptStable(t *testing.T) {
 		call("t3", "todo_write", `{"todos":[{"content":"third step","status":"in_progress"}]}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
+	a, err := deep.New(m, deep.WithoutGeneralPurpose())
 	if err != nil {
 		t.Fatal(err)
 	}

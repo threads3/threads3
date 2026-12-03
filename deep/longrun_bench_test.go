@@ -34,7 +34,7 @@ func BenchmarkDeepLongThread(b *testing.B) {
 							{Type: schema.BlockToolUse, ToolCallID: fmt.Sprintf("c%d", j), ToolName: "echo", Input: json.RawMessage(`{"q":"some query text"}`)}}}})
 				}
 				steps = append(steps, text("done"))
-				a, err := deep.New(fake.New(fake.Config{Steps: steps}), deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(echo),
+				a, err := deep.New(fake.New(fake.Config{Steps: steps}), deep.WithoutGeneralPurpose(), deep.WithTools(echo),
 					deep.WithAgentOptions(agentkit.WithMaxSteps(8*n+40)))
 				if err != nil {
 					b.Fatal(err)

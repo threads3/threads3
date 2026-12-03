@@ -25,7 +25,6 @@ func TestDeepSinglePackageDX(t *testing.T) {
 		fake.Reply("Staging is live."),
 	)
 	a, err := deep.New(m,
-		deep.InMemory(),
 		deep.WithTools(deploy),
 		deep.WithInterruptOn("deploy"),
 		deep.WithModelLog(deep.NewModelLog(10)),
@@ -86,7 +85,7 @@ func TestDeepOpenWithDebugAndThread(t *testing.T) {
 		APIKey:     "tenant-key",
 		BaseURL:    srv.URL,
 		HTTPClient: srv.Client(),
-	}, deep.InMemory(), deep.WithDebug(&dbg))
+	}, deep.WithDebug(&dbg))
 	if err != nil {
 		t.Fatal(err)
 	}

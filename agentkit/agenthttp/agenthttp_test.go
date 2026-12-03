@@ -76,7 +76,7 @@ func TestChatApproveStreamAndThreadEndpoints(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/inspect/info", nil)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"threads":true`) || !strings.Contains(rec.Body.String(), `"chain":true`) {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"threads":false`) || !strings.Contains(rec.Body.String(), `"chain":true`) {
 		t.Fatalf("GET /inspect/info = %d %s", rec.Code, rec.Body.String())
 	}
 	req = httptest.NewRequest(http.MethodGet, "/inspect/chain", nil)

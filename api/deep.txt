@@ -1,5 +1,4 @@
 const Approve
-const DefaultHistoryLimit
 const DialectCoding
 const DialectDeepAgents
 const Edit
@@ -148,7 +147,6 @@ func Consolidate(context.Context, *Agent, ConsolidateConfig, ...string) (string,
 func Deny([]Operation, ...string) Permission
 func Download(context.Context, Backend, string) (map[string][]byte, error)
 func Filesystem(FilesystemConfig) agentkit.Middleware
-func InMemory() Option
 func LoadProfiles(io.Reader) error
 func LongTermMemory(LongTermMemoryConfig) agentkit.Middleware
 func Memory(Backend, ...string) agentkit.Middleware
@@ -163,7 +161,6 @@ func PerThread(*agentkit.Runtime) []string
 func PerUser(func(*agentkit.Runtime) string) func(*agentkit.Runtime) []string
 func ProfileFor(model.Model) Profile
 func PromptWithSkills(string, ...string) agentkit.Input
-func RegisterDefaultStore(DefaultStoreOpener)
 func RegisterProfile(string, Profile)
 func SandboxBackend(SandboxConfig) *Sandboxes
 func ShellRules([]Permission) (backend.ShellRules, []string)
@@ -179,7 +176,6 @@ func WithAgentOptions(...agentkit.Option) Option
 func WithAsyncSubAgents(...AsyncSubAgent) Option
 func WithBackend(Backend) Option
 func WithBinaryOffload(string) Option
-func WithCheckpointer(checkpoint.Saver) Option
 func WithDebug(io.Writer) Option
 func WithDurability(kernel.Durability) Option
 func WithFileToolDialect(string) Option
@@ -205,8 +201,6 @@ func WithSessionStore(session.Store) Option
 func WithSkillToolResolver(func(string, *agentkit.Runtime) []tool.Tool) Option
 func WithSkillTools(...tool.Tool) Option
 func WithSkills(...string) Option
-func WithStateDir(string) Option
-func WithStore(store.Store, string) Option
 func WithSubAgentRunner(SubAgentRunner) Option
 func WithSubAgents(...SubAgent) Option
 func WithSummarization(SummarizationConfig) Option
@@ -260,7 +254,6 @@ type BrowserSession interface
 type ConsolidateConfig struct
 type Decision = agentkit.Decision
 type DecisionType = agentkit.DecisionType
-type DefaultStoreOpener func(string) (checkpoint.Saver, func() error, error)
 type Event = agentkit.Event
 type EventKind = agentkit.EventKind
 type ExecResult = backend.ExecResult

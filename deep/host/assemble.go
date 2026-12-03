@@ -16,7 +16,6 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/integrations/model/provider"
-	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
@@ -38,10 +37,8 @@ type Host struct {
 	// Models resolves definition model names ("" = the default model;
 	// nil = provider.Open, "provider:model" from the environment).
 	Models func(name string) (model.Model, error)
-	// Saver stores sub-agent threads (nil = in memory).
-	Saver checkpoint.Saver
-	// Sessions runs sub-agent threads on a session log instead of kernel
-	// checkpoints (deep.WithSessionStore); exclusive with Saver.
+	// Sessions is the session-log store sub-agent threads run on
+	// (deep.WithSessionStore); nil = in memory.
 	Sessions session.Store
 	// Tools are offered to the agent and its sub-agents.
 	Tools []tool.Tool
@@ -197,10 +194,6 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 	}
 	if h.Sessions != nil {
 		opts = append(opts, deep.WithSessionStore(h.Sessions))
-	} else if h.Saver != nil {
-		opts = append(opts, deep.WithCheckpointer(h.Saver))
-	} else {
-		opts = append(opts, deep.InMemory())
 	}
 	subs := deepOn(def) || slices.Contains(def.Tools, "task")
 	if !deepOn(def) {

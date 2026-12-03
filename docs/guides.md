@@ -99,11 +99,13 @@ a, err := deep.Open("openai:gpt-5",
 
 ### Controlling concurrent requests on the same thread (`WithMultitask`)
 
-When multiple HTTP workers share a PostgreSQL or MySQL store, `storesaver.New` acquires a lease before executing a thread so two replicas never corrupt the same conversation:
+When multiple HTTP workers share a PostgreSQL or MySQL session store, the session's write lease serializes a thread across replicas so two never corrupt the same conversation:
 
 ```go
+db, dialect := pgStore.SQLDB()
+sessions, err := session.NewSQL(db, dialect, "tenant-a")
 a, err := deep.Open("openai:gpt-5",
-	deep.WithStore(pgStore, "tenant-a"),
+	deep.WithSessionStore(sessions),
 	deep.WithMultitask(kernel.MultitaskEnqueue), // wait for the in-flight turn (default), or kernel.MultitaskReject
 )
 ```
@@ -124,7 +126,7 @@ a, err := agentkit.New(m,
 )
 ```
 
-(The transactional variant `WithCommit` ran inside the checkpoint's SQL transaction; it is deprecated with the checkpoint persistence of agent threads — a projection can never share the session log's transaction, so idempotency is the honest contract either way. `kernel.OnCommit` remains available for workflow graphs on checkpoints.)
+(The transactional variant `WithCommit` ran inside the checkpoint's SQL transaction; it was removed with the checkpoint persistence of agent threads — a projection can never share the session log's transaction, so idempotency is the honest contract either way. `kernel.OnCommit` remains available for workflow graphs on checkpoints.)
 
 ### Handling mid-flight crashes on non-idempotent tools
 

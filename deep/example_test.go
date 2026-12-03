@@ -16,8 +16,7 @@ func Example() {
 		fake.Reply("Saved my findings to /notes.md."),
 	)
 	a, err := deep.New(m,
-		deep.WithSystemPrompt("You are a research assistant."),
-		deep.InMemory()) // explicit in-memory threads (the default unless WithCheckpointer / WithStore is set)
+		deep.WithSystemPrompt("You are a research assistant.")) // in-memory threads (the default)
 	if err != nil {
 		panic(err)
 	}
@@ -40,7 +39,7 @@ func ExampleWithInterruptOn() {
 		return "deployed " + in.Version, nil
 	})
 	m := fake.Script(fake.Call("deploy", map[string]any{"version": "v1.4"}), fake.Reply("v1.4 is live."))
-	a, err := deep.New(m, deep.InMemory(), deep.WithTools(deploy), deep.WithInterruptOn("deploy"))
+	a, err := deep.New(m, deep.WithTools(deploy), deep.WithInterruptOn("deploy"))
 	if err != nil {
 		panic(err)
 	}
@@ -64,7 +63,7 @@ func ExampleWithSubAgents() {
 		fake.Call("task", map[string]any{"description": "Review CHANGELOG.md", "subagent_type": "reviewer"}),
 		fake.Reply("Review done: one breaking change is missing."),
 	)
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSubAgents(deep.SubAgent{Name: "reviewer", Description: "Reviews changelogs", SystemPrompt: "Be strict.", Model: reviewer}))
 	if err != nil {
 		panic(err)

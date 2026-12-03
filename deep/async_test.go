@@ -44,7 +44,7 @@ func TestAsyncSubAgentReportsWhenDone(t *testing.T) {
 		call("c", "check_async_task", `{"task_id":"t/async/s"}`), text("still working"),
 		text("here are the results"),
 	}})
-	a, err := deep.New(sup, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(sup, deep.WithoutGeneralPurpose(),
 		deep.WithAsyncSubAgents(deep.AsyncSubAgent{Name: "researcher", Description: "researches", Model: child, Tools: []tool.Tool{slow}}))
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +88,7 @@ func TestAsyncSubAgentCancelAndList(t *testing.T) {
 		call("l", "list_async_tasks", `{}`),
 		text("done"),
 	}})
-	a, _ := deep.New(sup, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, _ := deep.New(sup, deep.WithoutGeneralPurpose(),
 		deep.WithAsyncSubAgents(deep.AsyncSubAgent{Name: "w", Description: "waits", Model: child, Tools: []tool.Tool{wait}}))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil || !strings.Contains(toolText(res, "l"), "t/async/s (w): cancelled") {
@@ -103,7 +103,7 @@ func TestLocalAsyncTaskWakesTheSupervisor(t *testing.T) {
 		call("s", "start_async_task", `{"description":"do it","subagent_type":"worker"}`), text("started"),
 	}})
 	woken := make(chan string, 1)
-	a, err := deep.New(sup, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(sup, deep.WithoutGeneralPurpose(),
 		deep.WithAsyncSubAgents(deep.AsyncSubAgent{Name: "worker", Description: "works", Model: child}),
 		deep.WithWake(func(_ context.Context, task string) { woken <- task }, 0))
 	if err != nil {
@@ -132,7 +132,7 @@ func TestLocalAsyncTaskUpdateIsReportedAgain(t *testing.T) {
 		call("u", "update_async_task", `{"task_id":"t/async/s","message":"again"}`), text("updated"),
 		text("got the second"),
 	}})
-	a, err := deep.New(sup, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(sup, deep.WithoutGeneralPurpose(),
 		deep.WithAsyncSubAgents(deep.AsyncSubAgent{Name: "worker", Description: "works", Model: child}))
 	if err != nil {
 		t.Fatal(err)

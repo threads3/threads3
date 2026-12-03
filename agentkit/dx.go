@@ -60,16 +60,7 @@ func (a *Agent) StreamCollect(ctx context.Context, thread string, in Input, onEv
 		}
 		return nil
 	}
-	var res *kernel.Result
-	var err error
-	if a.cfg.sessions != nil {
-		res, err = a.sessionRun(ctx, threadConfig(thread, opts), in, fn)
-	} else {
-		res, err = a.r.Stream(ctx, threadConfig(thread, opts), in, fn)
-	}
-	if err == nil {
-		a.prune(ctx, thread)
-	}
+	res, err := a.sessionRun(ctx, threadConfig(thread, opts), in, fn)
 	return a.result(thread, res), err
 }
 
@@ -303,6 +294,12 @@ func compactClip(b []byte, maxRunes int) string {
 // (kernel/inspect) wired to this agent's graph and, when configured with
 // a ModelLog implementing inspect.ModelLog (such as NewModelLog), its
 // Model I/O tab. Mount on a local, trusted address only.
+//
+// Agent threads run on session logs, so the checkpoint-backed panes
+// (timeline, state diffs, replay & fork) have nothing to open — the
+// topology view and the Model I/O tab remain fully functional. The UI
+// is complete for kernel state graphs and workflows, whose checkpoints
+// are still the model.
 func (a *Agent) InspectHandler(opts ...inspect.Options) http.Handler {
 	var o inspect.Options
 	if len(opts) > 0 {
@@ -320,7 +317,8 @@ func (a *Agent) InspectHandler(opts ...inspect.Options) http.Handler {
 }
 
 // ServeInspector serves the local debugger UI on addr ("" = "127.0.0.1:7433")
-// until ctx is cancelled. Mount on a loopback address only.
+// until ctx is cancelled. Mount on a loopback address only. See
+// InspectHandler for what the UI can show of a session-log thread.
 func (a *Agent) ServeInspector(ctx context.Context, addr string, opts ...inspect.Options) error {
 	if addr == "" {
 		addr = "127.0.0.1:7433"

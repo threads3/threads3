@@ -18,12 +18,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"slices"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/kernel/kvstore"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/sandbox"
@@ -41,12 +39,10 @@ var toolCallArg = kernel.NewChannel[ToolUse]("tool_call")
 type Option func(*config) error
 
 type config struct {
-	history   int // checkpoints kept per thread (0 = all)
 	name      string
 	system    string
 	tools     []tool.Tool
 	mws       []Middleware
-	saver     checkpoint.Saver
 	workdir   string
 	sandbox   *sandbox.Spec
 	limit     int
@@ -56,12 +52,11 @@ type config struct {
 	modelLog  ModelLog
 	// sessionLog records model-visible request state (WithSessionLog)
 	sessionLog *SessionLog
-	// sessions holds the threads instead of kernel checkpoints (WithSessionStore)
+	// sessions holds the threads on the session log (WithSessionStore)
 	sessions session.Store
 	store    kvstore.Store
 	settings ModelSettings
 	steer    SteerQueue
-	commit   func(context.Context, Commit)
 	after    func(context.Context, Commit)
 	// commitObserver receives the session loop's commits after they are
 	// durable (WithCommitObserver)
@@ -97,19 +92,6 @@ func WithMiddleware(ms ...Middleware) Option {
 	return func(c *config) error { c.mws = append(c.mws, ms...); return nil }
 }
 
-// WithCheckpointer persists threads (default: in-process memory).
-//
-// Deprecated: conversational threads converge on the session log —
-// WithSessionStore for anything durable, the default for throwaway runs.
-// Kernel checkpoints remain the persistence of kernel state graphs and
-// workflows; only their use for agent threads is deprecated. See
-// docs/migration.md for what changes (time travel becomes session.Fork,
-// the inspect debugger reads checkpoints only). Removal is not scheduled;
-// migration feedback is welcome.
-func WithCheckpointer(s checkpoint.Saver) Option {
-	return func(c *config) error { c.saver = s; return nil }
-}
-
 // WithWorkdir is the working directory tools run in (coding tools).
 func WithWorkdir(dir string) Option { return func(c *config) error { c.workdir = dir; return nil } }
 
@@ -119,35 +101,23 @@ func WithSandbox(s sandbox.Spec) Option { return func(c *config) error { c.sandb
 // WithMaxSteps bounds the graph steps of one Invoke (default 200).
 func WithMaxSteps(n int) Option { return func(c *config) error { c.limit = n; return nil } }
 
-// WithHistoryLimit keeps at most about n checkpoints per thread: after
-// each Invoke / Stream older ones are pruned (kernel Runnable.Prune; the
-// checkpointer must implement checkpoint.Pruner, else nothing is pruned).
-// Time travel reaches back that far; 0 = keep everything (default).
-//
-// Session-mode threads ignore this: the log is append-only and has no
-// per-entry pruning yet (hosts expire whole sessions operationally,
-// e.g. the engine's SessionMaxAge sweep). It retires together with the
-// checkpoint persistence of agent threads — if you need bounded
-// in-thread history on the session log, say so: the use case shapes
-// the design.
-func WithHistoryLimit(n int) Option { return func(c *config) error { c.history = n; return nil } }
-
 // WithMaxParallelTools bounds how many tool calls of one model turn run at
 // once (default: all in parallel).
 func WithMaxParallelTools(n int) Option { return func(c *config) error { c.parallel = n; return nil } }
 
 // WithMultitask sets what an Invoke on a thread that is already running
 // does — wait (kernel.MultitaskEnqueue, default) or fail with
-// kernel.ErrThreadBusy (kernel.MultitaskReject). With a store-backed
-// checkpointer (storesaver) this holds across processes.
+// kernel.ErrThreadBusy (kernel.MultitaskReject). On a shared session
+// store (NewSQL, NewJSONL) this holds across processes: the session's
+// write lease is the thread lock.
 func WithMultitask(s kernel.MultitaskStrategy) Option {
 	return func(c *config) error { c.multitask = s; return nil }
 }
 
-// WithDurability sets when the agent's steps reach the checkpointer
-// (kernel.DurabilitySync default, Async, Exit). Steps whose projection
-// commits with the host's transaction (WithCommit) are always stored at
-// once.
+// WithDurability sets when the agent's outcomes become durable on the
+// session log (kernel.DurabilitySync default: every record batch is
+// flushed; Async / Exit: flushed when the invocation ends). An effect
+// mark (kernel.BeginEffect) is always flushed first.
 func WithDurability(d kernel.Durability) Option {
 	return func(c *config) error { c.durable = d; return nil }
 }
@@ -210,20 +180,13 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	if a.cfg.name == "" {
 		a.cfg.name = "agent"
 	}
-	if a.cfg.sessions == nil && a.cfg.saver == nil && a.cfg.commit == nil && os.Getenv("THREADS3_AGENTKIT_SESSION") == "1" {
-		// test switch: run agents without a checkpointer on the session
-		// loop (the agentkit suite runs in both modes)
+	if a.cfg.sessions == nil {
+		// the session log is the only thread runtime: memory unless the
+		// host configures a durable store
 		a.cfg.sessions = session.NewMemory()
 	}
-	if a.cfg.sessions != nil {
-		switch {
-		case a.cfg.saver != nil:
-			return nil, errors.New("agentkit: WithSessionStore and WithCheckpointer are exclusive")
-		case a.cfg.commit != nil:
-			return nil, errors.New("agentkit: WithCommit needs a transactional checkpointer, not WithSessionStore")
-		case a.cfg.sessionLog != nil && a.cfg.sessionLog.Store == a.cfg.sessions:
-			return nil, errors.New("agentkit: WithSessionLog cannot share the WithSessionStore store")
-		}
+	if a.cfg.sessionLog != nil && a.cfg.sessionLog.Store == a.cfg.sessions {
+		return nil, errors.New("agentkit: WithSessionLog cannot share the WithSessionStore store")
 	}
 	addTool := func(t tool.Tool) error {
 		name := t.Spec().Name
@@ -304,14 +267,11 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	a.channels = channels
 	g := a.build(kernel.New(channels...))
 	copts := []kernel.CompileOption{kernel.WithRecursionLimit(a.cfg.limit), kernel.WithMaxConcurrency(a.cfg.parallel),
-		kernel.WithMultitask(a.cfg.multitask), kernel.WithDurability(a.cfg.durable)}
-	if a.cfg.saver != nil {
-		copts = append(copts, kernel.WithCheckpointer(a.cfg.saver))
-	} else if a.cfg.sessions != nil {
-		// Session mode keeps no kernel checkpoints: fail loud instead of
-		// silently writing to the in-memory default nobody reads.
-		copts = append(copts, kernel.WithCheckpointer(noCheckpointsSaver{}))
-	}
+		kernel.WithMultitask(a.cfg.multitask), kernel.WithDurability(a.cfg.durable),
+		// Graph() is topology-only: the agent never runs on the compiled
+		// Runnable, so its checkpoint operations fail loud instead of
+		// writing to an in-memory default nobody reads.
+		kernel.WithCheckpointer(noCheckpointsSaver{})}
 	if a.cfg.store != nil {
 		copts = append(copts, kernel.WithStore(a.cfg.store))
 	}

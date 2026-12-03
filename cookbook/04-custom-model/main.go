@@ -49,7 +49,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	}
 	m := router(small, large, func(name string) { fmt.Fprintf(out, "routed to %s\n", name) })
 
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
+	a, err := deep.New(m, deep.WithoutGeneralPurpose())
 	if err != nil {
 		return err
 	}

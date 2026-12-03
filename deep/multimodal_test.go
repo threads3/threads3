@@ -26,7 +26,7 @@ func TestReadFileImagesAndUnsupportedContent(t *testing.T) {
 		}
 		m := fake.New(fake.Config{Capabilities: model.Capabilities{Images: images},
 			Steps: []fake.Step{call("r1", "read_file", `{"file_path":"/chart.png"}`), text("seen")}})
-		a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)))
+		a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -17,7 +17,7 @@ func TestHarnessProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Info: model.Info{Provider: "acme", Model: "big-1"}, Steps: []fake.Step{text("x")}})
-	a, err := deep.New(m, deep.InMemory())
+	a, err := deep.New(m)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestInstanceProfiles(t *testing.T) {
 	deep.RegisterProfile("solo", deep.Profile{PromptSuffix: "Process-wide."})
 	run := func(opts ...deep.Option) string {
 		m := fake.New(fake.Config{Info: model.Info{Provider: "solo", Model: "m"}, Steps: []fake.Step{text("x")}})
-		a, err := deep.New(m, append([]deep.Option{deep.InMemory()}, opts...)...)
+		a, err := deep.New(m, append([]deep.Option{}, opts...)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +80,7 @@ func TestProfilesReachSubAgents(t *testing.T) {
 		call("t1", "task", `{"description":"do it","subagent_type":"analyst"}`),
 		call("t2", "task", `{"description":"research","subagent_type":"general-purpose"}`),
 		text("gp report"), text("done")}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithProfiles(ps), deep.WithSystemPrompt("Caller."),
+	a, err := deep.New(m, deep.WithProfiles(ps), deep.WithSystemPrompt("Caller."),
 		deep.WithSubAgents(deep.SubAgent{Name: "analyst", Description: "a", SystemPrompt: "Authored.", Model: child}))
 	if err != nil {
 		t.Fatal(err)

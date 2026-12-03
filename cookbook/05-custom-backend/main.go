@@ -94,7 +94,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		fake.Call("write_file", map[string]any{"file_path": "/plan.md", "content": "1. draft\n"}),
 		fake.Call("edit_file", map[string]any{"file_path": "/plan.md", "old_string": "1. draft", "new_string": "1. draft\n2. review"}),
 		fake.Reply("The plan is in /plan.md."))
-	a, err := deep.New(m, deep.InMemory(), deep.WithBackend(store),
+	a, err := deep.New(m, deep.WithBackend(store),
 		deep.WithSystemPrompt("Keep your plan in /plan.md."))
 	if err != nil {
 		return err

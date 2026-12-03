@@ -1,6 +1,8 @@
 // Kernel graph: a typed struct state with reducer tags, a map-reduce fan
 // out (Send), a human-in-the-loop Interrupt, and crash-safe resume — the
-// LangGraph StateGraph model in Go.
+// LangGraph StateGraph model in Go. Compile with a checkpointer and serve
+// kernel/inspect's Handler on the compiled graph for the local debugger
+// UI (checkpoint timeline, state diffs, approvals, replay & fork).
 package main
 
 import (

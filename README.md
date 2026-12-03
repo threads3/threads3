@@ -53,7 +53,6 @@ Try the runnable offline cookbook examples right away (no network or API keys ne
 ```sh
 go run ./cookbook/01-deep-agent
 go run ./cookbook/02-kernel-graph
-go run ./cookbook/03-inspector -serve
 go run ./cookbook/06-http-sse
 go run ./cookbook/07-mcp-server
 ```
@@ -135,7 +134,7 @@ results := a.Batch(ctx, inputs, 4) // concurrent, in input order
 
 | Hook interface | When it runs |
 |---|---|
-| `BeforeAgent` / `AfterAgent` | Once per input (each is its own checkpointed node) |
+| `BeforeAgent` / `AfterAgent` | Once per input (each is its own logged step) |
 | `BeforeModel` / `AfterModel` | Around every model call; `c.JumpTo(agentkit.JumpEnd \| JumpModel \| JumpTools)` |
 | `WrapModelCall` / `WrapToolCall` | Wraps the call, nested: retry, fallback, approval, caching |
 | `Tools()`, `SystemPrompt(state)`, `Channels()` | Capability units: tools, prompt sections, state schema |

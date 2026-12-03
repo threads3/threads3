@@ -65,7 +65,7 @@ func TestSessionLogRecordsTheDeepStack(t *testing.T) {
 		fake.Call("task", map[string]any{"description": "Review CHANGELOG.md", "subagent_type": "reviewer"}),
 		fake.Reply("Review done."),
 	)}
-	a, err := deep.New(main, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithSessionLog(log),
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithSessionLog(log),
 		deep.WithSubAgents(deep.SubAgent{Name: "reviewer", Description: "Reviews changelogs", SystemPrompt: "Be strict.", Model: reviewer}))
 	if err != nil {
 		t.Fatal(err)

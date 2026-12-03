@@ -55,7 +55,7 @@ func TestFileToolsAndPermissions(t *testing.T) {
 		call("d", "delete", `{"file_path":"/work/b.md"}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithPermissions(deep.Deny(deep.ReadWrite, "/secret/**")))
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +93,7 @@ func TestFileToolsAndPermissions(t *testing.T) {
 
 func TestReadOnlyToolsAllowlist(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("x")}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithFileTools("ls", "glob"))
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithFileTools("ls", "glob"))
 	a.Run(ctx, "q")
 	var offered []string
 	for _, d := range m.Requests()[0].Tools {
@@ -110,7 +110,7 @@ func TestLargeResultsAreOffloaded(t *testing.T) {
 	big := strings.Repeat("row of data\n", 20000)
 	dump := toolOf("dump", big)
 	m := fake.New(fake.Config{Steps: []fake.Step{call("c1", "dump", `{}`), text("done")}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(dump))
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithTools(dump))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestLocalShellBackendExecutes(t *testing.T) {
 		call("x", "execute", `{"command":"bash hello.sh && exit 3"}`),
 		text("done"),
 	}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{Mode: sandbox.ModeNone})))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil {
@@ -157,7 +157,7 @@ func TestLocalShellBackendExecutes(t *testing.T) {
 		call("r", "read_file", `{"file_path":"/big.log","offset":4999,"limit":5}`),
 		text("done"),
 	}})
-	a, _ = deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, _ = deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{Mode: sandbox.ModeNone})))
 	var live bool
 	for ev, err := range a.Stream(ctx, "t2", agentkit.Prompt("go")) {
@@ -182,7 +182,7 @@ func TestStoreBackendOutlivesThreads(t *testing.T) {
 		call("w", "write_file", `{"file_path":"/memories/prefs.md","content":"likes tea"}`), text("noted"),
 		call("r", "read_file", `{"file_path":"/memories/prefs.md"}`), text("read"),
 	}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(be))
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(be))
 	if _, err := a.Invoke(ctx, "t1", agentkit.Prompt("remember")); err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestFilesystemAskRule(t *testing.T) {
 			text("done"),
 		}})
 		b := deep.FilesystemBackend(t.TempDir())
-		a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(b),
+		a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(b),
 			deep.WithPermissions(deep.AskFor([]deep.Operation{deep.OpWrite}, "/prod/**")))
 		if err != nil {
 			t.Fatal(err)
@@ -269,7 +269,7 @@ func TestGrepIgnoresDelegatesAndCaps(t *testing.T) {
 		call("gl", "glob", `{"pattern":"**/*.go"}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithBackend(deep.CompositeBackend(mem, map[string]deep.Backend{"/remote/": gb})))
 	if err != nil {
 		t.Fatal(err)
@@ -307,7 +307,7 @@ func TestSameTurnWritesOfOneFile(t *testing.T) {
 		call("w4", "edit_file", `{"file_path":"/a.md","old_string":"one","new_string":"two"}`),
 		text("done"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose())
+	a, err := deep.New(m, deep.WithoutGeneralPurpose())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestSameTurnWritesOfOneFile(t *testing.T) {
 // /conversation_history/ and the summary message points there.
 func TestSummaryArchivesHistory(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("first done"), text("SUMMARY"), text("second done")}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSummarization(deep.SummarizationConfig{Trigger: 50, KeepMessages: 1}))
 	if err != nil {
 		t.Fatal(err)
@@ -363,7 +363,7 @@ func TestCodingDialect(t *testing.T) {
 		call("r", "read_file", `{"path":"/a.md"}`),
 		text("ok"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +393,7 @@ func TestWorkspaceBackendCodingDialect(t *testing.T) {
 		call("b", "glob", `{"pattern":"*.go","path":"src"}`),
 		text("ok"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
 		deep.WithBackend(coding.Workspace()), deep.WithAgentOptions(agentkit.WithWorkdir(dir)))
 	if err != nil {
 		t.Fatal(err)
@@ -444,7 +444,7 @@ func TestPermissionsConfineTheShell(t *testing.T) {
 		call("y", "execute", `{"command":"echo hi > secrets/new.txt && echo wrote"}`),
 		text("done"),
 	}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{})),
 		deep.WithPermissions(deep.Deny(deep.ReadWrite, "/secrets/**")))
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
@@ -472,7 +472,7 @@ func TestBinaryOffload(t *testing.T) {
 	}
 	m := fake.New(fake.Config{Capabilities: model.Capabilities{Tools: true, Images: true},
 		Steps: []fake.Step{call("r", "read_file", `{"file_path":"/pic.png"}`), text("a picture"), text("still")}})
-	a, _ := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)), deep.WithBinaryOffload(""))
+	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)), deep.WithBinaryOffload(""))
 	userImg := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "see"},
 		{Type: schema.BlockImage, MediaType: "image/png", Data: png}}}
 	if _, err := a.Invoke(ctx, "t", agentkit.UserMessages(userImg)); err != nil {
@@ -532,7 +532,7 @@ func TestStateBackendKeepsBinaryFiles(t *testing.T) {
 			return tool.TextResult(fmt.Sprintf("%x", got), false), err
 		})
 	m := fake.New(fake.Config{Steps: []fake.Step{call("p", "put", `{}`), call("g", "get", `{}`), text("done")}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithTools(put, get))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithTools(put, get))
 	if err != nil {
 		t.Fatal(err)
 	}

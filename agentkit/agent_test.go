@@ -15,7 +15,6 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/prebuilt"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -472,33 +471,6 @@ func TestHumanInTheLoopRespond(t *testing.T) {
 	}
 	if got, isErr := run(nil); !isErr || !strings.Contains(got, "not allowed") || ran != 0 {
 		t.Fatalf("respond without opting in: %q", got)
-	}
-}
-
-// WithHistoryLimit prunes old checkpoints after each invocation; the
-// conversation continues intact.
-func TestHistoryLimitPrunes(t *testing.T) {
-	var steps []fake.Step
-	for range 30 {
-		steps = append(steps, text("ok"))
-	}
-	saver := checkpoint.NewMemory()
-	a, err := agentkit.New(fake.New(fake.Config{Steps: steps}), agentkit.WithCheckpointer(saver), agentkit.WithHistoryLimit(4))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 30 {
-		if _, err := a.Invoke(context.Background(), "t", agentkit.Prompt("hi")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	cps, _ := saver.List(context.Background(), "t", 0)
-	if len(cps) > 4+64 { // the kept ones and their delta chain back to a full checkpoint
-		t.Fatalf("%d checkpoints kept", len(cps))
-	}
-	res, err := a.State(context.Background(), "t")
-	if err != nil || len(agentkit.Messages.Get(res.State)) != 60 {
-		t.Fatalf("conversation after pruning: %v", err)
 	}
 }
 

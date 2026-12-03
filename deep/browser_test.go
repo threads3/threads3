@@ -39,7 +39,7 @@ func TestBrowserTools(t *testing.T) {
 		call("x1", "browser_extract", `{"instruction":"the price"}`),
 		text("42"),
 	}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(),
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithMiddleware(deep.Browser(deep.BrowserConfig{Provider: p, AllowedDomains: []string{"example.com"}})))
 	if err != nil {
 		t.Fatal(err)

@@ -15,8 +15,8 @@ import (
 	"github.com/threads3/threads3/tool"
 )
 
-// WithSessionStore runs the agent's threads on a session log instead of
-// kernel checkpoints: one session per thread (SessionID) holds the
+// WithSessionStore runs the agent's threads on a session log — the only
+// thread runtime: one session per thread (SessionID) holds the
 // conversation as Message entries — the single copy, so session.Load
 // shows the thread as the model sees it — and the scheduler's steps and
 // task outcomes as agentkit.* entries. The agent's graph, middleware and
@@ -32,8 +32,9 @@ import (
 // (default) flushes every outcome; async and exit flush when the
 // invocation ends; an effect mark (BeginEffect) is always flushed first.
 //
-// Not with WithCheckpointer or WithCommit (no host transaction to commit
-// in; build projections from the session instead). Graph() then
+// Without the option the agent uses an in-memory session store. Build
+// projections from the log with WithCommitObserver or a session
+// projection — there is no host transaction to commit into. Graph()
 // describes the topology only: history and time travel are the
 // session's.
 func WithSessionStore(st session.Store) Option {

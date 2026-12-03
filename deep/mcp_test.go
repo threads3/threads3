@@ -16,7 +16,7 @@ func TestMCPServersOfferTools(t *testing.T) {
 	hs := httptest.NewServer((&mcptest.Server{Era: mcptest.Modern}).Handler())
 	t.Cleanup(hs.Close)
 	m := fake.New(fake.Config{Steps: []fake.Step{text("ok")}})
-	a, err := deep.New(m, deep.InMemory(), deep.WithoutGeneralPurpose(), deep.WithMCPServers(mcp.ServerConfig{Name: "docs", URL: hs.URL}))
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithMCPServers(mcp.ServerConfig{Name: "docs", URL: hs.URL}))
 	if err != nil {
 		t.Fatal(err)
 	}

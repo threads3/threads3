@@ -249,14 +249,11 @@ func UserText(string) schema.Message
 func VideoFile(string) Part
 func WithAfterCommit(func(context.Context, Commit)) Option
 func WithChannels(...kernel.ChannelDef) Option
-func WithCheckpointer(checkpoint.Saver) Option
 func WithCommitObserver(func(context.Context, Commit) error) Option
-func WithCommit[Tx any](func(context.Context, Tx, Commit) error) Option
 func WithContext(any) InvokeOption
 func WithDebug(io.Writer) Option
 func WithDurability(kernel.Durability) Option
 func WithFailMode(Middleware, FailMode) Middleware
-func WithHistoryLimit(int) Option
 func WithMaxParallelTools(int) Option
 func WithMaxSteps(int) Option
 func WithMiddleware(...Middleware) Option

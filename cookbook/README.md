@@ -13,7 +13,6 @@ go run ./cookbook/01-deep-agent -live    # real provider
 |---|---|---|
 | [`01-deep-agent`](01-deep-agent) | `deep` | One-call deep agent: planning, files, streaming (`EventToolResult` / `EventText`) |
 | [`02-kernel-graph`](02-kernel-graph) | `kernel` | Typed `StateGraph[S]`, reducer tags, parallel `Send` fan-out, human-in-the-loop `Interrupt`, checkpoints |
-| [`03-inspector`](03-inspector) | `kernel/inspect` | Local debugger UI (graph topology, checkpoint timeline, state diffs, approvals, replay & fork) |
 | [`04-custom-model`](04-custom-model) | `model` | Your own provider with `model.FromFunc` (a per-request router), checked by `model/modeltest` |
 | [`05-custom-backend`](05-custom-backend) | `backend` + `deep` | Your own file backend (a versioned store) for the file tools, checked by `backend/backendtest` |
 | [`06-http-sse`](06-http-sse) | `agentkit/agenthttp` | Serving any agent over HTTP+SSE with bearer auth, rate limiting, concurrency cap, and CORS |

@@ -1,8 +1,8 @@
 // Package deep builds a full-featured agent in one call (Deep Agents'
 // create_deep_agent): planning, a file system, sub-agents, history
 // summarization, skills, memory and human approval, on the durable
-// kernel (in-memory checkpoints by default; pass WithCheckpointer or
-// WithStore for SQLite, PostgreSQL or MySQL).
+// session log (in-memory by default; pass WithSessionStore for durable
+// threads on SQLite, PostgreSQL or MySQL).
 //
 //	a, err := deep.Open("anthropic:claude-sonnet-4-5",
 //		deep.WithSystemPrompt("You are a research assistant."),
@@ -16,11 +16,11 @@
 //
 // # Storage
 //
-// Threads keep checkpoints in memory by default (no database driver is
-// linked into the main module). Pass WithCheckpointer (e.g.
-// kernel/checkpoint/sqlite.Open) or WithStore (SQLite, PostgreSQL or MySQL
-// via integrations/store/*) for durable threads, or register a default
-// file-backed store with RegisterDefaultStore for WithStateDir.
+// Threads run on in-memory session logs by default (no database driver
+// is linked into the main module). Pass WithSessionStore for durable
+// threads: session.NewJSONL for zero-dependency files, or session.NewSQL
+// bridged from the integrations/store/* sub-modules (SQLite, PostgreSQL
+// or MySQL) — the leases then carry WithMultitask across replicas.
 //
 // # Applications and hosts
 //
@@ -36,9 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -48,8 +46,6 @@ import (
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
 	"github.com/threads3/threads3/kernel/kvstore"
 	"github.com/threads3/threads3/mcp"
 	"github.com/threads3/threads3/mcp/mcptool"
@@ -57,7 +53,6 @@ import (
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/skills"
-	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -113,11 +108,7 @@ type config struct {
 	fileTools   []string
 	fsCfg       *FilesystemConfig
 	interruptOn map[string]agentkit.InterruptConfig
-	saver       checkpoint.Saver
 	sessions    session.Store
-	stateDir    string
-	stateDirSet bool
-	inMemory    bool
 	summary     SummarizationConfig
 	noSummary   bool
 	compaction  agentkit.Middleware // Host.Compaction: replaces deep's context management
@@ -284,36 +275,13 @@ func WithMCPServers(servers ...mcp.ServerConfig) Option {
 	return func(c *config) error { c.mcp = append(c.mcp, servers...); return nil }
 }
 
-// WithCheckpointer stores threads in s instead of the default in-memory
-// checkpointer.
-//
-// Deprecated: checkpoint persistence of agent threads converges on the
-// session log — use WithSessionStore with one of the session stores
-// (session.NewMemory / NewJSONL / NewSQL). Migration guide:
-// docs/migration.md. This option is removed in a coming release.
-func WithCheckpointer(s checkpoint.Saver) Option {
-	return func(c *config) error { c.saver = s; return nil }
-}
-
-// WithStore keeps threads in a framework store (SQLite, PostgreSQL or
-// MySQL — e.g. postgres.Open) under scope, next to the runtime's tables.
-// A thread runs in one process at a time across every process sharing the
-// store (a lease per thread; see WithMultitask).
-//
-// Deprecated: migrate to WithSessionStore — the same store bridges into
-// database/sql with Store.SQLDB, and session.NewSQL keeps the same
-// leases on the same database. Migration guide: docs/migration.md.
-// This option is removed in a coming release.
-func WithStore(st store.Store, scope string) Option {
-	return func(c *config) error { c.saver = storesaver.New(st, scope); return nil }
-}
-
-// WithSessionStore runs the agent's threads — and its sub-agents' — on a
-// session log instead of kernel checkpoints (agentkit.WithSessionStore):
-// one session per thread holds the conversation as Message entries and
-// the scheduler's records, so a thread resumes from the log alone and
-// session.Load shows it as the model sees it. Exclusive with
-// WithCheckpointer / WithStore / InMemory / WithStateDir.
+// WithSessionStore sets the session-log store the agent's threads — and
+// its sub-agents' — run on (agentkit.WithSessionStore): one session per
+// thread holds the conversation as Message entries and the scheduler's
+// records, so a thread resumes from the log alone and session.Load shows
+// it as the model sees it. Default: an in-memory store; use
+// session.NewJSONL(dir) for zero-dependency file persistence or
+// session.NewSQL for a database.
 func WithSessionStore(st session.Store) Option {
 	return func(c *config) error { c.sessions = st; return nil }
 }
@@ -358,19 +326,6 @@ func WithSessionLog(l *agentkit.SessionLog) Option {
 func WithDurability(d kernel.Durability) Option {
 	return func(c *config) error { c.extra = append(c.extra, agentkit.WithDurability(d)); return nil }
 }
-
-// WithStateDir puts the default file store at dir/deep.db (requires
-// RegisterDefaultStore, e.g. with kernel/checkpoint/sqlite.Open).
-//
-// Deprecated: use WithSessionStore(session.NewJSONL(dir)) — zero-dependency
-// file persistence without a store registration. Migration guide:
-// docs/migration.md. This option is removed in a coming release.
-func WithStateDir(dir string) Option {
-	return func(c *config) error { c.stateDir = dir; c.stateDirSet = true; return nil }
-}
-
-// InMemory keeps threads in process memory (tests, throwaway runs).
-func InMemory() Option { return func(c *config) error { c.inMemory = true; return nil } }
 
 // WithSummarization tunes history summarization.
 func WithSummarization(s SummarizationConfig) Option {
@@ -435,22 +390,15 @@ func (h *Harness) Close() error {
 	return h.closer.Close()
 }
 
-// DefaultHistoryLimit is how many checkpoints a deep agent keeps per
-// thread (older ones are pruned after each invocation; the conversation
-// itself is in the latest checkpoint). Override with
-// WithAgentOptions(agentkit.WithHistoryLimit(n)), 0 = keep all.
-const DefaultHistoryLimit = 256
-
 // New builds a deep agent around m.
 func New(m model.Model, opts ...Option) (*Agent, error) {
-	cfg, h, saver, err := buildHarness(m, opts...)
+	cfg, h, err := buildHarness(m, opts...)
 	if err != nil {
 		return nil, err
 	}
 	out := &Agent{closer: h.closer}
 	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
-		agentkit.WithMiddleware(h.Middleware...), agentkit.WithStore(cfg.kv),
-		agentkit.WithHistoryLimit(DefaultHistoryLimit)}, threadsOption(cfg, saver)...)
+		agentkit.WithMiddleware(h.Middleware...), agentkit.WithStore(cfg.kv)}, threadsOption(cfg)...)
 	aopts = append(aopts, cfg.extra...)
 	a, err := agentkit.New(m, aopts...)
 	if err != nil {
@@ -462,11 +410,10 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 }
 
 // NewHarness builds the harness of a deep agent around m (see Harness).
-// Sub-agents run on the configured thread store (WithCheckpointer /
-// WithStore / InMemory, default in-memory); Close releases owned
-// resources.
+// Sub-agents run on the configured session store (WithSessionStore,
+// default in-memory); Close releases owned resources.
 func NewHarness(m model.Model, opts ...Option) (*Harness, error) {
-	_, h, _, err := buildHarness(m, opts...)
+	_, h, err := buildHarness(m, opts...)
 	return h, err
 }
 
@@ -486,23 +433,23 @@ func (c closeAll) Close() error {
 }
 
 // threadsOption is the agentkit thread storage of the agent and its
-// sub-agents: the session log when configured, else the checkpointer.
-func threadsOption(cfg config, saver checkpoint.Saver) []agentkit.Option {
-	if cfg.sessions != nil {
-		return []agentkit.Option{agentkit.WithSessionStore(cfg.sessions)}
+// sub-agents: the configured session-log store, in-memory by default.
+func threadsOption(cfg config) []agentkit.Option {
+	st := cfg.sessions
+	if st == nil {
+		st = session.NewMemory()
 	}
-	//lint:ignore SA1019 deep.WithCheckpointer forwards to its agentkit counterpart — both deprecated together.
-	return []agentkit.Option{agentkit.WithCheckpointer(saver)}
+	return []agentkit.Option{agentkit.WithSessionStore(st)}
 }
 
-func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.Saver, error) {
+func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	if m == nil {
-		return config{}, nil, nil, errors.New("deep: nil model")
+		return config{}, nil, errors.New("deep: nil model")
 	}
-	cfg := config{name: "deep-agent", backend: StateBackend(), stateDir: ".threads3"}
+	cfg := config{name: "deep-agent", backend: StateBackend()}
 	for _, o := range opts {
 		if err := o(&cfg); err != nil {
-			return cfg, nil, nil, err
+			return cfg, nil, err
 		}
 	}
 	out := &Harness{Name: cfg.name, System: cfg.system}
@@ -514,46 +461,12 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		cancel()
 		if err != nil {
 			closers.Close()
-			return cfg, nil, nil, fmt.Errorf("deep: MCP server %s: %w", sc.Name, err)
+			return cfg, nil, fmt.Errorf("deep: MCP server %s: %w", sc.Name, err)
 		}
 		closers = append(closers, func() error { srv.Close(); return nil })
 		cfg.tools = append(cfg.tools, mcptool.FromServer(srv)...)
 	}
 	out.Tools = slices.Clone(cfg.tools)
-	if cfg.sessions == nil && cfg.saver == nil && !cfg.inMemory && !cfg.stateDirSet && defaultStoreOpener() == nil &&
-		os.Getenv("THREADS3_AGENTKIT_SESSION") == "1" {
-		// test switch: run deep agents on the session loop (the deep
-		// suite runs in both modes)
-		cfg.sessions = session.NewMemory()
-	}
-	var saver checkpoint.Saver
-	if cfg.sessions != nil {
-		switch {
-		case cfg.saver != nil:
-			return cfg, nil, nil, errors.New("deep: WithSessionStore and WithCheckpointer/WithStore are exclusive")
-		case cfg.inMemory:
-			return cfg, nil, nil, errors.New("deep: WithSessionStore and InMemory are exclusive")
-		case cfg.stateDirSet:
-			return cfg, nil, nil, errors.New("deep: WithSessionStore and WithStateDir are exclusive")
-		}
-	} else {
-		saver = cfg.saver
-		switch {
-		case saver != nil:
-		case cfg.inMemory:
-			saver = checkpoint.NewMemory()
-		case cfg.stateDirSet || defaultStoreOpener() != nil:
-			st, closeStore, err := openDefaultStore(filepath.Join(cfg.stateDir, "deep.db"))
-			if err != nil {
-				return cfg, nil, nil, fmt.Errorf("deep: open thread store: %w", err)
-			}
-			saver = st
-			closers = append(closers, closeStore)
-		default:
-			saver = checkpoint.NewMemory()
-		}
-	}
-
 	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
 	specs := slices.Clone(cfg.subagents)
 	ps := cfg.profiles
@@ -613,7 +526,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		}
 		stack = applyProfile(sprof, stack)
 		sopts := append([]agentkit.Option{agentkit.WithName(s.Name), agentkit.WithSystemPrompt(system), agentkit.WithTools(tools...),
-			agentkit.WithMiddleware(stack...), agentkit.WithStore(cfg.kv), agentkit.WithHistoryLimit(DefaultHistoryLimit)}, threadsOption(cfg, saver)...)
+			agentkit.WithMiddleware(stack...), agentkit.WithStore(cfg.kv)}, threadsOption(cfg)...)
 		if cfg.modelLog != nil {
 			sopts = append(sopts, agentkit.WithModelLog(cfg.modelLog))
 		}
@@ -635,12 +548,12 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 		}
 		if s.Name == "" || subs.agents[s.Name] != nil || subs.funcs[s.Name] != nil || subs.hosted[s.Name] {
 			out.Close()
-			return cfg, nil, nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
+			return cfg, nil, fmt.Errorf("deep: sub-agent %q is unnamed or defined twice", s.Name)
 		}
 		sa, err := build(s)
 		if err != nil {
 			out.Close()
-			return cfg, nil, nil, fmt.Errorf("deep: sub-agent %s: %w", s.Name, err)
+			return cfg, nil, fmt.Errorf("deep: sub-agent %s: %w", s.Name, err)
 		}
 		subs.agents[s.Name] = sa
 		subs.descs = append(subs.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
@@ -649,7 +562,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	for _, r := range cfg.remote {
 		if r.Name == "" || r.Agent == nil || async.agents[r.Name] != nil {
 			out.Close()
-			return cfg, nil, nil, fmt.Errorf("deep: remote sub-agent %q is unnamed, has no agent or is defined twice", r.Name)
+			return cfg, nil, fmt.Errorf("deep: remote sub-agent %q is unnamed, has no agent or is defined twice", r.Name)
 		}
 		async.agents[r.Name] = r.Agent
 		async.descs = append(async.descs, fmt.Sprintf("- %s (remote): %s", r.Name, r.Description))
@@ -657,12 +570,12 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	for _, s := range cfg.async {
 		if s.Name == "" || async.agents[s.Name] != nil {
 			out.Close()
-			return cfg, nil, nil, fmt.Errorf("deep: async sub-agent %q is unnamed or defined twice", s.Name)
+			return cfg, nil, fmt.Errorf("deep: async sub-agent %q is unnamed or defined twice", s.Name)
 		}
 		sa, err := build(s)
 		if err != nil {
 			out.Close()
-			return cfg, nil, nil, fmt.Errorf("deep: async sub-agent %s: %w", s.Name, err)
+			return cfg, nil, fmt.Errorf("deep: async sub-agent %s: %w", s.Name, err)
 		}
 		async.addLocal(s.Name, sa)
 		async.descs = append(async.descs, fmt.Sprintf("- %s: %s", s.Name, s.Description))
@@ -703,7 +616,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 			out.Middleware = append(out.Middleware, memoryTools(cfg.memTools))
 		}
 		out.Middleware = mergeByName(out.Middleware, cfg.middleware)
-		return cfg, out, saver, nil
+		return cfg, out, nil
 	}
 	// Deep Agents' stack order: filesystem, sub-agents, summarization,
 	// (dangling tool calls are closed by agentkit), the caller's
@@ -742,7 +655,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, checkpoint.S
 	stack = mergeByName(stack, tail)
 
 	out.Middleware = stack
-	return cfg, out, saver, nil
+	return cfg, out, nil
 }
 
 // skillsMW is the skills middleware of the configured dirs and host
