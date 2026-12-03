@@ -268,8 +268,11 @@ func (h *Host) Tools() []tool.Tool {
 // Middleware returns the agent middleware contributed by the Host: the
 // event seam ("ext.events", dispatching the built-in agent and capability
 // events), one prompt middleware per section, then the registered
-// middleware in registration order. A middleware named like a deep
-// built-in replaces it (deep.WithMiddleware semantics).
+// middleware in registration order. Under deep they follow
+// deep.WithMiddleware's rules: a name matching a core built-in (todo_list,
+// filesystem, subagents, summarization, …) replaces it in place, while the
+// tail deep appends after user middleware (skills, prompt_caching, memory,
+// human_in_the_loop, …) keeps deep's own instance.
 func (h *Host) Middleware() []agentkit.Middleware {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
