@@ -104,6 +104,7 @@ func TestLayerErrors(t *testing.T) {
 		"unknown field": "extensions:\n  - id: a\n    use: x\n    colour: red\n",
 		"no id":         "extensions:\n  - use: x\n",
 		"duplicate id":  "extensions:\n  - {id: a, use: x}\n  - {id: a, use: x}\n",
+		"two documents": "extensions:\n  - {id: a, use: x}\n---\nextensions:\n  - {id: b, use: x}\n",
 	}
 	for name, src := range cases {
 		if _, err := ext.ParseLayer(name, []byte(src)); err == nil {

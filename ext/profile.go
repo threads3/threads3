@@ -73,13 +73,17 @@ type Layer struct {
 }
 
 // ParseLayer parses a YAML (or JSON) layer; unknown fields, rows without
-// an id and duplicate ids are errors. name defaults the layer's Name.
+// an id, duplicate ids and further YAML documents are errors. name defaults the layer's Name.
 func ParseLayer(name string, data []byte) (Layer, error) {
 	var l Layer
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&l); err != nil && !errors.Is(err, io.EOF) {
 		return Layer{}, fmt.Errorf("ext: layer %q: %w", name, err)
+	}
+	var more yaml.Node
+	if err := dec.Decode(&more); !errors.Is(err, io.EOF) {
+		return Layer{}, fmt.Errorf("ext: layer %q: one YAML document per layer (use one layer per file)", name)
 	}
 	if l.Name == "" {
 		l.Name = name
