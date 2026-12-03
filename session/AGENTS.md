@@ -12,7 +12,7 @@ Append-only session log (the agent-layer redesign: the model context and every o
 - `sessiontest/` — `Run(t, fresh)` store contract (create, append/read, validation incl. all-or-nothing batches, branching, reopen, ownership, closed, freshness across handles, stat/list/delete, 8×20 concurrent appends, fork), `Projection(t, p, es, equal)` purity check (deterministic, continuing from a prefix view = full fold, earlier views unchanged, entries unmodified), `Msg` helper.
 - Tests: `store_test.go` (contract on both stores, torn tail, corrupt line, future version, writers across two JSONL stores, extension types), `migrate_internal_test.go`, `view_test.go`, `example_test.go`.
 
-Planned next steps: a `store.KernelTx`-backed SQL store, projections replacing the engine's domain tables (no more double writes), `Restrict` by entry type.
+Planned next steps: projections replacing the engine's domain tables (no more double writes), `Restrict` by entry type. (The SQL store below is implemented.)
 
 ## agentkit session loop
 

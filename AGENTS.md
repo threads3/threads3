@@ -7,7 +7,7 @@ Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent frame
 - **User & developer docs** (checked by `internal/doccheck`): `README.md`, `docs/README.md` (index), `docs/guides.md`, `docs/deep-middleware.md`, `docs/migration.md`, `cookbook/README.md`, `tools/bench/README.md`.
 - **Governance & API pins:** `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `api/README.md` (`api/*.txt`).
 - **Internal package notes** (read before editing a package; keep each under 16 KB):
-  - Core layers: `kernel/AGENTS.md` (`kernel/checkpoint/AGENTS.md`, `kernel/kvstore/AGENTS.md`), `agentkit/AGENTS.md` (`agentkit/prebuilt/AGENTS.md`), `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
+  - Core layers: `kernel/AGENTS.md` (`kernel/checkpoint/AGENTS.md`, `kernel/kvstore/AGENTS.md`), `agentkit/AGENTS.md` (`agentkit/prebuilt/AGENTS.md`, `agentkit/AGENTS-output.md`), `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
   - Capabilities & integrations: `graph/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
 
 ## Package Layout

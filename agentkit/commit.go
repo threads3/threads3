@@ -98,8 +98,8 @@ func (a *Agent) project(ctx context.Context, cm Commit) {
 // continues: the log already holds the step, so host projections should
 // be idempotent and cursor-tracked, closing any gap on the next delivery
 // or from the cursor. In kernel mode the observer never fires (use
-// WithCommit / WithAfterCommit); replayed delivery during recovery
-// (Replay=true) is planned and not yet implemented.
+// WithCommit / WithAfterCommit); recovery re-delivers the commits the
+// replay scan folds, marked Replay=true.
 func WithCommitObserver(fn func(ctx context.Context, c Commit) error) Option {
 	return func(c *config) error { c.commitObserver = fn; return nil }
 }
