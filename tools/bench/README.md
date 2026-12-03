@@ -35,7 +35,7 @@ turns (segmented checkpoints: 800 turns ≈ 24 MB).
 
 `BenchmarkLongThreadPersisted` (`integrations/store/sqlite`) compares the two
 persistence architectures on the same SQLite store — `storesaver` checkpoints
-vs `WithSessionStore` (experimental) — so the only variable is the persistence
+vs `WithSessionStore` — so the only variable is the persistence
 model. Apple M3, 2026-12, `-benchtime 1s -count 2`:
 
 | µs per turn | 50 turns | 200 turns |
