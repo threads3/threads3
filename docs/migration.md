@@ -89,7 +89,7 @@ The same convergence reaches the `agentkit` options one layer down (`deep` forwa
 |---|---|
 | `agentkit.WithCheckpointer(saver)` | `agentkit.WithSessionStore` — same thread semantics, recovery from the log alone |
 | `agentkit.WithCommit[Tx](fn)` | `agentkit.WithCommitObserver(fn)` — at-least-once with replay marks instead of transactional; projections must be idempotent and cursor-tracked (`Commit.EntryID` is the idempotency key). There is no way to share the log's transaction, by design |
-| `agentkit.WithHistoryLimit(n)` | nothing yet — the log is append-only. Hosts expire whole sessions operationally (the runtime engine's `SessionMaxAge` does this); bounded in-thread history is an open design, tell us your use case |
+| `agentkit.WithHistoryLimit(n)` | (not deprecated — simply a no-op in session mode) nothing yet: the log is append-only. Hosts expire whole sessions operationally (the runtime engine's `SessionMaxAge` does this); bounded in-thread history is an open design, tell us your use case |
 
 Two honest losses to know before migrating an agentkit thread:
 

@@ -124,11 +124,12 @@ func WithMaxSteps(n int) Option { return func(c *config) error { c.limit = n; re
 // checkpointer must implement checkpoint.Pruner, else nothing is pruned).
 // Time travel reaches back that far; 0 = keep everything (default).
 //
-// Deprecated: a checkpoint concept — session-mode threads have no
-// per-entry pruning yet (the log is append-only; hosts expire whole
-// sessions operationally, e.g. the engine's SessionMaxAge sweep). If you
-// need bounded in-thread history on the session log, say so — the use
-// case shapes the design.
+// Session-mode threads ignore this: the log is append-only and has no
+// per-entry pruning yet (hosts expire whole sessions operationally,
+// e.g. the engine's SessionMaxAge sweep). It retires together with the
+// checkpoint persistence of agent threads — if you need bounded
+// in-thread history on the session log, say so: the use case shapes
+// the design.
 func WithHistoryLimit(n int) Option { return func(c *config) error { c.history = n; return nil } }
 
 // WithMaxParallelTools bounds how many tool calls of one model turn run at

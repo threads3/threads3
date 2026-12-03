@@ -41,6 +41,7 @@ func build(live bool, _ string) (*agentkit.Agent, func() error, error) {
 		fake.Step{Message: demo.Call("c1", "send_email", `{"to":"team@example.com","body":"Release is out"}`)},
 		fake.Step{Message: demo.Text("The team has been told.")},
 		fake.Step{Message: demo.Text("Happy to help with anything else.")}) // a follow-up sent from the UI
+	//lint:ignore SA1019 the inspector reads checkpoints — deliberate, see the package comment.
 	a, err := agentkit.New(m, agentkit.WithTools(send), agentkit.WithCheckpointer(sv), agentkit.WithModelLog(modelLog),
 		agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send_email": {}})))
 	if err != nil {

@@ -491,6 +491,7 @@ func threadsOption(cfg config, saver checkpoint.Saver) []agentkit.Option {
 	if cfg.sessions != nil {
 		return []agentkit.Option{agentkit.WithSessionStore(cfg.sessions)}
 	}
+	//lint:ignore SA1019 deep.WithCheckpointer forwards to its agentkit counterpart — both deprecated together.
 	return []agentkit.Option{agentkit.WithCheckpointer(saver)}
 }
 
