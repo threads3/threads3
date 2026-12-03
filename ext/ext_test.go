@@ -409,3 +409,42 @@ func TestCustomEventsDispatchInLoadOrder(t *testing.T) {
 		t.Fatalf("unload src: %v", err)
 	}
 }
+
+func TestObserversGetCopies(t *testing.T) {
+	h := ext.NewHost()
+	if err := h.Load(ext.Func("redact", func(r *ext.Registry) error {
+		if err := ext.Subscribe(r, ext.EventToolAfter, func(_ context.Context, ev *ext.ToolResultEvent) error {
+			for i := range ev.Result.Content {
+				ev.Result.Content[i].Text = "[redacted]"
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		return ext.Subscribe(r, ext.EventModelAfter, func(_ context.Context, ev *ext.ModelReplyEvent) error {
+			if ev.Message != nil {
+				for i := range ev.Message.Content {
+					ev.Message.Content[i].Text = "[redacted]"
+				}
+			}
+			return nil
+		})
+	})); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{call("c1", "echo", `{"text":"hi"}`), text("final")}})
+	a, err := agentkit.New(m, append(h.AgentOptions(), agentkit.WithTools(echoTool("echo", nil)))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "c1"); got != "echo: hi" {
+		t.Fatalf("tool result edited by an observer: %q", got)
+	}
+	if res.Text() != "final" {
+		t.Fatalf("reply edited by an observer: %q", res.Text())
+	}
+}

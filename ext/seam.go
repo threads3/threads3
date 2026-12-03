@@ -2,6 +2,7 @@ package ext
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"time"
 
@@ -57,7 +58,7 @@ func (s *seam) WrapToolCall(ctx context.Context, call *agentkit.ToolCall, next a
 	}
 	start := time.Now()
 	res, err := next(ctx, call)
-	ev := ToolResultEvent{Thread: threadOf(call.Runtime), ID: call.ID, Name: call.Name, Input: call.Input, Result: res, Duration: time.Since(start)}
+	ev := ToolResultEvent{Thread: threadOf(call.Runtime), ID: call.ID, Name: call.Name, Input: slices.Clone(call.Input), Result: deepCopy(res), Duration: time.Since(start)}
 	if err != nil {
 		ev.Err = err.Error()
 	}
@@ -89,14 +90,29 @@ func (s *seam) WrapModelCall(ctx context.Context, req *agentkit.ModelRequest, ne
 	start := time.Now()
 	resp, err := next(ctx, req)
 	ev := ModelReplyEvent{Thread: threadOf(req.Runtime), Duration: time.Since(start)}
-	if resp != nil {
-		ev.Message = resp.Message
+	if resp != nil && resp.Message != nil {
+		msg := deepCopy(*resp.Message)
+		ev.Message = &msg
 	}
 	if err != nil {
 		ev.Err = err.Error()
 	}
 	_ = Dispatch(ctx, s.h, EventModelAfter, &ev)
 	return resp, err
+}
+
+// deepCopy gives observe-only handlers their own copy of a payload the
+// agent keeps using (a handler redacting it must not edit the reply).
+func deepCopy[T any](v T) T {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var out T
+	if json.Unmarshal(b, &out) != nil {
+		return v
+	}
+	return out
 }
 
 type promptMW struct{ name, text string }
