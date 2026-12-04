@@ -31,7 +31,7 @@ var public = []string{
 	"graph/kernelgraph", "rag", "mcp", "mcp/mcpserver",
 	"tool", "model", "model/modeltest", "schema", "store",
 	"backend", "backend/backendtest",
-	"log", "log/logtest", "durable", "durable/durabletest", "session", "session/sessiontest",
+	"log", "log/logtest", "durable", "durable/durabletest", "flow", "session", "session/sessiontest",
 	"integrations/model/provider", "integrations/model/fake", "integrations/otel",
 }
 

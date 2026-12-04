@@ -106,7 +106,7 @@ func TestV1JSONLLogMigratesToBatchFraming(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte(`{"type":"session","id":"s","version":1}` + "\n" + string(entry) + "\n")
-	if err := os.WriteFile(filepath.Join(sess, "session.v1.jsonl"), data, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sess, "session.v1.jsonl"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	st := NewJSONL(dir)
@@ -121,5 +121,12 @@ func TestV1JSONLLogMigratesToBatchFraming(t *testing.T) {
 	}
 	if _, err := h.Append(ctx, Message.MustNew(schema.Message{Role: schema.RoleAssistant})); err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(sess, "session.v2.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("migrated mode = %o, want 600", info.Mode().Perm())
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -462,6 +463,33 @@ func TestStepRetryTimeoutAndCache(t *testing.T) {
 	}
 }
 
+func TestStepRetryReusesNestedEffect(t *testing.T) {
+	st := log.NewMemory()
+	var attempts, effects atomic.Int32
+	work := func(c durable.Ctx) (bool, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (bool, error) {
+			dc := ctx.(durable.Ctx)
+			if _, err := durable.Effect(dc, "charge", nil, func(context.Context) (bool, error) {
+				effects.Add(1)
+				return true, nil
+			}); err != nil {
+				return false, err
+			}
+			if attempts.Add(1) == 1 {
+				return false, errors.New("transient node failure")
+			}
+			return true, nil
+		}, durable.Retry(durable.RetryPolicy{MaxAttempts: 2, InitialInterval: time.Millisecond}))
+	}
+	res, err := durable.Run(context.Background(), st, "retry-effect", work)
+	if err != nil || res.Status != durable.StatusDone || !res.Out {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if attempts.Load() != 2 || effects.Load() != 1 {
+		t.Fatalf("attempts=%d effects=%d, want 2 and 1", attempts.Load(), effects.Load())
+	}
+}
+
 func TestMultitaskReject(t *testing.T) {
 	st := log.NewMemory()
 	release := make(chan struct{})
@@ -512,6 +540,46 @@ func TestAnsweredAwaitStillChecksPrompt(t *testing.T) {
 	res, err = durable.Run(ctx, st, "t", fn("old"))
 	if err != nil || res.Status != durable.StatusDone || res.Out != 1 {
 		t.Fatalf("same prompt: %+v %v", res, err)
+	}
+}
+
+func TestAnsweredAwaitInsideMemoizedStepReplays(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	work := func(c durable.Ctx) (int, error) {
+		return durable.Step(c, "approval", func(ctx context.Context) (int, error) {
+			dc := ctx.(durable.Ctx)
+			return durable.Await[int](dc, "approve", nil)
+		})
+	}
+	res, err := durable.Run(ctx, st, "t", work)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": 3}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		res, err = durable.Run(ctx, st, "t", work)
+		if err != nil || res.Status != durable.StatusDone || res.Out != 3 {
+			t.Fatalf("run %d: %+v %v", i, res, err)
+		}
+	}
+}
+
+func TestOmittedAnsweredRootAwaitIsRejected(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	waiting := func(c durable.Ctx) (int, error) { return durable.Await[int](c, "answer", nil) }
+	if _, err := durable.Run(ctx, st, "t", waiting); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"answer": 1}); err != nil {
+		t.Fatal(err)
+	}
+	omitting := func(durable.Ctx) (int, error) { return 0, nil }
+	if _, err := durable.Run(ctx, st, "t", omitting); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("omitted answered await err = %v", err)
 	}
 }
 
@@ -953,5 +1021,45 @@ func TestNestedEffectCancelRecoversUnknown(t *testing.T) {
 	}
 	if res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 || !res.Pending[0].Unknown {
 		t.Fatalf("res %+v", res)
+	}
+}
+
+type testContextKey struct{}
+
+func TestFromContextSurvivesStepTimeoutWrapper(t *testing.T) {
+	st := log.NewMemory()
+	res, err := durable.Run(context.Background(), st, "timeout-context", func(c durable.Ctx) (string, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (string, error) {
+			wrapped := context.WithValue(ctx, testContextKey{}, "user wrapper")
+			dc, ok := durable.FromContext(wrapped)
+			if !ok {
+				return "", errors.New("no durable context")
+			}
+			if _, ok := dc.Deadline(); !ok {
+				return "", errors.New("durable context lost step deadline")
+			}
+			return durable.Step(dc, "inner", func(context.Context) (string, error) { return "ok", nil })
+		}, durable.Timeout(time.Second))
+	})
+	if err != nil || res.Out != "ok" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	h, err := st.Open(context.Background(), "timeout-context", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	entries, err := log.All(context.Background(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if sd, err := log.Step.Decode(e); err == nil && strings.Contains(sd.Key, "outer#1/inner#1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("inner step is not scoped beneath outer step")
 	}
 }

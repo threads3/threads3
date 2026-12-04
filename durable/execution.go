@@ -145,6 +145,54 @@ func (ex *execution) track(f *futureBase) {
 	ex.mu.Unlock()
 }
 
+func (ex *execution) futureCount() int {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	return len(ex.futures)
+}
+
+func (ex *execution) quiesceScope(scope string, start int) {
+	for i := start; ; i++ {
+		ex.mu.Lock()
+		if i >= len(ex.futures) {
+			ex.mu.Unlock()
+			return
+		}
+		f := ex.futures[i]
+		ex.mu.Unlock()
+		if f.scope == scope || strings.HasPrefix(f.scope, scope+"/") {
+			<-f.done
+		}
+	}
+}
+
+func (ex *execution) countSnapshot(scope string) map[string]int {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	out := map[string]int{}
+	prefix := scope + "/"
+	for name, n := range ex.counts {
+		if name == scope || strings.HasPrefix(name, prefix) {
+			out[name] = n
+		}
+	}
+	return out
+}
+
+func (ex *execution) restoreCounts(scope string, snap map[string]int) {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	prefix := scope + "/"
+	for name := range ex.counts {
+		if name == scope || strings.HasPrefix(name, prefix) {
+			delete(ex.counts, name)
+		}
+	}
+	for name, n := range snap {
+		ex.counts[name] = n
+	}
+}
+
 func (ex *execution) nextKey(scope, name string) (string, error) {
 	if name == "" {
 		return "", errors.New("durable: empty operation name")
@@ -243,6 +291,20 @@ func (ex *execution) checkCompleteReplay() error {
 			continue
 		}
 		covered := false
+		if recorded[key] == "await" {
+			if _, answered := ex.hist.resumes[key]; answered {
+				scope := ex.hist.awaits[key].Scope
+				for enc, kind := range ex.encountered {
+					if kind == "step" && scope != "" && (scope == enc || strings.HasPrefix(scope, enc+"/")) {
+						covered = true
+						break
+					}
+				}
+			}
+			if covered {
+				continue
+			}
+		}
 		for enc, kind := range ex.encountered {
 			if kind == "step" && strings.HasPrefix(key, enc+"/") {
 				covered = true

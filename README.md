@@ -322,6 +322,7 @@ Runnable core library examples live in [`cookbook/`](cookbook) (`01-deep-agent` 
 | `agentkit`, `deep` | Beta: may gain options; breaking changes are noted in release notes |
 | `kernel/inspect`, `agentkit/evals`, `agentkit/multi`, `mcp/mcpserver`, `rag`, `integrations/embedding/...`, `deep/interpreter` | New: API may still change |
 | `durable`, `durable/durabletest` | New: deterministic replay execution on `log`; API may still change |
+| `flow` | New: typed state graphs compiled onto `durable`; API may still change |
 | `log`, `log/logtest` | Append-only thread log (`WithSessionLog` records into it, `WithSessionStore` runs threads on it); format versioned |
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
 | `store`, `integrations/store/...` | Shared persistence contract and SQLite/PostgreSQL/MySQL adapters |

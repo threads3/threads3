@@ -22,6 +22,7 @@ const SourceSummary
 const Version
 field AwaitData.Key string
 field AwaitData.Prompt json.RawMessage
+field AwaitData.Scope string
 field BranchSummaryData.From string
 field BranchSummaryData.Summary string
 field BranchSummaryData.Usage *schema.Usage

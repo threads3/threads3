@@ -1,0 +1,43 @@
+const END
+const START
+field Command.Goto []string
+field Command.Send []Send
+field Command.Update []Write
+field Send.Node string
+field Send.Update []Write
+field Write.Channel string
+field Write.Value json.RawMessage
+func DurableContext(context.Context) (durable.Ctx, bool)
+func Field(string, any) Write
+func Goto(string, ...Write) *Command
+func Interrupt(context.Context, string, any) (any, error)
+func InterruptAs[T any](context.Context, string, any) (T, error)
+func NewStateGraph[S any]() *StateGraph[S]
+func Resume(context.Context, log.Store, string, string, any) error
+func Update(...Write) *Command
+func Values(...Write) *Input
+func WithMaxConcurrency(int) CompileOption
+func WithRecursionLimit(int) CompileOption
+func WithRetry(RetryPolicy) NodeOption
+method (*Runnable[S]) Input(S) *Input
+method (*Runnable[S]) Invoke(context.Context, log.Store, string, *Input, ...durable.RunOption) (durable.Result[S], error)
+method (*Runnable[S]) Run(context.Context, log.Store, string, *Input, ...durable.RunOption) (S, []durable.Pending, error)
+method (*StateGraph[S]) AddCommandNode(string, func(context.Context, S) (*Command, error), ...NodeOption) *StateGraph[S]
+method (*StateGraph[S]) AddConditionalEdges(string, func(S) string, ...string) *StateGraph[S]
+method (*StateGraph[S]) AddEdge(string, string) *StateGraph[S]
+method (*StateGraph[S]) AddNode(string, func(context.Context, S) (S, error), ...NodeOption) *StateGraph[S]
+method (*StateGraph[S]) AddSendEdges(string, func(S) iter.Seq2[string, S], ...string) *StateGraph[S]
+method (*StateGraph[S]) Compile(...CompileOption) (*Runnable[S], error)
+type Command struct
+type CompileOption func(*compileConfig)
+type Input struct
+type NodeOption func(*nodeOptions)
+type RetryPolicy = durable.RetryPolicy
+type Runnable[S any] struct
+type Send struct
+type StateGraph[S any] struct
+type Write struct
+var ErrInputConflict
+var ErrInvalidGraph
+var ErrInvalidUpdate
+var ErrRecursionLimit

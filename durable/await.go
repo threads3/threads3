@@ -48,7 +48,7 @@ func Await[T any](c Ctx, key string, prompt any) (T, error) {
 	if a, ok := c.ex.awaitData(key); ok {
 		panic(pauseSignal{pending: Pending{Key: key, Prompt: a.Prompt}})
 	}
-	e, err := log.Await.New(log.AwaitData{Key: key, Prompt: rawPrompt})
+	e, err := log.Await.New(log.AwaitData{Key: key, Prompt: rawPrompt, Scope: c.scope})
 	if err != nil {
 		return zero, systemf(err)
 	}

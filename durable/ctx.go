@@ -12,6 +12,8 @@ import (
 // Ctx is the deterministic context of a durable workflow. It implements
 // context.Context; durable operation keys are scoped by the Go calls that
 // created the context.
+type durableContextKey struct{}
+
 type Ctx struct {
 	ctx   context.Context
 	ex    *execution
@@ -44,6 +46,9 @@ func (c Ctx) Err() error {
 
 // Value implements context.Context.
 func (c Ctx) Value(key any) any {
+	if _, ok := key.(durableContextKey); ok {
+		return c
+	}
 	if c.ctx == nil {
 		return nil
 	}
@@ -61,6 +66,7 @@ func (c Ctx) key(name string) (string, error) {
 
 type futureBase struct {
 	done     chan struct{}
+	scope    string
 	pause    *pauseSignal
 	err      error
 	consumed atomic.Bool
@@ -114,7 +120,7 @@ func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T] {
 			panic(systemf(err))
 		}
 	}
-	f := Future[T]{base: &futureBase{done: make(chan struct{})}, value: new(T)}
+	f := Future[T]{base: &futureBase{done: make(chan struct{}), scope: key}, value: new(T)}
 	c.ex.track(f.base)
 	child := Ctx{ctx: c.ctx, ex: c.ex, scope: key}
 	run := func() {
