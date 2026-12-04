@@ -82,11 +82,32 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 			}
 		}
 
-		if fn := a.cfg.commitObserver; fn != nil {
-			liveStep := false
+		preempted := false
+		for _, res := range results {
+			preempted = preempted || res.out.Preempted
+		}
+
+		commitLive := false
+		if _, err := durable.StepEntries(c, "commit", func(context.Context) (bool, []log.Entry, error) {
+			commitLive = true
+			var entries []log.Entry
 			for _, res := range results {
-				liveStep = liveStep || res.live
+				if preempted {
+					continue
+				}
+				mes, _, _, err := messageEntries(res.out.Update)
+				if err != nil {
+					return false, nil, err
+				}
+				entries = append(entries, mes...)
 			}
+			return true, entries, nil
+		}); err != nil {
+			return state, err
+		}
+
+		if fn := a.cfg.commitObserver; fn != nil {
+			liveStep := commitLive
 			for _, res := range results {
 				for _, cm := range res.out.Commits {
 					cm.Thread = thread
@@ -99,11 +120,18 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 		}
 
 		for _, res := range results {
+			if preempted {
+				continue
+			}
 			var err error
 			state, err = state.Apply(a.channels, res.out.Update...)
 			if err != nil {
 				return state, err
 			}
+		}
+
+		if preempted {
+			return state, nil
 		}
 
 		var next []compatTask

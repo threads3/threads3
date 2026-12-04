@@ -65,7 +65,31 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 			}
 		}
 		if key == "" {
-			return nil, schemaStateConflict(thread)
+			preempt := map[string]any{}
+			for _, p := range pre.Pending {
+				if !strings.HasPrefix(p.Key, compatInputPrefix) && !p.Unknown {
+					preempt[p.Key] = preemptAnswer
+				}
+			}
+			if len(preempt) == 0 {
+				return nil, schemaStateConflict(thread)
+			}
+			if err := durable.Resume(ctx, a.cfg.sessions, session, preempt); err != nil {
+				return nil, err
+			}
+			pre, err = a.compatRun(ctx, thread, kcfg, emit)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range pre.Pending {
+				if strings.HasPrefix(p.Key, compatInputPrefix) && !p.Unknown {
+					key = p.Key
+					break
+				}
+			}
+			if key == "" {
+				return nil, schemaStateConflict(thread)
+			}
 		}
 		answers[key] = toWire(in.Writes())
 	} else if !in.IsContinue() {

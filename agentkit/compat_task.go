@@ -7,7 +7,6 @@ import (
 
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/log"
 )
 
 // legacyTaskOutcome is the serializable result of one kernel-style task.
@@ -19,6 +18,9 @@ type legacyTaskOutcome struct {
 	ToParent  bool             `json:"to_parent,omitempty"`
 	Interrupt *legacyTaskPause `json:"interrupt,omitempty"`
 	Commits   []Commit         `json:"commits,omitempty"`
+	TaskID    string           `json:"task_id,omitempty"`
+	Step      int              `json:"step,omitempty"`
+	Preempted bool             `json:"preempted,omitempty"`
 }
 
 type legacyTaskPause struct {
@@ -54,7 +56,7 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 		for k, v := range keyed {
 			attemptEnv.Keyed[k] = append(json.RawMessage(nil), v...)
 		}
-		out, err := durable.StepEntries(c, name+"-attempt", func(ctx context.Context) (legacyTaskOutcome, []log.Entry, error) {
+		out, err := durable.Step(c, name+"-attempt", func(ctx context.Context) (legacyTaskOutcome, error) {
 			executed = true
 			if dc, ok := ctx.(durable.Ctx); ok {
 				ctx = context.WithValue(ctx, durableCompatCtxKey{}, dc)
@@ -63,20 +65,16 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 			ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
 			res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
 			if err != nil {
-				return legacyTaskOutcome{}, nil, err
+				return legacyTaskOutcome{}, err
 			}
-			out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt), Commits: captured}
+			out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt), Commits: captured, TaskID: env.Info.TaskID, Step: env.Info.Step}
 			if res.Command != nil {
 				out.Update = append([]kernel.Write(nil), res.Command.Update...)
 				out.Goto = append([]string(nil), res.Command.Goto...)
 				out.Send = append([]kernel.Send(nil), res.Command.Send...)
 				out.ToParent = res.Command.ToParent
 			}
-			entries, _, _, err := messageEntries(out.Update)
-			if err != nil {
-				return legacyTaskOutcome{}, nil, err
-			}
-			return out, entries, nil
+			return out, nil
 		})
 		if err != nil {
 			return legacyTaskExecution{}, err
@@ -93,12 +91,21 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 		if err != nil {
 			return legacyTaskExecution{}, err
 		}
+		if isPreemptAnswer(answer) {
+			return legacyTaskExecution{outcome: legacyTaskOutcome{TaskID: env.Info.TaskID, Step: env.Info.Step, Preempted: true}, live: true}, nil
+		}
 		if p.Key != "" {
 			keyed[p.Key] = append(json.RawMessage(nil), answer...)
 		} else {
 			ordered = append(ordered, append(json.RawMessage(nil), answer...))
 		}
 	}
+}
+
+var preemptAnswer = json.RawMessage(`{"$agentkit_preempted":true}`)
+
+func isPreemptAnswer(raw json.RawMessage) bool {
+	return string(raw) == string(preemptAnswer)
 }
 
 type durableCompatCtxKey struct{}
