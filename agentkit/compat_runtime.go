@@ -145,7 +145,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 			}
 		}
 
-		if fn := a.cfg.commitObserver; fn != nil {
+		if fn := a.cfg.commitObserver; fn != nil && !preempted {
 			liveStep := commitLive
 			for _, res := range results {
 				for _, cm := range res.out.Commits {
