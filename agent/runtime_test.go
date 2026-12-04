@@ -604,3 +604,27 @@ func TestRequestLogRecordsModelExchange(t *testing.T) {
 		t.Fatalf("model exchanges = %d", count)
 	}
 }
+
+func TestRetryableModelFailureIsNotMemoized(t *testing.T) {
+	ctx := context.Background()
+	failing := fake.New(fake.Config{Steps: []fake.Step{{Err: schema.Errorf(schema.CodeRateLimited, "slow down")}}})
+	a, err := agent.New(agent.Config{Model: failing})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "recoverable-model", agent.Prompt("hi"))
+	if err == nil || res != nil {
+		t.Fatalf("first invoke result=%+v err=%v", res, err)
+	}
+	recovered, err := agent.New(agent.Config{Model: fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = recovered.Continue(ctx, "recoverable-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || messageText(res.Message) != "ok" {
+		t.Fatalf("recovered result %+v text=%q", res, messageText(res.Message))
+	}
+}

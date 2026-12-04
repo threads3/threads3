@@ -169,9 +169,12 @@ func Version(c Ctx, changeID string, min, max int) int
 
 func Resume(ctx context.Context, st log.Store, thread string, answers map[string]any) error
 func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) error
+
+// System 把错误标记为基础设施失败；这类错误不记忆化，之后 Run/Continue 会重试该步骤。
+func System(err error) error
 ```
 
-`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。`Config.RequestLog` 为真时，每次成功 model 调用的完整 innermost 请求/回复以 `agent.model_exchange` 条目写入同一日志（调试选项，失败调用不复制部分响应）。`StepEntries` 是 M3 增补：agent 的模型回复和工具结果必须与会话条目原子提交，否则崩溃后会出现“步骤已记录但对话事实丢失”或相反的撕裂状态；它不能搭配 `Cache`，因为进程内缓存命中无法重建该批条目。
+`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。模型限流、provider 暂不可用等外部基础设施错误由 agent 包成 `durable.System`（M3a 增补），不记忆化为工作流结果，`Continue` 在 provider 恢复后重试；业务错误仍按 step outcome 记忆化。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。`Config.RequestLog` 为真时，每次成功 model 调用的完整 innermost 请求/回复以 `agent.model_exchange` 条目写入同一日志（调试选项，失败调用不复制部分响应）。`StepEntries` 是 M3 增补：agent 的模型回复和工具结果必须与会话条目原子提交，否则崩溃后会出现“步骤已记录但对话事实丢失”或相反的撕裂状态；它不能搭配 `Cache`，因为进程内缓存命中无法重建该批条目。
 
 实现补充（M2 固定）：`Effect` 的 `info` 是任意可 JSON 编码值；`Result` 区分 `Done`、`Paused`、`OutcomeUnknown`，并返回结构化 `Pending`；`RunOption` 固定为 `WithDurability`、`WithMultitask`、`WithMaxConcurrency`、`WithSnapshotEvery`（默认每 16 次提交写快照）；`Await` 重放时逐字节校验 prompt；`Version` 对老线程永久固定第一次记录的版本；在代码升级后才首次遇到某个 change 的老线程视为早于该变更，选择 `min`，本次运行开始时仍为空的新线程选择 `max`；因为无记录的暂停线程无法和升级前老线程区分，要求新线程走 `max` 的 version gate 必须放在第一个可能暂停的位置之前。
 

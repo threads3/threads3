@@ -415,6 +415,9 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		}
 		resp, err := a.modelChain(ctx, req)
 		if err != nil {
+			if schema.IsRetryable(err) {
+				return nil, nil, durable.System(err)
+			}
 			return nil, nil, err
 		}
 		if resp == nil {

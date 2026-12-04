@@ -13,6 +13,11 @@ import (
 
 type pauseSignal struct{ pending Pending }
 
+// System marks err as an infrastructure failure rather than a workflow
+// outcome. A step returning it is not memoized, so a later Run retries the
+// step after the infrastructure failure is fixed.
+func System(err error) error { return systemf(err) }
+
 type systemError struct{ err error }
 
 func (e *systemError) Error() string { return e.err.Error() }
