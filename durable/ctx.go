@@ -86,17 +86,8 @@ func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T] {
 	f := Future[T]{base: &futureBase{done: make(chan struct{})}, value: new(T)}
 	c.ex.track(f.base)
 	child := Ctx{ctx: c.ctx, ex: c.ex, scope: key}
-	go func() {
+	run := func() {
 		defer close(f.base.done)
-		if c.ex.sem != nil {
-			select {
-			case c.ex.sem <- struct{}{}:
-				defer func() { <-c.ex.sem }()
-			case <-c.ctx.Done():
-				f.base.err = systemf(c.ctx.Err())
-				return
-			}
-		}
 		defer func() {
 			if r := recover(); r != nil {
 				switch v := r.(type) {
@@ -117,6 +108,37 @@ func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T] {
 			}
 		}
 		*f.value, f.base.err = v, err
+	}
+	if c.ex.sem != nil && c.scope != "" {
+		select {
+		case c.ex.sem <- struct{}{}:
+			go func() {
+				defer func() { <-c.ex.sem }()
+				run()
+			}()
+		case <-c.ctx.Done():
+			f.base.err = systemf(c.ctx.Err())
+			close(f.base.done)
+		default:
+			// A worker that waits for nested work must never deadlock while
+			// holding the last concurrency slot. Go does not promise parallel
+			// execution, so a saturated nested call runs inline.
+			run()
+		}
+		return f
+	}
+	go func() {
+		if c.ex.sem != nil {
+			select {
+			case c.ex.sem <- struct{}{}:
+				defer func() { <-c.ex.sem }()
+			case <-c.ctx.Done():
+				f.base.err = systemf(c.ctx.Err())
+				close(f.base.done)
+				return
+			}
+		}
+		run()
 	}()
 	return f
 }

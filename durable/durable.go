@@ -138,8 +138,9 @@ func WithMultitask(m Multitask) RunOption {
 	return RunOption{apply: func(c *runConfig) { c.multitask = m }}
 }
 
-// WithMaxConcurrency caps the goroutines started by Go. n <= 0 means no
-// explicit limit.
+// WithMaxConcurrency caps the goroutines started by Go. Nested Go calls
+// may run inline when the cap is saturated, which preserves the cap and
+// avoids self-deadlock. n <= 0 means no explicit limit.
 func WithMaxConcurrency(n int) RunOption {
 	return RunOption{apply: func(c *runConfig) { c.maxConcurrency = n }}
 }

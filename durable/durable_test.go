@@ -667,3 +667,20 @@ func TestNestedUnwaitedFutureCompletesBeforeRun(t *testing.T) {
 		t.Fatal("nested future was still running when Run returned")
 	}
 }
+
+func TestNestedFutureDoesNotDeadlockAtConcurrencyLimit(t *testing.T) {
+	st := log.NewMemory()
+	fn := func(c durable.Ctx) (int, error) {
+		outer := durable.Go(c, "outer", func(c durable.Ctx) (int, error) {
+			inner := durable.Go(c, "inner", func(c durable.Ctx) (int, error) { return 2, nil })
+			return inner.Wait()
+		})
+		return outer.Wait()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res, err := durable.Run(ctx, st, "t", fn, durable.WithMaxConcurrency(1))
+	if err != nil || res.Status != durable.StatusDone || res.Out != 2 {
+		t.Fatalf("run: %+v %v", res, err)
+	}
+}
