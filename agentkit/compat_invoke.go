@@ -300,14 +300,16 @@ func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, 
 		var commit compatCommitOutcome
 		if err := json.Unmarshal(sd.Result, &commit); err == nil && len(commit.Tasks) > 0 {
 			if !commit.Preempted {
+				var writes []kernel.Write
 				for _, id := range commit.Tasks {
 					out, ok := outcomes[id]
 					if !ok {
 						continue
 					}
-					if err := apply(out.Update); err != nil {
-						return kernel.State{}, err
-					}
+					writes = append(writes, out.Update...)
+				}
+				if err := apply(writes); err != nil {
+					return kernel.State{}, err
 				}
 			}
 			for _, id := range commit.Tasks {

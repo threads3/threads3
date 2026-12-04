@@ -99,6 +99,16 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 		for _, res := range results {
 			preempted = preempted || res.out.Preempted
 		}
+		var stepWrites []kernel.Write
+		if !preempted {
+			for _, res := range results {
+				stepWrites = append(stepWrites, res.out.Update...)
+			}
+		}
+		nextState, applyErr := state.Apply(a.channels, stepWrites...)
+		if applyErr != nil {
+			return state, applyErr
+		}
 
 		commitLive := false
 		commitMeta, err := durable.StepEntries(c, "commit", func(context.Context) (compatCommitOutcome, []log.Entry, error) {
@@ -140,16 +150,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 			}
 		}
 
-		for _, res := range results {
-			if preempted {
-				continue
-			}
-			var err error
-			state, err = state.Apply(a.channels, res.out.Update...)
-			if err != nil {
-				return state, err
-			}
-		}
+		state = nextState
 
 		if preempted {
 			return state, nil
