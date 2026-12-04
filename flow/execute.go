@@ -169,13 +169,13 @@ func (r *Runnable[S]) execute(c durable.Ctx, in *Input) (S, error) {
 		futs := make([]durable.Future[taskOutcome], len(active))
 		seen := map[string]int{}
 		for i, task := range active {
-			task, base := task, cloneValues(values)
+			task := task
 			baseKey := taskOperationKey(superstep, task)
 			occurrence := seen[baseKey]
 			seen[baseKey]++
 			name := fmt.Sprintf("%s-%d", baseKey, occurrence)
 			futs[i] = durable.Go(c, name, func(gc durable.Ctx) (taskOutcome, error) {
-				return r.runTask(gc, task, base)
+				return r.runTask(gc, task, values)
 			})
 		}
 		outcomes := make([]taskOutcome, len(active))
