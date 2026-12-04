@@ -1,0 +1,205 @@
+# 阶段 2：应用形态（`serve`）、开发者工作台（`dev`）、参考应用（`threads3 code`）
+
+状态：设计稿。依赖阶段 1 的 `log` / `durable` / `agent` 和 `ext`。工期估计 4–6 周。
+
+## 1. 背景
+
+能力是否好用，最终由"怎么跑起来、怎么调试、有没有真实应用在用"决定。对标框架在这三点上都很完整：
+
+| 框架 | 应用形态 | 调试 | 参考应用 |
+|---|---|---|---|
+| DeepSeek Harness | web / headless / sdk / sdk-minimal / acp 五种 profile | web 应用 + 插件管理 | dsh 本身（桌面、CLI、Web） |
+| Pi | 交互 TUI、RPC 模式、SDK | 会话树浏览、`/tree`、fork | pi coding agent |
+| LangGraph | Agent Server、SDK | LangGraph Studio | deepagents-cli |
+| Eino | 自建服务 | Eino DevOps（IDE 插件，可视化图调试） | — |
+
+threads3 现状：服务端、A2A、ACP、AG-UI 都在私有 runtime 仓库；kernel 自带的 inspect 调试器对 agent 线程已经失效；没有自家参考应用。
+
+## 2. 目标
+
+1. `x/serve`：一套服务端内核 + 多种协议适配，开源。
+2. `x/dev`：本地开发工作台（Web UI + CLI），基于日志，对 agent 和工作流都适用。
+3. `x/code`：用框架自己做一个编码 agent，作为参考应用和 dogfooding 场景。
+4. 三者都通过 `ext` profile 组装，和 DeepSeek Harness 的 profile 思路一致。
+
+## 3. `x/serve`：服务端
+
+### 3.1 分层
+
+```
+协议适配层   http(rest+sse) · jsonrpc(stdio/ws) · acp · a2a · ag-ui · openai-responses
+    │
+服务内核     Registry（agent 目录） · Runner（队列+租约+调度） · Auth · Quota · Hooks
+    │
+阶段 1 核心  agent / durable / log / kv
+```
+
+### 3.2 服务内核
+
+```go
+type Server struct { /* ... */ }
+
+type Config struct {
+    Agents     Registry          // name → AgentFactory（按需构建、按 ext.Host.Version 重建）
+    Store      log.Store         // 线程日志
+    KV         kv.Store
+    Queue      Queue             // 内存 / SQL（FOR UPDATE SKIP LOCKED）/ Redis
+    Auth       Authenticator     // Bearer / OIDC / mTLS；产出 Principal{Tenant, User, Scopes}
+    Quota      QuotaPolicy       // 每租户并发、速率、token 预算
+    Triggers   []Trigger         // cron / webhook / 队列消息
+    Extensions *ext.Host
+}
+
+func New(cfg Config) (*Server, error)
+func (s *Server) Handler() http.Handler
+func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
+```
+
+核心对象：
+
+| 对象 | 说明 |
+|---|---|
+| Thread | 一份日志；`tenant/user/thread` 三级命名空间 |
+| Run | 线程上一次调用（输入 → 结束 / 暂停 / 失败）；状态从日志投影得出，不再另建表 |
+| Task | 队列里的一项工作：新输入、恢复、对账答复、定时触发 |
+| Approval | `durable.Await` 产生的待办，按 Principal 和规则路由给审批人 |
+
+Runner：
+
+- worker 从队列取 Task，用 `durable.Run` 在线程上执行；线程写租约保证同一线程同一时刻只有一个 worker。
+- worker 崩溃：租约过期后其他 worker 接手，从日志重放，恰好一次语义由阶段 1 保证。
+- 后台运行：`POST /threads/{id}/runs?background=true` 立即返回 run id，客户端用 SSE 订阅或轮询。
+- 取消：写 `cancel` 条目 + context 取消；进行中的 `Effect` 不强杀，结束后再停。
+
+### 3.3 REST + SSE（主协议）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/agents` | agent 目录（含能力、版本、可用性） |
+| POST | `/v1/threads` | 新建线程 |
+| GET | `/v1/threads/{id}` | 线程信息、当前状态、待办审批 |
+| POST | `/v1/threads/{id}/runs` | 发送输入；`stream=true` 返回 SSE |
+| POST | `/v1/threads/{id}/resume` | 回答 Await（审批、补充输入） |
+| POST | `/v1/threads/{id}/reconcile` | 对账答复（applied / rerun） |
+| POST | `/v1/threads/{id}/steer` | 运行中插入消息 |
+| POST | `/v1/threads/{id}/fork` | 从某条目 fork |
+| GET | `/v1/threads/{id}/entries` | 日志分页（调试、审计） |
+| DELETE | `/v1/threads/{id}/runs/{run}` | 取消 |
+
+SSE 事件就是阶段 1 的 `agent.Event` 的 JSON 形式；`Last-Event-ID` 对应日志 `Seq`，断线重连从该位置续传。
+
+### 3.4 其他协议
+
+| 协议 | 用途 | 映射 |
+|---|---|---|
+| JSON-RPC（stdio / WebSocket） | SDK 和嵌入式宿主（阶段 5 的 Python/TS SDK 基于它） | 方法与 REST 一一对应，事件用 notification 推送 |
+| ACP | 接入编辑器（Zed 等） | session ↔ thread，tool call 权限请求 ↔ Approval |
+| A2A | agent 之间互调 | Task ↔ Run，artifact ↔ 结构化输出 |
+| AG-UI | 前端流式协议 | 文本/工具/状态增量事件直接翻译 |
+| OpenAI Responses | 兼容现有客户端 | `previous_response_id` ↔ 日志条目 |
+
+每个协议是一个 `ext` 扩展（注册 HTTP 路由或 stdio 方法），profile 里按需启用。
+
+### 3.5 Profile
+
+```yaml
+# profiles/server.yaml
+extensions:
+  - {id: rest,   use: serve/rest,  config: {addr: ":8080"}}
+  - {id: a2a,    use: serve/a2a}
+  - {id: auth,   use: serve/oidc,  config: {issuer: "https://idp.example.com"}}
+  - {id: queue,  use: serve/sqlqueue}
+  - {id: otel,   use: tracing/otel}
+```
+
+预置 profile：`server`（REST + 队列 + 认证）、`headless`（一次性运行，无服务）、`sdk`（JSON-RPC over stdio）、`acp`、`minimal`（只有 REST，无认证，开发用）。
+
+## 4. `x/dev`：开发者工作台
+
+### 4.1 功能
+
+| 视图 | 内容 |
+|---|---|
+| 线程列表 | 按 agent、状态（运行 / 暂停 / 失败）、时间筛选 |
+| 会话树 | 日志条目的树形展示；点任一条目可 fork、从此重放、对比两个分支 |
+| 时间线 | 每个 Step 的开始/结束、耗时、重试、缓存命中；并行步骤画成泳道 |
+| 上下文检视器 | 某次模型调用的完整请求：system 各段、每条消息、tool schema、skill 描述；每段 token 数、占比、缓存命中（Anthropic breakpoint / 前缀缓存） |
+| Model I/O | 请求和响应原文（脱敏后的 provider HTTP） |
+| 审批面板 | 待办 Await：批准 / 编辑 / 拒绝 / 自定义答复 |
+| 成本 | 按线程、按模型、按工具汇总 token 和费用（价格来自阶段 3 的模型目录） |
+| 扩展 | 已加载扩展、事件目录、订阅关系、`Dump` 出的 profile |
+| 工作流图 | `flow` 状态图的拓扑，当前运行位置高亮 |
+
+### 4.2 实现
+
+- 后端：`x/serve` 的 REST API 加 `/dev/*` 调试端点（只读默认，`--allow-write` 才允许 fork / resume）。
+- 前端：嵌入式静态资源（沿用 `kernel/inspect` 的做法：无外部资源、严格 CSP、只用 `textContent` 渲染），用 Preact + 原生 SSE，构建产物 `go:embed`，体积目标 < 300 KB。
+- CLI：`threads3 dev [--store sqlite://...] [--profile dev.yaml]` 启动；`threads3 logs <thread>`、`threads3 tree <thread>`、`threads3 fork <thread> <entry>` 等命令走同一套 API。
+- 热重启：`threads3 dev --watch` 监听源码变化，重新编译并重启进程；线程因为是持久的，重启后从日志接着跑，正在暂停的审批不丢。
+
+### 4.3 安全
+
+只监听 `127.0.0.1`；写操作需要启动时显式开启；Model I/O 视图默认脱敏 API key、Authorization 头和 `ext` 里标记为 secret 的字段。
+
+## 5. `x/code`：参考编码 agent
+
+### 5.1 定位
+
+一个可以日常使用的终端编码 agent，功能对标 Pi coding agent 和 deepagents-cli，同时是框架的验收场景：任何核心 API 不好用，在这里最先暴露。
+
+### 5.2 功能
+
+| 功能 | 实现 |
+|---|---|
+| TUI | Bubble Tea（`charmbracelet/bubbletea`）+ Lip Gloss；流式渲染、diff 预览、折叠工具输出 |
+| 工具 | read/write/edit/glob/grep/bash（沙箱：bwrap / Seatbelt）、git、web_fetch、web_search、todo |
+| 上下文 | 自动发现 `AGENTS.md`/`CLAUDE.md`、skills、项目 profile；`@file` 引用；粘贴图片 |
+| 会话 | JSONL 日志（`~/.threads3/sessions/<project>/`）；`--continue`、`--resume` 选择器、`/tree` 浏览、`/fork` |
+| 队列 | steer（当前步骤后插入）和 follow-up（本轮结束后执行）两种排队消息，中止时退回编辑器 |
+| 斜杠命令 | `/model`、`/compact`、`/cost`、`/approve-mode`、`/undo`（基于 git stash 的检查点）、扩展注册的命令 |
+| 审批模式 | plan（只读）、ask（写操作逐个确认）、auto（只对危险命令确认）、yolo |
+| 扩展 | 项目 `.threads3/profile.yaml` + 用户 `~/.threads3/profile.yaml` 分层；项目级扩展需要先信任项目（`internal/trustpin`） |
+| 无头模式 | `threads3 code -p "..." --output json`，供 CI 使用 |
+
+### 5.3 组装方式
+
+`x/code` 本身就是一个 profile：
+
+```yaml
+extensions:
+  - {id: tui,      use: code/tui}
+  - {id: coding,   use: code/tools,    config: {sandbox: workspace-write}}
+  - {id: context,  use: code/context}   # AGENTS.md、skills 发现
+  - {id: commands, use: code/commands}
+  - {id: approve,  use: code/approval,  config: {mode: ask}}
+  - {id: git,      use: code/git-checkpoint}
+```
+
+用户可以替换任意一行，例如换成自己的审批扩展。
+
+## 6. 测试策略
+
+- `x/serve`：协议契约测试（每个协议一套黄金用例：同一脚本化 fake model 跑出的事件序列必须一致）；worker 崩溃注入（杀 worker → 另一 worker 接手 → 副作用恰好一次）；多租户隔离测试（跨租户读写一律 404）。
+- `x/dev`：前端用 Playwright 跑关键路径（打开线程、fork、审批）；后端 API 用 httptest。
+- `x/code`：TUI 用 `teatest` 做快照测试；端到端用 fake model 脚本跑"改 bug → 跑测试 → 提交"全流程；无头模式进 CI。
+
+## 7. 里程碑
+
+| 周 | 交付 |
+|---|---|
+| 1 | 服务内核（Registry、Runner、内存队列）+ REST/SSE |
+| 2 | SQL 队列、认证、配额、触发器；JSON-RPC |
+| 3 | ACP、A2A、AG-UI、Responses 适配；预置 profile |
+| 4 | `dev` 后端端点 + 前端（线程、会话树、时间线、上下文检视器） |
+| 5 | `code` TUI、工具、会话、审批模式 |
+| 6 | `code` 扩展与信任、无头模式；三者联调与文档 |
+
+## 8. 风险与待决问题
+
+| 风险 / 问题 | 应对 |
+|---|---|
+| 协议多、维护面大 | 每个协议是独立扩展，核心只维护 REST/SSE 和 JSON-RPC |
+| 前端技术栈引入 Node 构建 | 产物提交到仓库并 `go:embed`，Go 用户无需 Node |
+| TUI 依赖较重 | 放在独立 module `x/code`，主模块不引入 |
+| 待决：队列默认实现选 SQL 还是 Redis | 倾向 SQL（复用日志存储，部署少一个组件），Redis 作为扩展 |
+| 待决：`code` 是否内置 LSP | 倾向作为扩展提供（`code/lsp`），首版不做 |
