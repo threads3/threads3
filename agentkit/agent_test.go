@@ -626,3 +626,30 @@ func TestAfterCommitRunsOnceAfterDurableCommit(t *testing.T) {
 		t.Fatalf("after-commit replay calls = %d, want 1", calls.Load())
 	}
 }
+
+func TestApprovalsAreUniqueAcrossTurns(t *testing.T) {
+	var runs atomic.Int32
+	send := tool.External("send_mail", "send", func(context.Context, struct{}) (string, error) {
+		runs.Add(1)
+		return "sent", nil
+	})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "send_mail", `{}`}), text("one"),
+		calls([3]string{"c2", "send_mail", `{}`}), text("two"),
+	}})
+	a, err := agentkit.New(m, agentkit.WithTools(send), agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send_mail": {}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "approval-turns", agentkit.Prompt("first"))
+	if err != nil || !res.Interrupted() {
+		t.Fatalf("first pause: %v %+v", err, res)
+	}
+	if res, err = a.Invoke(ctx, "approval-turns", agentkit.ApproveAll(res)); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Invoke(ctx, "approval-turns", agentkit.Prompt("second"))
+	if err != nil || !res.Interrupted() || runs.Load() != 1 {
+		t.Fatalf("second pause: err=%v interrupts=%+v runs=%d", err, res.Interrupts, runs.Load())
+	}
+}

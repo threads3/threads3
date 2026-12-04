@@ -58,15 +58,18 @@ func (a *Agent) compatLoop(c durable.Ctx, thread string, kcfg kernel.Config, emi
 		if err != nil {
 			return err
 		}
-		state, err = a.runCompatGraph(c, thread, state, kcfg, emit)
+		state, err = a.runCompatGraph(c, thread, inputNo, state, kcfg, emit)
 		if err != nil {
 			return err
 		}
 	}
 }
 
-func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State, kcfg kernel.Config, emit func(kernel.Event) error) (kernel.State, error) {
-	pending := []compatTask{{id: fmt.Sprintf("0:%s:0", a.topo.start), node: a.topo.start}}
+func (a *Agent) runCompatGraph(c durable.Ctx, thread string, inputNo int, state kernel.State, kcfg kernel.Config, emit func(kernel.Event) error) (kernel.State, error) {
+	taskID := func(step int, node string, index int) string {
+		return fmt.Sprintf("%d/%d:%s:%d", inputNo, step, node, index)
+	}
+	pending := []compatTask{{id: taskID(0, a.topo.start, 0), node: a.topo.start}}
 	for step := 1; len(pending) > 0; step++ {
 		if step > a.cfg.limit {
 			return state, kernel.ErrRecursionLimit
@@ -172,14 +175,14 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 				return
 			}
 			plain[node] = true
-			next = append(next, compatTask{id: fmt.Sprintf("%d:%s:0", step, node), node: node})
+			next = append(next, compatTask{id: taskID(step, node, 0), node: node})
 		}
 		sendNo := 0
 		addSend := func(s kernel.Send) {
 			if s.Node == kernel.END {
 				return
 			}
-			next = append(next, compatTask{id: fmt.Sprintf("%d:%s:%d", step, s.Node, sendNo), node: s.Node, overlay: s.Update})
+			next = append(next, compatTask{id: taskID(step, s.Node, sendNo), node: s.Node, overlay: s.Update})
 			sendNo++
 		}
 		for _, res := range results {
