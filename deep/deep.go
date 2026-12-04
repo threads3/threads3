@@ -78,45 +78,48 @@ func (a *Agent) Close() error {
 type Option func(*config) error
 
 type config struct {
-	modelLog    agentkit.ModelLog    // also given to sub-agents
-	sessionLog  *agentkit.SessionLog // also given to sub-agents
-	profiles    *Profiles            // nil = the process-wide registry
-	name        string
-	system      string
-	tools       []tool.Tool
-	middleware  []agentkit.Middleware
-	subMW       []agentkit.Middleware // withSubAgentMiddleware
-	subagents   []SubAgent
-	async       []AsyncSubAgent
-	remote      []RemoteSubAgent
-	mcp         []mcp.ServerConfig
-	wake        func(ctx context.Context, taskID string)
-	wakePoll    time.Duration
-	maxRunning  int
-	kv          kvstore.Store
-	interp      Interpreter
-	noGeneral   bool
-	skills      []string
-	blobRoot    string // WithBinaryOffload
-	skillTools  []tool.Tool
-	skillRes    func(string, *agentkit.Runtime) []tool.Tool
-	skillCat    func(context.Context) *skills.Catalog // Host.Skills
-	memTools    []tool.Tool                           // Host.Memory
-	memory      []string
-	backend     Backend
-	permissions []Permission
-	fileTools   []string
-	fsCfg       *FilesystemConfig
-	interruptOn map[string]agentkit.InterruptConfig
-	sessions    log.Store
-	summary     SummarizationConfig
-	noSummary   bool
-	compaction  agentkit.Middleware // Host.Compaction: replaces deep's context management
-	without     []string
-	runner      SubAgentRunner
-	lean        bool // withLean
-	dialect     string
-	extra       []agentkit.Option
+	modelLog      agentkit.ModelLog    // also given to sub-agents
+	sessionLog    *agentkit.SessionLog // also given to sub-agents
+	profiles      *Profiles            // nil = the process-wide registry
+	name          string
+	system        string
+	tools         []tool.Tool
+	middleware    []agentkit.Middleware
+	subMW         []agentkit.Middleware // withSubAgentMiddleware
+	subagents     []SubAgent
+	async         []AsyncSubAgent
+	remote        []RemoteSubAgent
+	mcp           []mcp.ServerConfig
+	wake          func(ctx context.Context, taskID string)
+	wakePoll      time.Duration
+	maxRunning    int
+	kv            kvstore.Store
+	interp        Interpreter
+	noGeneral     bool
+	skills        []string
+	blobRoot      string // WithBinaryOffload
+	skillTools    []tool.Tool
+	skillRes      func(string, *agentkit.Runtime) []tool.Tool
+	skillBackend  Backend
+	skillCat      func(context.Context) *skills.Catalog // Host.Skills
+	skillGate     bool
+	memTools      []tool.Tool // Host.Memory
+	memory        []string
+	backend       Backend
+	permissions   []Permission
+	fileTools     []string
+	fsCfg         *FilesystemConfig
+	interruptOn   map[string]agentkit.InterruptConfig
+	sessions      log.Store
+	summary       SummarizationConfig
+	noSummary     bool
+	promptCaching string
+	compaction    agentkit.Middleware // Host.Compaction: replaces deep's context management
+	without       []string
+	runner        SubAgentRunner
+	lean          bool // withLean
+	dialect       string
+	extra         []agentkit.Option
 }
 
 // WithName names the agent.
@@ -644,7 +647,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	if len(cfg.memTools) > 0 {
 		tail = append(tail, memoryTools(cfg.memTools))
 	}
-	tail = append(tail, prebuilt.PromptCaching("5m"))
+	cacheTTL := cmp.Or(cfg.promptCaching, "5m")
+	if cacheTTL != "off" && cacheTTL != "none" {
+		tail = append(tail, prebuilt.PromptCaching(cacheTTL))
+	}
 	if len(cfg.memory) > 0 {
 		tail = append(tail, Memory(cfg.fsBackend(), cfg.memory...))
 	}
@@ -664,8 +670,12 @@ func (c *config) skillsMW() agentkit.Middleware {
 	if len(c.skills) == 0 && c.skillCat == nil {
 		return nil
 	}
-	return SkillsWith(SkillsConfig{Backend: c.fsBackend(), Dirs: c.skills, Tools: c.skillTools, Resolve: c.skillRes,
-		Catalog: c.skillCat, GateOffered: c.skillCat != nil})
+	b := c.skillBackend
+	if b == nil {
+		b = c.fsBackend()
+	}
+	return SkillsWith(SkillsConfig{Backend: b, Dirs: c.skills, Tools: c.skillTools, Resolve: c.skillRes,
+		Catalog: c.skillCat, GateOffered: c.skillGate || c.skillCat != nil})
 }
 
 // memoryTools offers a host's long-term memory tools.

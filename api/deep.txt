@@ -49,6 +49,8 @@ const ToolWriteFile
 embed Agent *agentkit.Agent
 embed Sandbox Backend
 embed Sandbox Executor
+field ApprovalConfig.Configs map[string]agentkit.InterruptConfig
+field ApprovalConfig.InterruptOn []string
 field AsyncTask.Agent string
 field AsyncTask.ID string
 field AsyncTask.Result string
@@ -56,11 +58,33 @@ field AsyncTask.Status string
 field BrowserConfig.AllowedDomains []string
 field BrowserConfig.Provider BrowserProvider
 field BrowserConfig.Scope SandboxScope
+field Config.AgentOptions []agentkit.Option
+field Config.Approval ApprovalConfig
+field Config.Context ContextConfig
+field Config.Debug io.Writer
+field Config.Extensions *ext.Host
+field Config.Files FilesConfig
+field Config.Interpreter Interpreter
+field Config.MCP []mcp.ServerConfig
+field Config.Memory MemoryConfig
+field Config.Middleware []agentkit.Middleware
+field Config.Model model.Model
+field Config.Name string
+field Config.Persistence PersistenceConfig
+field Config.Profiles *Profiles
+field Config.Skills SkillsConfig
+field Config.SubAgents SubAgentsConfig
+field Config.SystemPrompt string
+field Config.Tools []tool.Tool
+field Config.WithoutMiddleware []string
 field ConsolidateConfig.Agent string
 field ConsolidateConfig.Context any
 field ConsolidateConfig.MaxChars int
 field ConsolidateConfig.Memory agentkit.Middleware
 field ConsolidateConfig.Model model.Model
+field ContextConfig.NoSummarization bool
+field ContextConfig.PromptCaching string
+field ContextConfig.Summarization SummarizationConfig
 field FileData.Content string
 field FileData.Data []byte
 field FileData.Modified time.Time
@@ -84,10 +108,17 @@ field LongTermMemoryConfig.Limit int
 field LongTermMemoryConfig.Store memory.Store
 field LongTermMemoryConfig.User func(context.Context) string
 field LongTermMemoryConfig.Writable []string
+field MemoryConfig.Files []string
+field MemoryConfig.Store kvstore.Store
 field Permission.Ask bool
 field Permission.Deny bool
 field Permission.Operations []Operation
 field Permission.Paths []string
+field PersistenceConfig.Durability kernel.Durability
+field PersistenceConfig.ModelLog agentkit.ModelLog
+field PersistenceConfig.Multitask kernel.MultitaskStrategy
+field PersistenceConfig.SessionLog *agentkit.SessionLog
+field PersistenceConfig.Store log.Store
 field Profile.BaseSystemPrompt string
 field Profile.ExcludedMiddleware []string
 field Profile.ExcludedTools []string
@@ -125,6 +156,14 @@ field SubAgent.Permissions []Permission
 field SubAgent.Run func(context.Context, string, string) (string, error)
 field SubAgent.SystemPrompt string
 field SubAgent.Tools []tool.Tool
+field SubAgentsConfig.Agents []SubAgent
+field SubAgentsConfig.Async []AsyncSubAgent
+field SubAgentsConfig.GeneralPurpose *bool
+field SubAgentsConfig.MaxRunning int
+field SubAgentsConfig.Remote []RemoteSubAgent
+field SubAgentsConfig.Runner SubAgentRunner
+field SubAgentsConfig.Wake func(context.Context, string)
+field SubAgentsConfig.WakePoll time.Duration
 field TaskEvent.Agent string
 field TaskEvent.Event agentkit.Event
 field TaskEvent.Task string
@@ -151,10 +190,13 @@ func LoadProfiles(io.Reader) error
 func LongTermMemory(LongTermMemoryConfig) agentkit.Middleware
 func Memory(Backend, ...string) agentkit.Middleware
 func New(model.Model, ...Option) (*Agent, error)
+func NewConfig(Config) (*Agent, error)
 func NewHarness(model.Model, ...Option) (*Harness, error)
 func NewProfiles() *Profiles
 func Open(string, ...Option) (*Agent, error)
+func OpenConfig(string, Config) (*Agent, error)
 func OpenWith(string, ProviderOptions, ...Option) (*Agent, error)
+func OpenWithConfig(string, ProviderOptions, Config) (*Agent, error)
 func Output[T any](*Result) (T, error)
 func PerAgent(*agentkit.Runtime) []string
 func PerThread(*agentkit.Runtime) []string
@@ -243,6 +285,7 @@ method RemoteAgent.Update(context.Context, string, string) (string, error)
 method SandboxProvider.Close(context.Context, string) error
 method SandboxProvider.Open(context.Context, string) (Sandbox, bool, error)
 type Agent struct
+type ApprovalConfig struct
 type ApprovalRequest = agentkit.ApprovalRequest
 type AsyncSubAgent = SubAgent
 type AsyncTask struct
@@ -252,7 +295,9 @@ type BatchWriter = backend.BatchWriter
 type BrowserConfig struct
 type BrowserProvider interface
 type BrowserSession interface
+type Config struct
 type ConsolidateConfig struct
+type ContextConfig struct
 type Decision = agentkit.Decision
 type DecisionType = agentkit.DecisionType
 type Event = agentkit.Event
@@ -261,6 +306,7 @@ type ExecResult = backend.ExecResult
 type Executor = backend.Executor
 type FileData struct
 type FileInfo = backend.FileInfo
+type FilesConfig = FilesystemConfig
 type FilesystemConfig struct
 type GeneralPurposeProfile struct
 type GrepMatch = backend.GrepMatch
@@ -275,10 +321,12 @@ type InvokeOption = agentkit.InvokeOption
 type LineReader = backend.LineReader
 type Lines = backend.Lines
 type LongTermMemoryConfig struct
+type MemoryConfig struct
 type Operation string
 type Option func(*config) error
 type Part = agentkit.Part
 type Permission struct
+type PersistenceConfig struct
 type Profile struct
 type ProfileSettings struct
 type Profiles struct
@@ -295,6 +343,7 @@ type SkillsConfig struct
 type StreamExecutor = backend.StreamExecutor
 type SubAgent struct
 type SubAgentRunner func(context.Context, tool.Call, TaskRequest) (tool.Result, bool)
+type SubAgentsConfig struct
 type SummarizationConfig = prebuilt.SummarizationConfig
 type TaskEvent struct
 type TaskRequest struct

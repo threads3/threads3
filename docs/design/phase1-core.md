@@ -286,23 +286,27 @@ type Config struct {
     Name, SystemPrompt string
     Model              model.Model
     Tools              []tool.Tool
-    Middleware         []agent.Middleware
+    Middleware         []agentkit.Middleware // M4 仍暴露 deep 当前的 agentkit 中间件类型
     Files              FilesConfig       // Backend、Tools、Dialect、Permissions、BinaryOffload
-    SubAgents          SubAgentsConfig   // Agents、Async、GeneralPurpose(*bool)、Runner、MaxRunning
-    Skills             SkillsConfig      // Dirs、Tools、Resolver
+    SubAgents          SubAgentsConfig   // Agents、Async、Remote、GeneralPurpose(*bool)、Runner、MaxRunning、Wake
+    Skills             SkillsConfig      // Dirs、Tools、Resolver、Backend/Catalog/GateOffered
     Memory             MemoryConfig      // AGENTS.md 文件、长期记忆 kv
     Approval           ApprovalConfig    // InterruptOn、Configs
-    Context            ContextConfig     // Summarization、Compaction、PromptCaching
-    Persistence        PersistenceConfig // Store、Durability、Multitask、RequestLog
+    Context            ContextConfig     // Summarization、PromptCaching
+    Persistence        PersistenceConfig // Store、Durability、Multitask、ModelLog、SessionLog
     MCP                []mcp.ServerConfig
     Extensions         *ext.Host
     Profiles           *Profiles
+    Interpreter        Interpreter
+    WithoutMiddleware  []string
+    AgentOptions       []agentkit.Option // 迁移期 escape hatch（含泛型 Output）
+    Debug              io.Writer
 }
-func New(cfg Config) (*Agent, error)
-func Open(spec string, cfg Config) (*Agent, error)
+func NewConfig(cfg Config) (*Agent, error)
+func OpenConfig(spec string, cfg Config) (*Agent, error)
 ```
 
-现有 33 个 `With*` option 一一映射到上述字段，迁移期保留 `With*` 作为构造 `Config` 的薄包装，一个版本后删除。
+现有 `With*` option 一一映射到上述字段（M4 的 `Middleware` 暂为 `agentkit.Middleware`，因为 deep 仍运行在 agentkit 门面上；切到新 `agent.Middleware` 属于后续删除门面时的一次性迁移），迁移期保留并继续编译，一个版本后删除。Go 没有函数重载：若直接把 `New`/`Open` 改成 Config 签名，`deep.New(model, opts...)` 和 `deep.Open(spec, opts...)` 会立即失去源码兼容，违背本里程碑的兼容目标；因此迁移期构造函数使用 `NewConfig`/`OpenConfig`（另有 `OpenWithConfig`），破坏性改名留给 M6。
 
 ## 8. 可选的 `flow`
 
@@ -330,7 +334,7 @@ func Open(spec string, cfg Config) (*Agent, error)
 | M2 | `durable` 实现 + `durabletest`（每次 Append 处注入崩溃、确定性检查） | 无 |
 | M3a | `agent` 持久循环 + 中间件 + 状态 / steering / 结构化输出 / 事件流核心 | 新增 API；`agentkit` 暂不变 |
 | M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用；节点 hook、channel、jump、嵌套 interrupt、steering、outcome-unknown 对账和流式事件都必须保持语义 parity，不做能力检测降级 |
-| M4 | `deep` Config 化；`With*` 薄包装 | 旧调用方式编译通过 |
+| M4 | `deep` Config 化（迁移期为 `NewConfig`/`OpenConfig`）；`With*` 兼容包装 | 旧调用方式编译通过 |
 | M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行 |
 | M6 | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
 
