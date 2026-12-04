@@ -7,7 +7,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - **User & developer docs** (checked by `internal/doccheck`): `README.md`, `docs/README.md` (index), `docs/guides.md`, `docs/deep-middleware.md`, `docs/migration.md`, `cookbook/README.md`, `tools/bench/README.md`.
 - **Governance & API pins:** `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `api/README.md` (`api/*.txt`).
 - **Internal package notes** (read before editing a package; keep each under 16 KB):
-  - Core layers: `kernel/AGENTS.md` (`kernel/checkpoint/AGENTS.md`, `kernel/kvstore/AGENTS.md`), `durable/AGENTS.md`, `agentkit/AGENTS.md` (`agentkit/prebuilt/AGENTS.md`, `agentkit/AGENTS-output.md`), `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
+  - Core layers: `kernel/AGENTS.md` (`kernel/checkpoint/AGENTS.md`, `kv/AGENTS.md`), `durable/AGENTS.md`, `agentkit/AGENTS.md` (`agentkit/prebuilt/AGENTS.md`, `agentkit/AGENTS-output.md`), `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
   - Capabilities & integrations: `ext/AGENTS.md`, `graph/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
 
 ## Package Layout
@@ -21,7 +21,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `sandbox/` — fail-closed exec sandbox: Seatbelt (darwin) / bwrap (linux; symlink-resolved); unavailable elsewhere. Signals are sandbox-scoped.
 - `backend/` — virtual filesystem backend protocol (`Backend`, `Executor`, `Grepper`, `Filesystem` on `os.Root`, `LocalShell`, `Composite`); `backend/backendtest` contract suite.
 - `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin` checking scheme + lowercase host + effective port).
-- `kernel/` — LangGraph-style durable Pregel state-graph kernel (`StateGraph[S]`, subgraphs, node cache, functional `@entrypoint`/`@task`, `DurabilitySync`/`Async`/`Exit`, `BeginEffect`/`Reconcile`, per-saver isolated delta-checkpoint cache, `kernel/inspect` debugger UI, `kernel/checkpoint`, `kernel/kvstore`): see `kernel/AGENTS.md`.
+- `kernel/` — LangGraph-style durable Pregel state-graph kernel (`StateGraph[S]`, subgraphs, node cache, functional `@entrypoint`/`@task`, `DurabilitySync`/`Async`/`Exit`, `BeginEffect`/`Reconcile`, per-saver isolated delta-checkpoint cache, `kernel/inspect` debugger UI, `kernel/checkpoint`, `kv`): see `kernel/AGENTS.md`.
 - `agentkit/` — LangChain `create_agent` on the kernel (middleware hooks, `Chain()`, `Restrict` permissions, `mwtest`, `agenttest`, `agenthttp`, `evals`, `multi`, `trajectory`, `prebuilt` built-ins incl. `CostBudget`/`ToolCache`/`SemanticCache`, `Thread`, `StreamCollect`, `StreamOutput[T]`, `WithDebug`): see `agentkit/AGENTS.md`.
 - `deep/` — Deep Agents `create_deep_agent` on agentkit (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP); `deep/host/` bridges `agent.Definition` assembly for host engines (`Host`, `Assemble`, `FromDefinition`, `Harnesses`, `EngineAgent`): see `deep/AGENTS.md`.
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.

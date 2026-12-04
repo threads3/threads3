@@ -22,7 +22,7 @@ import (
 	"slices"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/sandbox"

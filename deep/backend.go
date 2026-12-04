@@ -14,7 +14,7 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // The backend protocol lives in package backend (host-independent); deep

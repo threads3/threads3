@@ -38,7 +38,7 @@ agent     循环 + Middleware{WrapModel, WrapTool} + State[T] + 事件流
 durable   Run / Step / Await / Effect / Go / Child / Version，重放恢复
   │
 log       每线程一份追加日志：条目类型注册、分支、写租约、快照、迁移
-kv        长期 KV（原 kernel/kvstore），独立于线程
+kv        长期 KV（原 kv），独立于线程
 ext       扩展系统（已完成原型），横切各层
 flow      可选：StateGraph 编译成 durable 调用
 ```
@@ -132,7 +132,7 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 | `kernel/checkpoint.Saver` + `storesaver` | 删除；`flow` 状态图的步骤结果也写成 `step` 条目 |
 | `store.KernelStore` / `KernelTx` | 删除；`store.Tx` 里 Runs/Approvals/Requests/Manifests 等业务表移到 runtime 仓库 |
 | `agentkit.WithModelLog`、`WithSessionLog` | 合并成 `agent.WithRequestLog(true)`：在同一份日志里记录完整请求 |
-| `kernel/kvstore` | 改名 `kv`，接口不变 |
+| `kv` | 改名 `kv`，接口不变 |
 
 ## 5. `durable`：持久执行
 
@@ -325,7 +325,7 @@ M5 的 `flow` 只覆盖设计句明确要求的类型化状态图核心：静态
 | `session` | `log` | 改名、扩展执行条目类型 |
 | `kernel` | `durable` + `flow` | Pregel 循环删除，状态图 API 迁到 `flow` |
 | `kernel/checkpoint`、`store/kernelsql`、`kernel/checkpoint/sqlite` | — | 删除 |
-| `kernel/kvstore` | `kv` | 改名 |
+| `kv` | `kv` | 改名 |
 | `agentkit` | `agent` | 重写循环；`prebuilt` 按阶段 4 拆到 `x/mw` |
 | `agentkit/agenttest`、`mwtest`、`trajectory` | `agent/agenttest` 等 | 保留 |
 | `deep` | `deep` | 改为 Config 预设 |

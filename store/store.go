@@ -355,7 +355,7 @@ type KernelTx interface {
 	// ReleaseLease drops owner's lease (no-op when another owner holds it).
 	ReleaseLease(ctx context.Context, scope, threadID, owner string) error
 
-	// KVPut creates or replaces a long-term store item (kernel/kvstore);
+	// KVPut creates or replaces a long-term store item (kv);
 	// a replacement keeps CreatedAt.
 	KVPut(ctx context.Context, rec *KVRecord) error
 	// KVGet loads an item; absent ones yield schema.CodeNotFound.

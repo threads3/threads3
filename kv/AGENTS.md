@@ -1,4 +1,4 @@
-# kernel/kvstore — agent notes
+# kv — agent notes
 
 LangGraph BaseStore for the kernel. Read `../AGENTS.md` (kernel) first.
 

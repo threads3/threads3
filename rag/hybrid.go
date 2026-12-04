@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // SearchHybrid combines semantic/store retrieval with lexical BM25 scoring

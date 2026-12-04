@@ -295,7 +295,7 @@ Every extension point is an interface with a contract suite you can run in your 
 | A model provider | `model.Model` — or `model.FromFunc(info, caps, fn)` for any request → message function, `model.NewStream` for streaming ones | `model/modeltest` (`modeltest.Stream(t, m, req)`) |
 | Where file tools keep files | `backend.Backend` (+ optional `Executor`, `Grepper`) | `backend/backendtest` (`backendtest.Run`) |
 | Checkpoints | `checkpoint.Saver` | `kernel/checkpoint/checkpointtest` |
-| Long-term memory store | `kvstore.Store` | `kernel/kvstore/kvstoretest` |
+| Long-term memory store | `kvstore.Store` | `kv/kvstoretest` |
 | Engine storage | `store.Store` | `store/storetest` |
 | Middleware | `agentkit.Middleware` | `agentkit/mwtest` (same behavior on recovery and resume) |
 | Providers by name | `provider.RegisterWith("name", factory)` | — |

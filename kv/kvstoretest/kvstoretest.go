@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // Embedder is a deterministic test embedder: one dimension per word of a

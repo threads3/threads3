@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/rag"
 )
 

@@ -9,7 +9,7 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/prebuilt"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 type toyEmbedder struct{}

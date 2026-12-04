@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // TaskEnv runs a node outside a compiled graph: an external scheduler

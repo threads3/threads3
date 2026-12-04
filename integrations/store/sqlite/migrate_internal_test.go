@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/kernel/kvstore"
-	"github.com/threads3/threads3/kernel/kvstore/storekv"
+	"github.com/threads3/threads3/kv"
+	"github.com/threads3/threads3/kv/storekv"
 	"github.com/threads3/threads3/schema"
 )
 

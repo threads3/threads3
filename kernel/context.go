@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // TaskInfo identifies the task a node runs in. (ThreadID, CheckpointID,
