@@ -38,7 +38,21 @@ var formatVersion = Version
 type migration func(header json.RawMessage, entries []json.RawMessage) (json.RawMessage, []json.RawMessage, error)
 
 // migrations[v] migrates a version-v log to version v+1.
-var migrations = map[int]migration{}
+var migrations = map[int]migration{1: migrateV1V2}
+
+// migrateV1V2 wraps v1's one-entry lines in batch arrays. Entry data itself
+// is unchanged; v2 only changes the physical framing.
+func migrateV1V2(header json.RawMessage, entries []json.RawMessage) (json.RawMessage, []json.RawMessage, error) {
+	out := make([]json.RawMessage, len(entries))
+	for i, raw := range entries {
+		line := make([]byte, 0, len(raw)+2)
+		line = append(line, '[')
+		line = append(line, raw...)
+		line = append(line, ']')
+		out[i] = json.RawMessage(line)
+	}
+	return header, out, nil
+}
 
 var genName = regexp.MustCompile(`^session\.v([0-9]+)\.jsonl$`)
 
@@ -302,14 +316,20 @@ func splitLines(data []byte) ([]json.RawMessage, int64) {
 func parseEntries(lines []json.RawMessage, seq int64) ([]Entry, error) {
 	out := make([]Entry, 0, len(lines))
 	for i, l := range lines {
-		var e Entry
-		if err := json.Unmarshal(l, &e); err != nil || e.ID == "" || e.Type == "" {
-			return nil, fmt.Errorf("%w: entry line %d", ErrCorrupt, int(seq)+i+1)
+		var batch []Entry
+		if err := json.Unmarshal(l, &batch); err != nil || len(batch) == 0 {
+			return nil, fmt.Errorf("%w: entry batch line %d", ErrCorrupt, int(seq)+i+1)
 		}
-		if e.Seq != seq+int64(i) {
-			return nil, fmt.Errorf("%w: entry %s has seq %d, want %d", ErrCorrupt, e.ID, e.Seq, seq+int64(i))
+		for _, e := range batch {
+			want := seq + int64(len(out))
+			if e.ID == "" || e.Type == "" {
+				return nil, fmt.Errorf("%w: entry batch line %d", ErrCorrupt, int(seq)+i+1)
+			}
+			if e.Seq != want {
+				return nil, fmt.Errorf("%w: entry %s has seq %d, want %d", ErrCorrupt, e.ID, e.Seq, want)
+			}
+			out = append(out, e)
 		}
-		out = append(out, e)
 	}
 	return out, nil
 }
@@ -385,7 +405,7 @@ func publish(dir string, lg *loaded) (string, error) {
 	}
 	buf.Write(append(line, '\n'))
 	for _, e := range lg.entries {
-		line, err := json.Marshal(e)
+		line, err := json.Marshal([]Entry{e})
 		if err != nil {
 			f.Close()
 			return "", err
@@ -515,8 +535,8 @@ func (h *jsonlHandle) Append(ctx context.Context, es ...Entry) ([]Entry, error) 
 		return nil, err
 	}
 	var buf bytes.Buffer
-	for _, e := range out {
-		line, err := json.Marshal(e)
+	if len(out) != 0 {
+		line, err := json.Marshal(out)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 		}

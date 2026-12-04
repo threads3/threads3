@@ -79,7 +79,7 @@ import (
 )
 ```
 
-then use `log.` where the code used `session.` and `logtest.` where it used `sessiontest.`. No data migration is needed: JSONL file names and headers, SQL table names, entry types and payloads are unchanged. Higher-level option names such as `agentkit.WithSessionStore` are unchanged in this milestone.
+then use `log.` where the code used `session.` and `logtest.` where it used `sessiontest.`. SQL table names, entry types and payloads are unchanged. JSONL format v2 changes physical framing to one JSON array per append batch; opening a v1 log for writing publishes a migrated v2 generation automatically, and readers migrate it in memory. Once v2 is written, older binaries cannot read that log. Higher-level option names such as `agentkit.WithSessionStore` are unchanged in this milestone.
 
 New durable-execution entry types (`log.Step`, `log.Go`, `log.Await`, `log.Resume`, `log.Effect`, `log.Reconcile`, `log.Child`, `log.VersionChange`, `log.Snapshot`) exist only in package `log`; they are the storage vocabulary used by `durable`, not a replacement for `agentkit` yet.
 

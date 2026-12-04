@@ -23,7 +23,7 @@ var (
 // Version is the current session format version (stored in every
 // header). Older logs are migrated when they are opened, one adjacent
 // step at a time; logs of a newer version are refused (ErrFutureVersion).
-const Version = 1
+const Version = 2
 
 // Access is what a handle may do.
 type Access int
