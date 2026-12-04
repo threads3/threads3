@@ -300,10 +300,13 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	} else if !errors.Is(err, log.ErrNotFound) {
 		return nil, err
 	}
-	if err := deliverCompatReplay(ctx, a.cfg.sessions, session, thread, a.cfg.commitObserver); err != nil {
-		return nil, err
-	}
 	pre, err := a.compatRun(ctx, thread, kcfg, emit)
+	if err == nil {
+		// Only after the writer lease has been acquired and released are
+		// earlier commits known durable; a pre-lease read can expose another
+		// writer's unflushed appends.
+		err = deliverCompatReplay(ctx, a.cfg.sessions, session, thread, a.cfg.commitObserver)
+	}
 	if err != nil {
 		if errors.Is(err, durable.ErrThreadBusy) {
 			return nil, fmt.Errorf("%w: %v", kernel.ErrThreadBusy, err)
