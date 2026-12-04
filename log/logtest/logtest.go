@@ -171,6 +171,9 @@ func Run(t *testing.T, fresh func(t *testing.T) log.Store) {
 		if _, err := h.Append(ctx, log.Resume.MustNew(log.ResumeData{Key: "approval", Value: json.RawMessage(`true`)})); !errors.Is(err, log.ErrInvalid) {
 			t.Fatalf("second resume: %v, want ErrInvalid", err)
 		}
+		if _, err := h.Append(ctx, log.Await.MustNew(log.AwaitData{Key: "approval"})); !errors.Is(err, log.ErrInvalid) {
+			t.Fatalf("duplicate await: %v, want ErrInvalid", err)
+		}
 
 		appendAll(t, h,
 			log.Effect.MustNew(log.EffectData{Key: "charge", Phase: log.EffectPhaseStarted, Info: json.RawMessage(`{"amount":10}`)}),
@@ -190,6 +193,13 @@ func Run(t *testing.T, fresh func(t *testing.T) log.Store) {
 		if _, err := h.Append(ctx, log.Reconcile.MustNew(log.ReconcileData{Key: "mail", Verdict: log.ReconcileApplied})); !errors.Is(err, log.ErrInvalid) {
 			t.Fatalf("second reconcile: %v, want ErrInvalid", err)
 		}
+		if _, err := h.Append(ctx, log.Effect.MustNew(log.EffectData{Key: "mail", Phase: log.EffectPhaseFinished, Result: json.RawMessage(`true`)})); !errors.Is(err, log.ErrInvalid) {
+			t.Fatalf("finish after reconcile without a new start: %v, want ErrInvalid", err)
+		}
+		appendAll(t, h,
+			log.Effect.MustNew(log.EffectData{Key: "mail", Phase: log.EffectPhaseStarted}),
+			log.Effect.MustNew(log.EffectData{Key: "mail", Phase: log.EffectPhaseFinished, Result: json.RawMessage(`true`)}),
+		)
 
 		appendAll(t, h,
 			log.Step.MustNew(log.StepData{Key: "work#1", Result: json.RawMessage(`{"answer":42}`)}),

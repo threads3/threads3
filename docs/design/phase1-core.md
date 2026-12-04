@@ -107,9 +107,9 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 | 类型 | payload | 引用约束 |
 |---|---|---|
 | `step` | `{key, result | error}` | 无（重放时按 key 索引） |
-| `await` | `{key, prompt?}` | 无 |
+| `await` | `{key, prompt?}` | key 在本分支唯一 |
 | `resume` | `{key, value}` | key 必须是本分支之前未答复的 `await` |
-| `effect` | `{key, phase: started \| finished, info?, result? \| error?}` | `finished` 必须对应本分支之前未完成的 `started` |
+| `effect` | `{key, phase: started \| finished, info?, result? \| error?}` | `finished` 必须对应本分支之前未完成、且之后未被 reconcile 的 `started`（rerun 后要重新写 started） |
 | `reconcile` | `{key, verdict: applied \| rerun, result?, note?}` | key 必须是本分支仍未知的 `effect` |
 | `child` | `{key, thread}` | 无；结果仍写入 `step` |
 | `version` | `{change_id, min, max, version}` | `min ≤ version ≤ max`；Go 绑定叫 `VersionChange`，避免和格式版本常量 `Version` 冲突 |

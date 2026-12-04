@@ -171,6 +171,12 @@ func checkRefs(e Entry, get func(string) (Entry, bool)) error {
 		if s, ok := ancestor(d.Start); !ok || s.Type != TurnStart.name {
 			return fmt.Errorf("%w: turn end closes %q, not an earlier turn start of its branch", ErrInvalid, d.Start)
 		}
+	case Await.name:
+		d, err := Await.Decode(e)
+		if err != nil {
+			return err
+		}
+		return checkAwaitRef(e, d, get)
 	case Resume.name:
 		d, err := Resume.Decode(e)
 		if err != nil {
@@ -205,6 +211,25 @@ func ancestorsOf(e Entry, get func(string) (Entry, bool), fn func(Entry) bool) {
 	}
 }
 
+func checkAwaitRef(e Entry, d AwaitData, get func(string) (Entry, bool)) error {
+	duplicate := false
+	ancestorsOf(e, get, func(p Entry) bool {
+		if p.Type != Await.name {
+			return true
+		}
+		a, err := Await.Decode(p)
+		if err == nil && a.Key == d.Key {
+			duplicate = true
+			return false
+		}
+		return true
+	})
+	if duplicate {
+		return fmt.Errorf("%w: await %q already exists on its branch", ErrInvalid, d.Key)
+	}
+	return nil
+}
+
 func checkResumeRef(e Entry, d ResumeData, get func(string) (Entry, bool)) error {
 	answered, waiting := false, false
 	ancestorsOf(e, get, func(p Entry) bool {
@@ -234,20 +259,29 @@ func checkResumeRef(e Entry, d ResumeData, get func(string) (Entry, bool)) error
 }
 
 func checkEffectFinishRef(e Entry, d EffectData, get func(string) (Entry, bool)) error {
-	started, closed := false, false
+	started, closed, reconciled := false, false, false
 	ancestorsOf(e, get, func(p Entry) bool {
-		if p.Type != Effect.name {
-			return true
+		switch p.Type {
+		case Reconcile.name:
+			r, err := Reconcile.Decode(p)
+			if err == nil && r.Key == d.Key {
+				reconciled = true
+				return false
+			}
+		case Effect.name:
+			x, err := Effect.Decode(p)
+			if err != nil || x.Key != d.Key {
+				return true
+			}
+			started = x.Phase == EffectPhaseStarted
+			closed = x.Phase == EffectPhaseFinished
+			return false
 		}
-		x, err := Effect.Decode(p)
-		if err != nil || x.Key != d.Key {
-			return true
-		}
-		started = x.Phase == EffectPhaseStarted
-		closed = x.Phase == EffectPhaseFinished
-		return false
+		return true
 	})
 	switch {
+	case reconciled:
+		return fmt.Errorf("%w: effect %q is already reconciled", ErrInvalid, d.Key)
 	case closed:
 		return fmt.Errorf("%w: effect %q is already finished", ErrInvalid, d.Key)
 	case !started:
