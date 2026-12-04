@@ -172,6 +172,65 @@ func hostChangesSinceLastInput(ctx context.Context, st log.Store, thread string)
 	return false, nil
 }
 
+// deliverCompatReplay reprojects committed observations from the log. A
+// read-only scan is the replay channel: restarting the durable workflow near
+// its current await must not re-drive user code just to notify observers.
+func deliverCompatReplay(ctx context.Context, st log.Store, session, thread string, fn func(context.Context, Commit) error) error {
+	if fn == nil {
+		return nil
+	}
+	h, err := st.Open(ctx, session, log.ReadOnly)
+	if errors.Is(err, log.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return err
+	}
+	outcomes := map[string]legacyTaskOutcome{}
+	for _, e := range path {
+		if e.Type != log.Step.Name() {
+			continue
+		}
+		sd, err := log.Step.Decode(e)
+		if err != nil || sd.Error != nil || len(sd.Result) == 0 {
+			continue
+		}
+		var out legacyTaskOutcome
+		if err := json.Unmarshal(sd.Result, &out); err == nil && durableOpName(sd.Key) == "task-attempt" && out.TaskID != "" {
+			outcomes[out.TaskID] = out
+			continue
+		}
+		var meta compatCommitOutcome
+		if err := json.Unmarshal(sd.Result, &meta); err != nil || durableOpName(sd.Key) != "commit" || meta.Preempted {
+			continue
+		}
+		for _, id := range meta.Tasks {
+			out, ok := outcomes[id]
+			if !ok {
+				continue
+			}
+			for _, cm := range out.Commits {
+				cm.Thread = thread
+				cm.EntryID = meta.CommitID
+				cm.Replay = true
+				if err := fn(ctx, cm); err != nil {
+					EmitNote(ctx, Note{Middleware: "agentkit", Hook: "commit_observer", Note: err.Error()})
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // sessionRunDurable is the durable execution backing Invoke. The workflow is
 // persistent: user input is an external answer to the next input await, while
 // approvals and outcome-unknown verdicts are answers to their own wait keys.
@@ -191,6 +250,9 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 		} else {
 			return nil, err
 		}
+	}
+	if err := deliverCompatReplay(ctx, a.cfg.sessions, session, thread, a.cfg.commitObserver); err != nil {
+		return nil, err
 	}
 	pre, err := a.compatRun(ctx, thread, kcfg, emit)
 	if err != nil {
