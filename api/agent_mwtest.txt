@@ -1,0 +1,7 @@
+field Case.Call agent.ToolCall
+field Case.Name string
+field Case.Request agent.ModelRequest
+func Check(*testing.T, agent.Middleware, ...Case)
+func DefaultCases() []Case
+func Problems(agent.Middleware, ...Case) []string
+type Case struct

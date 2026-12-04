@@ -1,0 +1,162 @@
+const DefaultMaxTurns
+const EventMessage EventKind
+const EventResult EventKind
+const EventTextDelta EventKind
+const EventThinkingDelta EventKind
+const EventToolCallDelta EventKind
+const MaxCompactAt
+const MinCompactAt
+const MinCompactTokens
+const OutputName
+const StatusOutcomeUnknown Status
+const StatusPaused Status
+const StatusReady Status
+field ApprovalPrompt.CallID string
+field ApprovalPrompt.Input json.RawMessage
+field ApprovalPrompt.Tool string
+field Budget.MaxActiveTime time.Duration
+field Budget.MaxInputTokens int64
+field Budget.MaxOutputTokens int64
+field Budget.MaxTurns int
+field Compaction.At float64
+field Compaction.MaxTokens int64
+field Config.Durability durable.Durability
+field Config.MaxOutputTokens int
+field Config.MaxParallelTools int
+field Config.MaxTurns int
+field Config.Middleware []Middleware
+field Config.Model model.Model
+field Config.Multitask durable.Multitask
+field Config.Name string
+field Config.Options map[string]json.RawMessage
+field Config.Output *OutputSpec
+field Config.RequestLog bool
+field Config.SnapshotEvery int64
+field Config.Stop []string
+field Config.Store log.Store
+field Config.SystemPrompt string
+field Config.Temperature *float64
+field Config.Thinking *model.Thinking
+field Config.Tools []tool.Tool
+field Config.TopP *float64
+field Definition.Agent string
+field Definition.Budget Budget
+field Definition.Compaction *Compaction
+field Definition.Environment string
+field Definition.Extensions map[string]json.RawMessage
+field Definition.FallbackModels []string
+field Definition.FileTools []string
+field Definition.Graph string
+field Definition.Handoffs []string
+field Definition.Instructions string
+field Definition.MaxOutputTokens int
+field Definition.Memory []string
+field Definition.Model string
+field Definition.Name string
+field Definition.NoGeneralPurpose bool
+field Definition.OnRefusal string
+field Definition.Output *OutputSpec
+field Definition.Policy policy.Config
+field Definition.Remote []string
+field Definition.Sandbox sandbox.Mode
+field Definition.SandboxNetwork bool
+field Definition.Skills []string
+field Definition.Stop []string
+field Definition.SubAgents []SubAgent
+field Definition.Temperature *float64
+field Definition.Thinking *model.Thinking
+field Definition.Tools []string
+field Definition.TopP *float64
+field Definition.Version string
+field Definition.Workdir string
+field Event.Delta string
+field Event.Index int
+field Event.Kind EventKind
+field Event.Message *schema.Message
+field Event.Result *Result
+field Event.ToolCallID string
+field Event.ToolName string
+field Input.Messages []schema.Message
+field MiddlewareOptions.Prompt func(log.View) string
+field MiddlewareOptions.Tools func() []tool.Tool
+field MiddlewareOptions.WrapModel func(ModelHandler) ModelHandler
+field MiddlewareOptions.WrapTool func(ToolHandler) ToolHandler
+field ModelExchange.Request model.Request
+field ModelExchange.Response *schema.Message
+field ModelResponse.End bool
+field ModelResponse.Message schema.Message
+field ModelResponse.Retry bool
+field OutputSpec.Description string
+field OutputSpec.Name string
+field OutputSpec.Schema json.RawMessage
+field Result.Message *schema.Message
+field Result.Output json.RawMessage
+field Result.Pending []durable.Pending
+field Result.Status Status
+field Result.Thread string
+field SubAgent.Background bool
+field SubAgent.Description string
+field SubAgent.Model string
+field SubAgent.Name string
+field SubAgent.SystemPrompt string
+field ToolCall.ID string
+field ToolCall.Input json.RawMessage
+field ToolCall.Name string
+field ToolCall.Sequence int
+func After(string, func(context.Context) error) Middleware
+func Before(string, func(context.Context) error) Middleware
+func JSONAnswer(string, json.RawMessage) (json.RawMessage, error)
+func MiddlewareFuncs(string, MiddlewareOptions) Middleware
+func NamedSubAgents(...string) []SubAgent
+func New(Config) (*Agent, error)
+func NewState[T any](string) *State[T]
+func Output[T any](*Result) (T, error)
+func Prompt(string) Input
+func RequireApproval(...string) Middleware
+method (*Agent) Continue(context.Context, string) (*Result, error)
+method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
+method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
+method (*Agent) Resume(context.Context, string, map[string]any) (*Result, error)
+method (*Agent) Steer(context.Context, string, ...schema.Message) error
+method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
+method (*Agent) View(context.Context, string) (log.View, error)
+method (*Compaction) Validate() error
+method (*ModelResponse) ToolCalls() []ToolCall
+method (*State[T]) Get([]log.Entry) (T, bool, error)
+method (*State[T]) Name() string
+method (*State[T]) Set(durable.Ctx, T) error
+method (Definition) Digest() string
+method (Definition) Normalize() Definition
+method (Definition) SubAgentNames() []string
+method Middleware.Name() string
+method ModelWrapper.WrapModel(ModelHandler) ModelHandler
+method PromptProvider.Prompt(log.View) string
+method ToolProvider.Tools() []tool.Tool
+method ToolWrapper.WrapTool(ToolHandler) ToolHandler
+type Agent struct
+type ApprovalPrompt struct
+type Budget struct
+type Compaction struct
+type Config struct
+type Definition struct
+type Event struct
+type EventKind string
+type Input struct
+type Middleware interface
+type MiddlewareOptions struct
+type ModelExchange struct
+type ModelHandler func(context.Context, *ModelRequest) (*ModelResponse, error)
+type ModelRequest = model.Request
+type ModelResponse struct
+type ModelWrapper interface
+type OutputSpec struct
+type PromptProvider interface
+type Result struct
+type State[T any] struct
+type Status string
+type SubAgent struct
+type ToolCall struct
+type ToolHandler func(durable.Ctx, *ToolCall) (tool.Result, error)
+type ToolProvider interface
+type ToolWrapper interface
+var ErrNoOutput

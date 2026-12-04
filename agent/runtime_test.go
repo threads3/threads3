@@ -1,0 +1,606 @@
+package agent_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"errors"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+)
+
+func textStep(text string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+		Content: []schema.Block{{Type: schema.BlockText, Text: text}}}}
+}
+
+func callStep(id, name, input string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+}
+
+func messageText(m *schema.Message) string {
+	if m == nil {
+		return ""
+	}
+	var out []string
+	for _, b := range m.Content {
+		if b.Type == schema.BlockText {
+			out = append(out, b.Text)
+		}
+	}
+	return strings.Join(out, "")
+}
+
+func TestPersistentThreadAcceptsMultipleInputs(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || messageText(res.Message) != "one" {
+		t.Fatalf("first result: %+v text=%q", res, messageText(res.Message))
+	}
+	res, err = a.Invoke(ctx, res.Thread, agent.Prompt("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || messageText(res.Message) != "two" {
+		t.Fatalf("second result: %+v text=%q", res, messageText(res.Message))
+	}
+	reqs := fm.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	var roles []string
+	var texts []string
+	for _, m := range reqs[1].Messages {
+		roles = append(roles, string(m.Role))
+		m := m
+		texts = append(texts, messageText(&m))
+	}
+	if strings.Join(roles, ",") != "user,assistant,user" || strings.Join(texts, "|") != "first|one|second" {
+		t.Fatalf("second request messages roles=%v texts=%v", roles, texts)
+	}
+}
+
+func TestIdempotentToolRunsExactlyOnceAcrossReplay(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly,
+		InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("answer", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("look"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || messageText(res.Message) != "done" || calls.Load() != 1 {
+		t.Fatalf("result %+v calls=%d text=%q", res, calls.Load(), messageText(res.Message))
+	}
+	if _, err := a.Continue(ctx, res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || len(fm.Requests()) != 2 {
+		t.Fatalf("replay reran work: calls=%d requests=%d", calls.Load(), len(fm.Requests()))
+	}
+	req := fm.Requests()[1]
+	var saw bool
+	for _, m := range req.Messages {
+		for _, b := range m.Content {
+			if b.Type == schema.BlockToolResult && b.ToolCallID == "c1" && len(b.Content) == 1 && b.Content[0].Text == "answer" {
+				saw = true
+			}
+		}
+	}
+	if !saw {
+		t.Fatalf("second model request has no ordered tool result: %+v", req.Messages)
+	}
+}
+
+func TestJSONLRestartReplaysWithoutRerunningWork(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st := log.NewJSONL(dir)
+	var calls atomic.Int32
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly,
+		InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("stored answer", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("look"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restartedModel := fake.New(fake.Config{})
+	restarted, err := agent.New(agent.Config{Model: restartedModel, Tools: []tool.Tool{lookup}, Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = restarted.Continue(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || messageText(res.Message) != "done" || calls.Load() != 1 || len(restartedModel.Requests()) != 0 {
+		t.Fatalf("restart result %+v calls=%d requests=%d", res, calls.Load(), len(restartedModel.Requests()))
+	}
+}
+
+func TestApprovalPausesBeforeToolAndResumeContinues(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly,
+		InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("approved answer", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Middleware: []agent.Middleware{agent.RequireApproval("lookup")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("look"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || calls.Load() != 0 || len(res.Pending) != 1 {
+		t.Fatalf("paused result %+v calls=%d", res, calls.Load())
+	}
+	key := res.Pending[0].Key
+	res, err = a.Resume(ctx, res.Thread, map[string]any{key: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || messageText(res.Message) != "done" || calls.Load() != 1 {
+		t.Fatalf("resumed result %+v calls=%d text=%q", res, calls.Load(), messageText(res.Message))
+	}
+	if _, err := a.Continue(ctx, res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || len(fm.Requests()) != 2 {
+		t.Fatalf("replay reran work: calls=%d requests=%d", calls.Load(), len(fm.Requests()))
+	}
+}
+
+func TestSteeringEntersNextModelRequestOnce(t *testing.T) {
+	ctx := context.Background()
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Middleware: []agent.Middleware{agent.RequireApproval("lookup")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("not paused for approval: %+v", res)
+	}
+	if err := a.Steer(ctx, res.Thread, schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "steer"}}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("after resume: %+v", res)
+	}
+	reqs := fm.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	var kinds []string
+	for _, m := range reqs[1].Messages {
+		for _, b := range m.Content {
+			switch b.Type {
+			case schema.BlockText:
+				kinds = append(kinds, string(m.Role)+"/"+b.Text)
+			case schema.BlockToolUse:
+				kinds = append(kinds, "call")
+			case schema.BlockToolResult:
+				kinds = append(kinds, "result")
+			}
+		}
+	}
+	joined := strings.Join(kinds, ",")
+	if joined != "user/start,call,result,user/steer" {
+		t.Fatalf("unexpected second request order %s: %+v", joined, reqs[1].Messages)
+	}
+	if _, err := a.Continue(ctx, res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	if len(fm.Requests()) != 2 {
+		t.Fatalf("replay duplicated steering or reran model: requests=%d", len(fm.Requests()))
+	}
+}
+
+var errInjected = errors.New("injected crash")
+
+type injectStore struct {
+	base log.Store
+	left int
+	mu   sync.Mutex
+}
+
+func (s *injectStore) Create(ctx context.Context, h log.Header) (log.Handle, error) {
+	wh, err := s.base.Create(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	return &injectHandle{Handle: wh, store: s}, nil
+}
+func (s *injectStore) Open(ctx context.Context, id string, access log.Access) (log.Handle, error) {
+	wh, err := s.base.Open(ctx, id, access)
+	if err != nil {
+		return nil, err
+	}
+	return &injectHandle{Handle: wh, store: s}, nil
+}
+func (s *injectStore) Stat(ctx context.Context, id string) (log.Info, error) {
+	return s.base.Stat(ctx, id)
+}
+func (s *injectStore) List(ctx context.Context) ([]log.Info, error) { return s.base.List(ctx) }
+func (s *injectStore) Delete(ctx context.Context, id string) error  { return s.base.Delete(ctx, id) }
+
+type injectHandle struct {
+	log.Handle
+	store *injectStore
+	once  sync.Once
+}
+
+func (h *injectHandle) Append(ctx context.Context, es ...log.Entry) ([]log.Entry, error) {
+	h.store.mu.Lock()
+	if h.store.left == 0 {
+		h.store.mu.Unlock()
+		h.once.Do(func() { h.Handle.Close() })
+		return nil, errInjected
+	}
+	h.store.left--
+	h.store.mu.Unlock()
+	return h.Handle.Append(ctx, es...)
+}
+func (h *injectHandle) Close() error {
+	var err error
+	h.once.Do(func() { err = h.Handle.Close() })
+	return err
+}
+
+func TestNonIdempotentToolOutcomeUnknownReconcilesWithoutRerun(t *testing.T) {
+	ctx := context.Background()
+	base := log.NewMemory()
+	injected := &injectStore{base: base, left: 4} // input, model, go, effect(started); crash on effect(finished)
+	var calls atomic.Int32
+	charge := tool.Func(tool.Spec{Name: "charge", Effect: tool.EffectExternalWrite,
+		InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("charged", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "charge", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{charge}, Store: injected, SnapshotEvery: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Invoke(ctx, "t", agent.Prompt("charge"))
+	if !errors.Is(err, errInjected) {
+		t.Fatalf("first invoke error = %v, want injected crash", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("tool calls before recovery = %d", calls.Load())
+	}
+	fm2 := fake.New(fake.Config{Steps: []fake.Step{textStep("done")}})
+	recovered, err := agent.New(agent.Config{Model: fm2, Tools: []tool.Tool{charge}, Store: base, SnapshotEvery: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := recovered.Continue(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusOutcomeUnknown || len(res.Pending) != 1 {
+		t.Fatalf("recovery result %+v", res)
+	}
+	res, err = recovered.Reconcile(ctx, "t", res.Pending[0].Key, durable.Verdict{Applied: true, Result: tool.TextResult("charged", false)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || messageText(res.Message) != "done" || calls.Load() != 1 {
+		t.Fatalf("reconciled result %+v calls=%d text=%q", res, calls.Load(), messageText(res.Message))
+	}
+}
+
+type testAnswer struct {
+	City string `json:"city"`
+}
+
+var answerSchema = json.RawMessage(`{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}`)
+
+func TestStructuredOutputToolStrategy(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", agent.OutputName, `{"city":"Oslo"}`)}})
+	a, err := agent.New(agent.Config{Model: fm, Output: &agent.OutputSpec{Schema: answerSchema}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("weather"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := agent.Output[testAnswer](res)
+	if err != nil || out.City != "Oslo" {
+		t.Fatalf("output %+v %v", out, err)
+	}
+	if len(fm.Requests()) != 1 {
+		t.Fatalf("requests = %d, output tool should end the turn", len(fm.Requests()))
+	}
+}
+
+func TestStructuredOutputProviderStrategyRetriesText(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Capabilities: model.Capabilities{StructuredOutput: true},
+		Steps: []fake.Step{textStep("not json"), textStep(`{"city":"Rome"}`)}})
+	a, err := agent.New(agent.Config{Model: fm, Output: &agent.OutputSpec{Schema: answerSchema}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("weather"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := agent.Output[testAnswer](res)
+	if err != nil || out.City != "Rome" {
+		t.Fatalf("output %+v %v", out, err)
+	}
+	reqs := fm.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	if reqs[0].ResponseFormat == nil || len(reqs[0].Tools) != 0 {
+		t.Fatalf("provider strategy not applied: %+v", reqs[0])
+	}
+	last := reqs[1].Messages[len(reqs[1].Messages)-1]
+	if last.Role != schema.RoleUser || !strings.Contains(messageText(&last), "structured answer") {
+		t.Fatalf("second request missing reminder: %+v", reqs[1].Messages)
+	}
+}
+
+func TestStreamYieldsDeltasMessagesAndResult(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("hello")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []agent.EventKind
+	var delta, final string
+	var messages int
+	for ev, err := range a.Stream(ctx, "", agent.Prompt("hi")) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, ev.Kind)
+		switch ev.Kind {
+		case agent.EventTextDelta:
+			delta += ev.Delta
+		case agent.EventMessage:
+			messages++
+		case agent.EventResult:
+			final = messageText(ev.Result.Message)
+		}
+	}
+	if delta != "hello" || final != "hello" || messages < 2 {
+		t.Fatalf("delta=%q final=%q messages=%d kinds=%v", delta, final, messages, kinds)
+	}
+}
+
+func TestStateSetCommitsOnceWithToolStep(t *testing.T) {
+	ctx := context.Background()
+	state := agent.NewState[int]("test.count")
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	mw := agent.MiddlewareFuncs("state-writer", agent.MiddlewareOptions{WrapTool: func(next agent.ToolHandler) agent.ToolHandler {
+		return func(c durable.Ctx, call *agent.ToolCall) (tool.Result, error) {
+			res, err := next(c, call)
+			if err != nil {
+				return res, err
+			}
+			return res, state.Set(c, 1)
+		}
+	}})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Store: store, Middleware: []agent.Middleware{mw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("look"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Continue(ctx, res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Open(ctx, res.Thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, found, err := state.Get(path)
+	if err != nil || !found || v != 1 {
+		t.Fatalf("state=%d found=%v err=%v", v, found, err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("result %+v", res)
+	}
+}
+
+func TestMiddlewareOrderFirstIsOuter(t *testing.T) {
+	ctx := context.Background()
+	var order []string
+	mk := func(name string) agent.Middleware {
+		return agent.MiddlewareFuncs(name, agent.MiddlewareOptions{WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
+			return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+				order = append(order, name+"-before")
+				resp, err := next(ctx, req)
+				order = append(order, name+"-after")
+				return resp, err
+			}
+		}})
+	}
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}})
+	a, err := agent.New(agent.Config{Model: fm, Middleware: []agent.Middleware{mk("first"), mk("second")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(order, ",") != "first-before,second-before,second-after,first-after" {
+		t.Fatalf("order %v", order)
+	}
+}
+
+func TestApprovalKeyDoesNotReuseCallIDAcrossTurns(t *testing.T) {
+	ctx := context.Background()
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("c1", "lookup", `{}`), textStep("one"),
+		callStep("c1", "lookup", `{}`), textStep("two"),
+	}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Middleware: []agent.Middleware{agent.RequireApproval("lookup")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("first not paused: %+v", res)
+	}
+	firstKey := res.Pending[0].Key
+	res, err = a.Resume(ctx, res.Thread, map[string]any{firstKey: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Invoke(ctx, res.Thread, agent.Prompt("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("second approval was reused or missing: %+v", res)
+	}
+	if res.Pending[0].Key == firstKey {
+		t.Fatalf("approval key reused across turns: %s", firstKey)
+	}
+}
+
+func TestForkedThreadContinuesIndependently(t *testing.T) {
+	ctx := context.Background()
+	store := log.NewMemory()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("base"), textStep("left"), textStep("right")}})
+	a, err := agent.New(agent.Config{Model: fm, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "base", agent.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := store.Open(ctx, res.Thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := log.Fork(ctx, store, src, "", log.Header{ID: "fork"})
+	src.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fork.Close(); err != nil {
+		t.Fatal(err)
+	}
+	left, err := a.Invoke(ctx, "base", agent.Prompt("left"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := a.Invoke(ctx, "fork", agent.Prompt("right"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messageText(left.Message) != "left" || messageText(right.Message) != "right" {
+		t.Fatalf("left=%q right=%q", messageText(left.Message), messageText(right.Message))
+	}
+}
+
+func TestRequestLogRecordsModelExchange(t *testing.T) {
+	ctx := context.Background()
+	store := log.NewMemory()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}})
+	a, err := agent.New(agent.Config{Model: fm, Store: store, RequestLog: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Open(ctx, res.Thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	es, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range es {
+		if e.Type == "agent.model_exchange" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("model exchanges = %d", count)
+	}
+}
