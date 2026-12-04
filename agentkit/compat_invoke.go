@@ -243,7 +243,7 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	for key, rc := range reconciles {
 		verdict := durable.Verdict{Applied: rc.Applied, Note: rc.Note}
 		if rc.Applied {
-			verdict.Result = tool.TextResult(strings.TrimSpace("This call was interrupted, and an operator confirmed it took effect. "+rc.Note), false)
+			verdict.Result = durableToolOutcome{Result: tool.TextResult(strings.TrimSpace("This call was interrupted, and an operator confirmed it took effect. "+rc.Note), false)}
 		}
 		if err := durable.Reconcile(ctx, a.cfg.sessions, session, key, verdict); err != nil {
 			return nil, err

@@ -348,6 +348,11 @@ func (a *Agent) toolHandler() ToolHandler {
 	return handler
 }
 
+type durableToolOutcome struct {
+	Result tool.Result    `json:"result"`
+	Writes []kernel.Write `json:"writes,omitempty"`
+}
+
 func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) {
 	if c.Tool == nil {
 		return tool.TextResult(fmt.Sprintf("unknown tool %q", c.Name), true), nil
@@ -365,9 +370,9 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		Custom: func(name string, v any) {
 			kernel.Emit(ctx, map[string]any{"tool_event": name, "call_id": c.ID, "data": v})
 		}}
-	toolCtx := ctx
+	toolBaseCtx := ctx
 	run := func(context.Context) (tool.Result, error) {
-		ctx := toolCtx
+		ctx := toolBaseCtx
 		if spec.Timeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, spec.Timeout)
@@ -376,17 +381,34 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		return c.Tool.Execute(tool.WithCall(ctx, call), call)
 	}
 	if dc, ok := durableCompatCtx(ctx); ok {
-		var res tool.Result
+		tc, _ := ctx.Value(toolCtxKey{}).(*toolCtx)
+		base := 0
+		if tc != nil {
+			base = len(tc.writes)
+		}
+		tracked := func(ctx context.Context) (durableToolOutcome, error) {
+			res, err := run(ctx)
+			var writes []kernel.Write
+			if tc != nil {
+				writes = append([]kernel.Write(nil), tc.writes[base:]...)
+				tc.writes = tc.writes[:base]
+			}
+			return durableToolOutcome{Result: res, Writes: writes}, err
+		}
+		var out durableToolOutcome
 		var err error
 		if guarded(spec) && !a.cfg.noEffectGuard {
-			res, err = durable.Effect(dc, "execute", ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown}, run)
+			out, err = durable.Effect(dc, "execute", ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown}, tracked)
 		} else {
-			res, err = durable.Step(dc, "execute", run)
+			out, err = durable.Step(dc, "execute", tracked)
+		}
+		if tc != nil {
+			tc.writes = append(tc.writes, out.Writes...)
 		}
 		if err != nil && durable.IsSystemError(err) {
 			return tool.Result{}, infraErr{err}
 		}
-		return res, err
+		return out.Result, err
 	}
 	if guarded(spec) && !a.cfg.noEffectGuard {
 		rc, err := kernel.BeginEffect(ctx, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown})
