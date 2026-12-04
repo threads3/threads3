@@ -52,17 +52,33 @@ func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
 		return err
 	}
 	claimed := map[string]bool{}
-	claimBatch := func(i int) {
-		for j := i - 1; j >= 0 && path[j].Time.Equal(path[i].Time); j-- {
-			if path[j].Type != log.Message.Name() && path[j].Type != log.Compaction.Name() {
-				break
+	for _, e := range path {
+		switch e.Type {
+		case log.Step.Name():
+			sd, err := log.Step.Decode(e)
+			if err != nil || sd.Error != nil {
+				continue
 			}
-			claimed[path[j].ID] = true
-		}
-	}
-	for i, e := range path {
-		if e.Type == log.Step.Name() || e.Type == recHost.Name() {
-			claimBatch(i)
+			var commit compatCommitOutcome
+			if err := json.Unmarshal(sd.Result, &commit); err == nil {
+				for _, id := range commit.Messages {
+					claimed[id] = true
+				}
+			}
+			var input compatInputOutcome
+			if err := json.Unmarshal(sd.Result, &input); err == nil {
+				for _, id := range input.Messages {
+					claimed[id] = true
+				}
+			}
+		case recHost.Name():
+			d, err := recHost.Decode(e)
+			if err != nil {
+				continue
+			}
+			for _, id := range d.Entries {
+				claimed[id] = true
+			}
 		}
 	}
 	var edits []log.Entry
@@ -304,9 +320,9 @@ func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, 
 			outcomes[out.TaskID] = out
 			continue
 		}
-		var input []wireWrite
-		if err := json.Unmarshal(sd.Result, &input); err == nil && len(input) > 0 {
-			if err := apply(fromWire(input)); err != nil {
+		var input compatInputOutcome
+		if err := json.Unmarshal(sd.Result, &input); err == nil && len(input.Writes) > 0 {
+			if err := apply(fromWire(input.Writes)); err != nil {
 				return kernel.State{}, err
 			}
 		}

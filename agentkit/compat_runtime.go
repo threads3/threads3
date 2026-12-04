@@ -23,7 +23,13 @@ type compatTaskResult struct {
 type compatCommitOutcome struct {
 	Step      int      `json:"step"`
 	Tasks     []string `json:"tasks"`
+	Messages  []string `json:"messages,omitempty"`
 	Preempted bool     `json:"preempted,omitempty"`
+}
+
+type compatInputOutcome struct {
+	Writes   []wireWrite `json:"writes"`
+	Messages []string    `json:"messages,omitempty"`
 }
 
 // compatLoop is the durable-native form of the agent session loop. State
@@ -36,17 +42,17 @@ func (a *Agent) compatLoop(c durable.Ctx, thread string, kcfg kernel.Config, emi
 		if err != nil {
 			return err
 		}
-		ws, err := durable.StepEntries(c, "input", func(ctx context.Context) ([]wireWrite, []log.Entry, error) {
-			entries, _, _, err := messageEntries(fromWire(in))
+		ws, err := durable.StepEntries(c, "input", func(ctx context.Context) (compatInputOutcome, []log.Entry, error) {
+			entries, ids, _, err := messageEntries(fromWire(in))
 			if err != nil {
-				return nil, nil, err
+				return compatInputOutcome{}, nil, err
 			}
-			return in, entries, nil
+			return compatInputOutcome{Writes: in, Messages: ids}, entries, nil
 		})
 		if err != nil {
 			return err
 		}
-		state, err = state.Apply(a.channels, fromWire(ws)...)
+		state, err = state.Apply(a.channels, fromWire(ws.Writes)...)
 		if err != nil {
 			return err
 		}
@@ -103,10 +109,11 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 				if preempted {
 					continue
 				}
-				mes, _, _, err := messageEntries(res.out.Update)
+				mes, ids, _, err := messageEntries(res.out.Update)
 				if err != nil {
 					return compatCommitOutcome{}, nil, err
 				}
+				meta.Messages = append(meta.Messages, ids...)
 				entries = append(entries, mes...)
 			}
 			return meta, entries, nil
