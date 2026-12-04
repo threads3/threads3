@@ -144,9 +144,14 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	session := SessionID(thread)
 	if err := hideCompatOrphans(ctx, a.cfg.sessions, thread); err != nil {
 		if errors.Is(err, log.ErrAlreadyOwned) {
-			return nil, fmt.Errorf("%w: %v", kernel.ErrThreadBusy, err)
+			if a.cfg.multitask == kernel.MultitaskReject {
+				return nil, fmt.Errorf("%w: %v", kernel.ErrThreadBusy, err)
+			}
+			// Enqueue mode waits in durable.Run below; the active owner already
+			// hid orphans when it acquired the thread.
+		} else {
+			return nil, err
 		}
-		return nil, err
 	}
 	pre, err := a.compatRun(ctx, thread, kcfg, emit)
 	if err != nil {
