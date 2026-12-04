@@ -562,3 +562,41 @@ func TestFallbackSkipsUnusableModels(t *testing.T) {
 		t.Fatalf("%q %v text-only calls=%d", res.Text(), err, len(textOnly.Requests()))
 	}
 }
+
+func TestOutcomeUnknownAfterResumedApproval(t *testing.T) {
+	ctx := context.Background()
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	deploy := tool.External("deploy", "deploy", func(context.Context, struct{}) (string, error) { return "deployed", nil })
+	crash := atomic.Bool{}
+	crash.Store(true)
+	var notifyCalls atomic.Int32
+	notify := tool.External("notify", "notify", func(ctx context.Context, _ struct{}) (string, error) {
+		notifyCalls.Add(1)
+		if crash.Load() {
+			cancel()
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return "sent", nil
+	})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "deploy", `{}`}),
+		calls([3]string{"c2", "notify", `{}`}),
+		text("done"),
+	}})
+	a, _ := agentkit.New(m, agentkit.WithTools(deploy, notify), agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"deploy": {}})))
+	res, err := a.Invoke(cctx, "t", agentkit.Prompt("go"))
+	if err != nil || !res.Interrupted() {
+		t.Fatalf("first: %v %+v", err, res)
+	}
+	_, err = a.Invoke(cctx, "t", agentkit.ApproveAll(res))
+	if err == nil {
+		t.Fatal("cancelled run did not fail")
+	}
+	crash.Store(false)
+	res, err = a.Invoke(ctx, "t", agentkit.Continue())
+	if err != nil || len(agentkit.Requests(res)) != 1 || notifyCalls.Load() != 1 {
+		t.Fatalf("recovery: %v requests=%+v calls=%d", err, agentkit.Requests(res), notifyCalls.Load())
+	}
+}
