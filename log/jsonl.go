@@ -254,6 +254,7 @@ type loaded struct {
 	entries []Entry
 	good    int64 // bytes of complete lines (a torn tail starts here)
 	size    int64
+	mode    fs.FileMode
 }
 
 // readLog parses a generation file of version v, migrating it to the
@@ -288,6 +289,9 @@ func readLog(path string, v int) (*loaded, error) {
 	}
 	hl.Header.Version = formatVersion
 	lg := &loaded{header: hl.Header, good: good, size: int64(len(data))}
+	if info, statErr := os.Stat(path); statErr == nil {
+		lg.mode = info.Mode().Perm()
+	}
 	if migrated {
 		lg.good = -1
 	}
@@ -393,8 +397,16 @@ func (h *jsonlHandle) load(dir string) error {
 func publish(dir string, lg *loaded) (string, error) {
 	path := genPath(dir, formatVersion)
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	mode := lg.mode & 0o666
+	if mode == 0 {
+		mode = 0o644
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
 	if err != nil {
+		return "", err
+	}
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
 		return "", err
 	}
 	var buf bytes.Buffer
