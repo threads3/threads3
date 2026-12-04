@@ -11,20 +11,19 @@ import (
 
 // WithSessionStore runs the agent's threads on a session log — the only
 // thread runtime: one session per thread (SessionID) holds the
-// conversation as Message entries — the single copy, so log.Load
-// shows the thread as the model sees it — and the scheduler's steps and
-// task outcomes as agentkit.* entries. The agent's graph, middleware and
-// tools are unchanged: every hook, the model call and each tool call run
-// as tasks with kernel semantics (kernel.RunTask: Interrupt and
-// InterruptFor pauses, Journal, BeginEffect and Reconcile, Emit), a
-// finished task is never run again, and a thread resumes from the log
+// conversation as Message entries — the single copy, so log.Load shows
+// the thread as the model sees it — and the scheduler's execution as
+// durable Step/Go/Await/Effect records plus small agentkit markers. The
+// agent's graph, middleware and tools are unchanged: every hook, the
+// model call and each tool call run as tasks with kernel node semantics,
+// a finished task is never run again, and a thread resumes from the log
 // alone after a crash.
 //
 // The session's write handle is the thread's lock: a second writer —
 // another process on a NewJSONL store too — waits (MultitaskEnqueue) or
 // fails with kernel.ErrThreadBusy (MultitaskReject). Durability: sync
 // (default) flushes every outcome; async and exit flush when the
-// invocation ends; an effect mark (BeginEffect) is always flushed first.
+// invocation ends; a non-idempotent effect start is always flushed first.
 //
 // Without the option the agent uses an in-memory session store. Build
 // projections from the log with WithCommitObserver or a session
