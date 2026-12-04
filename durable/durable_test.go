@@ -851,3 +851,20 @@ func TestStepEntriesCommitWithTheStepRecord(t *testing.T) {
 		t.Fatalf("message index %d step index %d in %+v", mi, si, es)
 	}
 }
+
+func TestNestedAwaitPauseIsReportedOnce(t *testing.T) {
+	st := log.NewMemory()
+	fn := func(c durable.Ctx) (bool, error) {
+		f := durable.Go(c, "wait", func(c durable.Ctx) (bool, error) {
+			return durable.Await[bool](c, "answer", nil)
+		})
+		return f.Wait()
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != durable.StatusPaused || len(res.Pending) != 1 || res.Pending[0].Key != "answer" {
+		t.Fatalf("pending duplicated or wrong: %+v", res)
+	}
+}

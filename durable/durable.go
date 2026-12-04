@@ -218,8 +218,12 @@ func Run[Out any](ctx context.Context, st log.Store, thread string, fn func(Ctx)
 		res.Status = StatusPaused
 		res.Pending = make([]Pending, 0, len(pauses))
 		unknown := false
+		seen := map[string]bool{}
 		for _, p := range pauses {
-			res.Pending = append(res.Pending, p.pending)
+			if !seen[p.pending.Key] {
+				seen[p.pending.Key] = true
+				res.Pending = append(res.Pending, p.pending)
+			}
 			unknown = unknown || p.pending.Unknown
 		}
 		if unknown {
