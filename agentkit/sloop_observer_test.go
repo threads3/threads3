@@ -78,6 +78,9 @@ func TestCommitObserverDeliversSteps(t *testing.T) {
 		if cm.Thread != "t" {
 			t.Fatalf("thread %q", cm.Thread)
 		}
+		if cm.EntryID == "" {
+			t.Fatalf("commit without entry id: %+v", cm)
+		}
 	}
 	want := []string{"model", "tools", "tools", "tools", "model"}
 	if len(kinds) != len(want) {
@@ -246,10 +249,23 @@ func TestCommitObserverReplayRedelivers(t *testing.T) {
 			t.Fatalf("re-delivered commit not marked replay: %+v", cm)
 		}
 	}
-	// the replayed sequence covers the same nodes as the live one
+	// the replayed sequence covers the same nodes and identities as the live one
 	var nodes []string
+	var liveIDs, replayIDs []string
+	for _, cm := range c.cs {
+		liveIDs = append(liveIDs, cm.EntryID)
+	}
 	for _, cm := range c2.cs {
 		nodes = append(nodes, cm.Node)
+		replayIDs = append(replayIDs, cm.EntryID)
+	}
+	if len(replayIDs) != len(liveIDs) {
+		t.Fatalf("replay ids %v want %v", replayIDs, liveIDs)
+	}
+	for i := range liveIDs {
+		if replayIDs[i] != liveIDs[i] {
+			t.Fatalf("replay ids %v want %v", replayIDs, liveIDs)
+		}
 	}
 	want := []string{"model", "tools", "tools", "tools", "model"}
 	if len(nodes) != len(want) {

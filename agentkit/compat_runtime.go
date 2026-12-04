@@ -24,6 +24,7 @@ type compatCommitOutcome struct {
 	Step      int      `json:"step"`
 	Tasks     []string `json:"tasks"`
 	Messages  []string `json:"messages,omitempty"`
+	CommitID  string   `json:"commit_id,omitempty"`
 	Preempted bool     `json:"preempted,omitempty"`
 }
 
@@ -100,9 +101,9 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 		}
 
 		commitLive := false
-		if _, err := durable.StepEntries(c, "commit", func(context.Context) (compatCommitOutcome, []log.Entry, error) {
+		commitMeta, err := durable.StepEntries(c, "commit", func(context.Context) (compatCommitOutcome, []log.Entry, error) {
 			commitLive = true
-			meta := compatCommitOutcome{Step: step, Preempted: preempted}
+			meta := compatCommitOutcome{Step: step, Preempted: preempted, CommitID: entryID()}
 			var entries []log.Entry
 			for _, res := range results {
 				meta.Tasks = append(meta.Tasks, res.task.id)
@@ -116,8 +117,12 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 				meta.Messages = append(meta.Messages, ids...)
 				entries = append(entries, mes...)
 			}
+			marker := recCommit.MustNew(commitRec{Tasks: append([]string(nil), meta.Tasks...)})
+			marker.ID = meta.CommitID
+			entries = append(entries, marker)
 			return meta, entries, nil
-		}); err != nil {
+		})
+		if err != nil {
 			return state, err
 		}
 
@@ -126,6 +131,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 			for _, res := range results {
 				for _, cm := range res.out.Commits {
 					cm.Thread = thread
+					cm.EntryID = commitMeta.CommitID
 					cm.Replay = !liveStep
 					if err := fn(c, cm); err != nil {
 						EmitNote(c, Note{Middleware: "agentkit", Hook: "commit_observer", Note: err.Error()})
