@@ -1,6 +1,6 @@
 # threads3 — framework agent notes
 
-Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent framework library (`kernel` → `agentkit` → `deep`, declarative `graph/kernelgraph`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`, `cmd/threads3`) lives in `../runtime` (`github.com/threads3/runtime`).
+Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent framework library (`kernel` → `agentkit` → `deep`, declarative `graph/kernelgraph`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`, `cmd/threads3`) lives in `../runtime` (`github.com/threads3/runtime`).
 
 ## Documentation Map
 
@@ -8,7 +8,7 @@ Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent frame
 - **Governance & API pins:** `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `api/README.md` (`api/*.txt`).
 - **Internal package notes** (read before editing a package; keep each under 16 KB):
   - Core layers: `kernel/AGENTS.md` (`kernel/checkpoint/AGENTS.md`, `kernel/kvstore/AGENTS.md`), `agentkit/AGENTS.md` (`agentkit/prebuilt/AGENTS.md`, `agentkit/AGENTS-output.md`), `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
-  - Capabilities & integrations: `graph/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
+  - Capabilities & integrations: `ext/AGENTS.md`, `graph/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
 
 ## Package Layout
 
@@ -25,6 +25,7 @@ Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent frame
 - `agentkit/` — LangChain `create_agent` on the kernel (middleware hooks, `Chain()`, `Restrict` permissions, `mwtest`, `agenttest`, `agenthttp`, `evals`, `multi`, `trajectory`, `prebuilt` built-ins incl. `CostBudget`/`ToolCache`/`SemanticCache`, `Thread`, `StreamCollect`, `StreamOutput[T]`, `WithDebug`): see `agentkit/AGENTS.md`.
 - `deep/` — Deep Agents `create_deep_agent` on agentkit (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP); `deep/host/` bridges `agent.Definition` assembly for host engines (`Host`, `Assemble`, `FromDefinition`, `Harnesses`, `EngineAgent`): see `deep/AGENTS.md`.
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
+- `ext/` — extension system (prototype; `docs/design-ext.md`): `Host` / `Registry` with reversible registrations (tools, middleware, prompt sections, model providers, commands, events), `Requirer` ordering, three-domain event catalog (`SessionEvent`, `NewEvent`, `Subscribe`, `Dispatch`; built-ins `tool/before|after`, `model/before|after` via the `ext.events` seam), YAML profiles (`Define`, `ParseLayer`, `Compose`, `Dump`, `Boot`); `deep.WithExtensions`: see `ext/AGENTS.md`.
 - `graph/` — durable declarative workflow graphs + `graph/kernelgraph` compiler onto `kernel`: see `graph/AGENTS.md`.
 - `skills/` — skill catalog (`*/SKILL.md`, `LoadFS`/`Merge`/`Watch`, `skill_write`).
 - `memory/` — long-term memory stores + `memory_write`/`memory_search`/`memory_delete` tools: see `memory/AGENTS.md`.
@@ -33,7 +34,7 @@ Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent frame
 - `rag/` — retrieval on `kvstore` (loaders incl. docx, splitter, `Index`, `SearchHybrid` BM25+RRF, `SearchTool`): see `rag/AGENTS.md`.
 - `rag/pdf/` — **separate Go sub-module** (`github.com/threads3/threads3/rag/pdf`): PDF loader (`ledongthuc/pdf` + `golang.org/x/text`).
 - `tools/coding/`, `tools/web/` — coding workspace helpers and guarded `web_fetch`/`web_search`: see `tools/coding/AGENTS.md`.
-- `session/` — append-only, tree-structured session log (typed entries validated on Append, single-writer `Handle` + `Flush` barrier, `NewMemory` / `NewJSONL` stores, `BuildView` model context, `Interrupted` / `Closers`, pure `Projection`s; `session/sessiontest` contract): see `session/AGENTS.md`. Imports only `schema` and `model`; agentkit `WithSessionLog` records model requests into it, agentkit/deep `WithSessionStore` runs agent threads on it (the only thread runtime; kernel checkpoints remain the model for state graphs and workflows).
+- `log/` — append-only, tree-structured thread log (typed conversation and execution entries validated on Append, single-writer `Handle` + `Flush` barrier, `NewMemory` / `NewJSONL` / SQL stores, `BuildView` model context, `Interrupted` / `Closers`, pure `Projection`s; `log/logtest` contract): see `log/AGENTS.md`. Imports only `schema` and `model`; agentkit `WithSessionLog` records model requests into it, agentkit/deep `WithSessionStore` runs agent threads on it (the only thread runtime; kernel checkpoints remain the model for state graphs and workflows). `session/` is the deprecated type-alias compatibility facade.
 - `store/` — backend-agnostic persistence contract (`Store`, minimal `KernelStore`/`KernelStoreOf`, `Tx`, `KernelTx`), shared SQL building blocks (`store/kernelsql`, `store/sqlstore`), and `store/storetest` contract suite.
 - `integrations/` — model adapters, cloudauth, embeddings (`openai` + Ollama/Gemini/OpenRouter presets), browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes (`remotebox`, `e2b`, `docker`, `daytona`, `runloop`, sub-module `integrations/sandbox/modal`), stores (**separate sub-modules** `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`; plus checkpointer sub-module `kernel/checkpoint/sqlite`): see `integrations/AGENTS.md`.
 - `i18n/`, `version/` — localization primitives and semantic version contract.
@@ -55,7 +56,7 @@ done
 
 ## Conventions
 
-- Minimal main-module deps (`go.mod`): only `santhosh-tekuri/jsonschema/v6`. Heavy optional drivers/runtimes live in independent sub-modules (`kernel/checkpoint/sqlite`, `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`, `deep/interpreter`, `rag/pdf`, `integrations/sandbox/modal`, `integrations/otel/otelsdk`).
+- Minimal main-module deps (`go.mod`): `santhosh-tekuri/jsonschema/v6` and `go.yaml.in/yaml/v3` (ext profiles); add a well-maintained third-party dependency when it clearly beats hand-rolled code, and say why in the PR. Heavy optional drivers/runtimes live in independent sub-modules (`kernel/checkpoint/sqlite`, `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`, `deep/interpreter`, `rag/pdf`, `integrations/sandbox/modal`, `integrations/otel/otelsdk`).
 - Tests never touch the real home: set `THREADS3_CONFIG_DIR` (see `internal/configdir`).
 - Public APIs of the core packages are pinned in `api/*.txt` (`go test ./internal/apicheck`).
 - Main module links no SQLite (`internal/layering` checks it).

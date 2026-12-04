@@ -11,13 +11,15 @@ Start here when building agents or services with `threads3`:
 | [`README.md`](../README.md) | Overview of the three layers (`deep` → `agentkit` → `kernel`), installation, optional sub-modules, models, and stability table. |
 | [`docs/guides.md`](guides.md) | Task-oriented guides: choosing a layer, production persistence & side-effect safety, debugging prompts/middleware, and customizing or restricting middleware. |
 | [`docs/deep-middleware.md`](deep-middleware.md) | Complete reference for `deep`'s built-in middleware stack: exact assembly order, default thresholds, tools, channels, and override/removal options. |
+| [`docs/design/README.md`](design/README.md) | Roadmap design documents (Chinese): phase 1 core rewrite (`log` / `durable` / `agent` / `deep`), phase 2 `serve` / `dev` / `threads3 code`, phase 3 models, context pipeline, tracing and teams, phase 4 components, memory and evals, phase 5 self-improvement, security, assets and SDKs. |
+| [`docs/design-ext.md`](design-ext.md) | Design of the extension system (`ext`): reversible registrations, the three-domain event vocabulary, YAML profiles, and the roadmap to out-of-process / WASM plugins. |
 | [`docs/migration.md`](migration.md) | Concept mapping from LangGraph / LangChain / Deep Agents (Python), plus breaking-change upgrade notes across `threads3` versions. |
 
 ## 2. Runnable Examples & Benchmarks
 
 | Document | Purpose |
 |---|---|
-| [`cookbook/README.md`](../cookbook/README.md) | Index of all 10 offline-runnable examples (`01-deep-agent` through `10-production-agent`), plus GoDoc example locations. |
+| [`cookbook/README.md`](../cookbook/README.md) | Index of all offline-runnable examples (`01-deep-agent` through `12-extensions`), plus GoDoc example locations. |
 | [`cookbook/04-custom-model/README.md`](../cookbook/04-custom-model/README.md) | Notes on building a custom `model.Model` verified by `model/modeltest`. |
 | [`cookbook/05-custom-backend/README.md`](../cookbook/05-custom-backend/README.md) | Notes on building a custom `backend.Backend` verified by `backend/backendtest`. |
 | [`tools/bench/README.md`](../tools/bench/README.md) | Benchmark methodology and LangGraph comparison numbers (`Fanout`, `LongThread`, in-memory vs SQLite WAL). |

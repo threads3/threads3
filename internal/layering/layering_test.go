@@ -74,9 +74,14 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			why:    "model must stay below tool and execution layers",
 		},
 		{
+			from:   []string{"log"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store"},
+			why:    "log is the foundation event log (schema + model only) the execution layers build on",
+		},
+		{
 			from:   []string{"session"},
 			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store"},
-			why:    "session is a foundation log (schema + model only) the execution layers build on",
+			why:    "session is only the compatibility facade of log",
 		},
 		{
 			from:   []string{"kernel"},
@@ -87,6 +92,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			from:   []string{"agentkit"},
 			forbid: []string{"deep", "graph"},
 			why:    "agentkit is layer 2 and must not depend on layer 3 or graph",
+		},
+		{
+			from:   []string{"ext"},
+			forbid: []string{"deep", "graph"},
+			why:    "ext assembles agentkit capabilities; deep consumes it (deep.WithExtensions)",
 		},
 		{
 			from:   []string{"deep"},

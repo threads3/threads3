@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 )
 
 func slMsg(id string, role schema.Role, text string) schema.Message {
@@ -19,13 +19,13 @@ func slMsg(id string, role schema.Role, text string) schema.Message {
 type slFixture struct {
 	t   *testing.T
 	ctx context.Context
-	st  session.Store
+	st  log.Store
 	l   *SessionLog
 	m   model.Model
 }
 
 func newSLFixture(t *testing.T) *slFixture {
-	st := session.NewMemory()
+	st := log.NewMemory()
 	l := NewSessionLog(st)
 	t.Cleanup(func() { l.Close() })
 	return &slFixture{t: t, ctx: context.Background(), st: st, l: l, m: fake.New(fake.Config{Info: model.Info{Provider: "fake", Model: "m"}})}
@@ -37,12 +37,12 @@ func (f *slFixture) request(req *model.Request) {
 	if err := f.l.recordRequest(f.ctx, "t", "agent", f.m, req); err != nil {
 		f.t.Fatalf("recordRequest: %v", err)
 	}
-	r, err := f.st.Open(f.ctx, "t", session.ReadOnly)
+	r, err := f.st.Open(f.ctx, "t", log.ReadOnly)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	defer r.Close()
-	v, err := session.Load(f.ctx, r)
+	v, err := log.Load(f.ctx, r)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -65,9 +65,9 @@ func (f *slFixture) reply(ms ...schema.Message) {
 
 func (f *slFixture) types() string {
 	f.t.Helper()
-	r, _ := f.st.Open(f.ctx, "t", session.ReadOnly)
+	r, _ := f.st.Open(f.ctx, "t", log.ReadOnly)
 	defer r.Close()
-	es, _ := session.All(f.ctx, r)
+	es, _ := log.All(f.ctx, r)
 	var out []string
 	for _, e := range es {
 		out = append(out, e.Type)
@@ -123,10 +123,10 @@ func TestSessionLogBranchesARetriedStep(t *testing.T) {
 		t.Fatalf("entries: %s", got)
 	}
 	// the abandoned attempt stays in the log, labelled
-	r, _ := f.st.Open(f.ctx, "t", session.ReadOnly)
+	r, _ := f.st.Open(f.ctx, "t", log.ReadOnly)
 	defer r.Close()
-	es, _ := session.All(f.ctx, r)
-	lb, _ := session.Label.Decode(es[3])
+	es, _ := log.All(f.ctx, r)
+	lb, _ := log.Label.Decode(es[3])
 	if lb.Target != es[2].ID || lb.Label != "retried" || es[3].Parent != es[1].ID {
 		t.Fatalf("label %+v parent %q", lb, es[3].Parent)
 	}
@@ -159,7 +159,7 @@ func TestSessionLogResetsWhenHistoryIsRewritten(t *testing.T) {
 }
 
 func TestSessionLogIDs(t *testing.T) {
-	l := NewSessionLog(session.NewMemory())
+	l := NewSessionLog(log.NewMemory())
 	if l.SessionID("t1") != "t1" {
 		t.Fatal("valid thread ids are kept")
 	}

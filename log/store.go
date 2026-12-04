@@ -1,4 +1,4 @@
-package session
+package log
 
 import (
 	"context"
@@ -9,15 +9,15 @@ import (
 
 // Errors reported by stores and handles (test with errors.Is).
 var (
-	ErrNotFound      = errors.New("session: not found")
-	ErrExists        = errors.New("session: already exists")
-	ErrAlreadyOwned  = errors.New("session: already open for writing")
-	ErrReadOnly      = errors.New("session: handle is read-only")
-	ErrClosed        = errors.New("session: handle is closed")
-	ErrUnknownType   = errors.New("session: unknown entry type")
-	ErrInvalid       = errors.New("session: invalid entry")
-	ErrFutureVersion = errors.New("session: stored by a newer format version")
-	ErrCorrupt       = errors.New("session: corrupt log")
+	ErrNotFound      = errors.New("log: not found")
+	ErrExists        = errors.New("log: already exists")
+	ErrAlreadyOwned  = errors.New("log: already open for writing")
+	ErrReadOnly      = errors.New("log: handle is read-only")
+	ErrClosed        = errors.New("log: handle is closed")
+	ErrUnknownType   = errors.New("log: unknown entry type")
+	ErrInvalid       = errors.New("log: invalid entry")
+	ErrFutureVersion = errors.New("log: stored by a newer format version")
+	ErrCorrupt       = errors.New("log: corrupt log")
 )
 
 // Version is the current session format version (stored in every
@@ -46,7 +46,7 @@ type Header struct {
 	Meta     map[string]string `json:"meta,omitempty"`
 }
 
-// Info describes a stored session.
+// Info describes a stored log.
 type Info struct {
 	Header  Header
 	Entries int64
@@ -54,7 +54,7 @@ type Info struct {
 }
 
 // Store persists sessions. Implementations must be safe for concurrent
-// use and pass sessiontest.Run.
+// use and pass logtest.Run.
 type Store interface {
 	// Create stores a new empty session and returns its write handle. An
 	// empty h.ID is generated; Version and Created are set by the store.
@@ -72,7 +72,7 @@ type Store interface {
 	Delete(ctx context.Context, id string) error
 }
 
-// Handle is one open channel onto a stored session. Handles are safe for
+// Handle is one open channel onto a stored log. Handles are safe for
 // concurrent use; appends through one handle are serialized.
 type Handle interface {
 	Header() Header
@@ -137,7 +137,7 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 	if len(cp) > 0 {
 		if _, err := out.Append(ctx, cp...); err != nil {
 			out.Close()
-			return nil, fmt.Errorf("session: fork: %w", err)
+			return nil, fmt.Errorf("log: fork: %w", err)
 		}
 	}
 	return out, nil

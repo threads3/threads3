@@ -18,7 +18,7 @@
 //
 // Threads run on in-memory session logs by default (no database driver
 // is linked into the main module). Pass WithSessionStore for durable
-// threads: session.NewJSONL for zero-dependency files, or session.NewSQL
+// threads: log.NewJSONL for zero-dependency files, or log.NewSQL
 // bridged from the integrations/store/* sub-modules (SQLite, PostgreSQL
 // or MySQL) — the leases then carry WithMultitask across replicas.
 //
@@ -47,11 +47,11 @@ import (
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/mcp"
 	"github.com/threads3/threads3/mcp/mcptool"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/tool"
 )
@@ -108,7 +108,7 @@ type config struct {
 	fileTools   []string
 	fsCfg       *FilesystemConfig
 	interruptOn map[string]agentkit.InterruptConfig
-	sessions    session.Store
+	sessions    log.Store
 	summary     SummarizationConfig
 	noSummary   bool
 	compaction  agentkit.Middleware // Host.Compaction: replaces deep's context management
@@ -278,11 +278,11 @@ func WithMCPServers(servers ...mcp.ServerConfig) Option {
 // WithSessionStore sets the session-log store the agent's threads — and
 // its sub-agents' — run on (agentkit.WithSessionStore): one session per
 // thread holds the conversation as Message entries and the scheduler's
-// records, so a thread resumes from the log alone and session.Load shows
+// records, so a thread resumes from the log alone and log.Load shows
 // it as the model sees it. Default: an in-memory store; use
-// session.NewJSONL(dir) for zero-dependency file persistence or
-// session.NewSQL for a database.
-func WithSessionStore(st session.Store) Option {
+// log.NewJSONL(dir) for zero-dependency file persistence or
+// log.NewSQL for a database.
+func WithSessionStore(st log.Store) Option {
 	return func(c *config) error { c.sessions = st; return nil }
 }
 
@@ -437,7 +437,7 @@ func (c closeAll) Close() error {
 func threadsOption(cfg config) []agentkit.Option {
 	st := cfg.sessions
 	if st == nil {
-		st = session.NewMemory()
+		st = log.NewMemory()
 	}
 	return []agentkit.Option{agentkit.WithSessionStore(st)}
 }

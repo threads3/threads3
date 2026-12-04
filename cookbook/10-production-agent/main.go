@@ -4,10 +4,10 @@
 // mid-flight crash reconciliation (KindOutcomeUnknown) for non-idempotent
 // external tools.
 //
-// In production, replace session.NewMemory() with a SQL session store:
+// In production, replace log.NewMemory() with a SQL session store:
 // bridge any store sub-module (postgres.Open / mysql / sqlite) with
-// Store.SQLDB into session.NewSQL — same database, cross-process thread
-// leases included. session.NewJSONL(dir) is the zero-dependency file
+// Store.SQLDB into log.NewSQL — same database, cross-process thread
+// leases included. log.NewJSONL(dir) is the zero-dependency file
 // option for single-process deployments.
 package main
 
@@ -25,12 +25,12 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/tool"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
-	sessions := session.NewMemory()
+	sessions := log.NewMemory()
 
 	type deployIn struct {
 		Version string `json:"version" desc:"Release tag to deploy"`

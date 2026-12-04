@@ -38,6 +38,9 @@ func (p *localProvider) Open(_ context.Context, key string) (deep.Sandbox, bool,
 func (p *localProvider) Close(context.Context, string) error { return nil }
 
 func TestSandboxBackendSeedsScopesAndMasksSecrets(t *testing.T) {
+	if !sandbox.Default().Available() {
+		t.Skip("exec sandbox unavailable")
+	}
 	p := &localProvider{t: t}
 	sbx := deep.SandboxBackend(deep.SandboxConfig{Provider: p, Seed: map[string][]byte{"/data/in.txt": []byte("input")},
 		Secrets: map[string]string{"API_TOKEN": "s3cr3t-value"}})

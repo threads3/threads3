@@ -1,6 +1,6 @@
 module github.com/threads3/threads3/deep/interpreter
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/fastschema/qjs v0.0.6
@@ -10,6 +10,7 @@ require (
 require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2 // indirect
 	github.com/tetratelabs/wazero v1.9.0 // indirect
+	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
 

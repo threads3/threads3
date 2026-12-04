@@ -26,11 +26,11 @@ import (
 var public = []string{
 	"kernel", "kernel/checkpoint", "kernel/kvstore",
 	"agentkit", "agentkit/agenthttp", "agentkit/prebuilt", "agentkit/agenttest", "agentkit/mwtest", "agentkit/evals", "agentkit/multi", "agentkit/trajectory",
-	"deep", "deep/host", "deep/interpreter",
+	"deep", "deep/host", "deep/interpreter", "ext",
 	"graph/kernelgraph", "rag", "mcp", "mcp/mcpserver",
 	"tool", "model", "model/modeltest", "schema", "store",
 	"backend", "backend/backendtest",
-	"session", "session/sessiontest",
+	"log", "log/logtest", "session", "session/sessiontest",
 	"integrations/model/provider", "integrations/model/fake", "integrations/otel",
 }
 

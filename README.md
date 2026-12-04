@@ -14,7 +14,7 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ```
 
 - **Three layers, one engine.** `deep` (batteries included) → `agentkit` (tool-calling agents + middleware) → `kernel` (state graphs). Each layer is built on the one below, so you can drop down whenever you need more control.
-- **Durable by design.** Agent threads persist as append-only **session logs** — one log per thread holds the conversation, tool calls, approvals and compactions, so a crash resumes where it stopped and retries or steered turns live on branches instead of overwriting history (in-memory by default for zero database driver dependencies; plug in SQLite, PostgreSQL or MySQL sub-modules for persistent threads). Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice. State graphs (`kernel`) persist as per-step checkpoints instead — a snapshot shape for workflow state, where a conversation wants a log.
+- **Durable by design.** Agent threads persist as append-only **thread logs** — one log per thread holds the conversation, tool calls, approvals and compactions, so a crash resumes where it stopped and retries or steered turns live on branches instead of overwriting history (in-memory by default for zero database driver dependencies; plug in SQLite, PostgreSQL or MySQL sub-modules for persistent threads). Each tool call is its own task, so an approval pause or a restart never re-runs a call that already finished. A side effect that was interrupted mid-flight pauses for an "applied / rerun" verdict instead of running twice. State graphs (`kernel`) persist as per-step checkpoints instead — a snapshot shape for workflow state, where a conversation wants a log.
 - **Go all the way.** Generics (`Channel[T]`, `StateGraph[S]`, `Output[T]`), `iter.Seq2` streaming, struct tags for state reducers and tool schemas, goroutine pipelines with backpressure, `context` cancellation, and `os.Root`-confined file access.
 - **No SDK lock-in.** Anthropic, Gemini and OpenAI-compatible providers (OpenAI, OpenRouter, DeepSeek, Ollama, …) over `net/http`. API keys come from environment variables, or from your code per tenant (`provider.OpenWith`) — never from files.
 - **Fast.** On the same machine and in-memory checkpoints, a parallel fan-out costs 10–18 µs per task (LangGraph 1.0: 185–292 µs) and a long agent thread 76–218 µs per turn (LangGraph: 1.4–8.8 ms); see [`tools/bench`](tools/bench).
@@ -26,10 +26,10 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ## Install
 
 ```sh
-go get github.com/threads3/threads3@latest     # Go 1.25+
+go get github.com/threads3/threads3@latest     # Go 1.26+
 ```
 
-The core module depends only on `jsonschema/v6`. Optional heavy integrations and database drivers live in independent sub-modules so you only pull what you use:
+The core module depends only on `jsonschema/v6` and `go.yaml.in/yaml/v3` (extension profiles). Optional heavy integrations and database drivers live in independent sub-modules so you only pull what you use:
 
 | Sub-module | Purpose |
 |---|---|
@@ -40,7 +40,7 @@ The core module depends only on `jsonschema/v6`. Optional heavy integrations and
 | `github.com/threads3/threads3/deep/interpreter` | Sandboxed QuickJS/WASM code interpreter (`fastschema/qjs`) |
 | `github.com/threads3/threads3/rag/pdf` | PDF document loader for `rag` |
 | `github.com/threads3/threads3/integrations/otel/otelsdk` | OpenTelemetry SDK TracerProvider / MeterProvider bridge |
-| `github.com/threads3/threads3/integrations/sandbox/modal` | Modal remote sandbox driver (Go 1.26+) |
+| `github.com/threads3/threads3/integrations/sandbox/modal` | Modal remote sandbox driver |
 
 Sub-modules version independently of the core module — install them with `@latest` (or their own `<path>/vX.Y.Z` tag), not the core's version number:
 
@@ -78,7 +78,7 @@ a, err := deep.Open("openai:gpt-5",
 	deep.WithSkills("./skills"),
 	deep.WithInterruptOn("deploy"),
 	deep.WithBackend(deep.FilesystemBackend("./workspace")), // default: files live in the thread state
-	// deep.WithSessionStore(sessions),                    // persistent threads: session.NewSQL over your SQLite/PG/MySQL store (default: in-memory)
+	// deep.WithSessionStore(sessions),                    // persistent threads: log.NewSQL over your SQLite/PG/MySQL store (default: in-memory)
 )
 defer a.Close()
 
@@ -305,7 +305,7 @@ Every extension point is an interface with a contract suite you can run in your 
 - **Concurrency.** `kernel.Runnable`, `agentkit.Agent` and `deep.Agent` are safe for concurrent use: build one per configuration and share it. Invocations of different threads run in parallel; one thread runs one invocation at a time, across processes too with a shared PostgreSQL/MySQL store (`WithMultitask` picks wait or reject).
 - **Errors.** Failures carry a `schema.Code`: `errors.Is(err, schema.CodeRateLimited)`, `schema.CodeOf(err)`, `schema.IsRetryable(err)`.
 - **Tracing and metrics.** With the OpenTelemetry SDK in your service, `otelsdk.Middleware(otelsdk.Config{})` (module `github.com/threads3/threads3/integrations/otel/otelsdk`) traces agents through your own TracerProvider — spans nest under the request that invoked the agent — and records the GenAI metrics `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`. Without the SDK, `integrations/otel` exports OTLP itself (`exp.Middleware()`), with `otel.Propagate` / `otel.ContextWithParent` to join the caller's W3C trace and `otel.TraceParent(ctx)` to hand a tool's span to the services it calls. Neither records prompts, replies or tool data.
-- **Storage.** Agent threads run in memory by default with zero database driver dependencies; durable threads use the session log — `deep.WithSessionStore` with `session.NewJSONL(dir)` (zero-dependency files) or `session.NewSQL` bridged off `integrations/store/{sqlite,postgres,mysql}` (`Store.SQLDB`). Workflows persist as kernel checkpoints: `kernel/checkpoint/sqlite` or the store-backed savers.
+- **Storage.** Agent threads run in memory by default with zero database driver dependencies; durable threads use the thread log — `deep.WithSessionStore` with `log.NewJSONL(dir)` (zero-dependency files) or `log.NewSQL` bridged off `integrations/store/{sqlite,postgres,mysql}` (`Store.SQLDB`). Workflows persist as kernel checkpoints: `kernel/checkpoint/sqlite` or the store-backed savers.
 - **Platforms.** The library builds and runs on Linux, macOS and Windows. The local exec sandbox (Seatbelt on macOS, bubblewrap on Linux) and background processes are Linux/macOS features: elsewhere a sandboxed command or a background process fails with `capability_missing` — it never runs unsandboxed.
 
 ## Beyond the library
@@ -321,7 +321,7 @@ Runnable core library examples live in [`cookbook/`](cookbook) (`01-deep-agent` 
 | `kernel`, `kernel/checkpoint/...` | Beta: API settling, semantics covered by contract tests |
 | `agentkit`, `deep` | Beta: may gain options; breaking changes are noted in release notes |
 | `kernel/inspect`, `agentkit/evals`, `agentkit/multi`, `mcp/mcpserver`, `rag`, `integrations/embedding/...`, `deep/interpreter` | New: API may still change |
-| `session`, `session/sessiontest` | Append-only session log (`WithSessionLog` records into it, `WithSessionStore` runs threads on it); format versioned |
+| `log`, `log/logtest` | Append-only thread log (`WithSessionLog` records into it, `WithSessionStore` runs threads on it); format versioned |
 | `tool`, `model`, `schema`, `integrations/model/...` | Stable core types |
 | `store`, `integrations/store/...` | Shared persistence contract and SQLite/PostgreSQL/MySQL adapters |
 

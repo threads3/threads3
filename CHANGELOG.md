@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Append-only thread log (`log`):** package `log` is the canonical event-log package. In addition to the existing conversation entry types it defines the durable-execution vocabulary `Step`, `Await`, `Resume`, `Effect`, `Reconcile`, `Child`, `VersionChange` and `Snapshot`, with branch-local reference validation; `log/logtest` is the store and projection contract suite.
+- **Extension system (`ext`, prototype):** `Extension` + `Registry` contribute tools, middleware, prompt sections, model providers, host commands and event types to a `Host`; every registration unwinds on `Unload` (batch loads are all-or-nothing, `Requirer` orders dependencies and blocks unloading a required extension). Typed event vocabulary in three domains — session (`SessionEvent`: durable, validated session-log entry types), agent and capability (`NewEvent`, `Subscribe`, `Dispatch`) — with built-in `tool/before` (deny / rewrite input), `tool/after`, `model/before` (rewrite system prompt / withhold tools), `model/after`, dispatched by the `ext.events` seam middleware; handlers are looked up per call, so subscribing or unloading changes already-built agents. Profiles: `Define` factories, YAML `Layer`s composed by row id (`Compose`, `Dump`, `Boot`). `deep.WithExtensions(h)` installs a Host; cookbook `12-extensions`. Design: [docs/design-ext.md](docs/design-ext.md).
+- Main-module dependency `go.yaml.in/yaml/v3` (the maintained YAML v3 line) for profile layers.
+
+### Changed
+- **Package `session` renamed to `log`.** `session` and `session/sessiontest` remain as type-alias forwarding facades, so existing source keeps compiling; new code should import `github.com/threads3/threads3/log` and `github.com/threads3/threads3/log/logtest`. Stored JSONL generations, SQL tables and entry payloads are unchanged. The execution entry types are available only from `log`.
+- **Go 1.26 is now required** across the main module and every sub-module. `integrations/otel/otelsdk` also uses OpenTelemetry v1.47.0 to address GO-2026-6974.
+
 ## [0.4.0] - 2026-12-03
 
 ### Removed (breaking)

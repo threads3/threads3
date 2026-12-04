@@ -10,12 +10,12 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/log/logtest"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
-	"github.com/threads3/threads3/session/sessiontest"
 )
 
-// openSessionDB opens a SQLite database the way session.NewSQL expects
+// openSessionDB opens a SQLite database the way log.NewSQL expects
 // (WAL, one writer).
 func openSessionDB(t *testing.T) *sql.DB {
 	t.Helper()
@@ -30,8 +30,8 @@ func openSessionDB(t *testing.T) *sql.DB {
 }
 
 func TestSessionSQLContract(t *testing.T) {
-	sessiontest.Run(t, func(t *testing.T) session.Store {
-		st, err := session.NewSQL(openSessionDB(t), session.SQLite, "test")
+	logtest.Run(t, func(t *testing.T) log.Store {
+		st, err := log.NewSQL(openSessionDB(t), log.SQLite, "test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,28 +46,28 @@ func TestSessionSQLOwnershipAcrossProcesses(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
 	ttl := 150 * time.Millisecond
-	mk := func() session.Store {
-		st, err := session.NewSQL(db, session.SQLite, "test", session.WithSQLLeaseTTL(ttl))
+	mk := func() log.Store {
+		st, err := log.NewSQL(db, log.SQLite, "test", log.WithSQLLeaseTTL(ttl))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return st
 	}
 	a, b := mk(), mk()
-	ha, err := a.Create(ctx, session.Header{ID: "s1"})
+	ha, err := a.Create(ctx, log.Header{ID: "s1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ha.Close()
-	if _, err := b.Open(ctx, "s1", session.ReadWrite); !errors.Is(err, session.ErrAlreadyOwned) {
+	if _, err := b.Open(ctx, "s1", log.ReadWrite); !errors.Is(err, log.ErrAlreadyOwned) {
 		t.Fatalf("second writer: %v, want ErrAlreadyOwned", err)
 	}
 	// renewal keeps the lease held past its original expiry
 	time.Sleep(2 * ttl)
-	if _, err := b.Open(ctx, "s1", session.ReadWrite); !errors.Is(err, session.ErrAlreadyOwned) {
+	if _, err := b.Open(ctx, "s1", log.ReadWrite); !errors.Is(err, log.ErrAlreadyOwned) {
 		t.Fatalf("after renewal: %v, want ErrAlreadyOwned", err)
 	}
-	if _, err := ha.Append(ctx, sessiontest.Msg(schema.RoleUser, "hi")); err != nil {
+	if _, err := ha.Append(ctx, logtest.Msg(schema.RoleUser, "hi")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -77,13 +77,13 @@ func TestSessionSQLOwnershipAcrossProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the stalled holder's append must not commit — not now, not ever
-	if _, err := ha.Append(ctx, sessiontest.Msg(schema.RoleUser, "stale")); !errors.Is(err, session.ErrOwnershipLost) {
+	if _, err := ha.Append(ctx, logtest.Msg(schema.RoleUser, "stale")); !errors.Is(err, log.ErrOwnershipLost) {
 		t.Fatalf("stale append: %v, want ErrOwnershipLost", err)
 	}
-	if err := ha.Flush(ctx); !errors.Is(err, session.ErrOwnershipLost) {
+	if err := ha.Flush(ctx); !errors.Is(err, log.ErrOwnershipLost) {
 		t.Fatalf("stale flush: %v, want ErrOwnershipLost", err)
 	}
-	es, err := session.All(ctx, ha)
+	es, err := log.All(ctx, ha)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,15 +92,15 @@ func TestSessionSQLOwnershipAcrossProcesses(t *testing.T) {
 	}
 }
 
-// An expired lease of a crashed holder no longer blocks the session.
+// An expired lease of a crashed holder no longer blocks the log.
 func TestSessionSQLExpiredLeaseTakesOver(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
-	st, err := session.NewSQL(db, session.SQLite, "test")
+	st, err := log.NewSQL(db, log.SQLite, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := st.Create(ctx, session.Header{ID: "s3"})
+	h, err := st.Create(ctx, log.Header{ID: "s3"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestSessionSQLExpiredLeaseTakesOver(t *testing.T) {
 		time.Now().Add(-time.Second).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	h2, err := st.Open(ctx, "s3", session.ReadWrite)
+	h2, err := st.Open(ctx, "s3", log.ReadWrite)
 	if err != nil {
 		t.Fatalf("expired lease blocks reopening: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestSessionSQLExpiredLeaseTakesOver(t *testing.T) {
 		time.Now().Add(time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Open(ctx, "s3", session.ReadWrite); !errors.Is(err, session.ErrAlreadyOwned) {
+	if _, err := st.Open(ctx, "s3", log.ReadWrite); !errors.Is(err, log.ErrAlreadyOwned) {
 		t.Fatalf("live lease: %v, want ErrAlreadyOwned", err)
 	}
 }
@@ -130,31 +130,31 @@ func TestSessionSQLExpiredLeaseTakesOver(t *testing.T) {
 // A read-only handle observes appends of the writer without reopening.
 func TestSessionSQLReadersRefresh(t *testing.T) {
 	ctx := context.Background()
-	st, err := session.NewSQL(openSessionDB(t), session.SQLite, "test")
+	st, err := log.NewSQL(openSessionDB(t), log.SQLite, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	hw, err := st.Create(ctx, session.Header{ID: "s2"})
+	hw, err := st.Create(ctx, log.Header{ID: "s2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer hw.Close()
-	hr, err := st.Open(ctx, "s2", session.ReadOnly)
+	hr, err := st.Open(ctx, "s2", log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer hr.Close()
-	if _, err := hw.Append(ctx, sessiontest.Msg(schema.RoleUser, "one")); err != nil {
+	if _, err := hw.Append(ctx, logtest.Msg(schema.RoleUser, "one")); err != nil {
 		t.Fatal(err)
 	}
-	es, err := session.All(ctx, hr)
+	es, err := log.All(ctx, hr)
 	if err != nil || len(es) != 1 {
 		t.Fatalf("reader sees %d entries %v, want 1", len(es), err)
 	}
-	if _, err := hw.Append(ctx, sessiontest.Msg(schema.RoleUser, "two")); err != nil {
+	if _, err := hw.Append(ctx, logtest.Msg(schema.RoleUser, "two")); err != nil {
 		t.Fatal(err)
 	}
-	es, err = session.All(ctx, hr)
+	es, err = log.All(ctx, hr)
 	if err != nil || len(es) != 2 {
 		t.Fatalf("reader sees %d entries %v, want 2", len(es), err)
 	}
@@ -166,8 +166,8 @@ func TestSessionSQLReadersRefresh(t *testing.T) {
 func TestSessionSQLAgentkitEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
-	mk := func() session.Store {
-		st, err := session.NewSQL(db, session.SQLite, "agents")
+	mk := func() log.Store {
+		st, err := log.NewSQL(db, log.SQLite, "agents")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -187,11 +187,11 @@ func TestSessionSQLAgentkitEndToEnd(t *testing.T) {
 		t.Fatalf("reply %q", res.Text())
 	}
 	// the log alone is the thread: same facts as agentkit reports
-	hr, err := st.Open(ctx, agentkit.SessionID("th1"), session.ReadOnly)
+	hr, err := st.Open(ctx, agentkit.SessionID("th1"), log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := session.Load(ctx, hr)
+	loaded, err := log.Load(ctx, hr)
 	if err != nil {
 		t.Fatal(err)
 	}

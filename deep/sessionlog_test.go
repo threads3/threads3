@@ -9,8 +9,8 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
+	threadlog "github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/session"
 )
 
 // reproducedModel checks that some session of st reproduces every request
@@ -18,7 +18,7 @@ import (
 type reproducedModel struct {
 	model.Model
 	t     *testing.T
-	st    session.Store
+	st    threadlog.Store
 	mu    sync.Mutex
 	calls int
 }
@@ -34,12 +34,12 @@ func (m *reproducedModel) Stream(ctx context.Context, req *model.Request) (model
 	}
 	found := false
 	for _, info := range infos {
-		r, err := m.st.Open(ctx, info.Header.ID, session.ReadOnly)
+		r, err := m.st.Open(ctx, info.Header.ID, threadlog.ReadOnly)
 		if err != nil {
 			m.t.Error(err)
 			continue
 		}
-		v, err := session.Load(ctx, r)
+		v, err := threadlog.Load(ctx, r)
 		r.Close()
 		got, _ := json.Marshal(v.Messages)
 		if err == nil && string(got) == string(want) && v.System.Prompt() == req.System {
@@ -55,7 +55,7 @@ func (m *reproducedModel) Stream(ctx context.Context, req *model.Request) (model
 
 func TestSessionLogRecordsTheDeepStack(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
+	st := threadlog.NewMemory()
 	log := agentkit.NewSessionLog(st)
 	defer log.Close()
 	reviewer := &reproducedModel{t: t, st: st, Model: fake.Script(fake.Reply("The changelog misses the breaking change."))}

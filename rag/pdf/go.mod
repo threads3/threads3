@@ -1,6 +1,6 @@
 module github.com/threads3/threads3/rag/pdf
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/ledongthuc/pdf v0.0.0-20261010181851-4e1f3a8729f5

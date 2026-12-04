@@ -18,9 +18,9 @@ import (
 	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/kernel/checkpoint/checkpointtest"
 	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
 )
@@ -234,7 +234,7 @@ func TestDeepWithSessionStoreAndMultitask(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	sess1, err := session.NewSQL(st.Writer(), session.SQLite, "tenant")
+	sess1, err := log.NewSQL(st.Writer(), log.SQLite, "tenant")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,8 +256,8 @@ func TestDeepWithSessionStoreAndMultitask(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st2.Close() })
-	sessOf := func() session.Store {
-		ss, err := session.NewSQL(st2.Writer(), session.SQLite, "tenant")
+	sessOf := func() log.Store {
+		ss, err := log.NewSQL(st2.Writer(), log.SQLite, "tenant")
 		if err != nil {
 			t.Fatal(err)
 		}

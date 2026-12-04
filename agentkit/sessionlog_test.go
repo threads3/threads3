@@ -9,9 +9,9 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
+	threadlog "github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -20,7 +20,7 @@ import (
 type checkingModel struct {
 	model.Model
 	t      *testing.T
-	st     session.Store
+	st     threadlog.Store
 	id     string
 	mu     sync.Mutex
 	checks int
@@ -30,13 +30,13 @@ func (m *checkingModel) Stream(ctx context.Context, req *model.Request) (model.S
 	m.mu.Lock()
 	m.checks++
 	m.mu.Unlock()
-	r, err := m.st.Open(ctx, m.id, session.ReadOnly)
+	r, err := m.st.Open(ctx, m.id, threadlog.ReadOnly)
 	if err != nil {
 		m.t.Errorf("open session: %v", err)
 		return m.Model.Stream(ctx, req)
 	}
 	defer r.Close()
-	v, err := session.Load(ctx, r)
+	v, err := threadlog.Load(ctx, r)
 	if err != nil {
 		m.t.Errorf("load session: %v", err)
 	}
@@ -56,10 +56,10 @@ type echoIn struct {
 
 func TestSessionLogReproducesEveryRequest(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
+	st := threadlog.NewMemory()
 	log := agentkit.NewSessionLog(st)
 	defer log.Close()
-	m := &checkingModel{t: t, st: st, id: log.SessionID("t1"), Model: fake.Script(
+	m := &checkingModel{t: t, st: st, id: agentkit.SessionID("t1"), Model: fake.Script(
 		fake.Call("echo", map[string]string{"text": "a long tool output"}),
 		fake.Reply("done"),
 		fake.Reply("second answer"),
@@ -97,12 +97,12 @@ func TestSessionLogReproducesEveryRequest(t *testing.T) {
 	}
 
 	// the log ends with the last committed reply, and the edit is an entry
-	r, err := st.Open(ctx, "t1", session.ReadOnly)
+	r, err := st.Open(ctx, "t1", threadlog.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Close()
-	v, err := session.Load(ctx, r)
+	v, err := threadlog.Load(ctx, r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestSessionLogReproducesEveryRequest(t *testing.T) {
 	if last.Role != schema.RoleAssistant || agentkit.TextOf(last) != "second answer" {
 		t.Fatalf("last logged message %+v", last)
 	}
-	es, _ := session.All(ctx, r)
+	es, _ := threadlog.All(ctx, r)
 	var types []string
 	for _, e := range es {
 		types = append(types, e.Type)
@@ -125,9 +125,9 @@ func TestSessionLogReproducesEveryRequest(t *testing.T) {
 
 func TestSessionLogFailures(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
+	st := threadlog.NewMemory()
 	// another writer owns the thread's session
-	h, err := st.Create(ctx, session.Header{ID: "t1"})
+	h, err := st.Create(ctx, threadlog.Header{ID: "t1"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 )
 
 // Session-mode agents fail every kernel-checkpoint operation loud
@@ -17,7 +17,7 @@ import (
 // reads — and the failure must not affect the session loop itself.
 func TestSessionModeCheckpointOpsFailLoud(t *testing.T) {
 	a, err := agentkit.New(fake.New(fake.Config{Steps: []fake.Step{text("hi")}}),
-		agentkit.WithSessionStore(session.NewMemory()))
+		agentkit.WithSessionStore(log.NewMemory()))
 	if err != nil {
 		t.Fatal(err)
 	}

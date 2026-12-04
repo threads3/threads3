@@ -9,7 +9,7 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -41,7 +41,7 @@ func observerTools(reads, sends *atomic.Int32) (tool.Tool, tool.Tool) {
 	return read, send
 }
 
-func observerAgent(t *testing.T, st session.Store, c *collectCommits) (*agentkit.Agent, *atomic.Int32, *atomic.Int32) {
+func observerAgent(t *testing.T, st log.Store, c *collectCommits) (*agentkit.Agent, *atomic.Int32, *atomic.Int32) {
 	t.Helper()
 	var reads, sends atomic.Int32
 	read, send := observerTools(&reads, &sends)
@@ -59,7 +59,7 @@ func observerAgent(t *testing.T, st session.Store, c *collectCommits) (*agentkit
 func TestCommitObserverDeliversSteps(t *testing.T) {
 	ctx := context.Background()
 	c := newCollect()
-	a, reads, sends := observerAgent(t, session.NewMemory(), c)
+	a, reads, sends := observerAgent(t, log.NewMemory(), c)
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestCommitObserverErrorDoesNotFailTheRun(t *testing.T) {
 	ctx := context.Background()
 	c := newCollect()
 	c.err = errors.New("projection exploded")
-	a, _, _ := observerAgent(t, session.NewMemory(), c)
+	a, _, _ := observerAgent(t, log.NewMemory(), c)
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +136,7 @@ func TestCommitObserverErrorDoesNotFailTheRun(t *testing.T) {
 func TestSessionLoopNoObserverRunsPlain(t *testing.T) {
 	ctx := context.Background()
 	var rr, ss atomic.Int32
-	a := chaosAgent(t, session.NewMemory(), &rr, &ss)
+	a := chaosAgent(t, log.NewMemory(), &rr, &ss)
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil || res.Text() != "all done" {
 		t.Fatalf("%v %q", err, res.Text())
@@ -159,7 +159,7 @@ func TestCommitObserverReconstructsAcrossInvocations(t *testing.T) {
 		calls([3]string{"c1", "weather", `{"city":"Oslo"}`}, [3]string{"c2", "send_email", `{"to":"a"}`}),
 		text("done"),
 	}})
-	st := session.NewMemory()
+	st := log.NewMemory()
 	c := newCollect()
 	build := func() *agentkit.Agent {
 		a, err := agentkit.New(m, agentkit.WithSessionStore(st), agentkit.WithTools(weatherTool(&weather), send),
@@ -221,7 +221,7 @@ func TestCommitObserverReconstructsAcrossInvocations(t *testing.T) {
 // already projected.
 func TestCommitObserverReplayRedelivers(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
+	st := log.NewMemory()
 	c := newCollect()
 	a, _, _ := observerAgent(t, st, c)
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))

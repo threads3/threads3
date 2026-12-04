@@ -12,8 +12,8 @@ import (
 
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 )
 
 func TestSloopSnapshotAdoption(t *testing.T) {
@@ -27,7 +27,7 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 		return nil
 	})
 
-	store := session.NewMemory()
+	store := log.NewMemory()
 	mk := func(steps ...fake.Step) *Agent {
 		a, err := New(fake.New(fake.Config{Steps: steps}), WithSessionStore(store),
 			WithChannels(counts), WithMiddleware(counter), WithMaxSteps(100))
@@ -47,11 +47,11 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 		}
 	}
 	// snapshots must have been written (snapEvery=1, several commits)
-	h, err := store.Open(ctx, SessionID("t"), session.ReadOnly)
+	h, err := store.Open(ctx, SessionID("t"), log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	es, err := session.All(ctx, h)
+	es, err := log.All(ctx, h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +81,11 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 		t.Fatalf("counts channel lost in recovery: %d", n)
 	}
 	// the conversation is byte-identical to the session view
-	hr, err := store.Open(ctx, SessionID("t"), session.ReadOnly)
+	hr, err := store.Open(ctx, SessionID("t"), log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := session.Load(ctx, hr)
+	v, err := log.Load(ctx, hr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestSloopSnapshotMatchesControl(t *testing.T) {
 	ctx := context.Background()
 	run := func() ([]schema.Message, string) {
 		snapEvery = 1
-		store := session.NewMemory()
+		store := log.NewMemory()
 		a, err := New(fake.New(fake.Config{Steps: []fake.Step{
 			fake.Reply("a1"), fake.Reply("a2"), fake.Reply("a3"),
 		}}), WithSessionStore(store), WithMaxSteps(50))

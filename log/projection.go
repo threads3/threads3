@@ -1,9 +1,9 @@
-package session
+package log
 
 // Projection derives a view from entries: Fold must be a pure function of
 // its arguments — it may not modify v (return a new value instead), the
 // entry, or anything outside — so a view can be rebuilt from the log at
-// any time, kept incrementally, or cached per entry. sessiontest.Projection
+// any time, kept incrementally, or cached per entry. logtest.Projection
 // checks a projection against a log.
 type Projection[V any] interface {
 	Init() V
