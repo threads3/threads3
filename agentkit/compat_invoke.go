@@ -61,8 +61,28 @@ func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
 	if err != nil {
 		return err
 	}
+	firstDurable := len(path)
+	for i, e := range path {
+		switch e.Type {
+		case log.Step.Name(), log.Go.Name(), log.Await.Name(), log.Resume.Name(), log.Effect.Name(), log.Reconcile.Name(), log.Child.Name(), log.VersionChange.Name(), log.Snapshot.Name():
+			firstDurable = i
+		}
+		if firstDurable != len(path) {
+			break
+		}
+	}
 	claimed := map[string]bool{}
 	for _, e := range path {
+		if e.Type == "agentkit.result" {
+			var legacy struct {
+				Messages []string `json:"messages,omitempty"`
+			}
+			if err := json.Unmarshal(e.Data, &legacy); err == nil {
+				for _, id := range legacy.Messages {
+					claimed[id] = true
+				}
+			}
+		}
 		switch e.Type {
 		case log.Step.Name():
 			sd, err := log.Step.Decode(e)
@@ -96,7 +116,10 @@ func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
 		}
 	}
 	var edits []log.Entry
-	for _, e := range path {
+	for i, e := range path {
+		if i < firstDurable {
+			continue // pre-durable history belongs to the legacy runtime
+		}
 		if (e.Type == log.Message.Name() || e.Type == log.Compaction.Name()) && !claimed[e.ID] {
 			edits = append(edits, log.ContextEdit.MustNew(log.ContextEditData{Target: e.ID, Omit: true}))
 		}
