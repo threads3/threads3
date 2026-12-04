@@ -61,8 +61,8 @@ func (s *State[T]) Set(c durable.Ctx, v T) error {
 // the branch path (log.Path). The zero value and false mean no value exists.
 func (s *State[T]) Get(entries []log.Entry) (T, bool, error) {
 	var out T
-	found := false
-	for _, e := range entries {
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
 		if e.Type != stateEntry.Name() {
 			continue
 		}
@@ -76,7 +76,7 @@ func (s *State[T]) Get(entries []log.Entry) (T, bool, error) {
 		if err := json.Unmarshal(d.Value, &out); err != nil {
 			return out, false, err
 		}
-		found = true
+		return out, true, nil
 	}
-	return out, found, nil
+	return out, false, nil
 }
