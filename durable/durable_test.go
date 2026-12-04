@@ -10,6 +10,7 @@ import (
 
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
 )
 
 func TestStepReplaysRecordedResult(t *testing.T) {
@@ -806,5 +807,47 @@ func TestPositionCheckSurvivesSnapshotRecovery(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("renamed effect executed after snapshot recovery")
+	}
+}
+
+func TestStepEntriesCommitWithTheStepRecord(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (int, error) {
+		return durable.StepEntries(c, "write", func(context.Context) (int, []log.Entry, error) {
+			calls.Add(1)
+			msg := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}})
+			return 7, []log.Entry{msg}, nil
+		})
+	}
+	res, err := durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 7 {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 7 || calls.Load() != 1 {
+		t.Fatalf("replay: %+v calls=%d err=%v", res, calls.Load(), err)
+	}
+	h, err := st.Open(ctx, "t", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	es, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi, si := -1, -1
+	for i, e := range es {
+		if e.Type == log.Message.Name() {
+			mi = i
+		}
+		if e.Type == log.Step.Name() {
+			si = i
+		}
+	}
+	if mi < 0 || si < 0 || mi > si {
+		t.Fatalf("message index %d step index %d in %+v", mi, si, es)
 	}
 }

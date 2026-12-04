@@ -146,6 +146,11 @@ func Run[Out any](ctx context.Context, st log.Store, thread string,
 // Step 执行一次并把结果写入日志；重放时直接返回记录的结果。
 func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts ...StepOption) (T, error)
 
+// StepEntries 与 Step 相同，但 fn 还返回一批会话条目；这些条目在 step 记录之前、
+// 同一个全有或全无批次里提交。agent 用它保证模型回复、工具结果等对话事实与
+// 记忆化记录原子生效。条目在 fn 返回错误时丢弃；Cache 与 StepEntries 不兼容。
+func StepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.Entry, error), opts ...StepOption) (T, error)
+
 // Await 暂停等待外部输入（人工审批、回调）；Run 返回 Paused，Resume 后继续。
 func Await[T any](c Ctx, key string, prompt any) (T, error)
 
@@ -166,7 +171,7 @@ func Resume(ctx context.Context, st log.Store, thread string, answers map[string
 func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) error
 ```
 
-`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。
+`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。`StepEntries` 是 M3 增补：agent 的模型回复和工具结果必须与会话条目原子提交，否则崩溃后会出现“步骤已记录但对话事实丢失”或相反的撕裂状态；它不能搭配 `Cache`，因为进程内缓存命中无法重建该批条目。
 
 实现补充（M2 固定）：`Effect` 的 `info` 是任意可 JSON 编码值；`Result` 区分 `Done`、`Paused`、`OutcomeUnknown`，并返回结构化 `Pending`；`RunOption` 固定为 `WithDurability`、`WithMultitask`、`WithMaxConcurrency`、`WithSnapshotEvery`（默认每 16 次提交写快照）；`Await` 重放时逐字节校验 prompt；`Version` 对老线程永久固定第一次记录的版本；在代码升级后才首次遇到某个 change 的老线程视为早于该变更，选择 `min`，本次运行开始时仍为空的新线程选择 `max`；因为无记录的暂停线程无法和升级前老线程区分，要求新线程走 `max` 的 version gate 必须放在第一个可能暂停的位置之前。
 
@@ -205,22 +210,33 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 ### 6.1 循环（框架内置的 durable 函数）
 
 ```go
+// agent 线程是一条持续存活 durable 执行：回答完一轮后不结束，而是 Await
+// 下一次用户输入。这样同一个线程可以接受多轮输入；如果直接 return，durable
+// 完成后重跑只会重放同一个结果，无法再追加新输入（M3 对原设计的修正）。
 func (a *Agent) loop(c durable.Ctx, in Input) (*Result, error) {
-    for turn := 0; ; turn++ {
-        req := a.buildRequest(c)                     // 从日志投影出上下文
-        resp, err := durable.Step(c, "model", func(ctx context.Context) (*ModelResponse, error) {
-            return a.modelChain(ctx, req)            // 经过所有 WrapModel
-        })
-        if err != nil { return nil, err }
-        calls := resp.ToolCalls()
-        if len(calls) == 0 || resp.End { return a.finish(c, resp) }
-        futs := make([]durable.Future[tool.Result], len(calls))
-        for i, call := range calls {
-            futs[i] = durable.Go(c, "tool:"+call.ID, func(c durable.Ctx) (tool.Result, error) {
-                return a.toolChain(c, call)          // 经过所有 WrapTool；非幂等工具走 Effect
+    messages := in.Messages
+    for inputNo := 0; ; inputNo++ {
+        a.appendInput(c, messages)                   // StepEntries：输入消息与 input 记录原子提交
+        for turn := 0; ; turn++ {
+            resp, err := durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
+                req := a.buildRequest(ctx)           // 在步骤体内从日志投影上下文；重放不会读到未来条目
+                resp, err := a.modelChain(ctx, req)  // 经过所有 WrapModel
+                if err != nil { return nil, nil, err }
+                return resp, []log.Entry{messageEntry(resp.Message)}, nil
             })
+            if err != nil { return nil, err }
+            calls := resp.ToolCalls()
+            if len(calls) == 0 || resp.End { break }
+            futs := make([]durable.Future[tool.Result], len(calls))
+            for i, call := range calls {
+                futs[i] = durable.Go(c, "tool", func(c durable.Ctx) (tool.Result, error) {
+                    return a.toolChain(c, call)      // 经过所有 WrapTool；非幂等工具走 Effect
+                })
+            }
+            a.appendResults(c, futs)                 // 结果按调用顺序用 StepEntries 写成 message 条目
         }
-        a.appendResults(c, futs)                     // 结果按调用顺序写成 message 条目
+        messages, err = durable.Await[[]schema.Message](c, inputKey(inputNo), InputPrompt{})
+        if err != nil { return nil, err }
     }
 }
 ```

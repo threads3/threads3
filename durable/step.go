@@ -70,12 +70,32 @@ var stepCache sync.Map // key → cachedOutcome
 // Step runs fn once and records its JSON result or error. A replay
 // answers from the recorded step entry instead of calling fn again.
 func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts ...StepOption) (T, error) {
+	if fn == nil {
+		var zero T
+		return zero, systemf(errors.New("durable: nil step"))
+	}
+	return stepEntries(c, name, func(ctx context.Context) (T, []log.Entry, error) {
+		v, err := fn(ctx)
+		return v, nil, err
+	}, false, opts...)
+}
+
+// StepEntries is Step with additional log entries committed in the same
+// all-or-nothing batch as the step record (entries first, then the record).
+// The entries are discarded when fn returns an error. Cache is incompatible
+// with StepEntries because a process-local hit cannot reconstruct them.
+func StepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.Entry, error), opts ...StepOption) (T, error) {
+	if fn == nil {
+		var zero T
+		return zero, systemf(errors.New("durable: nil step"))
+	}
+	return stepEntries(c, name, fn, true, opts...)
+}
+
+func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.Entry, error), withEntries bool, opts ...StepOption) (T, error) {
 	var zero T
 	if !c.valid() {
 		return zero, systemf(errOutsideRun)
-	}
-	if fn == nil {
-		return zero, systemf(errors.New("durable: nil step"))
 	}
 	if err := c.Err(); err != nil {
 		return zero, systemf(err)
@@ -102,6 +122,9 @@ func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts .
 		cacheKey = key
 	}
 	if cfg.cache {
+		if withEntries {
+			return zero, systemf(errors.New("durable: cache is incompatible with StepEntries"))
+		}
 		if v, ok := stepCache.Load(cacheKey); ok {
 			cp := v.(cachedOutcome)
 			if cp.Expires.IsZero() || time.Now().Before(cp.Expires) {
@@ -113,7 +136,7 @@ func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts .
 			stepCache.Delete(cacheKey)
 		}
 	}
-	v, err := runStepAttempts(c, fn, cfg)
+	v, entries, err := runStepAttempts(c, fn, cfg)
 	if err != nil && cancelledByParent(c, err) {
 		return zero, systemf(err)
 	}
@@ -125,8 +148,10 @@ func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts .
 			if merr != nil {
 				return zero, systemf(fmt.Errorf("durable: step %q result: %w", key, merr))
 			}
+		} else {
+			entries = nil
 		}
-		if aerr := appendStep(c, key, raw, encodeError(err)); aerr != nil {
+		if aerr := appendStepEntries(c, key, raw, encodeError(err), entries); aerr != nil {
 			return zero, aerr
 		}
 		if err == nil && cfg.cache {
@@ -140,7 +165,7 @@ func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts .
 	return v, err
 }
 
-func runStepAttempts[T any](c Ctx, fn func(context.Context) (T, error), cfg stepConfig) (T, error) {
+func runStepAttempts[T any](c Ctx, fn func(context.Context) (T, []log.Entry, error), cfg stepConfig) (T, []log.Entry, error) {
 	var zero T
 	attempts := cfg.retry.MaxAttempts
 	if attempts < 1 {
@@ -164,18 +189,18 @@ func runStepAttempts[T any](c Ctx, fn func(context.Context) (T, error), cfg step
 		if cfg.timeout > 0 {
 			ctx, cancel = context.WithTimeout(ctx, cfg.timeout)
 		}
-		v, err := fn(ctx)
+		v, entries, err := fn(ctx)
 		if cancel != nil {
 			cancel()
 		}
 		if err == nil || attempt >= attempts || (cfg.retry.RetryOn != nil && !cfg.retry.RetryOn(err)) || c.Err() != nil {
-			return v, err
+			return v, entries, err
 		}
 		t := time.NewTimer(delay)
 		select {
 		case <-c.Done():
 			t.Stop()
-			return zero, systemf(c.Err())
+			return zero, nil, systemf(c.Err())
 		case <-t.C:
 		}
 		delay = time.Duration(float64(delay) * factor)
@@ -190,11 +215,15 @@ func cancelledByParent(c Ctx, err error) bool {
 }
 
 func appendStep(c Ctx, key string, raw json.RawMessage, ed *log.ErrorData) error {
+	return appendStepEntries(c, key, raw, ed, nil)
+}
+
+func appendStepEntries(c Ctx, key string, raw json.RawMessage, ed *log.ErrorData, entries []log.Entry) error {
 	e, err := log.Step.New(log.StepData{Key: key, Result: raw, Error: ed})
 	if err != nil {
 		return systemf(err)
 	}
-	return c.ex.appendRecord(context.WithoutCancel(c), e, false)
+	return c.ex.appendRecordBatch(context.WithoutCancel(c), e, entries, false)
 }
 
 func marshalResult[T any](v T) (json.RawMessage, error) {

@@ -190,16 +190,28 @@ func (ex *execution) checkCompleteReplay() error {
 }
 
 func (ex *execution) appendRecord(ctx context.Context, e log.Entry, forceSync bool) error {
+	return ex.appendRecordBatch(ctx, e, nil, forceSync)
+}
+
+func (ex *execution) appendRecordBatch(ctx context.Context, e log.Entry, before []log.Entry, forceSync bool) error {
 	if err := ex.flushErr(); err != nil {
 		return systemf(err)
 	}
 	ex.mu.Lock()
 	trial := ex.hist.cloneShallow()
+	entries := make([]log.Entry, 0, len(before)+2)
+	for _, extra := range before {
+		if err := trial.foldEntry(extra); err != nil {
+			ex.mu.Unlock()
+			return systemf(err)
+		}
+		entries = append(entries, extra)
+	}
 	if err := trial.foldEntry(e); err != nil {
 		ex.mu.Unlock()
 		return systemf(err)
 	}
-	entries := []log.Entry{e}
+	entries = append(entries, e)
 	if ex.cfg.snapshotEvery > 0 && trial.commits%ex.cfg.snapshotEvery == 0 {
 		snap, err := trial.snapshotEntry()
 		if err != nil {
