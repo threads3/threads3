@@ -42,9 +42,8 @@ func (r *Runnable[S]) Invoke(ctx context.Context, st log.Store, thread string, i
 	if r.concurrency > 0 {
 		opts = append([]durable.RunOption{durable.WithMaxConcurrency(r.concurrency)}, opts...)
 	}
-	fresh := !threadHasEntries(ctx, st, thread)
 	return durable.Run(ctx, st, thread, func(c durable.Ctx) (S, error) {
-		return r.execute(c, in, fresh)
+		return r.execute(c, in)
 	}, opts...)
 }
 
@@ -107,16 +106,7 @@ func sameWrites(a, b []Write) bool {
 	return aerr == nil && berr == nil && bytes.Equal(aj, bj)
 }
 
-func threadHasEntries(ctx context.Context, st log.Store, thread string) bool {
-	h, err := st.Open(ctx, thread, log.ReadOnly)
-	if err != nil {
-		return false
-	}
-	defer h.Close()
-	return h.Len() != 0
-}
-
-func (r *Runnable[S]) seed(c durable.Ctx, in *Input, validateEmpty bool) (inputOutcome, error) {
+func (r *Runnable[S]) seed(c durable.Ctx, in *Input) (inputOutcome, error) {
 	var writes []Write
 	if in != nil {
 		writes = slices.Clone(in.writes)
@@ -125,23 +115,21 @@ func (r *Runnable[S]) seed(c durable.Ctx, in *Input, validateEmpty bool) (inputO
 	if err != nil {
 		return inputOutcome{}, err
 	}
-	values := map[string]json.RawMessage{}
-	if len(writes) != 0 || validateEmpty {
+	return durable.Step(c, "input", func(context.Context) (inputOutcome, error) {
+		values := map[string]json.RawMessage{}
 		if err := r.applyWrites(values, writes); err != nil {
-			return inputOutcome{}, err
+			return inputOutcome{}, durable.System(err)
 		}
 		if _, err := r.g.sc.decode(values); err != nil {
-			return inputOutcome{}, err
+			return inputOutcome{}, durable.System(err)
 		}
-	}
-	return durable.Step(c, "input", func(context.Context) (inputOutcome, error) {
 		return inputOutcome{Writes: writes, Values: values}, nil
 	})
 }
 
-func (r *Runnable[S]) execute(c durable.Ctx, in *Input, validateEmpty bool) (S, error) {
+func (r *Runnable[S]) execute(c durable.Ctx, in *Input) (S, error) {
 	var zero S
-	seed, err := r.seed(c, in, validateEmpty)
+	seed, err := r.seed(c, in)
 	if err != nil {
 		return zero, err
 	}
