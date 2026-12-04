@@ -478,6 +478,7 @@ type StepData struct {
 type AwaitData struct {
 	Key    string          `json:"key"`
 	Prompt json.RawMessage `json:"prompt,omitempty"`
+	Scope  string          `json:"scope,omitempty"`
 }
 
 // ResumeData is the data of a Resume entry.

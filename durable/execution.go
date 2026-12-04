@@ -290,12 +290,21 @@ func (ex *execution) checkCompleteReplay() error {
 		if _, ok := ex.encountered[key]; ok {
 			continue
 		}
+		covered := false
 		if recorded[key] == "await" {
 			if _, answered := ex.hist.resumes[key]; answered {
+				scope := ex.hist.awaits[key].Scope
+				for enc, kind := range ex.encountered {
+					if kind == "step" && scope != "" && (scope == enc || strings.HasPrefix(scope, enc+"/")) {
+						covered = true
+						break
+					}
+				}
+			}
+			if covered {
 				continue
 			}
 		}
-		covered := false
 		for enc, kind := range ex.encountered {
 			if kind == "step" && strings.HasPrefix(key, enc+"/") {
 				covered = true

@@ -567,6 +567,22 @@ func TestAnsweredAwaitInsideMemoizedStepReplays(t *testing.T) {
 	}
 }
 
+func TestOmittedAnsweredRootAwaitIsRejected(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	waiting := func(c durable.Ctx) (int, error) { return durable.Await[int](c, "answer", nil) }
+	if _, err := durable.Run(ctx, st, "t", waiting); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"answer": 1}); err != nil {
+		t.Fatal(err)
+	}
+	omitting := func(durable.Ctx) (int, error) { return 0, nil }
+	if _, err := durable.Run(ctx, st, "t", omitting); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("omitted answered await err = %v", err)
+	}
+}
+
 func TestChildUserErrorIsMemoizedButSystemErrorIsNot(t *testing.T) {
 	ctx := context.Background()
 
