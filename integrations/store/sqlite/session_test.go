@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/durable/durabletest"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/log/logtest"
@@ -27,6 +28,16 @@ func openSessionDB(t *testing.T) *sql.DB {
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+func TestDurableSQLContract(t *testing.T) {
+	durabletest.Run(t, func(t *testing.T) log.Store {
+		st, err := log.NewSQL(openSessionDB(t), log.SQLite, "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	})
 }
 
 func TestSessionSQLContract(t *testing.T) {

@@ -150,7 +150,7 @@ func Await[T any](c Ctx, key string, prompt any) (T, error)
 
 // Effect 包装非幂等副作用：先写 effect(started)，结束写结果。
 // 崩溃后发现只有 started 没有结果时，线程以 OutcomeUnknown 暂停，只接受 Reconcile 答复。
-func Effect[T any](c Ctx, name string, info EffectInfo, fn func(context.Context) (T, error)) (T, error)
+func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, error)) (T, error)
 
 // Go 并发执行；key 在调用时按声明顺序确定，所以重放是确定的。
 func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T]
@@ -165,14 +165,16 @@ func Resume(ctx context.Context, st log.Store, thread string, answers map[string
 func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) error
 ```
 
-`StepOption`：`Retry(policy)`、`Timeout(d)`、`Idempotent()`（崩溃中断后直接重跑，不进入对账）、`Cache(ttl, key)`。
+`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。
+
+实现补充（M2 固定）：`Effect` 的 `info` 是任意可 JSON 编码值；`Result` 区分 `Done`、`Paused`、`OutcomeUnknown`，并返回结构化 `Pending`；`RunOption` 固定为 `WithDurability`、`WithMultitask`、`WithMaxConcurrency`、`WithSnapshotEvery`（默认每 16 次提交写快照）；`Await` 重放时逐字节校验 prompt；`Version` 对老线程永久固定第一次记录的版本。
 
 ### 5.2 重放算法
 
 1. 打开写句柄（拿到线程锁），从最近 `snapshot` 开始读当前分支。
 2. 建立索引：步骤键 → 记录。步骤键 = `父作用域/名字#序号`，序号按同名调用次数递增；`Go` 在调用时分配键。
 3. 重新执行 `fn`。遇到 `Step`：
-   - 有记录：直接返回记录的值或错误（错误按类型反序列化）。
+   - 有记录：直接返回记录的值或错误（错误以 `*durable.Error` 形式恢复（保留原 Go 类型名和消息；首次执行仍返回原错误））。
    - 无记录：执行，然后 Append `step` 条目；`DurabilitySync` 下立即 Flush。
 4. 遇到 `Await`：有 `resume` 记录就返回答复；否则写 `await` 条目，`Run` 返回 `Paused{Pending}`。
 5. 遇到 `Effect`：先写 `effect{started}` 并 Flush，再执行；重放时发现只有 started，就暂停为 `OutcomeUnknown`。
@@ -192,7 +194,7 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 | `Interrupt` / `InterruptFor` / `Resume` / `ResumeEach` | `Await(key)` / `Resume(answers)`（只保留按 key 匹配，删除按顺序匹配） |
 | `Journal("call:<id>")` | `Step` |
 | `BeginEffect` / `Reconcile` / `KindOutcomeUnknown` | `Effect` / `Reconcile` / `OutcomeUnknown` |
-| `NewEntrypoint` / `NewTask` / `Previous` | `Run` / `Step` / `durable.Previous[T](c)` |
+| `NewEntrypoint` / `NewTask` / `Previous` | `Run` / `Step`；`Previous` 删除，因为同一 durable 线程完成后只会重放同一结果，不存在 kernel 式“下一次独立调用” |
 | 子图、子 agent 线程 `<thread>/task/<call>` | `Child` |
 | node cache | `StepOption Cache` |
 | `WithMultitask(Enqueue/Reject)` | `RunOption Multitask`（基于写租约） |
