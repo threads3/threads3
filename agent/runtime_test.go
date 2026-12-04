@@ -690,3 +690,31 @@ func TestTurnLimitPausesAndCanAbandonInput(t *testing.T) {
 		t.Fatalf("new input result %+v", res)
 	}
 }
+
+func TestTurnLimitBudgetIsReplayedFromLog(t *testing.T) {
+	ctx := context.Background()
+	store := log.NewMemory()
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	firstModel := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`)}})
+	first, err := agent.New(agent.Config{Model: firstModel, Tools: []tool.Tool{lookup}, Store: store, MaxTurns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := first.Invoke(ctx, "turn-budget", agent.Prompt("loop"))
+	if err != nil || res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("first result %+v err=%v", res, err)
+	}
+	secondModel := fake.New(fake.Config{Steps: []fake.Step{callStep("c2", "lookup", `{}`)}})
+	second, err := agent.New(agent.Config{Model: secondModel, Tools: []tool.Tool{lookup}, Store: store, MaxTurns: 99})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = second.Continue(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 || len(secondModel.Requests()) != 0 {
+		t.Fatalf("higher budget bypassed pause: %+v requests=%d", res, len(secondModel.Requests()))
+	}
+}

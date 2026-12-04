@@ -289,15 +289,21 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 		if err := a.appendInput(c, messages, inputNo == 0); err != nil {
 			return err
 		}
+		maxTurns, err := durable.Step(c, "max-turns", func(context.Context) (int, error) {
+			return a.cfg.MaxTurns, nil
+		})
+		if err != nil {
+			return err
+		}
 		for limit := 0; ; limit++ {
-			err := a.turns(c, thread, &toolSeq)
+			err := a.turns(c, thread, &toolSeq, maxTurns)
 			if err == nil {
 				break
 			}
 			if !errors.Is(err, errMaxTurns) {
 				return err
 			}
-			again, err := durable.Await[bool](c, turnLimitKey(inputNo, limit), TurnLimitPrompt{MaxTurns: a.cfg.MaxTurns})
+			again, err := durable.Await[bool](c, turnLimitKey(inputNo, limit), TurnLimitPrompt{MaxTurns: maxTurns})
 			if err != nil {
 				return err
 			}
@@ -305,7 +311,6 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 				break
 			}
 		}
-		var err error
 		messages, err = durable.Await[[]schema.Message](c, inputKey(inputNo), map[string]string{"kind": "agent_input"})
 		if err != nil {
 			return err
@@ -379,9 +384,9 @@ func (a *Agent) initialSystemEntry() (log.Entry, error) {
 	return log.System.New(patch)
 }
 
-func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int) error {
+func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) error {
 	for turn := 0; ; turn++ {
-		if turn >= a.cfg.MaxTurns {
+		if turn >= maxTurns {
 			return errMaxTurns
 		}
 		resp, err := a.modelStep(c, thread)
