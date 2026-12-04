@@ -15,9 +15,10 @@ type compatTask struct {
 }
 
 type compatTaskResult struct {
-	task compatTask
-	out  legacyTaskOutcome
-	live bool
+	task  compatTask
+	out   legacyTaskOutcome
+	live  bool
+	after []func()
 }
 
 type compatCommitOutcome struct {
@@ -76,14 +77,14 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 			if err != nil {
 				return state, err
 			}
-			results[0] = compatTaskResult{task: pending[0], out: out.outcome, live: out.live}
+			results[0] = compatTaskResult{task: pending[0], out: out.outcome, live: out.live, after: out.after}
 		} else {
 			futures := make([]durable.Future[compatTaskResult], len(pending))
 			for i, t := range pending {
 				task := t
 				futures[i] = durable.Go(c, "task", func(c durable.Ctx) (compatTaskResult, error) {
 					out, err := a.runCompatTask(c, thread, task, state, step, kcfg, emit)
-					return compatTaskResult{task: task, out: out.outcome, live: out.live}, err
+					return compatTaskResult{task: task, out: out.outcome, live: out.live, after: out.after}, err
 				})
 			}
 			for i, f := range futures {
@@ -134,6 +135,14 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 		})
 		if err != nil {
 			return state, err
+		}
+
+		if !preempted {
+			for _, res := range results {
+				for _, fn := range res.after {
+					fn()
+				}
+			}
 		}
 
 		if fn := a.cfg.commitObserver; fn != nil {

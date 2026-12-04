@@ -72,6 +72,7 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 type legacyTaskExecution struct {
 	outcome legacyTaskOutcome
 	live    bool
+	after   []func()
 }
 
 func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, fn kernel.Node, s kernel.State) (legacyTaskExecution, error) {
@@ -80,6 +81,7 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 	journal := map[string]json.RawMessage{}
 	for attempt := 1; ; attempt++ {
 		executed := false
+		var attemptAfter []func()
 		attemptEnv := env
 		attemptEnv.Info.Attempt = attempt
 		attemptEnv.Resumes = append([]json.RawMessage(nil), ordered...)
@@ -117,6 +119,7 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 			var captured []Commit
 			ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
 			res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
+			attemptAfter = append([]func(){}, res.AfterCommit...)
 			if err != nil {
 				return legacyTaskOutcome{}, err
 			}
@@ -133,7 +136,7 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 			return legacyTaskExecution{}, err
 		}
 		if out.Interrupt == nil {
-			return legacyTaskExecution{outcome: out, live: executed}, nil
+			return legacyTaskExecution{outcome: out, live: executed, after: attemptAfter}, nil
 		}
 		mergeRawMap(journal, out.Journal)
 		p := out.Interrupt

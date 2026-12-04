@@ -15,6 +15,7 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/prebuilt"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -598,5 +599,30 @@ func TestOutcomeUnknownAfterResumedApproval(t *testing.T) {
 	res, err = a.Invoke(ctx, "t", agentkit.Continue())
 	if err != nil || len(agentkit.Requests(res)) != 1 || notifyCalls.Load() != 1 {
 		t.Fatalf("recovery: %v requests=%+v calls=%d", err, agentkit.Requests(res), notifyCalls.Load())
+	}
+}
+
+func TestAfterCommitRunsOnceAfterDurableCommit(t *testing.T) {
+	var calls atomic.Int32
+	hook := agentkit.BeforeAgent("after_commit_hook", func(ctx context.Context, c *agentkit.Context) error {
+		kernel.AfterCommit(ctx, func() { calls.Add(1) })
+		return nil
+	})
+	a, err := agentkit.New(fake.Script(text("done")), agentkit.WithMiddleware(hook))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := "after-commit"
+	if _, err := a.Invoke(ctx, thread, agentkit.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("after-commit calls = %d, want 1", calls.Load())
+	}
+	if _, err := a.State(ctx, thread); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("after-commit replay calls = %d, want 1", calls.Load())
 	}
 }
