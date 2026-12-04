@@ -300,12 +300,30 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	} else if !errors.Is(err, log.ErrNotFound) {
 		return nil, err
 	}
-	pre, err := a.compatRun(ctx, thread, kcfg, emit)
+	var recovered []Commit
+	preAgent := a
+	if a.cfg.commitObserver != nil {
+		copyAgent := *a
+		copyAgent.cfg.commitObserver = func(_ context.Context, cm Commit) error {
+			recovered = append(recovered, cm)
+			return nil
+		}
+		preAgent = &copyAgent
+	}
+	pre, err := preAgent.compatRun(ctx, thread, kcfg, emit)
 	if err == nil {
 		// Only after the writer lease has been acquired and released are
 		// earlier commits known durable; a pre-lease read can expose another
-		// writer's unflushed appends.
+		// writer's unflushed appends. Recovery's live commits are held back
+		// so replayed older commits keep projection order.
 		err = deliverCompatReplay(ctx, a.cfg.sessions, session, thread, a.cfg.commitObserver)
+	}
+	if err == nil {
+		for _, cm := range recovered {
+			if err := a.cfg.commitObserver(ctx, cm); err != nil {
+				EmitNote(ctx, Note{Middleware: "agentkit", Hook: "commit_observer", Note: err.Error()})
+			}
+		}
 	}
 	if err != nil {
 		if errors.Is(err, durable.ErrThreadBusy) {
