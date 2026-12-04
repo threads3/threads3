@@ -34,6 +34,16 @@ func (a *Agent) compatRun(ctx context.Context, thread string, kcfg kernel.Config
 	}, durable.WithDurability(durable.Durability(durability)), durable.WithMultitask(multitask), durable.WithMaxConcurrency(a.cfg.parallel))
 }
 
+func durableOpName(key string) string {
+	if i := strings.LastIndexByte(key, '#'); i >= 0 {
+		key = key[:i]
+	}
+	if i := strings.LastIndexByte(key, '/'); i >= 0 {
+		return key[i+1:]
+	}
+	return key
+}
+
 func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
 	h, err := st.Open(ctx, SessionID(thread), log.ReadWrite)
 	if errors.Is(err, log.ErrNotFound) {
@@ -59,16 +69,20 @@ func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
 			if err != nil || sd.Error != nil {
 				continue
 			}
-			var commit compatCommitOutcome
-			if err := json.Unmarshal(sd.Result, &commit); err == nil {
-				for _, id := range commit.Messages {
-					claimed[id] = true
+			switch durableOpName(sd.Key) {
+			case "commit":
+				var commit compatCommitOutcome
+				if err := json.Unmarshal(sd.Result, &commit); err == nil {
+					for _, id := range commit.Messages {
+						claimed[id] = true
+					}
 				}
-			}
-			var input compatInputOutcome
-			if err := json.Unmarshal(sd.Result, &input); err == nil {
-				for _, id := range input.Messages {
-					claimed[id] = true
+			case "input":
+				var input compatInputOutcome
+				if err := json.Unmarshal(sd.Result, &input); err == nil {
+					for _, id := range input.Messages {
+						claimed[id] = true
+					}
 				}
 			}
 		case recHost.Name():
@@ -298,7 +312,7 @@ func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, 
 			continue
 		}
 		var commit compatCommitOutcome
-		if err := json.Unmarshal(sd.Result, &commit); err == nil && len(commit.Tasks) > 0 {
+		if err := json.Unmarshal(sd.Result, &commit); err == nil && durableOpName(sd.Key) == "commit" && len(commit.Tasks) > 0 {
 			if !commit.Preempted {
 				var writes []kernel.Write
 				for _, id := range commit.Tasks {
@@ -318,12 +332,12 @@ func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, 
 			continue
 		}
 		var out legacyTaskOutcome
-		if err := json.Unmarshal(sd.Result, &out); err == nil && out.TaskID != "" {
+		if err := json.Unmarshal(sd.Result, &out); err == nil && durableOpName(sd.Key) == "task-attempt" && out.TaskID != "" {
 			outcomes[out.TaskID] = out
 			continue
 		}
 		var input compatInputOutcome
-		if err := json.Unmarshal(sd.Result, &input); err == nil && len(input.Writes) > 0 {
+		if err := json.Unmarshal(sd.Result, &input); err == nil && durableOpName(sd.Key) == "input" && len(input.Writes) > 0 {
 			if err := apply(fromWire(input.Writes)); err != nil {
 				return kernel.State{}, err
 			}
