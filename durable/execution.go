@@ -145,6 +145,33 @@ func (ex *execution) track(f *futureBase) {
 	ex.mu.Unlock()
 }
 
+func (ex *execution) countSnapshot(scope string) map[string]int {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	out := map[string]int{}
+	prefix := scope + "/"
+	for name, n := range ex.counts {
+		if name == scope || strings.HasPrefix(name, prefix) {
+			out[name] = n
+		}
+	}
+	return out
+}
+
+func (ex *execution) restoreCounts(scope string, snap map[string]int) {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	prefix := scope + "/"
+	for name := range ex.counts {
+		if name == scope || strings.HasPrefix(name, prefix) {
+			delete(ex.counts, name)
+		}
+	}
+	for name, n := range snap {
+		ex.counts[name] = n
+	}
+}
+
 func (ex *execution) nextKey(scope, name string) (string, error) {
 	if name == "" {
 		return "", errors.New("durable: empty operation name")

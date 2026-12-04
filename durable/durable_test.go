@@ -463,6 +463,33 @@ func TestStepRetryTimeoutAndCache(t *testing.T) {
 	}
 }
 
+func TestStepRetryReusesNestedEffect(t *testing.T) {
+	st := log.NewMemory()
+	var attempts, effects atomic.Int32
+	work := func(c durable.Ctx) (bool, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (bool, error) {
+			dc := ctx.(durable.Ctx)
+			if _, err := durable.Effect(dc, "charge", nil, func(context.Context) (bool, error) {
+				effects.Add(1)
+				return true, nil
+			}); err != nil {
+				return false, err
+			}
+			if attempts.Add(1) == 1 {
+				return false, errors.New("transient node failure")
+			}
+			return true, nil
+		}, durable.Retry(durable.RetryPolicy{MaxAttempts: 2, InitialInterval: time.Millisecond}))
+	}
+	res, err := durable.Run(context.Background(), st, "retry-effect", work)
+	if err != nil || res.Status != durable.StatusDone || !res.Out {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if attempts.Load() != 2 || effects.Load() != 1 {
+		t.Fatalf("attempts=%d effects=%d, want 2 and 1", attempts.Load(), effects.Load())
+	}
+}
+
 func TestMultitaskReject(t *testing.T) {
 	st := log.NewMemory()
 	release := make(chan struct{})
