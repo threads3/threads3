@@ -172,11 +172,7 @@ func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, sta
 	}
 	var out legacyTaskExecution
 	var err error
-	if task.node == "tools" {
-		out, err = runLegacyToolTask(c, task.id+"#", env, fn, view)
-	} else {
-		out, err = runLegacyTaskExec(c, "task", task.id+"#", env, fn, view)
-	}
+	out, err = runLegacyTaskExec(c, "task", task.id+"#", env, fn, view)
 	if err == nil && emit != nil && len(out.outcome.Update) > 0 {
 		_ = emit(kernel.Event{Kind: kernel.EventUpdates, Step: step, Node: task.node, TaskID: task.id, Writes: out.outcome.Update})
 	}

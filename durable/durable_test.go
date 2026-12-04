@@ -891,3 +891,40 @@ func TestSystemStepErrorIsNotMemoized(t *testing.T) {
 		t.Fatalf("second res %+v err=%v calls=%d", res, err, calls.Load())
 	}
 }
+
+func TestNestedOperationsInsideStepReplay(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	innerRuns, effectRuns := 0, 0
+	work := func(c durable.Ctx) (string, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (string, error) {
+			dc, ok := ctx.(durable.Ctx)
+			if !ok {
+				return "", errors.New("step context is not durable")
+			}
+			v, err := durable.Step(dc, "inner", func(context.Context) (string, error) {
+				innerRuns++
+				return "inner", nil
+			})
+			if err != nil {
+				return "", err
+			}
+			if _, err := durable.Effect(dc, "effect", nil, func(context.Context) (string, error) {
+				effectRuns++
+				return "effect", nil
+			}); err != nil {
+				return "", err
+			}
+			return v, nil
+		})
+	}
+	for i := 0; i < 2; i++ {
+		res, err := durable.Run(ctx, st, "nested", work)
+		if err != nil || res.Out != "inner" {
+			t.Fatalf("run %d: %q %v", i, res.Out, err)
+		}
+	}
+	if innerRuns != 1 || effectRuns != 1 {
+		t.Fatalf("inner ran %d times, effect ran %d times", innerRuns, effectRuns)
+	}
+}

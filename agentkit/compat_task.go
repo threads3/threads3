@@ -56,6 +56,9 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 		}
 		out, err := durable.StepEntries(c, name+"-attempt", func(ctx context.Context) (legacyTaskOutcome, []log.Entry, error) {
 			executed = true
+			if dc, ok := ctx.(durable.Ctx); ok {
+				ctx = context.WithValue(ctx, durableCompatCtxKey{}, dc)
+			}
 			var captured []Commit
 			ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
 			res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
@@ -80,65 +83,6 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 		}
 		if out.Interrupt == nil {
 			return legacyTaskExecution{outcome: out, live: executed}, nil
-		}
-		p := out.Interrupt
-		part := p.Key
-		if part == "" {
-			part = fmt.Sprint(p.Index)
-		}
-		answer, err := durable.Await[json.RawMessage](c, pausePrefix+part, p.Value)
-		if err != nil {
-			return legacyTaskExecution{}, err
-		}
-		if p.Key != "" {
-			keyed[p.Key] = append(json.RawMessage(nil), answer...)
-		} else {
-			ordered = append(ordered, append(json.RawMessage(nil), answer...))
-		}
-	}
-}
-
-// runLegacyToolTask executes a tool node outside a memoizing step so the
-// innermost tool call may itself declare durable Step/Effect operations. Only
-// the finished control outcome is memoized, after the node completes. Pause
-// attempts are intentionally rerun, matching kernel task semantics; durable
-// operations inside the tool chain prevent finished work from repeating.
-func runLegacyToolTask(c durable.Ctx, pausePrefix string, env kernel.TaskEnv, fn kernel.Node, s kernel.State) (legacyTaskExecution, error) {
-	var ordered []json.RawMessage
-	keyed := map[string]json.RawMessage{}
-	for attempt := 1; ; attempt++ {
-		attemptEnv := env
-		attemptEnv.Info.Attempt = attempt
-		attemptEnv.Resumes = append([]json.RawMessage(nil), ordered...)
-		attemptEnv.Keyed = make(map[string]json.RawMessage, len(keyed))
-		for k, v := range keyed {
-			attemptEnv.Keyed[k] = append(json.RawMessage(nil), v...)
-		}
-		var captured []Commit
-		ctx := context.WithValue(c, durableCompatCtxKey{}, c)
-		ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
-		res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
-		if err != nil {
-			return legacyTaskExecution{}, err
-		}
-		out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt), Commits: captured}
-		if res.Command != nil {
-			out.Update = append([]kernel.Write(nil), res.Command.Update...)
-			out.Goto = append([]string(nil), res.Command.Goto...)
-			out.Send = append([]kernel.Send(nil), res.Command.Send...)
-			out.ToParent = res.Command.ToParent
-		}
-		if out.Interrupt == nil {
-			executed := false
-			ex, err := durable.StepEntries(c, "outcome", func(context.Context) (legacyTaskOutcome, []log.Entry, error) {
-				executed = true
-				entries, _, _, err := messageEntries(out.Update)
-				if err != nil {
-					return legacyTaskOutcome{}, nil, err
-				}
-				return out, entries, nil
-			})
-			return legacyTaskExecution{outcome: ex, live: executed}, err
 		}
 		p := out.Interrupt
 		part := p.Key

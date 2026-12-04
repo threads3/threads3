@@ -3,6 +3,7 @@ package agentkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -44,6 +45,9 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	session := SessionID(thread)
 	pre, err := a.compatRun(ctx, thread, kcfg, emit)
 	if err != nil {
+		if errors.Is(err, durable.ErrThreadBusy) {
+			return nil, fmt.Errorf("%w: %v", kernel.ErrThreadBusy, err)
+		}
 		return nil, err
 	}
 	answers := map[string]any{}

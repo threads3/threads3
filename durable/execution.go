@@ -191,7 +191,17 @@ func (ex *execution) checkCompleteReplay() error {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		if _, ok := ex.encountered[key]; !ok {
+		if _, ok := ex.encountered[key]; ok {
+			continue
+		}
+		covered := false
+		for enc, kind := range ex.encountered {
+			if kind == "step" && strings.HasPrefix(key, enc+"/") {
+				covered = true
+				break
+			}
+		}
+		if !covered {
 			return systemf(fmt.Errorf("%w: recorded %s key %q was not reached", ErrNondeterministic, recorded[key], key))
 		}
 	}
