@@ -135,36 +135,6 @@ func orMap[T any](m map[string]T) map[string]T {
 	return m
 }
 
-func (h *history) cloneShallow() *history {
-	out := newHistory()
-	out.commits = h.commits
-	for k, v := range h.positions {
-		out.positions[k] = v
-	}
-	for k, v := range h.steps {
-		out.steps[k] = v
-	}
-	for k, v := range h.gos {
-		out.gos[k] = v
-	}
-	for k, v := range h.awaits {
-		out.awaits[k] = v
-	}
-	for k, v := range h.resumes {
-		out.resumes[k] = v
-	}
-	for k, v := range h.effects {
-		out.effects[k] = v
-	}
-	for k, v := range h.versions {
-		out.versions[k] = v
-	}
-	for k, v := range h.children {
-		out.children[k] = v
-	}
-	return out
-}
-
 func incrementalSnapshotEntry(commit int64, entries []log.Entry) (log.Entry, error) {
 	st := snapshotState{Commit: commit, Entries: append([]log.Entry(nil), entries...)}
 	raw, err := json.Marshal(st)

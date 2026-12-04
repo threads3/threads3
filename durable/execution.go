@@ -229,12 +229,6 @@ func (ex *execution) versionData(changeID string) (log.VersionData, bool) {
 	return v, ok
 }
 
-func (ex *execution) historyView() *history {
-	ex.mu.Lock()
-	defer ex.mu.Unlock()
-	return ex.hist.cloneShallow()
-}
-
 func (ex *execution) checkCompleteReplay() error {
 	ex.mu.Lock()
 	defer ex.mu.Unlock()
