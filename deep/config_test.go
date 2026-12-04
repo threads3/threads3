@@ -2,6 +2,7 @@ package deep_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,6 +42,29 @@ func TestNewConfigBuildsConfiguredAgent(t *testing.T) {
 	}
 	if len(m.Requests()) == 0 || !strings.Contains(m.Requests()[0].System, "Configured system prompt.") {
 		t.Fatalf("configured system prompt missing")
+	}
+}
+
+func TestConfigEmptyFileToolListKeepsOnlyReadFile(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
+	a, err := deep.NewConfig(deep.Config{Model: m, Files: deep.FilesConfig{Tools: []string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Run(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range m.Requests()[0].Tools {
+		names = append(names, tl.Name)
+	}
+	if !strings.Contains(strings.Join(names, ","), deep.ToolReadFile) {
+		t.Fatalf("read_file missing: %v", names)
+	}
+	for _, blocked := range []string{deep.ToolWriteFile, deep.ToolEditFile, deep.ToolDelete} {
+		if slices.Contains(names, blocked) {
+			t.Fatalf("%s offered despite empty file tool list: %v", blocked, names)
+		}
 	}
 }
 

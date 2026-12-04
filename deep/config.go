@@ -103,7 +103,7 @@ func summarizationConfigured(sc SummarizationConfig) bool {
 }
 
 func filesConfigured(fc FilesConfig) bool {
-	return fc.Backend != nil || len(fc.Tools) != 0 || len(fc.Permissions) != 0 ||
+	return fc.Backend != nil || fc.Tools != nil || len(fc.Permissions) != 0 ||
 		fc.OffloadTokens != 0 || fc.OffloadBinary || fc.BlobRoot != "" || fc.Dialect != ""
 }
 
