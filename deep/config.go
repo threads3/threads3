@@ -79,8 +79,8 @@ type ApprovalConfig struct {
 }
 
 // ContextConfig configures context management. PromptCaching is the
-// cache TTL passed to prebuilt.PromptCaching (empty = "5m", "off" or
-// "none" disables that middleware).
+// cache TTL passed to prebuilt.PromptCaching (empty = "5m", "off"
+// disables caching).
 type ContextConfig struct {
 	Summarization   SummarizationConfig
 	NoSummarization bool

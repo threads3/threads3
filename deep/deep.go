@@ -647,10 +647,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	if len(cfg.memTools) > 0 {
 		tail = append(tail, memoryTools(cfg.memTools))
 	}
-	cacheTTL := cmp.Or(cfg.promptCaching, "5m")
-	if cacheTTL != "off" && cacheTTL != "none" {
-		tail = append(tail, prebuilt.PromptCaching(cacheTTL))
-	}
+	tail = append(tail, prebuilt.PromptCaching(cmp.Or(cfg.promptCaching, "5m")))
 	if len(cfg.memory) > 0 {
 		tail = append(tail, Memory(cfg.fsBackend(), cfg.memory...))
 	}
