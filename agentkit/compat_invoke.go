@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/threads3/threads3/durable"
@@ -240,7 +241,7 @@ func (e recordedTurnError) Is(target error) bool {
 	return target != nil && target.Error() != "" && strings.Contains(e.message, target.Error())
 }
 
-func compatTurnErrorSince(ctx context.Context, st log.Store, session string, from int64) error {
+func compatTurnErrorSince(ctx context.Context, st log.Store, session string, from int64, input int) error {
 	h, err := st.Open(ctx, session, log.ReadOnly)
 	if errors.Is(err, log.ErrNotFound) {
 		return nil
@@ -263,7 +264,7 @@ func compatTurnErrorSince(ctx context.Context, st log.Store, session string, fro
 			continue
 		}
 		var te compatTurnError
-		if err := json.Unmarshal(sd.Result, &te); err == nil {
+		if err := json.Unmarshal(sd.Result, &te); err == nil && (input < 0 || te.Input == input) {
 			turn = &te
 		}
 	}
@@ -339,6 +340,7 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	}
 	answers := map[string]any{}
 	reconciles := map[string]kernel.Reconcile{}
+	inputTurn := -1
 	isValues := !in.IsContinue() && in.ResumedEach() == nil
 	if _, single := in.Resumed(); single {
 		isValues = false
@@ -377,6 +379,9 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 			if key == "" {
 				return nil, schemaStateConflict(thread)
 			}
+		}
+		if n, err := strconv.Atoi(strings.TrimPrefix(key, compatInputPrefix)); err == nil {
+			inputTurn = n
 		}
 		writes := in.Writes()
 		hostSync, err := hostChangesSinceLastInput(ctx, a.cfg.sessions, thread)
@@ -454,7 +459,7 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 			return nil, err
 		}
 	}
-	if err := compatTurnErrorSince(ctx, a.cfg.sessions, session, startLen); err != nil {
+	if err := compatTurnErrorSince(ctx, a.cfg.sessions, session, startLen, inputTurn); err != nil {
 		return nil, err
 	}
 	state, err := a.compatState(ctx, session)
