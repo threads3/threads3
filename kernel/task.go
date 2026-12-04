@@ -40,6 +40,9 @@ type TaskEnv struct {
 	// Record durably stores a journaled sub-step (Journal); nil makes
 	// Journal fail.
 	Record func(key string, value json.RawMessage) error
+	// JournalRun, when set, runs a journaled sub-step through the
+	// scheduler's own durable mechanism before Record-backed replay.
+	JournalRun func(ctx context.Context, key string, fn func() (json.RawMessage, error)) (json.RawMessage, error)
 }
 
 // TaskInterrupt is the pause a task stopped at: Key for InterruptFor,
@@ -76,7 +79,7 @@ func RunTask(ctx context.Context, env TaskEnv, fn Node, s State) (TaskOutcome, e
 		record = func(string, json.RawMessage) error { return errors.New("kernel: this scheduler records no journal") }
 	}
 	tc := &taskCtx{info: env.Info, resumes: env.Resumes, keyed: env.Keyed, reconcile: env.Reconcile,
-		journal: maps.Clone(env.Journal), begin: begin, record: record, emit: env.Emit}
+		journal: maps.Clone(env.Journal), begin: begin, record: record, journalRun: env.JournalRun, emit: env.Emit}
 	rc := &runCtx{context: env.Context, store: env.Store}
 	if parent, ok := ctx.Value(runCtxKey{}).(*runCtx); ok {
 		if rc.context == nil {

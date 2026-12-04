@@ -928,3 +928,30 @@ func TestNestedOperationsInsideStepReplay(t *testing.T) {
 		t.Fatalf("inner ran %d times, effect ran %d times", innerRuns, effectRuns)
 	}
 }
+
+func TestNestedEffectCancelRecoversUnknown(t *testing.T) {
+	st := log.NewMemory()
+	ctx, cancel := context.WithCancel(context.Background())
+	runs := 0
+	work := func(c durable.Ctx) (bool, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (bool, error) {
+			dc := ctx.(durable.Ctx)
+			return durable.Effect(dc, "effect", nil, func(context.Context) (bool, error) {
+				runs++
+				cancel()
+				return false, context.Canceled
+			})
+		})
+	}
+	_, err := durable.Run(ctx, st, "nested-cancel", work)
+	if err == nil {
+		t.Fatal("first run did not fail")
+	}
+	res, err := durable.Run(context.Background(), st, "nested-cancel", work)
+	if err != nil {
+		t.Fatalf("recovery err %v", err)
+	}
+	if res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 || !res.Pending[0].Unknown {
+		t.Fatalf("res %+v", res)
+	}
+}
