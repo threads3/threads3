@@ -105,7 +105,7 @@ func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts .
 		if v, ok := stepCache.Load(cacheKey); ok {
 			cp := v.(cachedOutcome)
 			if cp.Expires.IsZero() || time.Now().Before(cp.Expires) {
-				if err := appendStep(c, key, cp.Result, nil, false); err != nil {
+				if err := appendStep(c, key, cp.Result, nil); err != nil {
 					return zero, err
 				}
 				return decodeOutcome[T](key, cp.Result, nil)
@@ -126,7 +126,7 @@ func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts .
 				return zero, systemf(fmt.Errorf("durable: step %q result: %w", key, merr))
 			}
 		}
-		if aerr := appendStep(c, key, raw, encodeError(err), false); aerr != nil {
+		if aerr := appendStep(c, key, raw, encodeError(err)); aerr != nil {
 			return zero, aerr
 		}
 		if err == nil && cfg.cache {
@@ -189,12 +189,12 @@ func cancelledByParent(c Ctx, err error) bool {
 	return c.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
-func appendStep(c Ctx, key string, raw json.RawMessage, ed *log.ErrorData, forceSync bool) error {
+func appendStep(c Ctx, key string, raw json.RawMessage, ed *log.ErrorData) error {
 	e, err := log.Step.New(log.StepData{Key: key, Result: raw, Error: ed})
 	if err != nil {
 		return systemf(err)
 	}
-	return c.ex.appendRecord(context.WithoutCancel(c), e, forceSync)
+	return c.ex.appendRecord(context.WithoutCancel(c), e, false)
 }
 
 func marshalResult[T any](v T) (json.RawMessage, error) {

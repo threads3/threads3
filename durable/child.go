@@ -54,7 +54,7 @@ func Child[T any](c Ctx, name string, thread string, fn func(Ctx) (T, error)) (T
 	if err != nil {
 		var ue *userError
 		if errors.As(err, &ue) {
-			if aerr := appendStep(c, key, nil, encodeError(ue.err), false); aerr != nil {
+			if aerr := appendStep(c, key, nil, encodeError(ue.err)); aerr != nil {
 				return zero, aerr
 			}
 		}
@@ -69,7 +69,7 @@ func Child[T any](c Ctx, name string, thread string, fn func(Ctx) (T, error)) (T
 	if err != nil {
 		return zero, systemf(fmt.Errorf("durable: child %q result: %w", key, err))
 	}
-	if err := appendStep(c, key, raw, nil, false); err != nil {
+	if err := appendStep(c, key, raw, nil); err != nil {
 		return zero, err
 	}
 	return res.Out, nil
