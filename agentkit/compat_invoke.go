@@ -11,6 +11,7 @@ import (
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -231,6 +232,67 @@ func deliverCompatReplay(ctx context.Context, st log.Store, session, thread stri
 	return nil
 }
 
+func compatTurnErrorSince(ctx context.Context, st log.Store, session string, from int64) error {
+	h, err := st.Open(ctx, session, log.ReadOnly)
+	if errors.Is(err, log.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	es, err := h.Read(ctx, from, 0)
+	if err != nil {
+		return err
+	}
+	var turn *compatTurnError
+	for _, e := range es {
+		if e.Type != log.Step.Name() {
+			continue
+		}
+		sd, err := log.Step.Decode(e)
+		if err != nil || sd.Error != nil || len(sd.Result) == 0 || durableOpName(sd.Key) != "turn-error" {
+			continue
+		}
+		var te compatTurnError
+		if err := json.Unmarshal(sd.Result, &te); err == nil {
+			turn = &te
+		}
+	}
+	if turn == nil {
+		return nil
+	}
+	if turn.Recursion {
+		return kernel.ErrRecursionLimit
+	}
+	if turn.InvalidUpdate {
+		return kernel.ErrInvalidUpdate
+	}
+	if len(turn.Schema) != 0 {
+		var se schema.Error
+		if err := json.Unmarshal(turn.Schema, &se); err == nil {
+			return &se
+		}
+	}
+	return errors.New(turn.Message)
+}
+
+func conversationMessages(ctx context.Context, st log.Store, thread string) ([]schema.Message, error) {
+	h, err := st.Open(ctx, SessionID(thread), log.ReadOnly)
+	if errors.Is(err, log.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	view, err := log.Load(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	return view.Messages, nil
+}
+
 // sessionRunDurable is the durable execution backing Invoke. The workflow is
 // persistent: user input is an external answer to the next input await, while
 // approvals and outcome-unknown verdicts are answers to their own wait keys.
@@ -250,6 +312,12 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 		} else {
 			return nil, err
 		}
+	}
+	startLen := int64(0)
+	if info, err := a.cfg.sessions.Stat(ctx, session); err == nil {
+		startLen = info.Entries
+	} else if !errors.Is(err, log.ErrNotFound) {
+		return nil, err
 	}
 	if err := deliverCompatReplay(ctx, a.cfg.sessions, session, thread, a.cfg.commitObserver); err != nil {
 		return nil, err
@@ -307,8 +375,16 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 		if err != nil {
 			return nil, err
 		}
-		if hostSync {
-			writes = append(append([]kernel.Write(nil), writes...), kernel.Write{Channel: hostSyncChannel, Value: json.RawMessage("true")})
+		if hostSync || key == compatInputPrefix+"0" {
+			msgs, err := conversationMessages(ctx, a.cfg.sessions, thread)
+			if err != nil {
+				return nil, err
+			}
+			raw, err := json.Marshal(msgs)
+			if err != nil {
+				return nil, err
+			}
+			writes = append(append([]kernel.Write(nil), writes...), kernel.Write{Channel: hostSyncChannel, Value: raw})
 		}
 		answers[key] = toWire(writes)
 	} else if !in.IsContinue() {
@@ -369,6 +445,9 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 		if err != nil {
 			return nil, err
 		}
+	}
+	if err := compatTurnErrorSince(ctx, a.cfg.sessions, session, startLen); err != nil {
+		return nil, err
 	}
 	state, err := a.compatState(ctx, session)
 	if err != nil {

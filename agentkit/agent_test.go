@@ -675,3 +675,23 @@ func TestRetryableModelErrorRetriesOnContinue(t *testing.T) {
 		t.Fatalf("model requests = %d, want 2", len(m.Requests()))
 	}
 }
+
+func TestStepLimitEndsOnlyTheCurrentTurn(t *testing.T) {
+	echo := tool.ReadOnly("echo", "echo", func(context.Context, struct{}) (string, error) { return "ok", nil })
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "echo", `{}`}),
+		text("recovered"),
+	}})
+	a, err := agentkit.New(m, agentkit.WithTools(echo), agentkit.WithMaxSteps(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := "step-limit-recovery"
+	if _, err := a.Invoke(ctx, thread, agentkit.Prompt("loop")); !errors.Is(err, kernel.ErrRecursionLimit) {
+		t.Fatalf("first error = %v, want ErrRecursionLimit", err)
+	}
+	res, err := a.Invoke(ctx, thread, agentkit.Prompt("fresh"))
+	if err != nil || res.Text() != "recovered" {
+		t.Fatalf("fresh input: %v %q", err, res.Text())
+	}
+}
