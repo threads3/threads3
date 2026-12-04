@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -69,11 +70,11 @@ func JSONAnswer(text string, schemaBytes json.RawMessage) (json.RawMessage, erro
 			return nil, err
 		}
 	}
-	var v any
-	if err := json.Unmarshal([]byte(t), &v); err != nil {
+	var out bytes.Buffer
+	if err := json.Compact(&out, []byte(t)); err != nil {
 		return nil, err
 	}
-	return json.Marshal(v)
+	return append(json.RawMessage(nil), out.Bytes()...), nil
 }
 
 // Output decodes the latest structured answer recorded on the result's
