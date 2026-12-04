@@ -645,6 +645,7 @@ func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []too
 			blocks = append(blocks, schema.Block{
 				Type:       schema.BlockToolResult,
 				ToolCallID: call.ID,
+				ToolName:   call.Name,
 				IsError:    results[i].IsError,
 				Content:    append([]schema.Block(nil), results[i].Content...),
 			})

@@ -110,7 +110,7 @@ func TestIdempotentToolRunsExactlyOnceAcrossReplay(t *testing.T) {
 	var saw bool
 	for _, m := range req.Messages {
 		for _, b := range m.Content {
-			if b.Type == schema.BlockToolResult && b.ToolCallID == "c1" && len(b.Content) == 1 && b.Content[0].Text == "answer" {
+			if b.Type == schema.BlockToolResult && b.ToolCallID == "c1" && b.ToolName == "lookup" && len(b.Content) == 1 && b.Content[0].Text == "answer" {
 				saw = true
 			}
 		}
