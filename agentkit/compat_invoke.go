@@ -232,6 +232,14 @@ func deliverCompatReplay(ctx context.Context, st log.Store, session, thread stri
 	return nil
 }
 
+type recordedTurnError struct{ message string }
+
+func (e recordedTurnError) Error() string { return e.message }
+
+func (e recordedTurnError) Is(target error) bool {
+	return target != nil && target.Error() != "" && strings.Contains(e.message, target.Error())
+}
+
 func compatTurnErrorSince(ctx context.Context, st log.Store, session string, from int64) error {
 	h, err := st.Open(ctx, session, log.ReadOnly)
 	if errors.Is(err, log.ErrNotFound) {
@@ -274,7 +282,7 @@ func compatTurnErrorSince(ctx context.Context, st log.Store, session string, fro
 			return &se
 		}
 	}
-	return errors.New(turn.Message)
+	return recordedTurnError{message: turn.Message}
 }
 
 func conversationMessages(ctx context.Context, st log.Store, thread string) ([]schema.Message, error) {
