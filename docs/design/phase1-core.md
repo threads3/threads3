@@ -327,12 +327,14 @@ func Open(spec string, cfg Config) (*Agent, error)
 | M1 | `log` 落地（session 改名 + 执行条目类型），`logtest` 契约 | `session` 保留为类型别名 |
 | M2 | `durable` 实现 + `durabletest`（每次 Append 处注入崩溃、确定性检查） | 无 |
 | M3a | `agent` 持久循环 + 中间件 + 状态 / steering / 结构化输出 / 事件流核心 | 新增 API；`agentkit` 暂不变 |
-| M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用 |
+| M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用；节点 hook、channel、jump、嵌套 interrupt、steering、outcome-unknown 对账和流式事件都必须保持语义 parity，不做能力检测降级 |
 | M4 | `deep` Config 化；`With*` 薄包装 | 旧调用方式编译通过 |
 | M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行 |
 | M6 | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
 
 M3 拆分是实施时修正：`agent` 核心循环本身已经改变线程模型（持久执行 + 输入 Await），需要先单独审查；`agentkit` API 面和语义回归很大， façade 迁移放在 M3b，避免一个不可审查的大 PR。
+
+M3b 实施时进一步明确：这里说的“facade”不是只在简单配置下转调、复杂配置回退旧引擎，而是完整兼容层。兼容层可以把旧 kernel 的 `State`/channel/write/interrupt 类型当作过渡期的数据语义继续使用，但调度执行必须改由 durable 的 `Step`/`Await`/`Effect`/`Go` 承载：每次 hook 尝试是 memoized step，interrupt 是 keyed await，副作用仍按 outcome-unknown 对账。这样 M6 删除旧 Pregel/session-loop 引擎时不会丢掉节点 hook、jump、嵌套审批或 steering 语义。
 
 ## 11. 测试策略
 
