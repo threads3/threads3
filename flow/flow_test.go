@@ -2,6 +2,7 @@ package flow_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"slices"
@@ -137,6 +138,37 @@ func TestUnreducedDoubleWriteRejected(t *testing.T) {
 	_, err := r.Invoke(context.Background(), log.NewMemory(), "t", nil)
 	if !errors.Is(err, flow.ErrInvalidUpdate) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFormattedSendPayloadReplaysSameTask(t *testing.T) {
+	type state struct {
+		Value string `json:"value"`
+	}
+	g := flow.NewStateGraph[state]().
+		AddCommandNode("fan", func(context.Context, state) (*flow.Command, error) {
+			return &flow.Command{Send: []flow.Send{{
+				Node:   "work",
+				Update: []flow.Write{{Channel: "value", Value: json.RawMessage(" \n\t\"x\" ")}},
+			}}}, nil
+		}).
+		AddNode("work", func(_ context.Context, s state) (state, error) {
+			if s.Value != "x" {
+				return state{}, errors.New("send overlay did not decode")
+			}
+			return state{}, nil
+		}).
+		AddEdge(flow.START, "fan")
+	r, err := g.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := log.NewMemory()
+	for i := 0; i < 2; i++ {
+		res, err := r.Invoke(context.Background(), st, "send-format", nil)
+		if err != nil || res.Status != durable.StatusDone {
+			t.Fatalf("run %d = %+v %v", i, res, err)
+		}
 	}
 }
 

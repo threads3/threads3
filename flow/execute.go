@@ -235,14 +235,18 @@ func (r *Runnable[S]) runTask(c durable.Ctx, task taskSpec, base map[string]json
 		if cmd == nil {
 			return taskOutcome{Node: task.Node}, nil
 		}
-		out := taskOutcome{Node: task.Node, Update: cmd.Update, Goto: slices.Clone(cmd.Goto), Send: slices.Clone(cmd.Send)}
-		if _, err := normalizeWrites(out.Update); err != nil {
+		out := taskOutcome{Node: task.Node, Goto: slices.Clone(cmd.Goto), Send: slices.Clone(cmd.Send)}
+		update, err := normalizeWrites(cmd.Update)
+		if err != nil {
 			return taskOutcome{}, err
 		}
-		for _, send := range out.Send {
-			if _, err := normalizeWrites(send.Update); err != nil {
+		out.Update = update
+		for i := range out.Send {
+			update, err := normalizeWrites(out.Send[i].Update)
+			if err != nil {
 				return taskOutcome{}, err
 			}
+			out.Send[i].Update = update
 		}
 		return out, nil
 	}, durable.Retry(node.opts.retry))
