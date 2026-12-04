@@ -124,11 +124,11 @@ func (s *jsonlStore) Create(ctx context.Context, h Header) (Handle, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, err
 	}
 	dir := s.sessDir(h.ID)
-	if err := os.Mkdir(dir, 0o755); errors.Is(err, fs.ErrExist) {
+	if err := os.Mkdir(dir, 0o700); errors.Is(err, fs.ErrExist) {
 		return nil, ErrExists
 	} else if err != nil {
 		return nil, err
@@ -138,7 +138,7 @@ func (s *jsonlStore) Create(ctx context.Context, h Header) (Handle, error) {
 		return nil, err
 	}
 	path := genPath(dir, formatVersion)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|os.O_APPEND, 0o600)
 	if err != nil {
 		release()
 		return nil, err

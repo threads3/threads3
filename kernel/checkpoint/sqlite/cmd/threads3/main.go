@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/threads3/threads3/internal/migrate"
@@ -89,7 +90,8 @@ func migrateCheckpoints(args []string) error {
 	if *dbPath == "" || *outDir == "" {
 		return fmt.Errorf("-sqlite and -out are required")
 	}
-	if _, err := os.Stat(*dbPath); err != nil {
+	dbInfo, err := os.Stat(*dbPath)
+	if err != nil {
 		return fmt.Errorf("open checkpoint database: %w", err)
 	}
 	saver, err := sqlite.Open(*dbPath)
@@ -101,7 +103,40 @@ func migrateCheckpoints(args []string) error {
 	if err != nil {
 		return err
 	}
+	for _, thread := range rep.Threads {
+		if thread.Status == "migrated" || thread.Status == "already" {
+			if err := restrictExportedThread(*outDir, thread.Target, dbInfo.Mode().Perm()); err != nil {
+				return err
+			}
+		}
+	}
 	fmt.Print(migrate.DescribeThreads(rep))
+	return nil
+}
+
+func restrictExportedThread(root, target string, sourceMode os.FileMode) error {
+	if sourceMode&0o004 != 0 {
+		return nil
+	}
+	fileMode, dirMode := os.FileMode(0o600), os.FileMode(0o700)
+	if sourceMode&0o040 != 0 {
+		fileMode, dirMode = 0o640, 0o750
+	}
+	dir := filepath.Join(root, target)
+	if err := os.Chmod(dir, dirMode); err != nil {
+		return fmt.Errorf("protect exported thread %s: %w", target, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("protect exported thread %s: %w", target, err)
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() {
+			if err := os.Chmod(filepath.Join(dir, entry.Name()), fileMode); err != nil {
+				return fmt.Errorf("protect exported thread %s: %w", target, err)
+			}
+		}
+	}
 	return nil
 }
 

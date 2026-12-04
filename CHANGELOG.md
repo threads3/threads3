@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 - `durable.Run` deduplicates the same pending await when a pause propagates simultaneously through a worker future and the waiting root workflow.
+- JSONL thread logs are created owner-only by default, format migration preserves the source generation's permission bits, and checkpoint export tightens exported threads when the source SQLite database is private.
 
 ### Changed
 - **Package `session` renamed to `log`.** `session` and `session/sessiontest` remain as type-alias forwarding facades, so existing source keeps compiling; new code should import `github.com/threads3/threads3/log` and `github.com/threads3/threads3/log/logtest`. SQL tables and entry payloads are unchanged. JSONL format v2 frames every append batch as one JSON-array line so a torn write cannot keep a prefix of an atomic batch; v1 files are migrated automatically when opened for writing, while older binaries cannot read v2 files. The execution entry types are available only from `log`.

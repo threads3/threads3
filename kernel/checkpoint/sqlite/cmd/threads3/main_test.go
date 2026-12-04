@@ -30,13 +30,20 @@ func TestMigrateCheckpointsCommand(t *testing.T) {
 	if err := saver.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(db, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	out := filepath.Join(dir, "out")
 	args := []string{"-sqlite", db, "-out", out}
 	if err := migrateCheckpoints(args); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(out, "thread", "session.v2.jsonl")); err != nil {
+	info, err := os.Stat(filepath.Join(out, "thread", "session.v2.jsonl"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("exported mode = %o, want 600", info.Mode().Perm())
 	}
 	if err := migrateCheckpoints(args); err != nil {
 		t.Fatalf("second run: %v", err)
