@@ -4,8 +4,8 @@
 
 ## Invariants
 
-- Workflow code must be deterministic between durable operations. Operation keys are ordinal-based (`scope/name#n`); `Go` allocates its key synchronously at declaration time.
-- `Step` results/errors, `Await` prompts/answers, `Effect` lifecycle, child-thread bindings and version pins are reconstructed only from the current branch. Snapshot state is a serialized index of that history, never Go continuation state.
+- Workflow code must be deterministic between durable operations. Operation keys are ordinal-based (`scope/name#n`), with `n` counting every generated Step/Go/Effect/Child declaration in that scope; operation names never contain `/` or `#`. `Go` allocates its key synchronously and writes a `go` marker at declaration time.
+- `Step` results/errors, `Await` prompts/answers, `Effect` lifecycle, child-thread bindings and version pins are reconstructed only from the current branch. Snapshot state is a serialized index of that history, never Go continuation state. Positions derived from keys are checked before executing an operation, so a renamed operation is rejected before replacement side effects run.
 - Appending a record and folding the in-memory history are serialized. A snapshot belongs to the same append batch as the commit it describes.
 - `Effect` start records always flush before the side effect runs. A started-but-unfinished effect must pause as outcome-unknown; never silently rerun it.
 - `Resume` writes its answers in one all-or-nothing batch. `Reconcile` is likewise one validated entry. Neither decides workflow semantics beyond writing the log record.

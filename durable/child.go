@@ -83,8 +83,11 @@ func runOptions(cfg runConfig) []RunOption {
 }
 
 // Version records the version chosen for a code change. Existing threads
-// keep their recorded version; new threads use max. A recorded version
-// outside [min, max] is nondeterministic.
+// keep their recorded version; executions that were empty when this Run
+// began use max, while pre-existing threads without a record use min
+// (they may predate the change). Put a new version gate before the first
+// suspension point when new threads must reliably select max. A recorded
+// version outside [min, max] is nondeterministic.
 func Version(c Ctx, changeID string, min, max int) int {
 	if !c.valid() {
 		panic(systemf(errOutsideRun))
@@ -103,12 +106,16 @@ func Version(c Ctx, changeID string, min, max int) int {
 		}
 		return rec.Version
 	}
-	e, err := log.VersionChange.New(log.VersionData{ChangeID: changeID, Min: min, Max: max, Version: max})
+	version := max
+	if !c.ex.initialEmpty {
+		version = min
+	}
+	e, err := log.VersionChange.New(log.VersionData{ChangeID: changeID, Min: min, Max: max, Version: version})
 	if err != nil {
 		panic(systemf(err))
 	}
 	if err := c.ex.appendRecord(context.WithoutCancel(c), e, false); err != nil {
 		panic(systemf(err))
 	}
-	return max
+	return version
 }

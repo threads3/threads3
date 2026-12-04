@@ -684,3 +684,127 @@ func TestNestedFutureDoesNotDeadlockAtConcurrencyLimit(t *testing.T) {
 		t.Fatalf("run: %+v %v", res, err)
 	}
 }
+
+func TestRenamedEffectIsRejectedBeforeExecution(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var oldCalls, newCalls atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "charge", nil, func(context.Context) (int, error) {
+			oldCalls.Add(1)
+			return 1, nil
+		})
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	renamed := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "refund", nil, func(context.Context) (int, error) {
+			newCalls.Add(1)
+			return 2, nil
+		})
+	}
+	if _, err := durable.Run(ctx, st, "t", renamed); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("renamed effect error = %v, want ErrNondeterministic", err)
+	}
+	if newCalls.Load() != 0 {
+		t.Fatalf("renamed effect executed %d times before rejection", newCalls.Load())
+	}
+	res, err = durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 1 {
+		t.Fatalf("restored workflow: %+v %v", res, err)
+	}
+}
+
+func TestRenamedGoIsRejectedBeforeStarting(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var newCalls atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		f := durable.Go(c, "worker", func(c durable.Ctx) (int, error) {
+			return durable.Step(c, "work", func(context.Context) (int, error) { return 1, nil })
+		})
+		return f.Wait()
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	renamed := func(c durable.Ctx) (int, error) {
+		f := durable.Go(c, "renamed", func(c durable.Ctx) (int, error) {
+			newCalls.Add(1)
+			return 2, nil
+		})
+		return f.Wait()
+	}
+	if _, err := durable.Run(ctx, st, "t", renamed); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("renamed go error = %v, want ErrNondeterministic", err)
+	}
+	if newCalls.Load() != 0 {
+		t.Fatalf("renamed Go started %d times before rejection", newCalls.Load())
+	}
+}
+
+func TestVersionedInsertionKeepsOldThreadOnOldPath(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var effects atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		return durable.Step(c, "before", func(context.Context) (int, error) { return 1, nil })
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	updated := func(c durable.Ctx) (int, error) {
+		v, err := durable.Step(c, "before", func(context.Context) (int, error) { return 1, nil })
+		if err != nil {
+			return 0, err
+		}
+		if durable.Version(c, "insert-effect", 1, 2) == 2 {
+			e, err := durable.Effect(c, "new-effect", nil, func(context.Context) (int, error) {
+				effects.Add(1)
+				return 2, nil
+			})
+			if err != nil {
+				return 0, err
+			}
+			v += e
+		}
+		return v, nil
+	}
+	res, err = durable.Run(ctx, st, "t", updated)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 1 || effects.Load() != 0 {
+		t.Fatalf("old thread: %+v effects=%d err=%v", res, effects.Load(), err)
+	}
+	res, err = durable.Run(ctx, st, "new", updated)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 3 || effects.Load() != 1 {
+		t.Fatalf("new thread: %+v effects=%d err=%v", res, effects.Load(), err)
+	}
+}
+
+func TestPositionCheckSurvivesSnapshotRecovery(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var calls atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "charge", nil, func(context.Context) (int, error) { return 1, nil })
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn, durable.WithSnapshotEvery(1))
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	renamed := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "refund", nil, func(context.Context) (int, error) {
+			calls.Add(1)
+			return 2, nil
+		})
+	}
+	if _, err := durable.Run(ctx, st, "t", renamed, durable.WithSnapshotEvery(1)); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("renamed effect error = %v, want ErrNondeterministic", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("renamed effect executed after snapshot recovery")
+	}
+}

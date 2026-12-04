@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/threads3/threads3/log"
@@ -34,13 +35,14 @@ func isSystemError(err error) bool {
 }
 
 type execution struct {
-	ctx     context.Context
-	store   log.Store
-	h       log.Handle
-	hist    *history
-	cfg     runConfig
-	flusher *flusher
-	sem     chan struct{}
+	ctx          context.Context
+	store        log.Store
+	h            log.Handle
+	hist         *history
+	cfg          runConfig
+	flusher      *flusher
+	sem          chan struct{}
+	initialEmpty bool
 
 	mu          sync.Mutex
 	counts      map[string]int
@@ -50,7 +52,7 @@ type execution struct {
 
 func newExecution(ctx context.Context, st log.Store, h log.Handle, hist *history, cfg runConfig) *execution {
 	ex := &execution{
-		ctx: ctx, store: st, h: h, hist: hist, cfg: cfg,
+		ctx: ctx, store: st, h: h, hist: hist, cfg: cfg, initialEmpty: hist.commits == 0,
 		counts: map[string]int{}, encountered: map[string]string{},
 	}
 	if cfg.durability == DurabilityAsync {
@@ -132,13 +134,16 @@ func (ex *execution) nextKey(scope, name string) (string, error) {
 	if name == "" {
 		return "", errors.New("durable: empty operation name")
 	}
+	if strings.ContainsAny(name, "/#") {
+		return "", fmt.Errorf("durable: operation name %q contains '/' or '#'", name)
+	}
 	base := name
 	if scope != "" {
 		base = scope + "/" + name
 	}
 	ex.mu.Lock()
-	n := ex.counts[base]
-	ex.counts[base] = n + 1
+	n := ex.counts[scope]
+	ex.counts[scope] = n + 1
 	ex.mu.Unlock()
 	return fmt.Sprintf("%s#%d", base, n+1), nil
 }
@@ -150,6 +155,11 @@ func (ex *execution) encounter(key, kind string) error {
 		return systemf(fmt.Errorf("%w: key %q is both %s and %s", ErrNondeterministic, key, prev, kind))
 	}
 	ex.encountered[key] = kind
+	if pos, ok := keyPosition(key); ok {
+		if rec, exists := ex.hist.positions[pos]; exists && rec.Key != key {
+			return systemf(fmt.Errorf("%w: position %s recorded as %s %q, used as %s %q", ErrNondeterministic, pos, rec.Kind, rec.Key, kind, key))
+		}
+	}
 	if recorded := ex.hist.kind(key); recorded != "" && recorded != kind {
 		return systemf(fmt.Errorf("%w: key %q recorded as %s, used as %s", ErrNondeterministic, key, recorded, kind))
 	}

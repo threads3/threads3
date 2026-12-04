@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync/atomic"
 	"time"
+
+	"github.com/threads3/threads3/log"
 )
 
 // Ctx is the deterministic context of a durable workflow. It implements
@@ -83,6 +85,15 @@ func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T] {
 	if err := c.ex.encounter(key, "go"); err != nil {
 		panic(systemf(err))
 	}
+	if _, ok := c.ex.historyView().gos[key]; !ok {
+		e, err := log.Go.New(log.GoData{Key: key})
+		if err != nil {
+			panic(systemf(err))
+		}
+		if err := c.ex.appendRecord(context.WithoutCancel(c), e, false); err != nil {
+			panic(systemf(err))
+		}
+	}
 	f := Future[T]{base: &futureBase{done: make(chan struct{})}, value: new(T)}
 	c.ex.track(f.base)
 	child := Ctx{ctx: c.ctx, ex: c.ex, scope: key}
@@ -110,21 +121,10 @@ func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T] {
 		*f.value, f.base.err = v, err
 	}
 	if c.ex.sem != nil && c.scope != "" {
-		select {
-		case c.ex.sem <- struct{}{}:
-			go func() {
-				defer func() { <-c.ex.sem }()
-				run()
-			}()
-		case <-c.ctx.Done():
-			f.base.err = systemf(c.ctx.Err())
-			close(f.base.done)
-		default:
-			// A worker that waits for nested work must never deadlock while
-			// holding the last concurrency slot. Go does not promise parallel
-			// execution, so a saturated nested call runs inline.
-			run()
-		}
+		// A worker that waits for nested work must never deadlock while
+		// holding the last concurrency slot. Under a cap nested work is
+		// deterministic and serialized into its declaring worker.
+		run()
 		return f
 	}
 	go func() {

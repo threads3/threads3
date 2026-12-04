@@ -7,7 +7,8 @@
 //
 // The workflow function must be deterministic between durable operations:
 // no wall-clock time, randomness or outside I/O there. Use Now, Rand or
-// Step for those values. Results and answers are JSON encoded; errors come
+// Step for those values. Generated operation names must not contain slash
+// or number sign. Results and answers are JSON encoded; errors come
 // back from a replay as *Error with their original type name and message.
 package durable
 
@@ -138,9 +139,10 @@ func WithMultitask(m Multitask) RunOption {
 	return RunOption{apply: func(c *runConfig) { c.multitask = m }}
 }
 
-// WithMaxConcurrency caps the goroutines started by Go. Nested Go calls
-// may run inline when the cap is saturated, which preserves the cap and
-// avoids self-deadlock. n <= 0 means no explicit limit.
+// WithMaxConcurrency caps the goroutines started by Go. Under a cap,
+// nested Go calls are serialized into their declaring worker so a worker
+// waiting for child work cannot deadlock on its own slot. n <= 0 means no
+// explicit limit.
 func WithMaxConcurrency(n int) RunOption {
 	return RunOption{apply: func(c *runConfig) { c.maxConcurrency = n }}
 }

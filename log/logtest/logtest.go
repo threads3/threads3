@@ -138,6 +138,7 @@ func Run(t *testing.T, fresh func(t *testing.T) log.Store) {
 			{"effect finish without a start", log.Effect.MustNew(log.EffectData{Key: "missing", Phase: log.EffectPhaseFinished, Result: json.RawMessage(`1`)}), log.ErrInvalid},
 			{"reconcile without an effect", log.Reconcile.MustNew(log.ReconcileData{Key: "missing", Verdict: log.ReconcileRerun}), log.ErrInvalid},
 			{"bad effect phase", log.Effect.MustNew(log.EffectData{Key: "e", Phase: "maybe"}), log.ErrInvalid},
+			{"go without a key", log.Go.MustNew(log.GoData{}), log.ErrInvalid},
 			{"version outside its range", log.VersionChange.MustNew(log.VersionData{ChangeID: "c", Min: 1, Max: 2, Version: 3}), log.ErrInvalid},
 			{"snapshot without state", log.Snapshot.MustNew(log.SnapshotData{Commit: 1}), log.ErrInvalid},
 			{"snapshot with a negative commit", log.Snapshot.MustNew(log.SnapshotData{Commit: -1, State: json.RawMessage(`{}`)}), log.ErrInvalid},
@@ -202,6 +203,7 @@ func Run(t *testing.T, fresh func(t *testing.T) log.Store) {
 		)
 
 		appendAll(t, h,
+			log.Go.MustNew(log.GoData{Key: "worker#1"}),
 			log.Step.MustNew(log.StepData{Key: "work#1", Result: json.RawMessage(`{"answer":42}`)}),
 			log.Child.MustNew(log.ChildData{Key: "child#1", Thread: "child-thread"}),
 			log.VersionChange.MustNew(log.VersionData{ChangeID: "new-loop", Min: 1, Max: 2, Version: 2}),
