@@ -477,10 +477,6 @@ func compatPendingReadOnly(ctx context.Context, st log.Store, session string) ([
 	if err != nil {
 		return nil, err
 	}
-	type openAwait struct {
-		key    string
-		prompt json.RawMessage
-	}
 	awaits := map[string]json.RawMessage{}
 	effects := map[string]json.RawMessage{}
 	for _, e := range path {

@@ -645,7 +645,7 @@ func TestApprovalsAreUniqueAcrossTurns(t *testing.T) {
 	if err != nil || !res.Interrupted() {
 		t.Fatalf("first pause: %v %+v", err, res)
 	}
-	if res, err = a.Invoke(ctx, "approval-turns", agentkit.ApproveAll(res)); err != nil {
+	if _, err = a.Invoke(ctx, "approval-turns", agentkit.ApproveAll(res)); err != nil {
 		t.Fatal(err)
 	}
 	res, err = a.Invoke(ctx, "approval-turns", agentkit.Prompt("second"))
