@@ -103,6 +103,7 @@ field ToolCall.ID string
 field ToolCall.Input json.RawMessage
 field ToolCall.Name string
 field ToolCall.Sequence int
+field TurnLimitPrompt.MaxTurns int
 func After(string, func(context.Context) error) Middleware
 func Before(string, func(context.Context) error) Middleware
 func JSONAnswer(string, json.RawMessage) (json.RawMessage, error)
@@ -159,4 +160,5 @@ type ToolCall struct
 type ToolHandler func(durable.Ctx, *ToolCall) (tool.Result, error)
 type ToolProvider interface
 type ToolWrapper interface
+type TurnLimitPrompt struct
 var ErrNoOutput

@@ -651,3 +651,41 @@ func TestTruncatedToolReplyIsNotExecuted(t *testing.T) {
 		t.Fatalf("truncated tool call executed %d times", calls.Load())
 	}
 }
+
+func TestTurnLimitPausesAndCanAbandonInput(t *testing.T) {
+	ctx := context.Background()
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("c1", "lookup", `{}`), textStep("later"),
+	}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, MaxTurns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "turn-limit", agent.Prompt("loop"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("turn limit result %+v", res)
+	}
+	var prompt agent.TurnLimitPrompt
+	if err := json.Unmarshal(res.Pending[0].Prompt, &prompt); err != nil || prompt.MaxTurns != 1 {
+		t.Fatalf("prompt %s err=%v", res.Pending[0].Prompt, err)
+	}
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("after abandon %+v", res)
+	}
+	res, err = a.Invoke(ctx, res.Thread, agent.Prompt("new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("new input result %+v", res)
+	}
+}

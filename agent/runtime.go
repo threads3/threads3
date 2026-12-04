@@ -147,6 +147,13 @@ const (
 	StatusOutcomeUnknown Status = "outcome_unknown"
 )
 
+// TurnLimitPrompt asks whether an input that exhausted MaxTurns may continue
+// with a fresh turn budget. A false answer abandons that input and the thread
+// waits for the next user input.
+type TurnLimitPrompt struct {
+	MaxTurns int `json:"max_turns"`
+}
+
 // Result reports the state after Invoke/Resume/Continue.
 type Result struct {
 	Thread  string
@@ -271,6 +278,10 @@ type threadContextKey struct{}
 
 func inputKey(n int) string { return fmt.Sprintf("%s%d", inputPrefix, n) }
 
+func turnLimitKey(input, n int) string { return fmt.Sprintf("agent/turn-limit/%d/%d", input, n) }
+
+var errMaxTurns = errors.New("agent: max turns exceeded")
+
 func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 	messages := append([]schema.Message(nil), in.Messages...)
 	toolSeq := 0
@@ -278,8 +289,21 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 		if err := a.appendInput(c, messages, inputNo == 0); err != nil {
 			return err
 		}
-		if err := a.turns(c, thread, &toolSeq); err != nil {
-			return err
+		for limit := 0; ; limit++ {
+			err := a.turns(c, thread, &toolSeq)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, errMaxTurns) {
+				return err
+			}
+			again, err := durable.Await[bool](c, turnLimitKey(inputNo, limit), TurnLimitPrompt{MaxTurns: a.cfg.MaxTurns})
+			if err != nil {
+				return err
+			}
+			if !again {
+				break
+			}
 		}
 		var err error
 		messages, err = durable.Await[[]schema.Message](c, inputKey(inputNo), map[string]string{"kind": "agent_input"})
@@ -358,7 +382,7 @@ func (a *Agent) initialSystemEntry() (log.Entry, error) {
 func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int) error {
 	for turn := 0; ; turn++ {
 		if turn >= a.cfg.MaxTurns {
-			return fmt.Errorf("agent: max turns %d exceeded", a.cfg.MaxTurns)
+			return errMaxTurns
 		}
 		resp, err := a.modelStep(c, thread)
 		if err != nil {
