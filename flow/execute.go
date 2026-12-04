@@ -42,8 +42,9 @@ func (r *Runnable[S]) Invoke(ctx context.Context, st log.Store, thread string, i
 	if r.concurrency > 0 {
 		opts = append([]durable.RunOption{durable.WithMaxConcurrency(r.concurrency)}, opts...)
 	}
+	fresh := !threadHasEntries(ctx, st, thread)
 	return durable.Run(ctx, st, thread, func(c durable.Ctx) (S, error) {
-		return r.execute(c, in)
+		return r.execute(c, in, fresh)
 	}, opts...)
 }
 
@@ -106,7 +107,16 @@ func sameWrites(a, b []Write) bool {
 	return aerr == nil && berr == nil && bytes.Equal(aj, bj)
 }
 
-func (r *Runnable[S]) seed(c durable.Ctx, in *Input) (inputOutcome, error) {
+func threadHasEntries(ctx context.Context, st log.Store, thread string) bool {
+	h, err := st.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return false
+	}
+	defer h.Close()
+	return h.Len() != 0
+}
+
+func (r *Runnable[S]) seed(c durable.Ctx, in *Input, validateEmpty bool) (inputOutcome, error) {
 	var writes []Write
 	if in != nil {
 		writes = slices.Clone(in.writes)
@@ -116,7 +126,7 @@ func (r *Runnable[S]) seed(c durable.Ctx, in *Input) (inputOutcome, error) {
 		return inputOutcome{}, err
 	}
 	values := map[string]json.RawMessage{}
-	if len(writes) != 0 {
+	if len(writes) != 0 || validateEmpty {
 		if err := r.applyWrites(values, writes); err != nil {
 			return inputOutcome{}, err
 		}
@@ -129,9 +139,9 @@ func (r *Runnable[S]) seed(c durable.Ctx, in *Input) (inputOutcome, error) {
 	})
 }
 
-func (r *Runnable[S]) execute(c durable.Ctx, in *Input) (S, error) {
+func (r *Runnable[S]) execute(c durable.Ctx, in *Input, validateEmpty bool) (S, error) {
 	var zero S
-	seed, err := r.seed(c, in)
+	seed, err := r.seed(c, in, validateEmpty)
 	if err != nil {
 		return zero, err
 	}

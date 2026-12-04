@@ -68,6 +68,23 @@ func TestStateGraphStructState(t *testing.T) {
 	}
 }
 
+type requiredInputState struct {
+	Value string `json:"value"`
+}
+
+func (s *requiredInputState) UnmarshalJSON(raw []byte) error {
+	type wire requiredInputState
+	var v wire
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	if v.Value == "" {
+		return errors.New("value is required")
+	}
+	*s = requiredInputState(v)
+	return nil
+}
+
 type approvalState struct {
 	Value    string `json:"value"`
 	Approved bool   `json:"approved"`
@@ -148,6 +165,24 @@ func TestInvalidInputDoesNotPoisonThread(t *testing.T) {
 				t.Fatalf("corrected input = %+v %v", res, err)
 			}
 		})
+	}
+}
+
+func TestRejectedEmptyInputAllowsCorrection(t *testing.T) {
+	g := flow.NewStateGraph[requiredInputState]().AddNode("done", func(context.Context, requiredInputState) (requiredInputState, error) {
+		return requiredInputState{}, nil
+	}).AddEdge(flow.START, "done")
+	r, err := g.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := log.NewMemory()
+	if _, err := r.Invoke(context.Background(), st, "t", nil); err == nil {
+		t.Fatal("empty input succeeded")
+	}
+	res, err := r.Invoke(context.Background(), st, "t", flow.Values(flow.Field("value", "fixed")))
+	if err != nil || res.Status != durable.StatusDone || res.Out.Value != "fixed" {
+		t.Fatalf("corrected input = %+v %v", res, err)
 	}
 }
 
