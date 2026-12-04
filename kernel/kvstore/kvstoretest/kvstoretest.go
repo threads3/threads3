@@ -163,7 +163,7 @@ func Run(t *testing.T, open func(t *testing.T, index *kvstore.Index, opts ...kvs
 	t.Run("TTL", func(t *testing.T) {
 		st := open(t, nil, kvstore.WithTTL(kvstore.TTLConfig{Default: time.Hour, RefreshOnRead: true}))
 		ns := []string{"t"}
-		if err := st.Put(ctx, ns, "short", map[string]any{"v": 1}, kvstore.TTL(150*time.Millisecond)); err != nil {
+		if err := st.Put(ctx, ns, "short", map[string]any{"v": 1}, kvstore.TTL(300*time.Millisecond)); err != nil {
 			t.Fatal(err)
 		}
 		if err := st.Put(ctx, ns, "forever", map[string]any{"v": 2}, kvstore.TTL(0)); err != nil {
@@ -180,15 +180,16 @@ func Run(t *testing.T, open func(t *testing.T, index *kvstore.Index, opts ...kvs
 			t.Fatalf("TTL(0) expires: %v", it.ExpiresAt)
 		}
 		// a read refreshes: short survives past its first lifetime
-		time.Sleep(100 * time.Millisecond)
+		// (margins stay wide enough for slow network-backed stores)
+		time.Sleep(200 * time.Millisecond)
 		if _, err := st.Get(ctx, ns, "short"); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 		if got, _ := st.Search(ctx, kvstore.Query{Prefix: ns}); len(got) != 3 {
 			t.Fatalf("refreshed item gone: %v", keys(got))
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(350 * time.Millisecond)
 		if _, err := st.Get(ctx, ns, "short"); !errors.Is(err, kvstore.ErrNotFound) {
 			t.Fatalf("expired item: %v", err)
 		}
