@@ -24,7 +24,7 @@ func init() {
 		return Option(func(c *config) error { c.subMW = append(slices.Clone(c.subMW), ms...); return nil })
 	}
 	hostbridge.WithHostSkills = func(cat func(context.Context) *skills.Catalog, resolve func(string, *agentkit.Runtime) []tool.Tool) any {
-		return Option(func(c *config) error { c.skillCat, c.skillRes = cat, resolve; return nil })
+		return Option(func(c *config) error { c.skillCat, c.skillRes, c.skillGate = cat, resolve, true; return nil })
 	}
 	hostbridge.WithMemoryTools = func(ts []tool.Tool) any {
 		return Option(func(c *config) error { c.memTools = ts; return nil })

@@ -672,7 +672,7 @@ func (c *config) skillsMW() agentkit.Middleware {
 		b = c.fsBackend()
 	}
 	return SkillsWith(SkillsConfig{Backend: b, Dirs: c.skills, Tools: c.skillTools, Resolve: c.skillRes,
-		Catalog: c.skillCat, GateOffered: c.skillGate || c.skillCat != nil})
+		Catalog: c.skillCat, GateOffered: c.skillGate})
 }
 
 // memoryTools offers a host's long-term memory tools.
