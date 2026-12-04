@@ -1,12 +1,12 @@
-package session_test
+package log_test
 
 import (
 	"context"
 	"testing"
 
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/log/logtest"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
-	"github.com/threads3/threads3/session/sessiontest"
 )
 
 // countProj counts message entries and sums their text length.
@@ -14,10 +14,10 @@ type countProj struct {
 	Count, Bytes int
 }
 
-func messages() session.Projection[countProj] {
-	return session.Fold[countProj]{
-		Step: func(v countProj, e session.Entry) (countProj, error) {
-			if e.Type == session.Message.Name() {
+func messages() log.Projection[countProj] {
+	return log.Fold[countProj]{
+		Step: func(v countProj, e log.Entry) (countProj, error) {
+			if e.Type == log.Message.Name() {
 				v.Count++
 				v.Bytes += len(e.Data)
 			}
@@ -28,27 +28,27 @@ func messages() session.Projection[countProj] {
 
 func TestAdvanceIncremental(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
-	h, err := st.Create(ctx, session.Header{ID: "s"})
+	st := log.NewMemory()
+	h, err := st.Create(ctx, log.Header{ID: "s"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := messages()
-	var tr session.Tracked[countProj]
+	var tr log.Tracked[countProj]
 	// grow in stages; incremental must equal from-scratch every time
 	for stage := 0; stage < 4; stage++ {
 		for i := 0; i < 3; i++ {
-			if _, err := h.Append(ctx, sessiontest.Msg(schema.RoleUser, "hello there")); err != nil {
+			if _, err := h.Append(ctx, logtest.Msg(schema.RoleUser, "hello there")); err != nil {
 				t.Fatal(err)
 			}
 		}
-		tr, err = session.AdvanceSession(ctx, h, p, tr)
+		tr, err = log.AdvanceSession(ctx, h, p, tr)
 		if err != nil {
 			t.Fatal(err)
 		}
-		es, _ := session.All(ctx, h)
-		path, _ := session.Path(es, h.Leaf())
-		fresh, err := session.Project(p, path)
+		es, _ := log.All(ctx, h)
+		path, _ := log.Path(es, h.Leaf())
+		fresh, err := log.Project(p, path)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestAdvanceIncremental(t *testing.T) {
 		t.Fatalf("count %d, want 12", tr.View.Count)
 	}
 	// a no-op advance changes nothing
-	again, err := session.AdvanceSession(ctx, h, p, tr)
+	again, err := log.AdvanceSession(ctx, h, p, tr)
 	if err != nil || again != tr {
 		t.Fatalf("no-op advance: %+v vs %+v (%v)", again, tr, err)
 	}
@@ -68,14 +68,14 @@ func TestAdvanceIncremental(t *testing.T) {
 
 func TestAdvanceDivergenceRebuilds(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
-	h, err := st.Create(ctx, session.Header{ID: "s"})
+	st := log.NewMemory()
+	h, err := st.Create(ctx, log.Header{ID: "s"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := messages()
-	long := sessiontest.Msg(schema.RoleUser, "a much longer message body")
-	short := sessiontest.Msg(schema.RoleUser, "hi")
+	long := logtest.Msg(schema.RoleUser, "a much longer message body")
+	short := logtest.Msg(schema.RoleUser, "hi")
 	out1, err := h.Append(ctx, long)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestAdvanceDivergenceRebuilds(t *testing.T) {
 	if _, err := h.Append(ctx, long); err != nil {
 		t.Fatal(err)
 	}
-	tr, err := session.AdvanceSession(ctx, h, p, session.Tracked[countProj]{})
+	tr, err := log.AdvanceSession(ctx, h, p, log.Tracked[countProj]{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestAdvanceDivergenceRebuilds(t *testing.T) {
 	if _, err := h.Append(ctx, short); err != nil {
 		t.Fatal(err)
 	}
-	tr, err = session.AdvanceSession(ctx, h, p, tr)
+	tr, err = log.AdvanceSession(ctx, h, p, tr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,19 +115,19 @@ func TestAdvanceDivergenceRebuilds(t *testing.T) {
 // separate layer.
 func TestAdvanceSeesRawBranch(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
-	h, err := st.Create(ctx, session.Header{ID: "s"})
+	st := log.NewMemory()
+	h, err := st.Create(ctx, log.Header{ID: "s"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := h.Append(ctx, sessiontest.Msg(schema.RoleUser, "x"))
+	out, err := h.Append(ctx, logtest.Msg(schema.RoleUser, "x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Append(ctx, session.ContextEdit.MustNew(session.ContextEditData{Target: out[0].ID, Omit: true})); err != nil {
+	if _, err := h.Append(ctx, log.ContextEdit.MustNew(log.ContextEditData{Target: out[0].ID, Omit: true})); err != nil {
 		t.Fatal(err)
 	}
-	tr, err := session.AdvanceSession(ctx, h, messages(), session.Tracked[countProj]{})
+	tr, err := log.AdvanceSession(ctx, h, messages(), log.Tracked[countProj]{})
 	if err != nil {
 		t.Fatal(err)
 	}

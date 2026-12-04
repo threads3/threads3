@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 )
 
 // WithSessionStore runs the agent's threads on a session log — the only
 // thread runtime: one session per thread (SessionID) holds the
-// conversation as Message entries — the single copy, so session.Load
+// conversation as Message entries — the single copy, so log.Load
 // shows the thread as the model sees it — and the scheduler's steps and
 // task outcomes as agentkit.* entries. The agent's graph, middleware and
 // tools are unchanged: every hook, the model call and each tool call run
@@ -35,7 +35,7 @@ import (
 // projection — there is no host transaction to commit into. Graph()
 // describes the topology only: history and time travel are the
 // session's.
-func WithSessionStore(st session.Store) Option {
+func WithSessionStore(st log.Store) Option {
 	return func(c *config) error {
 		if st == nil {
 			return errors.New("agentkit: WithSessionStore(nil)")
@@ -96,18 +96,18 @@ func (l *threadLocks) lock(ctx context.Context, thread string, reject bool) (fun
 	return func() { <-ch }, nil
 }
 
-func (a *Agent) openSession(ctx context.Context, thread string, reject bool) (session.Handle, error) {
+func (a *Agent) openSession(ctx context.Context, thread string, reject bool) (log.Handle, error) {
 	id := SessionID(thread)
 	wait := 20 * time.Millisecond
 	for {
-		h, err := a.cfg.sessions.Open(ctx, id, session.ReadWrite)
-		if errors.Is(err, session.ErrNotFound) {
-			h, err = a.cfg.sessions.Create(ctx, session.Header{ID: id, Meta: map[string]string{"thread": thread, "agent": a.cfg.name}})
-			if errors.Is(err, session.ErrExists) {
+		h, err := a.cfg.sessions.Open(ctx, id, log.ReadWrite)
+		if errors.Is(err, log.ErrNotFound) {
+			h, err = a.cfg.sessions.Create(ctx, log.Header{ID: id, Meta: map[string]string{"thread": thread, "agent": a.cfg.name}})
+			if errors.Is(err, log.ErrExists) {
 				continue // created meanwhile
 			}
 		}
-		if !errors.Is(err, session.ErrAlreadyOwned) {
+		if !errors.Is(err, log.ErrAlreadyOwned) {
 			return h, err
 		}
 		if reject {
@@ -122,10 +122,10 @@ func (a *Agent) openSession(ctx context.Context, thread string, reject bool) (se
 	}
 }
 
-// srun is one invocation (or one read) of a thread on its session.
+// srun is one invocation (or one read) of a thread on its log.
 type srun struct {
 	a      *Agent
-	h      session.Handle
+	h      log.Handle
 	thread string
 	kcfg   kernel.Config
 	sync   bool
@@ -151,7 +151,7 @@ type srun struct {
 	reconcile map[string]*kernel.Reconcile
 	journal   map[string]map[string]json.RawMessage
 	open      map[string]json.RawMessage // begun effects without an outcome
-	since     map[string]session.Entry   // message entries since the last commit
+	since     map[string]log.Entry       // message entries since the last commit
 	commits   map[string][]Commit        // commits the step's tasks captured (commit observer)
 
 	// staged holds the finished-on-last task's result entries when the
@@ -160,10 +160,10 @@ type srun struct {
 	// Every record() prepends them, so pauses, effect marks and loop
 	// exits never strand them; recovery semantics are unchanged —
 	// the entries hit the log in the same order, just batched later.
-	staged []session.Entry
+	staged []log.Entry
 }
 
-func (a *Agent) newRun(h session.Handle, cfg kernel.Config) *srun {
+func (a *Agent) newRun(h log.Handle, cfg kernel.Config) *srun {
 	d := cfg.Durability
 	if d == "" {
 		d = a.cfg.durable
@@ -176,14 +176,14 @@ func (a *Agent) newRun(h session.Handle, cfg kernel.Config) *srun {
 func (r *srun) reset() {
 	r.results, r.full, r.pauses = map[string]resultRec{}, map[string][]kernel.Write{}, map[string][]pauseRec{}
 	r.ordered, r.keyed, r.reconcile = map[string][]json.RawMessage{}, map[string]map[string]json.RawMessage{}, map[string]*kernel.Reconcile{}
-	r.journal, r.open, r.since = map[string]map[string]json.RawMessage{}, map[string]json.RawMessage{}, map[string]session.Entry{}
+	r.journal, r.open, r.since = map[string]map[string]json.RawMessage{}, map[string]json.RawMessage{}, map[string]log.Entry{}
 	r.commits = map[string][]Commit{}
 }
 
 // load rebuilds the committed state and the pending step from the log;
 // a writer then hides message entries no task outcome claims (a torn
 // append).
-func (r *srun) record(ctx context.Context, always bool, es ...session.Entry) error {
+func (r *srun) record(ctx context.Context, always bool, es ...log.Entry) error {
 	ctx = context.WithoutCancel(ctx)
 	r.mu.Lock()
 	if len(r.staged) > 0 {
@@ -301,10 +301,10 @@ func (a *Agent) sessionEvents(ctx context.Context, cfg kernel.Config, in *kernel
 	}
 }
 
-// sessionState is the thread's snapshot read from its session.
+// sessionState is the thread's snapshot read from its log.
 func (a *Agent) sessionState(ctx context.Context, thread string) (*kernel.Snapshot, error) {
-	h, err := a.cfg.sessions.Open(ctx, SessionID(thread), session.ReadOnly)
-	if errors.Is(err, session.ErrNotFound) {
+	h, err := a.cfg.sessions.Open(ctx, SessionID(thread), log.ReadOnly)
+	if errors.Is(err, log.ErrNotFound) {
 		return nil, kernel.ErrNoThread
 	}
 	if err != nil {

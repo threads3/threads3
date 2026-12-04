@@ -4,18 +4,18 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 )
 
 // hostAppendTypes is the entry vocabulary a host may write outside a
 // run: conversation content and edits — never scheduler records, which
 // would forge execution state.
 var hostAppendTypes = map[string]bool{
-	session.Message.Name():     true,
-	session.Injected.Name():    true,
-	session.Compaction.Name():  true,
-	session.ContextEdit.Name(): true,
-	session.Label.Name():       true,
+	log.Message.Name():     true,
+	log.Injected.Name():    true,
+	log.Compaction.Name():  true,
+	log.ContextEdit.Name(): true,
+	log.Label.Name():       true,
 }
 
 // AppendHost writes host entries into a session-mode thread's log while
@@ -27,9 +27,9 @@ var hostAppendTypes = map[string]bool{
 // IS hidden, the same rule torn worker entries follow.
 //
 // The session is single-writer: AppendHost opens its own handle, so it
-// fails fast (session.ErrAlreadyOwned) if a run of the thread is live in
+// fails fast (log.ErrAlreadyOwned) if a run of the thread is live in
 // any process. Writes are flushed before the handle closes.
-func AppendHost(ctx context.Context, st session.Store, thread string, entries ...session.Entry) error {
+func AppendHost(ctx context.Context, st log.Store, thread string, entries ...log.Entry) error {
 	if len(entries) == 0 {
 		return fmt.Errorf("agentkit: AppendHost with no entries")
 	}
@@ -41,7 +41,7 @@ func AppendHost(ctx context.Context, st session.Store, thread string, entries ..
 			entries[i].ID = entryID()
 		}
 	}
-	h, err := st.Open(ctx, SessionID(thread), session.ReadWrite)
+	h, err := st.Open(ctx, SessionID(thread), log.ReadWrite)
 	if err != nil {
 		return err
 	}
@@ -50,7 +50,7 @@ func AppendHost(ctx context.Context, st session.Store, thread string, entries ..
 	for i, e := range entries {
 		ids[i] = e.ID
 	}
-	batch := append(append([]session.Entry{}, entries...), recHost.MustNew(hostRec{Entries: ids}))
+	batch := append(append([]log.Entry{}, entries...), recHost.MustNew(hostRec{Entries: ids}))
 	if _, err := h.Append(ctx, batch...); err != nil {
 		return err
 	}

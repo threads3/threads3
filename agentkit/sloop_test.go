@@ -13,9 +13,9 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -24,7 +24,7 @@ var errSessionCrash = errors.New("chaos: session append crash")
 // chaosStore fails the failAt-th Append of any handle (nothing of that
 // append is stored, as after a crash before the write).
 type chaosStore struct {
-	session.Store
+	log.Store
 	mu      sync.Mutex
 	failAt  int
 	appends int
@@ -41,18 +41,18 @@ func (c *chaosStore) check() error {
 }
 
 type chaosHandle struct {
-	session.Handle
+	log.Handle
 	st *chaosStore
 }
 
-func (h chaosHandle) Append(ctx context.Context, es ...session.Entry) ([]session.Entry, error) {
+func (h chaosHandle) Append(ctx context.Context, es ...log.Entry) ([]log.Entry, error) {
 	if err := h.st.check(); err != nil {
 		return nil, err
 	}
 	return h.Handle.Append(ctx, es...)
 }
 
-func (c *chaosStore) Create(ctx context.Context, hd session.Header) (session.Handle, error) {
+func (c *chaosStore) Create(ctx context.Context, hd log.Header) (log.Handle, error) {
 	h, err := c.Store.Create(ctx, hd)
 	if err != nil {
 		return nil, err
@@ -60,7 +60,7 @@ func (c *chaosStore) Create(ctx context.Context, hd session.Header) (session.Han
 	return chaosHandle{h, c}, nil
 }
 
-func (c *chaosStore) Open(ctx context.Context, id string, a session.Access) (session.Handle, error) {
+func (c *chaosStore) Open(ctx context.Context, id string, a log.Access) (log.Handle, error) {
 	h, err := c.Store.Open(ctx, id, a)
 	if err != nil {
 		return nil, err
@@ -95,7 +95,7 @@ type sendIn struct {
 	To string `json:"to"`
 }
 
-func chaosAgent(t *testing.T, st session.Store, reads, sends *atomic.Int32) *agentkit.Agent {
+func chaosAgent(t *testing.T, st log.Store, reads, sends *atomic.Int32) *agentkit.Agent {
 	t.Helper()
 	read := tool.ReadOnly("lookup", "lookup value", func(_ context.Context, in lookupIn) (string, error) {
 		reads.Add(1)
@@ -117,7 +117,7 @@ func chaosAgent(t *testing.T, st session.Store, reads, sends *atomic.Int32) *age
 // exactly once (an effect marked but not recorded asks for a verdict).
 func TestSessionLoopChaosRecovery(t *testing.T) {
 	ctx := context.Background()
-	base := &chaosStore{Store: session.NewMemory()}
+	base := &chaosStore{Store: log.NewMemory()}
 	var br, bs atomic.Int32
 	res, err := chaosAgent(t, base, &br, &bs).Invoke(ctx, "t", agentkit.Prompt("go"))
 	if err != nil || res.Text() != "all done" || br.Load() != 2 || bs.Load() != 1 {
@@ -126,7 +126,7 @@ func TestSessionLoopChaosRecovery(t *testing.T) {
 	total := base.appends
 	for k := 1; k <= total; k++ {
 		t.Run(fmt.Sprintf("crash_append_%d", k), func(t *testing.T) {
-			st := &chaosStore{Store: session.NewMemory(), failAt: k}
+			st := &chaosStore{Store: log.NewMemory(), failAt: k}
 			var reads, sends atomic.Int32
 			if _, err := chaosAgent(t, st, &reads, &sends).Invoke(ctx, "t", agentkit.Prompt("go")); !errors.Is(err, errSessionCrash) {
 				t.Fatalf("append %d: want the injected crash, got %v", k, err)
@@ -163,14 +163,14 @@ func TestSessionLoopChaosRecovery(t *testing.T) {
 }
 
 // checkSessionView: the session's view is the thread's conversation.
-func checkSessionView(t *testing.T, st session.Store, thread string, res *agentkit.Result) {
+func checkSessionView(t *testing.T, st log.Store, thread string, res *agentkit.Result) {
 	t.Helper()
-	h, err := st.Open(context.Background(), agentkit.SessionID(thread), session.ReadOnly)
+	h, err := st.Open(context.Background(), agentkit.SessionID(thread), log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	v, err := session.Load(context.Background(), h)
+	v, err := log.Load(context.Background(), h)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestSessionLoopRestartsFromJSONL(t *testing.T) {
 		text("done"),
 	}})
 	build := func() *agentkit.Agent {
-		a, err := agentkit.New(m, agentkit.WithSessionStore(session.NewJSONL(dir)), agentkit.WithTools(weatherTool(&weather), send),
+		a, err := agentkit.New(m, agentkit.WithSessionStore(log.NewJSONL(dir)), agentkit.WithTools(weatherTool(&weather), send),
 			agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send_*": {}})))
 		if err != nil {
 			t.Fatal(err)
@@ -219,7 +219,7 @@ func TestSessionLoopRestartsFromJSONL(t *testing.T) {
 	if err != nil || res.Text() != "done" || weather.Load() != 1 || sends.Load() != 1 {
 		t.Fatalf("resumed: %v %q weather=%d sends=%d", err, res.Text(), weather.Load(), sends.Load())
 	}
-	checkSessionView(t, session.NewJSONL(dir), "thread/with/slashes", res)
+	checkSessionView(t, log.NewJSONL(dir), "thread/with/slashes", res)
 }
 
 // New input while a step is paused drops it: a finished call's recorded
@@ -233,7 +233,7 @@ func TestSessionLoopNewInputDropsPendingWork(t *testing.T) {
 		calls([3]string{"c1", "weather", `{"city":"Oslo"}`}, [3]string{"c2", "send_email", `{"to":"a"}`}),
 		text("never mind then"),
 	}})
-	st := session.NewMemory()
+	st := log.NewMemory()
 	a, _ := agentkit.New(m, agentkit.WithSessionStore(st), agentkit.WithTools(weatherTool(&weather), send),
 		agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send_*": {}})))
 	if res, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err != nil || !res.Interrupted() {
@@ -256,13 +256,13 @@ func TestSessionLoopNewInputDropsPendingWork(t *testing.T) {
 // Message entries no task outcome claims (a torn append) are hidden.
 func TestSessionLoopHidesOrphanMessages(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
+	st := log.NewMemory()
 	a, _ := agentkit.New(fake.Script(fake.Reply("one"), fake.Reply("two")), agentkit.WithSessionStore(st))
 	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("first")); err != nil {
 		t.Fatal(err)
 	}
-	h, _ := st.Open(ctx, "t", session.ReadWrite)
-	h.Append(ctx, session.Message.MustNew(agentkit.AssistantText("half-written")))
+	h, _ := st.Open(ctx, "t", log.ReadWrite)
+	h.Append(ctx, log.Message.MustNew(agentkit.AssistantText("half-written")))
 	h.Close()
 	res, err := a.Invoke(ctx, "t", agentkit.Prompt("second"))
 	if err != nil || res.Text() != "two" {
@@ -288,8 +288,8 @@ func TestSessionLoopMultitaskAcrossAgents(t *testing.T) {
 		return "ok", nil
 	})
 	a, _ := agentkit.New(fake.Script(fake.Call("slow", map[string]any{}), fake.Reply("done")),
-		agentkit.WithSessionStore(session.NewJSONL(dir)), agentkit.WithTools(slow))
-	b, _ := agentkit.New(fake.Script(fake.Reply("other")), agentkit.WithSessionStore(session.NewJSONL(dir)),
+		agentkit.WithSessionStore(log.NewJSONL(dir)), agentkit.WithTools(slow))
+	b, _ := agentkit.New(fake.Script(fake.Reply("other")), agentkit.WithSessionStore(log.NewJSONL(dir)),
 		agentkit.WithMultitask(kernel.MultitaskReject))
 	done := make(chan error)
 	go func() {
@@ -310,7 +310,7 @@ func TestSessionLoopMultitaskAcrossAgents(t *testing.T) {
 }
 
 func TestSessionStoreOptions(t *testing.T) {
-	st := session.NewMemory()
+	st := log.NewMemory()
 	if _, err := agentkit.New(fake.Script(), agentkit.WithSessionStore(st), agentkit.WithSessionLog(agentkit.NewSessionLog(st))); err == nil {
 		t.Fatal("a session log sharing the session store was accepted")
 	}
@@ -325,7 +325,7 @@ func TestSessionLoopDurabilityModes(t *testing.T) {
 	ctx := context.Background()
 	for _, d := range []kernel.Durability{kernel.DurabilitySync, kernel.DurabilityAsync, kernel.DurabilityExit} {
 		t.Run(string(d), func(t *testing.T) {
-			st := session.NewMemory()
+			st := log.NewMemory()
 			a, err := agentkit.New(fake.Script(fake.Call("echo", map[string]any{"q": "x"}), fake.Reply("done")),
 				agentkit.WithSessionStore(st), agentkit.WithDurability(d),
 				agentkit.WithTools(tool.ReadOnly("echo", "echo", func(_ context.Context, in lookupIn) (string, error) { return "val:" + in.Key, nil })))

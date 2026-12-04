@@ -41,9 +41,9 @@ model. Apple M3, 2026-12, `-benchtime 1s -count 2`:
 | µs per turn | 50 turns | 200 turns |
 |---|---|---|
 | kernel checkpoints (storesaver) | ~440–455 | ~364 |
-| session log (WithSessionStore) | ~541–561 | ~450–454 |
+| thread log (WithSessionStore) | ~541–561 | ~450–454 |
 
-The session log costs roughly 1.2x the checkpoint path per turn — the price of
+The thread log costs roughly 1.2x the checkpoint path per turn — the price of
 append-only entries carrying branches, audit and per-entry encryption, written
 through ownership-checked lease transactions. In exchange the log is the
 conversational record itself: retries and steers live on branches instead of

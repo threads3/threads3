@@ -1,6 +1,6 @@
 //go:build darwin || linux
 
-package session
+package log
 
 import (
 	"errors"

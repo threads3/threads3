@@ -18,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/store/kernelsql"
 )
@@ -294,15 +294,15 @@ func OpenConfig(ctx context.Context, cfg *pgxpool.Config) (*Store, error) {
 func (s *Store) VectorSearch() bool { return s.vec }
 
 // SQLDB exposes the pool through database/sql for the session log store
-// (session.NewSQL): pgxpool does not implement database/sql interfaces,
+// (log.NewSQL): pgxpool does not implement database/sql interfaces,
 // so the bridge reuses the pool's connections — no second pool, no extra
 // configuration. The returned handle shares the store's lifetime: do not
 // Close it independently.
-func (s *Store) SQLDB() (*sql.DB, session.SQLDialect) {
+func (s *Store) SQLDB() (*sql.DB, log.SQLDialect) {
 	s.sqldbOnce.Do(func() {
 		s.sqldb = stdlib.OpenDBFromPool(s.pool)
 	})
-	return s.sqldb, session.Postgres
+	return s.sqldb, log.Postgres
 }
 
 // enableVectors adds kernel_store.embedding (pgvector, no fixed

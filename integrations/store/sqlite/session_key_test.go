@@ -5,25 +5,25 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 )
 
 // encrypted session entries: payloads sealed at rest, transparent reads.
 func TestSessionSQLKeySealsEntries(t *testing.T) {
 	db := openSessionDB(t)
 	key := []byte("0123456789abcdef0123456789abcdef")
-	st, err := session.NewSQL(db, session.SQLite, "enc", session.WithSQLKey(key))
+	st, err := log.NewSQL(db, log.SQLite, "enc", log.WithSQLKey(key))
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	h, err := st.Create(ctx, session.Header{ID: "s1"})
+	h, err := st.Create(ctx, log.Header{ID: "s1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	msg := schema.Message{ID: "m1", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "secret text"}}}
-	e := session.Message.MustNew(msg)
+	e := log.Message.MustNew(msg)
 	if _, err := h.Append(ctx, e); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestSessionSQLKeySealsEntries(t *testing.T) {
 	}
 
 	// reads decrypt transparently
-	h2, err := st.Open(ctx, "s1", session.ReadWrite)
+	h2, err := st.Open(ctx, "s1", log.ReadWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +59,9 @@ func TestSessionSQLKeySealsEntries(t *testing.T) {
 	}
 
 	// a wrong key fails to open the entry
-	st2, _ := session.NewSQL(db, session.SQLite, "enc", session.WithSQLKey([]byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
+	st2, _ := log.NewSQL(db, log.SQLite, "enc", log.WithSQLKey([]byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")))
 	// failing at Open (its sync reads the entries) or at Read both count
-	h3, err := st2.Open(ctx, "s1", session.ReadOnly)
+	h3, err := st2.Open(ctx, "s1", log.ReadOnly)
 	if err == nil {
 		defer h3.Close()
 		if _, err := h3.Read(ctx, 0, 0); err == nil {
@@ -70,17 +70,17 @@ func TestSessionSQLKeySealsEntries(t *testing.T) {
 	}
 
 	// a plaintext store still reads entries written without the marker
-	st3, _ := session.NewSQL(db, session.SQLite, "enc")
-	h4, err := st3.Create(ctx, session.Header{ID: "s2"})
+	st3, _ := log.NewSQL(db, log.SQLite, "enc")
+	h4, err := st3.Create(ctx, log.Header{ID: "s2"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h4.Append(ctx, session.Message.MustNew(msg)); err != nil {
+	if _, err := h4.Append(ctx, log.Message.MustNew(msg)); err != nil {
 		t.Fatal(err)
 	}
 	h4.Close()
-	st4, _ := session.NewSQL(db, session.SQLite, "enc", session.WithSQLKey(key))
-	h5, err := st4.Open(ctx, "s2", session.ReadOnly)
+	st4, _ := log.NewSQL(db, log.SQLite, "enc", log.WithSQLKey(key))
+	h5, err := st4.Open(ctx, "s2", log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}

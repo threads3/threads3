@@ -43,7 +43,7 @@ ext       扩展系统（已完成原型），横切各层
 flow      可选：StateGraph 编译成 durable 调用
 ```
 
-依赖方向严格自下而上，由 `internal/layering` 固定：`log` 只依赖 `schema`；`durable` 只依赖 `log`；`agent` 依赖 `durable`、`model`、`tool`；`deep` 依赖 `agent`；`flow` 依赖 `durable`，不依赖 `agent`。
+依赖方向严格自下而上，由 `internal/layering` 固定：`log` 只依赖 `schema` 和 `model`；`durable` 只依赖 `log`；`agent` 依赖 `durable`、`model`、`tool`；`deep` 依赖 `agent`；`flow` 依赖 `durable`，不依赖 `agent`。
 
 ## 4. `log`：追加式事件日志
 
@@ -74,32 +74,46 @@ type Entry struct {
 
 ### 4.2 接口
 
+M1 保持现有 `session` 接口不变，只改包名（`session` 保留为类型别名门面），避免在同一步同时重写所有调用方：
+
 ```go
 type Store interface {
-    Create(ctx context.Context, h Header) (Writer, error)
-    Open(ctx context.Context, id string, mode Access) (Reader, error) // ReadWrite 返回 Writer
+    Create(ctx context.Context, h Header) (Handle, error)
+    Open(ctx context.Context, id string, mode Access) (Handle, error) // ReadWrite 取得写所有权
     Stat(ctx context.Context, id string) (Info, error)
-    List(ctx context.Context, q ListQuery) ([]Info, error)
+    List(ctx context.Context) ([]Info, error)
     Delete(ctx context.Context, id string) error
 }
 
-type Reader interface {
-    Read(from int64) iter.Seq2[Entry, error]
+type Handle interface {
+    Header() Header
+    Access() Access
+    Len() int64
+    Read(ctx context.Context, from int64, n int) ([]Entry, error)
     Leaf() string
-    Path(leaf string) []Entry // 根到 leaf 的分支
-    Close() error
-}
-
-type Writer interface {
-    Reader
+    SetLeaf(id string) error
     Append(ctx context.Context, es ...Entry) ([]Entry, error) // 全有或全无，校验类型与引用
     Flush(ctx context.Context) error                           // 持久化屏障
-    SetLeaf(id string) error                                   // 切分支
     Close() error
 }
 
-func Fork(ctx context.Context, src Reader, at string, dst Store, h Header) (Writer, error)
+func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Handle, error)
 ```
+
+`ListQuery`、迭代器式 Reader 和 Reader/Writer 接口拆分不是 M1 的必要条件；如果后面确实需要，再作为独立 API 演进提出。
+
+执行条目的 payload 在 M1 固定为：
+
+| 类型 | payload | 引用约束 |
+|---|---|---|
+| `step` | `{key, result | error}` | 无（重放时按 key 索引） |
+| `await` | `{key, prompt?}` | key 在本分支唯一 |
+| `resume` | `{key, value}` | key 必须是本分支之前未答复的 `await` |
+| `effect` | `{key, phase: started \| finished, info?, result? \| error?}` | `finished` 必须对应本分支之前未完成、且之后未被 reconcile 的 `started`（rerun 后要重新写 started） |
+| `reconcile` | `{key, verdict: applied \| rerun, result?, note?}` | key 必须是本分支仍未知的 `effect` |
+| `child` | `{key, thread}` | 无；结果仍写入 `step` |
+| `version` | `{change_id, min, max, version}` | `min ≤ version ≤ max`；Go 绑定叫 `VersionChange`，避免和格式版本常量 `Version` 冲突 |
+| `snapshot` | `{commit, state}` | `commit ≥ 0`，`state` 必须是 JSON object；内容归 `durable` 解释 |
 
 关键约束（沿用并强化 session 现有规则）：
 

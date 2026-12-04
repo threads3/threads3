@@ -1,4 +1,4 @@
-package session
+package log
 
 import (
 	"encoding/json"
