@@ -244,9 +244,8 @@ func validateAnswer(key string, answer any) error {
 			return schema.Errorf(schema.CodeInvalidInput, "agent input answer %q: %v", key, err)
 		}
 	case strings.HasPrefix(key, "agent/approval/"), strings.HasPrefix(key, "agent/turn-limit/"):
-		var v bool
-		if err := json.Unmarshal(raw, &v); err != nil {
-			return schema.Errorf(schema.CodeInvalidInput, "agent boolean answer %q: %v", key, err)
+		if _, ok := answer.(bool); !ok {
+			return schema.Errorf(schema.CodeInvalidInput, "agent boolean answer %q has type %T", key, answer)
 		}
 	}
 	return nil

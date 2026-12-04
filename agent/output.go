@@ -1,9 +1,10 @@
 package agent
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
+	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/threads3/threads3/log"
@@ -70,11 +71,47 @@ func JSONAnswer(text string, schemaBytes json.RawMessage) (json.RawMessage, erro
 			return nil, err
 		}
 	}
-	var out bytes.Buffer
-	if err := json.Compact(&out, []byte(t)); err != nil {
+	dec := json.NewDecoder(strings.NewReader(t))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
 		return nil, err
 	}
-	return append(json.RawMessage(nil), out.Bytes()...), nil
+	raw, err := json.Marshal(canonicalJSONNumbers(v))
+	if err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), raw...), nil
+}
+
+func canonicalJSONNumbers(v any) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for key, value := range v {
+			v[key] = canonicalJSONNumbers(value)
+		}
+		return v
+	case []any:
+		for i, value := range v {
+			v[i] = canonicalJSONNumbers(value)
+		}
+		return v
+	case json.Number:
+		text := v.String()
+		if i := strings.IndexAny(text, "eE"); i >= 0 {
+			exp, err := strconv.Atoi(text[i+1:])
+			if err != nil || exp > 64 || exp < -64 {
+				return v
+			}
+		}
+		rat, ok := new(big.Rat).SetString(text)
+		if !ok || !rat.IsInt() {
+			return v
+		}
+		return json.Number(rat.Num().String())
+	default:
+		return v
+	}
 }
 
 // Output decodes the latest structured answer recorded on the result's
