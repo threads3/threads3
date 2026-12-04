@@ -12,15 +12,14 @@ import (
 	"github.com/threads3/threads3/schema"
 )
 
-func messageEntries(ws []kernel.Write) (es []log.Entry, ids []string, others []kernel.Write, err error) {
+func messageEntries(ws []kernel.Write) (es []log.Entry, ids []string, err error) {
 	for _, w := range ws {
 		if w.Channel != Messages.Name() {
-			others = append(others, w)
 			continue
 		}
 		var msgs []schema.Message
 		if err := json.Unmarshal(w.Value, &msgs); err != nil {
-			return nil, nil, nil, fmt.Errorf("agentkit: messages write: %w", err)
+			return nil, nil, fmt.Errorf("agentkit: messages write: %w", err)
 		}
 		for _, m := range msgs {
 			var e log.Entry
@@ -30,17 +29,15 @@ func messageEntries(ws []kernel.Write) (es []log.Entry, ids []string, others []k
 				e, err = log.Message.New(m)
 			}
 			if err != nil {
-				return nil, nil, nil, err
+				return nil, nil, err
 			}
 			e.ID = entryID()
 			es, ids = append(es, e), append(ids, e.ID)
 		}
 	}
-	return es, ids, others, nil
+	return es, ids, nil
 }
 
-// writesOf is a finished task's full writes (its messages read back from
-// their entries for an outcome recorded by an earlier invocation).
 // legacyTaskOutcome is the serializable result of one kernel-style task.
 // Interrupt is a pause request; the other fields mirror kernel.Command.
 type legacyTaskOutcome struct {

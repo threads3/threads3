@@ -44,7 +44,7 @@ func (a *Agent) compatLoop(c durable.Ctx, thread string, kcfg kernel.Config, emi
 			return err
 		}
 		ws, err := durable.StepEntries(c, "input", func(ctx context.Context) (compatInputOutcome, []log.Entry, error) {
-			entries, ids, _, err := messageEntries(fromWire(in))
+			entries, ids, err := messageEntries(fromWire(in))
 			if err != nil {
 				return compatInputOutcome{}, nil, err
 			}
@@ -120,7 +120,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 				if preempted {
 					continue
 				}
-				mes, ids, _, err := messageEntries(res.out.Update)
+				mes, ids, err := messageEntries(res.out.Update)
 				if err != nil {
 					return compatCommitOutcome{}, nil, err
 				}
