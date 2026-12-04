@@ -968,6 +968,9 @@ func TestFromContextSurvivesStepTimeoutWrapper(t *testing.T) {
 			if !ok {
 				return "", errors.New("no durable context")
 			}
+			if _, ok := dc.Deadline(); !ok {
+				return "", errors.New("durable context lost step deadline")
+			}
 			return durable.Step(dc, "inner", func(context.Context) (string, error) { return "ok", nil })
 		}, durable.Timeout(time.Second))
 	})

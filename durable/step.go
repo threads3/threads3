@@ -41,7 +41,11 @@ func FromContext(ctx context.Context) (Ctx, bool) {
 		return c, true
 	}
 	c, ok := ctx.Value(durableContextKey{}).(Ctx)
-	return c, ok
+	if !ok {
+		return Ctx{}, false
+	}
+	c.ctx = ctx
+	return c, true
 }
 
 type stepConfig struct {
