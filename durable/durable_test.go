@@ -868,3 +868,26 @@ func TestNestedAwaitPauseIsReportedOnce(t *testing.T) {
 		t.Fatalf("pending duplicated or wrong: %+v", res)
 	}
 }
+
+func TestSystemStepErrorIsNotMemoized(t *testing.T) {
+	ctx := context.Background()
+	st := log.NewMemory()
+	boom := errors.New("boom")
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (bool, error) {
+		return durable.Step(c, "work", func(context.Context) (bool, error) {
+			if calls.Add(1) == 1 {
+				return false, durable.System(boom)
+			}
+			return true, nil
+		})
+	}
+	_, err := durable.Run(ctx, st, "system-step", fn)
+	if !errors.Is(err, boom) {
+		t.Fatalf("first err %v", err)
+	}
+	res, err := durable.Run(ctx, st, "system-step", fn)
+	if err != nil || res.Status != durable.StatusDone || calls.Load() != 2 {
+		t.Fatalf("second res %+v err=%v calls=%d", res, err, calls.Load())
+	}
+}

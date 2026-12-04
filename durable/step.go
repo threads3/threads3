@@ -140,6 +140,9 @@ func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.E
 	if err != nil && cancelledByParent(c, err) {
 		return zero, systemf(err)
 	}
+	if err != nil && isSystemError(err) {
+		return v, err
+	}
 	if err == nil || !cancelledByParent(c, err) {
 		var raw json.RawMessage
 		if err == nil {

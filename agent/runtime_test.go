@@ -607,8 +607,9 @@ func TestRequestLogRecordsModelExchange(t *testing.T) {
 
 func TestRetryableModelFailureIsNotMemoized(t *testing.T) {
 	ctx := context.Background()
+	store := log.NewMemory()
 	failing := fake.New(fake.Config{Steps: []fake.Step{{Err: schema.Errorf(schema.CodeRateLimited, "slow down")}}})
-	a, err := agent.New(agent.Config{Model: failing})
+	a, err := agent.New(agent.Config{Model: failing, Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,7 +617,7 @@ func TestRetryableModelFailureIsNotMemoized(t *testing.T) {
 	if err == nil || res != nil {
 		t.Fatalf("first invoke result=%+v err=%v", res, err)
 	}
-	recovered, err := agent.New(agent.Config{Model: fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}})})
+	recovered, err := agent.New(agent.Config{Model: fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}}), Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
