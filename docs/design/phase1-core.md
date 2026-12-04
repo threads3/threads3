@@ -293,7 +293,7 @@ type Config struct {
     Memory             MemoryConfig      // AGENTS.md 文件、长期记忆 kv
     Approval           ApprovalConfig    // InterruptOn、Configs
     Context            ContextConfig     // Summarization、PromptCaching
-    Persistence        PersistenceConfig // Store、Durability、Multitask、ModelLog、SessionLog
+    Persistence        PersistenceConfig // Store、Durability、Multitask、ModelLog、SessionLog（见下方说明）
     MCP                []mcp.ServerConfig
     Extensions         *ext.Host
     Profiles           *Profiles
@@ -306,7 +306,7 @@ func NewConfig(cfg Config) (*Agent, error)
 func OpenConfig(spec string, cfg Config) (*Agent, error)
 ```
 
-现有 `With*` option 一一映射到上述字段（M4 的 `Middleware` 暂为 `agentkit.Middleware`，因为 deep 仍运行在 agentkit 门面上；切到新 `agent.Middleware` 属于后续删除门面时的一次性迁移），迁移期保留并继续编译，一个版本后删除。Go 没有函数重载：若直接把 `New`/`Open` 改成 Config 签名，`deep.New(model, opts...)` 和 `deep.Open(spec, opts...)` 会立即失去源码兼容，违背本里程碑的兼容目标；因此迁移期构造函数使用 `NewConfig`/`OpenConfig`（另有 `OpenWithConfig`），破坏性改名留给 M6。
+现有 `With*` option 一一映射到上述字段（M4 的 `Middleware` 暂为 `agentkit.Middleware`，因为 deep 仍运行在 agentkit 门面上；切到新 `agent.Middleware` 属于后续删除门面时的一次性迁移），迁移期保留并继续编译，一个版本后删除。Go 没有函数重载：若直接把 `New`/`Open` 改成 Config 签名，`deep.New(model, opts...)` 和 `deep.Open(spec, opts...)` 会立即失去源码兼容，违背本里程碑的兼容目标；因此迁移期构造函数使用 `NewConfig`/`OpenConfig`（另有 `OpenWithConfig`），破坏性改名留给 M6。原表的 `RequestLog` 在 M4 不伪装成布尔字段：deep 仍通过 agentkit 兼容层运行，现有可迁移能力是两个旁路观测配置 `ModelLog`/`SessionLog`；同线程 `RequestLog` 语义已由新 `agent` 核心提供，等 deep 后续切到该核心时再合并替换。
 
 ## 8. 可选的 `flow`
 
