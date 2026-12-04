@@ -216,12 +216,39 @@ func (a *Agent) Continue(ctx context.Context, thread string) (*Result, error) {
 	return a.Invoke(ctx, thread, Input{})
 }
 
-// Resume writes external answers and continues the thread.
+// Resume writes external answers and continues the thread. Agent-owned
+// boolean and input answers are validated before they become immutable log
+// entries.
 func (a *Agent) Resume(ctx context.Context, thread string, answers map[string]any) (*Result, error) {
+	for key, answer := range answers {
+		if err := validateAnswer(key, answer); err != nil {
+			return nil, err
+		}
+	}
 	if err := durable.Resume(ctx, a.store, thread, answers); err != nil {
 		return nil, err
 	}
 	return a.Continue(ctx, thread)
+}
+
+func validateAnswer(key string, answer any) error {
+	raw, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	switch {
+	case strings.HasPrefix(key, inputPrefix):
+		var v []schema.Message
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return schema.Errorf(schema.CodeInvalidInput, "agent input answer %q: %v", key, err)
+		}
+	case strings.HasPrefix(key, "agent/approval/"), strings.HasPrefix(key, "agent/turn-limit/"):
+		var v bool
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return schema.Errorf(schema.CodeInvalidInput, "agent boolean answer %q: %v", key, err)
+		}
+	}
+	return nil
 }
 
 // Reconcile writes an outcome-unknown verdict and continues the thread.

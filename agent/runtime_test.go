@@ -718,3 +718,30 @@ func TestTurnLimitBudgetIsReplayedFromLog(t *testing.T) {
 		t.Fatalf("higher budget bypassed pause: %+v requests=%d", res, len(secondModel.Requests()))
 	}
 }
+
+func TestInvalidTurnLimitAnswerIsRejectedBeforeLogging(t *testing.T) {
+	ctx := context.Background()
+	store := log.NewMemory()
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Store: store, MaxTurns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "bad-turn-answer", agent.Prompt("loop"))
+	if err != nil || len(res.Pending) != 1 {
+		t.Fatalf("first result %+v err=%v", res, err)
+	}
+	key := res.Pending[0].Key
+	if _, err := a.Resume(ctx, res.Thread, map[string]any{key: "no"}); err == nil {
+		t.Fatal("string turn-limit answer accepted")
+	}
+	res, err = a.Resume(ctx, res.Thread, map[string]any{key: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("correct answer after rejection: %+v", res)
+	}
+}
