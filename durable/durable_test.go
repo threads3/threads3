@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -953,5 +954,42 @@ func TestNestedEffectCancelRecoversUnknown(t *testing.T) {
 	}
 	if res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 || !res.Pending[0].Unknown {
 		t.Fatalf("res %+v", res)
+	}
+}
+
+type testContextKey struct{}
+
+func TestFromContextSurvivesStepTimeoutWrapper(t *testing.T) {
+	st := log.NewMemory()
+	res, err := durable.Run(context.Background(), st, "timeout-context", func(c durable.Ctx) (string, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (string, error) {
+			wrapped := context.WithValue(ctx, testContextKey{}, "user wrapper")
+			dc, ok := durable.FromContext(wrapped)
+			if !ok {
+				return "", errors.New("no durable context")
+			}
+			return durable.Step(dc, "inner", func(context.Context) (string, error) { return "ok", nil })
+		}, durable.Timeout(time.Second))
+	})
+	if err != nil || res.Out != "ok" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	h, err := st.Open(context.Background(), "timeout-context", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	entries, err := log.All(context.Background(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if sd, err := log.Step.Decode(e); err == nil && strings.Contains(sd.Key, "outer#1/inner#1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("inner step is not scoped beneath outer step")
 	}
 }

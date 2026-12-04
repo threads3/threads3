@@ -312,6 +312,12 @@ func OpenConfig(spec string, cfg Config) (*Agent, error)
 
 `flow.StateGraph[S]` 保留现在的类型化状态图写法（`AddNode`、`AddEdge`、`AddConditionalEdges`、`AddSend`、reducer tag），`Compile` 产出一个 durable 函数：每个 superstep 的每个任务是一个 `Step`，fan-out 是 `Go`，`Interrupt` 是 `Await`。`kernel/inspect` 改成基于日志的通用调试器（阶段 2 的 `dev`）。
 
+M5 实施时固定如下：发送边沿用现有 kernel API 命名为 `AddSendEdges`（设计文中的 `AddSend` 是概念名）。`Compile` 返回 `Runnable[S]`，一个 durable 线程对应一次 workflow 实例；规范化 input 写入根步骤 `input#1`，后续继续同一线程传 `nil`。重复传相同 input 是幂等重放，传不同 input 返回 `ErrInputConflict`，不会像 kernel 的 `Values` 那样丢弃待办任务重新开始。节点 partial-state 写法和 `Command{Update, Goto, Send}` 保留；fan-out 的 overlay 只在对应 Send 任务内替换 channel，不写回共享 state。superstep 内所有任务先并发执行，再按任务顺序一次性应用 reducer；未被 reducer 管理的 channel 在同一 superstep 被写两次返回 `ErrInvalidUpdate`。`flow.InterruptAs[T]`/`flow.Resume` 要求显式 key；节点内可用 `flow.DurableContext` 取得 `durable.Ctx` 执行嵌套 `Effect`。节点重试用 `WithRetry`；因为执行层是 durable，最终节点错误会作为该 durable Step 的 outcome 记录，而不是像 kernel checkpoint 那样在下一次普通 continue 中自动重跑。
+
+M5 的 `flow` 只覆盖设计句明确要求的类型化状态图核心：静态/条件/Send 路由、reducer、并发/递归限制、节点 retry、显式 keyed interrupt、崩溃恢复。kernel 的 subgraph、cache policy、defer 节点、静态 interrupt_before/after、checkpoint history/time travel/update-state、事件流不在 M5 范围内；M6 删除 kernel 前如仍有需要，必须另立设计补齐，不能通过重新依赖 kernel 实现。
+
+迁移采用“最新状态播种”而不是逐条复制 kernel checkpoint 历史：迁移器解析 checkpoint delta 链，把最新 channel values 作为已播种的 `input#1` outcome 写入 flow 线程。空 pending 表示源线程已完成，flow 直接返回迁移状态而不重新执行 START；有 pending checkpoint task 时默认跳过该线程，只有显式 `-in-flight` 才把 pending node/overlay 播种进去；带 deferred task、kernel subgraph 线程 ID 或 record-only 静态 interrupt 暂停的线程即使指定 `-in-flight` 也跳过，因为 M5 `flow` 没有 defer/subgraph/static interrupt 语义。因为 kernel 未提交 superstep 的部分已完成 task outcome 不能无损映射到 flow，`-in-flight` 明确接受这些未完成/部分完成节点可能再次执行；非幂等副作用线程应先人工完成或冻结后再迁。迁移是幂等的：目标线程已有完全相同 seed 时报告 already，有不同 seed/执行历史时报错。kernel thread id 不符合 log JSONL 的安全 id 时用 SHA-256 派生稳定 id，并在 header/seed 中记录源 id。M5 的命令行工具覆盖 v1 JSONL 日志和 SQLite checkpoint saver；storesaver/PostgreSQL/MySQL 的 checkpoint 表不是统一单机文件格式，命令行迁移在后续工具里程碑补齐，库内迁移实现仍按 `checkpoint.Saver` 接口分层。
+
 ## 9. 包级映射
 
 | 旧包 | 新位置 | 处理 |

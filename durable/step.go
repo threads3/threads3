@@ -30,6 +30,20 @@ type RetryPolicy struct {
 	RetryOn func(error) bool
 }
 
+// FromContext returns the durable context carried by a Step function's
+// context. It preserves the step's operation scope even when timeout or
+// other standard context wrappers hide the concrete Ctx type.
+func FromContext(ctx context.Context) (Ctx, bool) {
+	if ctx == nil {
+		return Ctx{}, false
+	}
+	if c, ok := ctx.(Ctx); ok {
+		return c, true
+	}
+	c, ok := ctx.Value(durableContextKey{}).(Ctx)
+	return c, ok
+}
+
 type stepConfig struct {
 	retry    RetryPolicy
 	timeout  time.Duration
@@ -187,7 +201,7 @@ func runStepAttempts[T any](c Ctx, key string, fn func(context.Context) (T, []lo
 	}
 	for attempt := 1; ; attempt++ {
 		scoped := Ctx{ctx: c.ctx, ex: c.ex, scope: key}
-		ctx := context.Context(scoped)
+		var ctx context.Context = scoped
 		cancel := context.CancelFunc(nil)
 		if cfg.timeout > 0 {
 			ctx, cancel = context.WithTimeout(ctx, cfg.timeout)

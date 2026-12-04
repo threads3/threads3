@@ -12,6 +12,8 @@ import (
 // Ctx is the deterministic context of a durable workflow. It implements
 // context.Context; durable operation keys are scoped by the Go calls that
 // created the context.
+type durableContextKey struct{}
+
 type Ctx struct {
 	ctx   context.Context
 	ex    *execution
@@ -44,6 +46,9 @@ func (c Ctx) Err() error {
 
 // Value implements context.Context.
 func (c Ctx) Value(key any) any {
+	if _, ok := key.(durableContextKey); ok {
+		return c
+	}
 	if c.ctx == nil {
 		return nil
 	}

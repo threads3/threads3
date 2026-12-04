@@ -65,37 +65,42 @@ func TestCoreLayerBoundaries(t *testing.T) {
 	}{
 		{
 			from:   []string{"schema"},
-			forbid: []string{"model", "tool", "kernel", "agent", "agentkit", "deep", "graph", "store"},
+			forbid: []string{"model", "tool", "kernel", "agent", "agentkit", "deep", "graph", "store", "flow"},
 			why:    "schema is the dependency-free foundation",
 		},
 		{
 			from:   []string{"model"},
-			forbid: []string{"tool", "kernel", "agent", "agentkit", "deep", "graph"},
+			forbid: []string{"tool", "kernel", "agent", "agentkit", "deep", "graph", "flow"},
 			why:    "model must stay below tool and execution layers",
 		},
 		{
 			from:   []string{"log"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "durable", "agent"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "durable", "agent", "flow"},
 			why:    "log is the foundation event log (schema + model only) the execution layers build on",
 		},
 		{
 			from:   []string{"durable"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "agent"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "agent", "flow"},
 			why:    "durable is the replay execution layer directly above log",
 		},
 		{
+			from:   []string{"flow"},
+			forbid: []string{"schema", "model", "tool", "kernel", "agentkit", "deep", "graph", "store", "agent", "ext", "integrations"},
+			why:    "flow compiles typed state graphs directly onto durable/log and stays independent of kernel and agent layers",
+		},
+		{
 			from:   []string{"session"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "flow"},
 			why:    "session is only the compatibility facade of log",
 		},
 		{
 			from:   []string{"agent"},
-			forbid: []string{"kernel", "agentkit", "deep", "graph", "store", "ext", "integrations"},
+			forbid: []string{"kernel", "agentkit", "deep", "graph", "store", "ext", "integrations", "flow"},
 			why:    "agent is the durable conversational loop below deep and composition layers",
 		},
 		{
 			from:   []string{"kernel"},
-			forbid: []string{"agentkit", "deep", "graph"},
+			forbid: []string{"agentkit", "deep", "graph", "flow"},
 			why:    "kernel is layer 1 and must not depend on higher layers",
 		},
 		{
