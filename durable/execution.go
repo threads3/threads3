@@ -242,6 +242,11 @@ func (ex *execution) checkCompleteReplay() error {
 		if _, ok := ex.encountered[key]; ok {
 			continue
 		}
+		if recorded[key] == "await" {
+			if _, answered := ex.hist.resumes[key]; answered {
+				continue
+			}
+		}
 		covered := false
 		for enc, kind := range ex.encountered {
 			if kind == "step" && strings.HasPrefix(key, enc+"/") {

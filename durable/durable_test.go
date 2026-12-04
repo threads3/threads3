@@ -516,6 +516,30 @@ func TestAnsweredAwaitStillChecksPrompt(t *testing.T) {
 	}
 }
 
+func TestAnsweredAwaitInsideMemoizedStepReplays(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	work := func(c durable.Ctx) (int, error) {
+		return durable.Step(c, "approval", func(ctx context.Context) (int, error) {
+			dc := ctx.(durable.Ctx)
+			return durable.Await[int](dc, "approve", nil)
+		})
+	}
+	res, err := durable.Run(ctx, st, "t", work)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": 3}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		res, err = durable.Run(ctx, st, "t", work)
+		if err != nil || res.Status != durable.StatusDone || res.Out != 3 {
+			t.Fatalf("run %d: %+v %v", i, res, err)
+		}
+	}
+}
+
 func TestChildUserErrorIsMemoizedButSystemErrorIsNot(t *testing.T) {
 	ctx := context.Background()
 
