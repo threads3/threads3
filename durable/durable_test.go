@@ -643,3 +643,27 @@ func TestCompletedChildStillChecksThreadBinding(t *testing.T) {
 		t.Fatalf("changed child thread error = %v, want ErrNondeterministic", err)
 	}
 }
+
+func TestNestedUnwaitedFutureCompletesBeforeRun(t *testing.T) {
+	st := log.NewMemory()
+	var done atomic.Bool
+	fn := func(c durable.Ctx) (bool, error) {
+		durable.Go(c, "outer", func(c durable.Ctx) (bool, error) {
+			durable.Go(c, "inner", func(c durable.Ctx) (bool, error) {
+				return durable.Step(c, "work", func(context.Context) (bool, error) {
+					done.Store(true)
+					return true, nil
+				})
+			})
+			return true, nil
+		})
+		return true, nil
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("run: %+v %v", res, err)
+	}
+	if !done.Load() {
+		t.Fatal("nested future was still running when Run returned")
+	}
+}

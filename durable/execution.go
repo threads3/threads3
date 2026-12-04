@@ -98,12 +98,16 @@ func execute[Out any](ctx context.Context, ex *execution, fn func(Ctx) (Out, err
 }
 
 func (ex *execution) waitFutures() ([]pauseSignal, error) {
-	ex.mu.Lock()
-	fs := append([]*futureBase(nil), ex.futures...)
-	ex.mu.Unlock()
 	var pauses []pauseSignal
 	var first error
-	for _, f := range fs {
+	for i := 0; ; i++ {
+		ex.mu.Lock()
+		if i >= len(ex.futures) {
+			ex.mu.Unlock()
+			return pauses, first
+		}
+		f := ex.futures[i]
+		ex.mu.Unlock()
 		<-f.done
 		if f.consumed.Load() {
 			continue
@@ -116,7 +120,6 @@ func (ex *execution) waitFutures() ([]pauseSignal, error) {
 			first = f.err
 		}
 	}
-	return pauses, first
 }
 
 func (ex *execution) track(f *futureBase) {
