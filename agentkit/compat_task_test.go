@@ -2,6 +2,8 @@ package agentkit
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/threads3/threads3/durable"
@@ -9,6 +11,7 @@ import (
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestLegacyTaskKeyedInterruptResumesByKey(t *testing.T) {
@@ -99,5 +102,100 @@ func TestCompatLoopRunsSimpleModelTurn(t *testing.T) {
 	}
 	if len(m.Requests()) != 1 {
 		t.Fatalf("model requests = %d", len(m.Requests()))
+	}
+}
+
+func TestCompatLoopRunsToolTurn(t *testing.T) {
+	runs := 0
+	weather := tool.Typed(tool.Spec{Name: "weather", Effect: tool.EffectReadOnly}, func(_ context.Context, _ tool.Call, in struct {
+		City string `json:"city"`
+	}) (tool.Result, error) {
+		runs++
+		return tool.TextResult("sunny in "+in.City, false), nil
+	})
+	call := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "weather", Input: json.RawMessage(`{"city":"Oslo"}`)}}}
+	done := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: call}, {Message: done}}})
+	a, err := New(m, WithTools(weather))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := log.NewMemory()
+	first := toWire([]kernel.Write{Messages.Set([]schema.Message{UserText("hi")})})
+	res, err := durable.Run(context.Background(), st, "t", func(c durable.Ctx) (struct{}, error) {
+		return struct{}{}, a.compatLoop(c, "t", first, kernel.Thread("t"))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != durable.StatusPaused {
+		t.Fatalf("result: %+v", res)
+	}
+	if runs != 1 {
+		t.Fatalf("runs = %d", runs)
+	}
+	h, err := st.Open(context.Background(), "t", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	es, err := h.Read(context.Background(), 0, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := log.BuildView(es)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Messages) != 4 || TextOf(view.Messages[3]) != "done" {
+		t.Fatalf("messages: %+v", view.Messages)
+	}
+}
+
+func TestCompatLoopHumanInTheLoopRunsToolOnce(t *testing.T) {
+	runs := 0
+	send := tool.Typed(tool.Spec{Name: "send", Effect: tool.EffectExternalWrite}, func(_ context.Context, _ tool.Call, _ struct{}) (tool.Result, error) {
+		runs++
+		return tool.TextResult("sent", false), nil
+	})
+	call := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "send", Input: json.RawMessage(`{}`)}}}
+	done := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: call}, {Message: done}}})
+	a, err := New(m, WithTools(send), WithMiddleware(HumanInTheLoop(map[string]InterruptConfig{"send": {}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := log.NewMemory()
+	first := toWire([]kernel.Write{Messages.Set([]schema.Message{UserText("hi")})})
+	fn := func(c durable.Ctx) (struct{}, error) {
+		return struct{}{}, a.compatLoop(c, "t", first, kernel.Thread("t"))
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "t", fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != durable.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("first result: %+v", res)
+	}
+	key := res.Pending[0].Key
+	if !strings.Contains(key, "#hitl:c1") {
+		t.Fatalf("approval key %q", key)
+	}
+	if runs != 0 {
+		t.Fatalf("tool ran before approval")
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{key: Decision{Type: Approve}}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != durable.StatusPaused || len(res.Pending) != 1 || res.Pending[0].Key != "agentkit/input/1" {
+		t.Fatalf("resumed result: %+v", res)
+	}
+	if runs != 1 {
+		t.Fatalf("runs = %d, want 1", runs)
 	}
 }

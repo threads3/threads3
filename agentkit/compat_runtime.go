@@ -153,5 +153,8 @@ func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, sta
 	if fn == nil {
 		return legacyTaskOutcome{}, fmt.Errorf("agentkit: unknown node %q", task.node)
 	}
+	if task.node == "tools" {
+		return runLegacyToolTask(c, task.id+"#", env, fn, view)
+	}
 	return runLegacyTask(c, "task", task.id+"#", env, fn, view)
 }

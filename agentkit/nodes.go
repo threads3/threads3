@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/model"
@@ -295,13 +296,26 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 		tc.calls++
 		nid := fmt.Sprintf("%s-j%d", u.ID, tc.calls)
 		tc.mu.Unlock()
-		raw, err := kernel.Journal(ctx, "call:"+nid, func() (json.RawMessage, error) {
-			res, err := handler(ctx, &ToolCall{ID: nid, Name: name, Input: input, Tool: a.byName[name], State: s, Runtime: rt})
-			if err != nil {
-				return nil, err
+		var raw json.RawMessage
+		var err error
+		if _, durablePath := durableCompatCtx(ctx); durablePath {
+			// The nested handler's own durable operations already memoize the
+			// underlying tool execution; wrapping them in an outer step would
+			// hide those operations from replay.
+			var res tool.Result
+			res, err = handler(ctx, &ToolCall{ID: nid, Name: name, Input: input, Tool: a.byName[name], State: s, Runtime: rt})
+			if err == nil {
+				raw, err = json.Marshal(res)
 			}
-			return json.Marshal(res)
-		})
+		} else {
+			raw, err = kernel.Journal(ctx, "call:"+nid, func() (json.RawMessage, error) {
+				res, err := handler(ctx, &ToolCall{ID: nid, Name: name, Input: input, Tool: a.byName[name], State: s, Runtime: rt})
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(res)
+			})
+		}
 		if err != nil {
 			return tool.Result{}, err
 		}
@@ -362,6 +376,20 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		Custom: func(name string, v any) {
 			kernel.Emit(ctx, map[string]any{"tool_event": name, "call_id": c.ID, "data": v})
 		}}
+	run := func(ctx context.Context) (tool.Result, error) {
+		if spec.Timeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, spec.Timeout)
+			defer cancel()
+		}
+		return c.Tool.Execute(tool.WithCall(ctx, call), call)
+	}
+	if dc, ok := durableCompatCtx(ctx); ok {
+		if guarded(spec) && !a.cfg.noEffectGuard {
+			return durable.Effect(dc, "execute", ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown}, run)
+		}
+		return durable.Step(dc, "execute", run)
+	}
 	if guarded(spec) && !a.cfg.noEffectGuard {
 		rc, err := kernel.BeginEffect(ctx, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown})
 		if err != nil {
@@ -374,12 +402,7 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 			return tool.TextResult(strings.TrimSpace("This call was interrupted, and an operator confirmed it took effect. "+rc.Note), false), nil
 		}
 	}
-	if spec.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, spec.Timeout)
-		defer cancel()
-	}
-	return c.Tool.Execute(tool.WithCall(ctx, call), call)
+	return run(ctx)
 }
 
 type infraErr struct{ err error }
