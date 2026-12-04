@@ -653,3 +653,25 @@ func TestApprovalsAreUniqueAcrossTurns(t *testing.T) {
 		t.Fatalf("second pause: err=%v interrupts=%+v runs=%d", err, res.Interrupts, runs.Load())
 	}
 }
+
+func TestRetryableModelErrorRetriesOnContinue(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Err: schema.Errorf(schema.CodeProviderUnavailable, "provider down")},
+		text("recovered"),
+	}})
+	a, err := agentkit.New(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := "provider-retry"
+	if _, err := a.Invoke(ctx, thread, agentkit.Prompt("go")); err == nil {
+		t.Fatal("first provider failure missing")
+	}
+	res, err := a.Invoke(ctx, thread, agentkit.Continue())
+	if err != nil || res.Text() != "recovered" {
+		t.Fatalf("continue: %v %q", err, res.Text())
+	}
+	if len(m.Requests()) != 2 {
+		t.Fatalf("model requests = %d, want 2", len(m.Requests()))
+	}
+}

@@ -121,6 +121,9 @@ func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskE
 			res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
 			attemptAfter = append([]func(){}, res.AfterCommit...)
 			if err != nil {
+				if schema.IsRetryable(err) {
+					return legacyTaskOutcome{}, durable.System(err)
+				}
 				return legacyTaskOutcome{}, err
 			}
 			out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt), Commits: captured, TaskID: env.Info.TaskID, Step: env.Info.Step, Journal: cloneRawMap(journal)}
