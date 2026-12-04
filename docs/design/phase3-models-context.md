@@ -1,0 +1,219 @@
+# 阶段 3：模型目录、上下文流水线、回调与 tracing、team / Task
+
+状态：设计稿。依赖阶段 1（`agent`、`log`）和阶段 2（`dev` 的上下文检视器、成本视图使用本阶段的数据）。工期估计 3–4 周。
+
+## 1. 模型层（借鉴 Pi 的 pi-ai）
+
+### 1.1 模型目录
+
+```go
+type Model struct {
+    Provider, ID, Display string
+    Context        int          // 上下文窗口（token）
+    MaxOutput      int
+    Inputs         []Modality   // text, image, pdf, audio, video
+    Features       Features     // Tools, ParallelTools, Thinking, StructuredOutput, PromptCache, Vision
+    Price          Price        // 每百万 token：Input, Output, CacheRead, CacheWrite；按上下文长度分档
+    Deprecated     *time.Time
+    Aliases        []string     // "claude-sonnet-latest" → 具体版本
+}
+
+type Catalog interface {
+    Lookup(spec string) (Model, bool)      // "anthropic:claude-sonnet-4-5"
+    List(filter Filter) []Model
+}
+
+func DefaultCatalog() Catalog              // 内置 JSON，随版本更新
+func LoadCatalog(r io.Reader) (Catalog, error)
+func Merge(cs ...Catalog) Catalog          // 用户覆盖内置
+```
+
+- 内置目录是一个 JSON 文件（`model/catalog/models.json`），CI 每周跑脚本对比各家公开价格页和 models API，有变化自动提 PR。
+- `ext.Registry.Model` 注册的 provider 可以同时注册目录条目（私有部署、微调模型）。
+- 用途：成本计算（`dev` 成本视图、`CostBudget`）、上下文预算（第 2 节）、能力检查（请求带图片但模型不支持时，`UnsupportedContent` 提前降级）。
+
+### 1.2 统一消息与跨厂商切换
+
+- `schema.Message` 已经是统一表示；本阶段补齐**有损转换的规则表**并用契约测试固定：
+
+| 内容 | Anthropic | OpenAI Responses | OpenAI Chat 兼容（DeepSeek、Ollama…） | Gemini |
+|---|---|---|---|---|
+| thinking 块 | 原样（含签名） | reasoning item（加密内容原样回传） | `reasoning_content` 字段或丢弃 | thought parts |
+| 跨厂商 thinking | 丢弃签名，转成带标记的文本或丢弃（可配置） | 同左 | 同左 | 同左 |
+| 并行工具调用 | 支持 | 支持 | 视模型 | 支持 |
+| 工具结果含图片 | 支持 | 支持 | 转成文字描述 + 附件引用 | 支持 |
+
+- **中途换模型**：同一线程前半段用 A、后半段用 B，日志里每条 assistant 消息记录产生它的 provider/model；`BuildView` 按目标模型做转换。`modeltest` 增加"跨厂商续聊"用例。
+
+### 1.3 路由与虚拟模型
+
+```go
+type Router interface {
+    Pick(ctx context.Context, req *agent.ModelRequest) (model.Model, error)
+}
+```
+
+内置策略：按成本优先、按能力（有图片就选 vision 模型）、按上下文长度（超过窗口切长上下文模型）、按失败回退（替代现在的 `ModelFallback`）。虚拟模型 = 名字 + Router，例如 `auto:cheap`。
+
+### 1.4 实时与多模态输出（P2，接口先定）
+
+`model.Realtime`（双向音频流）和 `model.ImageGen` 只定接口与事件类型，实现放到后续版本。
+
+## 2. 上下文工程流水线
+
+### 2.1 问题
+
+现在上下文组装散落在多个中间件里（summarization、truncate_args、clear_tool_results、prompt_caching、compact_tool、filesystem 的结果落盘），顺序靠注册顺序隐式决定，无法回答"这次请求每一段占多少 token、为什么被裁掉"。
+
+### 2.2 设计
+
+把"从日志到模型请求"做成显式的流水线：
+
+```
+日志 ──BuildView──▶ View ──Sections──▶ Budget ──Transforms──▶ CacheLayout ──▶ ModelRequest
+```
+
+```go
+type Section struct {
+    Name     string        // "system.base", "system.skills", "agents_md", "tools", "history", "todo"...
+    Priority int           // 预算不足时低优先级先裁
+    Sticky   bool          // 不随轮次变化（利于缓存）
+    Content  []schema.Block
+    Tokens   int           // 由 tokenizer 估算或 provider 计数接口精确计算
+}
+
+type Transform interface {
+    Name() string
+    Apply(ctx context.Context, p *Plan) error   // 可以改写、裁剪、落盘、摘要
+}
+
+type Plan struct {
+    Model    catalog.Model
+    Sections []Section
+    Budget   Budget          // 窗口、预留输出、各段上限
+    Trace    []Decision      // 每个 Transform 做了什么（进入日志，供 dev 检视器展示）
+}
+```
+
+内置 Transform（按默认顺序）：
+
+| Transform | 作用 | 对应现有实现 |
+|---|---|---|
+| `offload_results` | 大工具结果写入文件后端，消息里只留路径和摘要 | deep filesystem offload |
+| `truncate_args` | 旧的 write/edit 参数截断 | `truncate_args` |
+| `clear_tool_results` | 很早的工具结果替换成占位符 | `clear_tool_results` |
+| `summarize` | 超过阈值（默认窗口 85%）时折叠早期历史，原文归档 | `summarization` |
+| `fit` | 仍超预算时按优先级裁段 | 新增 |
+| `cache_layout` | 把 Sticky 段排在前面，按 provider 规则放缓存断点（Anthropic 最多 4 个 breakpoint；OpenAI/DeepSeek 保持前缀稳定） | `prompt_caching` |
+
+- 压缩策略可替换：扩展通过 `compaction/*` 事件或注册自己的 `summarize` Transform（Pi 允许扩展定制压缩）。
+- 每次请求的 `Plan.Trace` 写成 `context_plan` 日志条目，`dev` 上下文检视器直接展示；也用于回归测试（第 5 节）。
+- 缓存命中率作为指标输出（`usage.cache_read / usage.input`），目标在长线程上 > 70%。
+
+## 3. 统一回调与 tracing
+
+### 3.1 回调
+
+```go
+type Handler interface {
+    OnStart(ctx context.Context, info RunInfo, input any) context.Context
+    OnEnd(ctx context.Context, info RunInfo, output any)
+    OnError(ctx context.Context, info RunInfo, err error)
+    OnStream(ctx context.Context, info RunInfo, chunk any)
+}
+
+type RunInfo struct {
+    Kind      Kind     // agent, model, tool, retriever, step, flow_node
+    Name      string
+    Thread    string
+    Path      []string // 子 agent / 子工作流路径
+    StepKey   string   // durable 步骤键
+    Attrs     map[string]any
+}
+```
+
+- 回调**由日志派生**：durable 写 `step`、agent 写 `message`/`usage` 时同步产生回调，不是第二套埋点。重放时不重复触发（`RunInfo.Replay=true` 的事件默认不送达，可配置）。
+- 与 `ext` 的关系：回调是只读观察；需要拦截用 `ext` 的可拦截事件。
+- 注册方式：`agent.WithCallbacks(h...)`，或扩展用 `ext` 注册（`tracing/*` 扩展）。
+
+### 3.2 tracing 出口
+
+| 出口 | 模块 | 说明 |
+|---|---|---|
+| OpenTelemetry | `x/tracing/otel` | 遵循 OTel GenAI 语义约定（`gen_ai.*` 属性、事件）；span 树：agent → turn → model / tool → 子 agent |
+| Langfuse | `x/tracing/langfuse` | trace/observation/generation 映射，带 usage 和成本 |
+| LangSmith | `x/tracing/langsmith` | run tree 映射 |
+| Phoenix / OpenInference | `x/tracing/openinference` | OpenInference 语义 |
+| 扣子罗盘（cozeloop） | `x/tracing/cozeloop` | 对齐 Eino 生态 |
+
+共同要求：采样、脱敏（prompt/输出可配置不上报）、批量异步发送、发送失败不影响 agent 运行。现有 `integrations/otel` 迁到 `x/tracing/otel` 并补齐 GenAI 语义（同时顺带把 otel 依赖升级到修复 GO-2026-6974 的版本）。
+
+## 4. 多 agent 与 Task
+
+### 4.1 原语
+
+| 原语 | 语义 | 实现 |
+|---|---|---|
+| `AgentTool(a)` | 把一个 agent 当作工具调用；子线程隔离上下文，可恢复、可审批 | `durable.Child` |
+| `Transfer(to, policy)` | 把对话控制权交给另一个 agent（同一线程）；`policy` 决定历史怎么改写：完整、只保留摘要、只保留最近 N 轮、自定义 | 写 `handoff` 条目，循环切换当前 agent |
+
+### 4.2 工作流型 agent（都是 durable 函数）
+
+```go
+team.Sequential(name, agents...)            // 依次执行，前一个的输出作为后一个的输入
+team.Parallel(name, agents..., team.Merge(fn))
+team.Loop(name, body, until func(Result) bool, max int)
+team.Supervisor(supervisor, workers...)     // 主管用 AgentTool 调度 worker
+team.PlanExecute(planner, executor, replanner)
+```
+
+`agentkit/multi` 的 Swarm（= 带粘性的 Transfer）和 Ensemble（= Parallel + Merge）用上述原语重写，作为 cookbook 示例保留。
+
+### 4.3 Task 与产出校验（借鉴 CrewAI）
+
+```go
+type Task[T any] struct {
+    Description    string
+    ExpectedOutput string                    // 进入 prompt，告诉模型产出要求
+    Agent          *agent.Agent
+    Guardrails     []Guardrail[T]            // 校验函数或 LLM 评审
+    MaxRetries     int                       // 不合格时带着错误重试，默认 2
+    Context        []AnyTask                 // 依赖的上游 Task，其输出注入上下文
+}
+
+type Guardrail[T any] func(ctx context.Context, out T) error
+
+func Run[T any](c durable.Ctx, t Task[T], input string) (T, error)
+```
+
+- 输出类型 `T` 走 `agent.Output[T]` 的结构化输出。
+- 内置 Guardrail：JSON Schema、正则、长度、`LLMJudge(criteria)`（用便宜模型评审）。
+- CrewAI 的 role / goal / backstory 只作为 prompt 模板（`team.Persona`）提供，不进核心类型。
+
+## 5. 测试策略
+
+- 模型目录：价格与能力字段的 schema 校验；别名解析；`Merge` 覆盖规则。
+- 跨厂商转换：`modeltest` 增加转换矩阵用例，每对 provider 至少覆盖 thinking、并行工具、图片结果三种情况（用录制的 provider 响应，离线运行）。
+- 上下文流水线：给定日志 + 模型目录，`Plan` 结果做黄金文件测试；预算边界（刚好等于窗口、超 1 token）；缓存断点位置测试。
+- 回调：重放不重复触发；子 agent 路径正确；与日志条目一一对应。
+- tracing：用内存 exporter 断言 span 树结构和 GenAI 属性。
+- team / Task：fake model 脚本覆盖重试、guardrail 失败、Transfer 历史改写、Supervisor 嵌套审批。
+
+## 6. 里程碑
+
+| 周 | 交付 |
+|---|---|
+| 1 | 模型目录 + 价格/能力数据 + 路由；跨厂商转换规则表与契约测试 |
+| 2 | 上下文流水线（Section、Budget、6 个 Transform、context_plan 条目） |
+| 3 | 回调 + OTel GenAI + Langfuse；其余出口 |
+| 4 | team 原语、工作流型 agent、Task/Guardrail；cookbook 更新 |
+
+## 7. 风险与待决问题
+
+| 风险 / 问题 | 应对 |
+|---|---|
+| 价格数据过期 | 每周自动对比脚本 + 用户可覆盖；成本视图标注数据日期 |
+| tokenizer 估算不准 | 支持 provider 计数接口（Anthropic count_tokens、Gemini countTokens），估算只做兜底 |
+| Transform 顺序争议 | 默认顺序固定并文档化；用户可以用 `ext` 替换或插入 |
+| 待决：`Transfer` 是否允许跨线程 | 倾向不允许（跨线程用 AgentTool），保持语义简单 |
+| 待决：tracing 出口是否进主模块 | 倾向全部独立 module，主模块只留回调接口 |

@@ -16,10 +16,10 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/integrations/model/provider"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/tool"
 )
@@ -39,7 +39,7 @@ type Host struct {
 	Models func(name string) (model.Model, error)
 	// Sessions is the session-log store sub-agent threads run on
 	// (deep.WithSessionStore); nil = in memory.
-	Sessions session.Store
+	Sessions log.Store
 	// Tools are offered to the agent and its sub-agents.
 	Tools []tool.Tool
 	// Options are applied to every assembly before the definition's:

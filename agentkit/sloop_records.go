@@ -7,7 +7,7 @@ import (
 	"errors"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 )
 
 // Session-loop records (WithSessionStore). The thread's conversation is
@@ -121,15 +121,15 @@ func needTask(t string) error {
 }
 
 var (
-	recCommit    = session.Register[commitRec]("agentkit.commit", nil)
-	recResult    = session.Register("agentkit.result", func(r resultRec) error { return needTask(r.Task) })
-	recPause     = session.Register("agentkit.pause", func(r pauseRec) error { return needTask(r.Task) })
-	recResume    = session.Register("agentkit.resume", func(r resumeRec) error { return needTask(r.Task) })
-	recJournal   = session.Register("agentkit.journal", func(r journalRec) error { return needTask(r.Task) })
-	recEffect    = session.Register("agentkit.effect", func(r effectRec) error { return needTask(r.Task) })
-	recReconcile = session.Register("agentkit.reconcile", func(r reconcileRec) error { return needTask(r.Task) })
-	recSnap      = session.Register[snapRec]("agentkit.snapshot", nil)
-	recHost      = session.Register("agentkit.host", func(r hostRec) error {
+	recCommit    = log.Register[commitRec]("agentkit.commit", nil)
+	recResult    = log.Register("agentkit.result", func(r resultRec) error { return needTask(r.Task) })
+	recPause     = log.Register("agentkit.pause", func(r pauseRec) error { return needTask(r.Task) })
+	recResume    = log.Register("agentkit.resume", func(r resumeRec) error { return needTask(r.Task) })
+	recJournal   = log.Register("agentkit.journal", func(r journalRec) error { return needTask(r.Task) })
+	recEffect    = log.Register("agentkit.effect", func(r effectRec) error { return needTask(r.Task) })
+	recReconcile = log.Register("agentkit.reconcile", func(r reconcileRec) error { return needTask(r.Task) })
+	recSnap      = log.Register[snapRec]("agentkit.snapshot", nil)
+	recHost      = log.Register("agentkit.host", func(r hostRec) error {
 		if len(r.Entries) == 0 {
 			return errors.New("agentkit: host record claims no entries")
 		}

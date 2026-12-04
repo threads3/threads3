@@ -64,28 +64,28 @@ Because `analyze` and `approve_and_post` are separate checkpointed supersteps, p
 
 ### In-memory default vs durable storage
 
-To keep the core module free of database drivers and CGO dependencies, `kernel`, `agentkit`, and `deep` default to **in-memory** threads. For durable agent threads in production, use the **session log** (the next section) — the checkpoint table below serves `kernel` state graphs and workflows, where checkpoints remain the model:
+To keep the core module free of database drivers and CGO dependencies, `kernel`, `agentkit`, and `deep` default to **in-memory** threads. For durable agent threads in production, use the **thread log** (the next section) — the checkpoint table below serves `kernel` state graphs and workflows, where checkpoints remain the model:
 
 | Deployment | Sub-module | Wire it with | Cross-process thread locking? |
 |---|---|---|---|
-| Agent threads (single process, files) | `session` (in the core module) | `session.NewJSONL(dir)` into `deep.WithSessionStore` / `agentkit.WithSessionStore` | **Yes** — flock + in-process owner map |
-| Agent threads (multi-replica service) | `github.com/threads3/threads3/integrations/store/postgres` or `.../mysql` (or `.../sqlite`) | `db, dialect := st.SQLDB()` + `session.NewSQL(db, dialect, scope)` into `WithSessionStore` | **Yes** — database lease rows |
+| Agent threads (single process, files) | `log` (in the core module) | `log.NewJSONL(dir)` into `deep.WithSessionStore` / `agentkit.WithSessionStore` | **Yes** — flock + in-process owner map |
+| Agent threads (multi-replica service) | `github.com/threads3/threads3/integrations/store/postgres` or `.../mysql` (or `.../sqlite`) | `db, dialect := st.SQLDB()` + `log.NewSQL(db, dialect, scope)` into `WithSessionStore` | **Yes** — database lease rows |
 | Workflows / state graphs | `github.com/threads3/threads3/kernel/checkpoint/sqlite` or the store integrations | `kernel.WithCheckpointer(saver)` / `storesaver.New(st, scope)` | leases via `storesaver` |
 
-### Session logs: append-only thread persistence (`WithSessionStore`)
+### Thread logs: append-only thread persistence (`WithSessionStore`)
 
-Checkpoint savers persist a **snapshot** of the whole thread state per step — the write cost grows linearly with conversation length. `WithSessionStore` runs the thread on an append-only **session log** instead: every model request, tool call, approval, compaction and retry branch is one typed entry, so writes stay constant-size no matter how long the conversation runs. Retries and steered turns live on **branches** of the same log rather than overwriting or duplicating the main line, and recovery is an idempotent replay of entries the projection missed.
+Checkpoint savers persist a **snapshot** of the whole thread state per step — the write cost grows linearly with conversation length. `WithSessionStore` runs the thread on an append-only **thread log** instead: every model request, tool call, approval, compaction and retry branch is one typed entry, so writes stay constant-size no matter how long the conversation runs. Retries and steered turns live on **branches** of the same log rather than overwriting or duplicating the main line, and recovery is an idempotent replay of entries the projection missed.
 
 ```go
 import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/store/postgres"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 )
 
 st, _ := postgres.Open(ctx, dsn)          // or integrations/store/sqlite, .../mysql
 sqldb, dialect := st.SQLDB()              // bridges the store's own pool — no second pool
-sessions, _ := session.NewSQL(sqldb, dialect, "tenant-a")
+sessions, _ := log.NewSQL(sqldb, dialect, "tenant-a")
 a, err := deep.Open("openai:gpt-5",
 	deep.WithSessionStore(sessions),
 	deep.WithMultitask(kernel.MultitaskEnqueue), // session SQL stores lease threads exactly like storesaver
@@ -94,16 +94,16 @@ a, err := deep.Open("openai:gpt-5",
 
 - **One log per thread**, including deep sub-agents (sync child threads write their own sessions automatically — kept after the run as the audit record of *how* the sub-agent reached its answer).
 - **Multi-replica safe**: the SQL store acquires the same database-clock leases as `storesaver`, so `MultitaskEnqueue`/`Reject` semantics carry over unchanged.
-- **Encryption at rest**: `session.WithSQLKey(key)` seals entry payloads with AES-256-GCM (`"enc1:…"`) while ids, sequence numbers and branch structure stay readable for operations. Unencrypted entries written before a key was introduced stay readable; a wrong key fails fast on open.
-- Kernel checkpoints remain the persistence format for `kernel` state graphs (`graph` workflows), where state is small key-value data snapshots fit naturally — session logs are the architecture for conversational agent threads.
+- **Encryption at rest**: `log.WithSQLKey(key)` seals entry payloads with AES-256-GCM (`"enc1:…"`) while ids, sequence numbers and branch structure stay readable for operations. Unencrypted entries written before a key was introduced stay readable; a wrong key fails fast on open.
+- Kernel checkpoints remain the persistence format for `kernel` state graphs (`graph` workflows), where state is small key-value data snapshots fit naturally — thread logs are the architecture for conversational agent threads.
 
 ### Controlling concurrent requests on the same thread (`WithMultitask`)
 
-When multiple HTTP workers share a PostgreSQL or MySQL session store, the session's write lease serializes a thread across replicas so two never corrupt the same conversation:
+When multiple HTTP workers share a PostgreSQL or MySQL thread-log store, the session's write lease serializes a thread across replicas so two never corrupt the same conversation:
 
 ```go
 db, dialect := pgStore.SQLDB()
-sessions, err := session.NewSQL(db, dialect, "tenant-a")
+sessions, err := log.NewSQL(db, dialect, "tenant-a")
 a, err := deep.Open("openai:gpt-5",
 	deep.WithSessionStore(sessions),
 	deep.WithMultitask(kernel.MultitaskEnqueue), // wait for the in-flight turn (default), or kernel.MultitaskReject
@@ -126,7 +126,7 @@ a, err := agentkit.New(m,
 )
 ```
 
-(The transactional variant `WithCommit` ran inside the checkpoint's SQL transaction; it was removed with the checkpoint persistence of agent threads — a projection can never share the session log's transaction, so idempotency is the honest contract either way. `kernel.OnCommit` remains available for workflow graphs on checkpoints.)
+(The transactional variant `WithCommit` ran inside the checkpoint's SQL transaction; it was removed with the checkpoint persistence of agent threads — a projection can never share the thread log's transaction, so idempotency is the honest contract either way. `kernel.OnCommit` remains available for workflow graphs on checkpoints.)
 
 ### Handling mid-flight crashes on non-idempotent tools
 

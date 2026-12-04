@@ -1,0 +1,216 @@
+# 阶段 5：自我改进、安全加固、资产管理、多语言 SDK
+
+状态：设计稿。依赖阶段 2（`serve` 的 JSON-RPC、`dev`）、阶段 3（模型目录、回调）、阶段 4（评测、记忆）。工期估计 4 周。
+
+## 1. 自我改进闭环（对标 CrewAI train，并加上评测门禁）
+
+### 1.1 流程
+
+```
+收集信号 ──▶ 归因 ──▶ 生成改进建议 ──▶ 评测验证 ──▶ 发布（灰度）──▶ 监控 / 回滚
+```
+
+| 环节 | 输入 | 输出 |
+|---|---|---|
+| 收集信号 | 日志里的用户反馈（👍/👎、文字）、审批被拒、工具错误、guardrail 失败、评测失败、成本或时延超标 | `signal` 条目（带来源线程和条目 ID） |
+| 归因 | 一批信号 + 对应轨迹 | 问题聚类：哪个 prompt 段、哪个工具描述、哪个 skill、哪个中间件配置 |
+| 生成建议 | 问题聚类 + 当前资产版本 | 候选修改：prompt 补丁、工具描述改写、新 skill / skill 修改、中间件参数调整 |
+| 评测验证 | 候选修改 + 回归数据集（阶段 4）+ 新增的失败用例 | Comparison：提升了哪些、有没有退化 |
+| 发布 | 通过门禁的候选 | 新资产版本（第 3 节），按比例灰度 |
+| 监控 | 灰度期间的信号与指标 | 自动扩大或回滚 |
+
+### 1.2 API 与命令
+
+```go
+type Optimizer interface {
+    Propose(ctx context.Context, in ProposeInput) ([]Candidate, error)
+}
+
+type Candidate struct {
+    Asset   assets.Ref          // 要改的资产及其当前版本
+    Patch   assets.Patch        // 结构化修改（不是自由文本）
+    Reason  string              // 引用的信号和轨迹
+}
+
+func Improve(ctx context.Context, cfg ImproveConfig) (*Report, error)   // 一次完整闭环（durable 运行，可中断续跑）
+```
+
+- `threads3 improve --agent support --since 7d`：跑一次闭环，输出报告和候选 PR（资产存在 git 里时）。
+- `threads3 train --agent support --iterations 5`：交互式训练，每轮人工给反馈（对标 CrewAI train），反馈作为高权重信号。
+- 内置 Optimizer：`PromptRewriter`（基于失败轨迹改写 prompt 段）、`ToolDescriber`（模型频繁误用的工具改描述）、`SkillDistiller`（从多次成功轨迹提炼 skill）、`FewShotSelector`（从成功轨迹挑示例）。
+
+### 1.3 约束
+
+- 任何自动修改都必须过评测门禁；没有回归数据集的 agent 不允许自动发布，只能生成建议。
+- 修改范围受白名单限制（默认只允许 prompt 段、工具描述、skill；中间件和权限配置只能人工改）。
+- 每次发布记录完整来源：哪些信号 → 哪个候选 → 哪次评测 → 谁批准。
+
+## 2. 安全加固
+
+### 2.1 威胁模型
+
+| 威胁 | 场景 | 防护 |
+|---|---|---|
+| 间接 prompt 注入 | 网页、文件、邮件、工具结果里夹带指令 | 污点标记 + 隔离 + 高危动作复核（2.2） |
+| 越权工具调用 | 模型调用不该调用的工具或参数 | 策略引擎 + 审批（已有）+ 参数级规则 |
+| 数据外泄 | 通过 URL、web_fetch、邮件把敏感数据带出 | 出网白名单 + 污点阻断（2.3） |
+| 凭证泄漏 | API key 出现在上下文、日志、工具输出 | 凭证库 + 占位符替换 + 输出脱敏（2.4） |
+| 沙箱逃逸 | 执行命令访问宿主文件或网络 | bwrap / Seatbelt（已有）+ 远程沙箱 + 资源限制 |
+| 日志篡改 | 事后修改审计记录 | 哈希链 + 签名（2.5） |
+| 恶意扩展 | 第三方扩展窃取数据 | 信任 + 签名 + 能力授权（2.6） |
+
+### 2.2 污点与隔离
+
+- 每个 `schema.Block` 增加 `Taint` 元数据：`trusted`（系统、开发者、用户输入）或 `untrusted`（工具结果、网页、文件、子 agent 输出），来源可追溯到工具调用。
+- `Taint` 随内容传播：模型在包含 untrusted 内容的上下文里发起的工具调用，标记为"受污染调用"。
+- 策略：受污染调用对高危工具（写外部系统、发消息、执行命令、出网）默认要求审批或拒绝；规则可配置。
+- 可选 **dual-LLM 模式**：untrusted 内容只交给一个没有工具的"隔离模型"处理，主模型只看到隔离模型产出的结构化结果（变量引用），不直接看到原文。
+- 内置检测器（可选扩展）：注入特征检测、不可见字符/同形字检测，命中时降级为 untrusted 并发事件。
+
+### 2.3 出网控制
+
+- 每个工具在 profile 里声明 `egress` 白名单（域名、端口、方法）；`netguard` 在建连时校验（已有 SSRF 防护的扩展）。
+- 受污染上下文中，URL 参数里出现高熵字符串或已知敏感值时阻断并告警。
+
+### 2.4 凭证库
+
+```go
+type Vault interface {
+    Resolve(ctx context.Context, ref string) (Secret, error)   // "vault://github/token"
+}
+```
+
+- 工具参数和配置里只出现引用（`{{secret:github}}`），在工具执行边界才替换成明文；模型和日志永远看不到明文。
+- 工具输出经过脱敏器：已知 secret 值、常见 key 格式替换成 `[secret:NAME]`（现有沙箱 backend 已有类似逻辑，统一到这里）。
+- 后端扩展：环境变量、文件、HashiCorp Vault、AWS/GCP Secret Manager、1Password。
+
+### 2.5 审计日志
+
+- 日志条目增加 `prev_hash`（前一条目内容哈希）形成哈希链；周期性写 `checkpoint` 条目，用部署方私钥签名。
+- `threads3 audit verify <thread>` 校验链完整性和签名；`audit export` 导出给 SIEM。
+- 与阶段 1 的加密存储兼容：哈希计算在加密前的规范化内容上进行。
+
+### 2.6 扩展信任
+
+- 项目级 profile 只有在项目被信任后才加载（复用 `internal/trustpin`，与 hooks 一致）。
+- 扩展包签名（cosign / minisign），profile 可以要求 `signed_by`。
+- 能力授权：扩展在 manifest 里声明需要的能力（注册工具、拦截 tool/before、读写文件、出网、访问 kv 某些 scope），profile 显式授予；进程外 / WASM 扩展由宿主强制执行，进程内扩展只做声明与审计。
+
+### 2.7 其他
+
+- 资源限制：每次运行的 token、成本、时长、工具调用次数上限（已有 Budget，统一配置入口）。
+- 多租户：`serve` 的 Principal 贯穿日志命名空间、kv scope、记忆 scope、凭证访问。
+- 安全测试：内置一套间接注入攻击用例集（网页注入、文件注入、工具输出注入、多步外泄），作为 `evals` 数据集随框架发布，CI 跑防护回归。
+
+## 3. 资产管理
+
+### 3.1 资产类型
+
+| 资产 | 内容 |
+|---|---|
+| `prompt` | 命名的 prompt 段（system 各段、模板） |
+| `skill` | SKILL.md 及附件 |
+| `agent` | `agent.Definition`（模型、prompt 引用、工具、中间件、策略） |
+| `profile` | ext profile 层 |
+| `dataset` | 评测数据集 |
+| `tool_desc` | 工具描述覆盖 |
+
+### 3.2 版本与引用
+
+```go
+type Ref struct {
+    Kind, Name string
+    Version    string   // 语义版本或 "latest"
+    Digest     string   // 内容哈希（sha256），引用时可钉死
+}
+
+type Store interface {
+    Get(ctx context.Context, ref Ref) (Asset, error)
+    Put(ctx context.Context, a Asset, msg string) (Ref, error)
+    History(ctx context.Context, kind, name string) ([]Version, error)
+    Label(ctx context.Context, ref Ref, label string) error   // "prod", "canary"
+}
+```
+
+- 后端：git 目录（默认，资产就是仓库里的文件，版本 = commit + 内容 digest）、SQL、对象存储。
+- 现有 `agent.Definition` 的 canonical digest 作为 agent 资产的 Digest。
+- 运行时每次模型调用把所用资产的 `Ref`（含 digest）记进日志，任何一次输出都能追溯到确切版本。
+
+### 3.3 灰度与 A/B
+
+- `Label` 指向版本；路由规则按租户、用户、百分比把流量分到不同 label（`prod` 90%、`canary` 10%）。
+- 指标（评测分、用户反馈、成本、时延）按资产版本聚合，`dev` 工作台展示对比；达到阈值自动扩大或回滚（与 1.1 的发布环节共用）。
+
+## 4. 多语言 SDK
+
+### 4.1 架构
+
+与 DeepSeek Harness 的 Python SDK 思路一致：**SDK 是协议客户端，不重新实现框架**。
+
+```
+Python / TypeScript SDK ──JSON-RPC（stdio 或 WebSocket）──▶ threads3 进程（profile: sdk）
+```
+
+- 本地模式：SDK 启动内置的 `threads3` 二进制（随 wheel / npm 包分发，按平台打包），通过 stdio 通信。
+- 远程模式：连接 `x/serve` 的 WebSocket 或 REST 端点。
+
+### 4.2 能力
+
+| 能力 | 说明 |
+|---|---|
+| 线程与运行 | create / run / stream / resume / reconcile / steer / fork |
+| 宿主定义工具 | SDK 侧用装饰器定义工具，执行时 threads3 通过 RPC 回调 SDK 进程（类似 MCP 的反向调用） |
+| 事件 | 异步迭代器消费 `agent.Event` |
+| 审批 | 回调函数或异步队列处理 Await |
+| 扩展 | 选择 profile、追加 patch 文件；不支持在 SDK 里写进程内扩展（可以写进程外扩展） |
+| 类型 | 从 Go 类型生成 JSON Schema，再生成 Python（pydantic）/ TS（zod）类型，保证协议一致 |
+
+### 4.3 示例
+
+```python
+from threads3 import Client, tool
+
+@tool
+def lookup(order_id: str) -> str:
+    return db.get(order_id)
+
+async with Client(profile="sdk", model="anthropic:claude-sonnet-4-5") as c:
+    t = await c.threads.create(tools=[lookup])
+    async for ev in t.stream("订单 42 到哪了？"):
+        if ev.type == "text":
+            print(ev.text, end="")
+        elif ev.type == "approval":
+            await ev.approve()
+```
+
+### 4.4 发布与兼容
+
+- 协议带版本号，SDK 与二进制版本对齐；协议变更走 `api/` 一样的 pin 与变更日志。
+- 契约测试：同一套 fake model 脚本分别用 Go API、Python SDK、TS SDK 运行，事件序列必须一致。
+
+## 5. 测试策略
+
+- 自我改进：用合成的失败轨迹验证归因和候选生成；门禁逻辑单测（有退化必拒绝）；灰度回滚的端到端测试。
+- 安全：注入攻击数据集 + 外泄用例作为 CI 回归；污点传播单测；凭证从不出现在日志（扫描测试日志与快照）；审计链篡改检测。
+- 资产：版本、digest、label 的存储契约测试；运行时 Ref 记录正确性。
+- SDK：跨语言契约测试；打包产物在三大平台的安装冒烟测试。
+
+## 6. 里程碑
+
+| 周 | 交付 |
+|---|---|
+| 1 | 资产存储（git/SQL）、Ref 记录、label 与灰度路由 |
+| 2 | 安全：污点、策略、出网、凭证库、审计哈希链；注入用例集 |
+| 3 | 自我改进闭环（信号、归因、4 个 Optimizer、门禁、发布/回滚）；`improve` / `train` 命令 |
+| 4 | Python / TypeScript SDK、打包分发、跨语言契约测试；1.0 发布准备 |
+
+## 7. 风险与待决问题
+
+| 风险 / 问题 | 应对 |
+|---|---|
+| 自动优化把 agent 改坏 | 门禁 + 白名单 + 灰度 + 一键回滚；默认只生成建议 |
+| 污点机制误报导致审批过多 | 规则可调；按工具风险分级；统计误报率并在 `dev` 展示 |
+| 进程内扩展无法强制能力授权 | 文档明确；高风险场景要求进程外或 WASM 扩展 |
+| SDK 打包体积与平台覆盖 | 二进制按平台拆包；提供"仅远程模式"的纯 Python/TS 包 |
+| 待决：资产默认存储选 git 还是 SQL | 倾向 git（可审阅、可 PR），服务端部署用 SQL |
+| 待决：1.0 的 API 冻结范围 | 倾向冻结 `log`、`durable`、`agent`、`deep`、`ext`、`tool`、`model`；`x/*` 继续独立演进 |

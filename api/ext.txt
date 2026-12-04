@@ -50,7 +50,7 @@ func NewEvent[T any](*Registry, EventSpec) (Event[T], error)
 func NewHost() *Host
 func ParseLayer(string, []byte) (Layer, error)
 func ReadLayer(string) (Layer, error)
-func SessionEvent[T any](*Registry, string, int, func(T) error, string) (session.Type[T], error)
+func SessionEvent[T any](*Registry, string, int, func(T) error, string) (log.Type[T], error)
 func Subscribe[T any](*Registry, Event[T], Handler[T]) error
 method (*Host) AgentOptions() []agentkit.Option
 method (*Host) Close() error

@@ -7,7 +7,7 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 )
 
 // Host entries survive recovery: the same append written bare (the
@@ -15,7 +15,7 @@ import (
 // record claims it — and the continued turn sees the exchange.
 func TestAppendHostEntriesSurviveRecovery(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
+	st := log.NewMemory()
 	a, err := agentkit.New(fake.Script(fake.Reply("one"), fake.Reply("two")), agentkit.WithSessionStore(st))
 	if err != nil {
 		t.Fatal(err)
@@ -25,8 +25,8 @@ func TestAppendHostEntriesSurviveRecovery(t *testing.T) {
 	}
 	// The host stitches a virtual exchange into the log between runs.
 	err = agentkit.AppendHost(ctx, st, "t",
-		session.Message.MustNew(agentkit.UserText("host question")),
-		session.Message.MustNew(agentkit.AssistantText("host answer")))
+		log.Message.MustNew(agentkit.UserText("host question")),
+		log.Message.MustNew(agentkit.AssistantText("host answer")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,9 +52,9 @@ func TestAppendHostEntriesSurviveRecovery(t *testing.T) {
 // Scheduler types are refused: a host may write conversation, never
 // forge execution state.
 func TestAppendHostRefusesSchedulerEntries(t *testing.T) {
-	st := session.NewMemory()
+	st := log.NewMemory()
 	err := agentkit.AppendHost(context.Background(), st, "t",
-		session.TurnEnd.MustNew(session.TurnEndData{Reason: session.EndDone}))
+		log.TurnEnd.MustNew(log.TurnEndData{Reason: log.EndDone}))
 	if err == nil || !strings.Contains(err.Error(), "scheduler") {
 		t.Fatalf("want a scheduler-type refusal, got %v", err)
 	}
@@ -67,20 +67,20 @@ func TestAppendHostRefusesSchedulerEntries(t *testing.T) {
 // stay, the unclaimed stray is hidden — one rule for both writers.
 func TestAppendHostAndTornCoexist(t *testing.T) {
 	ctx := context.Background()
-	st := session.NewMemory()
+	st := log.NewMemory()
 	a, _ := agentkit.New(fake.Script(fake.Reply("one"), fake.Reply("two")), agentkit.WithSessionStore(st))
 	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("first")); err != nil {
 		t.Fatal(err)
 	}
-	if err := agentkit.AppendHost(ctx, st, "t", session.Message.MustNew(agentkit.UserText("host note"))); err != nil {
+	if err := agentkit.AppendHost(ctx, st, "t", log.Message.MustNew(agentkit.UserText("host note"))); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate a torn worker append after it: a bare message, no outcome.
-	h, err := st.Open(ctx, "t", session.ReadWrite)
+	h, err := st.Open(ctx, "t", log.ReadWrite)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := h.Append(ctx, session.Message.MustNew(agentkit.AssistantText("torn half"))); err != nil {
+	if _, err := h.Append(ctx, log.Message.MustNew(agentkit.AssistantText("torn half"))); err != nil {
 		t.Fatal(err)
 	}
 	h.Close()

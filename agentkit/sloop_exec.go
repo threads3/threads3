@@ -8,8 +8,8 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -17,7 +17,7 @@ import (
 // step scheduler, task execution with kernel semantics, commits and
 // projection delivery.
 
-func messageEntries(ws []kernel.Write) (es []session.Entry, ids []string, others []kernel.Write, err error) {
+func messageEntries(ws []kernel.Write) (es []log.Entry, ids []string, others []kernel.Write, err error) {
 	for _, w := range ws {
 		if w.Channel != Messages.Name() {
 			others = append(others, w)
@@ -28,11 +28,11 @@ func messageEntries(ws []kernel.Write) (es []session.Entry, ids []string, others
 			return nil, nil, nil, fmt.Errorf("agentkit: messages write: %w", err)
 		}
 		for _, m := range msgs {
-			var e session.Entry
+			var e log.Entry
 			if m.ID == RemoveAll {
-				e, err = session.Compaction.New(session.CompactionData{})
+				e, err = log.Compaction.New(log.CompactionData{})
 			} else {
-				e, err = session.Message.New(m)
+				e, err = log.Message.New(m)
 			}
 			if err != nil {
 				return nil, nil, nil, err
@@ -61,11 +61,11 @@ func (r *srun) writesOf(t string) ([]kernel.Write, error) {
 		if !ok {
 			return nil, fmt.Errorf("agentkit: session %s: task %s lost message entry %s", r.h.Header().ID, t, id)
 		}
-		if e.Type == session.Compaction.Name() {
+		if e.Type == log.Compaction.Name() {
 			msgs = append(msgs, schema.Message{ID: RemoveAll})
 			continue
 		}
-		m, err := session.Message.Decode(e)
+		m, err := log.Message.Decode(e)
 		if err != nil {
 			return nil, err
 		}
@@ -77,16 +77,16 @@ func (r *srun) writesOf(t string) ([]kernel.Write, error) {
 // newInput starts a new turn with writes; pending tasks are dropped and
 // their recorded messages leave the conversation.
 func (r *srun) newInput(ctx context.Context, writes []kernel.Write) error {
-	var es []session.Entry
+	var es []log.Entry
 	if r.turn != "" {
 		for _, t := range r.pending {
 			for _, m := range r.results[t.ID].Messages {
-				es = append(es, session.ContextEdit.MustNew(session.ContextEditData{Target: m, Omit: true}))
+				es = append(es, log.ContextEdit.MustNew(log.ContextEditData{Target: m, Omit: true}))
 			}
 		}
-		es = append(es, session.TurnEnd.MustNew(session.TurnEndData{Start: r.turn, Reason: session.EndCancelled}))
+		es = append(es, log.TurnEnd.MustNew(log.TurnEndData{Start: r.turn, Reason: log.EndCancelled}))
 	}
-	turn := session.TurnStart.MustNew(session.TurnStartData{})
+	turn := log.TurnStart.MustNew(log.TurnStartData{})
 	turn.ID = entryID()
 	msgs, _, others, err := messageEntries(writes)
 	if err != nil {
@@ -123,7 +123,7 @@ func (r *srun) resume(ctx context.Context, in *kernel.Input) error {
 	if single && len(pending) > 1 {
 		return fmt.Errorf("kernel: %d interrupts pending; use ResumeEach", len(pending))
 	}
-	var es []session.Entry
+	var es []log.Entry
 	for _, p := range pending {
 		val := one
 		if !single {
@@ -175,7 +175,7 @@ func (r *srun) loop(ctx context.Context) (*kernel.Result, error) {
 	for {
 		if len(r.pending) == 0 {
 			if r.turn != "" {
-				if err := r.record(ctx, false, session.TurnEnd.MustNew(session.TurnEndData{Start: r.turn, Reason: session.EndDone})); err != nil {
+				if err := r.record(ctx, false, log.TurnEnd.MustNew(log.TurnEndData{Start: r.turn, Reason: log.EndDone})); err != nil {
 					return nil, err
 				}
 				r.turn = ""
@@ -353,7 +353,7 @@ func (r *srun) commit(ctx context.Context) error {
 	next := r.schedule(r.step+1, state)
 	c := recCommit.MustNew(commitRec{Step: r.step + 1, Tasks: ran, Next: next})
 	c.ID = entryID()
-	batch := []session.Entry{c}
+	batch := []log.Entry{c}
 	r.noSnap++
 	if r.noSnap >= snapEvery {
 		batch = append(batch, recSnap.MustNew(snapRec{Turn: r.turn, State: snapWrites(state, r.a.channels)}))
@@ -454,10 +454,10 @@ func (r *srun) reconstructIn(t string, findCall func(tcID string) (json.RawMessa
 		if !ok {
 			return Commit{}, fmt.Errorf("agentkit: session %s: task %s lost message entry %s", r.h.Header().ID, t, mid)
 		}
-		if e.Type == session.Compaction.Name() {
+		if e.Type == log.Compaction.Name() {
 			continue // the reset marker; the rewritten history is not re-derivable
 		}
-		m, err := session.Message.Decode(e)
+		m, err := log.Message.Decode(e)
 		if err != nil {
 			return Commit{}, err
 		}
@@ -520,4 +520,4 @@ func (r *srun) schedule(step int, state kernel.State) []taskSpec {
 	return out
 }
 
-// sessionRun is one invocation on the thread's session.
+// sessionRun is one invocation on the thread's log.

@@ -1,6 +1,6 @@
 module github.com/threads3/threads3/integrations/store/postgres
 
-go 1.25.0
+go 1.26.0
 
 require (
 	github.com/jackc/pgx/v5 v5.9.2

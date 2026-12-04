@@ -13,13 +13,13 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/session"
-	"github.com/threads3/threads3/session/sessiontest"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/log/logtest"
 )
 
-// pgSessionStore supplies a session.Store in a dedicated per-test schema
+// pgSessionStore supplies a log.Store in a dedicated per-test schema
 // when THREADS3_PG_DSN is set (scripts/pgtest.sh provides it).
-func pgSessionStore(t *testing.T) session.Store {
+func pgSessionStore(t *testing.T) log.Store {
 	t.Helper()
 	dsn := os.Getenv("THREADS3_PG_DSN")
 	if dsn == "" {
@@ -35,7 +35,7 @@ func pgSessionStore(t *testing.T) session.Store {
 	cfg.RuntimeParams["search_path"] = schema
 	db := sql.OpenDB(stdlib.GetConnector(*cfg))
 	t.Cleanup(func() { db.Close() })
-	st, err := session.NewSQL(db, session.Postgres, "test")
+	st, err := log.NewSQL(db, log.Postgres, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func freshSchema(t *testing.T, ctx context.Context, dsn string) string {
 }
 
 func TestSessionSQLContractPostgres(t *testing.T) {
-	sessiontest.Run(t, func(t *testing.T) session.Store {
+	logtest.Run(t, func(t *testing.T) log.Store {
 		return pgSessionStore(t)
 	})
 }
@@ -93,8 +93,8 @@ func TestSessionSQLAgentkitEndToEndPostgres(t *testing.T) {
 	cfg.RuntimeParams["search_path"] = schema
 	db := sql.OpenDB(stdlib.GetConnector(*cfg))
 	t.Cleanup(func() { db.Close() })
-	mk := func() session.Store {
-		st, err := session.NewSQL(db, session.Postgres, "agents")
+	mk := func() log.Store {
+		st, err := log.NewSQL(db, log.Postgres, "agents")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -113,11 +113,11 @@ func TestSessionSQLAgentkitEndToEndPostgres(t *testing.T) {
 	if res.Text() != "first answer" {
 		t.Fatalf("reply %q", res.Text())
 	}
-	hr, err := st.Open(ctx, agentkit.SessionID("th1"), session.ReadOnly)
+	hr, err := st.Open(ctx, agentkit.SessionID("th1"), log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := session.Load(ctx, hr)
+	loaded, err := log.Load(ctx, hr)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,9 +13,9 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 )
 
 // SessionLog records what the model sees into a session log, as a side
@@ -24,7 +24,7 @@ import (
 // the thread's branch equal the request — Model (model and settings),
 // System (prompt and tools) and the messages — and after every model step
 // the reply as committed. Every request is then reconstructable with
-// session.Load / session.BuildView.
+// log.Load / log.BuildView.
 //
 // Messages are recorded as differences: new messages are appended; a
 // request-only change by middleware (a cleared tool result, a dropped
@@ -40,7 +40,7 @@ import (
 // (middleware_note "session_log") and the run continues, unless Strict.
 type SessionLog struct {
 	// Store holds the sessions.
-	Store session.Store
+	Store log.Store
 	// Strict fails the model call when recording fails.
 	Strict bool
 	// MaxOpen bounds the write handles kept open (default 64).
@@ -52,7 +52,7 @@ type SessionLog struct {
 }
 
 // NewSessionLog returns a SessionLog over st.
-func NewSessionLog(st session.Store) *SessionLog { return &SessionLog{Store: st} }
+func NewSessionLog(st log.Store) *SessionLog { return &SessionLog{Store: st} }
 
 // WithSessionLog records every model request and reply of the agent's
 // threads into l (see SessionLog).
@@ -97,9 +97,9 @@ func (l *SessionLog) Close() error {
 // is its only writer, so the cache stays exact) and a cache of its view.
 type loggedSession struct {
 	mu      sync.Mutex
-	h       session.Handle
+	h       log.Handle
 	closed  bool // evicted: callers holding it open the session again
-	entries []session.Entry
+	entries []log.Entry
 	byID    map[string]int
 	c       viewCache
 }
@@ -109,8 +109,8 @@ type loggedSession struct {
 type viewCache struct {
 	ok     bool
 	leaf   string
-	model  session.ModelChange
-	sys    session.SystemState
+	model  log.ModelChange
+	sys    log.SystemState
 	prompt string          // sys.Prompt()
 	tools  []model.ToolDef // the tools sys was last compared with
 	msgs   []schema.Message
@@ -133,18 +133,18 @@ func (l *SessionLog) session(ctx context.Context, thread, agent string) (*logged
 		l.order = append(slices.DeleteFunc(l.order, func(x string) bool { return x == id }), id)
 		return s, nil
 	}
-	h, err := l.Store.Open(ctx, id, session.ReadWrite)
-	if errors.Is(err, session.ErrNotFound) {
+	h, err := l.Store.Open(ctx, id, log.ReadWrite)
+	if errors.Is(err, log.ErrNotFound) {
 		meta := map[string]string{"thread": thread}
 		if agent != "" {
 			meta["agent"] = agent
 		}
-		h, err = l.Store.Create(ctx, session.Header{ID: id, Meta: meta})
+		h, err = l.Store.Create(ctx, log.Header{ID: id, Meta: meta})
 	}
 	if err != nil {
 		return nil, err
 	}
-	es, err := session.All(ctx, h)
+	es, err := log.All(ctx, h)
 	if err != nil {
 		h.Close()
 		return nil, err
@@ -174,14 +174,14 @@ func (l *SessionLog) session(ctx context.Context, thread, agent string) (*logged
 	return s, nil
 }
 
-func (s *loggedSession) add(es []session.Entry) {
+func (s *loggedSession) add(es []log.Entry) {
 	for _, e := range es {
 		s.byID[e.ID] = len(s.entries)
 		s.entries = append(s.entries, e)
 	}
 }
 
-func (s *loggedSession) appendEntries(ctx context.Context, es []session.Entry) ([]session.Entry, error) {
+func (s *loggedSession) appendEntries(ctx context.Context, es []log.Entry) ([]log.Entry, error) {
 	if len(es) == 0 {
 		return nil, nil
 	}
@@ -195,13 +195,13 @@ func (s *loggedSession) appendEntries(ctx context.Context, es []session.Entry) (
 }
 
 // rebuild computes the view of the handle's leaf from the entries.
-func (s *loggedSession) rebuild() ([]session.Entry, error) {
+func (s *loggedSession) rebuild() ([]log.Entry, error) {
 	leaf := s.h.Leaf()
-	path, err := session.Path(s.entries, leaf)
+	path, err := log.Path(s.entries, leaf)
 	if err != nil {
 		return nil, err
 	}
-	v, err := session.BuildView(path)
+	v, err := log.BuildView(path)
 	if err != nil {
 		return nil, err
 	}
@@ -246,8 +246,8 @@ func (c *viewCache) push(m schema.Message, raw []byte, src string) {
 	}
 }
 
-func (s *loggedSession) view() session.View {
-	return session.View{System: s.c.sys, Model: s.c.model, Messages: s.c.msgs, Sources: s.c.src}
+func (s *loggedSession) view() log.View {
+	return log.View{System: s.c.sys, Model: s.c.model, Messages: s.c.msgs, Sources: s.c.src}
 }
 
 // encodeRequest encodes msgs, reusing the last request's encodings for
@@ -297,7 +297,7 @@ type wireSettings struct {
 	ResponseFormat  *model.ResponseFormat      `json:"response_format,omitempty"`
 }
 
-func requestModel(m model.Model, req *model.Request) (session.ModelChange, error) {
+func requestModel(m model.Model, req *model.Request) (log.ModelChange, error) {
 	info := m.Info()
 	name := info.Model
 	if info.Provider != "" {
@@ -309,9 +309,9 @@ func requestModel(m model.Model, req *model.Request) (session.ModelChange, error
 	raw, err := json.Marshal(wireSettings{ToolChoice: req.ToolChoice, MaxOutputTokens: req.MaxOutputTokens, Temperature: req.Temperature,
 		TopP: req.TopP, Stop: req.Stop, Thinking: req.Thinking, Options: req.Options, ResponseFormat: req.ResponseFormat})
 	if err != nil {
-		return session.ModelChange{}, err
+		return log.ModelChange{}, err
 	}
-	mc := session.ModelChange{Model: name}
+	mc := log.ModelChange{Model: name}
 	if string(raw) != "{}" {
 		mc.Settings = raw
 	}
@@ -320,10 +320,10 @@ func requestModel(m model.Model, req *model.Request) (session.ModelChange, error
 
 const systemSection = "system"
 
-func requestSystem(req *model.Request) session.SystemState {
-	var st session.SystemState
+func requestSystem(req *model.Request) log.SystemState {
+	var st log.SystemState
 	if req.System != "" {
-		st.Sections = []session.Section{{Name: systemSection, Text: req.System}}
+		st.Sections = []log.Section{{Name: systemSection, Text: req.System}}
 	}
 	st.Tools = slices.Clone(req.Tools)
 	return st
@@ -351,7 +351,7 @@ func (l *SessionLog) recordRequest(ctx context.Context, thread, agent string, m 
 		head, sys := s.headEntries(wantModel, req)
 		es := slices.Clone(head)
 		for _, msg := range req.Messages[p:] {
-			e, err := session.Message.New(msg)
+			e, err := log.Message.New(msg)
 			if err != nil {
 				return err
 			}
@@ -381,17 +381,17 @@ func (l *SessionLog) recordRequest(ctx context.Context, thread, agent string, m 
 
 // headEntries are the Model and System entries a request needs, and the
 // system state it arrives at.
-func (s *loggedSession) headEntries(wantModel session.ModelChange, req *model.Request) ([]session.Entry, session.SystemState) {
-	var head []session.Entry
+func (s *loggedSession) headEntries(wantModel log.ModelChange, req *model.Request) ([]log.Entry, log.SystemState) {
+	var head []log.Entry
 	if s.c.model.Model != wantModel.Model || !bytes.Equal(s.c.model.Settings, wantModel.Settings) {
-		head = append(head, session.Model.MustNew(wantModel))
+		head = append(head, log.Model.MustNew(wantModel))
 	}
 	if req.System == s.c.prompt && sameTools(req.Tools, s.c.tools) {
 		return head, s.c.sys
 	}
 	wantSys := requestSystem(req)
 	if !sameJSON(s.c.sys, wantSys) {
-		head = append(head, session.System.MustNew(systemPatch(s.c.sys, wantSys)))
+		head = append(head, log.System.MustNew(systemPatch(s.c.sys, wantSys)))
 	}
 	return head, wantSys
 }
@@ -406,7 +406,7 @@ func sameTools(a, b []model.ToolDef) bool {
 // branches, request-only edits become context edits, anything else a
 // reset; the result is verified against the request before it is
 // appended.
-func (s *loggedSession) recordDiff(ctx context.Context, wantModel session.ModelChange, req *model.Request, want [][]byte) error {
+func (s *loggedSession) recordDiff(ctx context.Context, wantModel log.ModelChange, req *model.Request, want [][]byte) error {
 	path, err := s.rebuild()
 	if err != nil {
 		return err
@@ -415,7 +415,7 @@ func (s *loggedSession) recordDiff(ctx context.Context, wantModel session.ModelC
 	// (an earlier attempt's reply) — branch from before it
 	retried := ""
 	if p := commonPrefix(s.c.raw, want); p == len(want) && p < len(s.c.raw) {
-		if e := s.entries[s.byID[s.c.src[p]]]; e.Type != session.Compaction.Name() {
+		if e := s.entries[s.byID[s.c.src[p]]]; e.Type != log.Compaction.Name() {
 			retried = e.ID
 			if err := s.h.SetLeaf(e.Parent); err != nil {
 				return err
@@ -425,11 +425,11 @@ func (s *loggedSession) recordDiff(ctx context.Context, wantModel session.ModelC
 			}
 		}
 	}
-	var head []session.Entry
+	var head []log.Entry
 	if retried != "" {
 		// the label makes the branch the session's latest entry, so the
 		// leaf survives a reopen and readers follow it
-		head = append(head, session.Label.MustNew(session.LabelData{Target: retried, Label: "retried"}))
+		head = append(head, log.Label.MustNew(log.LabelData{Target: retried, Label: "retried"}))
 	}
 	h, _ := s.headEntries(wantModel, req)
 	head = append(head, h...)
@@ -453,10 +453,10 @@ func (l *SessionLog) recordReply(ctx context.Context, thread, agent string, msgs
 	}
 	defer s.mu.Unlock()
 	cached := s.c.ok && s.c.leaf == s.h.Leaf() && s.appendable(msgs)
-	es := make([]session.Entry, 0, len(msgs))
+	es := make([]log.Entry, 0, len(msgs))
 	raws := make([][]byte, 0, len(msgs))
 	for _, m := range msgs {
-		e, err := session.Message.New(m)
+		e, err := log.Message.New(m)
 		if err != nil {
 			return err
 		}
@@ -478,10 +478,10 @@ func (l *SessionLog) recordReply(ctx context.Context, thread, agent string, msgs
 
 // systemPatch turns have into want; a reset when a plain patch would not
 // keep want's tool order.
-func systemPatch(have, want session.SystemState) session.SystemPatch {
-	var p session.SystemPatch
+func systemPatch(have, want log.SystemState) log.SystemPatch {
+	var p log.SystemPatch
 	if hp, wp := have.Prompt(), want.Prompt(); hp != wp {
-		sp := session.SectionPatch{Name: systemSection}
+		sp := log.SectionPatch{Name: systemSection}
 		if wp != "" {
 			sp.Text = &wp
 		}
@@ -508,10 +508,10 @@ func systemPatch(have, want session.SystemState) session.SystemPatch {
 	if sameJSON(have.Apply(p), want) {
 		return p
 	}
-	reset := session.SystemPatch{Reset: true, ToolsAdded: want.Tools}
+	reset := log.SystemPatch{Reset: true, ToolsAdded: want.Tools}
 	for _, sec := range want.Sections {
 		text := sec.Text
-		reset.Sections = append(reset.Sections, session.SectionPatch{Name: sec.Name, Text: &text})
+		reset.Sections = append(reset.Sections, log.SectionPatch{Name: sec.Name, Text: &text})
 	}
 	return reset
 }
@@ -519,7 +519,7 @@ func systemPatch(have, want session.SystemState) session.SystemPatch {
 // messageDiff is the entries that turn the view's messages into want:
 // appends, and context edits for messages middleware changed or dropped
 // from the request; nil when that is not enough (the caller resets).
-func messageDiff(v session.View, haveRaw [][]byte, entries []session.Entry, byID map[string]int, want []schema.Message, wantRaw [][]byte) []session.Entry {
+func messageDiff(v log.View, haveRaw [][]byte, entries []log.Entry, byID map[string]int, want []schema.Message, wantRaw [][]byte) []log.Entry {
 	have := v.Messages
 	p := commonPrefix(haveRaw, wantRaw)
 	key := func(m schema.Message, raw []byte) string {
@@ -528,7 +528,7 @@ func messageDiff(v session.View, haveRaw [][]byte, entries []session.Entry, byID
 		}
 		return "json:" + string(raw)
 	}
-	var out []session.Entry
+	var out []log.Entry
 	if p < len(have) {
 		lastIn := map[string]int{}
 		for i, m := range want {
@@ -536,7 +536,7 @@ func messageDiff(v session.View, haveRaw [][]byte, entries []session.Entry, byID
 		}
 		editable := func(i int) bool {
 			t := entries[byID[v.Sources[i]]].Type
-			return t == session.Message.Name() || t == session.Injected.Name() || t == session.BranchSummary.Name()
+			return t == log.Message.Name() || t == log.Injected.Name() || t == log.BranchSummary.Name()
 		}
 		i, x := p, p
 		for i < len(have) {
@@ -550,14 +550,14 @@ func messageDiff(v session.View, haveRaw [][]byte, entries []session.Entry, byID
 					if !editable(i) || len(want[x].Content) == 0 || !sameJSON(edited, want[x]) {
 						return nil
 					}
-					out = append(out, session.ContextEdit.MustNew(session.ContextEditData{Target: v.Sources[i], Content: want[x].Content}))
+					out = append(out, log.ContextEdit.MustNew(log.ContextEditData{Target: v.Sources[i], Content: want[x].Content}))
 				}
 				i, x = i+1, x+1
 			case !inWant || last < x:
 				if !editable(i) {
 					return nil
 				}
-				out = append(out, session.ContextEdit.MustNew(session.ContextEditData{Target: v.Sources[i], Omit: true}))
+				out = append(out, log.ContextEdit.MustNew(log.ContextEditData{Target: v.Sources[i], Omit: true}))
 				i++
 			default:
 				return nil
@@ -566,7 +566,7 @@ func messageDiff(v session.View, haveRaw [][]byte, entries []session.Entry, byID
 		p = x
 	}
 	for _, m := range want[p:] {
-		e, err := session.Message.New(m)
+		e, err := log.Message.New(m)
 		if err != nil {
 			return nil
 		}
@@ -576,10 +576,10 @@ func messageDiff(v session.View, haveRaw [][]byte, entries []session.Entry, byID
 }
 
 // resetEntries hide the branch's history and restate want.
-func resetEntries(want []schema.Message) []session.Entry {
-	out := []session.Entry{session.Compaction.MustNew(session.CompactionData{})}
+func resetEntries(want []schema.Message) []log.Entry {
+	out := []log.Entry{log.Compaction.MustNew(log.CompactionData{})}
 	for _, m := range want {
-		if e, err := session.Message.New(m); err == nil {
+		if e, err := log.Message.New(m); err == nil {
 			out = append(out, e)
 		}
 	}
@@ -587,9 +587,9 @@ func resetEntries(want []schema.Message) []session.Entry {
 }
 
 // reproduces reports whether path followed by es yields the request.
-func reproduces(path, es []session.Entry, wantModel session.ModelChange, wantSys session.SystemState, want [][]byte) bool {
+func reproduces(path, es []log.Entry, wantModel log.ModelChange, wantSys log.SystemState, want [][]byte) bool {
 	cand := slices.Concat(path, es)
-	v, err := session.BuildView(cand)
+	v, err := log.BuildView(cand)
 	if err != nil || v.Model.Model != wantModel.Model || !bytes.Equal(v.Model.Settings, wantModel.Settings) {
 		return false
 	}

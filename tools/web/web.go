@@ -17,7 +17,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/threads3/threads3/internal/htmltext"
@@ -180,31 +179,17 @@ type allowFile struct {
 	SearchWithoutApproval bool     `json:"search_without_approval"`
 }
 
-type allowlist struct {
-	mu    sync.Mutex
-	path  string
-	mtime time.Time
-	v     *allowFile
-}
+type allowlist struct{ path string }
 
 func (a *allowlist) load() *allowFile {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	st, err := os.Stat(a.path)
-	if err != nil {
-		a.v = &allowFile{}
-		a.mtime = time.Time{}
-		return a.v
-	}
-	if a.v != nil && st.ModTime() == a.mtime {
-		return a.v
-	}
+	// Classification is a security decision and the file is tiny; read it
+	// every time rather than risking a stale allowlist on filesystems with
+	// coarse modification timestamps.
 	raw, err := os.ReadFile(a.path)
 	v := &allowFile{}
 	if err == nil {
 		_ = json.Unmarshal(raw, v)
 	}
-	a.v, a.mtime = v, st.ModTime()
 	return v
 }
 

@@ -1,4 +1,4 @@
-package session
+package log
 
 import (
 	"bytes"
@@ -19,7 +19,7 @@ import (
 // ErrOwnershipLost reports a write handle whose lease was taken over (or
 // could not be renewed for a whole lease TTL): nothing it writes commits
 // after the takeover.
-var ErrOwnershipLost = errors.New("session: write ownership lost")
+var ErrOwnershipLost = errors.New("log: write ownership lost")
 
 // SQLDialect selects the placeholder style and insert-or-ignore verb of
 // a SQL store.
@@ -117,11 +117,11 @@ func WithSQLKey(key []byte) SQLOption {
 	return func(s *SQLStore) {
 		block, err := aes.NewCipher(key)
 		if err != nil {
-			panic(fmt.Errorf("session: sql key: %w", err))
+			panic(fmt.Errorf("log: sql key: %w", err))
 		}
 		aead, err := cipher.NewGCM(block)
 		if err != nil {
-			panic(fmt.Errorf("session: sql key: %w", err))
+			panic(fmt.Errorf("log: sql key: %w", err))
 		}
 		s.aead = aead
 	}
@@ -156,14 +156,14 @@ func (s *SQLStore) open(data json.RawMessage) (json.RawMessage, error) {
 	}
 	raw, err := base64.StdEncoding.DecodeString(string(bytes.Trim(data[len(sealedData):], `"`)))
 	if err != nil {
-		return nil, fmt.Errorf("session: encrypted entry: %w", err)
+		return nil, fmt.Errorf("log: encrypted entry: %w", err)
 	}
 	if len(raw) < s.aead.NonceSize() {
-		return nil, errors.New("session: encrypted entry too short")
+		return nil, errors.New("log: encrypted entry too short")
 	}
 	out, err := s.aead.Open(nil, raw[:s.aead.NonceSize()], raw[s.aead.NonceSize():], nil)
 	if err != nil {
-		return nil, fmt.Errorf("session: encrypted entry: %w", err)
+		return nil, fmt.Errorf("log: encrypted entry: %w", err)
 	}
 	return out, nil
 }
@@ -179,7 +179,7 @@ func NewSQL(db *sql.DB, d SQLDialect, scope string, opts ...SQLOption) (Store, e
 	}
 	for _, ddl := range SQLDDL(d) {
 		if _, err := db.Exec(ddl); err != nil {
-			return nil, fmt.Errorf("session: sql schema: %w", err)
+			return nil, fmt.Errorf("log: sql schema: %w", err)
 		}
 	}
 	return s, nil

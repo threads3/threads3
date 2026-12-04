@@ -6,8 +6,8 @@ import (
 	"fmt"
 
 	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 )
 
 // Recovery, resume and snapshot mechanics of the session loop:
@@ -15,11 +15,11 @@ import (
 // that cap cold-invoke replay cost.
 
 func (r *srun) load(ctx context.Context) error {
-	es, err := session.All(ctx, r.h)
+	es, err := log.All(ctx, r.h)
 	if err != nil {
 		return err
 	}
-	path, err := session.Path(es, r.h.Leaf())
+	path, err := log.Path(es, r.h.Leaf())
 	if err != nil {
 		return err
 	}
@@ -46,11 +46,11 @@ func (r *srun) load(ctx context.Context) error {
 	for i := start; i < len(path); i++ {
 		e := path[i]
 		switch e.Type {
-		case session.TurnStart.Name():
+		case log.TurnStart.Name():
 			r.turn = e.ID
-		case session.TurnEnd.Name():
+		case log.TurnEnd.Name():
 			r.turn = ""
-		case session.Message.Name(), session.Compaction.Name():
+		case log.Message.Name(), log.Compaction.Name():
 			r.since[e.ID] = e
 		case recCommit.Name():
 			c, err := recCommit.Decode(e)
@@ -60,10 +60,10 @@ func (r *srun) load(ctx context.Context) error {
 			if r.a.cfg.commitObserver != nil {
 				findCall := func(tcID string) (json.RawMessage, bool) {
 					for j := i - 1; j >= 0; j-- {
-						if path[j].Type != session.Message.Name() {
+						if path[j].Type != log.Message.Name() {
 							continue
 						}
-						m, err := session.Message.Decode(path[j])
+						m, err := log.Message.Decode(path[j])
 						if err != nil {
 							continue
 						}
@@ -161,7 +161,7 @@ func (r *srun) load(ctx context.Context) error {
 		viewEnd = hostAt
 	}
 	if viewEnd >= 0 {
-		v, err := session.BuildView(path[:viewEnd+1])
+		v, err := log.BuildView(path[:viewEnd+1])
 		if err != nil {
 			return err
 		}
@@ -171,13 +171,13 @@ func (r *srun) load(ctx context.Context) error {
 	if fn := r.a.cfg.commitObserver; fn != nil && len(replayed) > 0 {
 		r.deliver(ctx, fn, replayed)
 	}
-	var orphans []session.Entry
+	var orphans []log.Entry
 	for id := range r.since {
 		if !claimed[id] {
-			orphans = append(orphans, session.ContextEdit.MustNew(session.ContextEditData{Target: id, Omit: true}))
+			orphans = append(orphans, log.ContextEdit.MustNew(log.ContextEditData{Target: id, Omit: true}))
 		}
 	}
-	if len(orphans) > 0 && r.h.Access() == session.ReadWrite {
+	if len(orphans) > 0 && r.h.Access() == log.ReadWrite {
 		return r.record(ctx, true, orphans...)
 	}
 	return nil
@@ -256,7 +256,7 @@ func interrupts(ps []pause) []kernel.PendingInterrupt {
 var snapEvery = 16
 
 // lastSnap is the index of the path's last snapshot entry (-1: none).
-func lastSnap(path []session.Entry) int {
+func lastSnap(path []log.Entry) int {
 	for i := len(path) - 1; i >= 0; i-- {
 		if path[i].Type == recSnap.Name() {
 			return i

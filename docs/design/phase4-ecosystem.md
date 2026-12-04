@@ -1,0 +1,178 @@
+# 阶段 4：组件生态、统一记忆、评测与回归
+
+状态：设计稿。依赖阶段 1（`kv`、`durable`）、阶段 3（回调、模型目录）。工期估计 4 周。
+
+## 1. 组件生态（对标 Eino 组件与 eino-ext、LangChain integrations）
+
+### 1.1 核心接口（放在 `x/rag`，主模块不引入）
+
+```go
+type Document struct {
+    ID       string
+    Content  string
+    Blocks   []schema.Block      // 图片、表格等非文本内容
+    Metadata map[string]any      // source, page, section, mime, created_at...
+}
+
+type Loader interface {
+    Load(ctx context.Context, src Source) iter.Seq2[Document, error]   // 流式，支持大文件
+}
+type Transformer interface {            // 切分、清洗、去重、元数据抽取
+    Transform(ctx context.Context, docs iter.Seq2[Document, error]) iter.Seq2[Document, error]
+}
+type Embedder interface {
+    Embed(ctx context.Context, texts []string) ([][]float32, error)
+    Dim() int
+}
+type Indexer interface {
+    Upsert(ctx context.Context, docs []Document, vecs [][]float32) error
+    Delete(ctx context.Context, ids []string) error
+}
+type Retriever interface {
+    Retrieve(ctx context.Context, q Query) ([]Hit, error)            // Query{Text, Vector, Filter, TopK, Hybrid}
+}
+type Reranker interface {
+    Rerank(ctx context.Context, query string, hits []Hit) ([]Hit, error)
+}
+```
+
+- 现在 `rag` 包（kvstore 上的 BM25 + RRF、docx、splitter、rewrite、rerank）重构为上述接口的默认实现。
+- `Pipeline`：`Loader → Transformer* → Embedder → Indexer` 的增量索引流水线，用 `durable` 跑，可中断续跑；按文档内容哈希跳过未变化的文档。
+- `SearchTool(retriever, opts)`：把检索器包装成 agent 工具（已有，迁移过来）。
+- 每个接口配一套契约测试：`loadertest`、`embeddertest`、`retrievertest`（召回正确性、过滤、TopK、删除后不可见、并发写）。
+
+### 1.2 适配器（每个都是独立 module）
+
+| 类别 | 首批适配器 |
+|---|---|
+| 向量库 | pgvector（已有）、Milvus、Qdrant、Elasticsearch / OpenSearch、Redis、Chroma、Weaviate |
+| Embedding | OpenAI 兼容（已有，覆盖 Ollama/Gemini/OpenRouter）、Voyage、Cohere、Jina、BGE（本地 ONNX，可选） |
+| Reranker | Cohere、Jina、Voyage、BGE reranker、LLM rerank |
+| Loader | 文本 / Markdown / HTML、PDF（已有子模块）、DOCX（已有）、XLSX/CSV、网页（带 readability）、S3 / GCS / 本地目录、Notion、Confluence、GitHub |
+| Transformer | 递归字符切分、Markdown 标题切分、代码按语法切分（tree-sitter，可选）、语义切分、去重（MinHash） |
+
+适配器命名 `x/rag/<kind>/<name>`，版本独立；仓库根有一张兼容性表，CI 对有 Docker 镜像的向量库跑契约测试。
+
+## 2. 统一记忆（对标 CrewAI Memory、Deep Agents `/memories`）
+
+### 2.1 现状
+
+`memory/` 包（store + 工具 + Access 控制）、deep 的 AGENTS.md 记忆文件、`deep/longterm.go`、`StoreBackend`、`consolidate.go` 各管一块，概念重叠。
+
+### 2.2 设计
+
+```go
+type Memory interface {
+    Remember(ctx context.Context, content string, opts ...RememberOption) (Item, error)
+    Recall(ctx context.Context, query string, opts ...RecallOption) ([]Item, error)
+    Extract(ctx context.Context, msgs []schema.Message) ([]Item, error)   // 从对话抽取离散记忆
+    Forget(ctx context.Context, ids ...string) error
+}
+
+type Item struct {
+    ID         string
+    Scope      string     // 层级路径：/user/42/project/alpha、/agent/reviewer
+    Kind       Kind       // fact, preference, episode, procedure(skill)
+    Content    string
+    Categories []string
+    Importance float64    // 0–1，写入时由 LLM 推断，可人工修改
+    Source     Ref        // 来源线程 + 条目 ID，可追溯
+    Created, LastUsed time.Time
+    UseCount   int
+}
+```
+
+- **存储**：建在 `kv` 上（命名空间 = scope 路径），向量检索复用阶段 4.1 的 Embedder/Retriever。
+- **层级 scope**：召回只搜当前 scope 及其祖先（`/user/42/project/alpha` 会看到 `/user/42` 的偏好），提高精度和速度。
+- **写入**：`Remember` 时用便宜模型推断 Kind、Categories、Importance；可关闭改为规则推断。
+- **召回打分**：`score = w1·相似度 + w2·时效衰减(LastUsed) + w3·Importance + w4·log(UseCount)`，权重可配置；`depth` 参数控制是否展开相关记忆（同类别、同来源）。
+- **后台整理**（durable 定时任务）：合并重复、冲突检测（新事实与旧事实矛盾时标记待确认）、按时效和使用次数遗忘、把多次成功的操作流程提炼成 skill（程序性记忆，写入 skills 目录，走阶段 5 的评测门禁）。
+- **agent 接入**：`memory.Tools(m)` 提供 `memory_remember` / `memory_recall` / `memory_forget`；`memory.Inject(m, policy)` 中间件在每轮开始前按 query 自动召回并作为一个 Section 注入（阶段 3 的上下文流水线）。
+- **权限**：沿用 `memory.Access`：每次调用由宿主决定能写哪些 scope、能看哪些 scope；agent 私有记忆 `/agent/<name>` 对其他 agent 不可见。
+- AGENTS.md 文件继续作为"项目记忆"的只读来源，与 Memory 并存，不合并。
+
+## 3. 评测与回归
+
+### 3.1 概念
+
+| 概念 | 说明 |
+|---|---|
+| Dataset | 用例集合：输入、期望（参考答案、期望工具轨迹、期望结构化输出）、标签；存为 JSONL，可版本化 |
+| Target | 被测对象：一个 agent、一个 Task、一个 flow，或任意 `func(ctx, input) (output, error)` |
+| Evaluator | 打分器：返回分数（0–1）+ 理由 |
+| Experiment | 一次评测运行：Dataset × Target × Evaluators × 配置（模型、prompt 版本、中间件），结果写入日志 |
+| Comparison | 两个 Experiment 的逐用例对比：提升、退化、不变 |
+
+### 3.2 API
+
+```go
+ds, _ := evals.LoadDataset("testdata/support.jsonl")
+exp, _ := evals.Run(ctx, evals.Config{
+    Dataset:    ds,
+    Target:     evals.AgentTarget(a),
+    Evaluators: []evals.Evaluator{
+        evals.ExactMatch(), evals.JSONSchema(schema),
+        evals.Trajectory(trajectory.Subset),        // 复用 agentkit/trajectory
+        evals.ToolAccuracy(),
+        evals.LLMJudge(judgeModel, "答案是否准确、是否引用了知识库"),
+        evals.Cost(maxUSD), evals.Latency(p95),
+    },
+    Concurrency: 8,
+    Repeats:     3,                                  // 多次运行取均值，度量不稳定性
+})
+fmt.Println(exp.Summary())
+cmp := evals.Compare(baseline, exp)                  // 退化用例列表
+```
+
+### 3.3 回归用例从线上来
+
+- `threads3 evals capture <thread> [--entry <id>]`：把一个真实线程（或其中一段）变成 Dataset 用例：输入取自日志，期望默认取当时的输出，可以人工改。
+- `dev` 工作台的线程视图加"加入数据集"按钮。
+- 失败线程（错误、用户差评、审批被拒）自动进入候选池，人工确认后入库。
+
+### 3.4 离线回放
+
+- **模型录制回放**：`model.Record(m, dir)` 录制 provider HTTP（基于现有 `model.CaptureDo`，脱敏），`model.Replay(dir)` 离线回放；请求不匹配时报错并显示差异。适合把评测和 agent 测试放进 CI，不花钱、结果确定。
+- **工具桩**：`evals.StubTools(map[name]func)`，评测时替换有副作用的工具。
+
+### 3.5 模拟用户
+
+`evals.SimulatedUser(model, persona, goal, maxTurns)`：用一个模型扮演用户进行多轮对话，直到目标达成或轮数用完；评估多轮任务的完成率。
+
+### 3.6 CI 门禁
+
+```yaml
+# .threads3/evals.yaml
+suites:
+  - dataset: testdata/support.jsonl
+    target: support-agent
+    evaluators: [trajectory, llm_judge, cost]
+    gate: {min_score: 0.85, max_regressions: 0, max_cost_usd: 2.0}
+```
+
+`threads3 evals ci` 读取配置，跑完输出 JUnit XML 和 Markdown 摘要（可贴到 PR 评论），不达标返回非零退出码。
+
+## 4. 测试策略
+
+- 组件：契约套件 + Docker 化向量库的集成测试（CI 矩阵）；增量索引的崩溃续跑测试。
+- 记忆：召回打分的确定性测试（固定 embedding）；scope 隔离测试；整理任务的合并/冲突/遗忘用例。
+- 评测：Evaluator 单测；Experiment 结果可重放；录制回放的匹配与差异输出；CI 门禁退出码。
+
+## 5. 里程碑
+
+| 周 | 交付 |
+|---|---|
+| 1 | 组件接口 + 契约套件 + 现有 rag 迁移；pgvector、Qdrant、Milvus |
+| 2 | 其余向量库、Embedding、Reranker、Loader 首批；增量索引流水线 |
+| 3 | 统一记忆（Remember/Recall/Extract、scope、打分、整理任务、工具与注入中间件） |
+| 4 | 评测（Dataset、Evaluator、Experiment、Compare、capture、录制回放、模拟用户、CI 门禁） |
+
+## 6. 风险与待决问题
+
+| 风险 / 问题 | 应对 |
+|---|---|
+| 适配器数量多、维护成本高 | 契约测试兜底；明确"官方维护"和"社区维护"两档 |
+| LLM 推断写入成本 | 可关闭；批量推断；只对 Importance 不确定的条目调用 |
+| LLM-as-judge 不稳定 | Repeats 取均值、报告方差；评审 prompt 版本化 |
+| 待决：Dataset 是否要支持远程存储（S3、HF datasets） | 倾向用 Loader 机制支持，首版只做本地 JSONL |
+| 待决：记忆冲突是否自动解决 | 倾向只标记、交给人或 agent 下一轮确认 |

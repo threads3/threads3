@@ -1,0 +1,234 @@
+const EffectExec
+const EffectExternalWrite
+const EffectPhaseFinished EffectPhase
+const EffectPhaseStarted EffectPhase
+const EffectRead
+const EffectWrite
+const EndCancelled
+const EndDone
+const EndFailed
+const EndInterrupted
+const EndPaused
+const MySQL
+const Postgres
+const ReadOnly Access
+const ReadWrite
+const ReconcileApplied ReconcileVerdict
+const ReconcileRerun ReconcileVerdict
+const SQLLeaseTTL
+const SQLite SQLDialect
+const SourceBranchSummary
+const SourceSummary
+const Version
+field AwaitData.Key string
+field AwaitData.Prompt json.RawMessage
+field BranchSummaryData.From string
+field BranchSummaryData.Summary string
+field BranchSummaryData.Usage *schema.Usage
+field ChildData.Key string
+field ChildData.Thread string
+field CompactionData.FirstKept string
+field CompactionData.Summary string
+field CompactionData.System *SystemState
+field CompactionData.TokensBefore int64
+field CompactionData.Usage *schema.Usage
+field ContextEditData.Content []schema.Block
+field ContextEditData.Omit bool
+field ContextEditData.Target string
+field EffectData.Error *ErrorData
+field EffectData.Info json.RawMessage
+field EffectData.Key string
+field EffectData.Phase EffectPhase
+field EffectData.Result json.RawMessage
+field Entry.Data json.RawMessage
+field Entry.ID string
+field Entry.Parent string
+field Entry.Seq int64
+field Entry.Time time.Time
+field Entry.Type string
+field ErrorData.Data json.RawMessage
+field ErrorData.Message string
+field ErrorData.Type string
+field Fold.Step func(V, Entry) (V, error)
+field Fold.Zero func() V
+field Header.Created time.Time
+field Header.ForkedAt string
+field Header.ID string
+field Header.Meta map[string]string
+field Header.Parent string
+field Header.Version int
+field Info.Entries int64
+field Info.Header Header
+field Info.Updated time.Time
+field InjectedMessage.Message schema.Message
+field InjectedMessage.Source string
+field Interruption.Pending []PendingCall
+field Interruption.Turn string
+field LabelData.Label string
+field LabelData.Target string
+field ModelChange.Model string
+field ModelChange.Settings json.RawMessage
+field PendingCall.CallID string
+field PendingCall.Dispatch *ToolDispatchData
+field PendingCall.Name string
+field ReconcileData.Key string
+field ReconcileData.Note string
+field ReconcileData.Result json.RawMessage
+field ReconcileData.Verdict ReconcileVerdict
+field ResumeData.Key string
+field ResumeData.Value json.RawMessage
+field Section.Name string
+field Section.Text string
+field SectionPatch.Name string
+field SectionPatch.Text *string
+field SnapshotData.Commit int64
+field SnapshotData.State json.RawMessage
+field StepData.Error *ErrorData
+field StepData.Key string
+field StepData.Result json.RawMessage
+field SystemPatch.Reset bool
+field SystemPatch.Sections []SectionPatch
+field SystemPatch.ToolsAdded []model.ToolDef
+field SystemPatch.ToolsRemoved []string
+field SystemState.Sections []Section
+field SystemState.Tools []model.ToolDef
+field ToolDispatchData.CallID string
+field ToolDispatchData.Effect string
+field ToolDispatchData.Idempotent bool
+field ToolDispatchData.Name string
+field Tracked.Cursor string
+field Tracked.View V
+field TurnEndData.Error string
+field TurnEndData.Reason string
+field TurnEndData.Start string
+field TurnStartData.Input string
+field UsageData.Kind string
+field UsageData.Model string
+field UsageData.Usage schema.Usage
+field VersionData.ChangeID string
+field VersionData.Max int
+field VersionData.Min int
+field VersionData.Version int
+field View.Messages []schema.Message
+field View.Model ModelChange
+field View.Sources []string
+field View.System SystemState
+func AdvanceSession[V any](context.Context, Handle, Projection[V], Tracked[V]) (Tracked[V], error)
+func Advance[V any](Projection[V], Tracked[V], []Entry) (Tracked[V], error)
+func All(context.Context, Handle) ([]Entry, error)
+func BuildView([]Entry) (View, error)
+func Closers(Interruption, time.Time) []Entry
+func Fork(context.Context, Store, Handle, string, Header) (Handle, error)
+func Interrupted([]Entry) (Interruption, error)
+func Load(context.Context, Handle) (View, error)
+func NewJSONL(string) Store
+func NewMemory() Store
+func NewSQL(*sql.DB, SQLDialect, string, ...SQLOption) (Store, error)
+func Path([]Entry, string) ([]Entry, error)
+func ProjectFrom[V any](Projection[V], V, []Entry) (V, error)
+func Project[V any](Projection[V], []Entry) (V, error)
+func Register[T any](string, func(T) error) Type[T]
+func SQLDDL(SQLDialect) []string
+func WithSQLKey([]byte) SQLOption
+func WithSQLLeaseTTL(time.Duration) SQLOption
+method (*SQLStore) Create(context.Context, Header) (Handle, error)
+method (*SQLStore) Delete(context.Context, string) error
+method (*SQLStore) List(context.Context) ([]Info, error)
+method (*SQLStore) Open(context.Context, string, Access) (Handle, error)
+method (*SQLStore) Stat(context.Context, string) (Info, error)
+method (Fold[V]) Fold(V, Entry) (V, error)
+method (Fold[V]) Init() V
+method (SystemState) Apply(SystemPatch) SystemState
+method (SystemState) Prompt() string
+method (Type[T]) Decode(Entry) (T, error)
+method (Type[T]) Is(Entry) bool
+method (Type[T]) MustNew(T) Entry
+method (Type[T]) Name() string
+method (Type[T]) New(T) (Entry, error)
+method Handle.Access() Access
+method Handle.Append(context.Context, ...Entry) ([]Entry, error)
+method Handle.Close() error
+method Handle.Flush(context.Context) error
+method Handle.Header() Header
+method Handle.Leaf() string
+method Handle.Len() int64
+method Handle.Read(context.Context, int64, int) ([]Entry, error)
+method Handle.SetLeaf(string) error
+method Projection.Fold(V, Entry) (V, error)
+method Projection.Init() V
+method Store.Create(context.Context, Header) (Handle, error)
+method Store.Delete(context.Context, string) error
+method Store.List(context.Context) ([]Info, error)
+method Store.Open(context.Context, string, Access) (Handle, error)
+method Store.Stat(context.Context, string) (Info, error)
+type Access int
+type AwaitData struct
+type BranchSummaryData struct
+type ChildData struct
+type CompactionData struct
+type ContextEditData struct
+type EffectData struct
+type EffectPhase string
+type Entry struct
+type ErrorData struct
+type Fold[V any] struct
+type Handle interface
+type Header struct
+type Info struct
+type InjectedMessage struct
+type Interruption struct
+type LabelData struct
+type ModelChange struct
+type PendingCall struct
+type Projection[V any] interface
+type ReconcileData struct
+type ReconcileVerdict string
+type ResumeData struct
+type SQLDialect int
+type SQLOption func(*SQLStore)
+type SQLStore struct
+type Section struct
+type SectionPatch struct
+type SnapshotData struct
+type StepData struct
+type Store interface
+type SystemPatch struct
+type SystemState struct
+type ToolDispatchData struct
+type Tracked[V any] struct
+type TurnEndData struct
+type TurnStartData struct
+type Type[T any] struct
+type UsageData struct
+type VersionData struct
+type View struct
+var Await
+var BranchSummary
+var Child
+var Compaction
+var ContextEdit
+var Effect
+var ErrAlreadyOwned
+var ErrClosed
+var ErrCorrupt
+var ErrExists
+var ErrFutureVersion
+var ErrInvalid
+var ErrNotFound
+var ErrOwnershipLost
+var ErrReadOnly
+var ErrUnknownType
+var Injected
+var Label
+var Message
+var Model
+var Reconcile
+var Resume
+var Snapshot
+var Step
+var System
+var ToolDispatch
+var TurnEnd
+var TurnStart
+var Usage
+var VersionChange

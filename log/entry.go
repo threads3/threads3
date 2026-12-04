@@ -1,9 +1,9 @@
-// Package session is an append-only, typed event log for agent
-// conversations: the single source of truth from which the model context
-// and every other view are derived by pure projections (the design of Pi's
-// session trees and DeepSeek Harness's session log).
+// Package log is an append-only, typed event log for agent threads: the
+// single source of truth from which the model context, durable execution
+// state, and every other view are derived by pure projections (the design
+// of Pi's session trees and DeepSeek Harness's session log).
 //
-// A session is a tree of immutable entries: every entry names its parent,
+// A thread is a tree of immutable entries: every entry names its parent,
 // the current leaf selects the active branch, and branching is appending
 // a child to an earlier entry — nothing is ever rewritten. Edits to the
 // history are entries too: a compaction replaces older entries in the
@@ -16,11 +16,11 @@
 // their own entry types with Register (namespaced names, e.g.
 // "todo.plan").
 //
-// Stores persist sessions behind single-writer Handles (Append, Flush as
+// Stores persist thread logs behind single-writer Handles (Append, Flush as
 // the one durability barrier); NewMemory and NewJSONL are the built-in
-// stores and package sessiontest is the contract every store must pass.
+// stores and package logtest is the contract every store must pass.
 // BuildView derives the model-visible context of a branch.
-package session
+package log
 
 import (
 	"bytes"
@@ -35,7 +35,7 @@ import (
 	"github.com/threads3/threads3/schema"
 )
 
-// Entry is one immutable record of a session log. Stores assign ID (when
+// Entry is one immutable record of a thread log. Stores assign ID (when
 // empty), Parent (the handle's leaf), Seq (the entry's offset in the log,
 // from 0) and Time (when zero) on Append. Data is the JSON encoding of the
 // entry type's Go value; callers must not modify it.
@@ -106,7 +106,7 @@ var (
 // not accept; data that does not decode as T is always rejected.
 func Register[T any](name string, validate func(T) error) Type[T] {
 	if !extName.MatchString(name) {
-		panic(fmt.Sprintf("session: entry type %q must be namespaced (e.g. \"myext.state\")", name))
+		panic(fmt.Sprintf("log: entry type %q must be namespaced (e.g. \"myext.state\")", name))
 	}
 	return register(name, validate)
 }
@@ -126,7 +126,7 @@ func register[T any](name string, validate func(T) error) Type[T] {
 		return nil
 	}}
 	if _, dup := registry.LoadOrStore(name, et); dup {
-		panic(fmt.Sprintf("session: entry type %q registered twice", name))
+		panic(fmt.Sprintf("log: entry type %q registered twice", name))
 	}
 	return Type[T]{name: name}
 }
@@ -236,6 +236,99 @@ var (
 	})
 	// Usage is model usage outside any message (summaries, cache warming).
 	Usage = register[UsageData]("usage", nil)
+
+	// Step records the completed result (or typed error) of one durable
+	// step. Key is the deterministic step key ("scope/name#ordinal").
+	Step = register("step", func(s StepData) error {
+		if s.Key == "" {
+			return errors.New("no key")
+		}
+		if len(s.Result) == 0 == (s.Error == nil) {
+			return errors.New("exactly one of result and error")
+		}
+		return nil
+	})
+	// Await records that execution is paused for external input under Key.
+	Await = register("await", func(a AwaitData) error {
+		if a.Key == "" {
+			return errors.New("no key")
+		}
+		return nil
+	})
+	// Resume answers the Await entry of Key. A key can be answered once on
+	// a branch; the reference is checked on Append.
+	Resume = register("resume", func(r ResumeData) error {
+		if r.Key == "" {
+			return errors.New("no key")
+		}
+		if len(r.Value) == 0 {
+			return errors.New("no value")
+		}
+		return nil
+	})
+	// Effect records the start and finish of a non-idempotent side effect.
+	// A started effect without a finish after a crash has an unknown outcome.
+	Effect = register("effect", func(e EffectData) error {
+		if e.Key == "" {
+			return errors.New("no key")
+		}
+		switch e.Phase {
+		case EffectPhaseStarted:
+			if len(e.Result) != 0 || e.Error != nil {
+				return errors.New("a started effect has no result or error")
+			}
+		case EffectPhaseFinished:
+			if len(e.Result) == 0 == (e.Error == nil) {
+				return errors.New("exactly one of result and error")
+			}
+		default:
+			return fmt.Errorf("phase %q", e.Phase)
+		}
+		return nil
+	})
+	// Reconcile is the human verdict on an effect whose outcome is unknown.
+	// It must refer to a started effect without a finish on its branch.
+	Reconcile = register("reconcile", func(r ReconcileData) error {
+		if r.Key == "" {
+			return errors.New("no key")
+		}
+		switch r.Verdict {
+		case ReconcileApplied, ReconcileRerun:
+			return nil
+		default:
+			return fmt.Errorf("verdict %q", r.Verdict)
+		}
+	})
+	// Child records that the durable step Key started the child thread
+	// Thread; the step's result is still a Step entry.
+	Child = register("child", func(c ChildData) error {
+		if c.Key == "" || c.Thread == "" {
+			return errors.New("key and thread are required")
+		}
+		return nil
+	})
+	// Version records the version chosen for a durable code change.
+	VersionChange = register("version", func(v VersionData) error {
+		if v.ChangeID == "" {
+			return errors.New("no change id")
+		}
+		if v.Min > v.Max || v.Version < v.Min || v.Version > v.Max {
+			return fmt.Errorf("version %d outside [%d, %d]", v.Version, v.Min, v.Max)
+		}
+		return nil
+	})
+	// Snapshot is a durable execution recovery snapshot written in the same
+	// batch as the commit it follows.
+	Snapshot = register("snapshot", func(s SnapshotData) error {
+		state := bytes.TrimSpace(s.State)
+		if s.Commit < 0 {
+			return fmt.Errorf("commit %d", s.Commit)
+		}
+		if len(state) == 0 || state[0] != '{' {
+			return errors.New("state must be a JSON object")
+		}
+		return nil
+	})
 )
 
 // InjectedMessage is the data of an Injected entry.
@@ -354,4 +447,91 @@ type UsageData struct {
 	Kind  string       `json:"kind"`
 	Model string       `json:"model,omitempty"`
 	Usage schema.Usage `json:"usage"`
+}
+
+// ErrorData is the serializable form of a durable step or effect error.
+// Type names the error kind (so durable execution can reconstruct typed
+// errors), Message its human-readable text, and Data optional structured
+// details.
+type ErrorData struct {
+	Type    string          `json:"type"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
+}
+
+// StepData is the data of a Step entry.
+type StepData struct {
+	Key    string          `json:"key"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *ErrorData      `json:"error,omitempty"`
+}
+
+// AwaitData is the data of an Await entry. Prompt is the JSON encoding of
+// the value presented to whoever answers the wait.
+type AwaitData struct {
+	Key    string          `json:"key"`
+	Prompt json.RawMessage `json:"prompt,omitempty"`
+}
+
+// ResumeData is the data of a Resume entry.
+type ResumeData struct {
+	Key   string          `json:"key"`
+	Value json.RawMessage `json:"value"`
+}
+
+// Effect phases.
+type EffectPhase string
+
+const (
+	EffectPhaseStarted  EffectPhase = "started"
+	EffectPhaseFinished EffectPhase = "finished"
+)
+
+// EffectData is the data of an Effect entry. Info describes the side
+// effect for operators before it starts; a finished entry carries exactly
+// one of Result and Error.
+type EffectData struct {
+	Key    string          `json:"key"`
+	Phase  EffectPhase     `json:"phase"`
+	Info   json.RawMessage `json:"info,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *ErrorData      `json:"error,omitempty"`
+}
+
+// Reconcile verdicts.
+type ReconcileVerdict string
+
+const (
+	ReconcileApplied ReconcileVerdict = "applied"
+	ReconcileRerun   ReconcileVerdict = "rerun"
+)
+
+// ReconcileData is the data of a Reconcile entry. Result optionally
+// carries the outcome an applied effect is known to have produced.
+type ReconcileData struct {
+	Key     string           `json:"key"`
+	Verdict ReconcileVerdict `json:"verdict"`
+	Result  json.RawMessage  `json:"result,omitempty"`
+	Note    string           `json:"note,omitempty"`
+}
+
+// ChildData is the data of a Child entry.
+type ChildData struct {
+	Key    string `json:"key"`
+	Thread string `json:"thread"`
+}
+
+// VersionData is the data of a version entry.
+type VersionData struct {
+	ChangeID string `json:"change_id"`
+	Min      int    `json:"min"`
+	Max      int    `json:"max"`
+	Version  int    `json:"version"`
+}
+
+// SnapshotData is the data of a Snapshot entry. Commit counts the durable
+// commits the snapshot covers; State is the execution's recovery state.
+type SnapshotData struct {
+	Commit int64           `json:"commit"`
+	State  json.RawMessage `json:"state"`
 }
