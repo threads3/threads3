@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -111,6 +112,36 @@ func TestCheckpointMigrationDeltaAndInFlightPending(t *testing.T) {
 		if res.Out.Seen[i] != want[i] {
 			t.Fatalf("out = %+v seenValue=%q", res.Out, seenValue)
 		}
+	}
+}
+
+func TestEncryptedCheckpointRequiresDecryptingSaver(t *testing.T) {
+	ctx := context.Background()
+	inner := checkpoint.NewMemory()
+	encrypted, err := checkpoint.Encrypted(inner, bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := checkpoint.Checkpoint{ThreadID: "enc", ID: "cp1", Values: map[string]json.RawMessage{"value": json.RawMessage(`"x"`)}}
+	if err := encrypted.Put(ctx, cp); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := MigrateCheckpoints(ctx, inner, log.NewMemory(), CheckpointOptions{})
+	if err != nil || len(rep.Threads) != 1 || rep.Threads[0].Status != "skipped" {
+		t.Fatalf("raw report = %+v %v", rep, err)
+	}
+	dst := log.NewMemory()
+	rep, err = MigrateCheckpoints(ctx, encrypted, dst, CheckpointOptions{Threads: []string{"enc"}})
+	if err != nil || len(rep.Threads) != 1 || rep.Threads[0].Status != "migrated" {
+		t.Fatalf("encrypted report = %+v %v", rep, err)
+	}
+	stored, err := encrypted.Get(ctx, "enc", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := ResolveCheckpoint(ctx, encrypted, stored)
+	if err != nil || string(values["value"]) != `"x"` {
+		t.Fatalf("values = %q %v", values["value"], err)
 	}
 }
 

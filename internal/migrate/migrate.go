@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -115,7 +116,7 @@ func MigrateCheckpoints(ctx context.Context, saver checkpoint.Saver, dst log.Sto
 			rep.Status = "migrated"
 		case errors.Is(err, errAlreadyMigrated):
 			rep.Status = "already"
-		case errors.Is(err, errSkippedInFlight), errors.Is(err, errSkippedDeferred), errors.Is(err, errSkippedSubgraph), errors.Is(err, errSkippedRecords):
+		case errors.Is(err, errSkippedInFlight), errors.Is(err, errSkippedDeferred), errors.Is(err, errSkippedSubgraph), errors.Is(err, errSkippedRecords), errors.Is(err, errSkippedEncrypted):
 			rep.Status, rep.Reason = "skipped", err.Error()
 		default:
 			return out, fmt.Errorf("migrate thread %s: %w", thread, err)
@@ -126,11 +127,12 @@ func MigrateCheckpoints(ctx context.Context, saver checkpoint.Saver, dst log.Sto
 }
 
 var (
-	errAlreadyMigrated = errors.New("already migrated")
-	errSkippedInFlight = errors.New("thread has pending checkpoint work")
-	errSkippedDeferred = errors.New("thread has deferred checkpoint tasks")
-	errSkippedSubgraph = errors.New("kernel subgraph thread")
-	errSkippedRecords  = errors.New("checkpoint records have no pending task")
+	errAlreadyMigrated  = errors.New("already migrated")
+	errSkippedInFlight  = errors.New("thread has pending checkpoint work")
+	errSkippedDeferred  = errors.New("thread has deferred checkpoint tasks")
+	errSkippedSubgraph  = errors.New("kernel subgraph thread")
+	errSkippedRecords   = errors.New("checkpoint records have no pending task")
+	errSkippedEncrypted = errors.New("checkpoint values are encrypted; pass a checkpoint.Encrypted saver with the key")
 )
 
 func migrateCheckpointThread(ctx context.Context, saver checkpoint.Saver, dst log.Store, thread, target string, inFlight bool) error {
@@ -185,7 +187,53 @@ func ResolveCheckpoint(ctx context.Context, saver checkpoint.Saver, cp *checkpoi
 	return resolveCheckpoint(ctx, saver, cp, map[string]map[string]json.RawMessage{})
 }
 
+func checkpointEncrypted(cp *checkpoint.Checkpoint) bool {
+	total, encrypted := 0, 0
+	scan := func(v json.RawMessage) {
+		if len(v) == 0 {
+			return
+		}
+		total++
+		if encryptedValue(v) {
+			encrypted++
+		}
+	}
+	for _, v := range cp.Values {
+		scan(v)
+	}
+	for _, v := range cp.Appended {
+		scan(v)
+	}
+	for _, task := range cp.Next {
+		for _, w := range task.Writes {
+			scan(w.Value)
+		}
+	}
+	return total != 0 && total == encrypted
+}
+
+func encryptedValue(raw json.RawMessage) bool {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return false
+	}
+	var encoded string
+	switch {
+	case strings.HasPrefix(s, "enc:v1:"):
+		encoded = strings.TrimPrefix(s, "enc:v1:")
+	case strings.HasPrefix(s, "enc:v2:"):
+		encoded = strings.TrimPrefix(s, "enc:v2:")
+	default:
+		return false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	return err == nil && len(decoded) >= 28
+}
+
 func resolveCheckpoint(ctx context.Context, saver checkpoint.Saver, cp *checkpoint.Checkpoint, cache map[string]map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	if checkpointEncrypted(cp) {
+		return nil, errSkippedEncrypted
+	}
 	if values, ok := cache[cp.ID]; ok {
 		return values, nil
 	}
