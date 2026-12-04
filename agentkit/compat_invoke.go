@@ -133,6 +133,45 @@ func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
 	return h.Flush(ctx)
 }
 
+// hostChangesSinceLastInput scans backwards only as far as the previous
+// input answer. AppendHost is the supported host-write path, so its marker
+// is enough to detect host edits without loading the whole thread each turn.
+func hostChangesSinceLastInput(ctx context.Context, st log.Store, thread string) (bool, error) {
+	h, err := st.Open(ctx, SessionID(thread), log.ReadOnly)
+	if errors.Is(err, log.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer h.Close()
+	end := h.Len()
+	chunk := int64(128)
+	for end > 0 {
+		n := min(chunk, end)
+		start := end - n
+		es, err := h.Read(ctx, start, int(n))
+		if err != nil {
+			return false, err
+		}
+		for i := len(es) - 1; i >= 0; i-- {
+			e := es[i]
+			if e.Type == recHost.Name() {
+				return true, nil
+			}
+			if e.Type == log.Resume.Name() {
+				r, err := log.Resume.Decode(e)
+				if err == nil && strings.HasPrefix(r.Key, compatInputPrefix) {
+					return false, nil
+				}
+			}
+		}
+		end = start
+		chunk *= 2
+	}
+	return false, nil
+}
+
 // sessionRunDurable is the durable execution backing Invoke. The workflow is
 // persistent: user input is an external answer to the next input await, while
 // approvals and outcome-unknown verdicts are answers to their own wait keys.
@@ -201,7 +240,15 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 				return nil, schemaStateConflict(thread)
 			}
 		}
-		answers[key] = toWire(in.Writes())
+		writes := in.Writes()
+		hostSync, err := hostChangesSinceLastInput(ctx, a.cfg.sessions, thread)
+		if err != nil {
+			return nil, err
+		}
+		if hostSync {
+			writes = append(append([]kernel.Write(nil), writes...), kernel.Write{Channel: hostSyncChannel, Value: json.RawMessage("true")})
+		}
+		answers[key] = toWire(writes)
 	} else if !in.IsContinue() {
 		pending := compatPending(pre.Pending)
 		if len(pending) == 0 {
@@ -323,7 +370,9 @@ func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, 
 	state := kernel.State{}.With(Messages.Set(view.Messages))
 	outcomes := map[string]legacyTaskOutcome{}
 	apply := func(writes []kernel.Write) error {
-		writes = slices.DeleteFunc(slices.Clone(writes), func(w kernel.Write) bool { return w.Channel == Messages.Name() || w.Channel == toolCallArg.Name() })
+		writes = slices.DeleteFunc(slices.Clone(writes), func(w kernel.Write) bool {
+			return w.Channel == Messages.Name() || w.Channel == toolCallArg.Name() || w.Channel == hostSyncChannel
+		})
 		if len(writes) == 0 {
 			return nil
 		}

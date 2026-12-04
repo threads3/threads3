@@ -2,11 +2,14 @@ package agentkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/log"
 )
+
+const hostSyncChannel = "agentkit_host_sync"
 
 type compatTask struct {
 	id      string
@@ -54,9 +57,25 @@ func (a *Agent) compatLoop(c durable.Ctx, thread string, kcfg kernel.Config, emi
 		if err != nil {
 			return err
 		}
-		state, err = state.Apply(a.channels, fromWire(ws.Writes)...)
+		writes := fromWire(ws.Writes)
+		reload := inputNo == 0
+		kept := writes[:0]
+		for _, w := range writes {
+			if w.Channel == hostSyncChannel {
+				reload = true
+				continue
+			}
+			kept = append(kept, w)
+		}
+		state, err = state.Apply(a.channels, kept...)
 		if err != nil {
 			return err
+		}
+		if reload {
+			state, err = a.overlayConversation(c, thread, state)
+			if err != nil {
+				return err
+			}
 		}
 		state, err = a.runCompatGraph(c, thread, inputNo, state, kcfg, emit)
 		if err != nil {
@@ -210,6 +229,26 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, inputNo int, state 
 		pending = next
 	}
 	return state, nil
+}
+
+// overlayConversation replaces the node's cached message channel with the
+// log projection. Host compactions and edits are log entries outside the
+// durable commit stream; because this happens inside a memoized task, only
+// live executions observe them while recovery replays the task outcome.
+func (a *Agent) overlayConversation(ctx context.Context, thread string, s kernel.State) (kernel.State, error) {
+	h, err := a.cfg.sessions.Open(ctx, SessionID(thread), log.ReadOnly)
+	if err != nil {
+		if errors.Is(err, log.ErrNotFound) {
+			return s, nil
+		}
+		return s, durable.System(fmt.Errorf("agentkit: open conversation: %w", err))
+	}
+	defer h.Close()
+	view, err := log.Load(ctx, h)
+	if err != nil {
+		return s, durable.System(fmt.Errorf("agentkit: load conversation: %w", err))
+	}
+	return s.With(Messages.Set(view.Messages)), nil
 }
 
 func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, state kernel.State, step int, kcfg kernel.Config, emit func(kernel.Event) error) (legacyTaskExecution, error) {
