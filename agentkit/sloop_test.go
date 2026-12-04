@@ -134,8 +134,8 @@ func TestSessionLoopChaosRecovery(t *testing.T) {
 			st.failAt = 0
 			a := chaosAgent(t, st, &reads, &sends)
 			in := agentkit.Continue()
-			if k == 1 {
-				in = agentkit.Prompt("go") // nothing was stored
+			if k <= 2 {
+				in = agentkit.Prompt("go") // the durable input wait or its answer was not stored
 			}
 			res, err := a.Invoke(ctx, "t", in)
 			if err != nil {

@@ -114,13 +114,13 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 | `reconcile` | `{key, verdict: applied \| rerun, result?, note?}` | key 必须是本分支仍未知的 `effect` |
 | `child` | `{key, thread}` | 无；结果仍写入 `step` |
 | `version` | `{change_id, min, max, version}` | `min ≤ version ≤ max`；Go 绑定叫 `VersionChange`，避免和格式版本常量 `Version` 冲突 |
-| `snapshot` | `{commit, state}` | `commit ≥ 0`，`state` 必须是 JSON object；内容归 `durable` 解释 |
+| `snapshot` | `{commit, state}` | `commit ≥ 0`，`state` 必须是 JSON object；内容归 `durable` 解释（当前为自上次快照以来的执行条目增量链） |
 
 关键约束（沿用并强化 session 现有规则）：
 
 - **单写者**：写句柄就是线程锁。SQL 存储用租约行（默认 TTL 30s，TTL/3 续约），每次 Append/Flush 在事务内复查租约，被接管后报 `ErrOwnershipLost`，读不受影响。
 - **撕裂写**：只有未终止的最后一行算撕裂尾，读者跳过、写者截断；其余坏行是 `ErrCorrupt`。
-- **快照**：`durable` 每 N 次提交（默认 16）写一条 `snapshot`，和该次提交同批写入；冷启动从最近快照往后重放。
+- **快照**：`durable` 每 N 次提交（默认 16）写一条 `snapshot`，和该次提交同批写入。实现时修正为增量快照：`state.entries` 只携带自上一快照以来的执行条目并形成链，避免每次快照重写全量历史导致写入随历史平方增长；冷启动沿快照链重建后，从最近快照往后重放。
 - **加密**：`WithSQLKey` 的 AES-256-GCM 落盘加密保留，类型、ID、结构保持明文以便校验和分支。
 - **格式版本**：`formatVersion` 继续递增，读者内存迁移，写者发布新一代文件。
 
@@ -172,9 +172,11 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 
 // System 把错误标记为基础设施失败；这类错误不记忆化，之后 Run/Continue 会重试该步骤。
 func System(err error) error
+// IsSystemError 区分基础设施/重放错误和工作流结果错误；兼容适配器必须把前者继续向上中止，不能转成业务工具错误。
+func IsSystemError(err error) bool
 ```
 
-`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。模型限流、provider 暂不可用等外部基础设施错误由 agent 包成 `durable.System`（M3a 增补），不记忆化为工作流结果，`Continue` 在 provider 恢复后重试；业务错误仍按 step outcome 记忆化。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。`Config.RequestLog` 为真时，每次成功 model 调用的完整 innermost 请求/回复以 `agent.model_exchange` 条目写入同一日志（调试选项，失败调用不复制部分响应）。`StepEntries` 是 M3 增补：agent 的模型回复和工具结果必须与会话条目原子提交，否则崩溃后会出现“步骤已记录但对话事实丢失”或相反的撕裂状态；它不能搭配 `Cache`，因为进程内缓存命中无法重建该批条目。
+`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。模型限流、provider 暂不可用等外部基础设施错误由 agent 包成 `durable.System`（M3a 增补），不记忆化为工作流结果，`Continue` 在 provider 恢复后重试；业务错误仍按 step outcome 记忆化。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。`Config.RequestLog` 为真时，每次成功 model 调用的完整 innermost 请求/回复以 `agent.model_exchange` 条目写入同一日志（调试选项，失败调用不复制部分响应）。`StepEntries` 是 M3 增补：agent 的模型回复和工具结果必须与会话条目原子提交，否则崩溃后会出现“步骤已记录但对话事实丢失”或相反的撕裂状态；它不能搭配 `Cache`，因为进程内缓存命中无法重建该批条目。M3b 进一步明确：`Step` 回调收到以该 step key 为作用域的 durable context，回调内声明的嵌套 `Step`/`Effect`/`Go` 使用该子作用域；父 step 重放命中时整棵子操作树视为已覆盖。因此兼容层可以把一个 kernel task 作为记忆化单元，同时让内部工具副作用仍保留独立的恰好一次/outcome-unknown 记录。
 
 实现补充（M2 固定）：`Effect` 的 `info` 是任意可 JSON 编码值；`Result` 区分 `Done`、`Paused`、`OutcomeUnknown`，并返回结构化 `Pending`；`RunOption` 固定为 `WithDurability`、`WithMultitask`、`WithMaxConcurrency`、`WithSnapshotEvery`（默认每 16 次提交写快照）；`Await` 重放时逐字节校验 prompt；`Version` 对老线程永久固定第一次记录的版本；在代码升级后才首次遇到某个 change 的老线程视为早于该变更，选择 `min`，本次运行开始时仍为空的新线程选择 `max`；因为无记录的暂停线程无法和升级前老线程区分，要求新线程走 `max` 的 version gate 必须放在第一个可能暂停的位置之前。
 
@@ -327,12 +329,14 @@ func Open(spec string, cfg Config) (*Agent, error)
 | M1 | `log` 落地（session 改名 + 执行条目类型），`logtest` 契约 | `session` 保留为类型别名 |
 | M2 | `durable` 实现 + `durabletest`（每次 Append 处注入崩溃、确定性检查） | 无 |
 | M3a | `agent` 持久循环 + 中间件 + 状态 / steering / 结构化输出 / 事件流核心 | 新增 API；`agentkit` 暂不变 |
-| M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用 |
+| M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用；节点 hook、channel、jump、嵌套 interrupt、steering、outcome-unknown 对账和流式事件都必须保持语义 parity，不做能力检测降级 |
 | M4 | `deep` Config 化；`With*` 薄包装 | 旧调用方式编译通过 |
 | M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行 |
 | M6 | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
 
 M3 拆分是实施时修正：`agent` 核心循环本身已经改变线程模型（持久执行 + 输入 Await），需要先单独审查；`agentkit` API 面和语义回归很大， façade 迁移放在 M3b，避免一个不可审查的大 PR。
+
+M3b 实施时进一步明确：这里说的“facade”不是只在简单配置下转调、复杂配置回退旧引擎，而是完整兼容层。兼容层可以把旧 kernel 的 `State`/channel/write/interrupt 类型当作过渡期的数据语义继续使用，但调度执行必须改由 durable 的 `Step`/`Await`/`Effect`/`Go` 承载：每次 hook 尝试是 memoized step，interrupt 是 keyed await，副作用仍按 outcome-unknown 对账。实施时再固定三点：一个 superstep 内各 task 先分别记忆化控制 outcome，所有 task 就绪后用一个 `commit` StepEntries 按 task 顺序原子写入 message 条目；在审批/暂停中收到新 input 时，facade 用保留的 preemption 答复结束当前未决等待并丢弃该 superstep 的全部 outcome 写入；`kernel.Journal` 通过 `TaskEnv.JournalRun` 映射为嵌套 durable step，崩溃恢复不重跑已记录子步骤。这样 M6 删除旧 Pregel/session-loop 引擎时不会丢掉节点 hook、jump、嵌套审批或 steering 语义。
 
 ## 11. 测试策略
 

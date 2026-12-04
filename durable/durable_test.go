@@ -891,3 +891,67 @@ func TestSystemStepErrorIsNotMemoized(t *testing.T) {
 		t.Fatalf("second res %+v err=%v calls=%d", res, err, calls.Load())
 	}
 }
+
+func TestNestedOperationsInsideStepReplay(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	innerRuns, effectRuns := 0, 0
+	work := func(c durable.Ctx) (string, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (string, error) {
+			dc, ok := ctx.(durable.Ctx)
+			if !ok {
+				return "", errors.New("step context is not durable")
+			}
+			v, err := durable.Step(dc, "inner", func(context.Context) (string, error) {
+				innerRuns++
+				return "inner", nil
+			})
+			if err != nil {
+				return "", err
+			}
+			if _, err := durable.Effect(dc, "effect", nil, func(context.Context) (string, error) {
+				effectRuns++
+				return "effect", nil
+			}); err != nil {
+				return "", err
+			}
+			return v, nil
+		})
+	}
+	for i := 0; i < 2; i++ {
+		res, err := durable.Run(ctx, st, "nested", work)
+		if err != nil || res.Out != "inner" {
+			t.Fatalf("run %d: %q %v", i, res.Out, err)
+		}
+	}
+	if innerRuns != 1 || effectRuns != 1 {
+		t.Fatalf("inner ran %d times, effect ran %d times", innerRuns, effectRuns)
+	}
+}
+
+func TestNestedEffectCancelRecoversUnknown(t *testing.T) {
+	st := log.NewMemory()
+	ctx, cancel := context.WithCancel(context.Background())
+	runs := 0
+	work := func(c durable.Ctx) (bool, error) {
+		return durable.Step(c, "outer", func(ctx context.Context) (bool, error) {
+			dc := ctx.(durable.Ctx)
+			return durable.Effect(dc, "effect", nil, func(context.Context) (bool, error) {
+				runs++
+				cancel()
+				return false, context.Canceled
+			})
+		})
+	}
+	_, err := durable.Run(ctx, st, "nested-cancel", work)
+	if err == nil {
+		t.Fatal("first run did not fail")
+	}
+	res, err := durable.Run(context.Background(), st, "nested-cancel", work)
+	if err != nil {
+		t.Fatalf("recovery err %v", err)
+	}
+	if res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 || !res.Pending[0].Unknown {
+		t.Fatalf("res %+v", res)
+	}
+}

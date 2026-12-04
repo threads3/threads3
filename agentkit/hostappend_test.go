@@ -100,3 +100,35 @@ func TestAppendHostAndTornCoexist(t *testing.T) {
 		t.Fatal("torn entry reached the thread")
 	}
 }
+
+func TestHostCompactionReachesNextModelRequest(t *testing.T) {
+	ctx := context.Background()
+	st := log.NewMemory()
+	m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two")}})
+	a, err := agentkit.New(m, agentkit.WithSessionStore(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "compact-host", agentkit.Prompt("first secret")); err != nil {
+		t.Fatal(err)
+	}
+	err = agentkit.AppendHost(ctx, st, "compact-host", log.Compaction.MustNew(log.CompactionData{Summary: "compressed history"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "compact-host", agentkit.Prompt("second")); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Requests()) != 2 {
+		t.Fatalf("requests = %d", len(m.Requests()))
+	}
+	var sawSummary, sawFirst bool
+	for _, msg := range m.Requests()[1].Messages {
+		text := agentkit.TextOf(msg)
+		sawSummary = sawSummary || strings.Contains(text, "compressed history")
+		sawFirst = sawFirst || strings.Contains(text, "first secret")
+	}
+	if !sawSummary || sawFirst {
+		t.Fatalf("compacted request mismatch: summary=%v first=%v", sawSummary, sawFirst)
+	}
+}

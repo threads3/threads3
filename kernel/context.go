@@ -29,19 +29,20 @@ type TaskInfo struct {
 type taskCtxKey struct{}
 
 type taskCtx struct {
-	info      TaskInfo
-	mu        sync.Mutex
-	resumes   []json.RawMessage
-	keyed     map[string]json.RawMessage // InterruptFor answers by key
-	next      int
-	emit      func(Event)
-	reconcile *Reconcile
-	begin     func(info json.RawMessage) error
-	began     bool
-	hooks     []any
-	after     []func()
-	journal   map[string]json.RawMessage
-	record    func(key string, value json.RawMessage) error
+	info       TaskInfo
+	mu         sync.Mutex
+	resumes    []json.RawMessage
+	keyed      map[string]json.RawMessage // InterruptFor answers by key
+	next       int
+	emit       func(Event)
+	reconcile  *Reconcile
+	begin      func(info json.RawMessage) error
+	began      bool
+	hooks      []any
+	after      []func()
+	journal    map[string]json.RawMessage
+	record     func(key string, value json.RawMessage) error
+	journalRun func(context.Context, string, func() (json.RawMessage, error)) (json.RawMessage, error)
 }
 
 type journalRec struct {
@@ -67,15 +68,21 @@ func Journal(ctx context.Context, key string, fn func() (json.RawMessage, error)
 	if done {
 		return v, nil
 	}
-	v, err := fn()
+	run := fn
+	if tc.journalRun != nil {
+		run = func() (json.RawMessage, error) { return tc.journalRun(ctx, key, fn) }
+	}
+	v, err := run()
 	if err != nil {
 		return nil, err
 	}
 	if v == nil {
 		v = json.RawMessage("null")
 	}
-	if err := tc.record(key, v); err != nil {
-		return nil, err
+	if tc.journalRun == nil {
+		if err := tc.record(key, v); err != nil {
+			return nil, err
+		}
 	}
 	tc.mu.Lock()
 	if tc.journal == nil {

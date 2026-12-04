@@ -15,6 +15,7 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/prebuilt"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -560,5 +561,137 @@ func TestFallbackSkipsUnusableModels(t *testing.T) {
 	res, err := a.Invoke(ctx, "", agentkit.UserMessages(img))
 	if err != nil || res.Text() != "a cat" || len(textOnly.Requests()) != 0 {
 		t.Fatalf("%q %v text-only calls=%d", res.Text(), err, len(textOnly.Requests()))
+	}
+}
+
+func TestOutcomeUnknownAfterResumedApproval(t *testing.T) {
+	ctx := context.Background()
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	deploy := tool.External("deploy", "deploy", func(context.Context, struct{}) (string, error) { return "deployed", nil })
+	crash := atomic.Bool{}
+	crash.Store(true)
+	var notifyCalls atomic.Int32
+	notify := tool.External("notify", "notify", func(ctx context.Context, _ struct{}) (string, error) {
+		notifyCalls.Add(1)
+		if crash.Load() {
+			cancel()
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		return "sent", nil
+	})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "deploy", `{}`}),
+		calls([3]string{"c2", "notify", `{}`}),
+		text("done"),
+	}})
+	a, _ := agentkit.New(m, agentkit.WithTools(deploy, notify), agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"deploy": {}})))
+	res, err := a.Invoke(cctx, "t", agentkit.Prompt("go"))
+	if err != nil || !res.Interrupted() {
+		t.Fatalf("first: %v %+v", err, res)
+	}
+	_, err = a.Invoke(cctx, "t", agentkit.ApproveAll(res))
+	if err == nil {
+		t.Fatal("cancelled run did not fail")
+	}
+	crash.Store(false)
+	res, err = a.Invoke(ctx, "t", agentkit.Continue())
+	if err != nil || len(agentkit.Requests(res)) != 1 || notifyCalls.Load() != 1 {
+		t.Fatalf("recovery: %v requests=%+v calls=%d", err, agentkit.Requests(res), notifyCalls.Load())
+	}
+}
+
+func TestAfterCommitRunsOnceAfterDurableCommit(t *testing.T) {
+	var calls atomic.Int32
+	hook := agentkit.BeforeAgent("after_commit_hook", func(ctx context.Context, c *agentkit.Context) error {
+		kernel.AfterCommit(ctx, func() { calls.Add(1) })
+		return nil
+	})
+	a, err := agentkit.New(fake.Script(text("done")), agentkit.WithMiddleware(hook))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := "after-commit"
+	if _, err := a.Invoke(ctx, thread, agentkit.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("after-commit calls = %d, want 1", calls.Load())
+	}
+	if _, err := a.State(ctx, thread); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("after-commit replay calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestApprovalsAreUniqueAcrossTurns(t *testing.T) {
+	var runs atomic.Int32
+	send := tool.External("send_mail", "send", func(context.Context, struct{}) (string, error) {
+		runs.Add(1)
+		return "sent", nil
+	})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "send_mail", `{}`}), text("one"),
+		calls([3]string{"c2", "send_mail", `{}`}), text("two"),
+	}})
+	a, err := agentkit.New(m, agentkit.WithTools(send), agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send_mail": {}})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "approval-turns", agentkit.Prompt("first"))
+	if err != nil || !res.Interrupted() {
+		t.Fatalf("first pause: %v %+v", err, res)
+	}
+	if _, err = a.Invoke(ctx, "approval-turns", agentkit.ApproveAll(res)); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Invoke(ctx, "approval-turns", agentkit.Prompt("second"))
+	if err != nil || !res.Interrupted() || runs.Load() != 1 {
+		t.Fatalf("second pause: err=%v interrupts=%+v runs=%d", err, res.Interrupts, runs.Load())
+	}
+}
+
+func TestRetryableModelErrorRetriesOnContinue(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Err: schema.Errorf(schema.CodeProviderUnavailable, "provider down")},
+		text("recovered"),
+	}})
+	a, err := agentkit.New(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := "provider-retry"
+	if _, err := a.Invoke(ctx, thread, agentkit.Prompt("go")); err == nil {
+		t.Fatal("first provider failure missing")
+	}
+	res, err := a.Invoke(ctx, thread, agentkit.Continue())
+	if err != nil || res.Text() != "recovered" {
+		t.Fatalf("continue: %v %q", err, res.Text())
+	}
+	if len(m.Requests()) != 2 {
+		t.Fatalf("model requests = %d, want 2", len(m.Requests()))
+	}
+}
+
+func TestStepLimitEndsOnlyTheCurrentTurn(t *testing.T) {
+	echo := tool.ReadOnly("echo", "echo", func(context.Context, struct{}) (string, error) { return "ok", nil })
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		calls([3]string{"c1", "echo", `{}`}),
+		text("recovered"),
+	}})
+	a, err := agentkit.New(m, agentkit.WithTools(echo), agentkit.WithMaxSteps(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := "step-limit-recovery"
+	if _, err := a.Invoke(ctx, thread, agentkit.Prompt("loop")); !errors.Is(err, kernel.ErrRecursionLimit) {
+		t.Fatalf("first error = %v, want ErrRecursionLimit", err)
+	}
+	res, err := a.Invoke(ctx, thread, agentkit.Prompt("fresh"))
+	if err != nil || res.Text() != "recovered" {
+		t.Fatalf("fresh input: %v %q", err, res.Text())
 	}
 }

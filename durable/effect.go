@@ -40,8 +40,7 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 	if err := c.ex.encounter(key, "effect"); err != nil {
 		return zero, err
 	}
-	hist := c.ex.historyView()
-	eh := hist.effects[key]
+	eh := c.ex.effectData(key)
 	switch {
 	case eh.Finished:
 		return decodeOutcome[T](key, eh.Finish.Result, eh.Finish.Error)

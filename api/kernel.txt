@@ -86,6 +86,7 @@ field TaskEnv.Context any
 field TaskEnv.Emit func(Event)
 field TaskEnv.Info TaskInfo
 field TaskEnv.Journal map[string]json.RawMessage
+field TaskEnv.JournalRun func(context.Context, string, func() (json.RawMessage, error)) (json.RawMessage, error)
 field TaskEnv.Keyed map[string]json.RawMessage
 field TaskEnv.Reconcile *Reconcile
 field TaskEnv.Record func(string, json.RawMessage) error

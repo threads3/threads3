@@ -640,6 +640,9 @@ func (r *Runnable) runTask(ctx context.Context, cp *frame, t checkpoint.Task, an
 func callNode(ctx context.Context, fn Node, st State) (cmd *Command, err error) {
 	defer func() {
 		if p := recover(); p != nil {
+			if _, ok := p.(interface{ DurablePause() }); ok {
+				panic(p)
+			}
 			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
 		}
 	}()

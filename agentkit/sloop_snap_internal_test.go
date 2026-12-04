@@ -13,12 +13,9 @@ import (
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/log"
-	"github.com/threads3/threads3/schema"
 )
 
 func TestSloopSnapshotAdoption(t *testing.T) {
-	defer func() { snapEvery = 16 }()
-	snapEvery = 1
 	ctx := context.Background()
 
 	counts := kernel.NewReducedChannel[int]("counts", func(a, b int) int { return a + b })
@@ -46,7 +43,7 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// snapshots must have been written (snapEvery=1, several commits)
+	// durable snapshots must have been written (several commits)
 	h, err := store.Open(ctx, SessionID("t"), log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +55,7 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 	h.Close()
 	snaps := 0
 	for _, e := range es {
-		if e.Type == recSnap.Name() {
+		if e.Type == log.Snapshot.Name() {
 			snaps++
 		}
 	}
@@ -94,50 +91,5 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 	want, _ := json.Marshal(res.Messages)
 	if string(got) != string(want) {
 		t.Fatalf("view differs after snapshot recovery:\n%s\n%s", got, want)
-	}
-}
-
-// A recovered thread continues the turn counters of its snapshot exactly
-// as an uninterrupted one does: compare against a no-snapshot control.
-func TestSloopSnapshotMatchesControl(t *testing.T) {
-	defer func() { snapEvery = 16 }()
-	ctx := context.Background()
-	run := func() ([]schema.Message, string) {
-		snapEvery = 1
-		store := log.NewMemory()
-		a, err := New(fake.New(fake.Config{Steps: []fake.Step{
-			fake.Reply("a1"), fake.Reply("a2"), fake.Reply("a3"),
-		}}), WithSessionStore(store), WithMaxSteps(50))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, q := range []string{"q1", "q2"} {
-			if _, err := a.Invoke(ctx, "t", Prompt(q)); err != nil {
-				t.Fatal(err)
-			}
-		}
-		// fresh agent recovers from the log alone (snapshots adopted)
-		a2, err := New(fake.Script(fake.Reply("a3")), WithSessionStore(store))
-		if err != nil {
-			t.Fatal(err)
-		}
-		res, err := a2.Invoke(ctx, "t", Prompt("q3"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res.Messages, res.Text()
-	}
-	msgs, txt := run()
-	snapEvery = 1 << 30 // effectively off: the control replays everything
-	msgs0, txt0 := run()
-	shape := func(ms []schema.Message) string {
-		var b []byte
-		for _, m := range ms {
-			b = append(b, string(m.Role)+"|"+TextOf(m)+"\n"...)
-		}
-		return string(b)
-	}
-	if shape(msgs) != shape(msgs0) || txt != txt0 {
-		t.Fatalf("snapshot recovery differs from full replay:\\n%s\\nvs\\n%s", shape(msgs), shape(msgs0))
 	}
 }

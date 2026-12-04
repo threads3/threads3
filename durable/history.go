@@ -35,6 +35,7 @@ type history struct {
 }
 
 type snapshotState struct {
+	Commit   int64                      `json:"commit,omitempty"`
 	Steps    map[string]log.StepData    `json:"steps,omitempty"`
 	Gos      map[string]log.GoData      `json:"gos,omitempty"`
 	Awaits   map[string]log.AwaitData   `json:"awaits,omitempty"`
@@ -42,6 +43,7 @@ type snapshotState struct {
 	Effects  map[string]effectHistory   `json:"effects,omitempty"`
 	Versions map[string]log.VersionData `json:"versions,omitempty"`
 	Children map[string]log.ChildData   `json:"children,omitempty"`
+	Entries  []log.Entry                `json:"entries,omitempty"`
 }
 
 func newHistory() *history {
@@ -52,32 +54,66 @@ func newHistory() *history {
 	}
 }
 
-func loadHistory(path []log.Entry) (*history, error) {
+func loadHistory(path []log.Entry) (*history, []log.Entry, error) {
 	h := newHistory()
-	start := 0
+	latestSnap := -1
 	for i := len(path) - 1; i >= 0; i-- {
-		e := path[i]
-		if e.Type != log.Snapshot.Name() {
-			continue
+		if path[i].Type == log.Snapshot.Name() {
+			latestSnap = i
+			break
 		}
-		d, err := log.Snapshot.Decode(e)
-		if err != nil {
-			return nil, err
-		}
-		var st snapshotState
-		if err := json.Unmarshal(d.State, &st); err != nil {
-			return nil, fmt.Errorf("%w: durable snapshot %s: %v", log.ErrCorrupt, e.ID, err)
-		}
-		h.adoptSnapshot(st, d.Commit)
-		start = i + 1
-		break
 	}
+	start := 0
+	if latestSnap >= 0 {
+		type snap struct {
+			st     snapshotState
+			commit int64
+		}
+		var chain []snap
+		fullBase := false
+		for i := latestSnap; i >= 0; i-- {
+			e := path[i]
+			if e.Type != log.Snapshot.Name() {
+				continue
+			}
+			d, err := log.Snapshot.Decode(e)
+			if err != nil {
+				return nil, nil, err
+			}
+			var st snapshotState
+			if err := json.Unmarshal(d.State, &st); err != nil {
+				return nil, nil, fmt.Errorf("%w: durable snapshot %s: %v", log.ErrCorrupt, e.ID, err)
+			}
+			chain = append([]snap{{st: st, commit: d.Commit}}, chain...)
+			if len(st.Entries) == 0 {
+				fullBase = true
+				break
+			}
+		}
+		for i, sp := range chain {
+			if fullBase && i == 0 {
+				h.adoptSnapshot(sp.st, sp.commit)
+				continue
+			}
+			for _, e := range sp.st.Entries {
+				if err := h.foldEntry(e); err != nil {
+					return nil, nil, err
+				}
+			}
+		}
+		h.commits = chain[len(chain)-1].commit
+		start = latestSnap + 1
+	}
+	var delta []log.Entry
 	for _, e := range path[start:] {
 		if err := h.foldEntry(e); err != nil {
-			return nil, err
+			return nil, nil, err
+		}
+		if countsCommit(e) {
+			delta = append(delta, e)
 		}
 	}
-	return h, nil
+	return h, delta, nil
 }
 
 func (h *history) adoptSnapshot(st snapshotState, commit int64) {
@@ -99,46 +135,13 @@ func orMap[T any](m map[string]T) map[string]T {
 	return m
 }
 
-func (h *history) cloneShallow() *history {
-	out := newHistory()
-	out.commits = h.commits
-	for k, v := range h.positions {
-		out.positions[k] = v
-	}
-	for k, v := range h.steps {
-		out.steps[k] = v
-	}
-	for k, v := range h.gos {
-		out.gos[k] = v
-	}
-	for k, v := range h.awaits {
-		out.awaits[k] = v
-	}
-	for k, v := range h.resumes {
-		out.resumes[k] = v
-	}
-	for k, v := range h.effects {
-		out.effects[k] = v
-	}
-	for k, v := range h.versions {
-		out.versions[k] = v
-	}
-	for k, v := range h.children {
-		out.children[k] = v
-	}
-	return out
-}
-
-func (h *history) snapshotEntry() (log.Entry, error) {
-	st := snapshotState{
-		Steps: h.steps, Gos: h.gos, Awaits: h.awaits, Resumes: h.resumes,
-		Effects: h.effects, Versions: h.versions, Children: h.children,
-	}
+func incrementalSnapshotEntry(commit int64, entries []log.Entry) (log.Entry, error) {
+	st := snapshotState{Commit: commit, Entries: append([]log.Entry(nil), entries...)}
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return log.Entry{}, fmt.Errorf("durable: snapshot state: %w", err)
 	}
-	return log.Snapshot.New(log.SnapshotData{Commit: h.commits, State: raw})
+	return log.Snapshot.New(log.SnapshotData{Commit: commit, State: raw})
 }
 
 func (h *history) foldEntry(e log.Entry) error {

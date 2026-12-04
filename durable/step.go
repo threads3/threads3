@@ -107,8 +107,7 @@ func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.E
 	if err := c.ex.encounter(key, "step"); err != nil {
 		return zero, err
 	}
-	hist := c.ex.historyView()
-	if rec, ok := hist.steps[key]; ok {
+	if rec, ok := c.ex.stepData(key); ok {
 		return decodeOutcome[T](key, rec.Result, rec.Error)
 	}
 	cfg := stepConfig{}
@@ -136,7 +135,7 @@ func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.E
 			stepCache.Delete(cacheKey)
 		}
 	}
-	v, entries, err := runStepAttempts(c, fn, cfg)
+	v, entries, err := runStepAttempts(c, key, fn, cfg)
 	if err != nil && cancelledByParent(c, err) {
 		return zero, systemf(err)
 	}
@@ -168,7 +167,7 @@ func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.E
 	return v, err
 }
 
-func runStepAttempts[T any](c Ctx, fn func(context.Context) (T, []log.Entry, error), cfg stepConfig) (T, []log.Entry, error) {
+func runStepAttempts[T any](c Ctx, key string, fn func(context.Context) (T, []log.Entry, error), cfg stepConfig) (T, []log.Entry, error) {
 	var zero T
 	attempts := cfg.retry.MaxAttempts
 	if attempts < 1 {
@@ -187,7 +186,8 @@ func runStepAttempts[T any](c Ctx, fn func(context.Context) (T, []log.Entry, err
 		maxDelay = 30 * time.Second
 	}
 	for attempt := 1; ; attempt++ {
-		ctx := context.Context(c)
+		scoped := Ctx{ctx: c.ctx, ex: c.ex, scope: key}
+		ctx := context.Context(scoped)
 		cancel := context.CancelFunc(nil)
 		if cfg.timeout > 0 {
 			ctx, cancel = context.WithTimeout(ctx, cfg.timeout)

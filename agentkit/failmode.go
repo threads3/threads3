@@ -19,6 +19,9 @@ func middlewareErr(name, hook string, err error) error {
 func protect(fn func() error) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
+			if _, ok := p.(interface{ DurablePause() }); ok {
+				panic(p)
+			}
 			err = fmt.Errorf("panic: %v", p)
 		}
 	}()

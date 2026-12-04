@@ -105,7 +105,7 @@ func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T] {
 	if err := c.ex.encounter(key, "go"); err != nil {
 		panic(systemf(err))
 	}
-	if _, ok := c.ex.historyView().gos[key]; !ok {
+	if _, ok := c.ex.goData(key); !ok {
 		e, err := log.Go.New(log.GoData{Key: key})
 		if err != nil {
 			panic(systemf(err))

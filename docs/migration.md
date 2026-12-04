@@ -92,7 +92,14 @@ Package `durable` is available as a prototype execution layer on top of `log`: `
 
 Package `agent` now also contains the prototype durable conversational loop. Use `agent.New(agent.Config{Model, Store, Tools, Middleware})`, `Invoke(ctx, thread, agent.Prompt(...))`, `Resume`, `Reconcile`, `Steer` and `Stream`. Threads are continuous durable executions: when an answer is complete the result is `agent.StatusReady` and the thread is paused at the next input await rather than done. Sending later input to the same thread answers that wait; use `Continue` only to re-run replay/recovery without new input. `Config.RequestLog` records successful innermost model exchanges in the same thread log for debugging. `agent.RequireApproval` is the boolean approval middleware, `agent.NewState[T]` stores typed middleware state in the log, `Config.Output` plus `agent.Output[T]` implements structured output, and `agent/mwtest` checks deterministic non-mutating wrappers.
 
-This is additive in M3 and does not yet replace `agentkit`; the compatibility facade migration is M3b in the roadmap.
+This API is additive. The existing `agentkit` API remains source-compatible, but its implementation now runs on the same durable execution records; see the next section before upgrading long-lived threads.
+
+
+## `agentkit` moves to durable execution (unreleased)
+
+The public `agentkit` API is source-compatible: middleware, channels, jumps, approvals, steering, structured output, streaming and `WithSessionStore` keep their meanings. The implementation no longer writes the old in-package `agentkit.result` / `pause` / `journal` scheduler records. It stores kernel-style task outcomes as durable `log.Step` operations, waits as `log.Await`, guarded effects as `log.Effect`, parallel tasks as `log.Go`, and commits every scheduler superstep atomically with its conversation entries and an `agentkit.commit` marker. `Commit.EntryID` is the stable idempotency identity of that marker.
+
+Operational caveat for threads written by v0.4.x: completed conversation entries remain readable and a thread can continue, but the old scheduler records are not interpreted as durable execution state. In-flight approvals, outcome-unknown effects, journaled sub-steps and non-message channel state must be treated as lost when such a thread is first continued by the new implementation. Finish or discard important in-flight threads before upgrading; the roadmap's M5 migration tool is the planned general migration path. New threads written by this version use only the durable records above.
 
 ## Persistence: the kernel-checkpoint thread runtime is retired (unreleased)
 

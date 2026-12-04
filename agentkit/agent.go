@@ -162,7 +162,6 @@ type Agent struct {
 	// session mode (WithSessionStore)
 	topo     *topology
 	channels []kernel.ChannelDef
-	slocks   threadLocks
 }
 
 // New compiles an agent around m.

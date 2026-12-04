@@ -202,11 +202,12 @@ func Run[Out any](ctx context.Context, st log.Store, thread string, fn func(Ctx)
 	if err != nil {
 		return res, systemf(err)
 	}
-	hist, err := loadHistory(path)
+	hist, delta, err := loadHistory(path)
 	if err != nil {
 		return res, systemf(err)
 	}
 	ex := newExecution(ctx, st, h, hist, cfg)
+	ex.delta = delta
 	defer func() {
 		if ferr := ex.finish(); err == nil && ferr != nil {
 			err = systemf(ferr)

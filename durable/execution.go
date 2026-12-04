@@ -2,6 +2,7 @@ package durable
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -12,6 +13,10 @@ import (
 )
 
 type pauseSignal struct{ pending Pending }
+
+// DurablePause marks the panic as control flow rather than a node panic.
+// Compatibility schedulers running kernel nodes must let it propagate.
+func (p pauseSignal) DurablePause() {}
 
 // System marks err as an infrastructure failure rather than a workflow
 // outcome. A step returning it is not memoized, so a later Run retries the
@@ -34,6 +39,10 @@ func systemf(err error) error {
 	return &systemError{err: err}
 }
 
+// IsSystemError reports whether err is an infrastructure/replay failure rather
+// than a workflow outcome. Such errors are never memoized as step results.
+func IsSystemError(err error) bool { return isSystemError(err) }
+
 func isSystemError(err error) bool {
 	var se *systemError
 	return errors.As(err, &se)
@@ -48,6 +57,7 @@ type execution struct {
 	flusher      *flusher
 	sem          chan struct{}
 	initialEmpty bool
+	delta        []log.Entry
 
 	mu          sync.Mutex
 	counts      map[string]int
@@ -171,10 +181,52 @@ func (ex *execution) encounter(key, kind string) error {
 	return nil
 }
 
-func (ex *execution) historyView() *history {
+func (ex *execution) stepData(key string) (log.StepData, bool) {
 	ex.mu.Lock()
 	defer ex.mu.Unlock()
-	return ex.hist.cloneShallow()
+	v, ok := ex.hist.steps[key]
+	return v, ok
+}
+
+func (ex *execution) goData(key string) (log.GoData, bool) {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	v, ok := ex.hist.gos[key]
+	return v, ok
+}
+
+func (ex *execution) awaitData(key string) (log.AwaitData, bool) {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	v, ok := ex.hist.awaits[key]
+	return v, ok
+}
+
+func (ex *execution) resumeData(key string) (json.RawMessage, bool) {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	v, ok := ex.hist.resumes[key]
+	return v, ok
+}
+
+func (ex *execution) effectData(key string) effectHistory {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	return ex.hist.effects[key]
+}
+
+func (ex *execution) childData(key string) (log.ChildData, bool) {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	v, ok := ex.hist.children[key]
+	return v, ok
+}
+
+func (ex *execution) versionData(changeID string) (log.VersionData, bool) {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	v, ok := ex.hist.versions[changeID]
+	return v, ok
 }
 
 func (ex *execution) checkCompleteReplay() error {
@@ -187,11 +239,30 @@ func (ex *execution) checkCompleteReplay() error {
 	}
 	slices.Sort(keys)
 	for _, key := range keys {
-		if _, ok := ex.encountered[key]; !ok {
+		if _, ok := ex.encountered[key]; ok {
+			continue
+		}
+		covered := false
+		for enc, kind := range ex.encountered {
+			if kind == "step" && strings.HasPrefix(key, enc+"/") {
+				covered = true
+				break
+			}
+		}
+		if !covered {
 			return systemf(fmt.Errorf("%w: recorded %s key %q was not reached", ErrNondeterministic, recorded[key], key))
 		}
 	}
 	return nil
+}
+
+func countsCommit(e log.Entry) bool {
+	switch e.Type {
+	case log.Step.Name(), log.Go.Name(), log.Await.Name(), log.Resume.Name(), log.Effect.Name(), log.Reconcile.Name(), log.VersionChange.Name(), log.Child.Name():
+		return true
+	default:
+		return false
+	}
 }
 
 func (ex *execution) appendRecord(ctx context.Context, e log.Entry, forceSync bool) error {
@@ -203,33 +274,47 @@ func (ex *execution) appendRecordBatch(ctx context.Context, e log.Entry, before 
 		return systemf(err)
 	}
 	ex.mu.Lock()
-	trial := ex.hist.cloneShallow()
 	entries := make([]log.Entry, 0, len(before)+2)
-	for _, extra := range before {
-		if err := trial.foldEntry(extra); err != nil {
-			ex.mu.Unlock()
-			return systemf(err)
-		}
-		entries = append(entries, extra)
-	}
-	if err := trial.foldEntry(e); err != nil {
-		ex.mu.Unlock()
-		return systemf(err)
-	}
+	entries = append(entries, before...)
 	entries = append(entries, e)
-	if ex.cfg.snapshotEvery > 0 && trial.commits%ex.cfg.snapshotEvery == 0 {
-		snap, err := trial.snapshotEntry()
+	commitCount := ex.hist.commits
+	for _, ent := range entries {
+		if countsCommit(ent) {
+			commitCount++
+		}
+	}
+	var batchDelta []log.Entry
+	for _, ent := range entries {
+		if countsCommit(ent) {
+			batchDelta = append(batchDelta, ent)
+		}
+	}
+	snapshotted := false
+	if ex.cfg.snapshotEvery > 0 && commitCount%ex.cfg.snapshotEvery == 0 {
+		delta := append(append([]log.Entry(nil), ex.delta...), batchDelta...)
+		snap, err := incrementalSnapshotEntry(commitCount, delta)
 		if err != nil {
 			ex.mu.Unlock()
 			return err
 		}
 		entries = append(entries, snap)
+		snapshotted = true
 	}
 	if _, err := ex.h.Append(ctx, entries...); err != nil {
 		ex.mu.Unlock()
 		return systemf(err)
 	}
-	ex.hist = trial
+	for _, ent := range entries {
+		if err := ex.hist.foldEntry(ent); err != nil {
+			ex.mu.Unlock()
+			return systemf(err)
+		}
+	}
+	if snapshotted {
+		ex.delta = nil
+	} else {
+		ex.delta = append(ex.delta, batchDelta...)
+	}
 	ex.mu.Unlock()
 
 	if forceSync || ex.cfg.durability == DurabilitySync {
