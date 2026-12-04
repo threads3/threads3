@@ -73,56 +73,28 @@ func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
 			break
 		}
 	}
-	claimed := map[string]bool{}
-	for _, e := range path {
-		if e.Type == "agentkit.result" {
-			var legacy struct {
-				Messages []string `json:"messages,omitempty"`
-			}
-			if err := json.Unmarshal(e.Data, &legacy); err == nil {
-				for _, id := range legacy.Messages {
-					claimed[id] = true
-				}
-			}
-		}
+	// A message is committed only when the batch-closing record after it
+	// landed. Anything after the last such boundary is the unfinished part
+	// of a step (or a torn host append), even when a legacy task result
+	// claims it: a parallel sibling may still have prevented the commit.
+	boundary := -1
+	for i, e := range path {
 		switch e.Type {
+		case "agentkit.commit", recHost.Name():
+			boundary = i
 		case log.Step.Name():
 			sd, err := log.Step.Decode(e)
-			if err != nil || sd.Error != nil {
-				continue
-			}
-			switch durableOpName(sd.Key) {
-			case "commit":
-				var commit compatCommitOutcome
-				if err := json.Unmarshal(sd.Result, &commit); err == nil {
-					for _, id := range commit.Messages {
-						claimed[id] = true
-					}
-				}
-			case "input":
-				var input compatInputOutcome
-				if err := json.Unmarshal(sd.Result, &input); err == nil {
-					for _, id := range input.Messages {
-						claimed[id] = true
-					}
-				}
-			}
-		case recHost.Name():
-			d, err := recHost.Decode(e)
-			if err != nil {
-				continue
-			}
-			for _, id := range d.Entries {
-				claimed[id] = true
+			if err == nil && sd.Error == nil && durableOpName(sd.Key) == "input" {
+				boundary = i
 			}
 		}
 	}
 	var edits []log.Entry
 	for i, e := range path {
-		if i < firstDurable {
-			continue // pre-durable history belongs to the legacy runtime
+		if i <= boundary {
+			continue
 		}
-		if (e.Type == log.Message.Name() || e.Type == log.Compaction.Name()) && !claimed[e.ID] {
+		if e.Type == log.Message.Name() || e.Type == log.Compaction.Name() {
 			edits = append(edits, log.ContextEdit.MustNew(log.ContextEditData{Target: e.ID, Omit: true}))
 		}
 	}
