@@ -14,8 +14,8 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -45,7 +45,7 @@ func BenchmarkLongThreadPersisted(b *testing.B) {
 				}
 				defer st.Close()
 				opts := []agentkit.Option{agentkit.WithTools(echo), agentkit.WithMaxSteps(4*n + 20)}
-				ss, serr := session.NewSQL(st.Writer(), session.SQLite, "bench")
+				ss, serr := log.NewSQL(st.Writer(), log.SQLite, "bench")
 				if serr != nil {
 					return serr
 				}

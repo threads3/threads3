@@ -146,7 +146,7 @@ field Runtime.Models func(string) (model.Model, bool)
 field Runtime.Store kvstore.Store
 field Runtime.Thread string
 field SessionLog.MaxOpen int
-field SessionLog.Store session.Store
+field SessionLog.Store log.Store
 field SessionLog.Strict bool
 field StreamItem.Err error
 field StreamItem.Event Event
@@ -179,7 +179,7 @@ field ToolUse.Name string
 func AddMessages([]schema.Message, []schema.Message) []schema.Message
 func AfterAgent(string, func(context.Context, *Context) error) Middleware
 func AfterModel(string, func(context.Context, *Context) error) Middleware
-func AppendHost(context.Context, session.Store, string, ...session.Entry) error
+func AppendHost(context.Context, log.Store, string, ...log.Entry) error
 func ApproveAll(*Result) Input
 func AssistantText(string) schema.Message
 func AudioFile(string) Part
@@ -212,7 +212,7 @@ func New(model.Model, ...Option) (*Agent, error)
 func NewContext(kernel.State, *Runtime) *Context
 func NewMemorySteerQueue() SteerQueue
 func NewModelLog(int) *MemoryModelLog
-func NewSessionLog(session.Store) *SessionLog
+func NewSessionLog(log.Store) *SessionLog
 func NewStack(...Middleware) *Stack
 func NewStateSchema[S any]() (*StateSchema[S], error)
 func NewStoreSteerQueue(kvstore.Store) SteerQueue
@@ -268,7 +268,7 @@ func WithPlacement(Middleware, Placement) Middleware
 func WithResponseSchema(json.RawMessage) Option
 func WithSandbox(sandbox.Spec) Option
 func WithSessionLog(*SessionLog) Option
-func WithSessionStore(session.Store) Option
+func WithSessionStore(log.Store) Option
 func WithSteering(SteerQueue) Option
 func WithStore(kvstore.Store) Option
 func WithSystemPrompt(string) Option

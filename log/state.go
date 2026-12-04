@@ -1,4 +1,4 @@
-package session
+package log
 
 import (
 	"bytes"
@@ -171,6 +171,119 @@ func checkRefs(e Entry, get func(string) (Entry, bool)) error {
 		if s, ok := ancestor(d.Start); !ok || s.Type != TurnStart.name {
 			return fmt.Errorf("%w: turn end closes %q, not an earlier turn start of its branch", ErrInvalid, d.Start)
 		}
+	case Resume.name:
+		d, err := Resume.Decode(e)
+		if err != nil {
+			return err
+		}
+		return checkResumeRef(e, d, get)
+	case Effect.name:
+		d, err := Effect.Decode(e)
+		if err != nil {
+			return err
+		}
+		if d.Phase == EffectPhaseFinished {
+			return checkEffectFinishRef(e, d, get)
+		}
+	case Reconcile.name:
+		d, err := Reconcile.Decode(e)
+		if err != nil {
+			return err
+		}
+		return checkReconcileRef(e, d, get)
+	}
+	return nil
+}
+
+func ancestorsOf(e Entry, get func(string) (Entry, bool), fn func(Entry) bool) {
+	for cur := e.Parent; cur != ""; {
+		p, ok := get(cur)
+		if !ok || !fn(p) {
+			return
+		}
+		cur = p.Parent
+	}
+}
+
+func checkResumeRef(e Entry, d ResumeData, get func(string) (Entry, bool)) error {
+	answered, waiting := false, false
+	ancestorsOf(e, get, func(p Entry) bool {
+		switch p.Type {
+		case Resume.name:
+			r, err := Resume.Decode(p)
+			if err == nil && r.Key == d.Key {
+				answered = true
+				return false
+			}
+		case Await.name:
+			a, err := Await.Decode(p)
+			if err == nil && a.Key == d.Key {
+				waiting = true
+				return false
+			}
+		}
+		return true
+	})
+	switch {
+	case answered:
+		return fmt.Errorf("%w: resume answers %q twice", ErrInvalid, d.Key)
+	case !waiting:
+		return fmt.Errorf("%w: resume answers %q, not an earlier await of its branch", ErrInvalid, d.Key)
+	}
+	return nil
+}
+
+func checkEffectFinishRef(e Entry, d EffectData, get func(string) (Entry, bool)) error {
+	started, closed := false, false
+	ancestorsOf(e, get, func(p Entry) bool {
+		if p.Type != Effect.name {
+			return true
+		}
+		x, err := Effect.Decode(p)
+		if err != nil || x.Key != d.Key {
+			return true
+		}
+		started = x.Phase == EffectPhaseStarted
+		closed = x.Phase == EffectPhaseFinished
+		return false
+	})
+	switch {
+	case closed:
+		return fmt.Errorf("%w: effect %q is already finished", ErrInvalid, d.Key)
+	case !started:
+		return fmt.Errorf("%w: effect finish %q has no earlier start on its branch", ErrInvalid, d.Key)
+	}
+	return nil
+}
+
+func checkReconcileRef(e Entry, d ReconcileData, get func(string) (Entry, bool)) error {
+	started, finished, reconciled := false, false, false
+	ancestorsOf(e, get, func(p Entry) bool {
+		switch p.Type {
+		case Reconcile.name:
+			r, err := Reconcile.Decode(p)
+			if err == nil && r.Key == d.Key {
+				reconciled = true
+				return false
+			}
+		case Effect.name:
+			x, err := Effect.Decode(p)
+			if err != nil || x.Key != d.Key {
+				return true
+			}
+			started = x.Phase == EffectPhaseStarted
+			finished = x.Phase == EffectPhaseFinished
+			return false
+		}
+		return true
+	})
+	switch {
+	case reconciled:
+		return fmt.Errorf("%w: effect %q is already reconciled", ErrInvalid, d.Key)
+	case finished:
+		return fmt.Errorf("%w: effect %q is finished, not outcome-unknown", ErrInvalid, d.Key)
+	case !started:
+		return fmt.Errorf("%w: reconcile answers %q, not an earlier effect start of its branch", ErrInvalid, d.Key)
 	}
 	return nil
 }

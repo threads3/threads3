@@ -1,6 +1,6 @@
 //go:build !darwin && !linux
 
-package session
+package log
 
 // lockFile is a no-op where flock is unavailable: write ownership is then
 // enforced within one process only.

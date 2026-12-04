@@ -4,7 +4,7 @@ Status: prototype (package `ext`, `deep.WithExtensions`, cookbook `12-extensions
 
 ## Goals
 
-threads3 assembles agents from Go options only: every capability is wired at compile time, and replacing a part means editing the call site. Mature harnesses go further — DeepSeek Harness builds the whole product (model adapter, tool registry, session log, agent loop) as plugins on Cordis, with registrations that unwind when a plugin unloads and profiles composed from layered YAML patches; Pi lets TypeScript extensions add tools, commands, providers and intercept lifecycle events, hot-reloaded. `ext` brings that model to threads3 while keeping Go's type safety:
+threads3 assembles agents from Go options only: every capability is wired at compile time, and replacing a part means editing the call site. Mature harnesses go further — DeepSeek Harness builds the whole product (model adapter, tool registry, thread log, agent loop) as plugins on Cordis, with registrations that unwind when a plugin unloads and profiles composed from layered YAML patches; Pi lets TypeScript extensions add tools, commands, providers and intercept lifecycle events, hot-reloaded. `ext` brings that model to threads3 while keeping Go's type safety:
 
 1. **Every capability can come from an extension**: tools, middleware (including replacements of deep built-ins by name), prompt sections, model providers, host commands, event types.
 2. **Registrations are effects**: each one records its undo; unloading an extension (or a failed load) reverses exactly what it registered.
@@ -29,7 +29,7 @@ Extension ──Register(Registry)──▶ Host ──Tools() / Middleware() / 
 
 | Domain | Purpose | API | Built-ins |
 |---|---|---|---|
-| session | Durable facts in a thread's session log; survive restarts, validated on append | `SessionEvent[T](r, name, version, validate, doc)` → `session.Type[T]` | (session's own entry types) |
+| session | Durable facts in a thread's thread log; survive restarts, validated on append | `SessionEvent[T](r, name, version, validate, doc)` → `log.Type[T]` | (session's own entry types) |
 | agent | Observe / intercept work in flight | `NewEvent[T]`, `Subscribe`, `Dispatch` | `model/before` (rewrite system prompt, withhold tools, fail the call), `model/after` |
 | capability | Policy and adapters on a seam | same | `tool/before` (rewrite input, deny with a reason), `tool/after` (incl. denied calls) |
 

@@ -11,9 +11,9 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -180,7 +180,7 @@ type auditNote struct {
 }
 
 func TestSessionEventsAreValidatedAndSurviveReload(t *testing.T) {
-	var typ session.Type[auditNote]
+	var typ log.Type[auditNote]
 	e := ext.Func("audit", func(r *ext.Registry) error {
 		var err error
 		typ, err = ext.SessionEvent(r, "extaudit/note", 1, func(n auditNote) error {
@@ -195,8 +195,8 @@ func TestSessionEventsAreValidatedAndSurviveReload(t *testing.T) {
 	if err := h.Load(e); err != nil {
 		t.Fatal(err)
 	}
-	st := session.NewMemory()
-	hd, err := st.Create(ctx, session.Header{})
+	st := log.NewMemory()
+	hd, err := st.Create(ctx, log.Header{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestSessionEventsAreValidatedAndSurviveReload(t *testing.T) {
 	if _, err := hd.Append(ctx, typ.MustNew(auditNote{Tool: "rm", Reason: "destructive"})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hd.Append(ctx, typ.MustNew(auditNote{})); !errors.Is(err, session.ErrInvalid) {
+	if _, err := hd.Append(ctx, typ.MustNew(auditNote{})); !errors.Is(err, log.ErrInvalid) {
 		t.Fatalf("invalid entry accepted: %v", err)
 	}
 	if err := h.Unload("audit"); err != nil {

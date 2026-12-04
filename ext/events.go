@@ -12,8 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -122,19 +122,19 @@ type sessionReg struct {
 }
 
 // SessionEvent declares a durable session event type: entries of this
-// type can be appended to a thread's session log (session.Type.New) and
+// type can be appended to a thread's session log (log.Type.New) and
 // are validated on Append. The catalog entry unloads with the extension;
 // the session type itself stays registered for the process (logs keep
 // such entries), and loading an extension again with the same name and
 // Go type reuses it — a different Go type under that name is an error.
-func SessionEvent[T any](r *Registry, name string, version int, validate func(T) error, doc string) (t session.Type[T], err error) {
+func SessionEvent[T any](r *Registry, name string, version int, validate func(T) error, doc string) (t log.Type[T], err error) {
 	typ := reflect.TypeFor[T]()
 	if v, ok := sessionTypes.Load(name); ok {
 		reg := v.(sessionReg)
 		if reg.typ != typ {
 			return t, fmt.Errorf("%w: session event %q has type %v, not %v", ErrDuplicate, name, reg.typ, typ)
 		}
-		t = reg.t.(session.Type[T])
+		t = reg.t.(log.Type[T])
 	} else {
 		func() {
 			defer func() {
@@ -142,7 +142,7 @@ func SessionEvent[T any](r *Registry, name string, version int, validate func(T)
 					err = fmt.Errorf("%w: session event %q: %v", errBadExtension, name, p)
 				}
 			}()
-			t = session.Register(name, validate)
+			t = log.Register(name, validate)
 		}()
 		if err != nil {
 			return t, err

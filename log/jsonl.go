@@ -1,4 +1,4 @@
-package session
+package log
 
 import (
 	"bytes"
@@ -264,7 +264,7 @@ func readLog(path string, v int) (*loaded, error) {
 			return nil, fmt.Errorf("%w: no migration from version %d", ErrCorrupt, v)
 		}
 		if head, rest, err = m(head, rest); err != nil {
-			return nil, fmt.Errorf("session: migrating version %d: %w", v, err)
+			return nil, fmt.Errorf("log: migrating version %d: %w", v, err)
 		}
 		migrated = true
 	}
@@ -508,7 +508,7 @@ func (h *jsonlHandle) Append(ctx context.Context, es ...Entry) ([]Entry, error) 
 	case h.access != ReadWrite:
 		return nil, ErrReadOnly
 	case h.broken != nil:
-		return nil, fmt.Errorf("session: an earlier write failed (reopen the session): %w", h.broken)
+		return nil, fmt.Errorf("log: an earlier write failed (reopen the log): %w", h.broken)
 	}
 	out, err := h.log.prepare(es, time.Now().UTC())
 	if err != nil {

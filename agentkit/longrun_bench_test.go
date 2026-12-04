@@ -8,8 +8,8 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -23,7 +23,7 @@ func BenchmarkLongThread(b *testing.B) {
 // recorded into an in-memory session log (WithSessionLog).
 func BenchmarkLongThreadSessionLog(b *testing.B) {
 	benchLongThread(b, "memory+sessionlog", []int{50, 200, 800}, func() []agentkit.Option {
-		return []agentkit.Option{agentkit.WithSessionLog(agentkit.NewSessionLog(session.NewMemory()))}
+		return []agentkit.Option{agentkit.WithSessionLog(agentkit.NewSessionLog(log.NewMemory()))}
 	})
 }
 
@@ -33,7 +33,7 @@ func BenchmarkLongThreadSessionLog(b *testing.B) {
 // cost stays constant as the conversation grows.
 func BenchmarkLongThreadSessionStore(b *testing.B) {
 	benchLongThread(b, "sessionstore", []int{50, 200, 800}, func() []agentkit.Option {
-		return []agentkit.Option{agentkit.WithSessionStore(session.NewMemory())}
+		return []agentkit.Option{agentkit.WithSessionStore(log.NewMemory())}
 	})
 }
 

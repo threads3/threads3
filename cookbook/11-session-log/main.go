@@ -3,10 +3,10 @@
 //
 //  1. Durable continuity — the agent is reassembled (a "process restart")
 //     on the same JSONL store and the thread continues with full context.
-//  2. Branching — session.Fork copies the thread at any entry; the fork
+//  2. Branching — log.Fork copies the thread at any entry; the fork
 //     is a full execution state, so chatting on its id continues the
 //     conversation from that point while the original branch is untouched.
-//  3. Audit — session.Load shows exactly what the model saw, because the
+//  3. Audit — log.Load shows exactly what the model saw, because the
 //     messages ARE the log (not a projection of hidden state).
 package main
 
@@ -21,7 +21,7 @@ import (
 	"github.com/threads3/threads3/cookbook/internal/demo"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/session"
+	"github.com/threads3/threads3/log"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
@@ -30,7 +30,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	store := session.NewJSONL(filepath.Join(dir, "sessions"))
+	store := log.NewJSONL(filepath.Join(dir, "sessions"))
 
 	agent := func(steps ...fake.Step) (*deep.Agent, error) {
 		return deep.New(demo.Model(live, steps...),
@@ -55,7 +55,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	a.Close()
 
 	// Remember where the first turn ended — the branch point below.
-	rh, err := store.Open(ctx, thread, session.ReadOnly)
+	rh, err := store.Open(ctx, thread, log.ReadOnly)
 	if err != nil {
 		return err
 	}
@@ -78,12 +78,12 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	// 3. Branch from the end of turn 1: what if the follow-up had been a
 	// different question? The fork is a complete execution state — chat on
 	// its session id and the conversation continues from there.
-	fh, err := store.Open(ctx, thread, session.ReadOnly)
+	fh, err := store.Open(ctx, thread, log.ReadOnly)
 	if err != nil {
 		return err
 	}
 	const branch = "support-branch"
-	bh, err := session.Fork(ctx, store, fh, forkAt, session.Header{ID: branch})
+	bh, err := log.Fork(ctx, store, fh, forkAt, log.Header{ID: branch})
 	fh.Close()
 	if err != nil {
 		return err
@@ -103,11 +103,11 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	// 4. Audit: the log shows exactly what the model saw on each branch —
 	// the original branch never learned about the import question.
 	for _, id := range []string{thread, branch} {
-		h, err := store.Open(ctx, id, session.ReadOnly)
+		h, err := store.Open(ctx, id, log.ReadOnly)
 		if err != nil {
 			return err
 		}
-		v, err := session.Load(ctx, h)
+		v, err := log.Load(ctx, h)
 		h.Close()
 		if err != nil {
 			return err

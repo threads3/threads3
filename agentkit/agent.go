@@ -23,9 +23,9 @@ import (
 
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/sandbox"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -53,7 +53,7 @@ type config struct {
 	// sessionLog records model-visible request state (WithSessionLog)
 	sessionLog *SessionLog
 	// sessions holds the threads on the session log (WithSessionStore)
-	sessions session.Store
+	sessions log.Store
 	store    kvstore.Store
 	settings ModelSettings
 	steer    SteerQueue
@@ -183,7 +183,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	if a.cfg.sessions == nil {
 		// the session log is the only thread runtime: memory unless the
 		// host configures a durable store
-		a.cfg.sessions = session.NewMemory()
+		a.cfg.sessions = log.NewMemory()
 	}
 	if a.cfg.sessionLog != nil && a.cfg.sessionLog.Store == a.cfg.sessions {
 		return nil, errors.New("agentkit: WithSessionLog cannot share the WithSessionStore store")

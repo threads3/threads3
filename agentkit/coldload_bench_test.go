@@ -13,8 +13,8 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/session"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -28,9 +28,9 @@ func toolEcho(tb testing.TB) tool.Tool {
 
 // buildThread stores n turns of history on a fresh store: text turns, or
 // one tool call per turn when tools is set.
-func buildThread(tb testing.TB, n int, tools bool) session.Store {
+func buildThread(tb testing.TB, n int, tools bool) log.Store {
 	tb.Helper()
-	store := session.NewMemory()
+	store := log.NewMemory()
 	var hist []fake.Step
 	opts := []agentkit.Option{agentkit.WithSessionStore(store), agentkit.WithMaxSteps(8*n + 20)}
 	if tools {

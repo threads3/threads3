@@ -13,7 +13,7 @@ field Host.Memory *memory.ToolsConfig
 field Host.Models func(string) (model.Model, error)
 field Host.Options []deep.Option
 field Host.Remote map[string]deep.RemoteSubAgent
-field Host.Sessions session.Store
+field Host.Sessions log.Store
 field Host.SkillTools func() []tool.Tool
 field Host.Skills func(agent.Definition) *skills.Catalog
 field Host.SubAgents func(string, string) (agent.Definition, bool)
