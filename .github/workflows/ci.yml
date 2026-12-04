@@ -61,17 +61,16 @@ jobs:
           done
       - name: optional sub-modules
         run: |
-          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk; do
+          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf; do
             (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
           done
-      # the Modal SDK needs a newer Go than the framework
-      - name: modal sandbox module
+      # these optional modules need a newer Go than the framework
+      - name: newer-Go optional modules
         if: matrix.go == 'stable'
-        working-directory: integrations/sandbox/modal
         run: |
-          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
-          go vet ./...
-          go test -race -count=1 ./...
+          for m in integrations/sandbox/modal integrations/otel/otelsdk; do
+            (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
+          done
 
   # Seatbelt (the macOS exec sandbox) only runs here
   macos:

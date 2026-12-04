@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,9 +65,17 @@ func pgStore(t *testing.T) (store.Store, string) {
 	}
 	t.Cleanup(func() { st.Close() })
 	// For reopen tests: encode search_path via options on the DSN.
-	scopedDSN := fmt.Sprintf("host=%s port=%d user=%s dbname=%s sslmode=disable options='-c search_path=%s'",
-		cfg.ConnConfig.Host, cfg.ConnConfig.Port, cfg.ConnConfig.User,
-		cfg.ConnConfig.Database, schema)
+	// ConnString does not serialize RuntimeParams, and a hand-built DSN
+	// must carry the password and quote every value.
+	pgval := func(s string) string {
+		if s != "" && !strings.ContainsAny(s, " '"+string('\\')) {
+			return s
+		}
+		return "'" + strings.ReplaceAll(strings.ReplaceAll(s, "\\", "\\\\"), "'", "\\'") + "'"
+	}
+	scopedDSN := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable options='-c search_path=%s'",
+		pgval(cfg.ConnConfig.Host), cfg.ConnConfig.Port, pgval(cfg.ConnConfig.User),
+		pgval(cfg.ConnConfig.Password), pgval(cfg.ConnConfig.Database), schema)
 	return st, scopedDSN
 }
 
