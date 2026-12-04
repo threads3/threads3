@@ -614,7 +614,7 @@ func TestRetryableModelFailureIsNotMemoized(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := a.Invoke(ctx, "recoverable-model", agent.Prompt("hi"))
-	if err == nil || res != nil {
+	if err == nil || res == nil || res.Thread != "recoverable-model" {
 		t.Fatalf("first invoke result=%+v err=%v", res, err)
 	}
 	recovered, err := agent.New(agent.Config{Model: fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}}), Store: store})
@@ -645,7 +645,7 @@ func TestTruncatedToolReplyIsNotExecuted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := a.Invoke(ctx, "truncated-tool", agent.Prompt("hi")); err == nil || res != nil {
+	if res, err := a.Invoke(ctx, "truncated-tool", agent.Prompt("hi")); err == nil || res == nil || res.Thread != "truncated-tool" {
 		t.Fatalf("truncated reply result=%+v err=%v", res, err)
 	}
 	if calls.Load() != 0 {

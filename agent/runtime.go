@@ -166,7 +166,8 @@ type Result struct {
 // Invoke starts a thread or continues one waiting for input. On an existing
 // input wait, in.Messages are written as that wait's answer; otherwise they
 // are rejected because input in the middle of a turn is steering, not a new
-// turn.
+// turn. When execution fails after the thread is known, Result still carries
+// its Thread so the caller can recover it later.
 func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -206,7 +207,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
 	if err != nil {
-		return nil, err
+		return &Result{Thread: thread}, err
 	}
 	return a.result(ctx, run.Thread, run.Status, run.Pending)
 }
