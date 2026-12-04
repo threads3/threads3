@@ -18,6 +18,7 @@ type legacyTaskOutcome struct {
 	Send      []kernel.Send    `json:"send,omitempty"`
 	ToParent  bool             `json:"to_parent,omitempty"`
 	Interrupt *legacyTaskPause `json:"interrupt,omitempty"`
+	Commits   []Commit         `json:"commits,omitempty"`
 }
 
 type legacyTaskPause struct {
@@ -32,9 +33,20 @@ type legacyTaskPause struct {
 // starts the next attempt with the answer in kernel's ordered/keyed resume
 // tables, so fn is rerun from the start exactly as a kernel node is.
 func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, fn kernel.Node, s kernel.State) (legacyTaskOutcome, error) {
+	ex, err := runLegacyTaskExec(c, name, pausePrefix, env, fn, s)
+	return ex.outcome, err
+}
+
+type legacyTaskExecution struct {
+	outcome legacyTaskOutcome
+	live    bool
+}
+
+func runLegacyTaskExec(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, fn kernel.Node, s kernel.State) (legacyTaskExecution, error) {
 	var ordered []json.RawMessage
 	keyed := map[string]json.RawMessage{}
 	for attempt := 1; ; attempt++ {
+		executed := false
 		attemptEnv := env
 		attemptEnv.Info.Attempt = attempt
 		attemptEnv.Resumes = append([]json.RawMessage(nil), ordered...)
@@ -43,11 +55,14 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 			attemptEnv.Keyed[k] = append(json.RawMessage(nil), v...)
 		}
 		out, err := durable.StepEntries(c, name+"-attempt", func(ctx context.Context) (legacyTaskOutcome, []log.Entry, error) {
+			executed = true
+			var captured []Commit
+			ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
 			res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
 			if err != nil {
 				return legacyTaskOutcome{}, nil, err
 			}
-			out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt)}
+			out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt), Commits: captured}
 			if res.Command != nil {
 				out.Update = append([]kernel.Write(nil), res.Command.Update...)
 				out.Goto = append([]string(nil), res.Command.Goto...)
@@ -61,10 +76,10 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 			return out, entries, nil
 		})
 		if err != nil {
-			return legacyTaskOutcome{}, err
+			return legacyTaskExecution{}, err
 		}
 		if out.Interrupt == nil {
-			return out, nil
+			return legacyTaskExecution{outcome: out, live: executed}, nil
 		}
 		p := out.Interrupt
 		part := p.Key
@@ -73,7 +88,7 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 		}
 		answer, err := durable.Await[json.RawMessage](c, pausePrefix+part, p.Value)
 		if err != nil {
-			return legacyTaskOutcome{}, err
+			return legacyTaskExecution{}, err
 		}
 		if p.Key != "" {
 			keyed[p.Key] = append(json.RawMessage(nil), answer...)
@@ -88,7 +103,7 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 // the finished control outcome is memoized, after the node completes. Pause
 // attempts are intentionally rerun, matching kernel task semantics; durable
 // operations inside the tool chain prevent finished work from repeating.
-func runLegacyToolTask(c durable.Ctx, pausePrefix string, env kernel.TaskEnv, fn kernel.Node, s kernel.State) (legacyTaskOutcome, error) {
+func runLegacyToolTask(c durable.Ctx, pausePrefix string, env kernel.TaskEnv, fn kernel.Node, s kernel.State) (legacyTaskExecution, error) {
 	var ordered []json.RawMessage
 	keyed := map[string]json.RawMessage{}
 	for attempt := 1; ; attempt++ {
@@ -99,12 +114,14 @@ func runLegacyToolTask(c durable.Ctx, pausePrefix string, env kernel.TaskEnv, fn
 		for k, v := range keyed {
 			attemptEnv.Keyed[k] = append(json.RawMessage(nil), v...)
 		}
+		var captured []Commit
 		ctx := context.WithValue(c, durableCompatCtxKey{}, c)
+		ctx = context.WithValue(ctx, commitCaptureKey{}, &captured)
 		res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
 		if err != nil {
-			return legacyTaskOutcome{}, err
+			return legacyTaskExecution{}, err
 		}
-		out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt)}
+		out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt), Commits: captured}
 		if res.Command != nil {
 			out.Update = append([]kernel.Write(nil), res.Command.Update...)
 			out.Goto = append([]string(nil), res.Command.Goto...)
@@ -112,13 +129,16 @@ func runLegacyToolTask(c durable.Ctx, pausePrefix string, env kernel.TaskEnv, fn
 			out.ToParent = res.Command.ToParent
 		}
 		if out.Interrupt == nil {
-			return durable.StepEntries(c, "outcome", func(context.Context) (legacyTaskOutcome, []log.Entry, error) {
+			executed := false
+			ex, err := durable.StepEntries(c, "outcome", func(context.Context) (legacyTaskOutcome, []log.Entry, error) {
+				executed = true
 				entries, _, _, err := messageEntries(out.Update)
 				if err != nil {
 					return legacyTaskOutcome{}, nil, err
 				}
 				return out, entries, nil
 			})
+			return legacyTaskExecution{outcome: ex, live: executed}, err
 		}
 		p := out.Interrupt
 		part := p.Key
@@ -127,7 +147,7 @@ func runLegacyToolTask(c durable.Ctx, pausePrefix string, env kernel.TaskEnv, fn
 		}
 		answer, err := durable.Await[json.RawMessage](c, pausePrefix+part, p.Value)
 		if err != nil {
-			return legacyTaskOutcome{}, err
+			return legacyTaskExecution{}, err
 		}
 		if p.Key != "" {
 			keyed[p.Key] = append(json.RawMessage(nil), answer...)

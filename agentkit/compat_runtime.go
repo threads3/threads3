@@ -17,6 +17,7 @@ type compatTask struct {
 type compatTaskResult struct {
 	task compatTask
 	out  legacyTaskOutcome
+	live bool
 }
 
 // compatLoop is the durable-native form of the agent session loop. State
@@ -62,14 +63,14 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 			if err != nil {
 				return state, err
 			}
-			results[0] = compatTaskResult{pending[0], out}
+			results[0] = compatTaskResult{task: pending[0], out: out.outcome, live: out.live}
 		} else {
 			futures := make([]durable.Future[compatTaskResult], len(pending))
 			for i, t := range pending {
 				task := t
 				futures[i] = durable.Go(c, "task", func(c durable.Ctx) (compatTaskResult, error) {
 					out, err := a.runCompatTask(c, thread, task, state, step, kcfg, emit)
-					return compatTaskResult{task, out}, err
+					return compatTaskResult{task: task, out: out.outcome, live: out.live}, err
 				})
 			}
 			for i, f := range futures {
@@ -78,6 +79,22 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 					return state, err
 				}
 				results[i] = res
+			}
+		}
+
+		if fn := a.cfg.commitObserver; fn != nil {
+			liveStep := false
+			for _, res := range results {
+				liveStep = liveStep || res.live
+			}
+			for _, res := range results {
+				for _, cm := range res.out.Commits {
+					cm.Thread = thread
+					cm.Replay = !liveStep
+					if err := fn(c, cm); err != nil {
+						EmitNote(c, Note{Middleware: "agentkit", Hook: "commit_observer", Note: err.Error()})
+					}
+				}
 			}
 		}
 
@@ -133,7 +150,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 	return state, nil
 }
 
-func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, state kernel.State, step int, kcfg kernel.Config, emit func(kernel.Event) error) (legacyTaskOutcome, error) {
+func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, state kernel.State, step int, kcfg kernel.Config, emit func(kernel.Event) error) (legacyTaskExecution, error) {
 	view := state
 	if len(task.overlay) > 0 {
 		view = view.With(task.overlay...)
@@ -151,17 +168,17 @@ func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, sta
 	}
 	fn := a.topo.nodes[task.node]
 	if fn == nil {
-		return legacyTaskOutcome{}, fmt.Errorf("agentkit: unknown node %q", task.node)
+		return legacyTaskExecution{}, fmt.Errorf("agentkit: unknown node %q", task.node)
 	}
-	var out legacyTaskOutcome
+	var out legacyTaskExecution
 	var err error
 	if task.node == "tools" {
 		out, err = runLegacyToolTask(c, task.id+"#", env, fn, view)
 	} else {
-		out, err = runLegacyTask(c, "task", task.id+"#", env, fn, view)
+		out, err = runLegacyTaskExec(c, "task", task.id+"#", env, fn, view)
 	}
-	if err == nil && emit != nil && len(out.Update) > 0 {
-		_ = emit(kernel.Event{Kind: kernel.EventUpdates, Step: step, Node: task.node, TaskID: task.id, Writes: out.Update})
+	if err == nil && emit != nil && len(out.outcome.Update) > 0 {
+		_ = emit(kernel.Event{Kind: kernel.EventUpdates, Step: step, Node: task.node, TaskID: task.id, Writes: out.outcome.Update})
 	}
 	return out, err
 }
