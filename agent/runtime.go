@@ -1,0 +1,799 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+)
+
+const inputPrefix = "agent/input/"
+
+// Config configures a durable agent.
+type Config struct {
+	Name         string
+	SystemPrompt string
+	Model        model.Model
+	Tools        []tool.Tool
+	Middleware   []Middleware
+	Store        log.Store
+
+	Output *OutputSpec
+
+	MaxOutputTokens int
+	Temperature     *float64
+	TopP            *float64
+	Stop            []string
+	Thinking        *model.Thinking
+	Options         map[string]json.RawMessage
+
+	MaxTurns         int
+	MaxParallelTools int
+	Durability       durable.Durability
+	Multitask        durable.Multitask
+	SnapshotEvery    int64
+	RequestLog       bool
+}
+
+// Agent is a durable conversational agent. A thread never ends after an
+// answer; it waits for the next input, so later Invoke calls continue the
+// same execution instead of replaying a finished one.
+type Agent struct {
+	cfg          Config
+	store        log.Store
+	registry     *tool.Registry
+	mws          []Middleware
+	nativeOutput bool
+	events       eventBroker
+}
+
+// New validates cfg and constructs an Agent. Store defaults to memory.
+func New(cfg Config) (*Agent, error) {
+	if cfg.Model == nil {
+		return nil, errors.New("agent: nil model")
+	}
+	if cfg.Store == nil {
+		cfg.Store = log.NewMemory()
+	}
+	if cfg.MaxTurns == 0 {
+		cfg.MaxTurns = DefaultMaxTurns
+	}
+	if cfg.MaxTurns < 0 {
+		return nil, errors.New("agent: negative MaxTurns")
+	}
+	reg := tool.NewRegistry()
+	for _, t := range cfg.Tools {
+		if t == nil {
+			return nil, errors.New("agent: nil tool")
+		}
+		if err := reg.Register(t); err != nil {
+			return nil, err
+		}
+	}
+	seen := map[string]bool{}
+	for _, mw := range cfg.Middleware {
+		if mw == nil {
+			return nil, errors.New("agent: nil middleware")
+		}
+		if mw.Name() == "" {
+			return nil, errors.New("agent: middleware without a name")
+		}
+		if seen[mw.Name()] {
+			return nil, fmt.Errorf("agent: duplicate middleware %q", mw.Name())
+		}
+		seen[mw.Name()] = true
+		if p, ok := mw.(ToolProvider); ok {
+			for _, t := range p.Tools() {
+				if t == nil {
+					return nil, fmt.Errorf("agent: middleware %q provides a nil tool", mw.Name())
+				}
+				if err := reg.Register(t); err != nil {
+					return nil, fmt.Errorf("agent: middleware %q: %w", mw.Name(), err)
+				}
+			}
+		}
+	}
+	nativeOutput := false
+	if cfg.Output != nil {
+		if len(cfg.Output.Schema) == 0 || !json.Valid(cfg.Output.Schema) {
+			return nil, errors.New("agent: output schema is not JSON")
+		}
+		if cfg.Output.Name == "" {
+			o := *cfg.Output
+			o.Name = OutputName
+			cfg.Output = &o
+		}
+		nativeOutput = len(reg.All()) == 0 && cfg.Model.Capabilities().StructuredOutput
+		if !nativeOutput {
+			if err := reg.Register(tool.Func(outputToolSpec(cfg.Output), func(context.Context, tool.Call) (tool.Result, error) {
+				return tool.TextResult("answer recorded", false), nil
+			})); err != nil {
+				return nil, err
+			}
+		}
+	}
+	a := &Agent{cfg: cfg, store: cfg.Store, registry: reg, mws: append([]Middleware(nil), cfg.Middleware...), nativeOutput: nativeOutput}
+	return a, nil
+}
+
+// Input is one user input batch.
+type Input struct {
+	Messages []schema.Message
+}
+
+// Prompt returns Input holding one user text message.
+func Prompt(text string) Input {
+	return Input{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: text}}}}}
+}
+
+// Status is the agent-visible execution state.
+type Status string
+
+const (
+	// StatusReady means the previous answer is complete and the thread is
+	// waiting for the next user input.
+	StatusReady Status = "ready"
+	// StatusPaused means approval or another external answer is pending.
+	StatusPaused Status = "paused"
+	// StatusOutcomeUnknown means a non-idempotent effect needs reconciliation.
+	StatusOutcomeUnknown Status = "outcome_unknown"
+)
+
+// TurnLimitPrompt asks whether an input that exhausted MaxTurns may continue
+// with a fresh turn budget. A false answer abandons that input and the thread
+// waits for the next user input.
+type TurnLimitPrompt struct {
+	MaxTurns int `json:"max_turns"`
+}
+
+// Result reports the state after Invoke/Resume/Continue.
+type Result struct {
+	Thread  string
+	Status  Status
+	Message *schema.Message
+	Pending []durable.Pending
+	Output  json.RawMessage
+}
+
+// Invoke starts a thread or continues one waiting for input. On an existing
+// input wait, in.Messages are written as that wait's answer; otherwise they
+// are rejected because input in the middle of a turn is steering, not a new
+// turn. When execution fails after the thread is known, Result still carries
+// its Thread so the caller can recover it later.
+func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var err error
+	thread, err = a.ensureThread(ctx, thread)
+	if err != nil {
+		return nil, err
+	}
+	exists := true
+	if _, err := a.store.Stat(ctx, thread); err != nil {
+		if errors.Is(err, log.ErrNotFound) {
+			exists = false
+		} else {
+			return nil, err
+		}
+	}
+	if exists && len(in.Messages) > 0 {
+		key, waiting, fresh, err := a.inputWait(ctx, thread)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case waiting:
+			if err := durable.Resume(ctx, a.store, thread, map[string]any{key: in.Messages}); err != nil {
+				return nil, err
+			}
+			in.Messages = nil
+		case fresh:
+			// The first input step never committed (for example because the
+			// process crashed before its batch). It is still the initial input.
+		default:
+			return nil, schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
+		}
+	}
+	run, err := durable.Run(context.WithValue(ctx, threadContextKey{}, thread), a.store, thread, func(c durable.Ctx) (struct{}, error) {
+		return struct{}{}, a.loop(c, thread, in)
+	}, a.runOptions()...)
+	if err != nil {
+		return &Result{Thread: thread}, err
+	}
+	return a.result(ctx, run.Thread, run.Status, run.Pending)
+}
+
+// Continue continues a paused thread whose answers are already in the log.
+func (a *Agent) Continue(ctx context.Context, thread string) (*Result, error) {
+	return a.Invoke(ctx, thread, Input{})
+}
+
+// Resume writes external answers and continues the thread. Agent-owned
+// boolean and input answers are validated before they become immutable log
+// entries.
+func (a *Agent) Resume(ctx context.Context, thread string, answers map[string]any) (*Result, error) {
+	for key, answer := range answers {
+		if err := validateAnswer(key, answer); err != nil {
+			return nil, err
+		}
+	}
+	if err := durable.Resume(ctx, a.store, thread, answers); err != nil {
+		return nil, err
+	}
+	return a.Continue(ctx, thread)
+}
+
+func validateAnswer(key string, answer any) error {
+	raw, err := json.Marshal(answer)
+	if err != nil {
+		return err
+	}
+	switch {
+	case strings.HasPrefix(key, inputPrefix):
+		var v []schema.Message
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return schema.Errorf(schema.CodeInvalidInput, "agent input answer %q: %v", key, err)
+		}
+	case strings.HasPrefix(key, "agent/approval/"), strings.HasPrefix(key, "agent/turn-limit/"):
+		if _, ok := answer.(bool); !ok {
+			return schema.Errorf(schema.CodeInvalidInput, "agent boolean answer %q has type %T", key, answer)
+		}
+	}
+	return nil
+}
+
+// Reconcile writes an outcome-unknown verdict and continues the thread.
+func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Verdict) (*Result, error) {
+	if err := durable.Reconcile(ctx, a.store, thread, key, v); err != nil {
+		return nil, err
+	}
+	return a.Continue(ctx, thread)
+}
+
+// View loads the model-visible projection of thread.
+func (a *Agent) View(ctx context.Context, thread string) (log.View, error) {
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return log.View{}, err
+	}
+	defer h.Close()
+	return log.Load(ctx, h)
+}
+
+func (a *Agent) ensureThread(ctx context.Context, thread string) (string, error) {
+	h, err := a.store.Create(ctx, log.Header{ID: thread})
+	if errors.Is(err, log.ErrExists) {
+		return thread, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	thread = h.Header().ID
+	if err := h.Close(); err != nil {
+		return "", err
+	}
+	return thread, nil
+}
+
+func (a *Agent) runOptions() []durable.RunOption {
+	d := a.cfg.Durability
+	if d == "" {
+		d = durable.DurabilitySync
+	}
+	snap := a.cfg.SnapshotEvery
+	if snap == 0 {
+		snap = 16
+	}
+	return []durable.RunOption{
+		durable.WithDurability(d),
+		durable.WithMultitask(a.cfg.Multitask),
+		durable.WithMaxConcurrency(a.cfg.MaxParallelTools),
+		durable.WithSnapshotEvery(snap),
+	}
+}
+
+type threadContextKey struct{}
+
+func inputKey(n int) string { return fmt.Sprintf("%s%d", inputPrefix, n) }
+
+func turnLimitKey(input, n int) string { return fmt.Sprintf("agent/turn-limit/%d/%d", input, n) }
+
+var errMaxTurns = errors.New("agent: max turns exceeded")
+
+func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
+	messages := append([]schema.Message(nil), in.Messages...)
+	toolSeq := 0
+	for inputNo := 0; ; inputNo++ {
+		if err := a.appendInput(c, messages, inputNo == 0); err != nil {
+			return err
+		}
+		maxTurns, err := durable.Step(c, "max-turns", func(context.Context) (int, error) {
+			return a.cfg.MaxTurns, nil
+		})
+		if err != nil {
+			return err
+		}
+		for limit := 0; ; limit++ {
+			err := a.turns(c, thread, &toolSeq, maxTurns)
+			if err == nil {
+				break
+			}
+			if !errors.Is(err, errMaxTurns) {
+				return err
+			}
+			again, err := durable.Await[bool](c, turnLimitKey(inputNo, limit), TurnLimitPrompt{MaxTurns: maxTurns})
+			if err != nil {
+				return err
+			}
+			if !again {
+				break
+			}
+		}
+		messages, err = durable.Await[[]schema.Message](c, inputKey(inputNo), map[string]string{"kind": "agent_input"})
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func messageEntry(m schema.Message) (log.Entry, error) {
+	return log.Message.New(m)
+}
+
+func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool) error {
+	_, err := durable.StepEntries(c, "input", func(context.Context) (int, []log.Entry, error) {
+		entries := make([]log.Entry, 0, len(msgs)+2)
+		if initial {
+			if sys, err := a.initialSystemEntry(); err != nil {
+				return 0, nil, err
+			} else if sys.Type != "" {
+				entries = append(entries, sys)
+			}
+			info := a.cfg.Model.Info()
+			modelID := info.Provider + ":" + info.Model
+			if modelID == ":" {
+				modelID = "unknown"
+			}
+			settings, _ := json.Marshal(modelSettings{MaxOutputTokens: a.cfg.MaxOutputTokens, Temperature: a.cfg.Temperature, TopP: a.cfg.TopP, Stop: a.cfg.Stop, Thinking: a.cfg.Thinking, Options: a.cfg.Options})
+			if me, err := log.Model.New(log.ModelChange{Model: modelID, Settings: settings}); err != nil {
+				return 0, nil, err
+			} else {
+				entries = append(entries, me)
+			}
+		}
+		for _, m := range msgs {
+			if m.Role == "" {
+				m.Role = schema.RoleUser
+			}
+			e, err := messageEntry(m)
+			if err != nil {
+				return 0, nil, err
+			}
+			entries = append(entries, e)
+		}
+		return len(msgs), entries, nil
+	})
+	return err
+}
+
+type modelSettings struct {
+	MaxOutputTokens int                        `json:"max_output_tokens,omitempty"`
+	Temperature     *float64                   `json:"temperature,omitempty"`
+	TopP            *float64                   `json:"top_p,omitempty"`
+	Stop            []string                   `json:"stop,omitempty"`
+	Thinking        *model.Thinking            `json:"thinking,omitempty"`
+	Options         map[string]json.RawMessage `json:"options,omitempty"`
+}
+
+func (a *Agent) initialSystemEntry() (log.Entry, error) {
+	patch := log.SystemPatch{Reset: true}
+	if a.cfg.SystemPrompt != "" {
+		patch.Sections = append(patch.Sections, log.SectionPatch{Name: "instructions", Text: &a.cfg.SystemPrompt})
+	}
+	if a.cfg.Output != nil {
+		text := outputInstruction(a.cfg.Output.Name, a.nativeOutput)
+		patch.Sections = append(patch.Sections, log.SectionPatch{Name: "structured_output", Text: &text})
+	}
+	defs := a.registry.Defs()
+	patch.ToolsAdded = defs
+	if len(patch.Sections) == 0 && len(patch.ToolsAdded) == 0 {
+		return log.Entry{}, nil
+	}
+	return log.System.New(patch)
+}
+
+func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) error {
+	for turn := 0; ; turn++ {
+		if turn >= maxTurns {
+			return errMaxTurns
+		}
+		resp, err := a.modelStep(c, thread)
+		if err != nil {
+			return err
+		}
+		calls := resp.ToolCalls()
+		if resp.End {
+			return nil
+		}
+		if len(calls) == 0 {
+			if resp.End || !resp.Retry {
+				return nil
+			}
+			continue
+		}
+		outputIndex := -1
+		if a.cfg.Output != nil && len(calls) == 1 && calls[0].Name == a.cfg.Output.Name {
+			outputIndex = 0
+		}
+		futs := make([]durable.Future[tool.Result], len(calls))
+		for i, call := range calls {
+			i, call := i, call
+			call.Sequence = *toolSeq
+			*toolSeq++
+			futs[i] = durable.Go(c, "tool", func(c durable.Ctx) (tool.Result, error) {
+				if a.cfg.Output != nil && call.Name == a.cfg.Output.Name && outputIndex != i {
+					return tool.TextResult("error: call the structured output tool exactly once, alone in a reply", true), nil
+				}
+				return a.toolChain(c, thread, &call)
+			})
+		}
+		results := make([]tool.Result, len(futs))
+		for i := range futs {
+			results[i], err = futs[i].Wait()
+			if err != nil {
+				return err
+			}
+		}
+		var out json.RawMessage
+		if outputIndex >= 0 && !results[outputIndex].IsError {
+			out = append(json.RawMessage(nil), calls[outputIndex].Input...)
+		}
+		if err := a.appendToolResults(c, calls, results, out); err != nil {
+			return err
+		}
+		if len(out) != 0 {
+			return nil
+		}
+	}
+}
+
+func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) {
+	return durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
+		req, inboxEntries, err := a.buildRequest(ctx, thread)
+		if err != nil {
+			return nil, nil, err
+		}
+		resp, err := a.modelChain(ctx, req)
+		if err != nil {
+			if schema.IsRetryable(err) {
+				return nil, nil, durable.System(err)
+			}
+			return nil, nil, err
+		}
+		if resp == nil {
+			return nil, nil, errors.New("agent: model chain returned nil response")
+		}
+		entries := append([]log.Entry(nil), inboxEntries...)
+		if a.cfg.RequestLog {
+			x, err := modelExchangeEntry.New(ModelExchange{Request: *req, Response: &resp.Message})
+			if err != nil {
+				return nil, nil, err
+			}
+			entries = append(entries, x)
+		}
+		e, err := messageEntry(resp.Message)
+		if err != nil {
+			return nil, nil, err
+		}
+		entries = append(entries, e)
+		if a.cfg.Output != nil && len(resp.ToolCalls()) == 0 {
+			raw, jerr := JSONAnswer(schema.Text(resp.Message.Content), a.cfg.Output.Schema)
+			if jerr != nil {
+				reminder, err := messageEntry(outputReminder(a.nativeOutput, a.cfg.Output.Name))
+				if err != nil {
+					return nil, nil, err
+				}
+				entries = append(entries, reminder)
+				resp.Retry = true
+				resp.End = false
+			} else {
+				e, err := outputEntry.New(outputData{Value: raw})
+				if err != nil {
+					return nil, nil, err
+				}
+				entries = append(entries, e)
+				resp.End = true
+				resp.Retry = false
+			}
+		}
+		return resp, entries, nil
+	})
+}
+
+func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest, []log.Entry, error) {
+	// The durable execution owns the write lease, so this read-only handle is
+	// a consistent view of everything committed before the current step.
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return nil, nil, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return nil, nil, err
+	}
+	v, err := log.BuildView(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	inboxEntries, inboxMessages, err := drainInbox(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	v.Messages = append(v.Messages, inboxMessages...)
+	system := v.System.Prompt()
+	if system == "" {
+		system = a.cfg.SystemPrompt
+	}
+	sections := make([]string, 0, len(a.mws)+1)
+	if system != "" {
+		sections = append(sections, system)
+	}
+	for _, mw := range a.mws {
+		if p, ok := mw.(PromptProvider); ok {
+			if text := strings.TrimSpace(p.Prompt(v)); text != "" {
+				sections = append(sections, text)
+			}
+		}
+	}
+	defs := v.System.Tools
+	if len(defs) == 0 {
+		defs = a.registry.Defs()
+	}
+	req := &model.Request{
+		System:          strings.Join(sections, "\n\n"),
+		Messages:        append([]schema.Message(nil), v.Messages...),
+		Tools:           defs,
+		MaxOutputTokens: a.cfg.MaxOutputTokens,
+		Temperature:     a.cfg.Temperature,
+		TopP:            a.cfg.TopP,
+		Stop:            append([]string(nil), a.cfg.Stop...),
+		Thinking:        a.cfg.Thinking,
+		Options:         a.cfg.Options,
+	}
+	if a.nativeOutput && a.cfg.Output != nil {
+		applyNativeOutput(req, a.cfg.Output)
+	}
+	return req, inboxEntries, nil
+}
+
+func drainInbox(path []log.Entry) ([]log.Entry, []schema.Message, error) {
+	consumed := map[string]bool{}
+	var inbox []log.Entry
+	for _, e := range path {
+		if e.Type == inboxEntry.Name() {
+			inbox = append(inbox, e)
+			continue
+		}
+		if e.Type != log.Message.Name() {
+			continue
+		}
+		m, err := log.Message.Decode(e)
+		if err != nil {
+			return nil, nil, err
+		}
+		if strings.HasPrefix(m.ID, "inbox-") {
+			consumed[strings.TrimPrefix(m.ID, "inbox-")] = true
+		}
+	}
+	var entries []log.Entry
+	var messages []schema.Message
+	for _, e := range inbox {
+		if consumed[e.ID] {
+			continue
+		}
+		m, err := inboxEntry.Decode(e)
+		if err != nil {
+			return nil, nil, err
+		}
+		m.ID = "inbox-" + e.ID
+		if m.Role == "" {
+			m.Role = schema.RoleUser
+		}
+		e, err := messageEntry(m)
+		if err != nil {
+			return nil, nil, err
+		}
+		entries = append(entries, e)
+		messages = append(messages, m)
+	}
+	return entries, messages, nil
+}
+
+func (a *Agent) modelChain(ctx context.Context, req *ModelRequest) (*ModelResponse, error) {
+	h := ModelHandler(a.callModel)
+	for i := len(a.mws) - 1; i >= 0; i-- {
+		if w, ok := a.mws[i].(ModelWrapper); ok {
+			h = w.WrapModel(h)
+		}
+	}
+	return h(ctx, req)
+}
+
+func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelResponse, error) {
+	s, err := a.cfg.Model.Stream(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	msg, err := model.Collect(s, func(ev model.StreamEvent) { a.publishModelDelta(ctx, ev) })
+	if err != nil {
+		return nil, err
+	}
+	if len((&ModelResponse{Message: *msg}).ToolCalls()) != 0 && msg.StopReason != schema.StopToolUse {
+		return nil, schema.Errorf(schema.CodeProviderUnavailable, "model returned tool calls with stop reason %q", msg.StopReason)
+	}
+	return &ModelResponse{Message: *msg, End: msg.StopReason != schema.StopToolUse}, nil
+}
+
+func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (tool.Result, error) {
+	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (tool.Result, error) {
+		return a.executeTool(c, thread, call)
+	})
+	for i := len(a.mws) - 1; i >= 0; i-- {
+		if w, ok := a.mws[i].(ToolWrapper); ok {
+			h = w.WrapTool(h)
+		}
+	}
+	cp := *call
+	return h(c, &cp)
+}
+
+func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (tool.Result, error) {
+	t, ok := a.registry.Get(call.Name)
+	if !ok {
+		return tool.TextResult("unknown tool "+call.Name, true), nil
+	}
+	spec := t.Spec()
+	if err := tool.Validate(spec, call.Input); err != nil {
+		return tool.TextResult(err.Error(), true), nil
+	}
+	tc := tool.Call{
+		Agent:          a.cfg.Name,
+		CallID:         call.ID,
+		TaskID:         call.ID,
+		RunID:          thread,
+		IdempotencyKey: thread + "/" + call.ID,
+		Input:          append(json.RawMessage(nil), call.Input...),
+	}
+	run := func(ctx context.Context) (tool.Result, error) {
+		ctx, cancel := toolContext(ctx, spec)
+		defer cancel()
+		return t.Execute(ctx, tc)
+	}
+	info := map[string]any{"tool": call.Name, "call_id": call.ID}
+	if spec.Idempotent {
+		return durable.Step(c, "execute", run)
+	}
+	return durable.Effect(c, "execute", info, run)
+}
+
+const defaultToolTimeout = 120 * time.Second
+
+func toolContext(ctx context.Context, spec tool.Spec) (context.Context, context.CancelFunc) {
+	d := spec.Timeout
+	switch {
+	case d == tool.NoTimeout:
+		return ctx, func() {}
+	case d <= 0:
+		d = defaultToolTimeout
+	}
+	return context.WithTimeout(ctx, d)
+}
+
+func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []tool.Result, output json.RawMessage) error {
+	_, err := durable.StepEntries(c, "tool-results", func(context.Context) (int, []log.Entry, error) {
+		blocks := make([]schema.Block, 0, len(calls))
+		for i, call := range calls {
+			blocks = append(blocks, schema.Block{
+				Type:       schema.BlockToolResult,
+				ToolCallID: call.ID,
+				ToolName:   call.Name,
+				IsError:    results[i].IsError,
+				Content:    append([]schema.Block(nil), results[i].Content...),
+			})
+		}
+		e, err := messageEntry(schema.Message{Role: schema.RoleUser, Content: blocks})
+		if err != nil {
+			return 0, nil, err
+		}
+		entries := []log.Entry{e}
+		if len(output) != 0 {
+			e, err := outputEntry.New(outputData{Value: output})
+			if err != nil {
+				return 0, nil, err
+			}
+			entries = append(entries, e)
+		}
+		return len(calls), entries, nil
+	})
+	return err
+}
+
+func (a *Agent) result(ctx context.Context, thread string, st durable.Status, pending []durable.Pending) (*Result, error) {
+	res := &Result{Thread: thread, Pending: append([]durable.Pending(nil), pending...)}
+	res.Status = StatusPaused
+	if st == durable.StatusOutcomeUnknown {
+		res.Status = StatusOutcomeUnknown
+	} else if len(pending) == 1 && strings.HasPrefix(pending[0].Key, inputPrefix) && !pending[0].Unknown {
+		res.Status = StatusReady
+	}
+	if v, err := a.View(ctx, thread); err == nil {
+		for i := len(v.Messages) - 1; i >= 0; i-- {
+			if v.Messages[i].Role == schema.RoleAssistant {
+				m := v.Messages[i]
+				res.Message = &m
+				break
+			}
+		}
+	} else if res.Status != StatusReady {
+		return nil, err
+	}
+	if raw, err := a.latestOutput(ctx, thread); err == nil {
+		res.Output = raw
+	} else {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (a *Agent) latestOutput(ctx context.Context, thread string) (json.RawMessage, error) {
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return nil, err
+	}
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i].Type != outputEntry.Name() {
+			continue
+		}
+		d, err := outputEntry.Decode(path[i])
+		if err != nil {
+			return nil, err
+		}
+		return append(json.RawMessage(nil), d.Value...), nil
+	}
+	return nil, nil
+}
+
+// inputWait scans the branch for the open input await. fresh reports that no
+// durable execution record has committed yet, so a crashed first invocation
+// may be retried with replacement input.
+func (a *Agent) inputWait(ctx context.Context, thread string) (key string, waiting, fresh bool, err error) {
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return "", false, false, err
+	}
+	defer h.Close()
+	return scanInputWait(ctx, h)
+}

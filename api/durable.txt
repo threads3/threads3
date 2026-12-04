@@ -39,7 +39,9 @@ func Reconcile(context.Context, log.Store, string, string, Verdict) error
 func Resume(context.Context, log.Store, string, map[string]any) error
 func Retry(RetryPolicy) StepOption
 func Run[Out any](context.Context, log.Store, string, func(Ctx) (Out, error), ...RunOption) (Result[Out], error)
+func StepEntries[T any](Ctx, string, func(context.Context) (T, []log.Entry, error), ...StepOption) (T, error)
 func Step[T any](Ctx, string, func(context.Context) (T, error), ...StepOption) (T, error)
+func System(error) error
 func Timeout(time.Duration) StepOption
 func Version(Ctx, string, int, int) int
 func WithDurability(Durability) RunOption

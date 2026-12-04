@@ -17,7 +17,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `model/` — streaming model interface + retry helper; `NewStream`, `FromFunc`, `Authorizer`, `CaptureDo` (`StreamIdle`); `model/modeltest` = the stream contract. `tools/bench/` = LangGraph comparison scripts.
 - `tool/` — tool spec/call/result, registry, JSON-schema validation; `tool.Renamed`, `tool.Typed[In]`, `tool.ReadOnly`/`Write`/`External`/`New`/`UserError`.
 - `policy/` — mode + rules → allow/ask/deny (`Rule.Command`, `Spec.Classify`, `policy.Stricter` intersects allow rules so looser configs never bypass stricter modes).
-- `agent/` — `Definition` + canonical digest (sampling, `OnRefusal`, `Compaction`).
+- `agent/` — durable conversational loop prototype (persistent input awaits, onion middleware, exactly-once tools, steering inbox, structured output, streaming) plus the pre-existing serializable `Definition` + canonical digest used by `deep/host`; `agent/mwtest` checks deterministic non-mutating wrappers.
 - `sandbox/` — fail-closed exec sandbox: Seatbelt (darwin) / bwrap (linux; symlink-resolved); unavailable elsewhere. Signals are sandbox-scoped.
 - `backend/` — virtual filesystem backend protocol (`Backend`, `Executor`, `Grepper`, `Filesystem` on `os.Root`, `LocalShell`, `Composite`); `backend/backendtest` contract suite.
 - `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin` checking scheme + lowercase host + effective port).

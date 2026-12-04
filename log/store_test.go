@@ -22,7 +22,7 @@ func TestJSONLContract(t *testing.T) {
 	logtest.Run(t, func(t *testing.T) log.Store { return log.NewJSONL(t.TempDir()) })
 }
 
-func logFile(dir, id string) string { return filepath.Join(dir, id, "session.v1.jsonl") }
+func logFile(dir, id string) string { return filepath.Join(dir, id, "session.v2.jsonl") }
 
 func TestJSONLTornTail(t *testing.T) {
 	ctx := context.Background()
@@ -68,7 +68,7 @@ func TestJSONLTornTail(t *testing.T) {
 	}
 	w.Close()
 	data, _ := os.ReadFile(logFile(dir, "s"))
-	if strings.Contains(string(data), "torn") || strings.Count(string(data), "\n") != 4 {
+	if strings.Contains(string(data), "torn") || strings.Count(string(data), "\n") != 3 {
 		t.Fatalf("torn tail not truncated:\n%s", data)
 	}
 }

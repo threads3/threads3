@@ -79,13 +79,20 @@ import (
 )
 ```
 
-then use `log.` where the code used `session.` and `logtest.` where it used `sessiontest.`. No data migration is needed: JSONL file names and headers, SQL table names, entry types and payloads are unchanged. Higher-level option names such as `agentkit.WithSessionStore` are unchanged in this milestone.
+then use `log.` where the code used `session.` and `logtest.` where it used `sessiontest.`. SQL table names, entry types and payloads are unchanged. JSONL format v2 changes physical framing to one JSON array per append batch; opening a v1 log for writing publishes a migrated v2 generation automatically, and readers migrate it in memory. Once v2 is written, older binaries cannot read that log. Higher-level option names such as `agentkit.WithSessionStore` are unchanged in this milestone.
 
 New durable-execution entry types (`log.Step`, `log.Go`, `log.Await`, `log.Resume`, `log.Effect`, `log.Reconcile`, `log.Child`, `log.VersionChange`, `log.Snapshot`) exist only in package `log`; they are the storage vocabulary used by `durable`, not a replacement for `agentkit` yet.
 
 ## New execution package: `durable` (unreleased)
 
-Package `durable` is available as a prototype execution layer on top of `log`: `durable.Run` replays deterministic Go functions, `durable.Step` memoizes work, `durable.Await`/`durable.Resume` implement keyed external answers, `durable.Effect`/`durable.Reconcile` protect non-idempotent effects whose outcome is unknown, and `durable.Go`/`durable.Child`/`durable.Version` cover concurrency, child threads and code evolution. Generated operation names must not contain `/` or `#`; `Go` declarations are log entries so structural renames are rejected before replacement side effects execute. A new `Version` gate conservatively selects `min` on any pre-existing unversioned thread, so place it before the first suspension point when new threads must reliably select `max`. Existing `kernel` and `agentkit` APIs are unchanged in this milestone; do not mix the two execution models in one thread. `kernel.NewEntrypoint`/`kernel.NewTask` have no one-to-one replacement yet for independent repeated invocations: a `durable` thread is one continuous execution.
+Package `durable` is available as a prototype execution layer on top of `log`: `durable.Run` replays deterministic Go functions, `durable.Step` memoizes work, `durable.Await`/`durable.Resume` implement keyed external answers, `durable.Effect`/`durable.Reconcile` protect non-idempotent effects whose outcome is unknown, and `durable.Go`/`durable.Child`/`durable.Version` cover concurrency, child threads and code evolution. `durable.StepEntries` is the atomic batch form of `Step` used by higher layers to commit conversation entries with their memoized step record. Generated operation names must not contain `/` or `#`; `Go` declarations are log entries so structural renames are rejected before replacement side effects execute. A new `Version` gate conservatively selects `min` on any pre-existing unversioned thread, so place it before the first suspension point when new threads must reliably select `max`. Existing `kernel` and `agentkit` APIs are unchanged in this milestone; do not mix the two execution models in one thread. `kernel.NewEntrypoint`/`kernel.NewTask` have no one-to-one replacement yet for independent repeated invocations: a `durable` thread is one continuous execution.
+
+
+## New agent loop package API (unreleased)
+
+Package `agent` now also contains the prototype durable conversational loop. Use `agent.New(agent.Config{Model, Store, Tools, Middleware})`, `Invoke(ctx, thread, agent.Prompt(...))`, `Resume`, `Reconcile`, `Steer` and `Stream`. Threads are continuous durable executions: when an answer is complete the result is `agent.StatusReady` and the thread is paused at the next input await rather than done. Sending later input to the same thread answers that wait; use `Continue` only to re-run replay/recovery without new input. `Config.RequestLog` records successful innermost model exchanges in the same thread log for debugging. `agent.RequireApproval` is the boolean approval middleware, `agent.NewState[T]` stores typed middleware state in the log, `Config.Output` plus `agent.Output[T]` implements structured output, and `agent/mwtest` checks deterministic non-mutating wrappers.
+
+This is additive in M3 and does not yet replace `agentkit`; the compatibility facade migration is M3b in the roadmap.
 
 ## Persistence: the kernel-checkpoint thread runtime is retired (unreleased)
 

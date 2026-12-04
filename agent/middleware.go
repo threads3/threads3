@@ -1,0 +1,180 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+)
+
+// ModelRequest is the request passed through WrapModel middleware.
+type ModelRequest = model.Request
+
+// ModelResponse is the complete model reply passed through WrapModel
+// middleware. End forces the turn to end even when Message contains tool
+// calls; normally it is derived from StopReason.
+type ModelResponse struct {
+	Message schema.Message `json:"message"`
+	End     bool           `json:"end,omitempty"`
+	Retry   bool           `json:"retry,omitempty"`
+}
+
+// ToolCalls returns the tool uses requested by Message in block order.
+func (r *ModelResponse) ToolCalls() []ToolCall {
+	if r == nil {
+		return nil
+	}
+	out := make([]ToolCall, 0, len(r.Message.Content))
+	for _, b := range r.Message.Content {
+		if b.Type != schema.BlockToolUse {
+			continue
+		}
+		out = append(out, ToolCall{ID: b.ToolCallID, Name: b.ToolName, Input: append(json.RawMessage(nil), b.Input...)})
+	}
+	return out
+}
+
+// ToolCall is one model-requested tool invocation passed through WrapTool
+// middleware.
+type ToolCall struct {
+	ID    string          `json:"id"`
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input"`
+	// Sequence is the deterministic zero-based position of this call among
+	// all tool calls declared by the durable thread. It makes approval keys
+	// unique even when a provider reuses a call id in a later turn.
+	Sequence int `json:"sequence,omitempty"`
+}
+
+// ModelHandler is the inner or wrapped model invocation.
+type ModelHandler func(ctx context.Context, req *ModelRequest) (*ModelResponse, error)
+
+// ToolHandler is the inner or wrapped tool invocation.
+type ToolHandler func(c durable.Ctx, call *ToolCall) (tool.Result, error)
+
+// Middleware is the marker interface every agent middleware implements.
+type Middleware interface {
+	Name() string
+}
+
+// ModelWrapper wraps model invocations.
+type ModelWrapper interface {
+	WrapModel(next ModelHandler) ModelHandler
+}
+
+// ToolWrapper wraps tool invocations.
+type ToolWrapper interface {
+	WrapTool(next ToolHandler) ToolHandler
+}
+
+// ToolProvider contributes tools to the agent.
+type ToolProvider interface {
+	Tools() []tool.Tool
+}
+
+// PromptProvider contributes a prompt section for the projected view.
+type PromptProvider interface {
+	Prompt(v log.View) string
+}
+
+type middleware struct {
+	name   string
+	model  func(ModelHandler) ModelHandler
+	tool   func(ToolHandler) ToolHandler
+	tools  func() []tool.Tool
+	prompt func(log.View) string
+}
+
+func (m middleware) Name() string { return m.name }
+func (m middleware) WrapModel(next ModelHandler) ModelHandler {
+	if m.model == nil {
+		return next
+	}
+	return m.model(next)
+}
+func (m middleware) WrapTool(next ToolHandler) ToolHandler {
+	if m.tool == nil {
+		return next
+	}
+	return m.tool(next)
+}
+func (m middleware) Tools() []tool.Tool {
+	if m.tools == nil {
+		return nil
+	}
+	return m.tools()
+}
+func (m middleware) Prompt(v log.View) string {
+	if m.prompt == nil {
+		return ""
+	}
+	return m.prompt(v)
+}
+
+// MiddlewareOptions are the optional pieces of one middleware.
+type MiddlewareOptions struct {
+	WrapModel func(ModelHandler) ModelHandler
+	WrapTool  func(ToolHandler) ToolHandler
+	Tools     func() []tool.Tool
+	Prompt    func(log.View) string
+}
+
+// MiddlewareFuncs builds one middleware from optional functions.
+func MiddlewareFuncs(name string, fns MiddlewareOptions) Middleware {
+	return middleware{name: name, model: fns.WrapModel, tool: fns.WrapTool, tools: fns.Tools, prompt: fns.Prompt}
+}
+
+// Before adapts a simple pre-hook to both onion chains. fn runs before every
+// model or tool invocation; a hook error aborts that invocation.
+func Before(name string, fn func(context.Context) error) Middleware {
+	return middleware{
+		name: name,
+		model: func(next ModelHandler) ModelHandler {
+			return func(ctx context.Context, req *ModelRequest) (*ModelResponse, error) {
+				if err := fn(ctx); err != nil {
+					return nil, err
+				}
+				return next(ctx, req)
+			}
+		},
+		tool: func(next ToolHandler) ToolHandler {
+			return func(c durable.Ctx, call *ToolCall) (tool.Result, error) {
+				if err := fn(c); err != nil {
+					return tool.Result{}, err
+				}
+				return next(c, call)
+			}
+		},
+	}
+}
+
+// After adapts a simple post-hook to both onion chains. fn runs after every
+// model or tool invocation; an invocation error is preserved and otherwise a
+// hook error becomes the invocation error.
+func After(name string, fn func(context.Context) error) Middleware {
+	return middleware{
+		name: name,
+		model: func(next ModelHandler) ModelHandler {
+			return func(ctx context.Context, req *ModelRequest) (*ModelResponse, error) {
+				resp, err := next(ctx, req)
+				if herr := fn(ctx); err == nil && herr != nil {
+					err = herr
+				}
+				return resp, err
+			}
+		},
+		tool: func(next ToolHandler) ToolHandler {
+			return func(c durable.Ctx, call *ToolCall) (tool.Result, error) {
+				res, err := next(c, call)
+				if herr := fn(c); err == nil && herr != nil {
+					err = herr
+				}
+				return res, err
+			}
+		},
+	}
+}

@@ -65,12 +65,12 @@ func TestCoreLayerBoundaries(t *testing.T) {
 	}{
 		{
 			from:   []string{"schema"},
-			forbid: []string{"model", "tool", "kernel", "agentkit", "deep", "graph", "store"},
+			forbid: []string{"model", "tool", "kernel", "agent", "agentkit", "deep", "graph", "store"},
 			why:    "schema is the dependency-free foundation",
 		},
 		{
 			from:   []string{"model"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph"},
+			forbid: []string{"tool", "kernel", "agent", "agentkit", "deep", "graph"},
 			why:    "model must stay below tool and execution layers",
 		},
 		{
@@ -87,6 +87,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			from:   []string{"session"},
 			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store"},
 			why:    "session is only the compatibility facade of log",
+		},
+		{
+			from:   []string{"agent"},
+			forbid: []string{"kernel", "agentkit", "deep", "graph", "store", "ext", "integrations"},
+			why:    "agent is the durable conversational loop below deep and composition layers",
 		},
 		{
 			from:   []string{"kernel"},

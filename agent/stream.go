@@ -1,0 +1,190 @@
+package agent
+
+import (
+	"context"
+	"iter"
+	"sync"
+	"time"
+
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+)
+
+// EventKind identifies an agent stream event.
+type EventKind string
+
+const (
+	EventTextDelta     EventKind = model.EventTextDelta
+	EventThinkingDelta EventKind = model.EventThinkingDelta
+	EventToolCallDelta EventKind = model.EventToolCallDelta
+	// EventMessage is a persistent message entry committed to the thread log.
+	EventMessage EventKind = "message"
+	// EventResult is the final agent result of this invocation.
+	EventResult EventKind = "result"
+)
+
+// Event is one streamed increment. Delta events are transient; Message and
+// Result events are derived from persistent log state.
+type Event struct {
+	Kind       EventKind
+	Index      int
+	Delta      string
+	ToolCallID string
+	ToolName   string
+	Message    *schema.Message
+	Result     *Result
+}
+
+type eventBroker struct {
+	mu   sync.Mutex
+	subs map[string]map[chan Event]bool
+}
+
+func (b *eventBroker) subscribe(thread string) (<-chan Event, func()) {
+	ch := make(chan Event, 256)
+	b.mu.Lock()
+	if b.subs == nil {
+		b.subs = map[string]map[chan Event]bool{}
+	}
+	if b.subs[thread] == nil {
+		b.subs[thread] = map[chan Event]bool{}
+	}
+	b.subs[thread][ch] = true
+	b.mu.Unlock()
+	return ch, func() {
+		b.mu.Lock()
+		delete(b.subs[thread], ch)
+		if len(b.subs[thread]) == 0 {
+			delete(b.subs, thread)
+		}
+		b.mu.Unlock()
+	}
+}
+
+func (b *eventBroker) publish(thread string, ev Event) {
+	b.mu.Lock()
+	chs := make([]chan Event, 0, len(b.subs[thread]))
+	for ch := range b.subs[thread] {
+		chs = append(chs, ch)
+	}
+	b.mu.Unlock()
+	for _, ch := range chs {
+		select {
+		case ch <- ev:
+		default:
+		}
+	}
+}
+
+// Stream invokes the agent in the background and yields transient model
+// deltas, committed message entries, and the final result. Deltas exist only
+// for work executed by this Agent process; replayed memoized work is still
+// represented by its persistent message entries.
+func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
+	return func(yield func(Event, error) bool) {
+		var err error
+		thread, err = a.ensureThread(ctx, thread)
+		if err != nil {
+			yield(Event{}, err)
+			return
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		deltas, unsubscribe := a.events.subscribe(thread)
+		defer unsubscribe()
+		h, err := a.store.Open(ctx, thread, log.ReadOnly)
+		if err != nil {
+			yield(Event{}, err)
+			return
+		}
+		defer h.Close()
+		next := h.Len()
+		type outcome struct {
+			res *Result
+			err error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			res, err := a.Invoke(ctx, thread, in)
+			done <- outcome{res, err}
+		}()
+
+		persistent := func() bool {
+			for {
+				es, err := h.Read(ctx, next, 128)
+				if err != nil {
+					return yield(Event{}, err)
+				}
+				if len(es) == 0 {
+					return true
+				}
+				next += int64(len(es))
+				for _, e := range es {
+					if e.Type != log.Message.Name() {
+						continue
+					}
+					m, err := log.Message.Decode(e)
+					if err != nil {
+						return yield(Event{}, err)
+					}
+					cp := m
+					if !yield(Event{Kind: EventMessage, Message: &cp}, nil) {
+						return false
+					}
+				}
+			}
+		}
+		drainDeltas := func() bool {
+			for {
+				select {
+				case ev, ok := <-deltas:
+					if !ok {
+						return true
+					}
+					if !yield(ev, nil) {
+						return false
+					}
+				default:
+					return true
+				}
+			}
+		}
+		for {
+			if !drainDeltas() || !persistent() {
+				return
+			}
+			select {
+			case ev, ok := <-deltas:
+				if !ok {
+					continue
+				}
+				if !yield(ev, nil) {
+					return
+				}
+			case out := <-done:
+				if !drainDeltas() || !persistent() {
+					return
+				}
+				if out.err != nil {
+					yield(Event{}, out.err)
+					return
+				}
+				yield(Event{Kind: EventResult, Result: out.res}, nil)
+				return
+			case <-ctx.Done():
+				yield(Event{}, ctx.Err())
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+}
+
+func (a *Agent) publishModelDelta(ctx context.Context, ev model.StreamEvent) {
+	thread, _ := ctx.Value(threadContextKey{}).(string)
+	if thread == "" {
+		return
+	}
+	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Index: ev.Index, Delta: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
+}

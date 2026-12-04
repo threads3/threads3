@@ -146,6 +146,11 @@ func Run[Out any](ctx context.Context, st log.Store, thread string,
 // Step 执行一次并把结果写入日志；重放时直接返回记录的结果。
 func Step[T any](c Ctx, name string, fn func(context.Context) (T, error), opts ...StepOption) (T, error)
 
+// StepEntries 与 Step 相同，但 fn 还返回一批会话条目；这些条目在 step 记录之前、
+// 同一个全有或全无批次里提交。agent 用它保证模型回复、工具结果等对话事实与
+// 记忆化记录原子生效。条目在 fn 返回错误时丢弃；Cache 与 StepEntries 不兼容。
+func StepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.Entry, error), opts ...StepOption) (T, error)
+
 // Await 暂停等待外部输入（人工审批、回调）；Run 返回 Paused，Resume 后继续。
 func Await[T any](c Ctx, key string, prompt any) (T, error)
 
@@ -164,9 +169,12 @@ func Version(c Ctx, changeID string, min, max int) int
 
 func Resume(ctx context.Context, st log.Store, thread string, answers map[string]any) error
 func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) error
+
+// System 把错误标记为基础设施失败；这类错误不记忆化，之后 Run/Continue 会重试该步骤。
+func System(err error) error
 ```
 
-`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。
+`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。模型限流、provider 暂不可用等外部基础设施错误由 agent 包成 `durable.System`（M3a 增补），不记忆化为工作流结果，`Continue` 在 provider 恢复后重试；业务错误仍按 step outcome 记忆化。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。`Config.RequestLog` 为真时，每次成功 model 调用的完整 innermost 请求/回复以 `agent.model_exchange` 条目写入同一日志（调试选项，失败调用不复制部分响应）。`StepEntries` 是 M3 增补：agent 的模型回复和工具结果必须与会话条目原子提交，否则崩溃后会出现“步骤已记录但对话事实丢失”或相反的撕裂状态；它不能搭配 `Cache`，因为进程内缓存命中无法重建该批条目。
 
 实现补充（M2 固定）：`Effect` 的 `info` 是任意可 JSON 编码值；`Result` 区分 `Done`、`Paused`、`OutcomeUnknown`，并返回结构化 `Pending`；`RunOption` 固定为 `WithDurability`、`WithMultitask`、`WithMaxConcurrency`、`WithSnapshotEvery`（默认每 16 次提交写快照）；`Await` 重放时逐字节校验 prompt；`Version` 对老线程永久固定第一次记录的版本；在代码升级后才首次遇到某个 change 的老线程视为早于该变更，选择 `min`，本次运行开始时仍为空的新线程选择 `max`；因为无记录的暂停线程无法和升级前老线程区分，要求新线程走 `max` 的 version gate 必须放在第一个可能暂停的位置之前。
 
@@ -205,22 +213,33 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 ### 6.1 循环（框架内置的 durable 函数）
 
 ```go
+// agent 线程是一条持续存活 durable 执行：回答完一轮后不结束，而是 Await
+// 下一次用户输入。这样同一个线程可以接受多轮输入；如果直接 return，durable
+// 完成后重跑只会重放同一个结果，无法再追加新输入（M3 对原设计的修正）。
 func (a *Agent) loop(c durable.Ctx, in Input) (*Result, error) {
-    for turn := 0; ; turn++ {
-        req := a.buildRequest(c)                     // 从日志投影出上下文
-        resp, err := durable.Step(c, "model", func(ctx context.Context) (*ModelResponse, error) {
-            return a.modelChain(ctx, req)            // 经过所有 WrapModel
-        })
-        if err != nil { return nil, err }
-        calls := resp.ToolCalls()
-        if len(calls) == 0 || resp.End { return a.finish(c, resp) }
-        futs := make([]durable.Future[tool.Result], len(calls))
-        for i, call := range calls {
-            futs[i] = durable.Go(c, "tool:"+call.ID, func(c durable.Ctx) (tool.Result, error) {
-                return a.toolChain(c, call)          // 经过所有 WrapTool；非幂等工具走 Effect
+    messages := in.Messages
+    for inputNo := 0; ; inputNo++ {
+        a.appendInput(c, messages)                   // StepEntries：输入消息与 input 记录原子提交
+        for turn := 0; ; turn++ {
+            resp, err := durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
+                req := a.buildRequest(ctx)           // 在步骤体内从日志投影上下文；重放不会读到未来条目
+                resp, err := a.modelChain(ctx, req)  // 经过所有 WrapModel
+                if err != nil { return nil, nil, err }
+                return resp, []log.Entry{messageEntry(resp.Message)}, nil
             })
+            if err != nil { return nil, err }
+            calls := resp.ToolCalls()
+            if len(calls) == 0 || resp.End { break }
+            futs := make([]durable.Future[tool.Result], len(calls))
+            for i, call := range calls {
+                futs[i] = durable.Go(c, "tool", func(c durable.Ctx) (tool.Result, error) {
+                    return a.toolChain(c, call)      // 经过所有 WrapTool；非幂等工具走 Effect
+                })
+            }
+            a.appendResults(c, futs)                 // 结果按调用顺序用 StepEntries 写成 message 条目
         }
-        a.appendResults(c, futs)                     // 结果按调用顺序写成 message 条目
+        messages, err = durable.Await[[]schema.Message](c, inputKey(inputNo), InputPrompt{})
+        if err != nil { return nil, err }
     }
 }
 ```
@@ -237,25 +256,26 @@ type Middleware interface {
 type ModelWrapper interface{ WrapModel(next ModelHandler) ModelHandler }
 type ToolWrapper  interface{ WrapTool(next ToolHandler) ToolHandler }
 type ToolProvider interface{ Tools() []tool.Tool }
-type PromptProvider interface{ Prompt(v View) string }
+type PromptProvider interface{ Prompt(v log.View) string }
 ```
 
 - 执行顺序就是 slice 顺序（洋葱：先注册的在最外层）。
 - 旧的 before/after hook 变成只在 `next` 前后做事的 wrapper；提供 `agent.Before(name, fn)`、`agent.After(name, fn)` 适配函数，方便迁移。
 - **审批** = 一个调用 `durable.Await` 的 `WrapTool`；**权限策略**、**PreToolUse hook**、**ext 的 tool/before** 都是 `WrapTool`。
 - 删除 Phase/Placement/Stack/FailMode/Restrict/ChainInfo/LintChain，搬到 runtime 仓库（多租户平台才需要）。
-- `mwtest` 保留并简化：每个 wrapper 在固定用例上跑两遍，结果必须一致，且不得原地修改请求。
+- `agent/mwtest` 保留并简化：每个 wrapper 在固定用例上跑两遍，结果必须一致，且不得原地修改请求或工具调用。`Before`/`After` 是观察型适配器，会在 model 和 tool 两条链的 `next` 前后运行（不能改请求）；需要改请求时直接写 `WrapModel` 并传递副本。agentkit 丰富 hook 的语义适配器属于 M3b。
 
 ### 6.3 状态与上下文
 
-- 对话历史就是日志里的 `message` 条目，`BuildView` 投影出模型请求（复用 session 的 Pi 语义：压缩、上下文编辑、分支摘要）。
-- 自定义状态：`agent.State[T](name)` 存成命名空间化条目，`Get(view)` / `Set(c, v)`，替代 kernel channel 和 reducer。
-- 结构化输出：`agent.Output[T]()` 保留 tool strategy 和 provider strategy。
-- Steering：`Agent.Steer(thread, msgs...)` 写入日志里的 `inbox` 条目，循环在每次模型调用前取用，替代 `SteerQueue`。
+- 对话历史就是日志里的 `message` 条目，`BuildView` 投影出模型请求（复用 session 的 Pi 语义：压缩、上下文编辑、分支摘要）。请求构造发生在 model `StepEntries` 的步骤体内，避免重放时读到未来条目。
+- 自定义状态：`agent.NewState[T](name)` 存成命名空间化的 `agent.state` 条目，`Set(c, v)` 通过 `StepEntries` 原子提交，`Get(path)` 从当前分支路径取最新值。原稿的 `State[T](name)`/`Get(view)` 不可直接实现：Go 不能同时拥有泛型类型和同名构造函数，且 `log.View` 不含自定义条目；因此 M3 固定为这个显式 API。
+- `MaxTurns` 达到上限时暂停为 `TurnLimitPrompt` 的布尔 Await：true 用新的 turn 预算继续当前输入，false 放弃当前输入并进入下一次输入等待；不能把一个持久线程永久卡在根错误上。
+- 结构化输出：`Config.Output` + `agent.Output[T](result)`。工具有余时使用 tool strategy（合成 `final_answer` 工具，必须单独调用一次）；没有业务工具且模型声明 `StructuredOutput` 时使用 provider strategy（`ResponseFormat`）。两种策略都接受符合 schema 的纯 JSON 文本；不合规回复会写入一条请求重试的用户提醒，直到产出或达到 MaxTurns。
+- Steering：`Agent.Steer(thread, msgs...)` 写入 `agent.inbox` 条目。线程停在输入 `Await` 时，Steer 直接把它作为下一轮输入答复；停在回合中间（例如审批）时写入 inbox。下一个 model step 在步骤体内扫描 inbox，把未消费消息复制成普通 user `message`，复制件和 assistant 回复在同一个 `StepEntries` 批次提交；model 调用失败则复制件丢弃，因此不丢不重。复制件排在未决工具结果之后，避免破坏 tool_use/tool_result 邻接。线程正在运行时默认因写租约拒绝，`MultitaskEnqueue` 下等待它暂停。
 
 ### 6.4 事件流
 
-`Agent.Stream(ctx, thread, in) iter.Seq2[Event, error]`：持久事件来自日志尾部，增量 token、工具参数增量是临时事件。子 agent 的事件带 `Path` 和 `Tasks` 合并进父流（保留现有 `Forward` 语义）。
+`Agent.Stream(ctx, thread, in) iter.Seq2[Event, error]`：提交到日志的 `message` 条目是持久事件；增量 token、工具参数增量是同一进程内的临时事件（重放已完成步骤时不会重复产生）；流末尾给出本轮 `Result`。子 agent 的事件合并和 `Path`/`Tasks` 语义随 M4 的 sub-agent 预设一起落地。
 
 ## 7. `deep`：预设
 
@@ -306,10 +326,13 @@ func Open(spec string, cfg Config) (*Agent, error)
 |---|---|---|
 | M1 | `log` 落地（session 改名 + 执行条目类型），`logtest` 契约 | `session` 保留为类型别名 |
 | M2 | `durable` 实现 + `durabletest`（每次 Append 处注入崩溃、确定性检查） | 无 |
-| M3 | `agent` 循环 + 中间件；`agentkit` 变成转调 `agent` 的门面 | agentkit 的 hook 通过适配器继续可用 |
+| M3a | `agent` 持久循环 + 中间件 + 状态 / steering / 结构化输出 / 事件流核心 | 新增 API；`agentkit` 暂不变 |
+| M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用 |
 | M4 | `deep` Config 化；`With*` 薄包装 | 旧调用方式编译通过 |
 | M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行 |
 | M6 | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
+
+M3 拆分是实施时修正：`agent` 核心循环本身已经改变线程模型（持久执行 + 输入 Await），需要先单独审查；`agentkit` API 面和语义回归很大， façade 迁移放在 M3b，避免一个不可审查的大 PR。
 
 ## 11. 测试策略
 
@@ -325,7 +348,7 @@ func Open(spec string, cfg Config) (*Agent, error)
 | 1 | `log` 改名 + 执行条目 + `logtest` |
 | 2 | `durable` 核心（Step/Await/Effect/Go）+ 崩溃注入测试 |
 | 3 | `Child`、`Version`、快照、非确定性检测 |
-| 4 | `agent` 循环 + 中间件 + 移植 agentkit 语义测试 |
+| 4 | `agent` 循环 + 中间件（M3a）；移植 agentkit 语义测试和门面（M3b） |
 | 5 | `deep` Config 化 + `flow` |
 | 6 | 迁移工具、删除旧包、文档和 API pin |
 
