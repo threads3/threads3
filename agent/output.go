@@ -71,47 +71,57 @@ func JSONAnswer(text string, schemaBytes json.RawMessage) (json.RawMessage, erro
 			return nil, err
 		}
 	}
-	dec := json.NewDecoder(strings.NewReader(t))
-	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
-		return nil, err
-	}
-	raw, err := json.Marshal(canonicalJSONNumbers(v))
-	if err != nil {
-		return nil, err
-	}
-	return append(json.RawMessage(nil), raw...), nil
+	return append(json.RawMessage(nil), canonicalJSONNumbers(t)...), nil
 }
 
-func canonicalJSONNumbers(v any) any {
-	switch v := v.(type) {
-	case map[string]any:
-		for key, value := range v {
-			v[key] = canonicalJSONNumbers(value)
-		}
-		return v
-	case []any:
-		for i, value := range v {
-			v[i] = canonicalJSONNumbers(value)
-		}
-		return v
-	case json.Number:
-		text := v.String()
-		if i := strings.IndexAny(text, "eE"); i >= 0 {
-			exp, err := strconv.Atoi(text[i+1:])
-			if err != nil || exp > 64 || exp < -64 {
-				return v
+func canonicalJSONNumbers(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		c := text[i]
+		if c == '"' {
+			start := i
+			i++
+			for i < len(text) {
+				if text[i] == '\\' {
+					i += 2
+					continue
+				}
+				if text[i] == '"' {
+					i++
+					break
+				}
+				i++
 			}
+			out.WriteString(text[start:i])
+			continue
 		}
-		rat, ok := new(big.Rat).SetString(text)
-		if !ok || !rat.IsInt() {
-			return v
+		if c == '-' || c >= '0' && c <= '9' {
+			start := i
+			i++
+			for i < len(text) && strings.ContainsRune("0123456789+-.eE", rune(text[i])) {
+				i++
+			}
+			out.WriteString(canonicalJSONNumber(text[start:i]))
+			continue
 		}
-		return json.Number(rat.Num().String())
-	default:
-		return v
+		out.WriteByte(c)
+		i++
 	}
+	return out.String()
+}
+
+func canonicalJSONNumber(text string) string {
+	if i := strings.IndexAny(text, "eE"); i >= 0 {
+		exp, err := strconv.Atoi(text[i+1:])
+		if err != nil || exp > 64 || exp < -64 {
+			return text
+		}
+	}
+	rat, ok := new(big.Rat).SetString(text)
+	if !ok || !rat.IsInt() {
+		return text
+	}
+	return rat.Num().String()
 }
 
 // Output decodes the latest structured answer recorded on the result's

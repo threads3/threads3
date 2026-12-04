@@ -32,3 +32,13 @@ func TestJSONAnswerCanonicalizesIntegralNumbers(t *testing.T) {
 		t.Fatalf("typed integer decode: %+v %v", out, err)
 	}
 }
+
+func TestJSONAnswerPreservesMemberOrder(t *testing.T) {
+	got, err := agent.JSONAnswer(`{"id":1,"ID":2}`, json.RawMessage(`{"type":"object"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != `{"id":1,"ID":2}` {
+		t.Fatalf("member order changed: %s", got)
+	}
+}
