@@ -27,7 +27,7 @@ jobs:
       fail-fast: false
       matrix:
         # the oldest supported release (go.mod's go directive) and the newest
-        go: ["1.25.x", "stable"]
+        go: ["1.26.x", "stable"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -45,7 +45,7 @@ jobs:
       - run: go vet ./...
       # the pinned linters are built for the oldest supported Go
       - name: linters
-        if: matrix.go == '1.25.x'
+        if: matrix.go == '1.26.x'
         run: |
           go install honnef.co/go/tools/cmd/staticcheck@$STATICCHECK_VERSION
           go install github.com/golangci/golangci-lint/cmd/golangci-lint@$GOLANGCI_LINT_VERSION
@@ -61,14 +61,7 @@ jobs:
           done
       - name: optional sub-modules
         run: |
-          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf; do
-            (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
-          done
-      # these optional modules need a newer Go than the framework
-      - name: newer-Go optional modules
-        if: matrix.go == 'stable'
-        run: |
-          for m in integrations/sandbox/modal integrations/otel/otelsdk; do
+          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
             (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
           done
 

@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 - **Package `session` renamed to `log`.** `session` and `session/sessiontest` remain as type-alias forwarding facades, so existing source keeps compiling; new code should import `github.com/threads3/threads3/log` and `github.com/threads3/threads3/log/logtest`. Stored JSONL generations, SQL tables and entry payloads are unchanged. The execution entry types are available only from `log`.
-- `integrations/otel/otelsdk` now uses OpenTelemetry v1.47.0 to address GO-2026-6974; because that OpenTelemetry release requires Go 1.26, this optional sub-module's minimum Go version is now 1.26 (the main module remains Go 1.25).
+- **Go 1.26 is now required** across the main module and every sub-module. `integrations/otel/otelsdk` also uses OpenTelemetry v1.47.0 to address GO-2026-6974.
 
 ## [0.4.0] - 2026-12-03
 

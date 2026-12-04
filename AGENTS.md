@@ -1,6 +1,6 @@
 # threads3 — framework agent notes
 
-Module: `github.com/threads3/threads3`, Go 1.25. Pure open-source Go agent framework library (`kernel` → `agentkit` → `deep`, declarative `graph/kernelgraph`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`, `cmd/threads3`) lives in `../runtime` (`github.com/threads3/runtime`).
+Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent framework library (`kernel` → `agentkit` → `deep`, declarative `graph/kernelgraph`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`, `cmd/threads3`) lives in `../runtime` (`github.com/threads3/runtime`).
 
 ## Documentation Map
 

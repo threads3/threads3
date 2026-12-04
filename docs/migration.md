@@ -62,6 +62,10 @@ Not in LangChain: `agentkit.Restrict` runs untrusted (tenant / third-party) midd
 
 A deep agent built in Go can be served with the engine's durability, approvals and events: `host.EngineDefinition` in package `deep/host` (or `serve.Run` in `github.com/threads3/runtime`).
 
+## Go requirement: 1.26 (unreleased)
+
+The framework now requires Go 1.26 across the main module and every sub-module. Upgrade the toolchain used to build dependents; no source change is required. One dependency reason is `integrations/otel/otelsdk`: OpenTelemetry v1.47.0, which addresses GO-2026-6974, itself requires Go 1.26.
+
 ## Package rename: `session` → `log` (unreleased)
 
 The append-only event log's canonical package is now `github.com/threads3/threads3/log`; `github.com/threads3/threads3/log/logtest` replaces `session/sessiontest` for store contracts. This is source-compatible: `session` and `session/sessiontest` still compile because their pre-rename types, constants, variables and functions forward to `log` through type aliases.
@@ -78,8 +82,6 @@ import (
 then use `log.` where the code used `session.` and `logtest.` where it used `sessiontest.`. No data migration is needed: JSONL file names and headers, SQL table names, entry types and payloads are unchanged. Higher-level option names such as `agentkit.WithSessionStore` are unchanged in this milestone.
 
 New durable-execution entry types (`log.Step`, `log.Await`, `log.Resume`, `log.Effect`, `log.Reconcile`, `log.Child`, `log.VersionChange`, `log.Snapshot`) exist only in package `log`; they are the storage vocabulary used by the upcoming `durable` package, not a replacement for `agentkit` yet.
-
-One dependency note: the optional `integrations/otel/otelsdk` sub-module now requires Go 1.26 because OpenTelemetry v1.47.0 does. The main module and the other sub-modules remain Go 1.25.
 
 ## Persistence: the kernel-checkpoint thread runtime is retired (unreleased)
 

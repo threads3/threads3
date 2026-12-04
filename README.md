@@ -26,7 +26,7 @@ answer, err := a.Run(ctx, "Research Go 1.25 and write a summary to /summary.md")
 ## Install
 
 ```sh
-go get github.com/threads3/threads3@latest     # Go 1.25+
+go get github.com/threads3/threads3@latest     # Go 1.26+
 ```
 
 The core module depends only on `jsonschema/v6` and `go.yaml.in/yaml/v3` (extension profiles). Optional heavy integrations and database drivers live in independent sub-modules so you only pull what you use:
@@ -40,7 +40,7 @@ The core module depends only on `jsonschema/v6` and `go.yaml.in/yaml/v3` (extens
 | `github.com/threads3/threads3/deep/interpreter` | Sandboxed QuickJS/WASM code interpreter (`fastschema/qjs`) |
 | `github.com/threads3/threads3/rag/pdf` | PDF document loader for `rag` |
 | `github.com/threads3/threads3/integrations/otel/otelsdk` | OpenTelemetry SDK TracerProvider / MeterProvider bridge |
-| `github.com/threads3/threads3/integrations/sandbox/modal` | Modal remote sandbox driver (Go 1.26+) |
+| `github.com/threads3/threads3/integrations/sandbox/modal` | Modal remote sandbox driver |
 
 Sub-modules version independently of the core module — install them with `@latest` (or their own `<path>/vX.Y.Z` tag), not the core's version number:
 
