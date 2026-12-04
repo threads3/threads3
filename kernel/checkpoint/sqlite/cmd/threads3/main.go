@@ -119,9 +119,6 @@ func restrictExportedThread(root, target string, sourceMode os.FileMode) error {
 		return nil
 	}
 	fileMode, dirMode := os.FileMode(0o600), os.FileMode(0o700)
-	if sourceMode&0o040 != 0 {
-		fileMode, dirMode = 0o640, 0o750
-	}
 	dir := filepath.Join(root, target)
 	if err := os.Chmod(dir, dirMode); err != nil {
 		return fmt.Errorf("protect exported thread %s: %w", target, err)
