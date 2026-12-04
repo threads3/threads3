@@ -42,3 +42,9 @@ func TestJSONAnswerPreservesMemberOrder(t *testing.T) {
 		t.Fatalf("member order changed: %s", got)
 	}
 }
+
+func TestJSONAnswerRejectsDuplicateKeys(t *testing.T) {
+	if _, err := agent.JSONAnswer(`{"n":1,"n":2}`, json.RawMessage(`{"type":"object"}`)); err == nil {
+		t.Fatal("duplicate object key accepted")
+	}
+}

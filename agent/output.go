@@ -66,12 +66,58 @@ func JSONAnswer(text string, schemaBytes json.RawMessage) (json.RawMessage, erro
 	if !strings.HasPrefix(t, "{") || !json.Valid([]byte(t)) {
 		return nil, errors.New("not a JSON object")
 	}
+	if err := rejectDuplicateJSONKeys(t); err != nil {
+		return nil, err
+	}
 	if len(schemaBytes) > 0 {
 		if err := tool.Validate(tool.Spec{Name: "answer", InputSchema: schemaBytes}, json.RawMessage(t)); err != nil {
 			return nil, err
 		}
 	}
 	return append(json.RawMessage(nil), canonicalJSONNumbers(t)...), nil
+}
+
+func rejectDuplicateJSONKeys(text string) error {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	return rejectDuplicateJSONValue(dec)
+}
+
+func rejectDuplicateJSONValue(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch tok {
+	case json.Delim('{'):
+		seen := map[string]bool{}
+		for dec.More() {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name := key.(string)
+			if seen[name] {
+				return errors.New("duplicate object key " + strconv.Quote(name))
+			}
+			seen[name] = true
+			if err := rejectDuplicateJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	case json.Delim('['):
+		for dec.More() {
+			if err := rejectDuplicateJSONValue(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	default:
+		return nil
+	}
 }
 
 func canonicalJSONNumbers(text string) string {
