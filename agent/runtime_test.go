@@ -300,7 +300,7 @@ func (h *injectHandle) Close() error {
 func TestNonIdempotentToolOutcomeUnknownReconcilesWithoutRerun(t *testing.T) {
 	ctx := context.Background()
 	base := log.NewMemory()
-	injected := &injectStore{base: base, left: 4} // input, model, go, effect(started); crash on effect(finished)
+	injected := &injectStore{base: base, left: 5} // input, max-turns, model, go, effect(started); crash on effect(finished)
 	var calls atomic.Int32
 	charge := tool.Func(tool.Spec{Name: "charge", Effect: tool.EffectExternalWrite,
 		InputSchema: json.RawMessage(`{"type":"object"}`)},
