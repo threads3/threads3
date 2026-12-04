@@ -235,10 +235,10 @@ func TestCommitObserverReplayRedelivers(t *testing.T) {
 	if liveCount == 0 {
 		t.Fatal("no live commits")
 	}
-	// a new invocation on the same log: replay re-delivers history
+	// a continued invocation on the same log: replay re-delivers history
 	c2 := newCollect()
 	a2, _, _ := observerAgent(t, st, c2)
-	if _, err := a2.State(ctx, "t"); err != nil {
+	if _, err := a2.Invoke(ctx, "t", agentkit.Continue()); err != nil {
 		t.Fatal(err)
 	}
 	if len(c2.cs) == 0 {

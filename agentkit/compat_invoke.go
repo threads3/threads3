@@ -319,6 +319,64 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	return &kernel.Result{State: state, Interrupts: interrupts}, nil
 }
 
+// compatPendingReadOnly reconstructs open waits without driving the
+// workflow. State is a read operation; observer redelivery belongs only to
+// invocations that actually execute or resume the thread.
+func compatPendingReadOnly(ctx context.Context, st log.Store, session string) ([]kernel.PendingInterrupt, error) {
+	h, err := st.Open(ctx, session, log.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return nil, err
+	}
+	type openAwait struct {
+		key    string
+		prompt json.RawMessage
+	}
+	awaits := map[string]json.RawMessage{}
+	effects := map[string]json.RawMessage{}
+	for _, e := range path {
+		switch e.Type {
+		case log.Await.Name():
+			if d, err := log.Await.Decode(e); err == nil {
+				awaits[d.Key] = d.Prompt
+			}
+		case log.Resume.Name():
+			if d, err := log.Resume.Decode(e); err == nil {
+				delete(awaits, d.Key)
+			}
+		case log.Effect.Name():
+			if d, err := log.Effect.Decode(e); err == nil {
+				if d.Phase == log.EffectPhaseStarted {
+					effects[d.Key] = d.Info
+				} else {
+					delete(effects, d.Key)
+				}
+			}
+		case log.Reconcile.Name():
+			if d, err := log.Reconcile.Decode(e); err == nil {
+				delete(effects, d.Key)
+			}
+		}
+	}
+	pending := make([]durable.Pending, 0, len(awaits)+len(effects))
+	for key, prompt := range awaits {
+		pending = append(pending, durable.Pending{Key: key, Prompt: prompt})
+	}
+	for key, info := range effects {
+		pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: info})
+	}
+	slices.SortFunc(pending, func(a, b durable.Pending) int { return strings.Compare(a.Key, b.Key) })
+	return compatPending(pending), nil
+}
+
 func schemaStateConflict(thread string) error {
 	return fmt.Errorf("agentkit: thread %s is not waiting for input", thread)
 }

@@ -111,9 +111,9 @@ func (a *Agent) sessionState(ctx context.Context, thread string) (*kernel.Snapsh
 	if err != nil {
 		return nil, err
 	}
-	run, err := a.compatRun(ctx, thread, kernel.Thread(thread), nil)
+	interrupts, err := compatPendingReadOnly(ctx, a.cfg.sessions, session)
 	if err != nil {
 		return nil, err
 	}
-	return &kernel.Snapshot{ThreadID: thread, Source: "session", State: state, Interrupts: compatPending(run.Pending)}, nil
+	return &kernel.Snapshot{ThreadID: thread, Source: "session", State: state, Interrupts: interrupts}, nil
 }
