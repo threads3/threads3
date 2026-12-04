@@ -53,8 +53,15 @@ type ToolCall struct {
 // ModelHandler is the inner or wrapped model invocation.
 type ModelHandler func(ctx context.Context, req *ModelRequest) (*ModelResponse, error)
 
+// ToolOutcome is a tool result plus log entries that must commit atomically
+// with it (for example middleware-owned state).
+type ToolOutcome struct {
+	Result  tool.Result
+	Entries []log.Entry
+}
+
 // ToolHandler is the inner or wrapped tool invocation.
-type ToolHandler func(c durable.Ctx, call *ToolCall) (tool.Result, error)
+type ToolHandler func(c durable.Ctx, call *ToolCall) (ToolOutcome, error)
 
 // Middleware is the marker interface every agent middleware implements.
 type Middleware interface {
@@ -142,9 +149,9 @@ func Before(name string, fn func(context.Context) error) Middleware {
 			}
 		},
 		tool: func(next ToolHandler) ToolHandler {
-			return func(c durable.Ctx, call *ToolCall) (tool.Result, error) {
+			return func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
 				if err := fn(c); err != nil {
-					return tool.Result{}, err
+					return ToolOutcome{}, err
 				}
 				return next(c, call)
 			}
@@ -168,7 +175,7 @@ func After(name string, fn func(context.Context) error) Middleware {
 			}
 		},
 		tool: func(next ToolHandler) ToolHandler {
-			return func(c durable.Ctx, call *ToolCall) (tool.Result, error) {
+			return func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
 				res, err := next(c, call)
 				if herr := fn(c); err == nil && herr != nil {
 					err = herr

@@ -94,15 +94,15 @@ func modelProblems(mwName, caseName string, w agent.ModelWrapper, base agent.Mod
 func toolProblems(mwName, caseName string, w agent.ToolWrapper, base agent.ToolCall) []string {
 	run := func() (tool.Result, string, agent.ToolCall) {
 		call := deepCopy(base)
-		next := agent.ToolHandler(func(durable.Ctx, *agent.ToolCall) (tool.Result, error) {
-			return tool.TextResult("ok", false), nil
+		next := agent.ToolHandler(func(durable.Ctx, *agent.ToolCall) (agent.ToolOutcome, error) {
+			return agent.ToolOutcome{Result: tool.TextResult("ok", false)}, nil
 		})
 		res, err := w.WrapTool(next)(durable.Ctx{}, &call)
 		es := ""
 		if err != nil {
 			es = err.Error()
 		}
-		return res, es, call
+		return res.Result, es, call
 	}
 	r1, e1, after1 := run()
 	r2, e2, after2 := run()

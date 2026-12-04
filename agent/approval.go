@@ -29,7 +29,7 @@ func RequireApproval(names ...string) Middleware {
 	return middleware{
 		name: "approval",
 		tool: func(next ToolHandler) ToolHandler {
-			return func(c durable.Ctx, call *ToolCall) (tool.Result, error) {
+			return func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
 				if !match(call.Name) {
 					return next(c, call)
 				}
@@ -37,10 +37,10 @@ func RequireApproval(names ...string) Middleware {
 				key := "agent/approval/" + hex.EncodeToString(sum[:16])
 				approved, err := durable.Await[bool](c, key, ApprovalPrompt{Tool: call.Name, CallID: call.ID, Input: call.Input})
 				if err != nil {
-					return tool.Result{}, err
+					return ToolOutcome{}, err
 				}
 				if !approved {
-					return tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: "tool call rejected"}}}, nil
+					return ToolOutcome{Result: tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: "tool call rejected"}}}}, nil
 				}
 				return next(c, call)
 			}

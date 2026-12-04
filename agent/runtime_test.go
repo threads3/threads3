@@ -431,7 +431,7 @@ func TestStateSetCommitsOnceWithToolStep(t *testing.T) {
 	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
 		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
 	mw := agent.MiddlewareFuncs("state-writer", agent.MiddlewareOptions{WrapTool: func(next agent.ToolHandler) agent.ToolHandler {
-		return func(c durable.Ctx, call *agent.ToolCall) (tool.Result, error) {
+		return func(c durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
 			res, err := next(c, call)
 			if err != nil {
 				return res, err

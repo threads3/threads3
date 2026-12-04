@@ -434,19 +434,19 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 		if a.cfg.Output != nil && len(calls) == 1 && calls[0].Name == a.cfg.Output.Name {
 			outputIndex = 0
 		}
-		futs := make([]durable.Future[tool.Result], len(calls))
+		futs := make([]durable.Future[ToolOutcome], len(calls))
 		for i, call := range calls {
 			i, call := i, call
 			call.Sequence = *toolSeq
 			*toolSeq++
-			futs[i] = durable.Go(c, "tool", func(c durable.Ctx) (tool.Result, error) {
+			futs[i] = durable.Go(c, "tool", func(c durable.Ctx) (ToolOutcome, error) {
 				if a.cfg.Output != nil && call.Name == a.cfg.Output.Name && outputIndex != i {
-					return tool.TextResult("error: call the structured output tool exactly once, alone in a reply", true), nil
+					return ToolOutcome{Result: tool.TextResult("error: call the structured output tool exactly once, alone in a reply", true)}, nil
 				}
 				return a.toolChain(c, thread, &call)
 			})
 		}
-		results := make([]tool.Result, len(futs))
+		results := make([]ToolOutcome, len(futs))
 		for i := range futs {
 			results[i], err = futs[i].Wait()
 			if err != nil {
@@ -454,7 +454,7 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 			}
 		}
 		var out json.RawMessage
-		if outputIndex >= 0 && !results[outputIndex].IsError {
+		if outputIndex >= 0 && !results[outputIndex].Result.IsError {
 			out = append(json.RawMessage(nil), calls[outputIndex].Input...)
 		}
 		if err := a.appendToolResults(c, calls, results, out); err != nil {
@@ -648,9 +648,10 @@ func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelRespons
 	return &ModelResponse{Message: *msg, End: msg.StopReason != schema.StopToolUse}, nil
 }
 
-func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (tool.Result, error) {
-	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (tool.Result, error) {
-		return a.executeTool(c, thread, call)
+func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
+	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
+		res, err := a.executeTool(c, thread, call)
+		return ToolOutcome{Result: res}, err
 	})
 	for i := len(a.mws) - 1; i >= 0; i-- {
 		if w, ok := a.mws[i].(ToolWrapper); ok {
@@ -703,7 +704,7 @@ func toolContext(ctx context.Context, spec tool.Spec) (context.Context, context.
 	return context.WithTimeout(ctx, d)
 }
 
-func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []tool.Result, output json.RawMessage) error {
+func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []ToolOutcome, output json.RawMessage) error {
 	_, err := durable.StepEntries(c, "tool-results", func(context.Context) (int, []log.Entry, error) {
 		blocks := make([]schema.Block, 0, len(calls))
 		for i, call := range calls {
@@ -711,15 +712,19 @@ func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []too
 				Type:       schema.BlockToolResult,
 				ToolCallID: call.ID,
 				ToolName:   call.Name,
-				IsError:    results[i].IsError,
-				Content:    append([]schema.Block(nil), results[i].Content...),
+				IsError:    results[i].Result.IsError,
+				Content:    append([]schema.Block(nil), results[i].Result.Content...),
 			})
 		}
 		e, err := messageEntry(schema.Message{Role: schema.RoleUser, Content: blocks})
 		if err != nil {
 			return 0, nil, err
 		}
-		entries := []log.Entry{e}
+		entries := make([]log.Entry, 0, len(results)+1)
+		for _, res := range results {
+			entries = append(entries, res.Entries...)
+		}
+		entries = append(entries, e)
 		if len(output) != 0 {
 			e, err := outputEntry.New(outputData{Value: output})
 			if err != nil {
