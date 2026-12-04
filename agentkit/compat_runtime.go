@@ -20,6 +20,12 @@ type compatTaskResult struct {
 	live bool
 }
 
+type compatCommitOutcome struct {
+	Step      int      `json:"step"`
+	Tasks     []string `json:"tasks"`
+	Preempted bool     `json:"preempted,omitempty"`
+}
+
 // compatLoop is the durable-native form of the agent session loop. State
 // lives in workflow memory and is reconstructed by replay; every node outcome
 // and the message entries it commits are durable records.
@@ -88,20 +94,22 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 		}
 
 		commitLive := false
-		if _, err := durable.StepEntries(c, "commit", func(context.Context) (bool, []log.Entry, error) {
+		if _, err := durable.StepEntries(c, "commit", func(context.Context) (compatCommitOutcome, []log.Entry, error) {
 			commitLive = true
+			meta := compatCommitOutcome{Step: step, Preempted: preempted}
 			var entries []log.Entry
 			for _, res := range results {
+				meta.Tasks = append(meta.Tasks, res.task.id)
 				if preempted {
 					continue
 				}
 				mes, _, _, err := messageEntries(res.out.Update)
 				if err != nil {
-					return false, nil, err
+					return compatCommitOutcome{}, nil, err
 				}
 				entries = append(entries, mes...)
 			}
-			return true, entries, nil
+			return meta, entries, nil
 		}); err != nil {
 			return state, err
 		}
@@ -201,7 +209,7 @@ func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, sta
 	var out legacyTaskExecution
 	var err error
 	out, err = runLegacyTaskExec(c, "task", task.id+"#", env, fn, view)
-	if err == nil && emit != nil && len(out.outcome.Update) > 0 {
+	if err == nil && out.live && emit != nil && len(out.outcome.Update) > 0 {
 		_ = emit(kernel.Event{Kind: kernel.EventUpdates, Step: step, Node: task.node, TaskID: task.id, Writes: out.outcome.Update})
 	}
 	return out, err

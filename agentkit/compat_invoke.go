@@ -263,6 +263,16 @@ func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, 
 		return kernel.State{}, err
 	}
 	state := kernel.State{}.With(Messages.Set(view.Messages))
+	outcomes := map[string]legacyTaskOutcome{}
+	apply := func(writes []kernel.Write) error {
+		writes = slices.DeleteFunc(slices.Clone(writes), func(w kernel.Write) bool { return w.Channel == Messages.Name() || w.Channel == toolCallArg.Name() })
+		if len(writes) == 0 {
+			return nil
+		}
+		var err error
+		state, err = state.Apply(a.channels, writes...)
+		return err
+	}
 	for _, e := range path {
 		if e.Type != log.Step.Name() {
 			continue
@@ -271,23 +281,34 @@ func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, 
 		if err != nil || sd.Error != nil || len(sd.Result) == 0 {
 			continue
 		}
-		var writes []kernel.Write
-		var out legacyTaskOutcome
-		if err := json.Unmarshal(sd.Result, &out); err == nil && len(out.Update) > 0 {
-			writes = out.Update
-		} else {
-			var input []wireWrite
-			if err := json.Unmarshal(sd.Result, &input); err == nil && len(input) > 0 {
-				writes = fromWire(input)
+		var commit compatCommitOutcome
+		if err := json.Unmarshal(sd.Result, &commit); err == nil && len(commit.Tasks) > 0 {
+			if !commit.Preempted {
+				for _, id := range commit.Tasks {
+					out, ok := outcomes[id]
+					if !ok {
+						continue
+					}
+					if err := apply(out.Update); err != nil {
+						return kernel.State{}, err
+					}
+				}
 			}
-		}
-		writes = slices.DeleteFunc(slices.Clone(writes), func(w kernel.Write) bool { return w.Channel == Messages.Name() || w.Channel == toolCallArg.Name() })
-		if len(writes) == 0 {
+			for _, id := range commit.Tasks {
+				delete(outcomes, id)
+			}
 			continue
 		}
-		state, err = state.Apply(a.channels, writes...)
-		if err != nil {
-			return kernel.State{}, err
+		var out legacyTaskOutcome
+		if err := json.Unmarshal(sd.Result, &out); err == nil && out.TaskID != "" {
+			outcomes[out.TaskID] = out
+			continue
+		}
+		var input []wireWrite
+		if err := json.Unmarshal(sd.Result, &input); err == nil && len(input) > 0 {
+			if err := apply(fromWire(input)); err != nil {
+				return kernel.State{}, err
+			}
 		}
 	}
 	return state, nil
