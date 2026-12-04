@@ -1,0 +1,214 @@
+package agentkit
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/tool"
+)
+
+const compatInputPrefix = "agentkit/input/"
+
+func (a *Agent) compatRun(ctx context.Context, thread string, kcfg kernel.Config, emit func(kernel.Event) error) (durable.Result[struct{}], error) {
+	durability := a.cfg.durable
+	if kcfg.Durability != "" {
+		durability = kcfg.Durability
+	}
+	if durability == "" {
+		durability = kernel.DurabilitySync
+	}
+	multitask := durable.MultitaskEnqueue
+	if a.cfg.multitask == kernel.MultitaskReject {
+		multitask = durable.MultitaskReject
+	}
+	session := SessionID(thread)
+	return durable.Run(ctx, a.cfg.sessions, session, func(c durable.Ctx) (struct{}, error) {
+		return struct{}{}, a.compatLoop(c, thread, kcfg, emit)
+	}, durable.WithDurability(durable.Durability(durability)), durable.WithMultitask(multitask), durable.WithMaxConcurrency(a.cfg.parallel))
+}
+
+// sessionRunDurable is the durable execution backing Invoke. The workflow is
+// persistent: user input is an external answer to the next input await, while
+// approvals and outcome-unknown verdicts are answers to their own wait keys.
+func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *kernel.Input, emit func(kernel.Event) error) (*kernel.Result, error) {
+	if err := in.Err(); err != nil {
+		return nil, err
+	}
+	thread := kcfg.ThreadID
+	session := SessionID(thread)
+	pre, err := a.compatRun(ctx, thread, kcfg, emit)
+	if err != nil {
+		return nil, err
+	}
+	answers := map[string]any{}
+	reconciles := map[string]kernel.Reconcile{}
+	isValues := !in.IsContinue() && in.ResumedEach() == nil
+	if _, single := in.Resumed(); single {
+		isValues = false
+	}
+	if isValues {
+		key := ""
+		for _, p := range pre.Pending {
+			if strings.HasPrefix(p.Key, compatInputPrefix) && !p.Unknown {
+				key = p.Key
+				break
+			}
+		}
+		if key == "" {
+			return nil, schemaStateConflict(thread)
+		}
+		answers[key] = toWire(in.Writes())
+	} else if !in.IsContinue() {
+		pending := compatPending(pre.Pending)
+		if len(pending) == 0 {
+			return nil, fmt.Errorf("thread %q: %w", thread, kernel.ErrNoInterrupt)
+		}
+		if one, ok := in.Resumed(); ok {
+			if len(pending) != 1 {
+				return nil, fmt.Errorf("kernel: %d interrupts pending; use ResumeEach", len(pending))
+			}
+			if pending[0].Unknown {
+				var rc kernel.Reconcile
+				if err := json.Unmarshal(one, &rc); err != nil {
+					return nil, fmt.Errorf("agentkit: reconcile answer: %w", err)
+				}
+				reconciles[pending[0].ID] = rc
+			} else {
+				answers[pending[0].ID] = json.RawMessage(one)
+			}
+		}
+		for id, raw := range in.ResumedEach() {
+			unknown := false
+			for _, p := range pending {
+				if p.ID == id {
+					unknown = p.Unknown
+					break
+				}
+			}
+			if unknown {
+				var rc kernel.Reconcile
+				if err := json.Unmarshal(raw, &rc); err != nil {
+					return nil, fmt.Errorf("agentkit: reconcile answer %q: %w", id, err)
+				}
+				reconciles[id] = rc
+			} else {
+				answers[id] = json.RawMessage(raw)
+			}
+		}
+	}
+	if len(answers) > 0 {
+		if err := durable.Resume(ctx, a.cfg.sessions, session, answers); err != nil {
+			return nil, err
+		}
+	}
+	for key, rc := range reconciles {
+		verdict := durable.Verdict{Applied: rc.Applied, Note: rc.Note}
+		if rc.Applied {
+			verdict.Result = tool.TextResult(strings.TrimSpace("This call was interrupted, and an operator confirmed it took effect. "+rc.Note), false)
+		}
+		if err := durable.Reconcile(ctx, a.cfg.sessions, session, key, verdict); err != nil {
+			return nil, err
+		}
+	}
+	run := pre
+	if len(answers) > 0 || len(reconciles) > 0 {
+		run, err = a.compatRun(ctx, thread, kcfg, emit)
+		if err != nil {
+			return nil, err
+		}
+	}
+	state, err := a.compatState(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	interrupts := compatPending(run.Pending)
+	if len(interrupts) > 0 && emit != nil {
+		_ = emit(kernel.Event{Kind: kernel.EventInterrupt, Interrupts: interrupts})
+	}
+	return &kernel.Result{State: state, Interrupts: interrupts}, nil
+}
+
+func schemaStateConflict(thread string) error {
+	return fmt.Errorf("agentkit: thread %s is not waiting for input", thread)
+}
+
+func compatPending(ps []durable.Pending) []kernel.PendingInterrupt {
+	out := make([]kernel.PendingInterrupt, 0, len(ps))
+	for _, p := range ps {
+		if strings.HasPrefix(p.Key, compatInputPrefix) && !p.Unknown {
+			continue
+		}
+		it := kernel.PendingInterrupt{ID: p.Key, TaskID: strings.SplitN(p.Key, "#", 2)[0], Value: p.Prompt, Unknown: p.Unknown}
+		if p.Unknown {
+			it.Value = unknownInterruptValue(p.Effect)
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+func unknownInterruptValue(effect json.RawMessage) json.RawMessage {
+	if len(effect) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(map[string]json.RawMessage{"effect": effect})
+	if err != nil {
+		return nil
+	}
+	return raw
+}
+
+func (a *Agent) compatState(ctx context.Context, session string) (kernel.State, error) {
+	h, err := a.cfg.sessions.Open(ctx, session, log.ReadOnly)
+	if err != nil {
+		return kernel.State{}, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return kernel.State{}, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return kernel.State{}, err
+	}
+	view, err := log.BuildView(path)
+	if err != nil {
+		return kernel.State{}, err
+	}
+	state := kernel.State{}.With(Messages.Set(view.Messages))
+	for _, e := range path {
+		if e.Type != log.Step.Name() {
+			continue
+		}
+		sd, err := log.Step.Decode(e)
+		if err != nil || sd.Error != nil || len(sd.Result) == 0 {
+			continue
+		}
+		var writes []kernel.Write
+		var out legacyTaskOutcome
+		if err := json.Unmarshal(sd.Result, &out); err == nil && len(out.Update) > 0 {
+			writes = out.Update
+		} else {
+			var input []wireWrite
+			if err := json.Unmarshal(sd.Result, &input); err == nil && len(input) > 0 {
+				writes = fromWire(input)
+			}
+		}
+		writes = slices.DeleteFunc(slices.Clone(writes), func(w kernel.Write) bool { return w.Channel == Messages.Name() || w.Channel == toolCallArg.Name() })
+		if len(writes) == 0 {
+			continue
+		}
+		state, err = state.Apply(a.channels, writes...)
+		if err != nil {
+			return kernel.State{}, err
+		}
+	}
+	return state, nil
+}

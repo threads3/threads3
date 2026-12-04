@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"iter"
 	"sync"
 	"time"
@@ -219,53 +218,10 @@ func (r *srun) send(ev kernel.Event) {
 
 // pause is a pending interrupt with what answering it records.
 func (a *Agent) sessionRun(ctx context.Context, cfg kernel.Config, in *kernel.Input, emit func(kernel.Event) error) (*kernel.Result, error) {
-	if err := in.Err(); err != nil {
-		return nil, err
-	}
 	if cfg.CheckpointID != "" {
 		return nil, errors.New("agentkit: sessions have no checkpoints (the log is the history); CheckpointID does not apply")
 	}
-	reject := a.cfg.multitask == kernel.MultitaskReject
-	unlock, err := a.slocks.lock(ctx, cfg.ThreadID, reject)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	h, err := a.openSession(ctx, cfg.ThreadID, reject)
-	if err != nil {
-		return nil, err
-	}
-	defer h.Close()
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	r := a.newRun(h, cfg)
-	r.emit, r.cancel = emit, cancel
-	if err := r.load(ctx); err != nil {
-		return nil, err
-	}
-	_, resumed := in.Resumed()
-	switch {
-	case in.IsContinue():
-		if r.commitID == "" {
-			return nil, fmt.Errorf("thread %q: %w", cfg.ThreadID, kernel.ErrNoThread)
-		}
-	case !resumed && in.ResumedEach() == nil:
-		if err := r.newInput(ctx, in.Writes()); err != nil {
-			return nil, err
-		}
-	default:
-		if r.commitID == "" {
-			return nil, fmt.Errorf("thread %q: %w", cfg.ThreadID, kernel.ErrNoThread)
-		}
-		if err := r.resume(ctx, in); err != nil {
-			return nil, err
-		}
-	}
-	res, err := r.loop(ctx)
-	if err == nil && context.Cause(ctx) != nil && ctx.Err() != nil {
-		err = context.Cause(ctx)
-	}
-	return res, err
+	return a.sessionRunDurable(ctx, cfg, in, emit)
 }
 
 // sessionEvents streams sessionRun (the run in its own goroutine, a
@@ -303,25 +259,19 @@ func (a *Agent) sessionEvents(ctx context.Context, cfg kernel.Config, in *kernel
 
 // sessionState is the thread's snapshot read from its log.
 func (a *Agent) sessionState(ctx context.Context, thread string) (*kernel.Snapshot, error) {
-	h, err := a.cfg.sessions.Open(ctx, SessionID(thread), log.ReadOnly)
-	if errors.Is(err, log.ErrNotFound) {
+	session := SessionID(thread)
+	if _, err := a.cfg.sessions.Stat(ctx, session); errors.Is(err, log.ErrNotFound) {
 		return nil, kernel.ErrNoThread
+	} else if err != nil {
+		return nil, err
 	}
+	state, err := a.compatState(ctx, session)
 	if err != nil {
 		return nil, err
 	}
-	defer h.Close()
-	r := a.newRun(h, kernel.Thread(thread))
-	if err := r.load(ctx); err != nil {
+	run, err := a.compatRun(ctx, thread, kernel.Thread(thread), nil)
+	if err != nil {
 		return nil, err
 	}
-	if r.commitID == "" {
-		return nil, kernel.ErrNoThread
-	}
-	snap := &kernel.Snapshot{ThreadID: thread, CheckpointID: r.commitID, Step: r.step, Source: "session", State: r.state,
-		Interrupts: interrupts(r.pendingPauses())}
-	for _, t := range r.pending {
-		snap.Next = append(snap.Next, t.Node)
-	}
-	return snap, nil
+	return &kernel.Snapshot{ThreadID: thread, Source: "session", State: state, Interrupts: compatPending(run.Pending)}, nil
 }

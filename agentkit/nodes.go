@@ -376,7 +376,9 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		Custom: func(name string, v any) {
 			kernel.Emit(ctx, map[string]any{"tool_event": name, "call_id": c.ID, "data": v})
 		}}
-	run := func(ctx context.Context) (tool.Result, error) {
+	toolCtx := ctx
+	run := func(context.Context) (tool.Result, error) {
+		ctx := toolCtx
 		if spec.Timeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, spec.Timeout)

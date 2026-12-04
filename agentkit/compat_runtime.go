@@ -22,18 +22,12 @@ type compatTaskResult struct {
 // compatLoop is the durable-native form of the agent session loop. State
 // lives in workflow memory and is reconstructed by replay; every node outcome
 // and the message entries it commits are durable records.
-func (a *Agent) compatLoop(c durable.Ctx, thread string, first []wireWrite, kcfg kernel.Config) error {
+func (a *Agent) compatLoop(c durable.Ctx, thread string, kcfg kernel.Config, emit func(kernel.Event) error) error {
 	state := kernel.State{}
 	for inputNo := 0; ; inputNo++ {
-		var in []wireWrite
-		if inputNo == 0 {
-			in = append([]wireWrite(nil), first...)
-		} else {
-			v, err := durable.Await[[]wireWrite](c, fmt.Sprintf("agentkit/input/%d", inputNo), map[string]string{"kind": "agentkit_input"})
-			if err != nil {
-				return err
-			}
-			in = v
+		in, err := durable.Await[[]wireWrite](c, fmt.Sprintf("agentkit/input/%d", inputNo), map[string]string{"kind": "agentkit_input"})
+		if err != nil {
+			return err
 		}
 		ws, err := durable.StepEntries(c, "input", func(ctx context.Context) ([]wireWrite, []log.Entry, error) {
 			entries, _, _, err := messageEntries(fromWire(in))
@@ -49,14 +43,14 @@ func (a *Agent) compatLoop(c durable.Ctx, thread string, first []wireWrite, kcfg
 		if err != nil {
 			return err
 		}
-		state, err = a.runCompatGraph(c, thread, state, kcfg)
+		state, err = a.runCompatGraph(c, thread, state, kcfg, emit)
 		if err != nil {
 			return err
 		}
 	}
 }
 
-func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State, kcfg kernel.Config) (kernel.State, error) {
+func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State, kcfg kernel.Config, emit func(kernel.Event) error) (kernel.State, error) {
 	pending := []compatTask{{id: fmt.Sprintf("0:%s:0", a.topo.start), node: a.topo.start}}
 	for step := 1; len(pending) > 0; step++ {
 		if step > a.cfg.limit {
@@ -64,7 +58,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 		}
 		results := make([]compatTaskResult, len(pending))
 		if len(pending) == 1 {
-			out, err := a.runCompatTask(c, thread, pending[0], state, step, kcfg)
+			out, err := a.runCompatTask(c, thread, pending[0], state, step, kcfg, emit)
 			if err != nil {
 				return state, err
 			}
@@ -74,7 +68,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 			for i, t := range pending {
 				task := t
 				futures[i] = durable.Go(c, "task", func(c durable.Ctx) (compatTaskResult, error) {
-					out, err := a.runCompatTask(c, thread, task, state, step, kcfg)
+					out, err := a.runCompatTask(c, thread, task, state, step, kcfg, emit)
 					return compatTaskResult{task, out}, err
 				})
 			}
@@ -139,7 +133,7 @@ func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State,
 	return state, nil
 }
 
-func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, state kernel.State, step int, kcfg kernel.Config) (legacyTaskOutcome, error) {
+func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, state kernel.State, step int, kcfg kernel.Config, emit func(kernel.Event) error) (legacyTaskOutcome, error) {
 	view := state
 	if len(task.overlay) > 0 {
 		view = view.With(task.overlay...)
@@ -149,12 +143,25 @@ func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, sta
 		Context: kcfg.Context,
 		Store:   a.cfg.store,
 	}
+	if emit != nil {
+		env.Emit = func(ev kernel.Event) {
+			ev.Node, ev.TaskID = task.node, task.id
+			_ = emit(ev)
+		}
+	}
 	fn := a.topo.nodes[task.node]
 	if fn == nil {
 		return legacyTaskOutcome{}, fmt.Errorf("agentkit: unknown node %q", task.node)
 	}
+	var out legacyTaskOutcome
+	var err error
 	if task.node == "tools" {
-		return runLegacyToolTask(c, task.id+"#", env, fn, view)
+		out, err = runLegacyToolTask(c, task.id+"#", env, fn, view)
+	} else {
+		out, err = runLegacyTask(c, "task", task.id+"#", env, fn, view)
 	}
-	return runLegacyTask(c, "task", task.id+"#", env, fn, view)
+	if err == nil && emit != nil && len(out.Update) > 0 {
+		_ = emit(kernel.Event{Kind: kernel.EventUpdates, Step: step, Node: task.node, TaskID: task.id, Writes: out.Update})
+	}
+	return out, err
 }

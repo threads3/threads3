@@ -13,6 +13,10 @@ import (
 
 type pauseSignal struct{ pending Pending }
 
+// DurablePause marks the panic as control flow rather than a node panic.
+// Compatibility schedulers running kernel nodes must let it propagate.
+func (p pauseSignal) DurablePause() {}
+
 // System marks err as an infrastructure failure rather than a workflow
 // outcome. A step returning it is not memoized, so a later Run retries the
 // step after the infrastructure failure is fixed.

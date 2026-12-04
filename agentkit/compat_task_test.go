@@ -75,9 +75,17 @@ func TestCompatLoopRunsSimpleModelTurn(t *testing.T) {
 	}
 	st := log.NewMemory()
 	first := toWire([]kernel.Write{Messages.Set([]schema.Message{UserText("hi")})})
-	res, err := durable.Run(context.Background(), st, "t", func(c durable.Ctx) (struct{}, error) {
-		return struct{}{}, a.compatLoop(c, "t", first, kernel.Thread("t"))
-	})
+	fn := func(c durable.Ctx) (struct{}, error) {
+		return struct{}{}, a.compatLoop(c, "t", kernel.Thread("t"), nil)
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(context.Background(), st, "t", map[string]any{"agentkit/input/0": first}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(context.Background(), st, "t", fn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,9 +130,17 @@ func TestCompatLoopRunsToolTurn(t *testing.T) {
 	}
 	st := log.NewMemory()
 	first := toWire([]kernel.Write{Messages.Set([]schema.Message{UserText("hi")})})
-	res, err := durable.Run(context.Background(), st, "t", func(c durable.Ctx) (struct{}, error) {
-		return struct{}{}, a.compatLoop(c, "t", first, kernel.Thread("t"))
-	})
+	fn := func(c durable.Ctx) (struct{}, error) {
+		return struct{}{}, a.compatLoop(c, "t", kernel.Thread("t"), nil)
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(context.Background(), st, "t", map[string]any{"agentkit/input/0": first}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(context.Background(), st, "t", fn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +184,17 @@ func TestCompatLoopHumanInTheLoopRunsToolOnce(t *testing.T) {
 	st := log.NewMemory()
 	first := toWire([]kernel.Write{Messages.Set([]schema.Message{UserText("hi")})})
 	fn := func(c durable.Ctx) (struct{}, error) {
-		return struct{}{}, a.compatLoop(c, "t", first, kernel.Thread("t"))
+		return struct{}{}, a.compatLoop(c, "t", kernel.Thread("t"), nil)
 	}
 	ctx := context.Background()
 	res, err := durable.Run(ctx, st, "t", fn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"agentkit/input/0": first}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn)
 	if err != nil {
 		t.Fatal(err)
 	}
