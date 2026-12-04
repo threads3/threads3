@@ -298,24 +298,13 @@ func (a *Agent) toolNode(ctx context.Context, s kernel.State) (*kernel.Command, 
 		tc.mu.Unlock()
 		var raw json.RawMessage
 		var err error
-		if _, durablePath := durableCompatCtx(ctx); durablePath {
-			// The nested handler's own durable operations already memoize the
-			// underlying tool execution; wrapping them in an outer step would
-			// hide those operations from replay.
-			var res tool.Result
-			res, err = handler(ctx, &ToolCall{ID: nid, Name: name, Input: input, Tool: a.byName[name], State: s, Runtime: rt})
-			if err == nil {
-				raw, err = json.Marshal(res)
+		raw, err = kernel.Journal(ctx, "call:"+nid, func() (json.RawMessage, error) {
+			res, err := handler(ctx, &ToolCall{ID: nid, Name: name, Input: input, Tool: a.byName[name], State: s, Runtime: rt})
+			if err != nil {
+				return nil, err
 			}
-		} else {
-			raw, err = kernel.Journal(ctx, "call:"+nid, func() (json.RawMessage, error) {
-				res, err := handler(ctx, &ToolCall{ID: nid, Name: name, Input: input, Tool: a.byName[name], State: s, Runtime: rt})
-				if err != nil {
-					return nil, err
-				}
-				return json.Marshal(res)
-			})
-		}
+			return json.Marshal(res)
+		})
 		if err != nil {
 			return tool.Result{}, err
 		}
