@@ -93,6 +93,25 @@ func TestConfigSkillCatalogRespectsGateOfferedFalse(t *testing.T) {
 	}
 }
 
+func TestConfigStandaloneSkillToolsAreOffered(t *testing.T) {
+	extra := tool.ReadOnly("skill_extra", "skill extra", func(context.Context, struct{}) (string, error) { return "ok", nil })
+	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
+	a, err := deep.NewConfig(deep.Config{Model: m, Skills: deep.SkillsConfig{Tools: []tool.Tool{extra}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Run(ctx, "go"); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tl := range m.Requests()[0].Tools {
+		names = append(names, tl.Name)
+	}
+	if !slices.Contains(names, "skill_extra") {
+		t.Fatalf("standalone skill tool missing: %v", names)
+	}
+}
+
 func TestOpenConfigUsesRegisteredProvider(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("open config")}})
 	provider.Register("configtest", func(func(string) string, string) (model.Model, error) { return m, nil })

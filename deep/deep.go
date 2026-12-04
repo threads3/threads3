@@ -664,7 +664,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 // skillsMW is the skills middleware of the configured dirs and host
 // catalog (nil: none).
 func (c *config) skillsMW() agentkit.Middleware {
-	if len(c.skills) == 0 && c.skillCat == nil {
+	if len(c.skills) == 0 && c.skillCat == nil && len(c.skillTools) == 0 && c.skillRes == nil {
 		return nil
 	}
 	b := c.skillBackend
