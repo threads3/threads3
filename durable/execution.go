@@ -1,0 +1,296 @@
+package durable
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/threads3/threads3/log"
+)
+
+type pauseSignal struct{ pending Pending }
+
+type systemError struct{ err error }
+
+func (e *systemError) Error() string { return e.err.Error() }
+func (e *systemError) Unwrap() error { return e.err }
+
+func systemf(err error) error {
+	if err == nil {
+		return nil
+	}
+	var se *systemError
+	if errors.As(err, &se) {
+		return err
+	}
+	return &systemError{err: err}
+}
+
+func isSystemError(err error) bool {
+	var se *systemError
+	return errors.As(err, &se)
+}
+
+type execution struct {
+	ctx          context.Context
+	store        log.Store
+	h            log.Handle
+	hist         *history
+	cfg          runConfig
+	flusher      *flusher
+	sem          chan struct{}
+	initialEmpty bool
+
+	mu          sync.Mutex
+	counts      map[string]int
+	futures     []*futureBase
+	encountered map[string]string
+}
+
+func newExecution(ctx context.Context, st log.Store, h log.Handle, hist *history, cfg runConfig) *execution {
+	ex := &execution{
+		ctx: ctx, store: st, h: h, hist: hist, cfg: cfg, initialEmpty: hist.commits == 0,
+		counts: map[string]int{}, encountered: map[string]string{},
+	}
+	if cfg.durability == DurabilityAsync {
+		ex.flusher = newFlusher(h)
+	}
+	if cfg.maxConcurrency > 0 {
+		ex.sem = make(chan struct{}, cfg.maxConcurrency)
+	}
+	return ex
+}
+
+func execute[Out any](ctx context.Context, ex *execution, fn func(Ctx) (Out, error)) (out Out, pauses []pauseSignal, err error) {
+	defer func() {
+		fpauses, ferr := ex.waitFutures()
+		pauses = append(pauses, fpauses...)
+		if err == nil {
+			err = ferr
+		}
+		if r := recover(); r != nil {
+			switch v := r.(type) {
+			case pauseSignal:
+				pauses = append(pauses, v)
+				err = nil
+			case error:
+				err = v
+			default:
+				err = &PanicError{Value: v}
+			}
+		}
+		if err == nil && len(pauses) == 0 {
+			err = ex.checkCompleteReplay()
+		}
+	}()
+	out, err = fn(Ctx{ctx: ctx, ex: ex})
+	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		err = systemf(err)
+	}
+	if err != nil && !isSystemError(err) {
+		var ue *userError
+		if !errors.As(err, &ue) {
+			err = &userError{err: err}
+		}
+	}
+	return out, nil, err
+}
+
+func (ex *execution) waitFutures() ([]pauseSignal, error) {
+	var pauses []pauseSignal
+	var first error
+	for i := 0; ; i++ {
+		ex.mu.Lock()
+		if i >= len(ex.futures) {
+			ex.mu.Unlock()
+			return pauses, first
+		}
+		f := ex.futures[i]
+		ex.mu.Unlock()
+		<-f.done
+		if f.consumed.Load() {
+			continue
+		}
+		if f.pause != nil {
+			pauses = append(pauses, *f.pause)
+			continue
+		}
+		if f.err != nil && first == nil {
+			first = f.err
+		}
+	}
+}
+
+func (ex *execution) track(f *futureBase) {
+	ex.mu.Lock()
+	ex.futures = append(ex.futures, f)
+	ex.mu.Unlock()
+}
+
+func (ex *execution) nextKey(scope, name string) (string, error) {
+	if name == "" {
+		return "", errors.New("durable: empty operation name")
+	}
+	if strings.ContainsAny(name, "/#") {
+		return "", fmt.Errorf("durable: operation name %q contains '/' or '#'", name)
+	}
+	base := name
+	if scope != "" {
+		base = scope + "/" + name
+	}
+	ex.mu.Lock()
+	n := ex.counts[scope]
+	ex.counts[scope] = n + 1
+	ex.mu.Unlock()
+	return fmt.Sprintf("%s#%d", base, n+1), nil
+}
+
+func (ex *execution) encounter(key, kind string) error {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	if prev, ok := ex.encountered[key]; ok && prev != kind {
+		return systemf(fmt.Errorf("%w: key %q is both %s and %s", ErrNondeterministic, key, prev, kind))
+	}
+	ex.encountered[key] = kind
+	if pos, ok := keyPosition(key); ok {
+		if rec, exists := ex.hist.positions[pos]; exists && rec.Key != key {
+			return systemf(fmt.Errorf("%w: position %s recorded as %s %q, used as %s %q", ErrNondeterministic, pos, rec.Kind, rec.Key, kind, key))
+		}
+	}
+	if recorded := ex.hist.kind(key); recorded != "" && recorded != kind {
+		return systemf(fmt.Errorf("%w: key %q recorded as %s, used as %s", ErrNondeterministic, key, recorded, kind))
+	}
+	return nil
+}
+
+func (ex *execution) historyView() *history {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	return ex.hist.cloneShallow()
+}
+
+func (ex *execution) checkCompleteReplay() error {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	recorded := ex.hist.keys()
+	keys := make([]string, 0, len(recorded))
+	for key := range recorded {
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		if _, ok := ex.encountered[key]; !ok {
+			return systemf(fmt.Errorf("%w: recorded %s key %q was not reached", ErrNondeterministic, recorded[key], key))
+		}
+	}
+	return nil
+}
+
+func (ex *execution) appendRecord(ctx context.Context, e log.Entry, forceSync bool) error {
+	if err := ex.flushErr(); err != nil {
+		return systemf(err)
+	}
+	ex.mu.Lock()
+	trial := ex.hist.cloneShallow()
+	if err := trial.foldEntry(e); err != nil {
+		ex.mu.Unlock()
+		return systemf(err)
+	}
+	entries := []log.Entry{e}
+	if ex.cfg.snapshotEvery > 0 && trial.commits%ex.cfg.snapshotEvery == 0 {
+		snap, err := trial.snapshotEntry()
+		if err != nil {
+			ex.mu.Unlock()
+			return err
+		}
+		entries = append(entries, snap)
+	}
+	if _, err := ex.h.Append(ctx, entries...); err != nil {
+		ex.mu.Unlock()
+		return systemf(err)
+	}
+	ex.hist = trial
+	ex.mu.Unlock()
+
+	if forceSync || ex.cfg.durability == DurabilitySync {
+		return systemf(ex.h.Flush(ctx))
+	}
+	if ex.cfg.durability == DurabilityAsync {
+		return ex.flusher.request()
+	}
+	return nil
+}
+
+func (ex *execution) flushErr() error {
+	if ex.flusher == nil {
+		return nil
+	}
+	return ex.flusher.err()
+}
+
+func (ex *execution) finish() error {
+	if ex.flusher != nil {
+		if err := ex.flusher.finish(); err != nil {
+			return err
+		}
+	}
+	if ex.cfg.durability == DurabilityExit {
+		return ex.h.Flush(context.WithoutCancel(ex.ctx))
+	}
+	return nil
+}
+
+type flusher struct {
+	h    log.Handle
+	req  chan struct{}
+	done chan struct{}
+	once sync.Once
+
+	mu   sync.Mutex
+	fail error
+}
+
+func newFlusher(h log.Handle) *flusher {
+	f := &flusher{h: h, req: make(chan struct{}, 1), done: make(chan struct{})}
+	go f.loop()
+	return f
+}
+
+func (f *flusher) loop() {
+	defer close(f.done)
+	for range f.req {
+		if err := f.h.Flush(context.Background()); err != nil {
+			f.mu.Lock()
+			if f.fail == nil {
+				f.fail = err
+			}
+			f.mu.Unlock()
+		}
+	}
+}
+
+func (f *flusher) request() error {
+	if err := f.err(); err != nil {
+		return err
+	}
+	select {
+	case f.req <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (f *flusher) err() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fail
+}
+
+func (f *flusher) finish() error {
+	f.once.Do(func() { close(f.req) })
+	<-f.done
+	return f.err()
+}

@@ -1,0 +1,810 @@
+package durable_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/log"
+)
+
+func TestStepReplaysRecordedResult(t *testing.T) {
+	st := log.NewMemory()
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (string, error) {
+		return durable.Step(c, "answer", func(context.Context) (string, error) {
+			calls.Add(1)
+			return "42", nil
+		})
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "42" {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	res, err = durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "42" {
+		t.Fatalf("replay: %+v %v", res, err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("step calls = %d, want 1", got)
+	}
+}
+
+func TestAwaitResume(t *testing.T) {
+	st := log.NewMemory()
+	var steps atomic.Int32
+	fn := func(c durable.Ctx) (string, error) {
+		if _, err := durable.Step(c, "before", func(context.Context) (bool, error) {
+			steps.Add(1)
+			return true, nil
+		}); err != nil {
+			return "", err
+		}
+		answer, err := durable.Await[string](c, "approve", map[string]string{"question": "continue?"})
+		if err != nil {
+			return "", err
+		}
+		return answer, nil
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	if len(res.Pending) != 1 || res.Pending[0].Key != "approve" {
+		t.Fatalf("pending: %+v", res.Pending)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": "yes"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "yes" {
+		t.Fatalf("resumed: %+v %v", res, err)
+	}
+	if got := steps.Load(); got != 1 {
+		t.Fatalf("before calls = %d, want 1", got)
+	}
+}
+
+func TestGoFuturesReplay(t *testing.T) {
+	st := log.NewMemory()
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (int, error) {
+		fs := make([]durable.Future[int], 4)
+		for i := range fs {
+			n := i
+			fs[i] = durable.Go(c, fmt.Sprint("worker", n), func(c durable.Ctx) (int, error) {
+				return durable.Step(c, "work", func(context.Context) (int, error) {
+					calls.Add(1)
+					return n + 1, nil
+				})
+			})
+		}
+		total := 0
+		for _, f := range fs {
+			v, err := f.Wait()
+			if err != nil {
+				return 0, err
+			}
+			total += v
+		}
+		return total, nil
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 10 {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 10 {
+		t.Fatalf("replay: %+v %v", res, err)
+	}
+	if got := calls.Load(); got != 4 {
+		t.Fatalf("calls = %d, want 4", got)
+	}
+}
+
+func TestRecordedErrorReplaysAsDurableError(t *testing.T) {
+	st := log.NewMemory()
+	boom := errors.New("boom")
+	var calls atomic.Int32
+	var sawDurableError atomic.Bool
+	fn := func(c durable.Ctx) (bool, error) {
+		_, err := durable.Step(c, "fail", func(context.Context) (bool, error) {
+			calls.Add(1)
+			return false, boom
+		})
+		if err == nil {
+			return false, errors.New("no step error")
+		}
+		var de *durable.Error
+		if errors.As(err, &de) {
+			sawDurableError.Store(true)
+		}
+		return true, nil
+	}
+	ctx := context.Background()
+	if res, err := durable.Run(ctx, st, "t", fn); err != nil || res.Status != durable.StatusDone || !res.Out {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	res, err := durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || !res.Out {
+		t.Fatalf("replay: %+v %v", res, err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("calls = %d, want 1", got)
+	}
+	if !sawDurableError.Load() {
+		t.Fatal("replayed error is not *durable.Error")
+	}
+}
+
+func TestEffectUnknownOutcomeReconciles(t *testing.T) {
+	st := log.NewMemory()
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (string, error) {
+		return durable.Effect(c, "charge", map[string]any{"amount": 10}, func(ctx context.Context) (string, error) {
+			calls.Add(1)
+			return "receipt", nil
+		})
+	}
+	res, err := durable.Run(context.Background(), st, "effect-ok", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "receipt" || calls.Load() != 1 {
+		t.Fatalf("completed effect: %+v calls=%d err=%v", res, calls.Load(), err)
+	}
+
+	var cancel context.CancelFunc
+	crashed := func(c durable.Ctx) (string, error) {
+		return durable.Effect(c, "charge", nil, func(ctx context.Context) (string, error) {
+			calls.Add(1)
+			cancel()
+			return "", context.Canceled
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err = durable.Run(ctx, st, "effect-crash", crashed)
+	if err == nil {
+		t.Fatal("cancelled run: no error")
+	}
+	calls.Store(0)
+	res, err = durable.Run(context.Background(), st, "effect-crash", crashed)
+	if err != nil || res.Status != durable.StatusOutcomeUnknown {
+		t.Fatalf("recovered: %+v %v", res, err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("unknown effect re-ran %d times", calls.Load())
+	}
+	if len(res.Pending) != 1 || !res.Pending[0].Unknown {
+		t.Fatalf("pending: %+v", res.Pending)
+	}
+	key := res.Pending[0].Key
+	if err := durable.Reconcile(context.Background(), st, "effect-crash", key, durable.Verdict{Applied: true, Result: "seen"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(context.Background(), st, "effect-crash", crashed)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "seen" {
+		t.Fatalf("reconciled: %+v %v", res, err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("applied effect re-ran %d times", calls.Load())
+	}
+}
+
+func TestEffectRerunVerdict(t *testing.T) {
+	st := log.NewMemory()
+	var calls atomic.Int32
+	var cancel context.CancelFunc
+	fn := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "send", nil, func(ctx context.Context) (int, error) {
+			n := int(calls.Add(1))
+			cancel()
+			return n, context.Canceled
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _ = durable.Run(ctx, st, "t", fn)
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 {
+		t.Fatalf("unknown: %+v %v", res, err)
+	}
+	if err := durable.Reconcile(context.Background(), st, "t", res.Pending[0].Key, durable.Verdict{Applied: false}); err != nil {
+		t.Fatal(err)
+	}
+	calls.Store(10)
+	complete := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "send", nil, func(ctx context.Context) (int, error) {
+			return int(calls.Add(1)), nil
+		})
+	}
+	res, err = durable.Run(context.Background(), st, "t", complete)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 11 {
+		t.Fatalf("rerun: %+v %v", res, err)
+	}
+}
+
+func TestChildPauseResumeAndReplay(t *testing.T) {
+	st := log.NewMemory()
+	var childCalls atomic.Int32
+	child := func(c durable.Ctx) (string, error) {
+		if _, err := durable.Step(c, "child-work", func(context.Context) (bool, error) {
+			childCalls.Add(1)
+			return true, nil
+		}); err != nil {
+			return "", err
+		}
+		return durable.Await[string](c, "child-answer", "answer?")
+	}
+	parent := func(c durable.Ctx) (string, error) {
+		return durable.Child(c, "sub", "child-thread", child)
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "parent", parent)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("parent first: %+v %v", res, err)
+	}
+	if len(res.Pending) != 1 || res.Pending[0].Child != "child-thread" || len(res.Pending[0].Children) != 1 {
+		t.Fatalf("pending: %+v", res.Pending)
+	}
+	if err := durable.Resume(ctx, st, "child-thread", map[string]any{"child-answer": "done"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(ctx, st, "parent", parent)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "done" {
+		t.Fatalf("parent resumed: %+v %v", res, err)
+	}
+	res, err = durable.Run(ctx, st, "parent", parent)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "done" {
+		t.Fatalf("parent replay: %+v %v", res, err)
+	}
+	if got := childCalls.Load(); got != 1 {
+		t.Fatalf("child work calls = %d, want 1", got)
+	}
+}
+
+func TestVersionPinsExistingThreads(t *testing.T) {
+	st := log.NewMemory()
+	old := func(c durable.Ctx) (int, error) {
+		return durable.Version(c, "change", 1, 1), nil
+	}
+	res, err := durable.Run(context.Background(), st, "t", old)
+	if err != nil || res.Out != 1 {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	updated := func(c durable.Ctx) (int, error) {
+		return durable.Version(c, "change", 1, 2), nil
+	}
+	res, err = durable.Run(context.Background(), st, "t", updated)
+	if err != nil || res.Out != 1 {
+		t.Fatalf("existing thread: %+v %v", res, err)
+	}
+	res, err = durable.Run(context.Background(), st, "new", updated)
+	if err != nil || res.Out != 2 {
+		t.Fatalf("new thread: %+v %v", res, err)
+	}
+	incompatible := func(c durable.Ctx) (int, error) {
+		return durable.Version(c, "change", 2, 2), nil
+	}
+	if _, err := durable.Run(context.Background(), st, "t", incompatible); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("incompatible: %v", err)
+	}
+}
+
+func TestSnapshotsRecoverSameResult(t *testing.T) {
+	st := log.NewMemory()
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (int, error) {
+		total := 0
+		for i := 0; i < 6; i++ {
+			n := i
+			v, err := durable.Step(c, "item", func(context.Context) (int, error) {
+				calls.Add(1)
+				return n, nil
+			})
+			if err != nil {
+				return 0, err
+			}
+			total += v
+		}
+		return total, nil
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "t", fn, durable.WithSnapshotEvery(1))
+	if err != nil || res.Status != durable.StatusDone || res.Out != 15 {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn, durable.WithSnapshotEvery(1))
+	if err != nil || res.Status != durable.StatusDone || res.Out != 15 {
+		t.Fatalf("replay: %+v %v", res, err)
+	}
+	if got := calls.Load(); got != 6 {
+		t.Fatalf("calls = %d, want 6", got)
+	}
+	h, err := st.Open(ctx, "t", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	es, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snaps int
+	for _, e := range es {
+		if e.Type == log.Snapshot.Name() {
+			snaps++
+		}
+	}
+	if snaps == 0 {
+		t.Fatal("no snapshot entries")
+	}
+}
+
+func TestNondeterministicStepChangeIsRejected(t *testing.T) {
+	st := log.NewMemory()
+	first := func(c durable.Ctx) (bool, error) {
+		return durable.Step(c, "a", func(context.Context) (bool, error) { return true, nil })
+	}
+	if _, err := durable.Run(context.Background(), st, "t", first); err != nil {
+		t.Fatal(err)
+	}
+	changed := func(c durable.Ctx) (bool, error) {
+		return durable.Step(c, "b", func(context.Context) (bool, error) { return true, nil })
+	}
+	if _, err := durable.Run(context.Background(), st, "t", changed); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("changed workflow: %v", err)
+	}
+}
+
+func TestParallelPauseLetsOtherBranchFinish(t *testing.T) {
+	st := log.NewMemory()
+	var workCalls atomic.Int32
+	fn := func(c durable.Ctx) (int, error) {
+		waiter := durable.Go(c, "waiter", func(c durable.Ctx) (int, error) {
+			return durable.Await[int](c, "answer", nil)
+		})
+		worker := durable.Go(c, "worker", func(c durable.Ctx) (int, error) {
+			return durable.Step(c, "work", func(context.Context) (int, error) {
+				workCalls.Add(1)
+				return 7, nil
+			})
+		})
+		a, err := waiter.Wait()
+		if err != nil {
+			return 0, err
+		}
+		b, err := worker.Wait()
+		if err != nil {
+			return 0, err
+		}
+		return a + b, nil
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	if got := workCalls.Load(); got != 1 {
+		t.Fatalf("worker calls after pause = %d, want 1", got)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"answer": 5}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 12 {
+		t.Fatalf("resumed: %+v %v", res, err)
+	}
+	if got := workCalls.Load(); got != 1 {
+		t.Fatalf("worker calls after replay = %d, want 1", got)
+	}
+}
+
+func TestUnwaitedFutureErrorFailsRun(t *testing.T) {
+	st := log.NewMemory()
+	boom := errors.New("boom")
+	fn := func(c durable.Ctx) (bool, error) {
+		durable.Go(c, "failing", func(c durable.Ctx) (bool, error) {
+			return false, boom
+		})
+		return true, nil
+	}
+	if _, err := durable.Run(context.Background(), st, "t", fn); !errors.Is(err, boom) {
+		t.Fatalf("run error = %v, want boom", err)
+	}
+}
+
+func TestDurabilityModes(t *testing.T) {
+	for _, mode := range []durable.Durability{durable.DurabilitySync, durable.DurabilityAsync, durable.DurabilityExit} {
+		t.Run(string(mode), func(t *testing.T) {
+			st := log.NewMemory()
+			fn := func(c durable.Ctx) (int, error) {
+				return durable.Step(c, "one", func(context.Context) (int, error) { return 1, nil })
+			}
+			res, err := durable.Run(context.Background(), st, "t", fn, durable.WithDurability(mode))
+			if err != nil || res.Status != durable.StatusDone || res.Out != 1 {
+				t.Fatalf("run: %+v %v", res, err)
+			}
+		})
+	}
+}
+
+func TestStepRetryTimeoutAndCache(t *testing.T) {
+	st := log.NewMemory()
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (int, error) {
+		return durable.Step(c, "flaky", func(ctx context.Context) (int, error) {
+			if calls.Add(1) < 3 {
+				return 0, errors.New("try again")
+			}
+			return 9, nil
+		}, durable.Retry(durable.RetryPolicy{MaxAttempts: 3, InitialInterval: time.Millisecond}), durable.Timeout(time.Second), durable.Cache(time.Minute, "flaky-cache"))
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Out != 9 || calls.Load() != 3 {
+		t.Fatalf("retry: %+v calls=%d err=%v", res, calls.Load(), err)
+	}
+
+	calls.Store(0)
+	cached := func(c durable.Ctx) (int, error) {
+		return durable.Step(c, "flaky", func(ctx context.Context) (int, error) {
+			calls.Add(1)
+			return 0, errors.New("must not run")
+		}, durable.Cache(time.Minute, "flaky-cache"))
+	}
+	res, err = durable.Run(context.Background(), st, "other", cached)
+	if err != nil || res.Out != 9 || calls.Load() != 0 {
+		t.Fatalf("cache: %+v calls=%d err=%v", res, calls.Load(), err)
+	}
+}
+
+func TestMultitaskReject(t *testing.T) {
+	st := log.NewMemory()
+	release := make(chan struct{})
+	started := make(chan struct{})
+	fn := func(c durable.Ctx) (bool, error) {
+		close(started)
+		<-release
+		return true, nil
+	}
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		_, err := durable.Run(ctx, st, "t", fn)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first run did not start")
+	}
+	if _, err := durable.Run(ctx, st, "t", func(c durable.Ctx) (bool, error) { return true, nil }); !errors.Is(err, durable.ErrThreadBusy) {
+		t.Fatalf("second run error = %v, want ErrThreadBusy", err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAnsweredAwaitStillChecksPrompt(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	fn := func(prompt string) func(durable.Ctx) (int, error) {
+		return func(c durable.Ctx) (int, error) {
+			return durable.Await[int](c, "answer", prompt)
+		}
+	}
+	res, err := durable.Run(ctx, st, "t", fn("old"))
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"answer": 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := durable.Run(ctx, st, "t", fn("new")); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("changed prompt error = %v, want ErrNondeterministic", err)
+	}
+	res, err = durable.Run(ctx, st, "t", fn("old"))
+	if err != nil || res.Status != durable.StatusDone || res.Out != 1 {
+		t.Fatalf("same prompt: %+v %v", res, err)
+	}
+}
+
+func TestChildUserErrorIsMemoizedButSystemErrorIsNot(t *testing.T) {
+	ctx := context.Background()
+
+	st := log.NewMemory()
+	var userCalls atomic.Int32
+	boom := errors.New("child boom")
+	userChild := func(c durable.Ctx) (int, error) {
+		userCalls.Add(1)
+		return 0, boom
+	}
+	userParent := func(c durable.Ctx) (int, error) {
+		return durable.Child(c, "child", "child-user", userChild)
+	}
+	_, err := durable.Run(ctx, st, "parent-user", userParent)
+	if !errors.Is(err, boom) {
+		t.Fatalf("first child user error = %v", err)
+	}
+	_, err = durable.Run(ctx, st, "parent-user", userParent)
+	var de *durable.Error
+	if !errors.As(err, &de) || de.Message != boom.Error() || userCalls.Load() != 1 {
+		t.Fatalf("replayed child user error = %v calls=%d", err, userCalls.Load())
+	}
+
+	st = log.NewMemory()
+	var systemCalls atomic.Int32
+	systemChild := func(c durable.Ctx) (int, error) {
+		systemCalls.Add(1)
+		return durable.Step(c, "", func(context.Context) (int, error) { return 1, nil })
+	}
+	systemParent := func(c durable.Ctx) (int, error) {
+		return durable.Child(c, "child", "child-system", systemChild)
+	}
+	_, firstErr := durable.Run(ctx, st, "parent-system", systemParent)
+	_, secondErr := durable.Run(ctx, st, "parent-system", systemParent)
+	if firstErr == nil || secondErr == nil || systemCalls.Load() != 2 {
+		t.Fatalf("system errors must not be memoized: first=%v second=%v calls=%d", firstErr, secondErr, systemCalls.Load())
+	}
+}
+
+func TestMultitaskEnqueueWaitsForOwnership(t *testing.T) {
+	st := log.NewMemory()
+	release := make(chan struct{})
+	started := make(chan struct{})
+	first := func(c durable.Ctx) (bool, error) {
+		close(started)
+		<-release
+		return true, nil
+	}
+	ctx := context.Background()
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := durable.Run(ctx, st, "t", first)
+		firstDone <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first run did not start")
+	}
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := durable.Run(ctx, st, "t", func(c durable.Ctx) (bool, error) { return true, nil }, durable.WithMultitask(durable.MultitaskEnqueue))
+		secondDone <- err
+	}()
+	select {
+	case err := <-secondDone:
+		t.Fatalf("enqueue finished before ownership was released: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	if err := <-firstDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMaxConcurrency(t *testing.T) {
+	st := log.NewMemory()
+	var running, peak atomic.Int32
+	fn := func(c durable.Ctx) (bool, error) {
+		fs := make([]durable.Future[bool], 8)
+		for i := range fs {
+			fs[i] = durable.Go(c, fmt.Sprint("w", i), func(c durable.Ctx) (bool, error) {
+				n := running.Add(1)
+				for {
+					old := peak.Load()
+					if n <= old || peak.CompareAndSwap(old, n) {
+						break
+					}
+				}
+				time.Sleep(5 * time.Millisecond)
+				running.Add(-1)
+				return true, nil
+			})
+		}
+		for _, f := range fs {
+			if _, err := f.Wait(); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn, durable.WithMaxConcurrency(2))
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("run: %+v %v", res, err)
+	}
+	if got := peak.Load(); got > 2 {
+		t.Fatalf("peak concurrency %d, want <= 2", got)
+	}
+}
+
+func TestCompletedChildStillChecksThreadBinding(t *testing.T) {
+	st := log.NewMemory()
+	child := func(c durable.Ctx) (int, error) { return 1, nil }
+	fn := func(thread string) func(durable.Ctx) (int, error) {
+		return func(c durable.Ctx) (int, error) {
+			return durable.Child(c, "child", thread, child)
+		}
+	}
+	res, err := durable.Run(context.Background(), st, "parent", fn("child-a"))
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	if _, err := durable.Run(context.Background(), st, "parent", fn("child-b")); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("changed child thread error = %v, want ErrNondeterministic", err)
+	}
+}
+
+func TestNestedUnwaitedFutureCompletesBeforeRun(t *testing.T) {
+	st := log.NewMemory()
+	var done atomic.Bool
+	fn := func(c durable.Ctx) (bool, error) {
+		durable.Go(c, "outer", func(c durable.Ctx) (bool, error) {
+			durable.Go(c, "inner", func(c durable.Ctx) (bool, error) {
+				return durable.Step(c, "work", func(context.Context) (bool, error) {
+					done.Store(true)
+					return true, nil
+				})
+			})
+			return true, nil
+		})
+		return true, nil
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("run: %+v %v", res, err)
+	}
+	if !done.Load() {
+		t.Fatal("nested future was still running when Run returned")
+	}
+}
+
+func TestNestedFutureDoesNotDeadlockAtConcurrencyLimit(t *testing.T) {
+	st := log.NewMemory()
+	fn := func(c durable.Ctx) (int, error) {
+		outer := durable.Go(c, "outer", func(c durable.Ctx) (int, error) {
+			inner := durable.Go(c, "inner", func(c durable.Ctx) (int, error) { return 2, nil })
+			return inner.Wait()
+		})
+		return outer.Wait()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	res, err := durable.Run(ctx, st, "t", fn, durable.WithMaxConcurrency(1))
+	if err != nil || res.Status != durable.StatusDone || res.Out != 2 {
+		t.Fatalf("run: %+v %v", res, err)
+	}
+}
+
+func TestRenamedEffectIsRejectedBeforeExecution(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var oldCalls, newCalls atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "charge", nil, func(context.Context) (int, error) {
+			oldCalls.Add(1)
+			return 1, nil
+		})
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	renamed := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "refund", nil, func(context.Context) (int, error) {
+			newCalls.Add(1)
+			return 2, nil
+		})
+	}
+	if _, err := durable.Run(ctx, st, "t", renamed); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("renamed effect error = %v, want ErrNondeterministic", err)
+	}
+	if newCalls.Load() != 0 {
+		t.Fatalf("renamed effect executed %d times before rejection", newCalls.Load())
+	}
+	res, err = durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 1 {
+		t.Fatalf("restored workflow: %+v %v", res, err)
+	}
+}
+
+func TestRenamedGoIsRejectedBeforeStarting(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var newCalls atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		f := durable.Go(c, "worker", func(c durable.Ctx) (int, error) {
+			return durable.Step(c, "work", func(context.Context) (int, error) { return 1, nil })
+		})
+		return f.Wait()
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	renamed := func(c durable.Ctx) (int, error) {
+		f := durable.Go(c, "renamed", func(c durable.Ctx) (int, error) {
+			newCalls.Add(1)
+			return 2, nil
+		})
+		return f.Wait()
+	}
+	if _, err := durable.Run(ctx, st, "t", renamed); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("renamed go error = %v, want ErrNondeterministic", err)
+	}
+	if newCalls.Load() != 0 {
+		t.Fatalf("renamed Go started %d times before rejection", newCalls.Load())
+	}
+}
+
+func TestVersionedInsertionKeepsOldThreadOnOldPath(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var effects atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		return durable.Step(c, "before", func(context.Context) (int, error) { return 1, nil })
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn)
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	updated := func(c durable.Ctx) (int, error) {
+		v, err := durable.Step(c, "before", func(context.Context) (int, error) { return 1, nil })
+		if err != nil {
+			return 0, err
+		}
+		if durable.Version(c, "insert-effect", 1, 2) == 2 {
+			e, err := durable.Effect(c, "new-effect", nil, func(context.Context) (int, error) {
+				effects.Add(1)
+				return 2, nil
+			})
+			if err != nil {
+				return 0, err
+			}
+			v += e
+		}
+		return v, nil
+	}
+	res, err = durable.Run(ctx, st, "t", updated)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 1 || effects.Load() != 0 {
+		t.Fatalf("old thread: %+v effects=%d err=%v", res, effects.Load(), err)
+	}
+	res, err = durable.Run(ctx, st, "new", updated)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 3 || effects.Load() != 1 {
+		t.Fatalf("new thread: %+v effects=%d err=%v", res, effects.Load(), err)
+	}
+}
+
+func TestPositionCheckSurvivesSnapshotRecovery(t *testing.T) {
+	st := log.NewMemory()
+	ctx := context.Background()
+	var calls atomic.Int32
+	oldFn := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "charge", nil, func(context.Context) (int, error) { return 1, nil })
+	}
+	res, err := durable.Run(ctx, st, "t", oldFn, durable.WithSnapshotEvery(1))
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	renamed := func(c durable.Ctx) (int, error) {
+		return durable.Effect(c, "refund", nil, func(context.Context) (int, error) {
+			calls.Add(1)
+			return 2, nil
+		})
+	}
+	if _, err := durable.Run(ctx, st, "t", renamed, durable.WithSnapshotEvery(1)); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("renamed effect error = %v, want ErrNondeterministic", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("renamed effect executed after snapshot recovery")
+	}
+}

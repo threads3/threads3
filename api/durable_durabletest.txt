@@ -1,0 +1,1 @@
+func Run(*testing.T, func(*testing.T) log.Store)

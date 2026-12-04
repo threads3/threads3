@@ -51,6 +51,7 @@ field ErrorData.Message string
 field ErrorData.Type string
 field Fold.Step func(V, Entry) (V, error)
 field Fold.Zero func() V
+field GoData.Key string
 field Header.Created time.Time
 field Header.ForkedAt string
 field Header.ID string
@@ -172,6 +173,7 @@ type EffectPhase string
 type Entry struct
 type ErrorData struct
 type Fold[V any] struct
+type GoData struct
 type Handle interface
 type Header struct
 type Info struct
@@ -218,6 +220,7 @@ var ErrNotFound
 var ErrOwnershipLost
 var ErrReadOnly
 var ErrUnknownType
+var Go
 var Injected
 var Label
 var Message

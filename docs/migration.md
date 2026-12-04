@@ -81,7 +81,11 @@ import (
 
 then use `log.` where the code used `session.` and `logtest.` where it used `sessiontest.`. No data migration is needed: JSONL file names and headers, SQL table names, entry types and payloads are unchanged. Higher-level option names such as `agentkit.WithSessionStore` are unchanged in this milestone.
 
-New durable-execution entry types (`log.Step`, `log.Await`, `log.Resume`, `log.Effect`, `log.Reconcile`, `log.Child`, `log.VersionChange`, `log.Snapshot`) exist only in package `log`; they are the storage vocabulary used by the upcoming `durable` package, not a replacement for `agentkit` yet.
+New durable-execution entry types (`log.Step`, `log.Go`, `log.Await`, `log.Resume`, `log.Effect`, `log.Reconcile`, `log.Child`, `log.VersionChange`, `log.Snapshot`) exist only in package `log`; they are the storage vocabulary used by `durable`, not a replacement for `agentkit` yet.
+
+## New execution package: `durable` (unreleased)
+
+Package `durable` is available as a prototype execution layer on top of `log`: `durable.Run` replays deterministic Go functions, `durable.Step` memoizes work, `durable.Await`/`durable.Resume` implement keyed external answers, `durable.Effect`/`durable.Reconcile` protect non-idempotent effects whose outcome is unknown, and `durable.Go`/`durable.Child`/`durable.Version` cover concurrency, child threads and code evolution. Generated operation names must not contain `/` or `#`; `Go` declarations are log entries so structural renames are rejected before replacement side effects execute. A new `Version` gate conservatively selects `min` on any pre-existing unversioned thread, so place it before the first suspension point when new threads must reliably select `max`. Existing `kernel` and `agentkit` APIs are unchanged in this milestone; do not mix the two execution models in one thread. `kernel.NewEntrypoint`/`kernel.NewTask` have no one-to-one replacement yet for independent repeated invocations: a `durable` thread is one continuous execution.
 
 ## Persistence: the kernel-checkpoint thread runtime is retired (unreleased)
 

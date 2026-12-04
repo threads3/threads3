@@ -67,7 +67,7 @@ type Entry struct {
 | 组 | 类型 | 说明 |
 |---|---|---|
 | 对话 | `message`、`injected`、`system`、`model`、`compaction`、`context_edit`、`branch_summary`、`label` | 现有 session 类型，模型上下文由 `BuildView` 纯投影得出 |
-| 执行 | `step`、`await`、`resume`、`effect`、`reconcile`、`child`、`version`、`snapshot` | `durable` 的记录，取代 `agentkit.*` 调度记录和 kernel checkpoint |
+| 执行 | `step`、`go`、`await`、`resume`、`effect`、`reconcile`、`child`、`version`、`snapshot` | `durable` 的记录，取代 `agentkit.*` 调度记录和 kernel checkpoint |
 | 运营 | `turn_start`、`turn_end`、`usage`、`tool_dispatch` | 计费、审计、中断检测 |
 
 扩展通过 `ext.SessionEvent` 注册自己的条目类型（已实现）。
@@ -107,6 +107,7 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 | 类型 | payload | 引用约束 |
 |---|---|---|
 | `step` | `{key, result | error}` | 无（重放时按 key 索引） |
+| `go` | `{key}` | 无；记录并发作用域的声明位置，使结构重命名能在子工作执行前拒绝 |
 | `await` | `{key, prompt?}` | key 在本分支唯一 |
 | `resume` | `{key, value}` | key 必须是本分支之前未答复的 `await` |
 | `effect` | `{key, phase: started \| finished, info?, result? \| error?}` | `finished` 必须对应本分支之前未完成、且之后未被 reconcile 的 `started`（rerun 后要重新写 started） |
@@ -150,7 +151,7 @@ func Await[T any](c Ctx, key string, prompt any) (T, error)
 
 // Effect 包装非幂等副作用：先写 effect(started)，结束写结果。
 // 崩溃后发现只有 started 没有结果时，线程以 OutcomeUnknown 暂停，只接受 Reconcile 答复。
-func Effect[T any](c Ctx, name string, info EffectInfo, fn func(context.Context) (T, error)) (T, error)
+func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, error)) (T, error)
 
 // Go 并发执行；key 在调用时按声明顺序确定，所以重放是确定的。
 func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T]
@@ -165,18 +166,20 @@ func Resume(ctx context.Context, st log.Store, thread string, answers map[string
 func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) error
 ```
 
-`StepOption`：`Retry(policy)`、`Timeout(d)`、`Idempotent()`（崩溃中断后直接重跑，不进入对账）、`Cache(ttl, key)`。
+`StepOption`：`Retry(policy)`、`Timeout(d)`、`Cache(ttl, key)`。没有完成记录的 `Step` 崩溃后本来就只能重跑，所以设计稿中的 `Idempotent()` 是冗余 API，M2 删除；幂等操作用 `Step`，非幂等副作用必须用 `Effect`。`Cache` 是进程内、按调用方显式命名空间的全局缓存，只缓存成功结果；权威记录仍是线程日志。
+
+实现补充（M2 固定）：`Effect` 的 `info` 是任意可 JSON 编码值；`Result` 区分 `Done`、`Paused`、`OutcomeUnknown`，并返回结构化 `Pending`；`RunOption` 固定为 `WithDurability`、`WithMultitask`、`WithMaxConcurrency`、`WithSnapshotEvery`（默认每 16 次提交写快照）；`Await` 重放时逐字节校验 prompt；`Version` 对老线程永久固定第一次记录的版本；在代码升级后才首次遇到某个 change 的老线程视为早于该变更，选择 `min`，本次运行开始时仍为空的新线程选择 `max`；因为无记录的暂停线程无法和升级前老线程区分，要求新线程走 `max` 的 version gate 必须放在第一个可能暂停的位置之前。
 
 ### 5.2 重放算法
 
 1. 打开写句柄（拿到线程锁），从最近 `snapshot` 开始读当前分支。
-2. 建立索引：步骤键 → 记录。步骤键 = `父作用域/名字#序号`，序号按同名调用次数递增；`Go` 在调用时分配键。
+2. 建立索引：步骤键 → 记录。步骤键 = `父作用域/名字#序号`，序号按同一作用域内 `Step`/`Go`/`Effect`/`Child` 的声明顺序递增；`Go` 在调用时同步分配键并写 `go` 条目。操作名不得含 `/` 或 `#`，否则作用域位置无法无歧义解析。
 3. 重新执行 `fn`。遇到 `Step`：
-   - 有记录：直接返回记录的值或错误（错误按类型反序列化）。
+   - 有记录：直接返回记录的值或错误（错误以 `*durable.Error` 形式恢复（保留原 Go 类型名和消息；首次执行仍返回原错误））。
    - 无记录：执行，然后 Append `step` 条目；`DurabilitySync` 下立即 Flush。
 4. 遇到 `Await`：有 `resume` 记录就返回答复；否则写 `await` 条目，`Run` 返回 `Paused{Pending}`。
 5. 遇到 `Effect`：先写 `effect{started}` 并 Flush，再执行；重放时发现只有 started，就暂停为 `OutcomeUnknown`。
-6. **非确定性检测**：重放时同一位置出现的步骤名和记录不一致，报 `ErrNondeterministic`，指出第一个不一致的键。
+6. **非确定性检测**：重放时同一声明位置出现的操作名或类型和记录不一致，在执行该操作前报 `ErrNondeterministic`，指出第一个不一致的位置；纯追加到末尾的新操作仍然允许，结构性变更应用 `Version` 保护。
 
 确定性约束（写进文档并由 `durabletest` 检查）：两个 `Step` 之间不得读时钟、随机数、外部 I/O；要用就包进 `Step` 或用 `durable.Now(c)` / `durable.Rand(c)`（结果记日志）。
 
@@ -192,7 +195,7 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 | `Interrupt` / `InterruptFor` / `Resume` / `ResumeEach` | `Await(key)` / `Resume(answers)`（只保留按 key 匹配，删除按顺序匹配） |
 | `Journal("call:<id>")` | `Step` |
 | `BeginEffect` / `Reconcile` / `KindOutcomeUnknown` | `Effect` / `Reconcile` / `OutcomeUnknown` |
-| `NewEntrypoint` / `NewTask` / `Previous` | `Run` / `Step` / `durable.Previous[T](c)` |
+| `NewEntrypoint` / `NewTask` / `Previous` | `Run` / `Step`；`Previous` 删除，因为同一 durable 线程完成后只会重放同一结果，不存在 kernel 式“下一次独立调用” |
 | 子图、子 agent 线程 `<thread>/task/<call>` | `Child` |
 | node cache | `StepOption Cache` |
 | `WithMultitask(Enqueue/Reject)` | `RunOption Multitask`（基于写租约） |
@@ -335,4 +338,4 @@ func Open(spec string, cfg Config) (*Agent, error)
 | 删除 kernel 失去 LangGraph 对标叙事 | `flow` 保留状态图写法；定位改为"Go 原生持久 agent 运行时" |
 | runtime 仓库依赖被删的包 | M3–M5 期间保留门面，与 runtime 同步迁移 |
 | 待决：`Await` 是否允许带超时自动答复 | 倾向支持 `AwaitTimeout(d, default)`，阶段 2 定 |
-| 待决：`Go` 的并发上限放在哪一层 | 倾向 `RunOption MaxConcurrency` + agent 的 `MaxParallelTools` |
+| 待决：`Go` 的并发上限放在哪一层 | 倾向 `RunOption MaxConcurrency` + agent 的 `MaxParallelTools`；M2 固定为：设置 cap 时嵌套 `Go` 在声明它的 worker 内串行执行，避免 worker 等子任务时自我死锁 |

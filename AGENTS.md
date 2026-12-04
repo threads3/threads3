@@ -7,7 +7,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - **User & developer docs** (checked by `internal/doccheck`): `README.md`, `docs/README.md` (index), `docs/guides.md`, `docs/deep-middleware.md`, `docs/migration.md`, `cookbook/README.md`, `tools/bench/README.md`.
 - **Governance & API pins:** `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `api/README.md` (`api/*.txt`).
 - **Internal package notes** (read before editing a package; keep each under 16 KB):
-  - Core layers: `kernel/AGENTS.md` (`kernel/checkpoint/AGENTS.md`, `kernel/kvstore/AGENTS.md`), `agentkit/AGENTS.md` (`agentkit/prebuilt/AGENTS.md`, `agentkit/AGENTS-output.md`), `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
+  - Core layers: `kernel/AGENTS.md` (`kernel/checkpoint/AGENTS.md`, `kernel/kvstore/AGENTS.md`), `durable/AGENTS.md`, `agentkit/AGENTS.md` (`agentkit/prebuilt/AGENTS.md`, `agentkit/AGENTS-output.md`), `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
   - Capabilities & integrations: `ext/AGENTS.md`, `graph/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
 
 ## Package Layout
@@ -35,6 +35,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `rag/pdf/` — **separate Go sub-module** (`github.com/threads3/threads3/rag/pdf`): PDF loader (`ledongthuc/pdf` + `golang.org/x/text`).
 - `tools/coding/`, `tools/web/` — coding workspace helpers and guarded `web_fetch`/`web_search`: see `tools/coding/AGENTS.md`.
 - `log/` — append-only, tree-structured thread log (typed conversation and execution entries validated on Append, single-writer `Handle` + `Flush` barrier, `NewMemory` / `NewJSONL` / SQL stores, `BuildView` model context, `Interrupted` / `Closers`, pure `Projection`s; `log/logtest` contract): see `log/AGENTS.md`. Imports only `schema` and `model`; agentkit `WithSessionLog` records model requests into it, agentkit/deep `WithSessionStore` runs agent threads on it (the only thread runtime; kernel checkpoints remain the model for state graphs and workflows). `session/` is the deprecated type-alias compatibility facade.
+- `durable/` — deterministic durable execution on `log` (`Run`, `Step`, `Await`, `Effect`, `Go`, `Child`, `Version`; replay snapshots, outcome-unknown reconciliation, `durabletest` contract): see `durable/AGENTS.md`.
 - `store/` — backend-agnostic persistence contract (`Store`, minimal `KernelStore`/`KernelStoreOf`, `Tx`, `KernelTx`), shared SQL building blocks (`store/kernelsql`, `store/sqlstore`), and `store/storetest` contract suite.
 - `integrations/` — model adapters, cloudauth, embeddings (`openai` + Ollama/Gemini/OpenRouter presets), browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes (`remotebox`, `e2b`, `docker`, `daytona`, `runloop`, sub-module `integrations/sandbox/modal`), stores (**separate sub-modules** `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`; plus checkpointer sub-module `kernel/checkpoint/sqlite`): see `integrations/AGENTS.md`.
 - `i18n/`, `version/` — localization primitives and semantic version contract.

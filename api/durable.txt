@@ -1,0 +1,70 @@
+const DurabilityAsync Durability
+const DurabilityExit Durability
+const DurabilitySync Durability
+const MultitaskEnqueue Multitask
+const MultitaskReject Multitask
+const StatusDone Status
+const StatusOutcomeUnknown Status
+const StatusPaused Status
+field Error.Data json.RawMessage
+field Error.Message string
+field Error.Type string
+field PanicError.Value any
+field Pending.Child string
+field Pending.Children []Pending
+field Pending.Effect json.RawMessage
+field Pending.Key string
+field Pending.Prompt json.RawMessage
+field Pending.Unknown bool
+field Result.Out Out
+field Result.Pending []Pending
+field Result.Status Status
+field Result.Thread string
+field RetryPolicy.BackoffFactor float64
+field RetryPolicy.InitialInterval time.Duration
+field RetryPolicy.MaxAttempts int
+field RetryPolicy.MaxInterval time.Duration
+field RetryPolicy.RetryOn func(error) bool
+field Verdict.Applied bool
+field Verdict.Note string
+field Verdict.Result any
+func Await[T any](Ctx, string, any) (T, error)
+func Cache(time.Duration, string) StepOption
+func Child[T any](Ctx, string, string, func(Ctx) (T, error)) (T, error)
+func Effect[T any](Ctx, string, any, func(context.Context) (T, error)) (T, error)
+func Go[T any](Ctx, string, func(Ctx) (T, error)) Future[T]
+func Now(Ctx) (time.Time, error)
+func Rand(Ctx) (uint64, error)
+func Reconcile(context.Context, log.Store, string, string, Verdict) error
+func Resume(context.Context, log.Store, string, map[string]any) error
+func Retry(RetryPolicy) StepOption
+func Run[Out any](context.Context, log.Store, string, func(Ctx) (Out, error), ...RunOption) (Result[Out], error)
+func Step[T any](Ctx, string, func(context.Context) (T, error), ...StepOption) (T, error)
+func Timeout(time.Duration) StepOption
+func Version(Ctx, string, int, int) int
+func WithDurability(Durability) RunOption
+func WithMaxConcurrency(int) RunOption
+func WithMultitask(Multitask) RunOption
+func WithSnapshotEvery(int64) RunOption
+method (*Error) Error() string
+method (*Future[T]) Wait() (T, error)
+method (*PanicError) Error() string
+method (Ctx) Deadline() (time.Time, bool)
+method (Ctx) Done() <-chan struct{}
+method (Ctx) Err() error
+method (Ctx) Value(any) any
+type Ctx struct
+type Durability string
+type Error struct
+type Future[T any] struct
+type Multitask int
+type PanicError struct
+type Pending struct
+type Result[Out any] struct
+type RetryPolicy struct
+type RunOption struct
+type Status string
+type StepOption struct
+type Verdict struct
+var ErrNondeterministic
+var ErrThreadBusy

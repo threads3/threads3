@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/durable/durabletest"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/log/logtest"
@@ -67,6 +68,12 @@ func freshSchema(t *testing.T, ctx context.Context, dsn string) string {
 		admin.Close(context.Background())
 	})
 	return schema
+}
+
+func TestDurableSQLContractPostgres(t *testing.T) {
+	durabletest.Run(t, func(t *testing.T) log.Store {
+		return pgSessionStore(t)
+	})
 }
 
 func TestSessionSQLContractPostgres(t *testing.T) {

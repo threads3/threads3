@@ -75,8 +75,13 @@ func TestCoreLayerBoundaries(t *testing.T) {
 		},
 		{
 			from:   []string{"log"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "durable", "agent"},
 			why:    "log is the foundation event log (schema + model only) the execution layers build on",
+		},
+		{
+			from:   []string{"durable"},
+			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "agent"},
+			why:    "durable is the replay execution layer directly above log",
 		},
 		{
 			from:   []string{"session"},

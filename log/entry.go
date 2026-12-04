@@ -299,6 +299,13 @@ var (
 			return fmt.Errorf("verdict %q", r.Verdict)
 		}
 	})
+	// Go records that a durable concurrent scope Key was declared.
+	Go = register("go", func(g GoData) error {
+		if g.Key == "" {
+			return errors.New("no key")
+		}
+		return nil
+	})
 	// Child records that the durable step Key started the child thread
 	// Thread; the step's result is still a Step entry.
 	Child = register("child", func(c ChildData) error {
@@ -513,6 +520,11 @@ type ReconcileData struct {
 	Verdict ReconcileVerdict `json:"verdict"`
 	Result  json.RawMessage  `json:"result,omitempty"`
 	Note    string           `json:"note,omitempty"`
+}
+
+// GoData is the data of a Go entry.
+type GoData struct {
+	Key string `json:"key"`
 }
 
 // ChildData is the data of a Child entry.
