@@ -4,9 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -21,8 +19,9 @@ import (
 
 // pgStore supplies a fresh store in a dedicated per-test schema when
 // THREADS3_PG_DSN is set (scripts/pgtest.sh provides it). It returns the
-// schema-scoped DSN alongside so tests can reopen the same database.
-func pgStore(t *testing.T) (store.Store, string) {
+// schema-scoped pool config alongside so tests can reopen the same database
+// with exactly the same connection security settings.
+func pgStore(t *testing.T) (store.Store, *pgxpool.Config) {
 	t.Helper()
 	dsn := os.Getenv("THREADS3_PG_DSN")
 	if dsn == "" {
@@ -64,19 +63,7 @@ func pgStore(t *testing.T) (store.Store, string) {
 		t.Fatalf("open pg store: %v", err)
 	}
 	t.Cleanup(func() { st.Close() })
-	// For reopen tests: encode search_path via options on the DSN.
-	// ConnString does not serialize RuntimeParams, and a hand-built DSN
-	// must carry the password and quote every value.
-	pgval := func(s string) string {
-		if s != "" && !strings.ContainsAny(s, " '"+string('\\')) {
-			return s
-		}
-		return "'" + strings.ReplaceAll(strings.ReplaceAll(s, "\\", "\\\\"), "'", "\\'") + "'"
-	}
-	scopedDSN := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable options='-c search_path=%s'",
-		pgval(cfg.ConnConfig.Host), cfg.ConnConfig.Port, pgval(cfg.ConnConfig.User),
-		pgval(cfg.ConnConfig.Password), pgval(cfg.ConnConfig.Database), schema)
-	return st, scopedDSN
+	return st, cfg
 }
 
 func TestContract(t *testing.T) {
@@ -109,8 +96,8 @@ func TestMigrateFromEmpty(t *testing.T) {
 
 // TestRefuseNewer verifies a newer-stamped database is rejected.
 func TestRefuseNewer(t *testing.T) {
-	_, dsn := pgStore(t)
-	conn, err := pgx.Connect(context.Background(), dsn)
+	_, cfg := pgStore(t)
+	conn, err := pgx.ConnectConfig(context.Background(), cfg.ConnConfig.Copy())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +107,8 @@ func TestRefuseNewer(t *testing.T) {
 		postgres.SchemaVersion+10); err != nil {
 		t.Fatal(err)
 	}
-	// The original pool caches nothing; a fresh Open must refuse.
-	if _, err := postgres.Open(context.Background(), dsn); err == nil {
+	// The original pool caches nothing; a fresh open must refuse.
+	if _, err := postgres.OpenConfig(context.Background(), cfg.Copy()); err == nil {
 		t.Fatal("open newer: no error, want version_incompatible")
 	} else if schema.CodeOf(err) != schema.CodeVersionIncompatible {
 		t.Fatalf("open newer: %v, want version_incompatible", err)
