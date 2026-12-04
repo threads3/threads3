@@ -101,6 +101,10 @@ The public `agentkit` API is source-compatible: middleware, channels, jumps, app
 
 Operational caveat for threads written by v0.4.x: completed conversation entries remain readable and a thread can continue, but the old scheduler records are not interpreted as durable execution state. In-flight approvals, outcome-unknown effects, journaled sub-steps and non-message channel state must be treated as lost when such a thread is first continued by the new implementation. Finish or discard important in-flight threads before upgrading; the roadmap's M5 migration tool is the planned general migration path. New threads written by this version use only the durable records above.
 
+## Declarative `deep.Config` (unreleased)
+
+`deep` now has a declarative configuration form: `deep.NewConfig(deep.Config{Model: m, ...})`, `deep.OpenConfig(spec, cfg)` and `deep.OpenWithConfig(spec, providerOpts, cfg)`. The existing `deep.New(model, opts...)`, `deep.Open(spec, opts...)` and every `With…` option remain source-compatible during the migration, so no change is required. New code should prefer `Config`; map options onto `Config.Files`, `Config.SubAgents`, `Config.Skills`, `Config.Memory`, `Config.Approval`, `Config.Context` and `Config.Persistence` (tools, middleware, MCP servers, extensions, profiles and interpreter have same-named top-level fields). `Config.AgentOptions` remains the escape hatch for agentkit options that have no deep field yet, including generic structured output. The constructor names are `NewConfig`/`OpenConfig` rather than replacing `New`/`Open` because Go cannot overload both signatures without breaking existing calls; the final rename is planned for the breaking M6 milestone. `PersistenceConfig` keeps today's `ModelLog`/`SessionLog` observability knobs because deep still runs through the agentkit compatibility layer; the unified in-thread request log belongs to the later move onto the new `agent` core.
+
 ## Persistence: the kernel-checkpoint thread runtime is retired (unreleased)
 
 Session-log persistence graduated to stable and is now the **only** runtime for conversational threads — the kernel-checkpoint options are removed:
