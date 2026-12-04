@@ -145,6 +145,27 @@ func (ex *execution) track(f *futureBase) {
 	ex.mu.Unlock()
 }
 
+func (ex *execution) futureCount() int {
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	return len(ex.futures)
+}
+
+func (ex *execution) quiesceScope(scope string, start int) {
+	for i := start; ; i++ {
+		ex.mu.Lock()
+		if i >= len(ex.futures) {
+			ex.mu.Unlock()
+			return
+		}
+		f := ex.futures[i]
+		ex.mu.Unlock()
+		if f.scope == scope || strings.HasPrefix(f.scope, scope+"/") {
+			<-f.done
+		}
+	}
+}
+
 func (ex *execution) countSnapshot(scope string) map[string]int {
 	ex.mu.Lock()
 	defer ex.mu.Unlock()

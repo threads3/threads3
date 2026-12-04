@@ -204,6 +204,7 @@ func runStepAttempts[T any](c Ctx, key string, fn func(context.Context) (T, []lo
 		maxDelay = 30 * time.Second
 	}
 	for attempt := 1; ; attempt++ {
+		futureStart := c.ex.futureCount()
 		counts := c.ex.countSnapshot(key)
 		scoped := Ctx{ctx: c.ctx, ex: c.ex, scope: key}
 		var ctx context.Context = scoped
@@ -218,6 +219,7 @@ func runStepAttempts[T any](c Ctx, key string, fn func(context.Context) (T, []lo
 		if err == nil || attempt >= attempts || (cfg.retry.RetryOn != nil && !cfg.retry.RetryOn(err)) || c.Err() != nil {
 			return v, entries, err
 		}
+		c.ex.quiesceScope(key, futureStart)
 		c.ex.restoreCounts(key, counts)
 		t := time.NewTimer(delay)
 		select {
