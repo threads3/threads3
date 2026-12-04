@@ -115,11 +115,14 @@ func (r *Runnable[S]) seed(c durable.Ctx, in *Input) (inputOutcome, error) {
 	if err != nil {
 		return inputOutcome{}, err
 	}
+	values := map[string]json.RawMessage{}
+	if err := r.applyWrites(values, writes); err != nil {
+		return inputOutcome{}, err
+	}
+	if _, err := r.g.sc.decode(values); err != nil {
+		return inputOutcome{}, err
+	}
 	return durable.Step(c, "input", func(context.Context) (inputOutcome, error) {
-		values := map[string]json.RawMessage{}
-		if err := r.applyWrites(values, writes); err != nil {
-			return inputOutcome{}, err
-		}
 		return inputOutcome{Writes: writes, Values: values}, nil
 	})
 }

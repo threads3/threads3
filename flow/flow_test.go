@@ -122,6 +122,35 @@ func TestInputConflictRejected(t *testing.T) {
 	}
 }
 
+func TestInvalidInputDoesNotPoisonThread(t *testing.T) {
+	type state struct {
+		Value string `json:"value"`
+	}
+	g := flow.NewStateGraph[state]().AddNode("done", func(context.Context, state) (state, error) { return state{}, nil }).AddEdge(flow.START, "done")
+	r, err := g.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		write flow.Write
+	}{
+		{"wrong type", flow.Write{Channel: "value", Value: json.RawMessage("1")}},
+		{"unknown channel", flow.Write{Channel: "missing", Value: json.RawMessage("1")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := log.NewMemory()
+			if _, err := r.Invoke(context.Background(), st, "t", flow.Values(tc.write)); err == nil {
+				t.Fatal("invalid input succeeded")
+			}
+			res, err := r.Invoke(context.Background(), st, "t", flow.Values(flow.Field("value", "fixed")))
+			if err != nil || res.Status != durable.StatusDone || res.Out.Value != "fixed" {
+				t.Fatalf("corrected input = %+v %v", res, err)
+			}
+		})
+	}
+}
+
 func TestUnreducedDoubleWriteRejected(t *testing.T) {
 	type state struct {
 		Value string `json:"value"`
