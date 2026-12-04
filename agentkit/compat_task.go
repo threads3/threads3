@@ -7,6 +7,7 @@ import (
 
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 )
 
 // legacyTaskOutcome is the serializable result of one kernel-style task.
@@ -41,10 +42,10 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 		for k, v := range keyed {
 			attemptEnv.Keyed[k] = append(json.RawMessage(nil), v...)
 		}
-		out, err := durable.Step(c, name+"-attempt", func(ctx context.Context) (legacyTaskOutcome, error) {
+		out, err := durable.StepEntries(c, name+"-attempt", func(ctx context.Context) (legacyTaskOutcome, []log.Entry, error) {
 			res, err := kernel.RunTask(ctx, attemptEnv, fn, s)
 			if err != nil {
-				return legacyTaskOutcome{}, err
+				return legacyTaskOutcome{}, nil, err
 			}
 			out := legacyTaskOutcome{Interrupt: (*legacyTaskPause)(res.Interrupt)}
 			if res.Command != nil {
@@ -53,7 +54,11 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 				out.Send = append([]kernel.Send(nil), res.Command.Send...)
 				out.ToParent = res.Command.ToParent
 			}
-			return out, nil
+			entries, _, _, err := messageEntries(out.Update)
+			if err != nil {
+				return legacyTaskOutcome{}, nil, err
+			}
+			return out, entries, nil
 		})
 		if err != nil {
 			return legacyTaskOutcome{}, err
@@ -66,7 +71,7 @@ func runLegacyTask(c durable.Ctx, name, pausePrefix string, env kernel.TaskEnv, 
 		if part == "" {
 			part = fmt.Sprint(p.Index)
 		}
-		answer, err := durable.Await[json.RawMessage](c, pausePrefix+"/"+part, p.Value)
+		answer, err := durable.Await[json.RawMessage](c, pausePrefix+part, p.Value)
 		if err != nil {
 			return legacyTaskOutcome{}, err
 		}

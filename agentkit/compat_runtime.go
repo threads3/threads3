@@ -1,0 +1,157 @@
+package agentkit
+
+import (
+	"context"
+	"fmt"
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
+)
+
+type compatTask struct {
+	id      string
+	node    string
+	overlay []kernel.Write
+}
+
+type compatTaskResult struct {
+	task compatTask
+	out  legacyTaskOutcome
+}
+
+// compatLoop is the durable-native form of the agent session loop. State
+// lives in workflow memory and is reconstructed by replay; every node outcome
+// and the message entries it commits are durable records.
+func (a *Agent) compatLoop(c durable.Ctx, thread string, first []wireWrite, kcfg kernel.Config) error {
+	state := kernel.State{}
+	for inputNo := 0; ; inputNo++ {
+		var in []wireWrite
+		if inputNo == 0 {
+			in = append([]wireWrite(nil), first...)
+		} else {
+			v, err := durable.Await[[]wireWrite](c, fmt.Sprintf("agentkit/input/%d", inputNo), map[string]string{"kind": "agentkit_input"})
+			if err != nil {
+				return err
+			}
+			in = v
+		}
+		ws, err := durable.StepEntries(c, "input", func(ctx context.Context) ([]wireWrite, []log.Entry, error) {
+			entries, _, _, err := messageEntries(fromWire(in))
+			if err != nil {
+				return nil, nil, err
+			}
+			return in, entries, nil
+		})
+		if err != nil {
+			return err
+		}
+		state, err = state.Apply(a.channels, fromWire(ws)...)
+		if err != nil {
+			return err
+		}
+		state, err = a.runCompatGraph(c, thread, state, kcfg)
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func (a *Agent) runCompatGraph(c durable.Ctx, thread string, state kernel.State, kcfg kernel.Config) (kernel.State, error) {
+	pending := []compatTask{{id: fmt.Sprintf("0:%s:0", a.topo.start), node: a.topo.start}}
+	for step := 1; len(pending) > 0; step++ {
+		if step > a.cfg.limit {
+			return state, kernel.ErrRecursionLimit
+		}
+		results := make([]compatTaskResult, len(pending))
+		if len(pending) == 1 {
+			out, err := a.runCompatTask(c, thread, pending[0], state, step, kcfg)
+			if err != nil {
+				return state, err
+			}
+			results[0] = compatTaskResult{pending[0], out}
+		} else {
+			futures := make([]durable.Future[compatTaskResult], len(pending))
+			for i, t := range pending {
+				task := t
+				futures[i] = durable.Go(c, "task", func(c durable.Ctx) (compatTaskResult, error) {
+					out, err := a.runCompatTask(c, thread, task, state, step, kcfg)
+					return compatTaskResult{task, out}, err
+				})
+			}
+			for i, f := range futures {
+				res, err := f.Wait()
+				if err != nil {
+					return state, err
+				}
+				results[i] = res
+			}
+		}
+
+		for _, res := range results {
+			var err error
+			state, err = state.Apply(a.channels, res.out.Update...)
+			if err != nil {
+				return state, err
+			}
+		}
+
+		var next []compatTask
+		plain := map[string]bool{}
+		addPlain := func(node string) {
+			if node == kernel.END || plain[node] {
+				return
+			}
+			plain[node] = true
+			next = append(next, compatTask{id: fmt.Sprintf("%d:%s:0", step, node), node: node})
+		}
+		sendNo := 0
+		addSend := func(s kernel.Send) {
+			if s.Node == kernel.END {
+				return
+			}
+			next = append(next, compatTask{id: fmt.Sprintf("%d:%s:%d", step, s.Node, sendNo), node: s.Node, overlay: s.Update})
+			sendNo++
+		}
+		for _, res := range results {
+			switch {
+			case len(res.out.Send) > 0:
+				for _, s := range res.out.Send {
+					addSend(s)
+				}
+			case len(res.out.Goto) > 0:
+				for _, node := range res.out.Goto {
+					addPlain(node)
+				}
+			default:
+				if res.task.node == a.topo.sendFrom {
+					for _, s := range a.topo.route(state) {
+						addSend(s)
+					}
+					continue
+				}
+				for _, node := range a.topo.edges[res.task.node] {
+					addPlain(node)
+				}
+			}
+		}
+		pending = next
+	}
+	return state, nil
+}
+
+func (a *Agent) runCompatTask(c durable.Ctx, thread string, task compatTask, state kernel.State, step int, kcfg kernel.Config) (legacyTaskOutcome, error) {
+	view := state
+	if len(task.overlay) > 0 {
+		view = view.With(task.overlay...)
+	}
+	env := kernel.TaskEnv{
+		Info:    kernel.TaskInfo{ThreadID: thread, CheckpointID: fmt.Sprint(step), TaskID: task.id, Node: task.node, Step: step, StepsLeft: max(0, a.cfg.limit-step)},
+		Context: kcfg.Context,
+		Store:   a.cfg.store,
+	}
+	fn := a.topo.nodes[task.node]
+	if fn == nil {
+		return legacyTaskOutcome{}, fmt.Errorf("agentkit: unknown node %q", task.node)
+	}
+	return runLegacyTask(c, "task", task.id+"#", env, fn, view)
+}
