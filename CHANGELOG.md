@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - **Package `session` renamed to `log`.** `session` and `session/sessiontest` remain as type-alias forwarding facades, so existing source keeps compiling; new code should import `github.com/threads3/threads3/log` and `github.com/threads3/threads3/log/logtest`. SQL tables and entry payloads are unchanged. JSONL format v2 frames every append batch as one JSON-array line so a torn write cannot keep a prefix of an atomic batch; v1 files are migrated automatically when opened for writing, while older binaries cannot read v2 files. The execution entry types are available only from `log`.
 - **Go 1.26 is now required** across the main module and every sub-module. `integrations/otel/otelsdk` also uses OpenTelemetry v1.47.0 to address GO-2026-6974.
+- **`agentkit` now schedules existing agents on `durable` rather than the retired in-package session-loop machinery.** The public middleware/channel/jump/approval/steering API is unchanged, but every node attempt, nested tool effect, input wait, approval wait and atomic conversation commit is now reconstructed from durable execution records.
 
 ## [0.4.0] - 2026-12-03
 
