@@ -406,7 +406,7 @@ func TestStreamYieldsDeltasMessagesAndResult(t *testing.T) {
 	var kinds []agent.EventKind
 	var delta, final string
 	var messages int
-	for ev, err := range a.Stream(ctx, "", agent.Prompt("hi")) {
+	for ev, err := range a.Stream(ctx, "named-stream", agent.Prompt("hi")) {
 		if err != nil {
 			t.Fatal(err)
 		}

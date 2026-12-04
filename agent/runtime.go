@@ -236,10 +236,10 @@ func (a *Agent) View(ctx context.Context, thread string) (log.View, error) {
 }
 
 func (a *Agent) ensureThread(ctx context.Context, thread string) (string, error) {
-	if thread != "" {
+	h, err := a.store.Create(ctx, log.Header{ID: thread})
+	if errors.Is(err, log.ErrExists) {
 		return thread, nil
 	}
-	h, err := a.store.Create(ctx, log.Header{})
 	if err != nil {
 		return "", err
 	}
