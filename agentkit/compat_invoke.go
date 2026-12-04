@@ -34,6 +34,52 @@ func (a *Agent) compatRun(ctx context.Context, thread string, kcfg kernel.Config
 	}, durable.WithDurability(durable.Durability(durability)), durable.WithMultitask(multitask), durable.WithMaxConcurrency(a.cfg.parallel))
 }
 
+func hideCompatOrphans(ctx context.Context, st log.Store, thread string) error {
+	h, err := st.Open(ctx, SessionID(thread), log.ReadWrite)
+	if errors.Is(err, log.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	es, err := log.All(ctx, h)
+	if err != nil {
+		return err
+	}
+	path, err := log.Path(es, h.Leaf())
+	if err != nil {
+		return err
+	}
+	claimed := map[string]bool{}
+	claimBatch := func(i int) {
+		for j := i - 1; j >= 0 && path[j].Time.Equal(path[i].Time); j-- {
+			if path[j].Type != log.Message.Name() && path[j].Type != log.Compaction.Name() {
+				break
+			}
+			claimed[path[j].ID] = true
+		}
+	}
+	for i, e := range path {
+		if e.Type == log.Step.Name() || e.Type == recHost.Name() {
+			claimBatch(i)
+		}
+	}
+	var edits []log.Entry
+	for _, e := range path {
+		if (e.Type == log.Message.Name() || e.Type == log.Compaction.Name()) && !claimed[e.ID] {
+			edits = append(edits, log.ContextEdit.MustNew(log.ContextEditData{Target: e.ID, Omit: true}))
+		}
+	}
+	if len(edits) == 0 {
+		return nil
+	}
+	if _, err := h.Append(ctx, edits...); err != nil {
+		return err
+	}
+	return h.Flush(ctx)
+}
+
 // sessionRunDurable is the durable execution backing Invoke. The workflow is
 // persistent: user input is an external answer to the next input await, while
 // approvals and outcome-unknown verdicts are answers to their own wait keys.
@@ -43,6 +89,12 @@ func (a *Agent) sessionRunDurable(ctx context.Context, kcfg kernel.Config, in *k
 	}
 	thread := kcfg.ThreadID
 	session := SessionID(thread)
+	if err := hideCompatOrphans(ctx, a.cfg.sessions, thread); err != nil {
+		if errors.Is(err, log.ErrAlreadyOwned) {
+			return nil, fmt.Errorf("%w: %v", kernel.ErrThreadBusy, err)
+		}
+		return nil, err
+	}
 	pre, err := a.compatRun(ctx, thread, kcfg, emit)
 	if err != nil {
 		if errors.Is(err, durable.ErrThreadBusy) {

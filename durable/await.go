@@ -35,18 +35,17 @@ func Await[T any](c Ctx, key string, prompt any) (T, error) {
 		}
 		rawPrompt = raw
 	}
-	hist := c.ex.historyView()
-	if a, ok := hist.awaits[key]; ok && !bytes.Equal(bytes.TrimSpace(a.Prompt), bytes.TrimSpace(rawPrompt)) {
+	if a, ok := c.ex.awaitData(key); ok && !bytes.Equal(bytes.TrimSpace(a.Prompt), bytes.TrimSpace(rawPrompt)) {
 		return zero, systemf(fmt.Errorf("%w: await %q prompt changed", ErrNondeterministic, key))
 	}
-	if raw, ok := hist.resumes[key]; ok {
+	if raw, ok := c.ex.resumeData(key); ok {
 		var v T
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return zero, systemf(fmt.Errorf("durable: await %q answer: %w", key, err))
 		}
 		return v, nil
 	}
-	if a, ok := hist.awaits[key]; ok {
+	if a, ok := c.ex.awaitData(key); ok {
 		panic(pauseSignal{pending: Pending{Key: key, Prompt: a.Prompt}})
 	}
 	e, err := log.Await.New(log.AwaitData{Key: key, Prompt: rawPrompt})

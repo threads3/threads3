@@ -387,10 +387,17 @@ func (a *Agent) execTool(ctx context.Context, c *ToolCall) (tool.Result, error) 
 		return c.Tool.Execute(tool.WithCall(ctx, call), call)
 	}
 	if dc, ok := durableCompatCtx(ctx); ok {
+		var res tool.Result
+		var err error
 		if guarded(spec) && !a.cfg.noEffectGuard {
-			return durable.Effect(dc, "execute", ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown}, run)
+			res, err = durable.Effect(dc, "execute", ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown}, run)
+		} else {
+			res, err = durable.Step(dc, "execute", run)
 		}
-		return durable.Step(dc, "execute", run)
+		if err != nil && durable.IsSystemError(err) {
+			return tool.Result{}, infraErr{err}
+		}
+		return res, err
 	}
 	if guarded(spec) && !a.cfg.noEffectGuard {
 		rc, err := kernel.BeginEffect(ctx, ApprovalRequest{CallID: c.ID, Tool: c.Name, Args: c.Input, Kind: KindOutcomeUnknown})

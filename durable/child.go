@@ -32,12 +32,13 @@ func Child[T any](c Ctx, name string, thread string, fn func(Ctx) (T, error)) (T
 	if err := c.ex.encounter(key, "child"); err != nil {
 		return zero, err
 	}
-	hist := c.ex.historyView()
-	if ch, ok := hist.children[key]; ok {
+	ch, chok := c.ex.childData(key)
+	step, stepok := c.ex.stepData(key)
+	if chok {
 		if ch.Thread != thread {
 			return zero, systemf(fmt.Errorf("%w: child %q recorded as thread %q, called with %q", ErrNondeterministic, key, ch.Thread, thread))
 		}
-	} else if _, done := hist.steps[key]; !done {
+	} else if !stepok {
 		e, err := log.Child.New(log.ChildData{Key: key, Thread: thread})
 		if err != nil {
 			return zero, err
@@ -46,8 +47,8 @@ func Child[T any](c Ctx, name string, thread string, fn func(Ctx) (T, error)) (T
 			return zero, err
 		}
 	}
-	if rec, ok := hist.steps[key]; ok {
-		return decodeOutcome[T](key, rec.Result, rec.Error)
+	if stepok {
+		return decodeOutcome[T](key, step.Result, step.Error)
 	}
 
 	res, err := Run[T](c, c.ex.store, thread, fn, runOptions(c.ex.cfg)...)
@@ -99,8 +100,7 @@ func Version(c Ctx, changeID string, min, max int) int {
 	if err := c.ex.encounter(key, "version"); err != nil {
 		panic(err)
 	}
-	hist := c.ex.historyView()
-	if rec, ok := hist.versions[changeID]; ok {
+	if rec, ok := c.ex.versionData(changeID); ok {
 		if rec.Version < min || rec.Version > max {
 			panic(systemf(fmt.Errorf("%w: change %q recorded version %d outside [%d, %d]", ErrNondeterministic, changeID, rec.Version, min, max)))
 		}

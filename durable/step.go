@@ -107,8 +107,7 @@ func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.E
 	if err := c.ex.encounter(key, "step"); err != nil {
 		return zero, err
 	}
-	hist := c.ex.historyView()
-	if rec, ok := hist.steps[key]; ok {
+	if rec, ok := c.ex.stepData(key); ok {
 		return decodeOutcome[T](key, rec.Result, rec.Error)
 	}
 	cfg := stepConfig{}

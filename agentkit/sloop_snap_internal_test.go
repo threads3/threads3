@@ -17,8 +17,6 @@ import (
 )
 
 func TestSloopSnapshotAdoption(t *testing.T) {
-	defer func() { snapEvery = 16 }()
-	snapEvery = 1
 	ctx := context.Background()
 
 	counts := kernel.NewReducedChannel[int]("counts", func(a, b int) int { return a + b })
@@ -46,7 +44,7 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// snapshots must have been written (snapEvery=1, several commits)
+	// durable snapshots must have been written (several commits)
 	h, err := store.Open(ctx, SessionID("t"), log.ReadOnly)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +56,7 @@ func TestSloopSnapshotAdoption(t *testing.T) {
 	h.Close()
 	snaps := 0
 	for _, e := range es {
-		if e.Type == recSnap.Name() {
+		if e.Type == log.Snapshot.Name() {
 			snaps++
 		}
 	}
