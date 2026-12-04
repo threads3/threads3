@@ -365,6 +365,9 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int) error {
 			return err
 		}
 		calls := resp.ToolCalls()
+		if resp.End {
+			return nil
+		}
 		if len(calls) == 0 {
 			if resp.End || !resp.Retry {
 				return nil
@@ -582,6 +585,9 @@ func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelRespons
 	msg, err := model.Collect(s, func(ev model.StreamEvent) { a.publishModelDelta(ctx, ev) })
 	if err != nil {
 		return nil, err
+	}
+	if len((&ModelResponse{Message: *msg}).ToolCalls()) != 0 && msg.StopReason != schema.StopToolUse {
+		return nil, schema.Errorf(schema.CodeProviderUnavailable, "model returned tool calls with stop reason %q", msg.StopReason)
 	}
 	return &ModelResponse{Message: *msg, End: msg.StopReason != schema.StopToolUse}, nil
 }

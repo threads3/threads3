@@ -628,3 +628,26 @@ func TestRetryableModelFailureIsNotMemoized(t *testing.T) {
 		t.Fatalf("recovered result %+v text=%q", res, messageText(res.Message))
 	}
 }
+
+func TestTruncatedToolReplyIsNotExecuted(t *testing.T) {
+	ctx := context.Background()
+	var calls atomic.Int32
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("answer", false), nil
+		})
+	truncated := &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopMaxTokens,
+		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "lookup", Input: json.RawMessage(`{}`)}}}
+	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: truncated}}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := a.Invoke(ctx, "truncated-tool", agent.Prompt("hi")); err == nil || res != nil {
+		t.Fatalf("truncated reply result=%+v err=%v", res, err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("truncated tool call executed %d times", calls.Load())
+	}
+}
