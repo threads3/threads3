@@ -626,3 +626,20 @@ func TestMaxConcurrency(t *testing.T) {
 		t.Fatalf("peak concurrency %d, want <= 2", got)
 	}
 }
+
+func TestCompletedChildStillChecksThreadBinding(t *testing.T) {
+	st := log.NewMemory()
+	child := func(c durable.Ctx) (int, error) { return 1, nil }
+	fn := func(thread string) func(durable.Ctx) (int, error) {
+		return func(c durable.Ctx) (int, error) {
+			return durable.Child(c, "child", thread, child)
+		}
+	}
+	res, err := durable.Run(context.Background(), st, "parent", fn("child-a"))
+	if err != nil || res.Status != durable.StatusDone {
+		t.Fatalf("first: %+v %v", res, err)
+	}
+	if _, err := durable.Run(context.Background(), st, "parent", fn("child-b")); !errors.Is(err, durable.ErrNondeterministic) {
+		t.Fatalf("changed child thread error = %v, want ErrNondeterministic", err)
+	}
+}

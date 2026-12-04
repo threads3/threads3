@@ -33,14 +33,11 @@ func Child[T any](c Ctx, name string, thread string, fn func(Ctx) (T, error)) (T
 		return zero, err
 	}
 	hist := c.ex.historyView()
-	if rec, ok := hist.steps[key]; ok {
-		return decodeOutcome[T](key, rec.Result, rec.Error)
-	}
 	if ch, ok := hist.children[key]; ok {
 		if ch.Thread != thread {
 			return zero, systemf(fmt.Errorf("%w: child %q recorded as thread %q, called with %q", ErrNondeterministic, key, ch.Thread, thread))
 		}
-	} else {
+	} else if _, done := hist.steps[key]; !done {
 		e, err := log.Child.New(log.ChildData{Key: key, Thread: thread})
 		if err != nil {
 			return zero, err
@@ -48,6 +45,9 @@ func Child[T any](c Ctx, name string, thread string, fn func(Ctx) (T, error)) (T
 		if err := c.ex.appendRecord(context.WithoutCancel(c), e, false); err != nil {
 			return zero, err
 		}
+	}
+	if rec, ok := hist.steps[key]; ok {
+		return decodeOutcome[T](key, rec.Result, rec.Error)
 	}
 
 	res, err := Run[T](c, c.ex.store, thread, fn, runOptions(c.ex.cfg)...)
