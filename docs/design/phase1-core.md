@@ -269,6 +269,7 @@ type PromptProvider interface{ Prompt(v log.View) string }
 
 - 对话历史就是日志里的 `message` 条目，`BuildView` 投影出模型请求（复用 session 的 Pi 语义：压缩、上下文编辑、分支摘要）。请求构造发生在 model `StepEntries` 的步骤体内，避免重放时读到未来条目。
 - 自定义状态：`agent.NewState[T](name)` 存成命名空间化的 `agent.state` 条目，`Set(c, v)` 通过 `StepEntries` 原子提交，`Get(path)` 从当前分支路径取最新值。原稿的 `State[T](name)`/`Get(view)` 不可直接实现：Go 不能同时拥有泛型类型和同名构造函数，且 `log.View` 不含自定义条目；因此 M3 固定为这个显式 API。
+- `MaxTurns` 达到上限时暂停为 `TurnLimitPrompt` 的布尔 Await：true 用新的 turn 预算继续当前输入，false 放弃当前输入并进入下一次输入等待；不能把一个持久线程永久卡在根错误上。
 - 结构化输出：`Config.Output` + `agent.Output[T](result)`。工具有余时使用 tool strategy（合成 `final_answer` 工具，必须单独调用一次）；没有业务工具且模型声明 `StructuredOutput` 时使用 provider strategy（`ResponseFormat`）。两种策略都接受符合 schema 的纯 JSON 文本；不合规回复会写入一条请求重试的用户提醒，直到产出或达到 MaxTurns。
 - Steering：`Agent.Steer(thread, msgs...)` 写入 `agent.inbox` 条目。线程停在输入 `Await` 时，Steer 直接把它作为下一轮输入答复；停在回合中间（例如审批）时写入 inbox。下一个 model step 在步骤体内扫描 inbox，把未消费消息复制成普通 user `message`，复制件和 assistant 回复在同一个 `StepEntries` 批次提交；model 调用失败则复制件丢弃，因此不丢不重。复制件排在未决工具结果之后，避免破坏 tool_use/tool_result 邻接。线程正在运行时默认因写租约拒绝，`MultitaskEnqueue` 下等待它暂停。
 
