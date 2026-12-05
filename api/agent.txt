@@ -43,6 +43,7 @@ field Config.Temperature *float64
 field Config.Thinking *model.Thinking
 field Config.Tools []tool.Tool
 field Config.TopP *float64
+field Config.Workdir string
 field Definition.Agent string
 field Definition.Budget Budget
 field Definition.Compaction *Compaction
@@ -81,6 +82,7 @@ field Event.Kind EventKind
 field Event.Message *schema.Message
 field Event.Result *Result
 field Event.Task string
+field Event.Text string
 field Event.Tool *ToolEvent
 field Event.ToolCallID string
 field Event.ToolName string

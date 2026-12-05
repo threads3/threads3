@@ -37,9 +37,12 @@ type Event struct {
 	Agent string
 	// Task is the top-level delegated task id when a parent agent forwarded
 	// this event from a sub-agent.
-	Task       string
-	Index      int
-	Delta      string
+	Task  string
+	Index int
+	Delta string
+	// Text is Delta for text increments; lifecycle adapters may use it for
+	// their human-readable summary.
+	Text       string
 	ToolCallID string
 	ToolName   string
 	Message    *schema.Message
@@ -229,7 +232,7 @@ func (a *Agent) publishModelDelta(ctx context.Context, ev model.StreamEvent) {
 	if thread == "" {
 		return
 	}
-	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Index: ev.Index, Delta: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
+	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Index: ev.Index, Delta: ev.Delta, Text: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
 }
 
 // Forward republishes a child agent event through the current agent's stream.

@@ -29,6 +29,9 @@ type Config struct {
 	// KV is the agent's long-term store, shared across threads.
 	KV kv.Store
 
+	// Workdir is the working directory relative-path tools run in.
+	Workdir string
+
 	Output *OutputSpec
 
 	MaxOutputTokens int
@@ -830,6 +833,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		RunID:          thread,
 		IdempotencyKey: thread + "/" + call.ID,
 		Input:          append(json.RawMessage(nil), call.Input...),
+		Workdir:        a.cfg.Workdir,
 	}
 	writes := new(entryWrites)
 	c = c.WithValue(entryWritesKey{}, writes)
