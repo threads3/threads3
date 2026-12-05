@@ -500,15 +500,17 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			fc.Permissions = s.Permissions
 			fsMW = Filesystem(fc)
 		}
-		stack := append([]agent.Middleware{TodoList(), fsMW, Summarization(summaryFor(cfg.summary, sm), sm)}, s.Middleware...)
-		stack = mergeByName(stack, cfg.subMW)
 		interrupt := cfg.interruptOn
 		if s.InterruptOn != nil {
 			interrupt = s.InterruptOn
 		}
+		var base []agent.Middleware
 		if len(interrupt) > 0 {
-			stack = append(stack, HumanInTheLoop(interrupt))
+			base = append(base, HumanInTheLoop(interrupt))
 		}
+		base = append(base, TodoList(), fsMW, Summarization(summaryFor(cfg.summary, sm), sm))
+		stack := append(base, s.Middleware...)
+		stack = mergeByName(stack, cfg.subMW)
 		// the sub-agent's own model selects its profile (Deep Agents
 		// applies harness profiles to declarative sub-agents too)
 		sprof := ps.For(sm)
@@ -608,7 +610,11 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	// (dangling tool calls are closed by agentkit), the caller's
 	// middleware (same name = replaced in place), skills, prompt caching,
 	// memory, human-in-the-loop, refusals.
-	core := []agent.Middleware{TodoList(), cfg.filesystem()}
+	var core []agent.Middleware
+	if len(cfg.interruptOn) > 0 {
+		core = append(core, HumanInTheLoop(cfg.interruptOn))
+	}
+	core = append(core, TodoList(), cfg.filesystem())
 	if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
 		core = append(core, subs)
 	}
@@ -633,9 +639,6 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	tail = append(tail, promptCachingMW(cmp.Or(cfg.promptCaching, "5m")))
 	if len(cfg.memory) > 0 {
 		tail = append(tail, Memory(cfg.fsBackend(), cfg.memory...))
-	}
-	if len(cfg.interruptOn) > 0 {
-		tail = append(tail, HumanInTheLoop(cfg.interruptOn))
 	}
 	tail = append(tail, unsupportedContent{m}, modelRefusal(true))
 	stack = mergeByName(stack, tail)
