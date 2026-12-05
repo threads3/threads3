@@ -511,6 +511,7 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 			return nil, nil, errors.New("agent: model chain returned nil response")
 		}
 		entries := append([]log.Entry(nil), inboxEntries...)
+		entries = append(entries, resp.Entries...)
 		if a.cfg.RequestLog {
 			x, err := modelExchangeEntry.New(ModelExchange{Request: *req, Response: &resp.Message})
 			if err != nil {

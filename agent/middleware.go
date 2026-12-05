@@ -23,6 +23,9 @@ type ModelResponse struct {
 	Message schema.Message `json:"message"`
 	End     bool           `json:"end,omitempty"`
 	Retry   bool           `json:"retry,omitempty"`
+	// Entries are middleware-owned log entries committed in the same batch as
+	// Message. They are memoized with the model step, like tool outcome entries.
+	Entries []log.Entry `json:"entries,omitempty"`
 }
 
 // ToolCalls returns the tool uses requested by Message in block order.

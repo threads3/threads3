@@ -90,6 +90,7 @@ field MiddlewareOptions.WrapTool func(ToolHandler) ToolHandler
 field ModelExchange.Request model.Request
 field ModelExchange.Response *schema.Message
 field ModelResponse.End bool
+field ModelResponse.Entries []log.Entry
 field ModelResponse.Message schema.Message
 field ModelResponse.Retry bool
 field OutputSpec.Description string
