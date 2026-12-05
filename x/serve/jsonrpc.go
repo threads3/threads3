@@ -354,10 +354,6 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err != nil {
 			return nil, err
 		}
-		quota, err := s.admitQuota(ctx, c.principal.Tenant, agentName, p.Thread)
-		if err != nil {
-			return nil, err
-		}
 		if p.Verdict.Applied == nil {
 			return nil, errBadRequest("verdict.applied is required")
 		}
@@ -373,6 +369,10 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 				}
 				verdict.Result = tr
 			}
+		}
+		quota, err := s.admitQuota(ctx, c.principal.Tenant, agentName, p.Thread)
+		if err != nil {
+			return nil, err
 		}
 		res, err := a.Reconcile(ctx, p.Thread, p.Key, verdict)
 		quota.Done(runTokens(&Run{Result: res}))
