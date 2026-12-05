@@ -395,6 +395,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 
 func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write func(rpcResponse) error) error {
 	c.write = write
+	sem := make(chan struct{}, 4)
 	var wg sync.WaitGroup
 	for {
 		var req rpcRequest
@@ -411,9 +412,11 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 			}
 			continue
 		}
+		sem <- struct{}{}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() { <-sem }()
 			if len(req.ID) == 0 {
 				_, _ = c.call(ctx, req.Method, req.Params)
 				return
@@ -475,13 +478,19 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ws.Close(websocket.StatusNormalClosure, "")
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	c := rpcConn{s: s, principal: p}
 	var mu sync.Mutex
-	_ = c.serve(r.Context(), func(req *rpcRequest) error {
-		return wsjson.Read(r.Context(), ws, req)
+	_ = c.serve(ctx, func(req *rpcRequest) error {
+		err := wsjson.Read(ctx, ws, req)
+		if err != nil {
+			cancel()
+		}
+		return err
 	}, func(resp rpcResponse) error {
 		mu.Lock()
 		defer mu.Unlock()
-		return wsjson.Write(r.Context(), ws, resp)
+		return wsjson.Write(ctx, ws, resp)
 	})
 }
