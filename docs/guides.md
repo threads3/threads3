@@ -6,6 +6,7 @@ Practical guidance for the post-0.5 core:
 2. [Production Persistence, Multi-Replica Locking & Side-Effect Safety](#2-production-persistence-multi-replica-locking--side-effect-safety)
 3. [Debugging Prompts, Middleware Order & Tool Calls](#3-debugging-prompts-middleware-order--tool-calls)
 4. [Writing Durable Middleware](#4-writing-durable-middleware)
+5. [Serving Agents over REST and SSE](#5-serving-agents-over-rest-and-sse)
 
 ---
 
@@ -145,3 +146,48 @@ func TestRedact(t *testing.T) {
 	mwtest.Check(t, redact{})
 }
 ```
+
+---
+
+## 5. Serving Agents over REST and SSE
+
+Package `x/serve` is the prototype service kernel: a registry of agent factories, a bounded worker queue, and a REST/SSE adapter over the durable agent core.
+
+```go
+threads := log.NewJSONL("/var/lib/myagent/threads")
+a, err := deep.Open("openai:gpt-5", deep.WithSessionStore(threads))
+if err != nil {
+	return err
+}
+reg := serve.NewRegistry()
+reg.RegisterInfo(serve.AgentInfo{
+	Name:         "assistant",
+	Version:      "v1",
+	Capabilities: []string{"tools", "stream"},
+}, func(context.Context) (serve.Agent, error) { return a, nil })
+srv, err := serve.New(serve.Config{Agents: reg, Store: threads, Workers: 4})
+if err != nil {
+	return err
+}
+defer srv.Close()
+http.ListenAndServe("127.0.0.1:8080", srv.Handler())
+```
+
+Core endpoints:
+
+| Method | Path | Behavior |
+|---|---|---|
+| `GET` | `/v1/agents` | Registered catalog metadata (the server does not construct agents just to probe health). |
+| `POST` | `/v1/threads` | Create a thread bound to an agent (`{"agent":"assistant","id":"optional"}`). |
+| `GET` | `/v1/threads/{id}` | Thread metadata plus projected `ready` / `paused` / `outcome_unknown` / `unknown` state and visible pending approvals. |
+| `POST` | `/v1/threads/{id}/runs` | Send `prompt` or `messages`; waits for the run by default, returns immediately with `background=true`, streams SSE with `?stream=true`. |
+| `GET` / `DELETE` | `/v1/threads/{id}/runs/{run}` | Poll or cancel a queued/background run. |
+| `POST` | `/v1/threads/{id}/resume` | Answer approval/input waits (`{"answers":{"<key>":true}}`). |
+| `POST` | `/v1/threads/{id}/reconcile` | Apply or rerun an outcome-unknown side effect. |
+| `POST` | `/v1/threads/{id}/steer` | Insert steering messages. |
+| `POST` | `/v1/threads/{id}/fork` | Fork at a durable execution boundary (or at the leaf when `at` is omitted). |
+| `GET` | `/v1/threads/{id}/entries?from=&limit=` | Audit/debug entries. |
+
+Hierarchical thread ids must be escaped as one path segment, for example `tenant%2Fuser%2Fthread`. SSE `id` values exist only for persistent message events; reconnect with `Last-Event-ID` to replay those messages. Token deltas and result events are transient and intentionally have no cursor id.
+
+The default memory queue and run-state registry are volatile and bounded (`Config.MaxRuns`); use them for development and single-process prototypes. SQL queues, authentication, quota and cross-process recovery are later phase-2 milestones.

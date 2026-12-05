@@ -1,0 +1,588 @@
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+)
+
+// Handler returns the REST/SSE adapter.
+func (s *Server) Handler() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /v1/agents", s.handleAgents)
+	m.HandleFunc("POST /v1/threads", s.handleCreateThread)
+	m.HandleFunc("GET /v1/threads/{id}", s.handleThread)
+	m.HandleFunc("POST /v1/threads/{id}/runs", s.handleRun)
+	m.HandleFunc("GET /v1/threads/{id}/runs/{run}", s.handleRunState)
+	m.HandleFunc("DELETE /v1/threads/{id}/runs/{run}", s.handleCancel)
+	m.HandleFunc("POST /v1/threads/{id}/resume", s.handleResume)
+	m.HandleFunc("POST /v1/threads/{id}/reconcile", s.handleReconcile)
+	m.HandleFunc("POST /v1/threads/{id}/steer", s.handleSteer)
+	m.HandleFunc("POST /v1/threads/{id}/fork", s.handleFork)
+	m.HandleFunc("GET /v1/threads/{id}/entries", s.handleEntries)
+	return m
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type errBadRequest string
+
+func (e errBadRequest) Error() string { return string(e) }
+
+type errConflict string
+
+func (e errConflict) Error() string { return string(e) }
+
+func writeErr(w http.ResponseWriter, err error) {
+	status := http.StatusInternalServerError
+	var nf errNotFound
+	var bad errBadRequest
+	var conflict errConflict
+	if errors.As(err, &nf) || errors.Is(err, log.ErrNotFound) {
+		status = http.StatusNotFound
+	} else if errors.Is(err, ErrQueueFull) || errors.Is(err, ErrQueueClosed) {
+		status = http.StatusServiceUnavailable
+	} else if errors.As(err, &bad) || errors.Is(err, log.ErrInvalid) || strings.Contains(err.Error(), "invalid") {
+		status = http.StatusBadRequest
+	} else if errors.As(err, &conflict) || errors.Is(err, log.ErrExists) {
+		status = http.StatusConflict
+	}
+	if status == http.StatusInternalServerError {
+		writeJSON(w, status, map[string]string{"error": "internal server error"})
+		return
+	}
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func (s *Server) threadAgent(ctx context.Context, thread, requested string) (string, error) {
+	info, err := s.cfg.Store.Stat(ctx, thread)
+	if err != nil {
+		return "", err
+	}
+	registered := info.Header.Meta["agent"]
+	if requested == "" {
+		if registered == "" {
+			return "", errBadRequest("agent is required for a thread without registered agent metadata")
+		}
+		return registered, nil
+	}
+	if registered != "" && registered != requested {
+		return "", errConflict("thread belongs to agent " + registered)
+	}
+	return requested, nil
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || !strings.EqualFold(mt, "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, 200, map[string]any{"agents": s.cfg.Agents.Catalog()})
+}
+
+type createThreadRequest struct {
+	Agent string `json:"agent"`
+	ID    string `json:"id,omitempty"`
+}
+
+func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
+	var req createThreadRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	if req.Agent == "" {
+		writeErr(w, errBadRequest("agent is required"))
+		return
+	}
+	if _, ok := s.cfg.Agents.Factory(req.Agent); !ok {
+		writeErr(w, errNotFound("agent"))
+		return
+	}
+	h, err := s.cfg.Store.Create(r.Context(), log.Header{ID: req.ID, Meta: map[string]string{"agent": req.Agent}})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	id := h.Header().ID
+	_ = h.Close()
+	writeJSON(w, 201, map[string]any{"id": id, "agent": req.Agent})
+}
+
+func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
+	thread := r.PathValue("id")
+	info, err := s.cfg.Store.Stat(r.Context(), thread)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	status, pending, err := s.projectThread(r.Context(), thread)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if active := s.activeRunStatus(thread); active != "" && status != "outcome_unknown" {
+		status = active
+	}
+	writeJSON(w, 200, map[string]any{"id": info.Header.ID, "agent": info.Header.Meta["agent"], "entries": info.Entries, "updated": info.Updated, "parent": info.Header.Parent, "forked_at": info.Header.ForkedAt, "status": status, "pending": pending})
+}
+
+func (s *Server) activeRunStatus(thread string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	queued := false
+	for _, r := range s.runs {
+		if r.task.Thread != thread {
+			continue
+		}
+		if r.status == "running" {
+			return "running"
+		}
+		if r.status == "queued" {
+			queued = true
+		}
+	}
+	if queued {
+		return "queued"
+	}
+	return ""
+}
+
+func (s *Server) projectThread(ctx context.Context, thread string) (string, []durable.Pending, error) {
+	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return "", nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return "", nil, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return "", nil, err
+	}
+	awaits := map[string]log.AwaitData{}
+	effects := map[string]log.EffectData{}
+	var order []string
+	open := func(key string) {
+		for _, existing := range order {
+			if existing == key {
+				return
+			}
+		}
+		order = append(order, key)
+	}
+	for _, e := range path {
+		switch e.Type {
+		case log.Await.Name():
+			d, err := log.Await.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			awaits[d.Key] = d
+			open(d.Key)
+		case log.Resume.Name():
+			d, err := log.Resume.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			delete(awaits, d.Key)
+		case log.Effect.Name():
+			d, err := log.Effect.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			if d.Phase == log.EffectPhaseStarted {
+				effects[d.Key] = d
+				open(d.Key)
+			} else {
+				delete(effects, d.Key)
+			}
+		case log.Reconcile.Name():
+			d, err := log.Reconcile.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			delete(effects, d.Key)
+		}
+	}
+	pending := make([]durable.Pending, 0, len(awaits)+len(effects))
+	visibleAwaits := 0
+	inputWaiting := false
+	for _, key := range order {
+		if a, ok := awaits[key]; ok {
+			if strings.HasPrefix(key, "agent/input/") {
+				inputWaiting = true
+				continue
+			}
+			visibleAwaits++
+			pending = append(pending, durable.Pending{Key: key, Prompt: a.Prompt})
+			continue
+		}
+		if e, ok := effects[key]; ok {
+			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: e.Info})
+		}
+	}
+	status := "unknown"
+	switch {
+	case len(effects) > 0:
+		status = "outcome_unknown"
+	case visibleAwaits > 0:
+		status = "paused"
+	case inputWaiting || len(path) == 0:
+		status = "ready"
+	}
+	return status, pending, nil
+}
+
+type runRequest struct {
+	Agent      string           `json:"agent"`
+	Prompt     string           `json:"prompt,omitempty"`
+	Messages   []schema.Message `json:"messages,omitempty"`
+	Background bool             `json:"background,omitempty"`
+}
+
+func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
+	var req runRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	thread := r.PathValue("id")
+	if req.Prompt != "" && len(req.Messages) != 0 {
+		writeErr(w, errBadRequest("prompt and messages are mutually exclusive"))
+		return
+	}
+	if req.Prompt == "" && len(req.Messages) == 0 {
+		writeErr(w, errBadRequest("prompt or messages is required"))
+		return
+	}
+	agentName, err := s.threadAgent(r.Context(), thread, req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	in := agent.Input{Messages: req.Messages}
+	if req.Prompt != "" {
+		in = agent.Prompt(req.Prompt)
+	}
+	if r.URL.Query().Get("stream") == "true" {
+		a, err := s.agent(r.Context(), agentName)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		from, ok := sseCursor(w, r)
+		if !ok {
+			return
+		}
+		seq := a.Stream(r.Context(), thread, in)
+		if from >= 0 {
+			seq = a.StreamFrom(r.Context(), thread, in, from)
+		}
+		s.writeSSE(w, seq)
+		return
+	}
+	runID, err := s.EnqueueRun(r.Context(), agentName, thread, in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.Background || r.URL.Query().Get("background") == "true" {
+		writeJSON(w, 202, map[string]any{"run": runID})
+		return
+	}
+	run, err := s.WaitRun(r.Context(), runID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, run)
+}
+
+func sseCursor(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	last := r.Header.Get("Last-Event-ID")
+	if last == "" {
+		return -1, true
+	}
+	from, err := strconv.ParseInt(last, 10, 64)
+	if err != nil || from < 0 {
+		writeErr(w, errBadRequest("invalid Last-Event-ID"))
+		return 0, false
+	}
+	return from, true
+}
+
+func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error]) {
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, errors.New("serve: streaming unsupported"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	write := func(id int64, event string, data any) {
+		b, _ := json.Marshal(data)
+		if id >= 0 {
+			fmt.Fprintf(w, "id: %d\n", id)
+		}
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		fl.Flush()
+	}
+	for ev, err := range seq {
+		if err != nil {
+			write(-1, "error", map[string]string{"error": err.Error()})
+			return
+		}
+		id := ev.Seq
+		if ev.Kind != agent.EventMessage || ev.Task != "" {
+			id = -1
+		}
+		write(id, string(ev.Kind), ev)
+	}
+}
+
+func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {
+	run, err := s.Run(r.PathValue("id"), r.PathValue("run"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, run)
+}
+
+func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
+	if err := s.CancelRun(r.PathValue("id"), r.PathValue("run")); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent   string         `json:"agent"`
+		Answers map[string]any `json:"answers"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := s.agent(r.Context(), agentName)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if r.URL.Query().Get("stream") == "true" {
+		from, ok := sseCursor(w, r)
+		if !ok {
+			return
+		}
+		seq := a.ResumeStream(r.Context(), r.PathValue("id"), req.Answers)
+		if from >= 0 {
+			seq = a.ResumeStreamFrom(r.Context(), r.PathValue("id"), req.Answers, from)
+		}
+		s.writeSSE(w, seq)
+		return
+	}
+	res, err := a.Resume(r.Context(), r.PathValue("id"), req.Answers)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent   string `json:"agent"`
+		Key     string `json:"key"`
+		Verdict struct {
+			Applied *bool           `json:"applied"`
+			Result  json.RawMessage `json:"result,omitempty"`
+			Note    string          `json:"note,omitempty"`
+		} `json:"verdict"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := s.agent(r.Context(), agentName)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.Verdict.Applied == nil {
+		writeErr(w, errBadRequest("verdict.applied is required"))
+		return
+	}
+	verdict := durable.Verdict{Applied: *req.Verdict.Applied, Note: req.Verdict.Note}
+	if len(req.Verdict.Result) != 0 {
+		var outcome agent.ToolOutcome
+		if err := json.Unmarshal(req.Verdict.Result, &outcome); err == nil && (len(outcome.Result.Content) != 0 || len(outcome.Entries) != 0) {
+			verdict.Result = outcome
+		} else {
+			var tr tool.Result
+			if err := json.Unmarshal(req.Verdict.Result, &tr); err != nil {
+				writeErr(w, errBadRequest("invalid verdict.result"))
+				return
+			}
+			verdict.Result = tr
+		}
+	}
+	res, err := a.Reconcile(r.Context(), r.PathValue("id"), req.Key, verdict)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Agent    string           `json:"agent"`
+		Messages []schema.Message `json:"messages"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := s.agent(r.Context(), agentName)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := a.Steer(r.Context(), r.PathValue("id"), req.Messages...); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID string `json:"id,omitempty"`
+		At string `json:"at,omitempty"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	src, err := s.cfg.Store.Open(r.Context(), r.PathValue("id"), log.ReadOnly)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer src.Close()
+	meta := map[string]string{}
+	for k, v := range src.Header().Meta {
+		meta[k] = v
+	}
+	if req.At != "" {
+		all, err := log.All(r.Context(), src)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		path, err := log.Path(all, src.Leaf())
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		var target log.Entry
+		for _, e := range path {
+			if e.ID == req.At {
+				target = e
+				break
+			}
+		}
+		if target.ID == "" {
+			writeErr(w, errBadRequest("fork target is not on the active branch"))
+			return
+		}
+		switch target.Type {
+		case log.Step.Name(), log.Await.Name(), log.Effect.Name(), log.Reconcile.Name():
+		default:
+			writeErr(w, errBadRequest("fork target must be a durable execution boundary"))
+			return
+		}
+	}
+	h, err := log.Fork(r.Context(), s.cfg.Store, src, req.At, log.Header{ID: req.ID, Meta: meta})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	id := h.Header().ID
+	if err := h.Close(); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 201, map[string]string{"id": id})
+}
+
+func (s *Server) handleEntries(w http.ResponseWriter, r *http.Request) {
+	h, err := s.cfg.Store.Open(r.Context(), r.PathValue("id"), log.ReadOnly)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer h.Close()
+	from := int64(0)
+	limit := 0
+	if v := r.URL.Query().Get("from"); v != "" {
+		from, err = strconv.ParseInt(v, 10, 64)
+		if err != nil || from < 0 {
+			writeJSON(w, 400, map[string]string{"error": "invalid from"})
+			return
+		}
+	}
+	if v := r.URL.Query().Get("limit"); v != "" {
+		limit, err = strconv.Atoi(v)
+		if err != nil || limit < 0 {
+			writeJSON(w, 400, map[string]string{"error": "invalid limit"})
+			return
+		}
+	}
+	es, err := h.Read(r.Context(), from, limit)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"entries": es})
+}

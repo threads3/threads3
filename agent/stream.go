@@ -39,6 +39,8 @@ type Event struct {
 	// this event from a sub-agent.
 	Task  string
 	Index int
+	// Seq is the thread-log sequence for persistent message events.
+	Seq   int64
 	Delta string
 	// Text is Delta for text increments; lifecycle adapters may use it for
 	// their human-readable summary.
@@ -138,7 +140,15 @@ func (b *eventBroker) publish(thread string, ev Event) {
 // for work executed by this Agent process; replayed memoized work is still
 // represented by its persistent message entries.
 func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
-	return a.stream(ctx, thread, func(ctx context.Context, thread string) (*Result, error) {
+	return a.stream(ctx, thread, false, 0, func(ctx context.Context, thread string) (*Result, error) {
+		return a.Invoke(ctx, thread, in)
+	})
+}
+
+// StreamFrom is Stream plus persistent message events after the thread-log
+// sequence from. Transient deltas are not replayed.
+func (a *Agent) StreamFrom(ctx context.Context, thread string, in Input, from int64) iter.Seq2[Event, error] {
+	return a.stream(ctx, thread, true, from, func(ctx context.Context, thread string) (*Result, error) {
 		return a.Invoke(ctx, thread, in)
 	})
 }
@@ -146,12 +156,20 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 // ResumeStream resumes a paused thread in the background and yields the
 // same event stream as Stream.
 func (a *Agent) ResumeStream(ctx context.Context, thread string, answers map[string]any) iter.Seq2[Event, error] {
-	return a.stream(ctx, thread, func(ctx context.Context, thread string) (*Result, error) {
+	return a.stream(ctx, thread, false, 0, func(ctx context.Context, thread string) (*Result, error) {
 		return a.Resume(ctx, thread, answers)
 	})
 }
 
-func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.Context, string) (*Result, error)) iter.Seq2[Event, error] {
+// ResumeStreamFrom is ResumeStream plus persistent message events after the
+// thread-log sequence from. Transient deltas are not replayed.
+func (a *Agent) ResumeStreamFrom(ctx context.Context, thread string, answers map[string]any, from int64) iter.Seq2[Event, error] {
+	return a.stream(ctx, thread, true, from, func(ctx context.Context, thread string) (*Result, error) {
+		return a.Resume(ctx, thread, answers)
+	})
+}
+
+func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from int64, invoke func(context.Context, string) (*Result, error)) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		var err error
 		thread, err = a.ensureThread(ctx, thread)
@@ -170,6 +188,12 @@ func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.C
 		}
 		defer h.Close()
 		next := h.Len()
+		if useFrom {
+			next = from + 1
+			if next < 0 {
+				next = 0
+			}
+		}
 		type outcome struct {
 			res *Result
 			err error
@@ -199,7 +223,7 @@ func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.C
 						return yield(Event{}, err)
 					}
 					cp := m
-					if !yield(Event{Kind: EventMessage, Agent: a.cfg.Name, Message: &cp}, nil) {
+					if !yield(Event{Kind: EventMessage, Agent: a.cfg.Name, Seq: e.Seq, Message: &cp}, nil) {
 						return false
 					}
 				}
@@ -221,7 +245,7 @@ func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.C
 			}
 		}
 		for {
-			if !drainDeltas() || !persistent() {
+			if !persistent() || !drainDeltas() {
 				return
 			}
 			select {
@@ -233,7 +257,7 @@ func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.C
 					return
 				}
 			case out := <-done:
-				if !drainDeltas() || !persistent() {
+				if !persistent() || !drainDeltas() {
 					return
 				}
 				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
