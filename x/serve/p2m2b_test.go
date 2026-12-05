@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
@@ -192,18 +193,18 @@ func TestJSONRPCWebSocket(t *testing.T) {
 	httpServer := httptest.NewServer(s.Handler())
 	defer httpServer.Close()
 	u := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/v1/rpc"
-	ws, _, err := websocket.DefaultDialer.Dial(u, nil)
+	ws, _, err := websocket.Dial(context.Background(), u, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ws.Close()
-	if err := ws.WriteJSON(map[string]any{"jsonrpc": "2.0", "id": "1", "method": "agents.list"}); err != nil {
+	defer ws.Close(websocket.StatusNormalClosure, "")
+	if err := wsjson.Write(context.Background(), ws, map[string]any{"jsonrpc": "2.0", "id": "1", "method": "agents.list"}); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		var resp rpcResponse
-		if err := ws.ReadJSON(&resp); err != nil {
+		if err := wsjson.Read(context.Background(), ws, &resp); err != nil {
 			t.Fatal(err)
 		}
 		if string(resp.ID) == `"1"` {

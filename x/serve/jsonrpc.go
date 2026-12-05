@@ -9,7 +9,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/gorilla/websocket"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/id"
@@ -459,8 +460,6 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	return err
 }
 
-var wsUpgrader = websocket.Upgrader{}
-
 func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 	p := Principal{Tenant: "local", User: "local", Scopes: []string{"*"}}
 	if s.cfg.Auth != nil {
@@ -471,18 +470,18 @@ func (s *Server) handleRPC(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	ws, err := wsUpgrader.Upgrade(w, r, nil)
+	ws, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}
-	defer ws.Close()
+	defer ws.Close(websocket.StatusNormalClosure, "")
 	c := rpcConn{s: s, principal: p}
 	var mu sync.Mutex
 	_ = c.serve(r.Context(), func(req *rpcRequest) error {
-		return ws.ReadJSON(req)
+		return wsjson.Read(r.Context(), ws, req)
 	}, func(resp rpcResponse) error {
 		mu.Lock()
 		defer mu.Unlock()
-		return ws.WriteJSON(resp)
+		return wsjson.Write(r.Context(), ws, resp)
 	})
 }

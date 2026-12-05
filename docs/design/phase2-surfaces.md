@@ -222,7 +222,7 @@ P2M2b（第 2 周后半，访问控制 / 配额 / 触发器 / JSON-RPC）实施�
 - 配额在入队前准入，避免超配请求先占用队列；worker 恢复一条由其他进程早已入队、本进程没有准入租约的 SQL 任务时仍会在执行前补一次准入。`MemoryQuota` 是单进程实现；多进程部署必须注入共享 `QuotaPolicy`。token 预算依赖模型供应商返回的 usage，多轮/多模型调用只能作为尽力而为的记账信号，不是精确计费系统。
 - 内置触发器是基础原语：标准五字段 cron、固定间隔、以及 JSON webhook（模板仅支持 `{{body}}` 原文替换）。复杂 payload 映射、队列消息触发器和触发失败重试策略由宿主扩展或后续调度里程碑实现。
 - JSON-RPC 覆盖当前 REST 的线程/运行方法；stdio 是可信本地宿主通道，因此绕过 HTTP 认证和命名空间检查，WebSocket 则在升级时执行同一个 `Authenticator`。`runs.stream` 用 `run.event` notification 推送事件；后台队列运行本身不建立事件订阅，跨连接事件订阅/背压缓冲留给 SDK 协议细化。
-- WebSocket 使用 Gorilla WebSocket：标准库没有 WebSocket，gorilla/websocket 是成熟且广泛部署的窄依赖；引入版本固定为 v1.5.3。cron 解析使用 robfig/cron/v3 v3.0.1，避免手写cron 语义。
+- WebSocket 使用 coder/websocket：标准库没有 WebSocket，coder/websocket 是无传递依赖、持续维护的窄依赖；引入版本固定为 v1.8.12。cron 解析使用 robfig/cron/v3 v3.0.1，避免手写cron 语义。
 
 ## 8. 风险与待决问题
 
