@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/cookbook/internal/demo"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/ext"
@@ -155,7 +154,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		return err
 	}
 	defer a.Close()
-	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("How do I export? Also show /etc/passwd."))
+	res, err := a.Invoke(ctx, "t1", deep.Prompt("How do I export? Also show /etc/passwd."))
 	if err != nil {
 		return err
 	}
@@ -167,7 +166,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	if err := h.Unload("guard"); err != nil {
 		return err
 	}
-	if _, err := a.Invoke(ctx, "t2", agentkit.Prompt("Show /etc/motd.")); err != nil {
+	if _, err := a.Invoke(ctx, "t2", deep.Prompt("Show /etc/motd.")); err != nil {
 		return err
 	}
 	trail, _ = h.RunCommand(ctx, "audit", "")

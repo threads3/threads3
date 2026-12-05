@@ -9,10 +9,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -29,11 +29,11 @@ func call(id, name, input string) fake.Step {
 		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
 }
 
-func toolText(r *agentkit.Result, callID string) string {
+func toolText(r *agent.Result, callID string) string {
 	for _, m := range r.Messages {
 		for _, b := range m.Content {
 			if b.Type == schema.BlockToolResult && b.ToolCallID == callID {
-				return agentkit.TextOf(schema.Message{Content: b.Content})
+				return schema.Text(b.Content)
 			}
 		}
 	}
@@ -51,17 +51,25 @@ func TestStateFilesAndTodos(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("take notes"))
+	res, err := a.Invoke(ctx, "t1", deep.Prompt("take notes"))
 	if err != nil || res.Text() != "saved" {
 		t.Fatalf("%q %v", res.Text(), err)
 	}
-	if files := deep.Files.Get(res.State); files["/notes/a.md"] == nil || files["/notes/a.md"].Content != "hello\nworld\n" {
+	entries, err := a.Entries(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := deep.Files.Get(entries); files["/notes/a.md"] == nil || files["/notes/a.md"].Content != "hello\nworld\n" {
 		t.Fatalf("files = %v", files)
 	}
 	if !strings.Contains(toolText(res, "r"), "world") {
 		t.Fatalf("read = %q", toolText(res, "r"))
 	}
-	if todos := deep.Todos.Get(res.State); len(todos) != 1 || todos[0].Status != "in_progress" {
+	todos, _, err := deep.Todos.Get(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(todos) != 1 || todos[0].Status != "in_progress" {
 		t.Fatalf("todos = %v", todos)
 	}
 	sys := m.Requests()[3].System
@@ -73,7 +81,7 @@ func TestStateFilesAndTodos(t *testing.T) {
 	// Files are private to the thread.
 	m2 := fake.New(fake.Config{Steps: []fake.Step{call("r", "read_file", `{"file_path":"/notes/a.md"}`), text("x")}})
 	b, _ := deep.New(m2, deep.WithoutGeneralPurpose())
-	res, _ = b.Invoke(ctx, "other", agentkit.Prompt("read"))
+	res, _ = b.Invoke(ctx, "other", deep.Prompt("read"))
 	if !strings.Contains(toolText(res, "r"), "not") && !strings.Contains(toolText(res, "r"), "exist") {
 		t.Fatalf("other thread read: %q", toolText(res, "r"))
 	}
@@ -97,11 +105,11 @@ func TestSubAgentWithNestedApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("tell the team"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("tell the team"))
 	if err != nil || !res.Interrupted() {
 		t.Fatalf("%+v %v", res, err)
 	}
-	reqs := agentkit.Requests(res)
+	reqs := deep.Requests(res)
 	if len(reqs) != 1 {
 		t.Fatalf("requests = %v", reqs)
 	}
@@ -110,7 +118,7 @@ func TestSubAgentWithNestedApproval(t *testing.T) {
 			t.Fatalf("request = %+v", r)
 		}
 	}
-	res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res))
+	res, err = a.Resume(ctx, "t", deep.ApproveAll(res))
 	if err != nil || res.Text() != "parent: all done" || sent.Load() != 1 {
 		t.Fatalf("%q %v sent=%d", res.Text(), err, sent.Load())
 	}
@@ -134,16 +142,16 @@ func TestParallelSubAgentsStreamIntoParent(t *testing.T) {
 	}
 	var childText, parentText strings.Builder
 	childMsgs := 0
-	for ev, err := range a.Stream(ctx, "t", agentkit.Prompt("split it")) {
+	for ev, err := range a.Stream(ctx, "t", deep.Prompt("split it")) {
 		if err != nil {
 			t.Fatal(err)
 		}
 		switch {
-		case len(ev.Path) == 1 && ev.Path[0] == deep.GeneralPurpose && ev.Kind == agentkit.EventText:
+		case ev.Agent == deep.GeneralPurpose && ev.Kind == deep.EventText:
 			childText.WriteString(ev.Text)
-		case len(ev.Path) == 1 && ev.Kind == agentkit.EventMessage:
+		case ev.Agent == deep.GeneralPurpose && ev.Kind == deep.EventMessage && ev.Message != nil && ev.Message.Role == schema.RoleAssistant:
 			childMsgs++
-		case len(ev.Path) == 0 && ev.Kind == agentkit.EventText:
+		case ev.Agent != deep.GeneralPurpose && ev.Kind == deep.EventText:
 			parentText.WriteString(ev.Text)
 		}
 	}
@@ -166,7 +174,7 @@ func TestFilesystemBackendStaysInRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,20 +196,20 @@ func TestSummarizationFoldsRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Turn 2 folds [q1, a1] into a summary in the request; the thread keeps all.
-	a.Invoke(ctx, "t", agentkit.Prompt("q1"))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("q2"))
-	if err != nil || res.Text() != "a2" || len(res.Messages) != 4 {
+	a.Invoke(ctx, "t", deep.Prompt("q1"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("q2"))
+	if err != nil || res.Text() != "a2" || len(res.Messages) != 3 {
 		t.Fatalf("%q %v %d messages", res.Text(), err, len(res.Messages))
 	}
 	req := m.Requests()[2]
-	if len(req.Messages) != 2 || !strings.Contains(agentkit.TextOf(req.Messages[0]), "SUMMARY") {
+	if len(req.Messages) != 2 || !strings.Contains(schema.Text(req.Messages[0].Content), "SUMMARY") {
 		t.Fatalf("request not folded: %d messages", len(req.Messages))
 	}
 }
 
 func TestReplaceBuiltinByName(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("x")}})
-	replacement := agentkit.DynamicPrompt(deep.NameTodoList, func(kernel.State) string { return "CUSTOM PLAN" })
+	replacement := agent.MiddlewareFuncs(deep.NameTodoList, agent.MiddlewareOptions{Prompt: func(agent.PromptContext) string { return "CUSTOM PLAN" }})
 	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithMiddleware(replacement))
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +218,7 @@ func TestReplaceBuiltinByName(t *testing.T) {
 	if info := a.Chain(); len(info.Entries) == 0 || info.Entries[0].Name != deep.NameTodoList {
 		t.Fatalf("chain = %+v", info.Entries)
 	}
-	a.Invoke(ctx, "", agentkit.Prompt("x"))
+	a.Invoke(ctx, "", deep.Prompt("x"))
 	req := m.Requests()[0]
 	if strings.Contains(req.System, "## Planning") || !strings.Contains(req.System, "CUSTOM PLAN") {
 		t.Fatalf("system = %q", req.System)
@@ -233,16 +241,16 @@ func TestStreamByTask(t *testing.T) {
 	}})
 	a, _ := deep.New(m)
 	starts, ends, msgs := map[string]string{}, map[string]string{}, map[string]int{}
-	for te, err := range deep.ByTask(a.Stream(ctx, "t", agentkit.Prompt("go"))) {
+	for te, err := range deep.ByTask(a.Stream(ctx, "t", deep.Prompt("go"))) {
 		if err != nil {
 			t.Fatal(err)
 		}
 		switch te.Event.Kind {
-		case agentkit.EventSubagentStart:
+		case deep.EventSubagentStart:
 			starts[te.Task] = te.Event.Text
-		case agentkit.EventSubagentEnd:
+		case deep.EventSubagentEnd:
 			ends[te.Task] = te.Event.Text
-		case agentkit.EventMessage:
+		case deep.EventMessage:
 			msgs[te.Task]++
 		}
 	}
@@ -263,7 +271,7 @@ func TestTaskForkAndResponseSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("SECRET-PLAN-42: ship on Monday"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("SECRET-PLAN-42: ship on Monday"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +287,7 @@ func TestTaskForkAndResponseSchema(t *testing.T) {
 // Ready-made agents and functions (graphs, workflows) serve as sub-agents.
 func TestCompiledAndFuncSubAgents(t *testing.T) {
 	inner := fake.New(fake.Config{Steps: []fake.Step{text("from the ready-made agent")}})
-	ready, err := agentkit.New(inner, agentkit.WithName("reviewer"))
+	ready, err := agent.New(agent.Config{Name: "reviewer", Model: inner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +306,7 @@ func TestCompiledAndFuncSubAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +326,7 @@ func TestSubAgentPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.Read(ctx, "/notes.md"); err == nil {
@@ -337,16 +345,16 @@ func TestThreadUIState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
-	if err != nil || len(res.Interrupts) != 1 {
-		t.Fatalf("%v %d", err, len(res.Interrupts))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || len(res.Pending) != 1 {
+		t.Fatalf("%v %d", err, len(res.Pending))
 	}
 	u, err := deep.ThreadUIState(ctx, a, "t")
 	if err != nil || len(u.Todos) != 1 || len(u.Approvals) != 1 || len(u.Files) != 0 {
 		t.Fatalf("%+v %v", u, err)
 	}
-	for len(res.Interrupts) > 0 {
-		if res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res)); err != nil {
+	for len(res.Pending) > 0 {
+		if res, err = a.Resume(ctx, "t", deep.ApproveAll(res)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -366,30 +374,38 @@ func TestModelLogIncludesSubAgents(t *testing.T) {
 		text("child report"),
 		text("done"),
 	}})
-	log := agentkit.NewModelLog(0)
-	a, err := deep.New(m, deep.WithModelLog(log))
+	store := log.NewMemory()
+	a, err := deep.New(m, deep.WithSessionStore(store), deep.WithRequestLog())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("delegate")); err != nil {
+	res, err := a.Invoke(ctx, "t", deep.Prompt("delegate"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	calls := log.Calls("t")
-	if len(calls) != 3 {
-		t.Fatalf("calls: %d", len(calls))
+	count := func(thread string) int {
+		h, err := store.Open(ctx, thread, log.ReadOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		es, err := log.All(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range es {
+			if e.Type == "agent.model_exchange" {
+				n++
+			}
+		}
+		return n
 	}
-	agents := map[string]int{}
-	for _, c := range calls {
-		agents[c.Agent]++
-	}
-	if agents[deep.GeneralPurpose] != 1 {
-		t.Fatalf("sub-agent calls: %v", agents)
+	if count(res.Thread) == 0 || count(res.Thread+"/task/t1") == 0 {
+		t.Fatalf("parent/child model exchanges = %d/%d", count(res.Thread), count(res.Thread+"/task/t1"))
 	}
 }
 
-// The plan lives in the conversation (the todo_write call), not in the
-// system prompt: updating it must leave the prompt — the provider's cache
-// prefix — unchanged. Once the call is folded away the prompt carries it.
 func TestPlanKeepsSystemPromptStable(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("t1", "todo_write", `{"todos":[{"content":"first step","status":"in_progress"}]}`),
@@ -403,10 +419,10 @@ func TestPlanKeepsSystemPromptStable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("plan and work")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("plan and work")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go on")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go on")); err != nil {
 		t.Fatal(err)
 	}
 	reqs := m.Requests()

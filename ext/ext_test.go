@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
@@ -40,7 +40,7 @@ func toolNames(ts []tool.Tool) []string {
 	return out
 }
 
-func mwNames(ms []agentkit.Middleware) []string {
+func mwNames(ms []agent.Middleware) []string {
 	var out []string
 	for _, m := range ms {
 		out = append(out, m.Name())
@@ -55,7 +55,7 @@ func TestLoadUnloadUndoesEveryRegistration(t *testing.T) {
 		if err := r.Tool(echoTool("echo", nil)); err != nil {
 			return err
 		}
-		if err := r.Middleware(agentkit.BeforeModel("kit.log", func(context.Context, *agentkit.Context) error { return nil })); err != nil {
+		if err := r.Middleware(agent.MiddlewareFuncs("kit.log", agent.MiddlewareOptions{})); err != nil {
 			return err
 		}
 		if err := r.Prompt("kit", "Be kind."); err != nil {
@@ -141,7 +141,7 @@ func TestDuplicatesAreRefused(t *testing.T) {
 		t.Fatalf("duplicate extension: %v", err)
 	}
 	c := ext.Func("c", func(r *ext.Registry) error {
-		return r.Middleware(agentkit.BeforeModel("ext.events", func(context.Context, *agentkit.Context) error { return nil }))
+		return r.Middleware(agent.MiddlewareFuncs("ext.events", agent.MiddlewareOptions{}))
 	})
 	if err := h.Load(c); !errors.Is(err, ext.ErrDuplicate) {
 		t.Fatalf("reserved middleware name: %v", err)
@@ -239,11 +239,11 @@ func text(s string) fake.Step {
 		Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
 }
 
-func toolText(r *agentkit.Result, callID string) string {
+func toolText(r *agent.Result, callID string) string {
 	for _, m := range r.Messages {
 		for _, b := range m.Content {
 			if b.Type == schema.BlockToolResult && b.ToolCallID == callID {
-				return agentkit.TextOf(schema.Message{Content: b.Content})
+				return schema.Text(b.Content)
 			}
 		}
 	}
@@ -284,11 +284,11 @@ func TestToolSeamDeniesRewritesAndObserves(t *testing.T) {
 		call("c2", "echo", `{"text":"shout"}`),
 		text("done"),
 	}})
-	a, err := agentkit.New(m, h.AgentOptions()...)
+	a, err := agent.New(agent.Config{Model: m, Middleware: h.Middleware(), Tools: h.Tools()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t1", agent.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,11 +325,11 @@ func TestModelSeamAndLiveUnload(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{text("one"), text("two")}})
-	a, err := agentkit.New(m, append(h.AgentOptions(), agentkit.WithTools(echoTool("hidden", nil), echoTool("shown", nil)))...)
+	a, err := agent.New(agent.Config{Model: m, Middleware: h.Middleware(), Tools: []tool.Tool{echoTool("hidden", nil), echoTool("shown", nil)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t1", agentkit.Prompt("hi")); err != nil {
+	if _, err := a.Invoke(ctx, "t1", agent.Prompt("hi")); err != nil {
 		t.Fatal(err)
 	}
 	reqs := m.Requests()
@@ -350,7 +350,7 @@ func TestModelSeamAndLiveUnload(t *testing.T) {
 	if err := h.Unload("obs"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t2", agentkit.Prompt("hi")); err != nil {
+	if _, err := a.Invoke(ctx, "t2", agent.Prompt("hi")); err != nil {
 		t.Fatal(err)
 	}
 	if replies != 1 || strings.Contains(m.Requests()[1].System, "[obs]") {
@@ -365,11 +365,11 @@ func TestModelBeforeErrorFailsTheCall(t *testing.T) {
 	})); err != nil {
 		t.Fatal(err)
 	}
-	a, err := agentkit.New(fake.New(fake.Config{Steps: []fake.Step{text("x")}}), h.AgentOptions()...)
+	a, err := agent.New(agent.Config{Model: fake.New(fake.Config{Steps: []fake.Step{text("x")}}), Middleware: h.Middleware()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t1", agentkit.Prompt("hi")); err == nil || !strings.Contains(err.Error(), "quota") {
+	if _, err := a.Invoke(ctx, "t1", agent.Prompt("hi")); err == nil || !strings.Contains(err.Error(), "quota") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -433,11 +433,11 @@ func TestObserversGetCopies(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{call("c1", "echo", `{"text":"hi"}`), text("final")}})
-	a, err := agentkit.New(m, append(h.AgentOptions(), agentkit.WithTools(echoTool("echo", nil)))...)
+	a, err := agent.New(agent.Config{Model: m, Middleware: h.Middleware(), Tools: []tool.Tool{echoTool("echo", nil)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t1", agent.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}

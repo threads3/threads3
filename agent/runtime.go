@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
@@ -25,6 +28,11 @@ type Config struct {
 	Tools        []tool.Tool
 	Middleware   []Middleware
 	Store        log.Store
+	// KV is the agent's long-term store, shared across threads.
+	KV kv.Store
+
+	// Workdir is the working directory relative-path tools run in.
+	Workdir string
 
 	Output *OutputSpec
 
@@ -124,9 +132,25 @@ func New(cfg Config) (*Agent, error) {
 	return a, nil
 }
 
-// Input is one user input batch.
+// Input is one user input batch. Entries are application-owned log entries
+// committed with the input step (for example pinned UI state); they must use
+// registered entry types and be derivable from this input.
 type Input struct {
 	Messages []schema.Message
+	Entries  []log.Entry
+}
+
+type inputPayload struct {
+	Messages []schema.Message `json:"messages"`
+	Entries  []log.Entry      `json:"entries,omitempty"`
+}
+
+func (p *inputPayload) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '[' { // M3 answer shape: bare messages
+		return json.Unmarshal(data, &p.Messages)
+	}
+	type alias inputPayload
+	return json.Unmarshal(data, (*alias)(p))
 }
 
 // Prompt returns Input holding one user text message.
@@ -159,8 +183,10 @@ type Result struct {
 	Thread  string
 	Status  Status
 	Message *schema.Message
-	Pending []durable.Pending
-	Output  json.RawMessage
+	// Messages is the model-visible conversation after this invocation.
+	Messages []schema.Message
+	Pending  []durable.Pending
+	Output   json.RawMessage
 }
 
 // Invoke starts a thread or continues one waiting for input. On an existing
@@ -186,30 +212,63 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		}
 	}
 	if exists && len(in.Messages) > 0 {
-		key, waiting, fresh, err := a.inputWait(ctx, thread)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case waiting:
-			if err := durable.Resume(ctx, a.store, thread, map[string]any{key: in.Messages}); err != nil {
+		for {
+			key, waiting, fresh, err := a.inputWait(ctx, thread)
+			if err != nil {
 				return nil, err
 			}
-			in.Messages = nil
-		case fresh:
-			// The first input step never committed (for example because the
-			// process crashed before its batch). It is still the initial input.
-		default:
-			return nil, schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
+			if waiting {
+				if err := durable.Resume(ctx, a.store, thread, map[string]any{key: inputPayload{Messages: in.Messages, Entries: in.Entries}}); err != nil {
+					return nil, err
+				}
+				in.Messages = nil
+				in.Entries = nil
+				break
+			}
+			if fresh {
+				// The first input step never committed (for example because the
+				// process crashed before its batch). It is still the initial input.
+				break
+			}
+			conflict := schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
+			h, err := a.store.Open(ctx, thread, log.ReadWrite)
+			if err != nil {
+				if errors.Is(err, log.ErrAlreadyOwned) {
+					if a.cfg.Multitask != durable.MultitaskEnqueue {
+						return nil, fmt.Errorf("%w: %v", durable.ErrThreadBusy, conflict)
+					}
+					t := time.NewTimer(25 * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return nil, ctx.Err()
+					case <-t.C:
+					}
+					continue
+				}
+				return nil, err
+			}
+			if err := h.Close(); err != nil {
+				return nil, err
+			}
+			return nil, conflict
 		}
 	}
-	run, err := durable.Run(context.WithValue(ctx, threadContextKey{}, thread), a.store, thread, func(c durable.Ctx) (struct{}, error) {
+	ctx = context.WithValue(ctx, threadContextKey{}, thread)
+	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Workdir: a.cfg.Workdir, Store: a.cfg.KV, Model: a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model})
+	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
+	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
 	if err != nil {
 		return &Result{Thread: thread}, err
 	}
 	return a.result(ctx, run.Thread, run.Status, run.Pending)
+}
+
+// Run starts a new thread with one text prompt.
+func (a *Agent) Run(ctx context.Context, prompt string) (*Result, error) {
+	return a.Invoke(ctx, "", Prompt(prompt))
 }
 
 // Continue continues a paused thread whose answers are already in the log.
@@ -253,6 +312,26 @@ func validateAnswer(key string, answer any) error {
 
 // Reconcile writes an outcome-unknown verdict and continues the thread.
 func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Verdict) (*Result, error) {
+	if r, ok := v.Result.(tool.Result); ok {
+		if entries, err := a.Entries(ctx, thread); err == nil {
+			for _, e := range entries {
+				if !log.Effect.Is(e) {
+					continue
+				}
+				data, err := log.Effect.Decode(e)
+				if err != nil || data.Key != key || data.Phase != log.EffectPhaseStarted {
+					continue
+				}
+				var info struct {
+					Tool string `json:"tool"`
+				}
+				if json.Unmarshal(data.Info, &info) == nil && info.Tool != "" {
+					v.Result = ToolOutcome{Result: r}
+				}
+				break
+			}
+		}
+	}
 	if err := durable.Reconcile(ctx, a.store, thread, key, v); err != nil {
 		return nil, err
 	}
@@ -270,7 +349,7 @@ func (a *Agent) View(ctx context.Context, thread string) (log.View, error) {
 }
 
 func (a *Agent) ensureThread(ctx context.Context, thread string) (string, error) {
-	h, err := a.store.Create(ctx, log.Header{ID: thread})
+	h, err := a.store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"thread": thread, "agent": a.cfg.Name}})
 	if errors.Is(err, log.ErrExists) {
 		return thread, nil
 	}
@@ -302,6 +381,8 @@ func (a *Agent) runOptions() []durable.RunOption {
 }
 
 type threadContextKey struct{}
+type runtimeContextKey struct{}
+type branchContextKey struct{}
 
 func inputKey(n int) string { return fmt.Sprintf("%s%d", inputPrefix, n) }
 
@@ -310,10 +391,10 @@ func turnLimitKey(input, n int) string { return fmt.Sprintf("agent/turn-limit/%d
 var errMaxTurns = errors.New("agent: max turns exceeded")
 
 func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
-	messages := append([]schema.Message(nil), in.Messages...)
+	payload := inputPayload{Messages: append([]schema.Message(nil), in.Messages...), Entries: append([]log.Entry(nil), in.Entries...)}
 	toolSeq := 0
 	for inputNo := 0; ; inputNo++ {
-		if err := a.appendInput(c, messages, inputNo == 0); err != nil {
+		if err := a.appendInput(c, payload.Messages, inputNo == 0, payload.Entries); err != nil {
 			return err
 		}
 		maxTurns, err := durable.Step(c, "max-turns", func(context.Context) (int, error) {
@@ -338,7 +419,7 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 				break
 			}
 		}
-		messages, err = durable.Await[[]schema.Message](c, inputKey(inputNo), map[string]string{"kind": "agent_input"})
+		payload, err = durable.Await[inputPayload](c, inputKey(inputNo), map[string]string{"kind": "agent_input"})
 		if err != nil {
 			return err
 		}
@@ -346,11 +427,30 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 }
 
 func messageEntry(m schema.Message) (log.Entry, error) {
+	if m.ID == "" {
+		m.ID = id.New("msg")
+	}
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = time.Now().UTC()
+	}
 	return log.Message.New(m)
 }
 
-func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool) error {
-	_, err := durable.StepEntries(c, "input", func(context.Context) (int, []log.Entry, error) {
+func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, extra []log.Entry) error {
+	in := Input{Messages: append([]schema.Message(nil), msgs...), Entries: append([]log.Entry(nil), extra...)}
+	_, err := durable.StepEntries(c, "input", func(ctx context.Context) (int, []log.Entry, error) {
+		var err error
+		for _, mw := range a.mws {
+			p, ok := mw.(InputProcessor)
+			if !ok {
+				continue
+			}
+			in, err = p.ProcessInput(ctx, in)
+			if err != nil {
+				return 0, nil, err
+			}
+		}
+		msgs, extra = in.Messages, in.Entries
 		entries := make([]log.Entry, 0, len(msgs)+2)
 		if initial {
 			if sys, err := a.initialSystemEntry(); err != nil {
@@ -378,6 +478,10 @@ func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool) 
 			if err != nil {
 				return 0, nil, err
 			}
+			entries = append(entries, e)
+		}
+		for _, e := range extra {
+			e.Data = append(json.RawMessage(nil), e.Data...)
 			entries = append(entries, e)
 		}
 		return len(msgs), entries, nil
@@ -421,6 +525,9 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 			return err
 		}
 		calls := resp.ToolCalls()
+		if err := validateToolCalls(calls); err != nil {
+			return err
+		}
 		if resp.End {
 			return nil
 		}
@@ -434,6 +541,10 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 		if a.cfg.Output != nil && len(calls) == 1 && calls[0].Name == a.cfg.Output.Name {
 			outputIndex = 0
 		}
+		branch, err := a.toolBranchSnapshot(c, thread, resp.Message)
+		if err != nil {
+			return err
+		}
 		futs := make([]durable.Future[ToolOutcome], len(calls))
 		for i, call := range calls {
 			i, call := i, call
@@ -443,7 +554,7 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 				if a.cfg.Output != nil && call.Name == a.cfg.Output.Name && outputIndex != i {
 					return ToolOutcome{Result: tool.TextResult("error: call the structured output tool exactly once, alone in a reply", true)}, nil
 				}
-				return a.toolChain(c, thread, &call)
+				return a.toolChain(c.WithValue(branchContextKey{}, branch), thread, &call)
 			})
 		}
 		results := make([]ToolOutcome, len(futs))
@@ -466,12 +577,27 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 	}
 }
 
+func validateToolCalls(calls []ToolCall) error {
+	seen := map[string]bool{}
+	for _, call := range calls {
+		if call.ID == "" {
+			return schema.Errorf(schema.CodeInvalidOutput, "model requested tool %s without a call id", call.Name)
+		}
+		if seen[call.ID] {
+			return schema.Errorf(schema.CodeInvalidOutput, "model repeated tool call id %s", call.ID)
+		}
+		seen[call.ID] = true
+	}
+	return nil
+}
+
 func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) {
 	return durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
-		req, inboxEntries, err := a.buildRequest(ctx, thread)
+		req, inboxEntries, branch, err := a.buildRequest(ctx, thread)
 		if err != nil {
 			return nil, nil, err
 		}
+		ctx = context.WithValue(ctx, branchContextKey{}, branch)
 		resp, err := a.modelChain(ctx, req)
 		if err != nil {
 			if schema.IsRetryable(err) {
@@ -483,6 +609,7 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 			return nil, nil, errors.New("agent: model chain returned nil response")
 		}
 		entries := append([]log.Entry(nil), inboxEntries...)
+		entries = append(entries, resp.Entries...)
 		if a.cfg.RequestLog {
 			x, err := modelExchangeEntry.New(ModelExchange{Request: *req, Response: &resp.Message})
 			if err != nil {
@@ -519,29 +646,85 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 	})
 }
 
-func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest, []log.Entry, error) {
+func (a *Agent) branchSnapshot(ctx context.Context, thread string) (branchRuntime, error) {
 	// The durable execution owns the write lease, so this read-only handle is
 	// a consistent view of everything committed before the current step.
 	h, err := a.store.Open(ctx, thread, log.ReadOnly)
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
 	defer h.Close()
 	all, err := log.All(ctx, h)
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
 	path, err := log.Path(all, h.Leaf())
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
 	v, err := log.BuildView(path)
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
+	return branchRuntime{entries: path, view: v}, nil
+}
+
+// toolBranchSnapshot reconstructs the branch as the tool tasks of one
+// assistant reply see it. Replay runs against a log that may already contain
+// later entries, so the snapshot is cut at the assistant message that carries
+// the calls instead of reading the current leaf blindly.
+func (a *Agent) toolBranchSnapshot(ctx context.Context, thread string, assistant schema.Message) (branchRuntime, error) {
+	branch, err := a.branchSnapshot(ctx, thread)
+	if err != nil {
+		return branchRuntime{}, err
+	}
+	ids := map[string]bool{}
+	for _, b := range assistant.Content {
+		if b.Type == schema.BlockToolUse {
+			ids[b.ToolCallID] = true
+		}
+	}
+	for i := len(branch.entries) - 1; i >= 0; i-- {
+		e := branch.entries[i]
+		if e.Type != log.Message.Name() {
+			continue
+		}
+		m, err := log.Message.Decode(e)
+		if err != nil {
+			return branchRuntime{}, err
+		}
+		if m.Role != schema.RoleAssistant {
+			continue
+		}
+		matched := false
+		for _, b := range m.Content {
+			if b.Type == schema.BlockToolUse && ids[b.ToolCallID] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		entries := append([]log.Entry(nil), branch.entries[:i+1]...)
+		v, err := log.BuildView(entries)
+		if err != nil {
+			return branchRuntime{}, err
+		}
+		return branchRuntime{entries: entries, view: v}, nil
+	}
+	return branchRuntime{}, errors.New("agent: assistant tool-call message not found in thread")
+}
+
+func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest, []log.Entry, branchRuntime, error) {
+	branch, err := a.branchSnapshot(ctx, thread)
+	if err != nil {
+		return nil, nil, branchRuntime{}, err
+	}
+	path, v := branch.entries, branch.view
 	inboxEntries, inboxMessages, err := drainInbox(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, branchRuntime{}, err
 	}
 	v.Messages = append(v.Messages, inboxMessages...)
 	system := v.System.Prompt()
@@ -577,7 +760,7 @@ func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest,
 	if a.nativeOutput && a.cfg.Output != nil {
 		applyNativeOutput(req, a.cfg.Output)
 	}
-	return req, inboxEntries, nil
+	return req, inboxEntries, branch, nil
 }
 
 func drainInbox(path []log.Entry) ([]log.Entry, []schema.Message, error) {
@@ -649,9 +832,17 @@ func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelRespons
 }
 
 func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
+	if call.Tool == nil {
+		if t, ok := a.registry.Get(call.Name); ok {
+			cp := *call
+			cp.Tool = t
+			call = &cp
+		}
+	}
+	a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
+	started := time.Now()
 	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
-		res, err := a.executeTool(c, thread, call)
-		return ToolOutcome{Result: res}, err
+		return a.executeTool(c, thread, call)
 	})
 	for i := len(a.mws) - 1; i >= 0; i-- {
 		if w, ok := a.mws[i].(ToolWrapper); ok {
@@ -659,30 +850,98 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 		}
 	}
 	cp := *call
-	return h(c, &cp)
+	out, err := h(c, &cp)
+	if err == nil {
+		a.publishTool(c, EventToolResult, call, out, time.Since(started))
+	}
+	return out, err
 }
 
-func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (tool.Result, error) {
-	t, ok := a.registry.Get(call.Name)
-	if !ok {
-		return tool.TextResult("unknown tool "+call.Name, true), nil
+func (a *Agent) publishTool(ctx context.Context, kind EventKind, call *ToolCall, out ToolOutcome, d time.Duration) {
+	ev := &ToolEvent{ID: call.ID, Name: call.Name, Input: append(json.RawMessage(nil), call.Input...), Duration: d}
+	if kind == EventToolResult {
+		ev.IsError = out.Result.IsError
+		for _, b := range out.Result.Content {
+			if b.Type == schema.BlockText && b.Text != "" {
+				if ev.Output != "" {
+					ev.Output += "\n"
+				}
+				ev.Output += b.Text
+			}
+		}
+	}
+	thread, _ := ctx.Value(threadContextKey{}).(string)
+	if thread == "" {
+		return
+	}
+	a.events.publish(thread, Event{Kind: kind, Agent: a.cfg.Name, Tool: ev})
+}
+
+func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
+	t := call.Tool
+	if t == nil {
+		var ok bool
+		t, ok = a.registry.Get(call.Name)
+		if !ok {
+			return ToolOutcome{Result: tool.TextResult("unknown tool "+call.Name, true)}, nil
+		}
 	}
 	spec := t.Spec()
 	if err := tool.Validate(spec, call.Input); err != nil {
-		return tool.TextResult(err.Error(), true), nil
+		return ToolOutcome{Result: tool.TextResult(err.Error(), true)}, nil
 	}
 	tc := tool.Call{
 		Agent:          a.cfg.Name,
 		CallID:         call.ID,
-		TaskID:         call.ID,
+		TaskID:         thread,
 		RunID:          thread,
 		IdempotencyKey: thread + "/" + call.ID,
 		Input:          append(json.RawMessage(nil), call.Input...),
+		Workdir:        a.cfg.Workdir,
+		Emit: func(eventType string, data any) {
+			Emit(c, map[string]any{"type": eventType, "data": data})
+		},
 	}
-	run := func(ctx context.Context) (tool.Result, error) {
+	writes := new(entryWrites)
+	c = c.WithValue(entryWritesKey{}, writes)
+	var nestedSeq atomic.Int32
+	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
-		return t.Execute(ctx, tc)
+		caller := func(callCtx context.Context, inv ToolInvocation) (tool.Result, error) {
+			dc, ok := durable.FromContext(callCtx)
+			if !ok {
+				return tool.Result{}, errors.New("agent: nested tool call outside durable execution")
+			}
+			nt, ok := a.registry.Get(inv.Name)
+			if !ok {
+				return tool.Result{}, fmt.Errorf("unknown tool %s", inv.Name)
+			}
+			id := inv.ID
+			if id == "" {
+				id = fmt.Sprintf("%s-j%d", tc.CallID, nestedSeq.Add(1))
+			}
+			nested := &ToolCall{ID: id, Name: inv.Name, Input: append(json.RawMessage(nil), inv.Input...), Tool: nt}
+			out, err := a.toolChain(dc, thread, nested)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			if len(out.Entries) != 0 {
+				if err := WriteEntries(callCtx, out.Entries...); err != nil {
+					return tool.Result{}, err
+				}
+			}
+			return out.Result, nil
+		}
+		ctx = context.WithValue(ctx, nestedToolCallerKey{}, caller)
+		res, err := t.Execute(ctx, tc)
+		if err != nil {
+			return ToolOutcome{}, err
+		}
+		writes.mu.Lock()
+		entries := append([]log.Entry(nil), writes.entries...)
+		writes.mu.Unlock()
+		return ToolOutcome{Result: res, Entries: entries}, nil
 	}
 	info := map[string]any{"tool": call.Name, "call_id": call.ID}
 	if spec.Idempotent {
@@ -737,8 +996,29 @@ func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []Too
 	return err
 }
 
+// Entries returns the active branch path (root first). Entries are immutable
+// log records; callers must not modify their Data.
+func (a *Agent) Entries(ctx context.Context, thread string) ([]log.Entry, error) {
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	return log.Path(all, h.Leaf())
+}
+
 func (a *Agent) result(ctx context.Context, thread string, st durable.Status, pending []durable.Pending) (*Result, error) {
-	res := &Result{Thread: thread, Pending: append([]durable.Pending(nil), pending...)}
+	visible := make([]durable.Pending, 0, len(pending))
+	for _, p := range pending {
+		if !strings.HasPrefix(p.Key, inputPrefix) {
+			visible = append(visible, p)
+		}
+	}
+	res := &Result{Thread: thread, Pending: visible}
 	res.Status = StatusPaused
 	if st == durable.StatusOutcomeUnknown {
 		res.Status = StatusOutcomeUnknown
@@ -746,6 +1026,7 @@ func (a *Agent) result(ctx context.Context, thread string, st durable.Status, pe
 		res.Status = StatusReady
 	}
 	if v, err := a.View(ctx, thread); err == nil {
+		res.Messages = append([]schema.Message(nil), v.Messages...)
 		for i := len(v.Messages) - 1; i >= 0; i-- {
 			if v.Messages[i].Role == schema.RoleAssistant {
 				m := v.Messages[i]
@@ -801,4 +1082,20 @@ func (a *Agent) inputWait(ctx context.Context, thread string) (key string, waiti
 	}
 	defer h.Close()
 	return scanInputWait(ctx, h)
+}
+
+// Name returns the configured agent name.
+func (a *Agent) Name() string { return a.cfg.Name }
+
+// Text is the final assistant message's text.
+func (r *Result) Text() string {
+	if r == nil || r.Message == nil {
+		return ""
+	}
+	return schema.Text(r.Message.Content)
+}
+
+// Interrupted reports whether the thread waits for an external answer.
+func (r *Result) Interrupted() bool {
+	return r != nil && len(r.Pending) > 0 && r.Status == StatusPaused
 }

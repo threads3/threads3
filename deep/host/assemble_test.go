@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/host"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/model"
@@ -40,10 +40,9 @@ func hostWith(models map[string]model.Model) host.Host {
 
 type hostCompaction struct{}
 
-func (hostCompaction) Name() string                                         { return "host_compaction" }
-func (hostCompaction) BeforeModel(context.Context, *agentkit.Context) error { return nil }
+func (hostCompaction) Name() string { return "host_compaction" }
 
-func names(ms []agentkit.Middleware) []string {
+func names(ms []agent.Middleware) []string {
 	var out []string
 	for _, m := range ms {
 		out = append(out, m.Name())
@@ -61,8 +60,8 @@ func TestFromDefinitionRunsTheDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if out, err := a.Run(ctx, "review the plan"); err != nil || out != "done" {
-		t.Fatalf("run: %q %v", out, err)
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out.Text() != "done" {
+		t.Fatalf("run: %q %v", out.Text(), err)
 	}
 	req := lead.Requests()[0]
 	if !strings.Contains(req.System, "You lead the review.") || !strings.Contains(req.System, "critic") || strings.Contains(req.System, "general-purpose") {
@@ -85,24 +84,24 @@ func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	r, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	r, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var asked []string
-	for i := 0; len(r.Interrupts) > 0 && i < 4; i++ {
-		for _, req := range agentkit.Requests(r) {
+	for i := 0; len(r.Pending) > 0 && i < 4; i++ {
+		for _, req := range deep.Requests(r) {
 			asked = append(asked, req.Tool)
 			for _, n := range req.Nested {
 				asked = append(asked, n.Tool)
 			}
 		}
-		if r, err = a.Invoke(ctx, "t", agentkit.ApproveAll(r)); err != nil {
+		if r, err = a.Resume(ctx, "t", deep.ApproveAll(r)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if got := strings.Join(asked, ","); got != "task,write_file" || r.Messages[len(r.Messages)-1].Content[0].Text != "done" {
-		t.Fatalf("asked %s, interrupts %d", got, len(r.Interrupts))
+		t.Fatalf("asked %s, interrupts %d", got, len(r.Pending))
 	}
 }
 

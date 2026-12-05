@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math/big"
@@ -74,7 +75,11 @@ func JSONAnswer(text string, schemaBytes json.RawMessage) (json.RawMessage, erro
 			return nil, err
 		}
 	}
-	return append(json.RawMessage(nil), canonicalJSONNumbers(t)...), nil
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(canonicalJSONNumbers(t))); err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), compact.Bytes()...), nil
 }
 
 func rejectDuplicateJSONKeys(text string) error {

@@ -198,7 +198,7 @@ func (h *memHandle) Close() error {
 func newHeader(h Header) (Header, error) {
 	if h.ID == "" {
 		h.ID = newID() + newID()
-	} else if !validIDRe.MatchString(h.ID) {
+	} else if !validThreadRe.MatchString(h.ID) || len(h.ID) > 256 {
 		return h, ErrInvalid
 	}
 	h.Version = formatVersion

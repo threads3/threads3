@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/tool"
@@ -33,8 +33,8 @@ func ExampleHost() {
 		panic(err)
 	}
 	m := fake.Script(fake.Call("shell", shellIn{Cmd: "rm -rf /"}), fake.Reply("Refused."))
-	a, _ := agentkit.New(m, append(h.AgentOptions(), agentkit.WithTools(shell))...)
-	res, _ := a.Invoke(context.Background(), "t1", agentkit.Prompt("clean up"))
+	a, _ := agent.New(agent.Config{Model: m, Middleware: h.Middleware(), Tools: []tool.Tool{shell}})
+	res, _ := a.Invoke(context.Background(), "t1", agent.Prompt("clean up"))
 	fmt.Println(toolText(res, res.Messages[1].Content[0].ToolCallID))
 	// Output: denied: destructive command
 }

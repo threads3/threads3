@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 )
@@ -30,7 +29,7 @@ func TestConfigOptionsMapRepresentativeFields(t *testing.T) {
 		Memory:    MemoryConfig{Files: []string{"AGENTS.md"}, Store: memStore},
 		Approval: ApprovalConfig{
 			InterruptOn: []string{"send*"},
-			Configs:     map[string]agentkit.InterruptConfig{"deploy": {Allowed: []agentkit.DecisionType{agentkit.Approve}}},
+			Configs:     map[string]InterruptConfig{"deploy": {Allowed: []DecisionType{Approve}}},
 		},
 		Context:     ContextConfig{Summarization: SummarizationConfig{Trigger: 99}, PromptCaching: "off"},
 		Persistence: PersistenceConfig{Store: threads},
@@ -53,7 +52,7 @@ func TestConfigOptionsMapRepresentativeFields(t *testing.T) {
 	if !reflect.DeepEqual(got.memory, []string{"AGENTS.md"}) || got.kv != memStore {
 		t.Fatalf("memory = %v %T", got.memory, got.kv)
 	}
-	wantApprovals := map[string]agentkit.InterruptConfig{"send*": {}, "deploy": {Allowed: []agentkit.DecisionType{agentkit.Approve}}}
+	wantApprovals := map[string]InterruptConfig{"send*": {}, "deploy": {Allowed: []DecisionType{Approve}}}
 	if !reflect.DeepEqual(got.interruptOn, wantApprovals) {
 		t.Fatalf("approvals = %+v", got.interruptOn)
 	}

@@ -10,9 +10,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/tool"
 )
 
 // Profile tunes the deep harness for a provider or model (Deep Agents'
@@ -29,7 +28,7 @@ type Profile struct {
 	// filesystem cannot be removed; hide its tools instead).
 	ExcludedMiddleware []string `json:"excluded_middleware,omitempty"`
 	// Middleware is added after the caller's middleware.
-	Middleware []agentkit.Middleware `json:"-"`
+	Middleware []agent.Middleware `json:"-"`
 	// NoGeneralPurpose drops the default general-purpose sub-agent.
 	NoGeneralPurpose bool `json:"no_general_purpose,omitempty"`
 	// BaseSystemPrompt: for the main agent, instructions after the
@@ -90,26 +89,26 @@ func (s *ProfileSettings) merged(own *ProfileSettings) *ProfileSettings {
 }
 
 // fill sets the request's unset parameters from s.
-func (s *ProfileSettings) fill(st *agentkit.ModelSettings) {
+func (s *ProfileSettings) fill(r *agent.ModelRequest) {
 	if s == nil {
 		return
 	}
-	if st.MaxOutputTokens <= 0 {
-		st.MaxOutputTokens = s.MaxOutputTokens
+	if r.MaxOutputTokens <= 0 {
+		r.MaxOutputTokens = s.MaxOutputTokens
 	}
-	if st.Temperature == nil {
-		st.Temperature = s.Temperature
+	if r.Temperature == nil {
+		r.Temperature = s.Temperature
 	}
-	if st.TopP == nil {
-		st.TopP = s.TopP
+	if r.TopP == nil {
+		r.TopP = s.TopP
 	}
-	if st.Thinking == nil {
-		st.Thinking = s.Thinking
+	if r.Thinking == nil {
+		r.Thinking = s.Thinking
 	}
 	if len(s.Options) > 0 {
 		opts := maps.Clone(s.Options)
-		maps.Copy(opts, st.Options)
-		st.Options = opts
+		maps.Copy(opts, r.Options)
+		r.Options = opts
 	}
 }
 
@@ -199,41 +198,34 @@ func (p Profile) empty() bool {
 	return p.PromptSuffix == "" && len(p.ToolDescriptions) == 0 && len(p.ExcludedTools) == 0 && p.Settings == nil
 }
 
-// describedTool overrides a tool's description.
-type describedTool struct {
-	tool.Tool
-	desc string
-}
-
-func (t describedTool) Spec() tool.Spec { s := t.Tool.Spec(); s.Description = t.desc; return s }
-
 // profileMiddleware applies the request side of a profile.
-func profileMiddleware(p Profile) agentkit.Middleware {
-	return agentkit.WrapModelCall("harness_profile", func(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-		cp := *r
-		p.Settings.fill(&cp.Settings)
-		if p.PromptSuffix != "" {
-			cp.System = strings.TrimSpace(cp.System + "\n\n" + p.PromptSuffix)
-		}
-		cp.Tools = nil
-		for _, t := range r.Tools {
-			name := t.Spec().Name
-			if slices.Contains(p.ExcludedTools, name) {
-				continue
+func profileMiddleware(p Profile) agent.Middleware {
+	return agent.MiddlewareFuncs("harness_profile", agent.MiddlewareOptions{WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
+		return func(ctx context.Context, r *agent.ModelRequest) (*agent.ModelResponse, error) {
+			cp := *r
+			p.Settings.fill(&cp)
+			if p.PromptSuffix != "" {
+				cp.System = strings.TrimSpace(cp.System + "\n\n" + p.PromptSuffix)
 			}
-			if d, ok := p.ToolDescriptions[name]; ok {
-				t = describedTool{t, d}
+			cp.Tools = nil
+			for _, t := range r.Tools {
+				if slices.Contains(p.ExcludedTools, t.Name) {
+					continue
+				}
+				if d, ok := p.ToolDescriptions[t.Name]; ok {
+					t.Description = d
+				}
+				cp.Tools = append(cp.Tools, t)
 			}
-			cp.Tools = append(cp.Tools, t)
+			return next(ctx, &cp)
 		}
-		return next(ctx, &cp)
-	})
+	}})
 }
 
 // applyProfile removes excluded middleware (never the filesystem) and adds
 // the profile's own.
-func applyProfile(p Profile, stack []agentkit.Middleware) []agentkit.Middleware {
-	out := slices.DeleteFunc(slices.Clone(stack), func(mw agentkit.Middleware) bool {
+func applyProfile(p Profile, stack []agent.Middleware) []agent.Middleware {
+	out := slices.DeleteFunc(slices.Clone(stack), func(mw agent.Middleware) bool {
 		return mw.Name() != NameFilesystem && slices.Contains(p.ExcludedMiddleware, mw.Name())
 	})
 	out = mergeByName(out, p.Middleware)

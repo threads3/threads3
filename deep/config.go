@@ -5,10 +5,10 @@ import (
 	"io"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/provider"
-	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/mcp"
@@ -23,7 +23,7 @@ type Config struct {
 	Name, SystemPrompt string
 	Model              model.Model
 	Tools              []tool.Tool
-	Middleware         []agentkit.Middleware
+	Middleware         []agent.Middleware
 
 	Files       FilesConfig
 	SubAgents   SubAgentsConfig
@@ -39,7 +39,7 @@ type Config struct {
 
 	Interpreter       Interpreter
 	WithoutMiddleware []string
-	AgentOptions      []agentkit.Option
+	AgentOptions      []AgentOption
 	Debug             io.Writer
 }
 
@@ -75,11 +75,11 @@ type MemoryConfig struct {
 // for the same pattern.
 type ApprovalConfig struct {
 	InterruptOn []string
-	Configs     map[string]agentkit.InterruptConfig
+	Configs     map[string]InterruptConfig
 }
 
 // ContextConfig configures context management. PromptCaching is the
-// cache TTL passed to prebuilt.PromptCaching (empty = "5m", "off"
+// cache TTL passed to the prompt-caching middleware (empty = "5m", "off"
 // disables caching).
 type ContextConfig struct {
 	Summarization   SummarizationConfig
@@ -91,10 +91,11 @@ type ContextConfig struct {
 // Store is the thread-log store used by the agent and its sub-agents.
 type PersistenceConfig struct {
 	Store      log.Store
-	Durability kernel.Durability
-	Multitask  kernel.MultitaskStrategy
-	ModelLog   agentkit.ModelLog
-	SessionLog *agentkit.SessionLog
+	Durability durable.Durability
+	// Multitask overrides the default enqueue behavior. It is a pointer so
+	// an explicit durable.MultitaskReject is distinguishable from an unset field.
+	Multitask  *durable.Multitask
+	RequestLog bool
 }
 
 func summarizationConfigured(sc SummarizationConfig) bool {
@@ -189,16 +190,11 @@ func (c Config) options() []Option {
 	if c.Persistence.Durability != "" {
 		opts = append(opts, WithDurability(c.Persistence.Durability))
 	}
-	// kernel.MultitaskEnqueue is zero and the default; pass every other
-	// value through the existing validation.
-	if c.Persistence.Multitask != kernel.MultitaskEnqueue {
-		opts = append(opts, WithMultitask(c.Persistence.Multitask))
+	if c.Persistence.Multitask != nil {
+		opts = append(opts, WithMultitask(*c.Persistence.Multitask))
 	}
-	if c.Persistence.ModelLog != nil {
-		opts = append(opts, WithModelLog(c.Persistence.ModelLog))
-	}
-	if c.Persistence.SessionLog != nil {
-		opts = append(opts, WithSessionLog(c.Persistence.SessionLog))
+	if c.Persistence.RequestLog {
+		opts = append(opts, WithRequestLog())
 	}
 	if len(c.MCP) != 0 {
 		opts = append(opts, WithMCPServers(c.MCP...))

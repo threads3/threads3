@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/schema"
@@ -35,12 +35,12 @@ func BenchmarkDeepLongThread(b *testing.B) {
 				}
 				steps = append(steps, text("done"))
 				a, err := deep.New(fake.New(fake.Config{Steps: steps}), deep.WithoutGeneralPurpose(), deep.WithTools(echo),
-					deep.WithAgentOptions(agentkit.WithMaxSteps(8*n+40)))
+					deep.WithAgentOptions(func(c *agent.Config) { c.MaxTurns = 8*n + 40 }))
 				if err != nil {
 					b.Fatal(err)
 				}
 				b.StartTimer()
-				res, err := a.Invoke(context.Background(), "", agentkit.Prompt("go"))
+				res, err := a.Invoke(context.Background(), "", deep.Prompt("go"))
 				if err != nil || res.Text() != "done" {
 					b.Fatalf("%v %q", err, res.Text())
 				}

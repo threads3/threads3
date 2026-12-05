@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/memory"
@@ -62,7 +62,7 @@ func TestLongTermMemoryScopes(t *testing.T) {
 	st := &memStore{}
 	_, _ = st.Add(context.Background(), memory.Entry{Kind: memory.KindOrg, Content: "Never promise refunds."})
 	mw := deep.LongTermMemory(deep.LongTermMemoryConfig{Store: st, User: func(ctx context.Context) string {
-		u, _ := agentkit.ContextAs[userCtx](ctx)
+		u, _ := agent.ContextAs[userCtx](ctx)
 		return u.user
 	}})
 	m := fake.New(fake.Config{Steps: []fake.Step{
@@ -76,10 +76,10 @@ func TestLongTermMemoryScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := a.Invoke(ctx, "alice-1", agentkit.Prompt("remember"), agentkit.WithContext(userCtx{"alice"})); err != nil {
+	if _, err := a.Invoke(agent.WithContext(ctx, userCtx{"alice"}), "alice-1", deep.Prompt("remember")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "bob-1", agentkit.Prompt("hi"), agentkit.WithContext(userCtx{"bob"})); err != nil {
+	if _, err := a.Invoke(agent.WithContext(ctx, userCtx{"bob"}), "bob-1", deep.Prompt("hi")); err != nil {
 		t.Fatal(err)
 	}
 	reqs := m.Requests()
@@ -95,7 +95,7 @@ func TestLongTermMemoryScopes(t *testing.T) {
 // Consolidation reads a finished conversation and saves the durable facts.
 func TestConsolidateSavesDurableFacts(t *testing.T) {
 	st := &memStore{}
-	userOf := func(ctx context.Context) string { u, _ := agentkit.ContextAs[userCtx](ctx); return u.user }
+	userOf := func(ctx context.Context) string { u, _ := agent.ContextAs[userCtx](ctx); return u.user }
 	mw := deep.LongTermMemory(deep.LongTermMemoryConfig{Store: st, User: userOf})
 	m := fake.New(fake.Config{Steps: []fake.Step{text("I'll remember you like green tea.")}})
 	a, err := deep.New(m, deep.WithName("concierge"), deep.WithoutGeneralPurpose())
@@ -103,7 +103,7 @@ func TestConsolidateSavesDurableFacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := a.Invoke(ctx, "c1", agentkit.Prompt("I only drink green tea")); err != nil {
+	if _, err := a.Invoke(ctx, "c1", deep.Prompt("I only drink green tea")); err != nil {
 		t.Fatal(err)
 	}
 	cm := fake.New(fake.Config{Steps: []fake.Step{

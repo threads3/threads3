@@ -9,7 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/clip"
 	"github.com/threads3/threads3/internal/tokens"
 	"github.com/threads3/threads3/schema"
@@ -22,7 +24,7 @@ var mutating = map[string]bool{ToolWriteFile: true, ToolEditFile: true, ToolDele
 
 // sameTurnWrite reports an earlier call of c's turn (same assistant
 // message) that changes the file c changes.
-func sameTurnWrite(c *agentkit.ToolCall) (path, other string) {
+func sameTurnWrite(ctx context.Context, c *agent.ToolCall) (path, other string) {
 	if !mutating[c.Name] {
 		return "", ""
 	}
@@ -43,7 +45,10 @@ func sameTurnWrite(c *agentkit.ToolCall) (path, other string) {
 	}
 	mine := pathsOf(c.Name, c.Input)
 	p := strings.Join(mine, ", ")
-	msgs := agentkit.Messages.Shared(c.State) // read only
+	var msgs []schema.Message
+	if rt := agent.RuntimeOf(ctx); rt != nil {
+		msgs = rt.View.Messages
+	}
 
 	for i := len(msgs) - 1; i >= 0; i-- {
 		if msgs[i].Role != schema.RoleAssistant {
@@ -70,54 +75,118 @@ func sameTurnWrite(c *agentkit.ToolCall) (path, other string) {
 	return p, ""
 }
 
-// WrapToolCall offloads large results: the full text goes to
-// /large_tool_results/<call id>, the model sees the path and a preview.
-func (f *filesystem) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
-	if p, other := sameTurnWrite(c); other != "" {
-		// calls of one turn run in parallel: a second change to the same
-		// file would lose one of them
-		return errResult("%s is also changed by call %s of this turn; change it again after that call's result", p, other), nil
-	}
-	res, err := next(ctx, c)
-	if err == nil {
-		res = f.offloadResult(ctx, res)
-	}
-	if err != nil || f.cfg.OffloadTokens < 0 || c.Name == ToolReadFile {
-		return res, err
-	}
-	var text strings.Builder
-	for _, b := range res.Content {
-		if b.Type != schema.BlockText {
-			return res, nil // multimodal results are not offloaded
+func (f *filesystem) gatePaths(dc durable.Ctx, callID string, op Operation, paths ...string) (tool.Result, bool, error) {
+	for _, p := range paths {
+		if r, ok, err := f.gate(dc, callID, op, p); !ok {
+			return r, false, err
 		}
-		text.WriteString(b.Text)
 	}
-	if tokens.Text(text.String()) <= int64(f.cfg.OffloadTokens) {
-		return res, nil
-	}
-	p := "/large_tool_results/" + label(c.ID)
-	if err := f.cfg.Backend.Write(ctx, p, []byte(text.String())); err != nil {
-		return res, nil // nowhere to put it: keep the result
-	}
-	lines := strings.SplitN(text.String(), "\n", 11)
-	if len(lines) > 10 {
-		lines = lines[:10]
-	}
-	for i := range lines {
-		lines[i] = clip.Ellipsis(lines[i], 300)
-	}
-	res.Content = []schema.Block{{Type: schema.BlockText, Text: fmt.Sprintf(
-		"The result of %s was too large (%d bytes) and was saved to %s. First lines:\n%s\n...\nUse read_file with offset/limit or grep on %s to see more.",
-		c.Name, text.Len(), p, strings.Join(lines, "\n"), p)}}
-	return res, nil
+	return tool.Result{}, true, nil
 }
 
-var (
-	_ agentkit.ToolProvider     = (*filesystem)(nil)
-	_ agentkit.WrapToolCallHook = (*filesystem)(nil)
-	_ agentkit.PromptProvider   = (*filesystem)(nil)
-	_ agentkit.ChannelProvider  = (*filesystem)(nil)
-)
+// approvalTargets returns the backend paths a file tool call touches.
+func (f *filesystem) approvalTargets(ctx context.Context, call *agent.ToolCall) (Operation, []string, error) {
+	var a struct {
+		FilePath string `json:"file_path"`
+		Path     string `json:"path"`
+		Patch    string `json:"patch"`
+	}
+	if err := json.Unmarshal(call.Input, &a); err != nil {
+		return "", nil, err
+	}
+	workdir := ""
+	if rt := agent.RuntimeOf(ctx); rt != nil {
+		workdir = rt.Workdir
+	}
+	resolve := func(p string) string {
+		if f.coding() && p == "" && workdir != "" {
+			return cleanPath(filepath.ToSlash(workdir))
+		}
+		return f.path(tool.Call{Workdir: workdir}, p)
+	}
+	p := resolve(a.FilePath + a.Path)
+	switch call.Name {
+	case ToolWriteFile, ToolEditFile, ToolDelete:
+		return OpWrite, []string{p}, nil
+	case ToolReadFile:
+		return OpRead, []string{p}, nil
+	case ToolLs, ToolGlob, ToolGrep:
+		return OpRead, []string{p}, nil
+	case ToolApplyPatch:
+		ops, err := coding.ParsePatch(a.Patch)
+		if err != nil {
+			return "", nil, err
+		}
+		var paths []string
+		for _, op := range ops {
+			for _, p := range []string{op.Path, op.MoveTo} {
+				if p != "" {
+					paths = append(paths, resolve(p))
+				}
+			}
+		}
+		return OpWrite, paths, nil
+	}
+	return "", nil, nil
+}
+
+// WrapTool offloads large results: the full text goes to
+// /large_tool_results/<call id>, the model sees the path and a preview.
+func (f *filesystem) WrapTool(next agent.ToolHandler) agent.ToolHandler {
+	return func(dc durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
+		if op, paths, err := f.approvalTargets(dc, call); err == nil && op != "" {
+			if r, ok, err := f.gatePaths(dc, call.ID, op, paths...); !ok {
+				return agent.ToolOutcome{Result: r}, err
+			}
+		}
+		if p, other := sameTurnWrite(dc, call); other != "" {
+			// calls of one turn run in parallel: a second change to the same
+			// file would lose one of them
+			return agent.ToolOutcome{Result: errResult("%s is also changed by call %s of this turn; change it again after that call's result", p, other)}, nil
+		}
+		out, err := next(dc, call)
+		if err == nil {
+			out.Result = f.offloadResult(dc, out.Result)
+		}
+		if err != nil || f.cfg.OffloadTokens < 0 || call.Name == ToolReadFile {
+			return out, err
+		}
+		var text strings.Builder
+		for _, b := range out.Result.Content {
+			if b.Type != schema.BlockText {
+				return out, nil // multimodal results are not offloaded
+			}
+			text.WriteString(b.Text)
+		}
+		if tokens.Text(text.String()) <= int64(f.cfg.OffloadTokens) {
+			return out, nil
+		}
+		p := "/large_tool_results/" + label(call.ID)
+		data := []byte(text.String())
+		if _, st := backend.Route(f.cfg.Backend, p).(stateBackend); st {
+			e, err := fileUpdateEntry(map[string]*FileData{p: newFileData(data)})
+			if err != nil {
+				return out, nil
+			}
+			out.Entries = append(out.Entries, e)
+		} else if err := f.cfg.Backend.Write(dc, p, data); err != nil {
+			return out, nil // nowhere to put it: keep the result
+		}
+		lines := strings.SplitN(text.String(), "\n", 11)
+		if len(lines) > 10 {
+			lines = lines[:10]
+		}
+		for i := range lines {
+			lines[i] = clip.Ellipsis(lines[i], 300)
+		}
+		out.Result.Content = []schema.Block{{Type: schema.BlockText, Text: fmt.Sprintf(
+			"The result of %s was too large (%d bytes) and was saved to %s. First lines:\n%s\n...\nUse read_file with offset/limit or grep on %s to see more.",
+			call.Name, text.Len(), p, strings.Join(lines, "\n"), p)}}
+		return out, nil
+	}
+}
+
+var _ agent.Middleware = (*filesystem)(nil)
 
 // callScoped hands backends the running call (tool.CallFrom): a workspace
 // backend resolves paths against its workdir and hidden paths.

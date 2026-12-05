@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/tool"
@@ -28,7 +28,7 @@ func TestMemoryAndSkillsFromBackend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestSkillToolsAreGatedBySkillReads(t *testing.T) {
 	}})
 	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSkills(dir),
 		deep.WithSkillTools(mk("create_issue", &created)),
-		deep.WithSkillToolResolver(func(name string, _ *agentkit.Runtime) []tool.Tool {
+		deep.WithSkillToolResolver(func(name string, _ *agent.Runtime) []tool.Tool {
 			if name == "linear_mcp" {
 				return []tool.Tool{mk("mcp_linear_list_ab12", &resolved)}
 			}
@@ -123,7 +123,7 @@ func TestSkillToolsAreGatedBySkillReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("file a bug"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("file a bug"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestPinnedSkills(t *testing.T) {
 	if _, err := a.Invoke(ctx, "t", deep.PromptWithSkills("/haiku about rain", "haiku", "nope")); err != nil {
 		t.Fatal(err)
 	}
-	a.Invoke(ctx, "t", agentkit.Prompt("again"))
+	a.Invoke(ctx, "t", deep.Prompt("again"))
 	a.Invoke(ctx, "t", deep.PromptWithSkills("plain"))
 	reqs := m.Requests()
 	if !strings.Contains(reqs[0].System, "## Pinned skill: haiku\n") || !strings.Contains(reqs[0].System, "Use 5-7-5.") || strings.Contains(reqs[0].System, "nope") {

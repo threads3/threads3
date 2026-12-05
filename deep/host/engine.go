@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/model"
@@ -96,14 +95,14 @@ type hostEntry struct {
 
 // Middleware is def's assembled stack (its tools offered by a
 // deep_tools middleware).
-func (h *Harnesses) Middleware(def agent.Definition) []agentkit.Middleware {
+func (h *Harnesses) Middleware(def agent.Definition) []agent.Middleware {
 	hs, err := h.Get(def)
 	if err != nil {
-		return []agentkit.Middleware{failedHarness{err}}
+		return []agent.Middleware{failedHarness{err}}
 	}
 	mws := hs.Middleware
 	if len(hs.Tools) > 0 {
-		mws = append([]agentkit.Middleware{toolsMW(hs.Tools)}, mws...)
+		mws = append([]agent.Middleware{toolsMW(hs.Tools)}, mws...)
 	}
 	return mws
 }
@@ -166,8 +165,9 @@ func (t toolsMW) Tools() []tool.Tool { return t }
 type failedHarness struct{ err error }
 
 func (failedHarness) Name() string { return "deep_harness" }
-func (f failedHarness) WrapModelCall(context.Context, *agentkit.ModelRequest, agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	return nil, f.err
+
+func (f failedHarness) WrapModel(agent.ModelHandler) agent.ModelHandler {
+	return func(context.Context, *agent.ModelRequest) (*agent.ModelResponse, error) { return nil, f.err }
 }
 
 func (h Host) child(parent agent.Definition, scope, name string) (agent.Definition, bool) {

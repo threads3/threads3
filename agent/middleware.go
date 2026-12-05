@@ -3,8 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync"
 
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
@@ -21,6 +24,9 @@ type ModelResponse struct {
 	Message schema.Message `json:"message"`
 	End     bool           `json:"end,omitempty"`
 	Retry   bool           `json:"retry,omitempty"`
+	// Entries are middleware-owned log entries committed in the same batch as
+	// Message. They are memoized with the model step, like tool outcome entries.
+	Entries []log.Entry `json:"entries,omitempty"`
 }
 
 // ToolCalls returns the tool uses requested by Message in block order.
@@ -44,6 +50,9 @@ type ToolCall struct {
 	ID    string          `json:"id"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
+	// Tool is an optional middleware-resolved implementation. It is run-time
+	// metadata, never memoized; resolution must be deterministic across replay.
+	Tool tool.Tool `json:"-"`
 	// Sequence is the deterministic zero-based position of this call among
 	// all tool calls declared by the durable thread. It makes approval keys
 	// unique even when a provider reuses a call id in a later turn.
@@ -63,6 +72,68 @@ type ToolOutcome struct {
 // ToolHandler is the inner or wrapped tool invocation.
 type ToolHandler func(c durable.Ctx, call *ToolCall) (ToolOutcome, error)
 
+// ErrOutsideTool means WriteEntries was called outside the execution of an
+// agent tool.
+var ErrOutsideTool = errors.New("agent: WriteEntries outside a tool execution")
+
+type entryWritesKey struct{}
+
+type entryWrites struct {
+	mu      sync.Mutex
+	entries []log.Entry
+}
+
+// WriteEntries records log entries inside a tool execution. They are part of
+// the tool's memoized durable outcome and commit atomically with its result.
+func WriteEntries(ctx context.Context, entries ...log.Entry) error {
+	w, ok := ctx.Value(entryWritesKey{}).(*entryWrites)
+	if !ok {
+		return ErrOutsideTool
+	}
+	cp := append([]log.Entry(nil), entries...)
+	for i := range cp {
+		cp[i].Data = append(json.RawMessage(nil), cp[i].Data...)
+	}
+	w.mu.Lock()
+	w.entries = append(w.entries, cp...)
+	w.mu.Unlock()
+	return nil
+}
+
+// Runtime is the agent execution metadata available to middleware and tools.
+// Entries and View are the branch snapshot for the model or tool step the
+// context belongs to; they are empty outside one.
+type Runtime struct {
+	Agent   string
+	Thread  string
+	Workdir string
+	Entries []log.Entry
+	View    log.View
+	// Store is the agent's configured long-term store (nil when absent).
+	Store kv.Store
+	// Model is the configured model name, when available.
+	Model string
+}
+
+// RuntimeOf returns the runtime of an agent model/tool call, or nil outside
+// one. The returned value is a snapshot owned by the caller.
+func RuntimeOf(ctx context.Context) *Runtime {
+	base, ok := ctx.Value(runtimeContextKey{}).(Runtime)
+	if !ok {
+		return nil
+	}
+	if branch, ok := ctx.Value(branchContextKey{}).(branchRuntime); ok {
+		base.Entries = branch.entries
+		base.View = branch.view
+	}
+	return &base
+}
+
+type branchRuntime struct {
+	entries []log.Entry
+	view    log.View
+}
+
 // Middleware is the marker interface every agent middleware implements.
 type Middleware interface {
 	Name() string
@@ -77,6 +148,35 @@ type ModelWrapper interface {
 type ToolWrapper interface {
 	WrapTool(next ToolHandler) ToolHandler
 }
+
+// InputProcessor transforms user input inside the durable input step,
+// before it is committed. Implementations must be deterministic; any side
+// effect must be idempotent because a torn commit can retry the step.
+type InputProcessor interface {
+	ProcessInput(context.Context, Input) (Input, error)
+}
+
+// ToolInvocation is a nested tool call made by another tool. IDs must be
+// deterministic across replay.
+type ToolInvocation struct {
+	ID    string
+	Name  string
+	Input json.RawMessage
+}
+
+// CallTool invokes a registered agent tool through the middleware chain.
+// It is available only while an agent tool executes. Nested outcomes are
+// durable operations in the caller's scope; their middleware entries are
+// committed with the calling tool's outcome.
+func CallTool(ctx context.Context, inv ToolInvocation) (tool.Result, error) {
+	caller, ok := ctx.Value(nestedToolCallerKey{}).(func(context.Context, ToolInvocation) (tool.Result, error))
+	if !ok {
+		return tool.Result{}, errors.New("agent: CallTool outside an agent tool execution")
+	}
+	return caller(ctx, inv)
+}
+
+type nestedToolCallerKey struct{}
 
 // ToolProvider contributes tools to the agent.
 type ToolProvider interface {
@@ -194,4 +294,23 @@ func After(name string, fn func(context.Context) error) Middleware {
 			}
 		},
 	}
+}
+
+type invocationContextKey struct{}
+
+// WithContext attaches application invocation metadata to ctx. Unlike
+// arbitrary context values it is part of the agent runtime contract and is
+// available to memory/profile middleware through ContextAs.
+func WithContext(ctx context.Context, v any) context.Context {
+	return context.WithValue(ctx, invocationContextKey{}, v)
+}
+
+// ContextAs returns invocation metadata attached with WithContext as T.
+func ContextAs[T any](ctx context.Context) (T, bool) {
+	var zero T
+	v, ok := ctx.Value(invocationContextKey{}).(T)
+	if !ok {
+		return zero, false
+	}
+	return v, true
 }

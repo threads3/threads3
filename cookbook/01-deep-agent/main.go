@@ -43,12 +43,16 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 	}
 	fmt.Fprintln(out)
 
-	snap, err := a.State(ctx, "quickstart")
+	entries, err := a.Entries(ctx, "quickstart")
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "files: %v\n", keys(deep.Files.Get(snap.State)))
-	fmt.Fprintf(out, "plan: %v\n", deep.Todos.Get(snap.State))
+	todos, _, err := deep.Todos.Get(entries)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "files: %v\n", keys(deep.Files.Get(entries)))
+	fmt.Fprintf(out, "plan: %v\n", todos)
 	return nil
 }
 

@@ -73,8 +73,24 @@ func TestSessionSQLOwnershipAcrossProcesses(t *testing.T) {
 	if _, err := b.Open(ctx, "s1", log.ReadWrite); !errors.Is(err, log.ErrAlreadyOwned) {
 		t.Fatalf("second writer: %v, want ErrAlreadyOwned", err)
 	}
-	// renewal keeps the lease held past its original expiry
-	time.Sleep(2 * ttl)
+	// renewal keeps the lease held past its original expiry. Wait for the
+	// renewal itself rather than a wall-clock multiple of the TTL: under a
+	// loaded race runner the holder may legitimately be stalled long enough
+	// for the first lease to expire.
+	var initial, renewed int64
+	if err := db.QueryRow(`SELECT expires_ms FROM kernel_leases WHERE scope='test' AND thread_id='s1'`).Scan(&initial); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for renewed <= initial && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		if err := db.QueryRow(`SELECT expires_ms FROM kernel_leases WHERE scope='test' AND thread_id='s1'`).Scan(&renewed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if renewed <= initial {
+		t.Fatalf("lease was not renewed: initial %d renewed %d", initial, renewed)
+	}
 	if _, err := b.Open(ctx, "s1", log.ReadWrite); !errors.Is(err, log.ErrAlreadyOwned) {
 		t.Fatalf("after renewal: %v, want ErrAlreadyOwned", err)
 	}

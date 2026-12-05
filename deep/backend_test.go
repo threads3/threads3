@@ -11,12 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/backend/backendtest"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/kv"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
@@ -60,11 +61,15 @@ func TestFileToolsAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := deep.Files.Get(res.State)
+	entries, err := a.Entries(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := deep.Files.Get(entries)
 	if files["/work/a.go"] == nil || !strings.Contains(files["/work/a.go"].Content, "return 1") || files["/work/b.md"] != nil || files["/secret/key.txt"] != nil {
 		t.Fatalf("files: %v", files)
 	}
@@ -111,14 +116,18 @@ func TestLargeResultsAreOffloaded(t *testing.T) {
 	dump := toolOf("dump", big)
 	m := fake.New(fake.Config{Steps: []fake.Step{call("c1", "dump", `{}`), text("done")}})
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithTools(dump))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := toolText(res, "c1"); len(got) > 2000 || !strings.Contains(got, "/large_tool_results/c1") || !strings.Contains(got, "row of data") {
 		t.Fatalf("offloaded result: %.300s (%d bytes)", got, len(got))
 	}
-	if f := deep.Files.Get(res.State)["/large_tool_results/c1"]; f == nil || f.Content != big {
+	entries, err := a.Entries(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := deep.Files.Get(entries)["/large_tool_results/c1"]; f == nil || f.Content != big {
 		t.Fatal("full result not saved")
 	}
 }
@@ -135,7 +144,7 @@ func TestLocalShellBackendExecutes(t *testing.T) {
 	}})
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{Mode: sandbox.ModeNone})))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,14 +169,21 @@ func TestLocalShellBackendExecutes(t *testing.T) {
 	a, _ = deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{Mode: sandbox.ModeNone})))
 	var live bool
-	for ev, err := range a.Stream(ctx, "t2", agentkit.Prompt("go")) {
+	for ev, err := range a.Stream(ctx, "t2", deep.Prompt("go")) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		live = live || (ev.Kind == agentkit.EventCustom && strings.Contains(string(ev.Custom), "tool.output") && strings.Contains(string(ev.Custom), "streamed"))
+		live = live || (ev.Kind == deep.EventCustom && strings.Contains(string(ev.Custom), "tool.output") && strings.Contains(string(ev.Custom), "streamed"))
 	}
-	st, _ := a.State(ctx, "t2")
-	res = &agentkit.Result{Messages: agentkit.Messages.Get(st.State)}
+	entries, err := a.Entries(ctx, "t2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := log.BuildView(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res = &agent.Result{Messages: view.Messages}
 	if out := toolText(res, "r"); !live || !strings.Contains(out, "  4999\tline 4999") || !strings.Contains(out, "  5001\t") || strings.Contains(out, "line 4998") {
 		t.Fatalf("live %v, read: %q", live, out)
 	}
@@ -183,10 +199,10 @@ func TestStoreBackendOutlivesThreads(t *testing.T) {
 		call("r", "read_file", `{"file_path":"/memories/prefs.md"}`), text("read"),
 	}})
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(be))
-	if _, err := a.Invoke(ctx, "t1", agentkit.Prompt("remember")); err != nil {
+	if _, err := a.Invoke(ctx, "t1", deep.Prompt("remember")); err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t2", agentkit.Prompt("recall"))
+	res, err := a.Invoke(ctx, "t2", deep.Prompt("recall"))
 	if err != nil || !strings.Contains(toolText(res, "r"), "likes tea") {
 		t.Fatalf("%v %q", err, toolText(res, "r"))
 	}
@@ -210,21 +226,21 @@ func TestFilesystemAskRule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
-		if err != nil || len(res.Interrupts) != 1 {
-			t.Fatalf("expected one approval pause: %v %d", err, len(res.Interrupts))
+		res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+		if err != nil || len(res.Pending) != 1 {
+			t.Fatalf("expected one approval pause: %v %d", err, len(res.Pending))
 		}
-		res, err = a.Invoke(ctx, "t", agentkit.Decide(res, func(agentkit.ApprovalRequest) agentkit.Decision {
+		res, err = a.Resume(ctx, "t", deep.Decide(res, func(deep.ApprovalRequest) deep.Decision {
 			if approve {
-				return agentkit.Decision{Type: agentkit.Approve}
+				return deep.Decision{Type: deep.Approve}
 			}
-			return agentkit.Decision{Type: agentkit.Reject, Message: "not on prod"}
+			return deep.Decision{Type: deep.Reject, Message: "not on prod"}
 		}))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := b.Read(ctx, "/tmp/scratch"); err != nil || len(res.Interrupts) != 0 {
-			t.Fatalf("an unmatched write must not wait: %v %d", err, len(res.Interrupts))
+		if _, err := b.Read(ctx, "/tmp/scratch"); err != nil || len(res.Pending) != 0 {
+			t.Fatalf("an unmatched write must not wait: %v %d", err, len(res.Pending))
 		}
 		_, rerr := b.Read(ctx, "/prod/config.yaml")
 		if approve != (rerr == nil) {
@@ -274,7 +290,7 @@ func TestGrepIgnoresDelegatesAndCaps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,14 +327,18 @@ func TestSameTurnWritesOfOneFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(toolText(res, "w2"), "also changed by call w1") || strings.Contains(toolText(res, "w3"), "also changed") {
 		t.Fatalf("w2 %q w3 %q", toolText(res, "w2"), toolText(res, "w3"))
 	}
-	if got := deep.Files.Get(res.State)["/a.md"]; got == nil || got.Content != "two" {
+	entries, err := a.Entries(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := deep.Files.Get(entries)["/a.md"]; got == nil || got.Content != "two" {
 		t.Fatalf("a.md: %+v", got)
 	}
 }
@@ -332,15 +352,19 @@ func TestSummaryArchivesHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("the first task: remember the codeword ZEBRA")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("the first task: remember the codeword ZEBRA")); err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt(strings.Repeat("now the second task, a long one. ", 4)))
+	_, err = a.Invoke(ctx, "t", deep.Prompt(strings.Repeat("now the second task, a long one. ", 4)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var archived string
-	for p, f := range deep.Files.Get(res.State) {
+	entries, err := a.Entries(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for p, f := range deep.Files.Get(entries) {
 		if strings.HasPrefix(p, "/conversation_history/") && f != nil {
 			archived = p
 			if !strings.Contains(f.Content, "ZEBRA") || !strings.Contains(f.Content, "first done") {
@@ -367,7 +391,7 @@ func TestCodingDialect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -394,11 +418,11 @@ func TestWorkspaceBackendCodingDialect(t *testing.T) {
 		text("ok"),
 	}})
 	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
-		deep.WithBackend(coding.Workspace()), deep.WithAgentOptions(agentkit.WithWorkdir(dir)))
+		deep.WithBackend(coding.Workspace()), deep.WithAgentOptions(func(c *agent.Config) { c.Workdir = dir }))
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +471,7 @@ func TestPermissionsConfineTheShell(t *testing.T) {
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithBackend(deep.LocalShellBackend(root, sandbox.Spec{})),
 		deep.WithPermissions(deep.Deny(deep.ReadWrite, "/secrets/**")))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,13 +499,16 @@ func TestBinaryOffload(t *testing.T) {
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(root)), deep.WithBinaryOffload(""))
 	userImg := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "see"},
 		{Type: schema.BlockImage, MediaType: "image/png", Data: png}}}
-	if _, err := a.Invoke(ctx, "t", agentkit.UserMessages(userImg)); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.UserMessages(userImg)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("again")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("again")); err != nil {
 		t.Fatal(err)
 	}
-	st, _ := a.State(ctx, "t")
+	entries, err := a.Entries(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var refs int
 	var walk func([]schema.Block)
 	walk = func(bs []schema.Block) {
@@ -495,7 +522,11 @@ func TestBinaryOffload(t *testing.T) {
 			}
 		}
 	}
-	for _, msg := range agentkit.Messages.Get(st.State) {
+	view, err := log.BuildView(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range view.Messages {
 		walk(msg.Content)
 	}
 	files, _ := os.ReadDir(filepath.Join(root, "blobs"))
@@ -536,14 +567,97 @@ func TestStateBackendKeepsBinaryFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := toolText(res, "g"); got != fmt.Sprintf("%x", bin) {
 		t.Fatalf("read back %s, want %x", got, bin)
 	}
-	if f := deep.Files.Get(res.State)["/img.bin"]; f == nil || string(f.Bytes()) != string(bin) {
+	entries, err := a.Entries(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := deep.Files.Get(entries)["/img.bin"]; f == nil || string(f.Bytes()) != string(bin) {
 		t.Fatalf("state file = %+v", f)
+	}
+}
+
+func TestCodingPermissionChecksResolvedWorkdirPath(t *testing.T) {
+	dir := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"path":"secret/x.txt","content":"x"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
+		deep.WithBackend(coding.Workspace()), deep.WithAgentOptions(func(c *agent.Config) { c.Workdir = dir }),
+		deep.WithPermissions(deep.Deny(deep.Write, filepath.ToSlash(dir)+"/secret/**")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "w"), "permission denied") {
+		t.Fatalf("resolved write was not denied: %q", toolText(res, "w"))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secret", "x.txt")); !os.IsNotExist(err) {
+		t.Fatalf("denied file exists or stat failed: %v", err)
+	}
+}
+
+func TestEditedFileApprovalIsRechecked(t *testing.T) {
+	b := deep.FilesystemBackend(t.TempDir())
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"file_path":"/allowed/x.txt","content":"x"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(b),
+		deep.WithInterruptOn("write_file"), deep.WithPermissions(deep.Deny(deep.Write, "/denied/**")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || len(res.Pending) != 1 {
+		t.Fatalf("expected approval pause: %v %+v", err, res)
+	}
+	res, err = a.Resume(ctx, "t", deep.Decide(res, func(deep.ApprovalRequest) deep.Decision {
+		return deep.Decision{Type: deep.Edit, Args: json.RawMessage(`{"file_path":"/denied/x.txt","content":"x"}`)}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "w"), "permission denied") {
+		t.Fatalf("edited write was not rechecked: %q", toolText(res, "w"))
+	}
+	if _, err := b.Read(ctx, "/denied/x.txt"); err == nil {
+		t.Fatal("denied edited write reached the backend")
+	}
+}
+
+func TestEmptyDefaultPathKeepsRootPermissions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("d", "delete", `{"file_path":""}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithAgentOptions(func(c *agent.Config) { c.Workdir = dir }), deep.WithPermissions(deep.Deny(deep.Write, "/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "d"), "permission denied") {
+		t.Fatalf("empty root delete was not denied: %q", toolText(res, "d"))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "keep.txt")); err != nil {
+		t.Fatalf("root delete removed workspace content: %v", err)
 	}
 }

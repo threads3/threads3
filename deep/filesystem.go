@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/clip"
-	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/tool"
 	"github.com/threads3/threads3/tools/coding"
 )
@@ -107,7 +107,7 @@ type filesystem struct {
 // permission rules, and offloads large tool results to files (Deep Agents'
 // FilesystemMiddleware). It is required scaffolding of the deep stack;
 // pass a Filesystem with other settings to replace the default.
-func Filesystem(cfg FilesystemConfig) agentkit.Middleware {
+func Filesystem(cfg FilesystemConfig) agent.Middleware {
 	if cfg.Backend == nil {
 		cfg.Backend = StateBackend()
 	}
@@ -139,9 +139,8 @@ func Filesystem(cfg FilesystemConfig) agentkit.Middleware {
 	return f
 }
 
-func (*filesystem) Name() string                  { return NameFilesystem }
-func (f *filesystem) Tools() []tool.Tool          { return f.tools }
-func (*filesystem) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{Files} }
+func (*filesystem) Name() string         { return NameFilesystem }
+func (f *filesystem) Tools() []tool.Tool { return f.tools }
 func (f *filesystem) has(name string) bool {
 	return slices.ContainsFunc(f.tools, func(t tool.Tool) bool { return t.Spec().Name == name })
 }
@@ -149,7 +148,7 @@ func (f *filesystem) mayRead(p string) bool { return allowed(f.cfg.Permissions, 
 
 // gate checks op on p, pausing for approval when an Ask rule matches
 // (approve proceeds, reject answers with the reviewer's message).
-func (f *filesystem) gate(ctx context.Context, op Operation, p string) (tool.Result, bool, error) {
+func (f *filesystem) gate(ctx context.Context, callID string, op Operation, p string) (tool.Result, bool, error) {
 	ok, ask := decide(f.cfg.Permissions, op, p)
 	if !ok {
 		return denied(op, p), false, nil
@@ -157,23 +156,23 @@ func (f *filesystem) gate(ctx context.Context, op Operation, p string) (tool.Res
 	if !ask {
 		return tool.Result{}, true, nil
 	}
-	call := fmt.Sprintf("%s:%s", op, p)
-	if c, ok := agentkit.CurrentToolCall(ctx); ok {
-		call = c
+	dc, ok := durable.FromContext(ctx)
+	if !ok {
+		return tool.Result{}, false, errors.New("deep: filesystem approval outside durable execution")
 	}
-	d, err := kernel.InterruptForAs[agentkit.Decision](ctx, "fs:"+call+":"+string(op)+":"+p, agentkit.ApprovalRequest{CallID: call, Tool: "filesystem",
-		Description: fmt.Sprintf("%s access to %s needs approval", op, p), Allowed: []agentkit.DecisionType{agentkit.Approve, agentkit.Reject}})
+	key := "deep/fs-approval/" + callID + "/" + string(op) + "/" + p
+	d, err := durable.Await[Decision](dc, key, ApprovalRequest{CallID: callID, Tool: "filesystem",
+		Description: fmt.Sprintf("%s access to %s needs approval", op, p), Allowed: []DecisionType{Approve, Reject}})
 	if err != nil {
 		return tool.Result{}, false, err
 	}
-	if d.Type != agentkit.Approve {
-		agentkit.DenyTool(ctx)
+	if d.Type != Approve {
 		return tool.TextResult(strings.TrimSpace(fmt.Sprintf("permission denied by the reviewer: %s access to %s. %s", op, p, d.Message)), true), false, nil
 	}
 	return tool.Result{}, true, nil
 }
 
-func (f *filesystem) SystemPrompt(kernel.State) string {
+func (f *filesystem) Prompt(agent.PromptContext) string {
 	var names []string
 	for _, t := range f.tools {
 		names = append(names, "`"+t.Spec().Name+"`")
@@ -251,9 +250,6 @@ func (f *filesystem) all() []tool.Tool {
 		tool.Typed(tool.Spec{Name: ToolLs, Version: "1", Effect: ro, Description: "List a directory: entries with size and modification time; directories end with /."},
 			func(ctx context.Context, c tool.Call, in pathIn) (tool.Result, error) {
 				dir := f.path(c, in.Path)
-				if r, ok, err := f.gate(ctx, OpRead, dir); !ok {
-					return r, err
-				}
 				entries, err := b.List(ctx, dir, false)
 				if err != nil {
 					return errResult("ls %s: %v", dir, err), nil
@@ -296,9 +292,6 @@ func (f *filesystem) all() []tool.Tool {
 		tool.Typed(tool.Spec{Name: ToolReadFile, Version: "1", Effect: ro, Description: "Read a file with line numbers (offset/limit for large files). Images and PDFs are returned as such."},
 			func(ctx context.Context, c tool.Call, in readIn) (tool.Result, error) {
 				p := f.path(c, in.FilePath)
-				if r, ok, err := f.gate(ctx, OpRead, p); !ok {
-					return r, err
-				}
 				if lr, ok := b.(LineReader); ok {
 					// a window read where the file is (text files only;
 					// media and binary files are read whole below)
@@ -325,9 +318,6 @@ func (f *filesystem) all() []tool.Tool {
 		tool.Typed(tool.Spec{Name: ToolWriteFile, Version: "1", Effect: tool.EffectWorkspaceWrite, Idempotent: true, Description: "Create a file or replace its whole content."},
 			func(ctx context.Context, c tool.Call, in writeIn) (tool.Result, error) {
 				p := f.path(c, in.FilePath)
-				if r, ok, err := f.gate(ctx, OpWrite, p); !ok {
-					return r, err
-				}
 				if err := b.Write(ctx, p, []byte(in.Content)); err != nil {
 					return errResult("write %s: %v", p, err), nil
 				}
@@ -336,9 +326,6 @@ func (f *filesystem) all() []tool.Tool {
 		tool.Typed(tool.Spec{Name: ToolEditFile, Version: "1", Effect: tool.EffectWorkspaceWrite, Description: "Replace exact text in a file (old_string must be unique unless replace_all)."},
 			func(ctx context.Context, c tool.Call, in editIn) (tool.Result, error) {
 				p := f.path(c, in.FilePath)
-				if r, ok, err := f.gate(ctx, OpWrite, p); !ok {
-					return r, err
-				}
 				data, err := b.Read(ctx, p)
 				if errors.Is(err, fs.ErrNotExist) {
 					return errResult("%s does not exist", p), nil
@@ -362,16 +349,6 @@ func (f *filesystem) all() []tool.Tool {
 					return errResult("apply_patch: %v", err), nil
 				}
 				resolve := func(p string) string { return f.path(c, p) }
-				for _, op := range ops {
-					for _, p := range []string{op.Path, op.MoveTo} {
-						if p == "" {
-							continue
-						}
-						if r, ok, err := f.gate(ctx, OpWrite, resolve(p)); !ok {
-							return r, err
-						}
-					}
-				}
 				changes, err := coding.PlanPatch(ops, resolve, func(p string) ([]byte, error) { return b.Read(ctx, p) })
 				if err != nil {
 					return errResult("apply_patch: %v (nothing was changed)", err), nil
@@ -392,9 +369,6 @@ func (f *filesystem) all() []tool.Tool {
 		tool.Typed(tool.Spec{Name: ToolDelete, Version: "1", Effect: tool.EffectWorkspaceWrite, Idempotent: true, Description: "Delete a file, or a directory and everything in it."},
 			func(ctx context.Context, c tool.Call, in fileIn) (tool.Result, error) {
 				p := f.path(c, in.FilePath)
-				if r, ok, err := f.gate(ctx, OpWrite, p); !ok {
-					return r, err
-				}
 				if err := b.Delete(ctx, p); err != nil {
 					return errResult("delete %s: %v", p, err), nil
 				}
@@ -425,9 +399,6 @@ func (f *filesystem) all() []tool.Tool {
 					re = regexp.MustCompile(regexp.QuoteMeta(in.Pattern))
 				}
 				dir := f.path(c, in.Path)
-				if r, ok, err := f.gate(ctx, OpRead, dir); !ok {
-					return r, err
-				}
 				matches, err := f.grep(ctx, re, dir, in.Glob)
 				if err != nil {
 					return errResult("grep: %v", err), nil

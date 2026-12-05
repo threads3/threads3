@@ -6,7 +6,7 @@ field EngineAgent.Version string
 field Host.Agents map[string]EngineAgent
 field Host.Background BackgroundRuns
 field Host.Children func(context.Context, tool.Call, agent.Definition, string, string, string) tool.Result
-field Host.Compaction agentkit.Middleware
+field Host.Compaction agent.Middleware
 field Host.Gates bool
 field Host.GeneralPrompt string
 field Host.Memory *memory.ToolsConfig
@@ -27,7 +27,7 @@ func SubAgentTools() []tool.Tool
 method (*Harnesses) Check(agent.Definition) error
 method (*Harnesses) Close() error
 method (*Harnesses) Get(agent.Definition) (*deep.Harness, error)
-method (*Harnesses) Middleware(agent.Definition) []agentkit.Middleware
+method (*Harnesses) Middleware(agent.Definition) []agent.Middleware
 method (Host) CheckDefinition(agent.Definition) error
 method BackgroundRuns.Cancel(context.Context, string, string) error
 method BackgroundRuns.Start(context.Context, tool.Call, agent.Definition, string, string, string) (string, error)

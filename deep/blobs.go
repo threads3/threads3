@@ -8,8 +8,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -128,40 +129,37 @@ func (x *blobs) restore(ctx context.Context, bs []schema.Block) []schema.Block {
 	return out
 }
 
-// BeforeModel moves inline media of stored messages (user input) to the
-// backend; the messages are replaced by id.
-func (f *filesystem) BeforeModel(ctx context.Context, c *agentkit.Context) error {
+// ProcessInput moves inline media of new user input to the backend inside
+// the durable input step. Blob paths are content-addressed, so a torn input
+// commit can safely repeat a write.
+func (f *filesystem) ProcessInput(ctx context.Context, in agent.Input) (agent.Input, error) {
 	if f.blobs == nil {
-		return nil
+		return in, nil
 	}
-	var changed []schema.Message
-	for _, m := range agentkit.Messages.Shared(c.State) {
-		if m.ID == "" {
-			continue // cannot be replaced
-		}
+	cp := agent.Input{Entries: append([]log.Entry(nil), in.Entries...), Messages: make([]schema.Message, len(in.Messages))}
+	for i, m := range in.Messages {
+		cp.Messages[i] = m
 		if content, ok := f.blobs.offload(ctx, m.Content); ok {
-			m.Content = content
-			changed = append(changed, m)
+			cp.Messages[i].Content = content
 		}
 	}
-	if len(changed) > 0 {
-		c.Write(agentkit.Messages.Set(changed))
-	}
-	return nil
+	return cp, nil
 }
 
-// WrapModelCall restores offloaded media in the request.
-func (f *filesystem) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	if f.blobs == nil {
-		return next(ctx, r)
+// WrapModel restores offloaded media in the request.
+func (f *filesystem) WrapModel(next agent.ModelHandler) agent.ModelHandler {
+	return func(ctx context.Context, r *agent.ModelRequest) (*agent.ModelResponse, error) {
+		if f.blobs == nil {
+			return next(ctx, r)
+		}
+		cp := *r
+		cp.Messages = make([]schema.Message, len(r.Messages))
+		for i, m := range r.Messages {
+			m.Content = f.blobs.restore(ctx, m.Content)
+			cp.Messages[i] = m
+		}
+		return next(ctx, &cp)
 	}
-	cp := *r
-	cp.Messages = make([]schema.Message, len(r.Messages))
-	for i, m := range r.Messages {
-		m.Content = f.blobs.restore(ctx, m.Content)
-		cp.Messages[i] = m
-	}
-	return next(ctx, &cp)
 }
 
 // offloadResult moves a tool result's media to the backend.
@@ -170,13 +168,4 @@ func (f *filesystem) offloadResult(ctx context.Context, res tool.Result) tool.Re
 		res.Content, _ = f.blobs.offload(ctx, res.Content)
 	}
 	return res
-}
-
-// Hooks: the media hooks only with OffloadBinary (no extra graph node
-// otherwise).
-func (f *filesystem) Hooks() []string {
-	if f.blobs == nil {
-		return []string{"wrap_tool_call"}
-	}
-	return []string{"wrap_tool_call", "before_model", "wrap_model_call"}
 }

@@ -763,3 +763,183 @@ func TestInvalidTurnLimitAnswerIsRejectedBeforeLogging(t *testing.T) {
 		t.Fatalf("correct answer after rejection: %+v", res)
 	}
 }
+
+func TestRuntimeOfToolSnapshotStopsAtCallingAssistant(t *testing.T) {
+	ctx := context.Background()
+	state := agent.NewState[int]("test.snap")
+	noop := tool.Func(tool.Spec{Name: "noop", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil })
+	type observation struct {
+		found bool
+		value int
+	}
+	var mu sync.Mutex
+	seen := map[string]observation{}
+	mw := agent.MiddlewareFuncs("snapshot-state", agent.MiddlewareOptions{WrapTool: func(next agent.ToolHandler) agent.ToolHandler {
+		return func(c durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
+			rt := agent.RuntimeOf(c)
+			if rt == nil {
+				t.Error("RuntimeOf is nil inside tool middleware")
+			} else {
+				v, found, err := state.Get(rt.Entries)
+				if err != nil {
+					t.Errorf("state.Get: %v", err)
+				}
+				mu.Lock()
+				seen[call.ID] = observation{found: found, value: v}
+				mu.Unlock()
+			}
+			out, err := next(c, call)
+			if err != nil {
+				return out, err
+			}
+			n := 1
+			if call.Name == "noop" && call.ID == "b" {
+				n = 2
+			}
+			e, err := state.Entry(n)
+			if err == nil {
+				out.Entries = append(out.Entries, e)
+			}
+			return out, err
+		}
+	}})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("a", "noop", `{}`), textStep("one"),
+		callStep("b", "noop", `{}`), textStep("two"), textStep("three"),
+	}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{noop}, Middleware: []agent.Middleware{mw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("one"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err = a.Invoke(ctx, res.Thread, agent.Prompt("two")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Invoke(ctx, res.Thread, agent.Prompt("three")); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seen["a"].found {
+		t.Fatalf("first tool saw future state: %+v", seen["a"])
+	}
+	if !seen["b"].found || seen["b"].value != 1 {
+		t.Fatalf("second tool snapshot = %+v, want state 1 without later state 2", seen["b"])
+	}
+}
+
+func TestStreamToolAndCustomEvents(t *testing.T) {
+	ctx := context.Background()
+	emitter := tool.Func(tool.Spec{Name: "emit", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			agent.Emit(ctx, map[string]string{"kind": "progress"})
+			return tool.TextResult("ok", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "emit", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{emitter}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []agent.EventKind
+	var custom, toolStart, toolResult bool
+	for ev, err := range a.Stream(ctx, "", agent.Prompt("go")) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, ev.Kind)
+		custom = custom || ev.Kind == agent.EventCustom && strings.Contains(string(ev.Custom), "progress")
+		toolStart = toolStart || ev.Kind == agent.EventToolStart && ev.Tool != nil && ev.Tool.ID == "c1"
+		toolResult = toolResult || ev.Kind == agent.EventToolResult && ev.Tool != nil && ev.Tool.Output == "ok"
+	}
+	if !custom || !toolStart || !toolResult {
+		t.Fatalf("events custom=%v start=%v result=%v kinds=%v", custom, toolStart, toolResult, kinds)
+	}
+}
+
+func TestToolWriteEntriesAreMemoizedWithToolOutcome(t *testing.T) {
+	ctx := context.Background()
+	state := agent.NewState[int]("test.toolwrite")
+	var calls atomic.Int32
+	writer := tool.Func(tool.Spec{Name: "write", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			e, err := state.Entry(9)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			if err := agent.WriteEntries(ctx, e); err != nil {
+				return tool.Result{}, err
+			}
+			return tool.TextResult("ok", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("w1", "write", `{}`), textStep("done")}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{writer}, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Continue(ctx, res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("tool executions = %d", calls.Load())
+	}
+	h, err := store.Open(ctx, res.Thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, found, err := state.Get(path)
+	if err != nil || !found || v != 9 {
+		t.Fatalf("state=%d found=%v err=%v", v, found, err)
+	}
+}
+
+func TestInputEntriesCommitWithEveryInput(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := agent.NewState[string]("agent.test.input")
+	first, err := state.Entry("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Input{Messages: agent.Prompt("first").Messages, Entries: []log.Entry{first}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := state.Entry("second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, res.Thread, agent.Input{Messages: agent.Prompt("second").Messages, Entries: []log.Entry{second}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := a.Entries(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := state.Get(entries)
+	if err != nil || !found || got != "second" {
+		t.Fatalf("state = %q, %v, %v", got, found, err)
+	}
+}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"iter"
 	"sync"
 	"time"
@@ -20,6 +21,11 @@ const (
 	EventToolCallDelta EventKind = model.EventToolCallDelta
 	// EventMessage is a persistent message entry committed to the thread log.
 	EventMessage EventKind = "message"
+	// EventToolStart and EventToolResult are transient tool lifecycle events.
+	EventToolStart  EventKind = "tool_start"
+	EventToolResult EventKind = "tool_result"
+	// EventCustom carries middleware and tool events emitted with Emit.
+	EventCustom EventKind = "custom"
 	// EventResult is the final agent result of this invocation.
 	EventResult EventKind = "result"
 )
@@ -27,13 +33,63 @@ const (
 // Event is one streamed increment. Delta events are transient; Message and
 // Result events are derived from persistent log state.
 type Event struct {
-	Kind       EventKind
-	Index      int
-	Delta      string
+	Kind  EventKind
+	Agent string
+	// Task is the top-level delegated task id when a parent agent forwarded
+	// this event from a sub-agent.
+	Task  string
+	Index int
+	Delta string
+	// Text is Delta for text increments; lifecycle adapters may use it for
+	// their human-readable summary.
+	Text       string
 	ToolCallID string
 	ToolName   string
 	Message    *schema.Message
+	Tool       *ToolEvent
+	Custom     json.RawMessage
 	Result     *Result
+}
+
+// ToolEvent describes a tool execution lifecycle event.
+type ToolEvent struct {
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Input    json.RawMessage `json:"input,omitempty"`
+	Output   string          `json:"output,omitempty"`
+	IsError  bool            `json:"is_error,omitempty"`
+	Duration time.Duration   `json:"duration,omitempty"`
+}
+
+type eventContextKey struct{}
+
+type eventSink struct {
+	agent  *Agent
+	thread string
+}
+
+// ForwardTask republishes a nested agent event as part of task. It is the
+// attribution-aware form of Forward for delegated sub-agent work.
+func ForwardTask(ctx context.Context, child, task string, ev Event) {
+	if ev.Agent == "" {
+		ev.Agent = child
+	}
+	ev.Task = task
+	Forward(ctx, ev)
+}
+
+// Emit streams a custom event to current Stream subscribers. Events are
+// transient execution observability, never persisted in the thread log.
+func Emit(ctx context.Context, v any) {
+	sink, ok := ctx.Value(eventContextKey{}).(eventSink)
+	if !ok {
+		return
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		raw, _ = json.Marshal(map[string]string{"error": "agent custom event does not encode as JSON"})
+	}
+	sink.agent.events.publish(sink.thread, Event{Kind: EventCustom, Agent: sink.agent.cfg.Name, Custom: raw})
 }
 
 type eventBroker struct {
@@ -82,6 +138,20 @@ func (b *eventBroker) publish(thread string, ev Event) {
 // for work executed by this Agent process; replayed memoized work is still
 // represented by its persistent message entries.
 func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
+	return a.stream(ctx, thread, func(ctx context.Context, thread string) (*Result, error) {
+		return a.Invoke(ctx, thread, in)
+	})
+}
+
+// ResumeStream resumes a paused thread in the background and yields the
+// same event stream as Stream.
+func (a *Agent) ResumeStream(ctx context.Context, thread string, answers map[string]any) iter.Seq2[Event, error] {
+	return a.stream(ctx, thread, func(ctx context.Context, thread string) (*Result, error) {
+		return a.Resume(ctx, thread, answers)
+	})
+}
+
+func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.Context, string) (*Result, error)) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		var err error
 		thread, err = a.ensureThread(ctx, thread)
@@ -106,7 +176,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 		}
 		done := make(chan outcome, 1)
 		go func() {
-			res, err := a.Invoke(ctx, thread, in)
+			res, err := invoke(ctx, thread)
 			done <- outcome{res, err}
 		}()
 
@@ -129,7 +199,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 						return yield(Event{}, err)
 					}
 					cp := m
-					if !yield(Event{Kind: EventMessage, Message: &cp}, nil) {
+					if !yield(Event{Kind: EventMessage, Agent: a.cfg.Name, Message: &cp}, nil) {
 						return false
 					}
 				}
@@ -166,11 +236,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 				if !drainDeltas() || !persistent() {
 					return
 				}
-				if out.err != nil {
-					yield(Event{}, out.err)
-					return
-				}
-				yield(Event{Kind: EventResult, Result: out.res}, nil)
+				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
 				return
 			case <-ctx.Done():
 				yield(Event{}, ctx.Err())
@@ -186,5 +252,30 @@ func (a *Agent) publishModelDelta(ctx context.Context, ev model.StreamEvent) {
 	if thread == "" {
 		return
 	}
-	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Index: ev.Index, Delta: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
+	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Agent: a.cfg.Name, Index: ev.Index, Delta: ev.Delta, Text: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
+}
+
+// Forward republishes a child agent event through the current agent's stream.
+// The event is copied and its Agent field is preserved when already set, so a
+// chain of nested agents keeps the innermost producer's name.
+func Forward(ctx context.Context, ev Event) {
+	sink, ok := ctx.Value(eventContextKey{}).(eventSink)
+	if !ok {
+		return
+	}
+	if ev.Agent == "" {
+		ev.Agent = sink.agent.cfg.Name
+	}
+	if ev.Message != nil {
+		m := *ev.Message
+		m.Content = append([]schema.Block(nil), m.Content...)
+		ev.Message = &m
+	}
+	if ev.Tool != nil {
+		t := *ev.Tool
+		t.Input = append(json.RawMessage(nil), t.Input...)
+		ev.Tool = &t
+	}
+	ev.Custom = append(json.RawMessage(nil), ev.Custom...)
+	sink.agent.events.publish(sink.thread, ev)
 }

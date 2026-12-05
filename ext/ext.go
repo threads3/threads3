@@ -9,7 +9,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/tool"
 )
@@ -82,7 +82,7 @@ type Host struct {
 	order    []string
 	exts     map[string]*loaded
 	tools    []owned[tool.Tool]
-	mws      []owned[agentkit.Middleware]
+	mws      []owned[agent.Middleware]
 	prompts  []promptSection
 	models   map[string]owned[ModelFactory]
 	commands map[string]owned[Command]
@@ -274,10 +274,10 @@ func (h *Host) Tools() []tool.Tool {
 // name of the tail deep appends after user middleware (skills,
 // prompt_caching, memory, human_in_the_loop, …) is refused by
 // deep.WithExtensions.
-func (h *Host) Middleware() []agentkit.Middleware {
+func (h *Host) Middleware() []agent.Middleware {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := []agentkit.Middleware{&seam{h: h}}
+	out := []agent.Middleware{&seam{h: h}}
 	for _, p := range h.prompts {
 		out = append(out, promptMW{name: "ext.prompt." + p.name, text: p.text})
 	}
@@ -285,12 +285,6 @@ func (h *Host) Middleware() []agentkit.Middleware {
 		out = append(out, m.v)
 	}
 	return out
-}
-
-// AgentOptions returns the agentkit options that install the Host's tools
-// and middleware (deep agents: deep.WithExtensions).
-func (h *Host) AgentOptions() []agentkit.Option {
-	return []agentkit.Option{agentkit.WithTools(h.Tools()...), agentkit.WithMiddleware(h.Middleware()...)}
 }
 
 // Model opens "provider:model" through a registered provider.
@@ -382,7 +376,7 @@ func (r *Registry) Tool(ts ...tool.Tool) error {
 }
 
 // Middleware registers agent middleware; names must be unique in the Host.
-func (r *Registry) Middleware(ms ...agentkit.Middleware) error {
+func (r *Registry) Middleware(ms ...agent.Middleware) error {
 	for _, m := range ms {
 		name := m.Name()
 		if name == seamName || strings.HasPrefix(name, "ext.prompt.") {
@@ -393,9 +387,9 @@ func (r *Registry) Middleware(ms ...agentkit.Middleware) error {
 				return fmt.Errorf("%w: middleware %q (by %q)", ErrDuplicate, name, have.owner)
 			}
 		}
-		r.h.mws = append(r.h.mws, owned[agentkit.Middleware]{owner: r.Name(), v: m})
+		r.h.mws = append(r.h.mws, owned[agent.Middleware]{owner: r.Name(), v: m})
 		r.OnDispose(func() {
-			r.h.mws = slices.DeleteFunc(r.h.mws, func(o owned[agentkit.Middleware]) bool { return o.owner == r.Name() && o.v.Name() == name })
+			r.h.mws = slices.DeleteFunc(r.h.mws, func(o owned[agent.Middleware]) bool { return o.owner == r.Name() && o.v.Name() == name })
 		})
 	}
 	return nil

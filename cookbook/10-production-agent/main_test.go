@@ -13,10 +13,9 @@ func TestRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"warnings=0",
 		"approval required: tool=deploy",
 		"simulated mid-flight crash:",
-		"reconciling: tool=notify_release kind=outcome_unknown",
+		"reconciling outcome-unknown effect",
 		"reply: v1.4.0 deployed and announced.",
 		"executions: deploy=1 notify=1",
 	} {

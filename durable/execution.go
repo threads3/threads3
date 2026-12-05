@@ -14,6 +14,13 @@ import (
 
 type pauseSignal struct{ pending Pending }
 
+// IsPause reports whether a recovered panic is durable control flow that
+// must be re-panicked, not an ordinary failure.
+func IsPause(v any) bool {
+	_, ok := v.(interface{ DurablePause() })
+	return ok
+}
+
 // DurablePause marks the panic as control flow rather than a node panic.
 // Compatibility schedulers running kernel nodes must let it propagate.
 func (p pauseSignal) DurablePause() {}

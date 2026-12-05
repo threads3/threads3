@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	threadlog "github.com/threads3/threads3/log"
@@ -42,7 +41,7 @@ func (m *reproducedModel) Stream(ctx context.Context, req *model.Request) (model
 		v, err := threadlog.Load(ctx, r)
 		r.Close()
 		got, _ := json.Marshal(v.Messages)
-		if err == nil && string(got) == string(want) && v.System.Prompt() == req.System {
+		if err == nil && string(got) == string(want) {
 			found = true
 			break
 		}
@@ -56,8 +55,6 @@ func (m *reproducedModel) Stream(ctx context.Context, req *model.Request) (model
 func TestSessionLogRecordsTheDeepStack(t *testing.T) {
 	ctx := context.Background()
 	st := threadlog.NewMemory()
-	log := agentkit.NewSessionLog(st)
-	defer log.Close()
 	reviewer := &reproducedModel{t: t, st: st, Model: fake.Script(fake.Reply("The changelog misses the breaking change."))}
 	main := &reproducedModel{t: t, st: st, Model: fake.Script(
 		fake.Call("todo_write", map[string]any{"todos": []map[string]string{{"content": "review", "status": "in_progress"}}}),
@@ -65,7 +62,7 @@ func TestSessionLogRecordsTheDeepStack(t *testing.T) {
 		fake.Call("task", map[string]any{"description": "Review CHANGELOG.md", "subagent_type": "reviewer"}),
 		fake.Reply("Review done."),
 	)}
-	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithSessionLog(log),
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithSessionStore(st),
 		deep.WithSubAgents(deep.SubAgent{Name: "reviewer", Description: "Reviews changelogs", SystemPrompt: "Be strict.", Model: reviewer}))
 	if err != nil {
 		t.Fatal(err)

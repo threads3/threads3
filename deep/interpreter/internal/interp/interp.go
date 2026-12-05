@@ -13,15 +13,22 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep/interpreter/internal/jsrt"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/clip"
-	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/tool"
 )
+
+// Pause carries durable control flow recovered inside the sandbox. The
+// interpreter host re-panics Value after Eval returns it.
+type Pause struct{ Value any }
+
+func (p Pause) Error() string { return "durable pause" }
 
 // MaxOut caps the console output, the result and each bridged call's text.
 const MaxOut = 64 << 10
@@ -56,10 +63,10 @@ type Result struct {
 }
 
 // Eval runs code as the body of an async function. Bridged calls go
-// through agentkit.CallTool — the agent's wrap_tool_call chain (limits,
+// through agent.CallTool — the agent's wrap_tool_call chain (limits,
 // guards, approvals), journaled — so they are checked like direct calls,
 // and when one waits for a person the evaluation stops with that pause:
-// Eval returns the kernel interrupt for the tool to return as is. Once it
+// Eval returns the durable pause for the tool to return as is. Once it
 // is answered the tool runs again; the script runs from the start and
 // calls that already finished answer from the journal (never twice), so
 // scripts must be deterministic.
@@ -72,18 +79,35 @@ func Eval(ctx context.Context, cfg Config, code string) (Result, error) {
 		saved = json.RawMessage("{}")
 	}
 	var calls atomic.Int32
+	var gateMu sync.Mutex
+	gate := sync.NewCond(&gateMu)
+	nextCall := 1
 	rc := jsrt.Config{MemoryMB: cfg.MemoryMB, Timeout: cfg.Timeout, MaxWall: cfg.MaxWall, MaxScratch: cfg.MaxScratch, MaxOut: MaxOut,
 		State: saved, Tools: slices.Sorted(maps.Keys(cfg.Tools)), Funcs: cfg.Funcs, Prelude: cfg.Prelude,
 		Call: func(ctx context.Context, name string, input json.RawMessage) (string, error) {
-			if int(calls.Add(1)) > cfg.MaxCalls {
+			seq := int(calls.Add(1))
+			if seq > cfg.MaxCalls {
 				return "", fmt.Errorf("too many tool calls (max %d)", cfg.MaxCalls)
 			}
+			gateMu.Lock()
+			for seq != nextCall {
+				gate.Wait()
+			}
+			gateMu.Unlock()
+			defer func() {
+				gateMu.Lock()
+				nextCall++
+				gate.Broadcast()
+				gateMu.Unlock()
+			}()
 			return bridged(ctx, cfg.Tools, name, input)
 		}}
 	res, err := jsrt.Run(ctx, rc, code)
-	switch {
-	case kernel.IsInterrupt(err):
+	var pause Pause
+	if errors.As(err, &pause) {
 		return Result{}, err
+	}
+	switch {
 	case errors.Is(err, jsrt.ErrLimit):
 		timeout := cfg.Timeout
 		if timeout <= 0 {
@@ -112,11 +136,24 @@ func bridged(ctx context.Context, tools map[string]tool.Spec, name string, input
 	if err := tool.Validate(spec, input); err != nil {
 		return "", fmt.Errorf("invalid arguments for %s: %w", name, err)
 	}
-	res, err := agentkit.CallTool(ctx, name, input)
-	switch {
-	case kernel.IsInterrupt(err):
-		return "", jsrt.Stop(err) // a person decides: the evaluation pauses
-	case err != nil:
+	var res tool.Result
+	var err error
+	var pause any
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if !durable.IsPause(r) {
+					panic(r)
+				}
+				pause = r
+			}
+		}()
+		res, err = agent.CallTool(ctx, agent.ToolInvocation{Name: name, Input: input})
+	}()
+	if pause != nil {
+		return "", jsrt.Stop(Pause{Value: pause})
+	}
+	if err != nil {
 		return "", fmt.Errorf("%s: %v", name, err)
 	}
 	var b strings.Builder

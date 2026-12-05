@@ -5,7 +5,7 @@ package hostbridge
 import (
 	"context"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/tool"
 )
@@ -15,10 +15,10 @@ import (
 type Waker interface{ WakesSupervisor() }
 
 var (
-	WithCompaction         func(agentkit.Middleware) any
+	WithCompaction         func(agent.Middleware) any
 	WithLean               func() any
-	WithSubAgentMiddleware func(...agentkit.Middleware) any
-	WithHostSkills         func(cat func(context.Context) *skills.Catalog, resolve func(string, *agentkit.Runtime) []tool.Tool) any
+	WithSubAgentMiddleware func(...agent.Middleware) any
+	WithHostSkills         func(cat func(context.Context) *skills.Catalog, resolve func(string, *agent.Runtime) []tool.Tool) any
 	WithMemoryTools        func([]tool.Tool) any
 	MarkHostedSubAgent     func(sub any) any
 	SubAgentTools          func() []tool.Tool
