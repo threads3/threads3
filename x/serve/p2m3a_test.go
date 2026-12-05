@@ -156,3 +156,15 @@ func TestAGUIRejectsClientTools(t *testing.T) {
 		t.Fatalf("status %d %s", w.Code, w.Body)
 	}
 }
+
+func TestAGUIAcceptsEmptyClientState(t *testing.T) {
+	s, _ := testServer(t, fake.Reply("hello"))
+	h := s.Handler()
+	w := post(t, h, "/v1/agui/tester", map[string]any{
+		"threadId": "agui-empty-state", "runId": "run-empty-state", "state": map[string]any{},
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
+	})
+	if w.Code != 200 {
+		t.Fatalf("status %d %s", w.Code, w.Body)
+	}
+}

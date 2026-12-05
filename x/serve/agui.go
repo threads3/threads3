@@ -164,6 +164,14 @@ func aguiInputMessages(ctx context.Context, store log.Store, thread string, in [
 	return out, nil
 }
 
+func aguiEmptyState(v any) bool {
+	if v == nil {
+		return true
+	}
+	m, ok := v.(map[string]any)
+	return ok && len(m) == 0
+}
+
 func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 	agentName := r.PathValue("agent")
 	var req aguiRunInput
@@ -178,7 +186,7 @@ func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errBadRequest("client-provided tools are unsupported"))
 		return
 	}
-	if len(req.Context) != 0 || req.State != nil {
+	if len(req.Context) != 0 || !aguiEmptyState(req.State) {
 		writeErr(w, errBadRequest("client context and state injection are unsupported"))
 		return
 	}
