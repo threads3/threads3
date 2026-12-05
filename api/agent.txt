@@ -141,6 +141,7 @@ func RequireApproval(...string) Middleware
 func RuntimeOf(context.Context) *Runtime
 func WriteEntries(context.Context, ...log.Entry) error
 method (*Agent) Continue(context.Context, string) (*Result, error)
+method (*Agent) Entries(context.Context, string) ([]log.Entry, error)
 method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
 method (*Agent) Resume(context.Context, string, map[string]any) (*Result, error)

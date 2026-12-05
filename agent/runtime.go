@@ -856,6 +856,21 @@ func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []Too
 	return err
 }
 
+// Entries returns the active branch path (root first). Entries are immutable
+// log records; callers must not modify their Data.
+func (a *Agent) Entries(ctx context.Context, thread string) ([]log.Entry, error) {
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	return log.Path(all, h.Leaf())
+}
+
 func (a *Agent) result(ctx context.Context, thread string, st durable.Status, pending []durable.Pending) (*Result, error) {
 	res := &Result{Thread: thread, Pending: append([]durable.Pending(nil), pending...)}
 	res.Status = StatusPaused
