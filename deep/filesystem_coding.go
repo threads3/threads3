@@ -79,17 +79,17 @@ func cleanInputPath(parts ...string) string {
 	return cleanPath(strings.Join(parts, ""))
 }
 
-func (f *filesystem) gatePaths(dc durable.Ctx, op Operation, paths ...string) (tool.Result, bool, error) {
+func (f *filesystem) gatePaths(dc durable.Ctx, callID string, op Operation, paths ...string) (tool.Result, bool, error) {
 	for _, p := range paths {
-		if r, ok, err := f.gate(dc, op, p); !ok {
+		if r, ok, err := f.gate(dc, callID, op, p); !ok {
 			return r, false, err
 		}
 	}
 	return tool.Result{}, true, nil
 }
 
-// approvalTargets returns the virtual paths a file tool call touches.
-func approvalTargets(call *agent.ToolCall) (Operation, []string, error) {
+// approvalTargets returns the backend paths a file tool call touches.
+func (f *filesystem) approvalTargets(ctx context.Context, call *agent.ToolCall) (Operation, []string, error) {
 	var a struct {
 		FilePath string `json:"file_path"`
 		Path     string `json:"path"`
@@ -98,16 +98,23 @@ func approvalTargets(call *agent.ToolCall) (Operation, []string, error) {
 	if err := json.Unmarshal(call.Input, &a); err != nil {
 		return "", nil, err
 	}
-	p := cleanInputPath(a.FilePath + a.Path)
+	workdir := ""
+	if rt := agent.RuntimeOf(ctx); rt != nil {
+		workdir = rt.Workdir
+	}
+	resolve := func(p string) string {
+		if p == "" && workdir != "" {
+			return cleanPath(filepath.ToSlash(workdir))
+		}
+		return f.path(tool.Call{Workdir: workdir}, p)
+	}
+	p := resolve(cleanInputPath(a.FilePath + a.Path))
 	switch call.Name {
 	case ToolWriteFile, ToolEditFile, ToolDelete:
 		return OpWrite, []string{p}, nil
 	case ToolReadFile:
 		return OpRead, []string{p}, nil
 	case ToolLs, ToolGlob, ToolGrep:
-		if p == "" {
-			p = "/"
-		}
 		return OpRead, []string{p}, nil
 	case ToolApplyPatch:
 		ops, err := coding.ParsePatch(a.Patch)
@@ -118,7 +125,7 @@ func approvalTargets(call *agent.ToolCall) (Operation, []string, error) {
 		for _, op := range ops {
 			for _, p := range []string{op.Path, op.MoveTo} {
 				if p != "" {
-					paths = append(paths, cleanPath(p))
+					paths = append(paths, resolve(p))
 				}
 			}
 		}
@@ -131,8 +138,8 @@ func approvalTargets(call *agent.ToolCall) (Operation, []string, error) {
 // /large_tool_results/<call id>, the model sees the path and a preview.
 func (f *filesystem) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 	return func(dc durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
-		if op, paths, err := approvalTargets(call); err == nil && op != "" {
-			if r, ok, err := f.gatePaths(dc, op, paths...); !ok {
+		if op, paths, err := f.approvalTargets(dc, call); err == nil && op != "" {
+			if r, ok, err := f.gatePaths(dc, call.ID, op, paths...); !ok {
 				return agent.ToolOutcome{Result: r}, err
 			}
 		}

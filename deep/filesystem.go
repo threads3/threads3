@@ -148,7 +148,7 @@ func (f *filesystem) mayRead(p string) bool { return allowed(f.cfg.Permissions, 
 
 // gate checks op on p, pausing for approval when an Ask rule matches
 // (approve proceeds, reject answers with the reviewer's message).
-func (f *filesystem) gate(ctx context.Context, op Operation, p string) (tool.Result, bool, error) {
+func (f *filesystem) gate(ctx context.Context, callID string, op Operation, p string) (tool.Result, bool, error) {
 	ok, ask := decide(f.cfg.Permissions, op, p)
 	if !ok {
 		return denied(op, p), false, nil
@@ -156,13 +156,12 @@ func (f *filesystem) gate(ctx context.Context, op Operation, p string) (tool.Res
 	if !ask {
 		return tool.Result{}, true, nil
 	}
-	call := fmt.Sprintf("%s:%s", op, p)
 	dc, ok := durable.FromContext(ctx)
 	if !ok {
 		return tool.Result{}, false, errors.New("deep: filesystem approval outside durable execution")
 	}
-	key := "deep/fs-approval/" + call + "/" + string(op) + "/" + p
-	d, err := durable.Await[Decision](dc, key, ApprovalRequest{CallID: call, Tool: "filesystem",
+	key := "deep/fs-approval/" + callID + "/" + string(op) + "/" + p
+	d, err := durable.Await[Decision](dc, key, ApprovalRequest{CallID: callID, Tool: "filesystem",
 		Description: fmt.Sprintf("%s access to %s needs approval", op, p), Allowed: []DecisionType{Approve, Reject}})
 	if err != nil {
 		return tool.Result{}, false, err
