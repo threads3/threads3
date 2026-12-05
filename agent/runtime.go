@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -214,12 +215,14 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 			return nil, err
 		}
 	}
+	var keyed keyedInputState
 	if exists && len(in.Messages) > 0 && in.Key != "" {
-		committed, err := a.inputCommitted(ctx, thread, in.Key)
+		var err error
+		keyed, err = a.keyedInputState(ctx, thread, in.Key)
 		if err != nil {
 			return nil, err
 		}
-		if committed {
+		if keyed.committed {
 			in.Messages = nil
 			in.Entries = nil
 		}
@@ -231,6 +234,17 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 				return nil, err
 			}
 			if waiting {
+				if in.Key != "" {
+					keyed, err = a.keyedInputState(ctx, thread, in.Key)
+					if err != nil {
+						return nil, err
+					}
+					if keyed.committed {
+						in.Messages = nil
+						in.Entries = nil
+						break
+					}
+				}
 				if err := durable.Resume(ctx, a.store, thread, map[string]any{key: inputPayload{Key: in.Key, Messages: in.Messages, Entries: in.Entries}}); err != nil {
 					return nil, err
 				}
@@ -275,6 +289,9 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	}, a.runOptions()...)
 	if err != nil {
 		return &Result{Thread: thread}, err
+	}
+	if keyed.doneEntry != "" {
+		return a.resultAt(ctx, run.Thread, keyed.doneEntry)
 	}
 	return a.result(ctx, run.Thread, run.Status, run.Pending)
 }
@@ -407,7 +424,7 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 	payload := inputPayload{Key: in.Key, Messages: append([]schema.Message(nil), in.Messages...), Entries: append([]log.Entry(nil), in.Entries...)}
 	toolSeq := 0
 	for inputNo := 0; ; inputNo++ {
-		if err := a.appendInput(c, payload.Messages, inputNo == 0, payload.Key, payload.Entries); err != nil {
+		if err := a.appendInput(c, payload.Messages, inputNo == 0, payload.Key, inputNo, payload.Entries); err != nil {
 			return err
 		}
 		maxTurns, err := durable.Step(c, "max-turns", func(context.Context) (int, error) {
@@ -449,7 +466,7 @@ func messageEntry(m schema.Message) (log.Entry, error) {
 	return log.Message.New(m)
 }
 
-func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, key string, extra []log.Entry) error {
+func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, key string, inputNo int, extra []log.Entry) error {
 	in := Input{Messages: append([]schema.Message(nil), msgs...), Entries: append([]log.Entry(nil), extra...)}
 	_, err := durable.StepEntries(c, "input", func(ctx context.Context) (int, []log.Entry, error) {
 		var err error
@@ -498,7 +515,7 @@ func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, 
 			entries = append(entries, e)
 		}
 		if key != "" {
-			entries = append(entries, inputReceipt.MustNew(inputReceiptData{Key: key}))
+			entries = append(entries, inputReceipt.MustNew(inputReceiptData{Key: key, Input: inputNo}))
 		}
 		return len(msgs), entries, nil
 	})
@@ -1100,48 +1117,125 @@ func (a *Agent) inputWait(ctx context.Context, thread string) (key string, waiti
 	return scanInputWait(ctx, h)
 }
 
-func (a *Agent) inputCommitted(ctx context.Context, thread, key string) (bool, error) {
+type keyedInputState struct {
+	committed bool
+	input     int
+	doneEntry string
+}
+
+func (a *Agent) keyedInputState(ctx context.Context, thread, key string) (keyedInputState, error) {
+	state := keyedInputState{input: -1}
 	h, err := a.store.Open(ctx, thread, log.ReadOnly)
 	if err != nil {
-		return false, err
+		return state, err
 	}
 	defer h.Close()
 	all, err := log.All(ctx, h)
 	if err != nil {
-		return false, err
+		return state, err
 	}
 	path, err := log.Path(all, h.Leaf())
 	if err != nil {
-		return false, err
+		return state, err
 	}
 	for _, e := range path {
 		switch {
 		case inputReceipt.Is(e):
 			d, err := inputReceipt.Decode(e)
 			if err != nil {
-				return false, err
+				return state, err
 			}
 			if d.Key == key {
-				return true, nil
+				state.committed = true
+				state.input = d.Input
 			}
 		case log.Resume.Is(e):
 			d, err := log.Resume.Decode(e)
 			if err != nil {
-				return false, err
+				return state, err
 			}
-			if !strings.HasPrefix(d.Key, inputPrefix) {
+			wait, ok := strings.CutPrefix(d.Key, inputPrefix)
+			if !ok {
 				continue
 			}
 			var p inputPayload
 			if err := json.Unmarshal(d.Value, &p); err != nil {
-				return false, err
+				return state, err
 			}
-			if p.Key == key {
-				return true, nil
+			if p.Key != key {
+				continue
+			}
+			n, err := strconv.Atoi(wait)
+			if err != nil {
+				return state, err
+			}
+			state.committed = true
+			if state.input < 0 {
+				state.input = n + 1
+			}
+		}
+		if state.input >= 0 && log.Await.Is(e) {
+			d, err := log.Await.Decode(e)
+			if err != nil {
+				return state, err
+			}
+			if d.Key == inputKey(state.input) {
+				state.doneEntry = e.ID
 			}
 		}
 	}
-	return false, nil
+	return state, nil
+}
+
+func (a *Agent) resultAt(ctx context.Context, thread, entryID string) (*Result, error) {
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return nil, err
+	}
+	end := -1
+	for i, e := range path {
+		if e.ID == entryID {
+			end = i + 1
+			break
+		}
+	}
+	if end < 0 {
+		return nil, errors.New("agent: keyed input boundary missing")
+	}
+	entries := path[:end]
+	v, err := log.BuildView(entries)
+	if err != nil {
+		return nil, err
+	}
+	res := &Result{Thread: thread, Status: StatusReady, Messages: append([]schema.Message(nil), v.Messages...)}
+	for i := len(v.Messages) - 1; i >= 0; i-- {
+		if v.Messages[i].Role == schema.RoleAssistant {
+			m := v.Messages[i]
+			res.Message = &m
+			break
+		}
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		if entries[i].Type != outputEntry.Name() {
+			continue
+		}
+		d, err := outputEntry.Decode(entries[i])
+		if err != nil {
+			return nil, err
+		}
+		res.Output = append(json.RawMessage(nil), d.Value...)
+		break
+	}
+	return res, nil
 }
 
 // Name returns the configured agent name.
@@ -1161,12 +1255,16 @@ func (r *Result) Interrupted() bool {
 }
 
 type inputReceiptData struct {
-	Key string `json:"key"`
+	Key   string `json:"key"`
+	Input int    `json:"input"`
 }
 
 var inputReceipt = log.Register("agent/input", func(d inputReceiptData) error {
 	if d.Key == "" {
 		return errors.New("no key")
+	}
+	if d.Input < 0 {
+		return errors.New("negative input")
 	}
 	return nil
 })

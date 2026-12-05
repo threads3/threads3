@@ -112,6 +112,36 @@ func TestKeyedInputRetryDoesNotStartDuplicateTurn(t *testing.T) {
 	}
 }
 
+func TestKeyedInputRetryReturnsItsOwnTurn(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := agent.Prompt("first")
+	first.Key = "run-1"
+	res, err := a.Invoke(ctx, "keyed-history", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := agent.Prompt("second")
+	second.Key = "run-2"
+	if _, err := a.Invoke(ctx, res.Thread, second); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Invoke(ctx, res.Thread, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messageText(res.Message) != "one" {
+		t.Fatalf("retry returned %+v", res.Message)
+	}
+	if got := len(fm.Requests()); got != 2 {
+		t.Fatalf("keyed retry started a new turn: requests=%d", got)
+	}
+}
+
 func TestKeyedInputRetryAfterResumeDoesNotConflict(t *testing.T) {
 	ctx := context.Background()
 	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
