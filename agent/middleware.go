@@ -83,9 +83,19 @@ type ToolProvider interface {
 	Tools() []tool.Tool
 }
 
-// PromptProvider contributes a prompt section for the projected view.
+// PromptContext is the branch state available while a model request is built.
+// Entries is the branch path (root first); View is its model-visible
+// projection. Middleware that keeps agent.State values reads them from Entries.
+type PromptContext struct {
+	Context context.Context
+	Thread  string
+	View    log.View
+	Entries []log.Entry
+}
+
+// PromptProvider contributes a prompt section for the projected branch.
 type PromptProvider interface {
-	Prompt(v log.View) string
+	Prompt(PromptContext) string
 }
 
 type middleware struct {
@@ -93,7 +103,7 @@ type middleware struct {
 	model  func(ModelHandler) ModelHandler
 	tool   func(ToolHandler) ToolHandler
 	tools  func() []tool.Tool
-	prompt func(log.View) string
+	prompt func(PromptContext) string
 }
 
 func (m middleware) Name() string { return m.name }
@@ -115,11 +125,11 @@ func (m middleware) Tools() []tool.Tool {
 	}
 	return m.tools()
 }
-func (m middleware) Prompt(v log.View) string {
+func (m middleware) Prompt(c PromptContext) string {
 	if m.prompt == nil {
 		return ""
 	}
-	return m.prompt(v)
+	return m.prompt(c)
 }
 
 // MiddlewareOptions are the optional pieces of one middleware.
@@ -127,7 +137,7 @@ type MiddlewareOptions struct {
 	WrapModel func(ModelHandler) ModelHandler
 	WrapTool  func(ToolHandler) ToolHandler
 	Tools     func() []tool.Tool
-	Prompt    func(log.View) string
+	Prompt    func(PromptContext) string
 }
 
 // MiddlewareFuncs builds one middleware from optional functions.

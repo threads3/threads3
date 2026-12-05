@@ -554,7 +554,7 @@ func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest,
 	}
 	for _, mw := range a.mws {
 		if p, ok := mw.(PromptProvider); ok {
-			if text := strings.TrimSpace(p.Prompt(v)); text != "" {
+			if text := strings.TrimSpace(p.Prompt(PromptContext{Context: ctx, Thread: thread, View: v, Entries: path})); text != "" {
 				sections = append(sections, text)
 			}
 		}

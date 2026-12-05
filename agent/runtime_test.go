@@ -3,6 +3,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -425,20 +426,34 @@ func TestStreamYieldsDeltasMessagesAndResult(t *testing.T) {
 	}
 }
 
-func TestStateSetCommitsOnceWithToolStep(t *testing.T) {
+func TestToolOutcomeEntriesCommitStateAndInformPrompt(t *testing.T) {
 	ctx := context.Background()
 	state := agent.NewState[int]("test.count")
 	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
 		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
-	mw := agent.MiddlewareFuncs("state-writer", agent.MiddlewareOptions{WrapTool: func(next agent.ToolHandler) agent.ToolHandler {
-		return func(c durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
-			res, err := next(c, call)
-			if err != nil {
-				return res, err
+	mw := agent.MiddlewareFuncs("state-writer", agent.MiddlewareOptions{
+		WrapTool: func(next agent.ToolHandler) agent.ToolHandler {
+			return func(c durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
+				out, err := next(c, call)
+				if err != nil {
+					return out, err
+				}
+				e, err := state.Entry(7)
+				if err != nil {
+					return out, err
+				}
+				out.Entries = append(out.Entries, e)
+				return out, nil
 			}
-			return res, state.Set(c, 1)
-		}
-	}})
+		},
+		Prompt: func(pc agent.PromptContext) string {
+			v, found, err := state.Get(pc.Entries)
+			if err != nil || !found {
+				return ""
+			}
+			return fmt.Sprintf("count=%d", v)
+		},
+	})
 	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
 	store := log.NewMemory()
 	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Store: store, Middleware: []agent.Middleware{mw}})
@@ -449,8 +464,15 @@ func TestStateSetCommitsOnceWithToolStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Continue(ctx, res.Thread); err != nil {
-		t.Fatal(err)
+	if res.Status != agent.StatusReady {
+		t.Fatalf("result %+v", res)
+	}
+	reqs := fm.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	if strings.Contains(reqs[0].System, "count=7") || !strings.Contains(reqs[1].System, "count=7") {
+		t.Fatalf("systems: first=%q second=%q", reqs[0].System, reqs[1].System)
 	}
 	h, err := store.Open(ctx, res.Thread, log.ReadOnly)
 	if err != nil {
@@ -466,14 +488,10 @@ func TestStateSetCommitsOnceWithToolStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	v, found, err := state.Get(path)
-	if err != nil || !found || v != 1 {
+	if err != nil || !found || v != 7 {
 		t.Fatalf("state=%d found=%v err=%v", v, found, err)
 	}
-	if res.Status != agent.StatusReady {
-		t.Fatalf("result %+v", res)
-	}
 }
-
 func TestMiddlewareOrderFirstIsOuter(t *testing.T) {
 	ctx := context.Background()
 	var order []string
