@@ -255,7 +255,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		}
 	}
 	ctx = context.WithValue(ctx, threadContextKey{}, thread)
-	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Store: a.cfg.KV, Model: a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model})
+	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Workdir: a.cfg.Workdir, Store: a.cfg.KV, Model: a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model})
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)

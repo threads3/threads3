@@ -106,6 +106,7 @@ func WriteEntries(ctx context.Context, entries ...log.Entry) error {
 type Runtime struct {
 	Agent   string
 	Thread  string
+	Workdir string
 	Entries []log.Entry
 	View    log.View
 	// Store is the agent's configured long-term store (nil when absent).
