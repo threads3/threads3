@@ -607,7 +607,6 @@ func (s *Server) CancelRun(ctx context.Context, thread, runID string) error {
 // Close releases the queue, cancels unfinished runs, and waits for workers.
 // Registered agents are owned by their factories.
 func (s *Server) Close() error {
-	err := s.cfg.Queue.Close()
 	s.mu.Lock()
 	s.closing = true
 	for _, r := range s.runs {
@@ -626,6 +625,7 @@ func (s *Server) Close() error {
 		}
 	}
 	s.mu.Unlock()
+	err := s.cfg.Queue.Close()
 	s.wg.Wait()
 	return err
 }
