@@ -72,11 +72,15 @@ type rpcConn struct {
 	write     func(rpcResponse) error
 }
 
-func (c rpcConn) check(thread, scope string) error {
+func (c rpcConn) check(ctx context.Context, thread, scope string) error {
 	if c.s.cfg.Auth == nil || c.trusted {
 		return nil
 	}
-	if !hasScope(c.principal, scope) && !hasScope(c.principal, ScopeAdmin) || !principalThreadAccess(c.principal, thread) {
+	checkThread := thread
+	if info, err := c.s.cfg.Store.Stat(ctx, thread); err == nil {
+		checkThread = info.Header.ID
+	}
+	if (!hasScope(c.principal, scope) && !hasScope(c.principal, ScopeAdmin)) || !principalThreadAccess(c.principal, checkThread) {
 		return ErrForbidden
 	}
 	return nil
@@ -131,7 +135,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			if p.ID == "" {
 				p.ID = c.principal.Tenant + "/" + c.principal.User + "/" + id.New("thread")
 			}
-			if err := c.check(p.ID, ScopeWrite); err != nil {
+			if err := c.check(ctx, p.ID, ScopeWrite); err != nil {
 				return nil, err
 			}
 		}
@@ -149,7 +153,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.ID, ScopeRead); err != nil {
+		if err := c.check(ctx, p.ID, ScopeRead); err != nil {
 			return nil, err
 		}
 		info, err := s.cfg.Store.Stat(ctx, p.ID)
@@ -169,7 +173,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.ID, ScopeRead); err != nil {
+		if err := c.check(ctx, p.ID, ScopeRead); err != nil {
 			return nil, err
 		}
 		if p.From < 0 || p.Limit < 0 || p.Limit > int64(^uint(0)>>1) {
@@ -191,7 +195,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeWrite); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
 		if p.Prompt != "" && len(p.Messages) != 0 || p.Prompt == "" && len(p.Messages) == 0 {
@@ -218,7 +222,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeRead); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeRead); err != nil {
 			return nil, err
 		}
 		return s.Run(ctx, p.Thread, p.Run)
@@ -227,7 +231,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeWrite); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, s.CancelRun(ctx, p.Thread, p.Run)
@@ -240,7 +244,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeWrite); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
 		a, err := c.agentFor(ctx, p.Thread, p.Agent)
@@ -272,7 +276,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeApprove); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeApprove); err != nil {
 			return nil, err
 		}
 		a, err := c.agentFor(ctx, p.Thread, p.Agent)
@@ -292,7 +296,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeApprove); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeApprove); err != nil {
 			return nil, err
 		}
 		a, err := c.agentFor(ctx, p.Thread, p.Agent)
@@ -321,7 +325,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeWrite); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
 		a, err := c.agentFor(ctx, p.Thread, p.Agent)
@@ -334,14 +338,14 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
-		if err := c.check(p.Thread, ScopeWrite); err != nil {
+		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
 		if c.s.cfg.Auth != nil {
 			if p.ID == "" {
 				p.ID = c.principal.Tenant + "/" + c.principal.User + "/" + id.New("thread")
 			}
-			if err := c.check(p.ID, ScopeWrite); err != nil {
+			if err := c.check(ctx, p.ID, ScopeWrite); err != nil {
 				return nil, err
 			}
 		}

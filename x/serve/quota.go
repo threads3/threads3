@@ -30,7 +30,7 @@ type noopQuotaLease struct{}
 
 func (noopQuotaLease) Done(int64) {}
 
-// MemoryQuota is a process-local sliding-window quota. Distributed
+// MemoryQuota is a process-local fixed-window quota. Distributed
 // deployments should provide a shared QuotaPolicy.
 type MemoryQuota struct {
 	MaxConcurrent   int

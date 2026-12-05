@@ -113,8 +113,12 @@ func (s *Server) authorizeThreadID(w http.ResponseWriter, r *http.Request, id, s
 	if s.cfg.Auth == nil || id == "" {
 		return true
 	}
+	checkID := id
+	if info, statErr := s.cfg.Store.Stat(r.Context(), id); statErr == nil {
+		checkID = info.Header.ID
+	}
 	p, err := s.cfg.Auth.Authenticate(r.Context(), r)
-	if err != nil || !principalThreadAccess(p, id) {
+	if err != nil || !principalThreadAccess(p, checkID) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "serve: thread not found"})
 		return false
 	}
