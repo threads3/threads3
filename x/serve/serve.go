@@ -117,6 +117,7 @@ type Task struct {
 	ID     string
 	Agent  string
 	Thread string
+	Tenant string
 	Input  agent.Input
 }
 
@@ -225,27 +226,33 @@ func (l memoryLease) Done(context.Context) error   { return nil }
 
 // Config configures a Server.
 type Config struct {
-	Agents  *Registry
-	Store   log.Store
-	Queue   Queue
-	Workers int
+	Agents   *Registry
+	Store    log.Store
+	Queue    Queue
+	Auth     Authenticator
+	Quota    QuotaPolicy
+	Triggers []Trigger
+	Webhooks []WebhookTrigger
+	Workers  int
 	// MaxRuns bounds completed run states retained for polling (default 1024).
 	MaxRuns int
 }
 
 // Server is the protocol-independent service kernel plus REST adapter.
 type Server struct {
-	cfg     Config
-	wg      sync.WaitGroup
-	mu      sync.Mutex
-	runs    map[string]*runState
-	order   []string
-	closing bool
+	cfg        Config
+	wg         sync.WaitGroup
+	mu         sync.Mutex
+	runs       map[string]*runState
+	order      []string
+	closing    bool
+	trigCancel context.CancelFunc
 }
 
 type runState struct {
 	id       string
 	task     Task
+	quota    QuotaLease
 	status   string
 	result   *agent.Result
 	err      string
@@ -274,6 +281,24 @@ func New(cfg Config) (*Server, error) {
 		cfg.MaxRuns = 1024
 	}
 	s := &Server{cfg: cfg, runs: map[string]*runState{}}
+	for _, tr := range cfg.Triggers {
+		if v, ok := tr.(interface{ Validate() error }); ok {
+			if err := v.Validate(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(cfg.Triggers) != 0 {
+		ctx, cancel := context.WithCancel(context.Background())
+		s.trigCancel = cancel
+		for _, tr := range cfg.Triggers {
+			s.wg.Add(1)
+			go func() {
+				defer s.wg.Done()
+				_ = tr.Start(ctx, s)
+			}()
+		}
+	}
 	for range cfg.Workers {
 		s.wg.Add(1)
 		go func() {
@@ -363,8 +388,13 @@ func (s *Server) execute(lease Lease) {
 	}
 	if r.status == "cancelled" {
 		shutdown := r.shutdown
+		quota := r.quota
+		r.quota = nil
 		s.mu.Unlock()
 		cancel()
+		if quota != nil {
+			quota.Done(0)
+		}
 		if !shutdown {
 			_ = doneLease(lease, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "cancelled"})
 		}
@@ -399,7 +429,21 @@ func (s *Server) execute(lease Lease) {
 		}()
 	}
 
+	s.mu.Lock()
+	quota := r.quota
+	r.quota = nil
+	s.mu.Unlock()
+	if quota == nil {
+		quota = noopQuotaLease{}
+	}
 	a, err := s.agent(ctx, t.Agent)
+	if err == nil && quota == (noopQuotaLease{}) && s.cfg.Quota != nil {
+		if q, qerr := s.cfg.Quota.Admit(ctx, t.Tenant, QuotaRequest{Agent: t.Agent, Thread: t.Thread}); qerr != nil {
+			err = qerr
+		} else if q != nil {
+			quota = q
+		}
+	}
 	var res *agent.Result
 	if err == nil {
 		if t.Input.Key == "" {
@@ -427,6 +471,7 @@ func (s *Server) execute(lease Lease) {
 		}
 	}
 
+	quota.Done(runTokens(&Run{Result: candidate.Result}))
 	s.mu.Lock()
 	closing := s.closing
 	s.mu.Unlock()
@@ -459,17 +504,33 @@ func (s *Server) execute(lease Lease) {
 
 // EnqueueRun queues one agent invocation and returns its run id.
 func (s *Server) EnqueueRun(ctx context.Context, agentName, thread string, in agent.Input) (string, error) {
+	return s.EnqueueRunFor(ctx, "", agentName, thread, in)
+}
+
+// EnqueueRunFor queues one invocation for tenant quota accounting.
+func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread string, in agent.Input) (string, error) {
 	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
 		return "", errNotFound("agent")
 	}
-	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Input: in}
-	r := &runState{id: t.ID, task: t, status: "queued", done: make(chan struct{})}
+	var quota QuotaLease
+	if s.cfg.Quota != nil {
+		q, err := s.cfg.Quota.Admit(ctx, tenant, QuotaRequest{Agent: agentName, Thread: thread})
+		if err != nil {
+			return "", err
+		}
+		quota = q
+	}
+	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, Input: in}
+	r := &runState{id: t.ID, task: t, quota: quota, status: "queued", done: make(chan struct{})}
 	s.mu.Lock()
 	s.runs[t.ID] = r
 	s.order = append(s.order, t.ID)
 	s.pruneRunsLocked()
 	s.mu.Unlock()
 	if err := s.cfg.Queue.Enqueue(ctx, t); err != nil {
+		if quota != nil {
+			quota.Done(0)
+		}
 		s.mu.Lock()
 		delete(s.runs, t.ID)
 		s.mu.Unlock()
@@ -641,6 +702,9 @@ func (s *Server) CancelRun(ctx context.Context, thread, runID string) error {
 // Close releases the queue, cancels unfinished runs, and waits for workers.
 // Registered agents are owned by their factories.
 func (s *Server) Close() error {
+	if s.trigCancel != nil {
+		s.trigCancel()
+	}
 	s.mu.Lock()
 	s.closing = true
 	for _, r := range s.runs {

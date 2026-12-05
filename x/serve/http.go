@@ -13,6 +13,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -21,17 +22,63 @@ import (
 // Handler returns the REST/SSE adapter.
 func (s *Server) Handler() http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /v1/agents", s.handleAgents)
-	m.HandleFunc("POST /v1/threads", s.handleCreateThread)
-	m.HandleFunc("GET /v1/threads/{id}", s.handleThread)
-	m.HandleFunc("POST /v1/threads/{id}/runs", s.handleRun)
-	m.HandleFunc("GET /v1/threads/{id}/runs/{run}", s.handleRunState)
-	m.HandleFunc("DELETE /v1/threads/{id}/runs/{run}", s.handleCancel)
-	m.HandleFunc("POST /v1/threads/{id}/resume", s.handleResume)
-	m.HandleFunc("POST /v1/threads/{id}/reconcile", s.handleReconcile)
-	m.HandleFunc("POST /v1/threads/{id}/steer", s.handleSteer)
-	m.HandleFunc("POST /v1/threads/{id}/fork", s.handleFork)
-	m.HandleFunc("GET /v1/threads/{id}/entries", s.handleEntries)
+	m.HandleFunc("GET /v1/agents", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeRead) {
+			s.handleAgents(w)
+		}
+	})
+	m.HandleFunc("POST /v1/threads", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeWrite) {
+			s.handleCreateThread(w, r)
+		}
+	})
+	m.HandleFunc("GET /v1/threads/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeRead) {
+			s.handleThread(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/threads/{id}/runs", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeWrite) {
+			s.handleRun(w, r)
+		}
+	})
+	m.HandleFunc("GET /v1/threads/{id}/runs/{run}", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeRead) {
+			s.handleRunState(w, r)
+		}
+	})
+	m.HandleFunc("DELETE /v1/threads/{id}/runs/{run}", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeWrite) {
+			s.handleCancel(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/threads/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeApprove) {
+			s.handleResume(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/threads/{id}/reconcile", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeApprove) {
+			s.handleReconcile(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/threads/{id}/steer", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeWrite) {
+			s.handleSteer(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/threads/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeWrite) {
+			s.handleFork(w, r)
+		}
+	})
+	m.HandleFunc("GET /v1/threads/{id}/entries", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeRead) {
+			s.handleEntries(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/triggers/{trigger}", s.handleTrigger)
+	m.HandleFunc("GET /v1/rpc", s.handleRPC)
 	return m
 }
 
@@ -56,6 +103,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	var conflict errConflict
 	if errors.As(err, &nf) || errors.Is(err, log.ErrNotFound) {
 		status = http.StatusNotFound
+	} else if errors.Is(err, ErrQuotaExceeded) {
+		status = http.StatusTooManyRequests
 	} else if errors.Is(err, ErrQueueFull) || errors.Is(err, ErrQueueClosed) {
 		status = http.StatusServiceUnavailable
 	} else if errors.As(err, &bad) || errors.Is(err, log.ErrInvalid) || strings.Contains(err.Error(), "invalid") {
@@ -102,7 +151,18 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
-func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
+func (s *Server) requestTenant(r *http.Request) string {
+	if s.cfg.Auth == nil {
+		return "local"
+	}
+	p, err := s.cfg.Auth.Authenticate(r.Context(), r)
+	if err != nil {
+		return ""
+	}
+	return p.Tenant
+}
+
+func (s *Server) handleAgents(w http.ResponseWriter) {
 	writeJSON(w, 200, map[string]any{"agents": s.cfg.Agents.Catalog()})
 }
 
@@ -118,6 +178,17 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Agent == "" {
 		writeErr(w, errBadRequest("agent is required"))
+		return
+	}
+	if s.cfg.Auth != nil && req.ID == "" {
+		p, err := s.cfg.Auth.Authenticate(r.Context(), r)
+		if err != nil {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+			return
+		}
+		req.ID = p.Tenant + "/" + p.User + "/" + id.New("thread")
+	}
+	if req.ID != "" && !s.authorizeThreadID(w, r, req.ID, ScopeWrite) {
 		return
 	}
 	if _, ok := s.cfg.Agents.Factory(req.Agent); !ok {
@@ -323,7 +394,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.writeSSE(w, seq)
 		return
 	}
-	runID, err := s.EnqueueRun(r.Context(), agentName, thread, in)
+	runID, err := s.EnqueueRunFor(r.Context(), s.requestTenant(r), agentName, thread, in)
 	if err != nil {
 		writeErr(w, err)
 		return
