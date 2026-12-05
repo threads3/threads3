@@ -99,7 +99,7 @@ func (f *filesystem) approvalTargets(ctx context.Context, call *agent.ToolCall) 
 		workdir = rt.Workdir
 	}
 	resolve := func(p string) string {
-		if p == "" && workdir != "" {
+		if f.coding() && p == "" && workdir != "" {
 			return cleanPath(filepath.ToSlash(workdir))
 		}
 		return f.path(tool.Call{Workdir: workdir}, p)

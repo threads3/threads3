@@ -635,3 +635,29 @@ func TestEditedFileApprovalIsRechecked(t *testing.T) {
 		t.Fatal("denied edited write reached the backend")
 	}
 }
+
+func TestEmptyDefaultPathKeepsRootPermissions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("d", "delete", `{"file_path":""}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithAgentOptions(func(c *agent.Config) { c.Workdir = dir }), deep.WithPermissions(deep.Deny(deep.Write, "/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "d"), "permission denied") {
+		t.Fatalf("empty root delete was not denied: %q", toolText(res, "d"))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "keep.txt")); err != nil {
+		t.Fatalf("root delete removed workspace content: %v", err)
+	}
+}
