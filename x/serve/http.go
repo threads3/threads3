@@ -304,7 +304,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		if from >= 0 {
 			seq = a.StreamFrom(r.Context(), thread, in, from)
 		}
-		s.writeSSE(w, thread, seq)
+		s.writeSSE(w, seq)
 		return
 	}
 	runID, err := s.EnqueueRun(r.Context(), agentName, thread, in)
@@ -337,7 +337,7 @@ func sseCursor(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return from, true
 }
 
-func (s *Server) writeSSE(w http.ResponseWriter, thread string, seq iter.Seq2[agent.Event, error]) {
+func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error]) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, errors.New("serve: streaming unsupported"))
@@ -410,7 +410,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		if from >= 0 {
 			seq = a.ResumeStreamFrom(r.Context(), r.PathValue("id"), req.Answers, from)
 		}
-		s.writeSSE(w, r.PathValue("id"), seq)
+		s.writeSSE(w, seq)
 		return
 	}
 	res, err := a.Resume(r.Context(), r.PathValue("id"), req.Answers)
