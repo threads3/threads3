@@ -303,6 +303,53 @@ func TestServeShutdownLeavesSQLTaskForRecovery(t *testing.T) {
 	}
 }
 
+func TestSQLCancellationStopsLeasedWorker(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-sql-cancel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "serve-sql-cancel", serve.WithSQLQueueLeaseTTL(90*time.Millisecond), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &crashTestAgent{started: make(chan struct{})}
+	reg := serve.NewRegistry()
+	reg.Register("tester", func(context.Context) (serve.Agent, error) { return a, nil })
+	s, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h, err := st.Create(ctx, log.Header{ID: "sql-cancel-run", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	runID, err := s.EnqueueRun(ctx, "tester", "sql-cancel-run", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-a.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("run did not start")
+	}
+	if err := q.CancelTask(ctx, runID); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	run, err := s.WaitRun(wait, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "cancelled" {
+		t.Fatalf("run %+v", run)
+	}
+}
+
 func TestServeWaitRunUsesSharedSQLState(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)

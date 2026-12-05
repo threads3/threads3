@@ -345,10 +345,10 @@ func doneLease(lease Lease, run *Run) {
 	_ = lease.Done(ctx)
 }
 
-func renewLease(lease Lease) {
+func renewLease(lease Lease) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = lease.Renew(ctx)
+	return lease.Renew(ctx)
 }
 
 func (s *Server) execute(lease Lease) {
@@ -390,7 +390,10 @@ func (s *Server) execute(lease Lease) {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					renewLease(lease)
+					if err := renewLease(lease); errors.Is(err, ErrQueueLeaseLost) {
+						cancel()
+						return
+					}
 				}
 			}
 		}()
@@ -598,10 +601,24 @@ func (s *Server) CancelRun(ctx context.Context, thread, runID string) error {
 	r := s.runs[runID]
 	match := r != nil && r.task.Thread == thread
 	s.mu.Unlock()
-	if !match {
+	if match {
+		return s.cancelRun(ctx, runID)
+	}
+	shared, ok := s.cfg.Queue.(RunRecordingQueue)
+	if !ok {
 		return errNotFound("run")
 	}
-	return s.cancelRun(ctx, runID)
+	run, err := shared.Run(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if run.Thread != thread {
+		return errNotFound("run")
+	}
+	if c, ok := s.cfg.Queue.(CancelingQueue); ok {
+		return c.CancelTask(ctx, runID)
+	}
+	return errNotFound("run")
 }
 
 // Close releases the queue, cancels unfinished runs, and waits for workers.
