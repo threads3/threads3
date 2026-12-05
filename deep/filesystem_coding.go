@@ -108,7 +108,7 @@ func (f *filesystem) approvalTargets(ctx context.Context, call *agent.ToolCall) 
 		}
 		return f.path(tool.Call{Workdir: workdir}, p)
 	}
-	p := resolve(cleanInputPath(a.FilePath + a.Path))
+	p := resolve(a.FilePath + a.Path)
 	switch call.Name {
 	case ToolWriteFile, ToolEditFile, ToolDelete:
 		return OpWrite, []string{p}, nil

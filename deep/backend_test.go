@@ -582,3 +582,56 @@ func TestStateBackendKeepsBinaryFiles(t *testing.T) {
 		t.Fatalf("state file = %+v", f)
 	}
 }
+
+func TestCodingPermissionChecksResolvedWorkdirPath(t *testing.T) {
+	dir := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"path":"secret/x.txt","content":"x"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
+		deep.WithBackend(coding.Workspace()), deep.WithAgentOptions(func(c *agent.Config) { c.Workdir = dir }),
+		deep.WithPermissions(deep.Deny(deep.Write, filepath.ToSlash(dir)+"/secret/**")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "w"), "permission denied") {
+		t.Fatalf("resolved write was not denied: %q", toolText(res, "w"))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "secret", "x.txt")); !os.IsNotExist(err) {
+		t.Fatalf("denied file exists or stat failed: %v", err)
+	}
+}
+
+func TestEditedFileApprovalIsRechecked(t *testing.T) {
+	b := deep.FilesystemBackend(t.TempDir())
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"file_path":"/allowed/x.txt","content":"x"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(b),
+		deep.WithInterruptOn("write_file"), deep.WithPermissions(deep.Deny(deep.Write, "/denied/**")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || len(res.Pending) != 1 {
+		t.Fatalf("expected approval pause: %v %+v", err, res)
+	}
+	res, err = a.Resume(ctx, "t", deep.Decide(res, func(deep.ApprovalRequest) deep.Decision {
+		return deep.Decision{Type: deep.Edit, Args: json.RawMessage(`{"file_path":"/denied/x.txt","content":"x"}`)}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(toolText(res, "w"), "permission denied") {
+		t.Fatalf("edited write was not rechecked: %q", toolText(res, "w"))
+	}
+	if _, err := b.Read(ctx, "/denied/x.txt"); err == nil {
+		t.Fatal("denied edited write reached the backend")
+	}
+}
