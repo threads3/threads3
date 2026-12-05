@@ -378,6 +378,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		in = agent.Prompt(req.Prompt)
 	}
 	if r.URL.Query().Get("stream") == "true" {
+		before := s.threadLeaf(r.Context(), thread)
 		quota, err := s.admitQuota(r.Context(), s.requestTenant(r), agentName, thread)
 		if err != nil {
 			writeErr(w, err)
@@ -398,8 +399,8 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		if from >= 0 {
 			seq = a.StreamFrom(r.Context(), thread, in, from)
 		}
-		result := s.writeSSE(w, seq)
-		tokens = runTokens(&Run{Result: result})
+		s.writeSSE(w, seq)
+		tokens = s.invocationTokens(r.Context(), thread, before)
 		return
 	}
 	runID, err := s.EnqueueRunFor(r.Context(), s.requestTenant(r), agentName, thread, in)
@@ -432,11 +433,11 @@ func sseCursor(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return from, true
 }
 
-func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error]) *agent.Result {
+func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error]) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, errors.New("serve: streaming unsupported"))
-		return nil
+		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -448,14 +449,10 @@ func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, erro
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		fl.Flush()
 	}
-	var result *agent.Result
 	for ev, err := range seq {
 		if err != nil {
 			write(-1, "error", map[string]string{"error": err.Error()})
-			return result
-		}
-		if ev.Kind == agent.EventResult {
-			result = ev.Result
+			return
 		}
 		id := ev.Seq
 		if ev.Kind != agent.EventMessage || ev.Task != "" {
@@ -463,7 +460,6 @@ func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, erro
 		}
 		write(id, string(ev.Kind), ev)
 	}
-	return result
 }
 
 func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {
@@ -496,6 +492,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	before := s.threadLeaf(r.Context(), r.PathValue("id"))
 	quota, err := s.admitQuota(r.Context(), s.requestTenant(r), agentName, r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -517,12 +514,12 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		if from >= 0 {
 			seq = a.ResumeStreamFrom(r.Context(), r.PathValue("id"), req.Answers, from)
 		}
-		result := s.writeSSE(w, seq)
-		tokens = runTokens(&Run{Result: result})
+		s.writeSSE(w, seq)
+		tokens = s.invocationTokens(r.Context(), r.PathValue("id"), before)
 		return
 	}
 	res, err := a.Resume(r.Context(), r.PathValue("id"), req.Answers)
-	tokens = runTokens(&Run{Result: res})
+	tokens = s.invocationTokens(r.Context(), r.PathValue("id"), before)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -548,6 +545,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	before := s.threadLeaf(r.Context(), r.PathValue("id"))
 	quota, err := s.admitQuota(r.Context(), s.requestTenant(r), agentName, r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -579,7 +577,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res, err := a.Reconcile(r.Context(), r.PathValue("id"), req.Key, verdict)
-	tokens = runTokens(&Run{Result: res})
+	tokens = s.invocationTokens(r.Context(), r.PathValue("id"), before)
 	if err != nil {
 		writeErr(w, err)
 		return

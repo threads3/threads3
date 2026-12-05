@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,8 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 func authServer(t *testing.T, cfg Config) *Server {
@@ -59,6 +62,74 @@ func request(t *testing.T, h http.Handler, method, path, token string, body any)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
+}
+
+type recordingQuota struct {
+	mu   sync.Mutex
+	done []int64
+}
+
+func (q *recordingQuota) Admit(context.Context, string, QuotaRequest) (QuotaLease, error) {
+	return recordingLease{q: q}, nil
+}
+
+func (q *recordingQuota) doneTokens() []int64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]int64(nil), q.done...)
+}
+
+type recordingLease struct{ q *recordingQuota }
+
+func (l recordingLease) Done(tokens int64) {
+	l.q.mu.Lock()
+	defer l.q.mu.Unlock()
+	l.q.done = append(l.q.done, tokens)
+}
+
+func TestQuotaCountsOnlyNewModelTokens(t *testing.T) {
+	step := fake.Call("lookup", nil)
+	step.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	store := log.NewMemory()
+	fm := fake.New(fake.Config{Capabilities: fake.DefaultCapabilities, Steps: []fake.Step{step}})
+	a, err := agent.New(agent.Config{Name: "tester", Model: fm, Store: store, Tools: []tool.Tool{lookup}, MaxTurns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	quota := &recordingQuota{}
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Quota: quota})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := s.Handler()
+	createThread(t, h, "turn-quota")
+	w := post(t, h, "/v1/threads/turn-quota/runs", map[string]any{"agent": "tester", "prompt": "hi"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	var run Run
+	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "paused" || run.Result == nil || len(run.Result.Pending) != 1 {
+		t.Fatalf("not paused for turn approval: %#v", run)
+	}
+	if got := quota.doneTokens(); len(got) != 1 || got[0] != 7 {
+		t.Fatalf("initial tokens %v", got)
+	}
+	key := run.Result.Pending[0].Key
+	w = post(t, h, "/v1/threads/turn-quota/resume", map[string]any{"answers": map[string]any{key: false}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("resume: %d %s", w.Code, w.Body)
+	}
+	if got := quota.doneTokens(); len(got) != 2 || got[1] != 0 {
+		t.Fatalf("declined turn tokens %v", got)
+	}
 }
 
 func TestBearerAuthScopesAndTenantIsolation(t *testing.T) {
