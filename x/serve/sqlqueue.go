@@ -312,11 +312,26 @@ func (l *sqlLease) Renew(ctx context.Context) error {
 func (l *sqlLease) RenewInterval() time.Duration { return l.q.ttl / 3 }
 
 func (l *sqlLease) Done(ctx context.Context) error {
-	res, err := l.q.db.ExecContext(ctx, l.q.query(`DELETE FROM serve_queue WHERE scope=? AND id=? AND owner=?`), l.q.scope, l.task.ID, l.owner)
+	tx, err := l.q.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	return leaseRowsAffected(res)
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, l.q.query(`DELETE FROM serve_queue WHERE scope=? AND id=? AND owner=?`), l.q.scope, l.task.ID, l.owner)
+	if err != nil {
+		return err
+	}
+	if err := leaseRowsAffected(res); err != nil {
+		return err
+	}
+	if err := l.q.writeRun(ctx, tx, &Run{ID: l.task.ID, Status: "done"}, true); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	l.q.pruneRuns(context.Background())
+	return nil
 }
 
 // DoneRun acknowledges the lease and records its terminal state atomically.

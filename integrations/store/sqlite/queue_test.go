@@ -83,6 +83,25 @@ func TestSQLQueueSharedRunStates(t *testing.T) {
 	}
 }
 
+func TestSQLLeaseDoneRecordsTerminalRun(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-done-run", time.Second)
+	if err := q.Enqueue(ctx, queueTask("run1", "thread1")); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+	run, err := q.Run(ctx, "run1")
+	if err != nil || run.Status != "done" {
+		t.Fatalf("done state %+v err=%v", run, err)
+	}
+}
+
 func TestSQLQueueLeaseExpiryAndDone(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-test", 80*time.Millisecond)
