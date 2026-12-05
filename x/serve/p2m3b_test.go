@@ -207,3 +207,28 @@ func TestA2ATenantIsolation(t *testing.T) {
 		t.Fatalf("cross-user get %s", w.Body)
 	}
 }
+
+func TestA2AFirstMessageRetryUsesSameContext(t *testing.T) {
+	s, _ := testServer(t, fake.Reply("once"))
+	h := s.Handler()
+	params := map[string]any{"message": map[string]any{"messageId": "retry-key", "role": "ROLE_USER", "parts": []map[string]string{{"text": "hi"}}}}
+	decode := func(w *httptest.ResponseRecorder) (string, string) {
+		if !strings.Contains(w.Body.String(), "TASK_STATE_COMPLETED") || !strings.Contains(w.Body.String(), "once") {
+			t.Fatalf("send failed: %s", w.Body)
+		}
+		var rpc struct {
+			Result struct {
+				Task struct{ ID, ContextID string }
+			}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &rpc); err != nil || rpc.Result.Task.ID == "" {
+			t.Fatalf("decode %v %s", err, w.Body)
+		}
+		return rpc.Result.Task.ID, rpc.Result.Task.ContextID
+	}
+	_, ctx1 := decode(a2aCall(t, h, "SendMessage", params))
+	_, ctx2 := decode(a2aCall(t, h, "SendMessage", params))
+	if ctx1 != ctx2 {
+		t.Fatalf("retry contexts %q != %q", ctx1, ctx2)
+	}
+}

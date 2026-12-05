@@ -3,6 +3,8 @@ package serve
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -149,11 +151,27 @@ func (s *Server) a2aTask(run *Run) a2aTask {
 	return task
 }
 
-func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, contextID string) (string, error) {
+func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, contextID, messageID string) (string, error) {
 	if contextID != "" {
 		return contextID, nil
 	}
-	return s.createProtocolThread(ctx, tenant, user, agentName)
+	sum := sha256.Sum256([]byte(messageID))
+	thread := "a2a-" + hex.EncodeToString(sum[:16])
+	if s.cfg.Auth != nil {
+		thread = tenant + "/" + user + "/" + thread
+	}
+	h, err := s.cfg.Store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"agent": agentName}})
+	if err == nil {
+		_ = h.Close()
+		return thread, nil
+	}
+	if !errors.Is(err, log.ErrExists) {
+		return "", err
+	}
+	if _, err := s.threadAgent(ctx, thread, agentName); err != nil {
+		return "", err
+	}
+	return thread, nil
 }
 
 func (s *Server) a2aFindThread(ctx context.Context, runID string) string {
@@ -314,7 +332,7 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 		return
 	}
 	tenant, user := s.protocolPrincipal(r)
-	thread, err = s.a2aThread(r.Context(), tenant, user, agentName, thread)
+	thread, err = s.a2aThread(r.Context(), tenant, user, agentName, thread, send.Message.MessageID)
 	if err != nil {
 		writeJSON(w, 200, a2aError(req.ID, -32603, err.Error()))
 		return
