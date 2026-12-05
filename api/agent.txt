@@ -138,6 +138,7 @@ func Output[T any](*Result) (T, error)
 func Prompt(string) Input
 func RequireApproval(...string) Middleware
 func RuntimeOf(context.Context) *Runtime
+func WriteEntries(context.Context, ...log.Entry) error
 method (*Agent) Continue(context.Context, string) (*Result, error)
 method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
@@ -191,3 +192,4 @@ type ToolProvider interface
 type ToolWrapper interface
 type TurnLimitPrompt struct
 var ErrNoOutput
+var ErrOutsideTool

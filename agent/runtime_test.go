@@ -859,3 +859,54 @@ func TestStreamToolAndCustomEvents(t *testing.T) {
 		t.Fatalf("events custom=%v start=%v result=%v kinds=%v", custom, toolStart, toolResult, kinds)
 	}
 }
+
+func TestToolWriteEntriesAreMemoizedWithToolOutcome(t *testing.T) {
+	ctx := context.Background()
+	state := agent.NewState[int]("test.toolwrite")
+	var calls atomic.Int32
+	writer := tool.Func(tool.Spec{Name: "write", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			e, err := state.Entry(9)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			if err := agent.WriteEntries(ctx, e); err != nil {
+				return tool.Result{}, err
+			}
+			return tool.TextResult("ok", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("w1", "write", `{}`), textStep("done")}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{writer}, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Continue(ctx, res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("tool executions = %d", calls.Load())
+	}
+	h, err := store.Open(ctx, res.Thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, found, err := state.Get(path)
+	if err != nil || !found || v != 9 {
+		t.Fatalf("state=%d found=%v err=%v", v, found, err)
+	}
+}

@@ -736,8 +736,7 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 	a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
 	started := time.Now()
 	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
-		res, err := a.executeTool(c, thread, call)
-		return ToolOutcome{Result: res}, err
+		return a.executeTool(c, thread, call)
 	})
 	for i := len(a.mws) - 1; i >= 0; i-- {
 		if w, ok := a.mws[i].(ToolWrapper); ok {
@@ -772,14 +771,14 @@ func (a *Agent) publishTool(ctx context.Context, kind EventKind, call *ToolCall,
 	a.events.publish(thread, Event{Kind: kind, Agent: a.cfg.Name, Tool: ev})
 }
 
-func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (tool.Result, error) {
+func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
 	t, ok := a.registry.Get(call.Name)
 	if !ok {
-		return tool.TextResult("unknown tool "+call.Name, true), nil
+		return ToolOutcome{Result: tool.TextResult("unknown tool "+call.Name, true)}, nil
 	}
 	spec := t.Spec()
 	if err := tool.Validate(spec, call.Input); err != nil {
-		return tool.TextResult(err.Error(), true), nil
+		return ToolOutcome{Result: tool.TextResult(err.Error(), true)}, nil
 	}
 	tc := tool.Call{
 		Agent:          a.cfg.Name,
@@ -789,10 +788,19 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (tool.
 		IdempotencyKey: thread + "/" + call.ID,
 		Input:          append(json.RawMessage(nil), call.Input...),
 	}
-	run := func(ctx context.Context) (tool.Result, error) {
+	writes := new(entryWrites)
+	c = c.WithValue(entryWritesKey{}, writes)
+	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
-		return t.Execute(ctx, tc)
+		res, err := t.Execute(ctx, tc)
+		if err != nil {
+			return ToolOutcome{}, err
+		}
+		writes.mu.Lock()
+		entries := append([]log.Entry(nil), writes.entries...)
+		writes.mu.Unlock()
+		return ToolOutcome{Result: res, Entries: entries}, nil
 	}
 	info := map[string]any{"tool": call.Name, "call_id": call.ID}
 	if spec.Idempotent {

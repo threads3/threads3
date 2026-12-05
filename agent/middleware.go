@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"sync"
 
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/log"
@@ -62,6 +64,34 @@ type ToolOutcome struct {
 
 // ToolHandler is the inner or wrapped tool invocation.
 type ToolHandler func(c durable.Ctx, call *ToolCall) (ToolOutcome, error)
+
+// ErrOutsideTool means WriteEntries was called outside the execution of an
+// agent tool.
+var ErrOutsideTool = errors.New("agent: WriteEntries outside a tool execution")
+
+type entryWritesKey struct{}
+
+type entryWrites struct {
+	mu      sync.Mutex
+	entries []log.Entry
+}
+
+// WriteEntries records log entries inside a tool execution. They are part of
+// the tool's memoized durable outcome and commit atomically with its result.
+func WriteEntries(ctx context.Context, entries ...log.Entry) error {
+	w, ok := ctx.Value(entryWritesKey{}).(*entryWrites)
+	if !ok {
+		return ErrOutsideTool
+	}
+	cp := append([]log.Entry(nil), entries...)
+	for i := range cp {
+		cp[i].Data = append(json.RawMessage(nil), cp[i].Data...)
+	}
+	w.mu.Lock()
+	w.entries = append(w.entries, cp...)
+	w.mu.Unlock()
+	return nil
+}
 
 // Runtime is the agent execution metadata available to middleware and tools.
 // Entries and View are the branch snapshot for the model or tool step the
