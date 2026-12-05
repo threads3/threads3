@@ -101,16 +101,24 @@ func (l memoryQuotaLease) Done(tokens int64) {
 	r.tokens += tokens
 }
 
-func (s *Server) threadLeaf(ctx context.Context, thread string) string {
-	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
-	if err != nil {
-		return ""
-	}
-	defer h.Close()
-	return h.Leaf()
+type invocationCursor struct {
+	leaf  string
+	valid bool
 }
 
-func (s *Server) invocationTokens(ctx context.Context, thread, before string) int64 {
+func (s *Server) threadLeaf(ctx context.Context, thread string) invocationCursor {
+	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return invocationCursor{}
+	}
+	defer h.Close()
+	return invocationCursor{leaf: h.Leaf(), valid: true}
+}
+
+func (s *Server) invocationTokens(ctx context.Context, thread string, before invocationCursor) int64 {
+	if !before.valid {
+		return 0
+	}
 	ctx = context.WithoutCancel(ctx)
 	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
 	if err != nil {
@@ -126,9 +134,9 @@ func (s *Server) invocationTokens(ctx context.Context, thread, before string) in
 		return 0
 	}
 	start := -1
-	if before != "" {
+	if before.leaf != "" {
 		for i, e := range path {
-			if e.ID == before {
+			if e.ID == before.leaf {
 				start = i
 				break
 			}
