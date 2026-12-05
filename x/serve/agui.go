@@ -182,12 +182,12 @@ func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errBadRequest("client context and state injection are unsupported"))
 		return
 	}
+	if !s.authorizeThreadID(w, r, req.ThreadID, ScopeWrite) {
+		return
+	}
 	msgs, err := aguiInputMessages(r.Context(), s.cfg.Store, req.ThreadID, req.Messages)
 	if err != nil {
 		writeErr(w, err)
-		return
-	}
-	if !s.authorizeThreadID(w, r, req.ThreadID, ScopeWrite) {
 		return
 	}
 	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
