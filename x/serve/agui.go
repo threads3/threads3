@@ -84,7 +84,7 @@ func aguiTranscript(in []aguiMessage) ([]aguiTranscriptMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		if text == "" && m.Role == "assistant" {
+		if text == "" {
 			continue
 		}
 		out = append(out, aguiTranscriptMessage{role: m.Role, text: text})
@@ -103,6 +103,19 @@ func schemaTranscriptText(m schema.Message) string {
 }
 
 func aguiInputMessages(ctx context.Context, store log.Store, thread string, in []aguiMessage) ([]schema.Message, error) {
+	for i := len(in) - 1; i >= 0; i-- {
+		if in[i].Role != "user" {
+			continue
+		}
+		text, err := aguiText(in[i].Content, in[i].Role)
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(text) == "" {
+			return nil, errBadRequest("user input must not be empty")
+		}
+		break
+	}
 	incoming, err := aguiTranscript(in)
 	if err != nil {
 		return nil, err
