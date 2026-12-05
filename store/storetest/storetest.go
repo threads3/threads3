@@ -12,9 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/checkpoint/checkpointtest"
-	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/kv/kvtest"
 	"github.com/threads3/threads3/kv/storekv"
@@ -44,21 +41,17 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Memories", func(t *testing.T) { testMemories(t, f(t)) })
 	t.Run("Reconciliations", func(t *testing.T) { testReconciliations(t, f(t)) })
 	t.Run("Graph", func(t *testing.T) { testGraph(t, f(t)) })
-	t.Run("Kernel", func(t *testing.T) { checkpointtest.Run(t, storesaver.New(f(t), "s1")) })
-	t.Run("KernelCommitHooks", func(t *testing.T) { testKernelCommitHooks(t, f(t)) })
-	t.Run("KernelLeases", func(t *testing.T) { testKernelLeases(t, f(t)) })
-	t.Run("KernelDeletes", func(t *testing.T) { testKernelDeletes(t, f(t)) })
-	t.Run("KernelStore", func(t *testing.T) {
+	t.Run("KVStore", func(t *testing.T) {
 		kvtest.Run(t, func(t *testing.T, index *kv.Index, opts ...kv.Option) kv.Store {
 			return storekv.New(f(t), "s1", index, opts...)
 		})
 	})
-	t.Run("KernelStoreScopes", func(t *testing.T) { testKernelStoreScopes(t, f(t)) })
+	t.Run("KVStoreScopes", func(t *testing.T) { testKVStoreScopes(t, f(t)) })
 }
 
-// testKernelStoreScopes: scopes never see each other's items, and prefix
+// testKVStoreScopes: scopes never see each other's items, and prefix
 // matching is by whole labels even when labels look like SQL patterns.
-func testKernelStoreScopes(t *testing.T, s store.Store) {
+func testKVStoreScopes(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	a, b := storekv.New(s, "a", nil), storekv.New(s, "b", nil)
 	for _, ns := range [][]string{{"u_1", "x%"}, {"u_1"}, {"u_12"}, {"uX1"}} {
@@ -80,52 +73,6 @@ func testKernelStoreScopes(t *testing.T, s store.Store) {
 
 // testKernelLeases: one owner per thread and scope; renewals by the owner,
 // takeover only after expiry, release only by the owner.
-func testKernelLeases(t *testing.T, s store.Store) {
-	ctx := context.Background()
-	now := time.Now()
-	lease := func(scope, thread, owner string, at time.Time) bool {
-		t.Helper()
-		var ok bool
-		tx(t, s, func(tx store.Tx) (err error) {
-			ok, err = tx.Kernel().Lease(ctx, scope, thread, owner, at, time.Minute)
-			return err
-		})
-		return ok
-	}
-	holds := func(thread, owner string) bool {
-		t.Helper()
-		var ok bool
-		tx(t, s, func(tx store.Tx) (err error) {
-			ok, err = tx.Kernel().HoldsLease(ctx, "s1", thread, owner)
-			return err
-		})
-		return ok
-	}
-	if !lease("s1", "th", "a", now) || !holds("th", "a") || holds("th", "b") {
-		t.Fatal("first lease")
-	}
-	if !lease("s1", "th", "a", now.Add(time.Second)) {
-		t.Fatal("the owner renews")
-	}
-	if lease("s1", "th", "b", now.Add(30*time.Second)) {
-		t.Fatal("another owner took a live lease")
-	}
-	if !lease("s2", "th", "b", now) || !lease("s1", "other", "b", now) {
-		t.Fatal("leases are per scope and thread")
-	}
-	tx(t, s, func(tx store.Tx) error { return tx.Kernel().ReleaseLease(ctx, "s1", "th", "b") })
-	if !holds("th", "a") {
-		t.Fatal("a non-owner released the lease")
-	}
-	if !lease("s1", "th", "b", now.Add(2*time.Minute)) || holds("th", "a") || !holds("th", "b") {
-		t.Fatal("an expired lease is taken over")
-	}
-	tx(t, s, func(tx store.Tx) error { return tx.Kernel().ReleaseLease(ctx, "s1", "th", "b") })
-	if holds("th", "b") || !lease("s1", "th", "c", now) {
-		t.Fatal("release frees the thread")
-	}
-}
-
 func tx(t *testing.T, s store.Store, fn func(store.Tx) error) {
 	t.Helper()
 	if err := s.Transact(context.Background(), fn); err != nil {
@@ -909,83 +856,3 @@ func testGraph(t *testing.T, s store.Store) {
 
 // testKernelCommitHooks: hooks commit with the record, or not at all; a
 // scope never sees another's threads.
-func testKernelCommitHooks(t *testing.T, s store.Store) {
-	ctx := context.Background()
-	sv := storesaver.New(s, "s1")
-	if err := sv.Put(ctx, checkpoint.Checkpoint{ThreadID: "th", ID: "c1", Values: map[string]json.RawMessage{}}); err != nil {
-		t.Fatal(err)
-	}
-	rec := checkpoint.Record{TaskID: "t1", Kind: checkpoint.KindResult, Data: json.RawMessage(`{}`)}
-	ensure := func(id string) storesaver.Hook {
-		return func(ctx context.Context, tx store.Tx) error { _, err := tx.Tasks().Ensure(ctx, "s1", id); return err }
-	}
-	failing := func(ctx context.Context, tx store.Tx) error { return fmt.Errorf("domain write refused") }
-	if err := sv.PutRecordWith(ctx, "th", "c1", rec, []any{ensure("task-a"), failing}); err == nil {
-		t.Fatal("failing hook committed")
-	}
-	if recs, _ := sv.Records(ctx, "th", "c1"); len(recs) != 0 {
-		t.Fatalf("record committed without its hooks: %+v", recs)
-	}
-	tx(t, s, func(tx store.Tx) error {
-		if _, err := tx.Tasks().Get(ctx, "s1", "task-a"); schema.CodeOf(err) != schema.CodeNotFound {
-			t.Fatalf("hook write survived the rollback: %v", err)
-		}
-		return nil
-	})
-	if err := sv.PutRecordWith(ctx, "th", "c1", rec, []any{ensure("task-b")}); err != nil {
-		t.Fatal(err)
-	}
-	if recs, _ := sv.Records(ctx, "th", "c1"); len(recs) != 1 {
-		t.Fatalf("records = %+v", recs)
-	}
-	tx(t, s, func(tx store.Tx) error {
-		_, err := tx.Tasks().Get(ctx, "s1", "task-b")
-		return err
-	})
-	if err := sv.PutRecordWith(ctx, "th", "c1", rec, []any{"not a hook"}); err == nil {
-		t.Fatal("a hook of the wrong type was accepted")
-	}
-	if _, err := storesaver.New(s, "s2").Get(ctx, "th", ""); err != checkpoint.ErrNotFound {
-		t.Fatalf("other scope sees the thread: %v", err)
-	}
-}
-
-// testKernelDeletes: DeleteThreadTree takes a thread and the ones named
-// below it (and nothing that merely shares a prefix); DeleteCheckpoints
-// drops chosen checkpoints with their records.
-func testKernelDeletes(t *testing.T, s store.Store) {
-	ctx := context.Background()
-	sv := storesaver.New(s, "s1", storesaver.WithoutLeases())
-	put := func(thread, id string) {
-		if err := sv.Put(ctx, checkpoint.Checkpoint{ThreadID: thread, ID: id, Values: map[string]json.RawMessage{}}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, th := range []string{"r", "r/a", "r/a/b", "rx", "r_"} {
-		put(th, "c-"+th)
-	}
-	if err := s.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().DeleteThreadTree(ctx, "s1", "r") }); err != nil {
-		t.Fatal(err)
-	}
-	for th, want := range map[string]bool{"r": false, "r/a": false, "r/a/b": false, "rx": true, "r_": true} {
-		if _, err := sv.Get(ctx, th, ""); (err == nil) != want {
-			t.Fatalf("thread %s present=%v, want %v", th, err == nil, want)
-		}
-	}
-	for _, id := range []string{"c1", "c2", "c3"} {
-		put("p", id)
-	}
-	if err := sv.PutRecord(ctx, "p", "c1", checkpoint.Record{TaskID: "t", Kind: checkpoint.KindResult, Data: json.RawMessage(`{}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().DeleteCheckpoints(ctx, "s1", "p", []string{"c1", "c2"}) }); err != nil {
-		t.Fatal(err)
-	}
-	cps, err := sv.List(ctx, "p", 0)
-	if err != nil || len(cps) != 1 || cps[0].ID != "c3" {
-		t.Fatalf("after prune: %+v %v", cps, err)
-	}
-	if recs, _ := sv.Records(ctx, "p", "c1"); len(recs) != 0 {
-		t.Fatalf("records of a deleted checkpoint: %v", recs)
-	}
-}

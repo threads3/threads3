@@ -141,7 +141,7 @@ type SubAgent struct {
 	Agent *agent.Agent
 	// Run is a sub-agent as a function — a kernel graph, a workflow, a
 	// remote call — given the task's thread id and prompt, returning the
-	// report. It runs once per task call (kernel.Journal).
+	// report. It runs once per task call (a memoized durable step).
 	Run func(ctx context.Context, thread, prompt string) (string, error)
 
 	// hosted: only the SubAgentRunner runs it (a host-resolved sub-agent)

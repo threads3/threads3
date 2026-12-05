@@ -23,32 +23,32 @@ func newMemStore() *memStore { return &memStore{rows: map[string]store.KVRecord{
 
 type memTx struct {
 	store.Tx
-	k *memKernelTx
+	k *memKVTx
 }
 
-func (t memTx) Kernel() store.KernelTx { return t.k }
+func (t memTx) KV() store.KVTx { return t.k }
 
-type memKernelTx struct {
-	store.KernelTx
+type memKVTx struct {
+	store.KVTx
 	s *memStore
 }
 
 func (m *memStore) Transact(_ context.Context, fn func(store.Tx) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return fn(memTx{k: &memKernelTx{s: m}})
+	return fn(memTx{k: &memKVTx{s: m}})
 }
 
 func (m *memStore) Read(ctx context.Context, fn func(store.Tx) error) error {
 	return m.Transact(ctx, fn)
 }
 
-func (k *memKernelTx) KVPut(_ context.Context, rec *store.KVRecord) error {
+func (k *memKVTx) KVPut(_ context.Context, rec *store.KVRecord) error {
 	k.s.rows[rec.Scope+"\x00"+rec.Namespace+"\x00"+rec.Key] = *rec
 	return nil
 }
 
-func (k *memKernelTx) KVGet(_ context.Context, scope, ns, key string) (store.KVRecord, error) {
+func (k *memKVTx) KVGet(_ context.Context, scope, ns, key string) (store.KVRecord, error) {
 	r, ok := k.s.rows[scope+"\x00"+ns+"\x00"+key]
 	if !ok {
 		return store.KVRecord{}, schema.Errorf(schema.CodeNotFound, "not found")
@@ -56,12 +56,12 @@ func (k *memKernelTx) KVGet(_ context.Context, scope, ns, key string) (store.KVR
 	return r, nil
 }
 
-func (k *memKernelTx) KVDelete(_ context.Context, scope, ns, key string) error {
+func (k *memKVTx) KVDelete(_ context.Context, scope, ns, key string) error {
 	delete(k.s.rows, scope+"\x00"+ns+"\x00"+key)
 	return nil
 }
 
-func (k *memKernelTx) KVTouch(_ context.Context, scope, ns, key string, exp time.Time) error {
+func (k *memKVTx) KVTouch(_ context.Context, scope, ns, key string, exp time.Time) error {
 	id := scope + "\x00" + ns + "\x00" + key
 	if r, ok := k.s.rows[id]; ok {
 		r.ExpiresAt = exp
@@ -70,7 +70,7 @@ func (k *memKernelTx) KVTouch(_ context.Context, scope, ns, key string, exp time
 	return nil
 }
 
-func (k *memKernelTx) KVSweep(_ context.Context, scope string, before time.Time) (int64, error) {
+func (k *memKVTx) KVSweep(_ context.Context, scope string, before time.Time) (int64, error) {
 	var n int64
 	for id, r := range k.s.rows {
 		if r.Scope == scope && !r.ExpiresAt.IsZero() && !r.ExpiresAt.After(before) {
@@ -81,7 +81,7 @@ func (k *memKernelTx) KVSweep(_ context.Context, scope string, before time.Time)
 	return n, nil
 }
 
-func (k *memKernelTx) KVList(_ context.Context, scope, prefix string, q store.KVListQuery) ([]store.KVRecord, error) {
+func (k *memKVTx) KVList(_ context.Context, scope, prefix string, q store.KVListQuery) ([]store.KVRecord, error) {
 	var out []store.KVRecord
 	for _, r := range k.s.rows {
 		if r.Scope != scope {
@@ -98,7 +98,7 @@ func (k *memKernelTx) KVList(_ context.Context, scope, prefix string, q store.KV
 	return out, nil
 }
 
-func (k *memKernelTx) KVNamespaces(_ context.Context, scope, prefix string) ([]string, error) {
+func (k *memKVTx) KVNamespaces(_ context.Context, scope, prefix string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	for _, r := range k.s.rows {

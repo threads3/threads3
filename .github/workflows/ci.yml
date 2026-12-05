@@ -61,7 +61,7 @@ jobs:
           done
       - name: optional sub-modules
         run: |
-          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
+          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
             (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
           done
 
@@ -88,7 +88,7 @@ jobs:
       - run: govulncheck ./...
       - name: sub-modules
         run: |
-          for m in kernel/checkpoint/sqlite integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
+          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
             (cd "$m" && govulncheck ./...) || exit 1
           done
 

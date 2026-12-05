@@ -6,6 +6,6 @@ func Propagate(http.Handler) http.Handler
 func TraceParent(context.Context) string
 method (*Exporter) Close()
 method (*Exporter) Dropped() int64
-method (*Exporter) Middleware() agentkit.Middleware
+method (*Exporter) Middleware() agent.Middleware
 method (*Exporter) Sink() func(string, schema.Event)
 type Exporter struct

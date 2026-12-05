@@ -16,7 +16,7 @@ Non-goals of the prototype: hot loading of code (see Roadmap), a UI contribution
 ## Model
 
 ```
-Extension ──Register(Registry)──▶ Host ──Tools() / Middleware() / AgentOptions()──▶ agentkit / deep
+Extension ──Register(Registry)──▶ Host ──Tools() / Middleware() / AgentOptions()──▶ agent / deep
    │                                │
    └─ Requirer (deps)               ├─ event catalog (EventSpec) + handlers
                                     └─ models, commands
@@ -65,4 +65,4 @@ Profiles use `go.yaml.in/yaml/v3`, the maintained continuation of `gopkg.in/yaml
 2. **WASM extensions**: the same contract on wazero (already used by `deep/interpreter`), for sandboxed in-process plugins with capability grants (network, files) declared in the profile.
 3. **More seams**: `fs/*` (file backend reads/writes), `compaction/*` (replace the summarizer), `session/append` (projections), `telemetry/*`.
 4. **Agent-loop replaceability**: the agent loop as a registered service, so a profile can swap the driver (DeepSeek Harness' `agent-loop` plugin).
-5. **Trust**: project-local profiles load only after the project is trusted (reuse `internal/trustpin`), extension signatures, and per-extension permission grants (`agentkit.Restrict` on contributed middleware).
+5. **Trust**: project-local profiles load only after the project is trusted (reuse `internal/trustpin`), extension signatures, and per-extension permission grants (the phase-4 middleware permission system on contributed middleware).

@@ -13,7 +13,7 @@
 | LangGraph | Agent Server、SDK | LangGraph Studio | deepagents-cli |
 | Eino | 自建服务 | Eino DevOps（IDE 插件，可视化图调试） | — |
 
-threads3 现状：服务端、A2A、ACP、AG-UI 都在私有 runtime 仓库；kernel 自带的 inspect 调试器对 agent 线程已经失效；没有自家参考应用。
+threads3 现状：服务端、A2A、ACP、AG-UI 都在私有 runtime 仓库；v0.4 kernel 自带的 inspect 调试器已随旧执行 API 删除；没有自家参考应用。
 
 ## 2. 目标
 
@@ -133,7 +133,7 @@ extensions:
 ### 4.2 实现
 
 - 后端：`x/serve` 的 REST API 加 `/dev/*` 调试端点（只读默认，`--allow-write` 才允许 fork / resume）。
-- 前端：嵌入式静态资源（沿用 `kernel/inspect` 的做法：无外部资源、严格 CSP、只用 `textContent` 渲染），用 Preact + 原生 SSE，构建产物 `go:embed`，体积目标 < 300 KB。
+- 前端：嵌入式静态资源（沿用 v0.4 `kernel/inspect` 的做法：无外部资源、严格 CSP、只用 `textContent` 渲染），用 Preact + 原生 SSE，构建产物 `go:embed`，体积目标 < 300 KB。
 - CLI：`threads3 dev [--store sqlite://...] [--profile dev.yaml]` 启动；`threads3 logs <thread>`、`threads3 tree <thread>`、`threads3 fork <thread> <entry>` 等命令走同一套 API。
 - 热重启：`threads3 dev --watch` 监听源码变化，重新编译并重启进程；线程因为是持久的，重启后从日志接着跑，正在暂停的审批不丢。
 

@@ -1,6 +1,6 @@
 # agent — agent notes
 
-`agent` is the durable conversational loop directly above `durable`. It may import `durable`, `log`, `model`, `tool` and `schema`; it must not import `agentkit`, `deep`, `graph`, `kernel`, `store` or integration packages. The pre-existing serializable `Definition` API stays in this package during the migration.
+`agent` is the durable conversational loop directly above `durable`. It may import `durable`, `log`, `model`, `tool` and `schema`; it must not import `deep`, `flow`, `store` or integration packages. The pre-existing serializable `Definition` API stays in this package for host assembly.
 
 ## Invariants
 

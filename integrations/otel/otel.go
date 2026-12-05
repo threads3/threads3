@@ -2,7 +2,7 @@
 // the wire format is written by hand). One trace per run: a root `run` span
 // plus child `model`, `tool`, `approval` and child-run spans assembled from
 // persisted events. Without the engine, Exporter.Middleware traces an
-// agentkit / deep agent directly (GenAI semantic conventions). Attributes carry names, ids, sizes and token counts only
+// agent / deep agent directly (GenAI semantic conventions). Attributes carry names, ids, sizes and token counts only
 // — never tool inputs/results or message text.
 package otel
 

@@ -243,41 +243,40 @@ type Store interface {
 	Close() error
 }
 
-// KernelStore is the minimal persistence contract required by library-mode
-// kernel components (checkpoints, thread leases, and long-term KV store)
-// without pulling in engine domain tables (tasks, runs, messages,
-// approvals, graph steps). Any full Store can be adapted via KernelStoreOf.
-type KernelStore interface {
-	TransactKernel(ctx context.Context, fn func(KernelTx) error) error
-	ReadKernel(ctx context.Context, fn func(KernelTx) error) error
+// KVStore is the minimal persistence contract for thread leases and
+// long-term KV items without pulling in engine domain tables (tasks, runs,
+// messages, approvals, graph steps). Any full Store can be adapted via KVStoreOf.
+type KVStore interface {
+	TransactKV(ctx context.Context, fn func(KVTx) error) error
+	ReadKV(ctx context.Context, fn func(KVTx) error) error
 	Close() error
 }
 
-// KernelStoreOf adapts a full Store to the minimal KernelStore interface,
+// KVStoreOf adapts a full Store to the minimal KVStore interface,
 // using Reader.Read when available for read-only transactions.
-func KernelStoreOf(st Store) KernelStore {
+func KVStoreOf(st Store) KVStore {
 	if st == nil {
 		return nil
 	}
-	return kernelStoreAdapter{st: st}
+	return kvStoreAdapter{st: st}
 }
 
-type kernelStoreAdapter struct{ st Store }
+type kvStoreAdapter struct{ st Store }
 
-func (a kernelStoreAdapter) TransactKernel(ctx context.Context, fn func(KernelTx) error) error {
-	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+func (a kvStoreAdapter) TransactKV(ctx context.Context, fn func(KVTx) error) error {
+	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.KV()) })
 }
 
-func (a kernelStoreAdapter) ReadKernel(ctx context.Context, fn func(KernelTx) error) error {
+func (a kvStoreAdapter) ReadKV(ctx context.Context, fn func(KVTx) error) error {
 	if r, ok := a.st.(interface {
 		Read(context.Context, func(Tx) error) error
 	}); ok {
-		return r.Read(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+		return r.Read(ctx, func(tx Tx) error { return fn(tx.KV()) })
 	}
-	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.KV()) })
 }
 
-func (a kernelStoreAdapter) Close() error { return a.st.Close() }
+func (a kvStoreAdapter) Close() error { return a.st.Close() }
 
 // Tx is the domain-level transaction surface.
 type Tx interface {
@@ -296,54 +295,12 @@ type Tx interface {
 	Memories() MemoryTx
 	Reconciliations() ReconciliationTx
 	Graph() GraphTx
-	Kernel() KernelTx
+	KV() KVTx
 }
 
-// KernelCheckpointRecord is one kernel checkpoint (kernel/checkpoint
-// Checkpoint as JSON in Body). Seq orders a thread's checkpoints
-// (insertion order: the latest is the highest).
-type KernelCheckpointRecord struct {
-	Scope, ThreadID, ID string
-	Seq                 int64
-	Body                json.RawMessage
-}
-
-// KernelRecord is a pending record of a kernel checkpoint.
-type KernelRecord struct {
-	TaskID string
-	Kind   string
-	Data   json.RawMessage
-}
-
-// KernelThreadRecords is an optional KernelTx capability: every record of
-// a thread by checkpoint id (per task in insertion order) in one query.
-type KernelThreadRecords interface {
-	ThreadRecords(ctx context.Context, scope, threadID string) (map[string][]KernelRecord, error)
-}
-
-// KernelTx persists kernel threads next to the domain tables, so a node
-// can commit its outcome together with domain writes in one transaction.
-type KernelTx interface {
-	// PutCheckpoint inserts a checkpoint, assigning Seq; (scope, thread,
-	// id) is unique.
-	PutCheckpoint(ctx context.Context, rec *KernelCheckpointRecord) error
-	// GetCheckpoint loads a checkpoint (id "" = the latest); absent ones
-	// yield schema.CodeNotFound.
-	GetCheckpoint(ctx context.Context, scope, threadID, id string) (KernelCheckpointRecord, error)
-	// ListCheckpoints returns up to limit checkpoints (0 = all), newest first.
-	ListCheckpoints(ctx context.Context, scope, threadID string, limit int) ([]KernelCheckpointRecord, error)
-	// PutRecord appends a record to a checkpoint (ordered per task).
-	PutRecord(ctx context.Context, scope, threadID, checkpointID string, r KernelRecord) error
-	// Records returns a checkpoint's records, per task in insertion order.
-	Records(ctx context.Context, scope, threadID, checkpointID string) ([]KernelRecord, error)
-	// DeleteThread removes a thread's checkpoints and records.
-	DeleteThread(ctx context.Context, scope, threadID string) error
-	// DeleteThreadTree removes threadID and every thread named below it
-	// ("<threadID>/…": nested workflow threads, sub-agent threads).
-	DeleteThreadTree(ctx context.Context, scope, threadID string) error
-	// DeleteCheckpoints removes some of a thread's checkpoints and their
-	// records (history pruning).
-	DeleteCheckpoints(ctx context.Context, scope, threadID string, ids []string) error
+// KVTx persists thread leases and long-term KV items next to the domain
+// tables. Kernel checkpoints were removed in v0.5.0.
+type KVTx interface {
 	// Lease takes or renews the thread's lease for owner until now+ttl:
 	// true when the thread had no lease, an expired one (before now) or
 	// one of owner's; false when another owner holds it. Times come from

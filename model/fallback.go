@@ -10,7 +10,7 @@ import (
 // Unusable reports why m cannot serve req ("" = it can): media it does
 // not accept, tools without tool use, an estimated input (est tokens; <0 =
 // estimate it here) beyond its context. The one rule every fallback chain
-// uses to skip a candidate (the engine's chain, agentkit.ModelFallback).
+// uses to skip a candidate (the engine's chain, agent model fallback middleware).
 func Unusable(m Model, req *Request, est int64) string {
 	caps := m.Capabilities()
 	for _, mr := range req.Messages {

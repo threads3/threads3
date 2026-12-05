@@ -6,7 +6,7 @@ func New(Config, ...tool.Tool) *Server
 method (*Server) Handler() http.Handler
 method (*Server) Register(tool.Tool)
 method (*Server) ServeStdio(context.Context, io.Reader, io.Writer) error
-method AgentRunner.Chat(context.Context, string, string, ...agentkit.InvokeOption) (*agentkit.Result, error)
+method AgentRunner.Invoke(context.Context, string, agent.Input) (*agent.Result, error)
 type AgentRunner interface
 type Config struct
 type Server struct

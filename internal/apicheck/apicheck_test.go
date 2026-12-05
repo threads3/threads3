@@ -24,11 +24,10 @@ import (
 // public lists the packages whose API is pinned (the stable and beta
 // rows of the README's stability table and the extension contracts).
 var public = []string{
-	"kernel", "kernel/checkpoint", "kv", "kv/kvtest", "kv/storekv",
+	"kv", "kv/kvtest", "kv/storekv",
 	"agent", "agent/mwtest",
-	"agentkit", "agentkit/agenthttp", "agentkit/prebuilt", "agentkit/agenttest", "agentkit/mwtest", "agentkit/evals", "agentkit/multi", "agentkit/trajectory",
 	"deep", "deep/host", "deep/interpreter", "ext",
-	"graph/kernelgraph", "rag", "mcp", "mcp/mcpserver",
+	"rag", "mcp", "mcp/mcpserver",
 	"tool", "model", "model/modeltest", "schema", "store",
 	"backend", "backend/backendtest",
 	"log", "log/logtest", "durable", "durable/durabletest", "flow", "session", "session/sessiontest",

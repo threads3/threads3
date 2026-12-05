@@ -36,17 +36,17 @@ For live tests against a real model, put a key in the environment (`ANTHROPIC_AP
   - A side effect interrupted mid-flight is reconciled, not repeated.
   - State writes commit together with the outcome that produced them.
 
-  Contract suites help here: `kernel/checkpoint/checkpointtest`, `kv/kvtest`, `store/storetest`, `agentkit/mwtest`, `backend/backendtest`, `model/modeltest` (every model adapter's tests stream through `modeltest.Stream`).
+  Contract suites help here: `log/logtest`, `kv/kvtest`, `store/storetest`, `agent/mwtest`, `backend/backendtest`, `model/modeltest` (every model adapter's tests stream through `modeltest.Stream`).
 - **Model output is data.** Model and tool output is rendered as text, never executed or rendered as HTML. Tools never see the engine state directory.
 - **Tests run offline.** Use the scripted model (`integrations/model/fake`). Tests must not touch the real home directory: set `THREADS3_CONFIG_DIR` to a temporary directory.
 - **The public API is pinned.** `api/*.txt` lists every exported name of the public packages; `go test ./internal/apicheck` fails when the code differs. Accept a deliberate change with `THREADS3_UPDATE_API=1 go test ./internal/apicheck`, and note removed or changed lines (breaking changes) in `CHANGELOG.md` and `docs/migration.md`.
-- **Examples are tests.** The `Example*` functions in `kernel`, `agentkit` and `deep` are checked by `go test`; update them together with the API. Cookbook entries (`cookbook/NN-name`) each have a test too.
+- **Examples are tests.** The `Example*` functions in `agent` and `deep` are checked by `go test`; update them together with the API. Cookbook entries (`cookbook/NN-name`) each have a test too.
 
 ## Layout
 
-- `kernel`, `agentkit`, `deep` — the public agent API: state graphs, agents with middleware, and the one-call deep agent.
+- `durable`/`flow`, `agent`, `deep` — the public execution APIs: durable workflows and state graphs, agents with middleware, and the one-call deep agent.
 - `tool`, `model`, `schema`, `integrations/model/*` — the core types and the model providers.
-- `graph`, `graph/kernelgraph`, `store`, `integrations/store/*`, `rag`, `mcp` — declarative workflows, storage backends, retrieval, and MCP.
+- `flow`, `store`, `integrations/store/*`, `rag`, `mcp` — typed state graphs, storage backends, retrieval, and MCP.
 
 The full multi-tenant engine, HTTP/A2A/ACP server, governance layer, and CLI live in the companion `github.com/threads3/runtime` module.
 
@@ -58,8 +58,8 @@ Explain *why* the change is needed, in a few sentences. The diff already shows w
 
 ## Releasing
 
-1. Run `./scripts/bump-version.sh X.Y.Z` to update `version/version.go` and align all 8 sub-module `go.mod` requirements, then move the `[Unreleased]` notes of `CHANGELOG.md` under `## [X.Y.Z] - date` and run `./scripts/release-check.sh` to verify version consistency, API pins, doc checks, and sub-module `go.mod` requirements.
+1. Run `./scripts/bump-version.sh X.Y.Z` to update `version/version.go` and align all 7 sub-module `go.mod` requirements, then move the `[Unreleased]` notes of `CHANGELOG.md` under `## [X.Y.Z] - date` and run `./scripts/release-check.sh` to verify version consistency, API pins, doc checks, and sub-module `go.mod` requirements.
 2. Tag the framework `vX.Y.Z` and push the tag: `.github/workflows/release.yml` runs `./scripts/release-check.sh`, tests the framework and sub-modules, and publishes the GitHub release notes.
-3. Tag each sub-module that changed — `kernel/checkpoint/sqlite/vX.Y.Z`, `integrations/store/sqlite/vX.Y.Z`, `integrations/store/postgres/vX.Y.Z`, `integrations/store/mysql/vX.Y.Z`, `deep/interpreter/vX.Y.Z`, `rag/pdf/vX.Y.Z`, `integrations/sandbox/modal/vX.Y.Z`, `integrations/otel/otelsdk/vX.Y.Z`; each must require a released framework version, never `v0.0.0`.
+3. Tag each sub-module that changed — `integrations/store/sqlite/vX.Y.Z`, `integrations/store/postgres/vX.Y.Z`, `integrations/store/mysql/vX.Y.Z`, `deep/interpreter/vX.Y.Z`, `rag/pdf/vX.Y.Z`, `integrations/sandbox/modal/vX.Y.Z`, `integrations/otel/otelsdk/vX.Y.Z`; each must require a released framework version, never `v0.0.0`.
 
 See `docs/README.md` for the full documentation map (user docs in `docs/` and `cookbook/`; internal package notes in `AGENTS.md`).

@@ -56,10 +56,10 @@ import (
 	"github.com/threads3/threads3/tool"
 )
 
-// Agent is a deep agent; it embeds the agentkit.Agent API (Invoke,
-// Stream, Run, State, Graph). Close it to release the checkpoint store.
-// Like agentkit.Agent it is safe for concurrent use: share one agent
-// across requests, one thread per conversation.
+// Agent is a deep agent; it embeds the agent.Agent API (Invoke, Stream,
+// Run, Resume, Reconcile, Entries). Close it to release owned resources.
+// It is safe for concurrent use: share one agent across requests, one
+// thread per conversation.
 type Agent struct {
 	*agent.Agent
 	closer io.Closer
@@ -282,8 +282,8 @@ func WithMCPServers(servers ...mcp.ServerConfig) Option {
 }
 
 // WithSessionStore sets the session-log store the agent's threads — and
-// its sub-agents' — run on (agentkit.WithSessionStore): one session per
-// thread holds the conversation as Message entries and the scheduler's
+// its sub-agents' — run on one thread log per
+// thread holds the conversation as Message entries and the execution
 // records, so a thread resumes from the log alone and log.Load shows
 // it as the model sees it. Default: an in-memory store; use
 // log.NewJSONL(dir) for zero-dependency file persistence or
@@ -293,13 +293,13 @@ func WithSessionStore(st log.Store) Option {
 }
 
 // WithKVStore gives the agent and its sub-agents a long-term store shared
-// across threads (LangChain's store=): agentkit Runtime.Store, used by
+// across threads (LangChain's store=): agent Runtime.Store, used by
 // StoreBackend and memory.
 func WithKVStore(kv kv.Store) Option { return func(c *config) error { c.kv = kv; return nil } }
 
 // WithMultitask sets what an Invoke on a thread that is already running
 // does: wait for it (durable.MultitaskEnqueue, default) or fail with
-// kernel.ErrThreadBusy (durable.MultitaskReject) — LangGraph's deployment
+// durable.ErrThreadBusy (durable.MultitaskReject) — LangGraph's deployment
 // "double texting" strategies, in the library.
 func WithMultitask(s durable.Multitask) Option {
 	return func(c *config) error { c.multitask = s; return nil }
@@ -369,7 +369,7 @@ func OpenWith(modelSpec string, pOpts ProviderOptions, opts ...Option) (*Agent, 
 // stack (todo list, filesystem, sub-agents, summarization, skills,
 // memory, ...) plus the configured tools and system prompt. Hosts that run
 // their own agent loop (the engine: engine.Config.DefinitionAgentMiddleware)
-// use it to serve deep agents; New builds an agentkit agent on it.
+// use it to serve deep agents; New builds an agent on it.
 type Harness struct {
 	Middleware []agent.Middleware
 	Tools      []tool.Tool

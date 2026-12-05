@@ -1,7 +1,7 @@
 // Production agent template: combines durable session-log persistence,
 // multitask serialization, fallback + cost budget governance, middleware
 // chain introspection (a.Chain()), human-in-the-loop approval, and
-// mid-flight crash reconciliation (KindOutcomeUnknown) for non-idempotent
+// mid-flight outcome-unknown reconciliation for non-idempotent
 // external tools.
 //
 // In production, replace log.NewMemory() with a SQL session store:
@@ -98,8 +98,8 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		res, err = a.Approve(runCtx, thread, res)
 		if err != nil && !live {
 			fmt.Fprintf(out, "simulated mid-flight crash: %v\n", err)
-			// 3. Recover on a fresh context: kernel detects the open effect mark
-			// and pauses with KindOutcomeUnknown instead of blindly re-running it.
+			// 3. Recover on a fresh context: durable replay detects the open effect mark
+			// and pauses with outcome-unknown state instead of blindly re-running it.
 			res, err = a.Continue(ctx, thread)
 			if err != nil {
 				return fmt.Errorf("continue after crash: %w", err)

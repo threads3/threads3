@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/mcp"
 	"github.com/threads3/threads3/mcp/mcpserver"
@@ -24,7 +24,7 @@ func TestMCPServerHTTPInteropWithClientAndAgentTool(t *testing.T) {
 	add := tool.ReadOnly("add", "Add two integers", func(_ context.Context, in addIn) (int, error) {
 		return in.A + in.B, nil
 	})
-	helperAgent, err := agentkit.New(fake.Script(fake.Reply("42 is the answer")))
+	helperAgent, err := agent.New(agent.Config{Model: fake.Script(fake.Reply("42 is the answer"))})
 	if err != nil {
 		t.Fatal(err)
 	}

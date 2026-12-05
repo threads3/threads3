@@ -18,7 +18,6 @@ go test -count=1 ./version/
 
 # 2. Sub-modules must require a released framework version (never v0.0.0)
 submods=(
-	kernel/checkpoint/sqlite
 	integrations/store/sqlite
 	integrations/store/postgres
 	integrations/store/mysql

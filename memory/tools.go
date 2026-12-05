@@ -14,7 +14,7 @@ import (
 // Access is one call's view of the store: which kinds memory_write may
 // target, which entries it sees and may delete. Hosts derive it from the
 // call (the engine: agent name, principal, consolidation mode; deep: the
-// agentkit runtime).
+// agent runtime).
 type Access struct {
 	// Write maps memory_write's kind values to store kinds; a value
 	// missing here is refused (Refusal explains why, "" = generic).

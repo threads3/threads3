@@ -1,6 +1,6 @@
 # durable package notes
 
-`durable` is the replay execution layer directly above `log`; it must not import `tool`, `kernel`, `agentkit`, `deep`, `graph`, `store`, or a future `agent` package.
+`durable` is the replay execution layer directly above `log`; it must not import `tool`, `deep`, `store`, `agent`, `flow` or integration packages.
 
 ## Invariants
 

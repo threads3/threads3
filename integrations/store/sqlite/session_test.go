@@ -8,9 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/durable/durabletest"
-	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/log/logtest"
 	"github.com/threads3/threads3/schema"
@@ -187,56 +185,6 @@ func TestSessionSQLReadersRefresh(t *testing.T) {
 	}
 }
 
-// An agentkit thread running on the SQL store end to end: the session
+// An agent thread running on the SQL store end to end: the session
 // log is the thread's only state, so a fresh agent on the same database
 // continues the conversation.
-func TestSessionSQLAgentkitEndToEnd(t *testing.T) {
-	ctx := context.Background()
-	db := openSessionDB(t)
-	mk := func() log.Store {
-		st, err := log.NewSQL(db, log.SQLite, "agents")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return st
-	}
-	st := mk()
-	a, err := agentkit.New(fake.Script(fake.Reply("first answer"), fake.Reply("second answer")),
-		agentkit.WithSessionStore(st))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := a.Invoke(ctx, "th1", agentkit.Prompt("question one"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Text() != "first answer" {
-		t.Fatalf("reply %q", res.Text())
-	}
-	// the log alone is the thread: same facts as agentkit reports
-	hr, err := st.Open(ctx, agentkit.SessionID("th1"), log.ReadOnly)
-	if err != nil {
-		t.Fatal(err)
-	}
-	loaded, err := log.Load(ctx, hr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hr.Close()
-	if len(loaded.Messages) != 2 || agentkit.TextOf(loaded.Messages[1]) != "first answer" {
-		t.Fatalf("session view %d messages", len(loaded.Messages))
-	}
-	// a new process (fresh store handle set, same DB) continues the thread
-	a2, err := agentkit.New(fake.Script(fake.Reply("second answer")),
-		agentkit.WithSessionStore(mk()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err = a2.Invoke(ctx, "th1", agentkit.Prompt("question two"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if res.Text() != "second answer" {
-		t.Fatalf("continued reply %q", res.Text())
-	}
-}

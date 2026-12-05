@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/threads3/threads3/internal/sqlkv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
-	"github.com/threads3/threads3/store/kernelsql"
 )
 
 // SchemaVersion is the current store schema version. Opening a database
@@ -31,11 +31,10 @@ const SchemaVersion = 2
 // migrations[v-1] upgrades a database from version v-1 to v; v1 is the
 // whole schema.
 var migrations = [][]string{slices.Concat([]string{schemaDDL},
-	kernelsql.DDL("TEXT", "TEXT", ""),
-	kernelsql.LeaseDDL("TEXT", ""),
-	kernelsql.KVDDL("TEXT", "TEXT", "")),
+	sqlkv.LeaseDDL("TEXT", ""),
+	sqlkv.KVDDL("TEXT", "TEXT", "")),
 	// v2: long-term store item expiry (kv TTL)
-	kernelsql.KVTTLDDL()}
+	sqlkv.KVTTLDDL()}
 
 const schemaDDL = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -574,7 +573,7 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
 
-func (t *sqlTx) Kernel() store.KernelTx { return kernelTx{t} }
+func (t *sqlTx) KV() store.KVTx { return kvTx{t} }
 
 // --- helpers --------------------------------------------------------------
 
