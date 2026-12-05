@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
-- **Server kernel prototype (`x/serve`):** agent `Registry`, queue-backed Runner with in-memory FIFO queue, cancellation tracking, and REST/SSE endpoints for agent discovery, threads, runs, resume, reconcile, steering, forks and log entries.
+- **Server kernel prototype (`x/serve`):** agent `Registry`, queue-backed Runner with in-memory FIFO queue, cancellation tracking, and REST/SSE endpoints for agent discovery, threads, runs, resume, reconcile, steering, forks and log entries. `agent.Event.Seq` identifies persistent message events by thread-log sequence so SSE clients can resume with `Last-Event-ID`.
 
 ## [0.5.0] - 2026-12-04
 

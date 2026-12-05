@@ -63,6 +63,28 @@ func TestRESTRunAndEntries(t *testing.T) {
 	}
 }
 
+func TestSSEReplaysMessagesAfterLastEventID(t *testing.T) {
+	s, _ := testServer(t)
+	h := s.Handler()
+	post(t, h, "/v1/threads", map[string]string{"agent": "tester", "id": "t3"})
+	post(t, h, "/v1/threads/t3/runs", map[string]any{"agent": "tester", "prompt": "hi"})
+	r := httptest.NewRequest("GET", "/v1/threads/t3/entries", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	var body struct{ Entries []log.Entry }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || len(body.Entries) == 0 {
+		t.Fatal(err, w.Body)
+	}
+	raw, _ := json.Marshal(map[string]any{"agent": "tester", "prompt": "again"})
+	r = httptest.NewRequest("POST", "/v1/threads/t3/runs?stream=true", bytes.NewReader(raw))
+	r.Header.Set("Last-Event-ID", "0")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), "id: ") || !strings.Contains(w.Body.String(), "event: message") {
+		t.Fatalf("replay: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestSSEStream(t *testing.T) {
 	s, _ := testServer(t)
 	h := s.Handler()

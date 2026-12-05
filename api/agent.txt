@@ -81,6 +81,7 @@ field Event.Index int
 field Event.Kind EventKind
 field Event.Message *schema.Message
 field Event.Result *Result
+field Event.Seq int64
 field Event.Task string
 field Event.Text string
 field Event.Tool *ToolEvent

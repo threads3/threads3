@@ -116,7 +116,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-		s.writeSSE(w, r, a.Stream(r.Context(), thread, in))
+		s.writeSSE(w, r, thread, a.Stream(r.Context(), thread, in))
 		return
 	}
 	runID, err := s.EnqueueRun(r.Context(), req.Agent, thread, in)
@@ -136,7 +136,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, run)
 }
 
-func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, seq func(func(agent.Event, error) bool)) {
+func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string, seq func(func(agent.Event, error) bool)) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, errors.New("serve: streaming unsupported"))
@@ -144,18 +144,42 @@ func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, seq func(func(
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
-	var n int64
+	write := func(id int64, event string, data any) {
+		b, _ := json.Marshal(data)
+		if id >= 0 {
+			fmt.Fprintf(w, "id: %d\n", id)
+		}
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
+		fl.Flush()
+	}
+	if last := r.Header.Get("Last-Event-ID"); last != "" {
+		var from int64
+		if _, err := fmt.Sscan(last, &from); err == nil {
+			if h, err := s.cfg.Store.Open(r.Context(), thread, log.ReadOnly); err == nil {
+				es, _ := h.Read(r.Context(), from+1, 0)
+				for _, e := range es {
+					if e.Type != log.Message.Name() {
+						continue
+					}
+					m, err := log.Message.Decode(e)
+					if err == nil {
+						write(e.Seq, string(agent.EventMessage), agent.Event{Kind: agent.EventMessage, Seq: e.Seq, Message: &m})
+					}
+				}
+				h.Close()
+			}
+		}
+	}
 	for ev, err := range seq {
 		if err != nil {
-			b, _ := json.Marshal(map[string]string{"error": err.Error()})
-			fmt.Fprintf(w, "event: error\ndata: %s\n\n", b)
-			fl.Flush()
+			write(-1, "error", map[string]string{"error": err.Error()})
 			return
 		}
-		n++
-		b, _ := json.Marshal(ev)
-		fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", n, ev.Kind, b)
-		fl.Flush()
+		id := ev.Seq
+		if ev.Kind != agent.EventMessage {
+			id = -1
+		}
+		write(id, string(ev.Kind), ev)
 	}
 }
 
@@ -181,7 +205,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("stream") == "true" {
-		s.writeSSE(w, r, a.ResumeStream(r.Context(), r.PathValue("id"), req.Answers))
+		s.writeSSE(w, r, r.PathValue("id"), a.ResumeStream(r.Context(), r.PathValue("id"), req.Answers))
 		return
 	}
 	res, err := a.Resume(r.Context(), r.PathValue("id"), req.Answers)

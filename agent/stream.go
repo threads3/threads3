@@ -39,6 +39,8 @@ type Event struct {
 	// this event from a sub-agent.
 	Task  string
 	Index int
+	// Seq is the thread-log sequence for persistent message events.
+	Seq   int64
 	Delta string
 	// Text is Delta for text increments; lifecycle adapters may use it for
 	// their human-readable summary.
@@ -199,7 +201,7 @@ func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.C
 						return yield(Event{}, err)
 					}
 					cp := m
-					if !yield(Event{Kind: EventMessage, Agent: a.cfg.Name, Message: &cp}, nil) {
+					if !yield(Event{Kind: EventMessage, Agent: a.cfg.Name, Seq: e.Seq, Message: &cp}, nil) {
 						return false
 					}
 				}
