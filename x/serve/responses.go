@@ -183,6 +183,10 @@ func assistantMessagesAfter(ctx context.Context, store log.Store, thread string,
 			skipInputs--
 			continue
 		}
+		if m.Role == schema.RoleUser && schemaTranscriptText(m) != "" {
+			out = nil
+			continue
+		}
 		if m.Role == schema.RoleAssistant {
 			cp := m
 			out = append(out, &cp)
@@ -348,6 +352,7 @@ type responsesStreamState struct {
 	openText                  bool
 	text                      strings.Builder
 	result                    *agent.Result
+	suppressText              bool
 	items                     []map[string]any
 }
 
@@ -410,8 +415,14 @@ func writeResponsesSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error],
 			st.event(w, "response.failed", map[string]any{"response": failed})
 			return st.result
 		}
+		if ev.Task != "" {
+			continue
+		}
 		switch ev.Kind {
 		case agent.EventTextDelta:
+			if st.suppressText {
+				continue
+			}
 			if !st.openText {
 				st.itemID = id.New("msg")
 				st.contentIndex = 0
@@ -421,6 +432,8 @@ func writeResponsesSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error],
 			}
 			st.text.WriteString(ev.Delta)
 			st.event(w, "response.output_text.delta", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": st.contentIndex, "delta": ev.Delta})
+		case agent.EventToolStart:
+			st.suppressText = false
 		case agent.EventMessage:
 			if ev.Message == nil || ev.Message.Role != schema.RoleAssistant {
 				continue
@@ -442,6 +455,7 @@ func writeResponsesSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error],
 					st.outputIndex++
 				}
 			}
+			st.suppressText = true
 			for _, b := range ev.Message.Content {
 				if b.Type != schema.BlockToolUse {
 					continue
