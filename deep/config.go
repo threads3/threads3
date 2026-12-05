@@ -67,7 +67,7 @@ type SubAgentsConfig struct {
 // the agent and its sub-agents.
 type MemoryConfig struct {
 	Files []string
-	Store kvstore.Store
+	Store kv.Store
 }
 
 // ApprovalConfig configures human approval. InterruptOn names tools or

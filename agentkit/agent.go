@@ -54,7 +54,7 @@ type config struct {
 	sessionLog *SessionLog
 	// sessions holds the threads on the session log (WithSessionStore)
 	sessions log.Store
-	store    kvstore.Store
+	store    kv.Store
 	settings ModelSettings
 	steer    SteerQueue
 	after    func(context.Context, Commit)

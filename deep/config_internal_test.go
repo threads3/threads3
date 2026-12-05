@@ -12,7 +12,7 @@ import (
 func TestConfigOptionsMapRepresentativeFields(t *testing.T) {
 	filesBackend := StateBackend()
 	skillBackend := StateBackend()
-	memStore := kvstore.NewMemory(nil)
+	memStore := kv.NewMemory(nil)
 	threads := log.NewMemory()
 	generalPurpose := false
 	cfg := Config{

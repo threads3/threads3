@@ -1,0 +1,8 @@
+func New(store.Store, string, *kv.Index, ...kv.Option) *Store
+method (*Store) Delete(context.Context, []string, string) error
+method (*Store) Get(context.Context, []string, string) (kv.Item, error)
+method (*Store) ListNamespaces(context.Context, []string, int) ([][]string, error)
+method (*Store) Put(context.Context, []string, string, any, ...kv.PutOption) error
+method (*Store) Search(context.Context, kv.Query) ([]kv.Item, error)
+method (*Store) Sweep(context.Context) (int, error)
+type Store struct

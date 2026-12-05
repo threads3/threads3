@@ -1,7 +1,7 @@
-// Package rag is retrieval-augmented generation on the kernel store:
+// Package rag is retrieval-augmented generation on the kv store:
 // document loaders (text, Markdown, HTML, CSV, JSON, whole directories),
 // a recursive text splitter, an Index that stores chunks in any
-// kvstore.Store (in memory, SQLite, PostgreSQL with pgvector, MySQL) and
+// kv.Store (in memory, SQLite, PostgreSQL with pgvector, MySQL) and
 // ranks them by meaning (the store's Embedder) or by words, and a
 // `search_documents` tool for agents. Stdlib only.
 package rag

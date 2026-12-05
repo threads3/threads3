@@ -25,7 +25,7 @@ type Runnable struct {
 	workers       int
 	multitask     MultitaskStrategy
 	durability    Durability
-	store         kvstore.Store
+	store         kv.Store
 	subs          map[string]*Runnable // AddSubgraph nodes, compiled with this saver
 	cache         Cache
 	upcaster      Upcaster

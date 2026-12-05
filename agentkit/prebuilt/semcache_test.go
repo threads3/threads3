@@ -35,7 +35,7 @@ func (toyEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error)
 
 func TestSemanticCacheServesSimilarPromptWithoutCallingModel(t *testing.T) {
 	ctx := context.Background()
-	st := kvstore.NewMemory(&kvstore.Index{Embed: toyEmbedder{}})
+	st := kv.NewMemory(&kv.Index{Embed: toyEmbedder{}})
 	mw := prebuilt.SemanticCache(prebuilt.SemanticCacheConfig{
 		Store:     st,
 		Threshold: 0.9,

@@ -153,7 +153,7 @@ func (stateBackend) List(ctx context.Context, dir string, recursive bool) ([]Fil
 // ——— FilesystemBackend ———
 
 type storeBackend struct {
-	st kvstore.Store
+	st kv.Store
 	ns func(rt *agentkit.Runtime) []string
 }
 
@@ -161,7 +161,7 @@ type storeBackend struct {
 // StoreBackend): they outlive the thread. namespace picks the space per
 // call — per user, per assistant or per thread (nil = one space,
 // ["files"]). Use it for /memories/ through CompositeBackend.
-func StoreBackend(st kvstore.Store, namespace func(rt *agentkit.Runtime) []string) Backend {
+func StoreBackend(st kv.Store, namespace func(rt *agentkit.Runtime) []string) Backend {
 	if namespace == nil {
 		namespace = func(*agentkit.Runtime) []string { return []string{"files"} }
 	}
@@ -209,7 +209,7 @@ func (f storedFile) bytes() []byte {
 
 func (b *storeBackend) Read(ctx context.Context, p string) ([]byte, error) {
 	it, err := b.st.Get(ctx, b.space(ctx), p)
-	if errors.Is(err, kvstore.ErrNotFound) {
+	if errors.Is(err, kv.ErrNotFound) {
 		return nil, fs.ErrNotExist
 	}
 	if err != nil {
@@ -227,11 +227,11 @@ func (b *storeBackend) Write(ctx context.Context, p string, data []byte) error {
 	if !utf8.Valid(data) {
 		f = storedFile{Data: bytes.Clone(data), Modified: f.Modified}
 	}
-	return b.st.Put(ctx, b.space(ctx), p, f, kvstore.IndexFields("content"))
+	return b.st.Put(ctx, b.space(ctx), p, f, kv.IndexFields("content"))
 }
 
-func (b *storeBackend) all(ctx context.Context) ([]kvstore.Item, error) {
-	return b.st.Search(ctx, kvstore.Query{Prefix: b.space(ctx), Limit: 100000})
+func (b *storeBackend) all(ctx context.Context) ([]kv.Item, error) {
+	return b.st.Search(ctx, kv.Query{Prefix: b.space(ctx), Limit: 100000})
 }
 
 func (b *storeBackend) Delete(ctx context.Context, p string) error {

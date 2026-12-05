@@ -118,7 +118,7 @@ func (k *memKernelTx) KVNamespaces(_ context.Context, scope, prefix string) ([]s
 
 func TestStoreKVCRUDAndTTL(t *testing.T) {
 	ctx := context.Background()
-	s := storekv.New(newMemStore(), "tenant", nil, kvstore.WithTTL(kvstore.TTLConfig{
+	s := storekv.New(newMemStore(), "tenant", nil, kv.WithTTL(kv.TTLConfig{
 		Default:       time.Hour,
 		RefreshOnRead: true,
 	}))
@@ -130,7 +130,7 @@ func TestStoreKVCRUDAndTTL(t *testing.T) {
 	if err != nil || it.Key != "k1" || it.ExpiresAt.IsZero() {
 		t.Fatalf("Get: %+v %v", it, err)
 	}
-	hits, err := s.Search(ctx, kvstore.Query{Prefix: []string{"docs"}, Query: "channels", Limit: 5})
+	hits, err := s.Search(ctx, kv.Query{Prefix: []string{"docs"}, Query: "channels", Limit: 5})
 	if err != nil || len(hits) != 1 || hits[0].Key != "k1" {
 		t.Fatalf("Search: %+v %v", hits, err)
 	}
@@ -138,11 +138,11 @@ func TestStoreKVCRUDAndTTL(t *testing.T) {
 	if err != nil || len(nss) != 1 {
 		t.Fatalf("ListNamespaces: %+v %v", nss, err)
 	}
-	if err := s.Put(ctx, []string{"tmp"}, "exp", map[string]any{"x": 1}, kvstore.TTL(time.Millisecond)); err != nil {
+	if err := s.Put(ctx, []string{"tmp"}, "exp", map[string]any{"x": 1}, kv.TTL(time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(5 * time.Millisecond)
-	if _, err := s.Get(ctx, []string{"tmp"}, "exp"); err != kvstore.ErrNotFound {
+	if _, err := s.Get(ctx, []string{"tmp"}, "exp"); err != kv.ErrNotFound {
 		t.Fatalf("expired Get: %v, want ErrNotFound", err)
 	}
 	if n, err := s.Sweep(ctx); err != nil || n != 1 {

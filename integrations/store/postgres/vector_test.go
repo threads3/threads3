@@ -32,15 +32,15 @@ func TestKernelStoreVectorSearch(t *testing.T) {
 		t.Skip("pgvector not installed")
 	}
 	emb := &axisEmbedder{}
-	kv := storekv.New(st, "s1", &kvstore.Index{Embed: emb, Fields: []string{"text"}})
+	kvs := storekv.New(st, "s1", &kv.Index{Embed: emb, Fields: []string{"text"}})
 	ctx := context.Background()
 	for n := range 300 {
-		if err := kv.Put(ctx, []string{"u"}, fmt.Sprint(n), map[string]any{"text": fmt.Sprintf("item %d", n)}); err != nil {
+		if err := kvs.Put(ctx, []string{"u"}, fmt.Sprint(n), map[string]any{"text": fmt.Sprintf("item %d", n)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	emb.calls = 0
-	got, err := kv.Search(ctx, kvstore.Query{Prefix: []string{"u"}, Query: "item 1000", Limit: 3})
+	got, err := kvs.Search(ctx, kv.Query{Prefix: []string{"u"}, Query: "item 1000", Limit: 3})
 	if err != nil || len(got) != 3 || got[0].Key != "299" || got[1].Key != "298" || got[2].Key != "297" {
 		t.Fatalf("nearest: %v %v", keysOf(got), err)
 	}
@@ -49,7 +49,7 @@ func TestKernelStoreVectorSearch(t *testing.T) {
 	}
 }
 
-func keysOf(items []kvstore.Item) []string {
+func keysOf(items []kv.Item) []string {
 	var out []string
 	for _, it := range items {
 		out = append(out, it.Key)

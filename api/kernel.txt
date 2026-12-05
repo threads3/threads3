@@ -65,7 +65,7 @@ field RetryPolicy.MaxAttempts int
 field RetryPolicy.MaxInterval time.Duration
 field RetryPolicy.RetryOn func(error) bool
 field Runtime.Context any
-field Runtime.Store kvstore.Store
+field Runtime.Store kv.Store
 field Runtime.Task TaskInfo
 field Send.Node string
 field Send.Update []Write
@@ -91,7 +91,7 @@ field TaskEnv.Keyed map[string]json.RawMessage
 field TaskEnv.Reconcile *Reconcile
 field TaskEnv.Record func(string, json.RawMessage) error
 field TaskEnv.Resumes []json.RawMessage
-field TaskEnv.Store kvstore.Store
+field TaskEnv.Store kv.Store
 field TaskInfo.Attempt int
 field TaskInfo.CheckpointID string
 field TaskInfo.Node string
@@ -169,7 +169,7 @@ func WithMaxConcurrency(int) CompileOption
 func WithMultitask(MultitaskStrategy) CompileOption
 func WithRecursionLimit(int) CompileOption
 func WithRetry(RetryPolicy) NodeOption
-func WithStore(kvstore.Store) CompileOption
+func WithStore(kv.Store) CompileOption
 func WithUpcaster(Upcaster) CompileOption
 method (*Entrypoint[In, Out]) Continue(context.Context, Config) (Out, []PendingInterrupt, error)
 method (*Entrypoint[In, Out]) Invoke(context.Context, Config, In) (Out, []PendingInterrupt, error)

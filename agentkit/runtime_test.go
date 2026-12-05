@@ -18,7 +18,7 @@ type userCtx struct{ ID string }
 // Hooks, wrappers and tools see the invocation's context, the store and
 // the agent's identity; model settings reach the request.
 func TestRuntimeReachesHooksAndTools(t *testing.T) {
-	st := kvstore.NewMemory(nil)
+	st := kv.NewMemory(nil)
 	remember := tool.Func(tool.Spec{Name: "remember", Version: "1", Effect: tool.EffectReadOnly, Description: "remember"},
 		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
 			rt := agentkit.RuntimeOf(ctx)
@@ -88,7 +88,7 @@ func TestWrapModelCallJumpsToEnd(t *testing.T) {
 // A runtime prompt provider builds its section from the invocation's
 // context and store; Restrict and placement wrappers keep it.
 func TestDynamicPromptForSeesRuntime(t *testing.T) {
-	st := kvstore.NewMemory(nil)
+	st := kv.NewMemory(nil)
 	if err := st.Put(ctx, []string{"alice"}, "lang", map[string]any{"value": "French"}); err != nil {
 		t.Fatal(err)
 	}

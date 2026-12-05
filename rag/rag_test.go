@@ -101,7 +101,7 @@ func TestSplitterKeepsChunksBoundedAndOverlapping(t *testing.T) {
 
 func TestIndexSearchReplaceDeleteAndTool(t *testing.T) {
 	ctx := context.Background()
-	ix := &rag.Index{Store: kvstore.NewMemory(nil), Splitter: rag.Splitter{Size: 120, Overlap: -1}}
+	ix := &rag.Index{Store: kv.NewMemory(nil), Splitter: rag.Splitter{Size: 120, Overlap: -1}}
 	n, err := ix.Add(ctx,
 		rag.Document{ID: "refunds", Title: "Refund policy", Source: "docs/refunds.md", Text: "Refunds are paid back within five business days to the original card."},
 		rag.Document{ID: "shipping", Title: "Shipping", Source: "docs/shipping.md", Text: "Orders ship within two days. Express shipping costs extra."})
@@ -158,7 +158,7 @@ func (conceptEmb) Embed(_ context.Context, texts []string) ([][]float32, error) 
 
 func TestIndexSemanticSearchUsesTheStoreEmbedder(t *testing.T) {
 	ctx := context.Background()
-	ix := &rag.Index{Store: kvstore.NewMemory(&kvstore.Index{Embed: conceptEmb{}})}
+	ix := &rag.Index{Store: kv.NewMemory(&kv.Index{Embed: conceptEmb{}})}
 	if _, err := ix.Add(ctx,
 		rag.Document{ID: "r", Text: "Refunds are paid within five days."},
 		rag.Document{ID: "s", Text: "Orders ship within two days."}); err != nil {
@@ -197,7 +197,7 @@ func TestDOCXLoader(t *testing.T) {
 
 func TestIndexReplaceDeleteAndEdgeCases(t *testing.T) {
 	ctx := context.Background()
-	st := kvstore.NewMemory(nil)
+	st := kv.NewMemory(nil)
 	ix := &rag.Index{Store: st}
 
 	// Missing directory / file returns an error.

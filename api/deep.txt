@@ -109,7 +109,7 @@ field LongTermMemoryConfig.Store memory.Store
 field LongTermMemoryConfig.User func(context.Context) string
 field LongTermMemoryConfig.Writable []string
 field MemoryConfig.Files []string
-field MemoryConfig.Store kvstore.Store
+field MemoryConfig.Store kv.Store
 field Permission.Ask bool
 field Permission.Deny bool
 field Permission.Operations []Operation
@@ -209,7 +209,7 @@ func ShellRules([]Permission) (backend.ShellRules, []string)
 func Skills(Backend, ...string) agentkit.Middleware
 func SkillsWith(SkillsConfig) agentkit.Middleware
 func StateBackend() Backend
-func StoreBackend(kvstore.Store, func(*agentkit.Runtime) []string) Backend
+func StoreBackend(kv.Store, func(*agentkit.Runtime) []string) Backend
 func ThreadUIState(context.Context, *Agent, string) (UIState, error)
 func TodoList() agentkit.Middleware
 func Upload(context.Context, Backend, map[string][]byte) error
@@ -227,7 +227,7 @@ func WithFilesystem(FilesystemConfig) Option
 func WithInterpreter(Interpreter) Option
 func WithInterruptConfig(map[string]agentkit.InterruptConfig) Option
 func WithInterruptOn(...string) Option
-func WithKVStore(kvstore.Store) Option
+func WithKVStore(kv.Store) Option
 func WithMCPServers(...mcp.ServerConfig) Option
 func WithMaxRunningTasks(int) Option
 func WithMemory(...string) Option

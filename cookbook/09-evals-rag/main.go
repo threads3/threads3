@@ -18,7 +18,7 @@ import (
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
-	ix := &rag.Index{Store: kvstore.NewMemory(nil)}
+	ix := &rag.Index{Store: kv.NewMemory(nil)}
 	_, err := ix.Add(ctx,
 		rag.Document{ID: "durability", Title: "Durability", Text: "threads3 checkpoints every superstep and reconciles interrupted side effects."},
 		rag.Document{ID: "sandboxes", Title: "Sandboxes", Text: "Local execution uses Seatbelt on macOS and bubblewrap on Linux."},

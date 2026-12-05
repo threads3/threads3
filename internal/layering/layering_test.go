@@ -99,6 +99,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			why:    "agent is the durable conversational loop below deep and composition layers",
 		},
 		{
+			from:   []string{"kv"},
+			forbid: []string{"kernel", "agentkit", "agent", "deep", "graph", "flow", "durable", "log", "ext", "integrations"},
+			why:    "kv is the independent long-term store layer and must not depend on execution or thread-log layers",
+		},
+		{
 			from:   []string{"kernel"},
 			forbid: []string{"agentkit", "deep", "graph", "flow"},
 			why:    "kernel is layer 1 and must not depend on higher layers",

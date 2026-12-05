@@ -11,12 +11,12 @@ import (
 	"github.com/threads3/threads3/kv"
 )
 
-// Index stores document chunks in a kernel store under Namespace (one
+// Index stores document chunks in a kv store under Namespace (one
 // sub-namespace per document) and searches them: by meaning when the store
-// has an Embedder (kvstore.Index; pgvector on PostgreSQL), else by the
+// has an Embedder (kv.Index; pgvector on PostgreSQL), else by the
 // share of query words found.
 type Index struct {
-	Store     kvstore.Store
+	Store     kv.Store
 	Namespace []string // default ["rag"]
 	Splitter  Splitter
 }
@@ -71,7 +71,7 @@ func (ix *Index) Add(ctx context.Context, docs ...Document) (int, error) {
 		}
 		for i, text := range ix.Splitter.Split(d.Text) {
 			c := Chunk{DocID: d.ID, Source: d.Source, Title: d.Title, N: i + 1, Text: text, Metadata: d.Metadata}
-			if err := ix.Store.Put(ctx, ix.docNS(d.ID), "c"+strconv.Itoa(i+1), c, kvstore.IndexFields("text")); err != nil {
+			if err := ix.Store.Put(ctx, ix.docNS(d.ID), "c"+strconv.Itoa(i+1), c, kv.IndexFields("text")); err != nil {
 				return n, err
 			}
 			n++
@@ -87,7 +87,7 @@ func (ix *Index) Delete(ctx context.Context, docID string) error {
 	}
 	ns := ix.docNS(docID)
 	for {
-		items, err := ix.Store.Search(ctx, kvstore.Query{Prefix: ns, Limit: 500})
+		items, err := ix.Store.Search(ctx, kv.Query{Prefix: ns, Limit: 500})
 		if err != nil {
 			return err
 		}
@@ -111,7 +111,7 @@ func (ix *Index) Search(ctx context.Context, query string, k int, filter map[str
 	if k <= 0 {
 		k = 5
 	}
-	items, err := ix.Store.Search(ctx, kvstore.Query{Prefix: ix.ns(), Query: query, Filter: filter, Limit: k})
+	items, err := ix.Store.Search(ctx, kv.Query{Prefix: ix.ns(), Query: query, Filter: filter, Limit: k})
 	if err != nil {
 		return nil, err
 	}

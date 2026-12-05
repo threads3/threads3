@@ -29,7 +29,7 @@ type TaskEnv struct {
 	// Context and Store are the invocation's Runtime values (a nested
 	// graph inherits the ones it leaves unset).
 	Context any
-	Store   kvstore.Store
+	Store   kv.Store
 	// Emit receives the node's custom events (nil = dropped).
 	Emit func(Event)
 	// Begin durably marks a side effect (BeginEffect): it must be stored

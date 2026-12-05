@@ -1,8 +1,8 @@
 // Package openai is an embeddings client for OpenAI's /v1/embeddings and
 // compatible services (OpenRouter, DashScope, Jina, TEI, Ollama, vLLM …),
 // stdlib only: text and image inputs, input_type, batching, retries on
-// 429/5xx (Retry-After honoured). It implements kvstore.Embedder, so it
-// plugs into the kernel store, deep agents' long-term memory and package
+// 429/5xx (Retry-After honoured). It implements kv.Embedder, so it
+// plugs into the kv store, deep agents' long-term memory and package
 // rag; the platform knowledge base embeds through it.
 package openai
 
@@ -86,7 +86,7 @@ func New(cfg Config) (*Embedder, error) {
 // Model is the embedding model id.
 func (e *Embedder) Model() string { return e.cfg.Model }
 
-// Embed returns one vector per text, in order (kvstore.Embedder).
+// Embed returns one vector per text, in order (kv.Embedder).
 func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	return e.EmbedAs(ctx, texts, "")
 }

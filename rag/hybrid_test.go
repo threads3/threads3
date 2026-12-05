@@ -13,7 +13,7 @@ import (
 
 func TestSearchHybridAndTool(t *testing.T) {
 	ctx := context.Background()
-	ix := &rag.Index{Store: kvstore.NewMemory(nil)}
+	ix := &rag.Index{Store: kv.NewMemory(nil)}
 	_, err := ix.Add(ctx,
 		rag.Document{ID: "go-guide", Title: "Go Concurrency", Text: "Goroutines and channels coordinate concurrent pipelines cleanly."},
 		rag.Document{ID: "sql-guide", Title: "SQLite WAL", Text: "Write-ahead logging enables concurrent readers alongside a single writer."},

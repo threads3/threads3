@@ -34,7 +34,7 @@ func (ix *Index) SearchHybrid(ctx context.Context, query string, k int, filter m
 		}
 		return semHits, nil
 	}
-	allItems, err := ix.Store.Search(ctx, kvstore.Query{Prefix: ix.ns(), Filter: filter, Limit: 2000})
+	allItems, err := ix.Store.Search(ctx, kv.Query{Prefix: ix.ns(), Filter: filter, Limit: 2000})
 	if err != nil {
 		return nil, err
 	}

@@ -10,7 +10,7 @@ import (
 
 func ExampleIndex() {
 	ctx := context.Background()
-	ix := &rag.Index{Store: kvstore.NewMemory(nil)}
+	ix := &rag.Index{Store: kv.NewMemory(nil)}
 	_, _ = ix.Add(ctx,
 		rag.Document{ID: "go-concurrency", Title: "Go Concurrency", Text: "Goroutines communicate over channels with select."},
 		rag.Document{ID: "go-errors", Title: "Go Errors", Text: "Wrap errors with %w and inspect them with errors.Is."},

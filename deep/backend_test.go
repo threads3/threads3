@@ -30,12 +30,12 @@ func TestBackendsContract(t *testing.T) {
 		backendtest.Run(t, func(t *testing.T) backend.Backend { return deep.FilesystemBackend(t.TempDir()) })
 	})
 	t.Run("store", func(t *testing.T) {
-		backendtest.Run(t, func(t *testing.T) backend.Backend { return deep.StoreBackend(kvstore.NewMemory(nil), nil) })
+		backendtest.Run(t, func(t *testing.T) backend.Backend { return deep.StoreBackend(kv.NewMemory(nil), nil) })
 	})
 	t.Run("composite", func(t *testing.T) {
 		backendtest.Run(t, func(t *testing.T) backend.Backend {
 			return deep.CompositeBackend(deep.FilesystemBackend(t.TempDir()),
-				map[string]deep.Backend{"/dir/sub/": deep.StoreBackend(kvstore.NewMemory(nil), nil)})
+				map[string]deep.Backend{"/dir/sub/": deep.StoreBackend(kv.NewMemory(nil), nil)})
 		})
 	})
 }
@@ -176,7 +176,7 @@ func TestLocalShellBackendExecutes(t *testing.T) {
 // StoreBackend files outlive the thread: one agent's /memories/ is read
 // back on another thread.
 func TestStoreBackendOutlivesThreads(t *testing.T) {
-	st := kvstore.NewMemory(nil)
+	st := kv.NewMemory(nil)
 	be := deep.CompositeBackend(deep.StateBackend(), map[string]deep.Backend{"/memories/": deep.StoreBackend(st, deep.PerAgent)})
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("w", "write_file", `{"file_path":"/memories/prefs.md","content":"likes tea"}`), text("noted"),
@@ -260,7 +260,7 @@ func TestGrepIgnoresDelegatesAndCaps(t *testing.T) {
 		many.WriteString("needle\n")
 	}
 	_ = mem.Write(ctx, "/src/many.txt", []byte(many.String()))
-	gb := &grepBackend{Backend: deep.StoreBackend(kvstore.NewMemory(nil), deep.PerAgent)}
+	gb := &grepBackend{Backend: deep.StoreBackend(kv.NewMemory(nil), deep.PerAgent)}
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("g1", "grep", `{"pattern":"needle"}`),
 		call("g2", "grep", `{"pattern":"needle","path":"/node_modules"}`),

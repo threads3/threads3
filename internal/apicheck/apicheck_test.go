@@ -24,7 +24,7 @@ import (
 // public lists the packages whose API is pinned (the stable and beta
 // rows of the README's stability table and the extension contracts).
 var public = []string{
-	"kernel", "kernel/checkpoint", "kv",
+	"kernel", "kernel/checkpoint", "kv", "kv/kvtest", "kv/storekv",
 	"agent", "agent/mwtest",
 	"agentkit", "agentkit/agenthttp", "agentkit/prebuilt", "agentkit/agenttest", "agentkit/mwtest", "agentkit/evals", "agentkit/multi", "agentkit/trajectory",
 	"deep", "deep/host", "deep/interpreter", "ext",

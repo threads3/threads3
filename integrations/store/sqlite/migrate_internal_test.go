@@ -30,7 +30,7 @@ func TestRefuseNewerSchema(t *testing.T) {
 	}
 }
 
-// A v1 database (before kvstore TTL) upgrades in place: its items keep
+// A v1 database (before kv TTL) upgrades in place: its items keep
 // living forever and new ones can expire.
 func TestUpgradeFromV1(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v1.db")
@@ -56,14 +56,14 @@ func TestUpgradeFromV1(t *testing.T) {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	kv := storekv.New(st, "s", nil)
-	if it, err := kv.Get(ctx, []string{"ns"}, "k"); err != nil || !it.ExpiresAt.IsZero() {
+	kvs := storekv.New(st, "s", nil)
+	if it, err := kvs.Get(ctx, []string{"ns"}, "k"); err != nil || !it.ExpiresAt.IsZero() {
 		t.Fatalf("old item: %+v %v", it, err)
 	}
-	if err := kv.Put(ctx, []string{"ns"}, "t", map[string]any{"b": 2}, kvstore.TTL(time.Hour)); err != nil {
+	if err := kvs.Put(ctx, []string{"ns"}, "t", map[string]any{"b": 2}, kv.TTL(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if it, err := kv.Get(ctx, []string{"ns"}, "t"); err != nil || it.ExpiresAt.IsZero() {
+	if it, err := kvs.Get(ctx, []string{"ns"}, "t"); err != nil || it.ExpiresAt.IsZero() {
 		t.Fatalf("ttl item: %+v %v", it, err)
 	}
 }

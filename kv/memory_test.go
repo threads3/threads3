@@ -1,14 +1,14 @@
-package kvstore_test
+package kv_test
 
 import (
 	"testing"
 
 	"github.com/threads3/threads3/kv"
-	"github.com/threads3/threads3/kv/kvstoretest"
+	"github.com/threads3/threads3/kv/kvtest"
 )
 
 func TestMemory(t *testing.T) {
-	kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index, opts ...kvstore.Option) kvstore.Store {
-		return kvstore.NewMemory(index, opts...)
+	kvtest.Run(t, func(t *testing.T, index *kv.Index, opts ...kv.Option) kv.Store {
+		return kv.NewMemory(index, opts...)
 	})
 }

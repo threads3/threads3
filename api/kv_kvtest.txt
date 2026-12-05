@@ -1,0 +1,4 @@
+field Embedder.Calls int
+func Run(*testing.T, func(*testing.T, *kv.Index, ...kv.Option) kv.Store)
+method (*Embedder) Embed(context.Context, []string) ([][]float32, error)
+type Embedder struct
