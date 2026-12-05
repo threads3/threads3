@@ -4,23 +4,38 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
-func testServer(t *testing.T) (*Server, *agent.Agent) {
+func testServer(t *testing.T, steps ...fake.Step) (*Server, *agent.Agent) {
 	t.Helper()
 	store := log.NewMemory()
-	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if len(steps) == 0 {
+		steps = []fake.Step{fake.Reply("hello")}
+	}
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(steps...), Store: store})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serverWithAgent(t, store, a), a
+}
+
+func serverWithAgent(t *testing.T, store log.Store, a *agent.Agent) *Server {
+	t.Helper()
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
 	s, err := New(Config{Agents: reg, Store: store, Workers: 1})
@@ -28,7 +43,7 @@ func testServer(t *testing.T) (*Server, *agent.Agent) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	return s, a
+	return s
 }
 
 func post(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
@@ -88,11 +103,282 @@ func TestSSEReplaysMessagesAfterLastEventID(t *testing.T) {
 func TestSSEStream(t *testing.T) {
 	s, _ := testServer(t)
 	h := s.Handler()
+	post(t, h, "/v1/threads", map[string]string{"agent": "tester", "id": "t2"})
 	raw, _ := json.Marshal(map[string]any{"agent": "tester", "prompt": "hi"})
 	r := httptest.NewRequest("POST", "/v1/threads/t2/runs?stream=true", bytes.NewReader(raw))
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "event: result") || !strings.Contains(w.Body.String(), "hello") {
 		t.Fatalf("sse: %d %s", w.Code, w.Body)
+	}
+}
+
+func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", path, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func createThread(t *testing.T, h http.Handler, id string) {
+	t.Helper()
+	w := post(t, h, "/v1/threads", map[string]string{"agent": "tester", "id": id})
+	if w.Code != 201 {
+		t.Fatalf("create %s: %d %s", id, w.Code, w.Body)
+	}
+}
+
+func TestBackgroundRunLifecycle(t *testing.T) {
+	s, _ := testServer(t)
+	h := s.Handler()
+	createThread(t, h, "bg")
+	w := post(t, h, "/v1/threads/bg/runs?background=true", map[string]any{"agent": "tester", "prompt": "hi"})
+	if w.Code != 202 {
+		t.Fatalf("enqueue: %d %s", w.Code, w.Body)
+	}
+	var accepted struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Run == "" {
+		t.Fatalf("accepted %q: %v", w.Body, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w = get(t, h, "/v1/threads/bg/runs/"+accepted.Run)
+		if w.Code != 200 {
+			t.Fatalf("state: %d %s", w.Code, w.Body)
+		}
+		var run Run
+		if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == "done" {
+			if run.Result == nil || run.Result.Text() != "hello" {
+				t.Fatalf("done result %+v", run)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not finish: %+v", run)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestRunValidationAndThreadAgentBinding(t *testing.T) {
+	s, _ := testServer(t)
+	h := s.Handler()
+	createThread(t, h, "owner")
+	for _, tc := range []struct {
+		name string
+		path string
+		body map[string]any
+		code int
+	}{
+		{"missing thread", "/v1/threads/missing/runs", map[string]any{"prompt": "hi"}, 404},
+		{"empty input", "/v1/threads/owner/runs", map[string]any{}, 400},
+		{"ambiguous input", "/v1/threads/owner/runs", map[string]any{"prompt": "hi", "messages": []schema.Message{{Role: schema.RoleUser}}}, 400},
+		{"wrong agent", "/v1/threads/owner/runs", map[string]any{"agent": "other", "prompt": "hi"}, 409},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := post(t, h, tc.path, tc.body)
+			if w.Code != tc.code {
+				t.Fatalf("%d %s, want %d", w.Code, w.Body, tc.code)
+			}
+		})
+	}
+	w := post(t, h, "/v1/threads/owner/runs", map[string]any{"prompt": "hi"})
+	if w.Code != 200 {
+		t.Fatalf("metadata agent inference: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestEntriesPaginationAndForkMetadata(t *testing.T) {
+	s, _ := testServer(t)
+	h := s.Handler()
+	createThread(t, h, "src")
+	post(t, h, "/v1/threads/src/runs", map[string]any{"prompt": "hi"})
+	base := get(t, h, "/v1/threads/src/entries")
+	var all struct{ Entries []log.Entry }
+	if err := json.Unmarshal(base.Body.Bytes(), &all); err != nil || len(all.Entries) < 2 {
+		t.Fatalf("entries %q: %v", base.Body, err)
+	}
+	w := get(t, h, "/v1/threads/src/entries?from=1&limit=1")
+	var page struct{ Entries []log.Entry }
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Entries) != 1 || page.Entries[0].Seq != all.Entries[1].Seq {
+		t.Fatalf("page %q all=%d: %v", w.Body, len(all.Entries), err)
+	}
+	w = post(t, h, "/v1/threads/src/fork", map[string]string{"id": "child"})
+	if w.Code != 201 {
+		t.Fatalf("fork: %d %s", w.Code, w.Body)
+	}
+	w = get(t, h, "/v1/threads/child")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"parent":"src"`) || !strings.Contains(w.Body.String(), `"agent":"tester"`) {
+		t.Fatalf("child metadata: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestApprovalPauseAndResumeThroughREST(t *testing.T) {
+	var calls atomic.Int32
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("approved answer", false), nil
+		})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{
+		Name:       "tester",
+		Model:      fake.Script(fake.CallID("c1", "lookup", `{}`), fake.Reply("done")),
+		Store:      store,
+		Tools:      []tool.Tool{lookup},
+		Middleware: []agent.Middleware{agent.RequireApproval("lookup")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serverWithAgent(t, store, a)
+	h := s.Handler()
+	createThread(t, h, "approval")
+	w := post(t, h, "/v1/threads/approval/runs", map[string]any{"prompt": "look"})
+	if w.Code != 200 {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	var run Run
+	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Result == nil || len(run.Result.Pending) != 1 || calls.Load() != 0 {
+		t.Fatalf("pending result %+v calls=%d", run, calls.Load())
+	}
+	w = get(t, h, "/v1/threads/approval")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"paused"`) || !strings.Contains(w.Body.String(), run.Result.Pending[0].Key) {
+		t.Fatalf("paused thread projection: %d %s", w.Code, w.Body)
+	}
+	w = post(t, h, "/v1/threads/approval/resume", map[string]any{"answers": map[string]any{run.Result.Pending[0].Key: true}})
+	if w.Code != 200 {
+		t.Fatalf("resume: %d %s", w.Code, w.Body)
+	}
+	var res agent.Result
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("resumed %+v calls=%d", res, calls.Load())
+	}
+	w = get(t, h, "/v1/threads/approval")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"ready"`) {
+		t.Fatalf("ready thread projection: %d %s", w.Code, w.Body)
+	}
+}
+
+type blockingAgent struct {
+	started     chan struct{}
+	release     chan struct{}
+	invoked     atomic.Int32
+	startOnce   atomic.Bool
+	releaseOnce sync.Once
+}
+
+func (a *blockingAgent) finish() { a.releaseOnce.Do(func() { close(a.release) }) }
+
+func (a *blockingAgent) Invoke(ctx context.Context, thread string, in agent.Input) (*agent.Result, error) {
+	a.invoked.Add(1)
+	if a.startOnce.CompareAndSwap(false, true) {
+		close(a.started)
+	}
+	select {
+	case <-a.release:
+		return &agent.Result{Thread: thread, Status: agent.StatusReady}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (a *blockingAgent) Stream(context.Context, string, agent.Input) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
+func (a *blockingAgent) Resume(context.Context, string, map[string]any) (*agent.Result, error) {
+	return nil, context.Canceled
+}
+func (a *blockingAgent) ResumeStream(context.Context, string, map[string]any) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
+func (a *blockingAgent) Reconcile(context.Context, string, string, durable.Verdict) (*agent.Result, error) {
+	return nil, context.Canceled
+}
+func (a *blockingAgent) Steer(context.Context, string, ...schema.Message) error { return nil }
+
+func TestCancelQueuedRunDoesNotExecute(t *testing.T) {
+	store := log.NewMemory()
+	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return blocked, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { blocked.finish(); s.Close() })
+	h := s.Handler()
+	createThread(t, h, "busy")
+	createThread(t, h, "queued")
+	w := post(t, h, "/v1/threads/busy/runs?background=true", map[string]any{"prompt": "first"})
+	if w.Code != 202 {
+		t.Fatalf("first enqueue: %d %s", w.Code, w.Body)
+	}
+	var first struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &first); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-blocked.started:
+	case <-time.After(time.Second):
+		t.Fatal("first run did not start")
+	}
+	w = post(t, h, "/v1/threads/queued/runs?background=true", map[string]any{"prompt": "second"})
+	if w.Code != 202 {
+		t.Fatalf("second enqueue: %d %s", w.Code, w.Body)
+	}
+	var second struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &second); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("DELETE", "/v1/threads/queued/runs/"+second.Run, nil)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 204 {
+		t.Fatalf("cancel: %d %s", w.Code, w.Body)
+	}
+	blocked.finish()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if blocked.invoked.Load() == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if blocked.invoked.Load() != 1 {
+		t.Fatalf("cancelled queued run executed: invoked=%d", blocked.invoked.Load())
+	}
+	run, err := s.Run("queued", second.Run)
+	if err != nil || run.Status != "cancelled" {
+		t.Fatalf("cancelled state %+v err=%v", run, err)
+	}
+}
+
+func TestSSEReplayIncludesBothPersistedReplies(t *testing.T) {
+	s, _ := testServer(t, fake.Reply("hello"), fake.Reply("again"))
+	h := s.Handler()
+	createThread(t, h, "replay")
+	post(t, h, "/v1/threads/replay/runs", map[string]any{"prompt": "one"})
+	w := post(t, h, "/v1/threads/replay/runs?stream=true", map[string]any{"prompt": "two"})
+	if w.Code != 200 {
+		t.Fatalf("stream: %d %s", w.Code, w.Body)
+	}
+	raw, _ := json.Marshal(map[string]any{"prompt": "ignored"})
+	r := httptest.NewRequest("POST", "/v1/threads/replay/runs?stream=true", bytes.NewReader(raw))
+	r.Header.Set("Last-Event-ID", "0")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), "hello") || !strings.Contains(w.Body.String(), "again") || !strings.Contains(w.Body.String(), "event: message") {
+		t.Fatalf("replay: %d %s", w.Code, w.Body)
 	}
 }

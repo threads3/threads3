@@ -1,4 +1,9 @@
+field AgentInfo.Capabilities []string
+field AgentInfo.Description string
+field AgentInfo.Name string
+field AgentInfo.Version string
 field Config.Agents *Registry
+field Config.MaxRuns int
 field Config.Queue Queue
 field Config.Store log.Store
 field Config.Workers int
@@ -19,8 +24,10 @@ method (*MemoryQueue) Close() error
 method (*MemoryQueue) Dequeue(context.Context) (Task, bool)
 method (*MemoryQueue) Enqueue(context.Context, Task) error
 method (*Registry) Agents() []string
+method (*Registry) Catalog() []AgentInfo
 method (*Registry) Factory(string) (AgentFactory, bool)
 method (*Registry) Register(string, AgentFactory)
+method (*Registry) RegisterInfo(AgentInfo, AgentFactory)
 method (*Server) CancelRun(string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueRun(context.Context, string, string, agent.Input) (string, error)
@@ -38,6 +45,7 @@ method Queue.Dequeue(context.Context) (Task, bool)
 method Queue.Enqueue(context.Context, Task) error
 type Agent interface
 type AgentFactory func(context.Context) (Agent, error)
+type AgentInfo struct
 type Config struct
 type MemoryQueue struct
 type Queue interface
@@ -45,3 +53,5 @@ type Registry struct
 type Run struct
 type Server struct
 type Task struct
+var ErrQueueClosed
+var ErrQueueFull

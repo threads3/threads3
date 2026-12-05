@@ -31,34 +31,55 @@ type Agent interface {
 // agents; they must be safe for concurrent use.
 type AgentFactory func(context.Context) (Agent, error)
 
+// AgentInfo is the catalog metadata for one registered agent. Factories
+// are intentionally not probed for availability: building an agent can open
+// external resources, so protocol adapters report registration metadata.
+type AgentInfo struct {
+	Name         string   `json:"name"`
+	Description  string   `json:"description,omitempty"`
+	Version      string   `json:"version,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+}
+
+type registeredAgent struct {
+	info    AgentInfo
+	factory AgentFactory
+}
+
 // Registry is the server's agent directory.
 type Registry struct {
 	mu sync.RWMutex
-	m  map[string]AgentFactory
+	m  map[string]registeredAgent
 }
 
 // NewRegistry returns an empty registry.
-func NewRegistry() *Registry { return &Registry{m: map[string]AgentFactory{}} }
+func NewRegistry() *Registry { return &Registry{m: map[string]registeredAgent{}} }
 
 // Register adds or replaces a named agent factory.
 func (r *Registry) Register(name string, f AgentFactory) {
+	r.RegisterInfo(AgentInfo{Name: name}, f)
+}
+
+// RegisterInfo adds or replaces an agent factory with catalog metadata.
+func (r *Registry) RegisterInfo(info AgentInfo, f AgentFactory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.m == nil {
-		r.m = map[string]AgentFactory{}
+		r.m = map[string]registeredAgent{}
 	}
-	r.m[name] = f
+	info.Capabilities = append([]string(nil), info.Capabilities...)
+	r.m[info.Name] = registeredAgent{info: info, factory: f}
 }
 
 // Factory returns the named factory.
 func (r *Registry) Factory(name string) (AgentFactory, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	f, ok := r.m[name]
-	return f, ok
+	a, ok := r.m[name]
+	return a.factory, ok
 }
 
-// Agents returns the registered names in unspecified order.
+// Agents returns the registered names in lexicographic order.
 func (r *Registry) Agents() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -67,6 +88,24 @@ func (r *Registry) Agents() []string {
 		out = append(out, name)
 	}
 	slices.Sort(out)
+	return out
+}
+
+// Catalog returns registered agent metadata in lexicographic order.
+func (r *Registry) Catalog() []AgentInfo {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	names := make([]string, 0, len(r.m))
+	for name := range r.m {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	out := make([]AgentInfo, 0, len(names))
+	for _, name := range names {
+		info := r.m[name].info
+		info.Capabilities = append([]string(nil), info.Capabilities...)
+		out = append(out, info)
+	}
 	return out
 }
 
@@ -86,11 +125,19 @@ type Queue interface {
 	Close() error
 }
 
+var (
+	// ErrQueueFull reports a bounded queue without room for another task.
+	ErrQueueFull = errors.New("serve: queue full")
+	// ErrQueueClosed reports work submitted after queue shutdown.
+	ErrQueueClosed = errors.New("serve: queue closed")
+)
+
 // MemoryQueue is an in-process FIFO queue.
 type MemoryQueue struct {
-	ch     chan Task
-	closed chan struct{}
-	once   sync.Once
+	mu       sync.Mutex
+	ch       chan Task
+	closed   chan struct{}
+	isClosed bool
 }
 
 // NewMemoryQueue returns a queue with the given buffer size.
@@ -103,21 +150,29 @@ func NewMemoryQueue(size int) *MemoryQueue {
 
 // Enqueue adds t unless the queue is closed or full.
 func (q *MemoryQueue) Enqueue(ctx context.Context, t Task) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-q.closed:
-		return errors.New("serve: queue closed")
-	case q.ch <- t:
-		return nil
-	default:
-		return errors.New("serve: queue full")
+	if err := ctx.Err(); err != nil {
+		return err
 	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.isClosed {
+		return ErrQueueClosed
+	}
+	if len(q.ch) == cap(q.ch) {
+		return ErrQueueFull
+	}
+	q.ch <- t
+	return nil
 }
 
 // Close closes the queue.
 func (q *MemoryQueue) Close() error {
-	q.once.Do(func() { close(q.closed) })
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if !q.isClosed {
+		q.isClosed = true
+		close(q.closed)
+	}
 	return nil
 }
 
@@ -139,13 +194,17 @@ type Config struct {
 	Store   log.Store
 	Queue   Queue
 	Workers int
+	// MaxRuns bounds completed run states retained for polling (default 1024).
+	MaxRuns int
 }
 
 // Server is the protocol-independent service kernel plus REST adapter.
 type Server struct {
-	cfg  Config
-	mu   sync.Mutex
-	runs map[string]*runState
+	cfg   Config
+	wg    sync.WaitGroup
+	mu    sync.Mutex
+	runs  map[string]*runState
+	order []string
 }
 
 type runState struct {
@@ -173,9 +232,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Workers <= 0 {
 		cfg.Workers = 4
 	}
+	if cfg.MaxRuns <= 0 {
+		cfg.MaxRuns = 1024
+	}
 	s := &Server{cfg: cfg, runs: map[string]*runState{}}
 	for range cfg.Workers {
-		go s.worker()
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.worker()
+		}()
 	}
 	return s, nil
 }
@@ -200,6 +266,31 @@ func (s *Server) worker() {
 		}
 		s.execute(t)
 	}
+}
+
+func terminalRun(status string) bool {
+	return status == "done" || status == "failed" || status == "cancelled"
+}
+
+func (s *Server) pruneRunsLocked() {
+	if len(s.order) <= s.cfg.MaxRuns {
+		return
+	}
+	keep := s.order[:0]
+	excess := len(s.order) - s.cfg.MaxRuns
+	for _, runID := range s.order {
+		r := s.runs[runID]
+		if r == nil {
+			continue
+		}
+		if terminalRun(r.status) && excess > 0 {
+			delete(s.runs, runID)
+			excess--
+			continue
+		}
+		keep = append(keep, runID)
+	}
+	s.order = keep
 }
 
 func (s *Server) execute(t Task) {
@@ -234,6 +325,7 @@ func (s *Server) execute(t Task) {
 		r.status = "done"
 	}
 	close(r.done)
+	s.pruneRunsLocked()
 }
 
 // EnqueueRun queues one agent invocation and returns its run id.
@@ -245,6 +337,8 @@ func (s *Server) EnqueueRun(ctx context.Context, agentName, thread string, in ag
 	r := &runState{id: t.ID, task: t, status: "queued", done: make(chan struct{})}
 	s.mu.Lock()
 	s.runs[t.ID] = r
+	s.order = append(s.order, t.ID)
+	s.pruneRunsLocked()
 	s.mu.Unlock()
 	if err := s.cfg.Queue.Enqueue(ctx, t); err != nil {
 		s.mu.Lock()
@@ -337,4 +431,8 @@ func (s *Server) CancelRun(thread, runID string) error {
 }
 
 // Close releases the queue. Registered agents are owned by their factories.
-func (s *Server) Close() error { return s.cfg.Queue.Close() }
+func (s *Server) Close() error {
+	err := s.cfg.Queue.Close()
+	s.wg.Wait()
+	return err
+}

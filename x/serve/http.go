@@ -1,9 +1,11 @@
 package serve
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,15 +39,47 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+type errBadRequest string
+
+func (e errBadRequest) Error() string { return string(e) }
+
+type errConflict string
+
+func (e errConflict) Error() string { return string(e) }
+
 func writeErr(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	var nf errNotFound
+	var bad errBadRequest
+	var conflict errConflict
 	if errors.As(err, &nf) || errors.Is(err, log.ErrNotFound) {
 		status = http.StatusNotFound
-	} else if errors.Is(err, log.ErrInvalid) || strings.Contains(err.Error(), "invalid") {
+	} else if errors.Is(err, ErrQueueFull) || errors.Is(err, ErrQueueClosed) {
+		status = http.StatusServiceUnavailable
+	} else if errors.As(err, &bad) || errors.Is(err, log.ErrInvalid) || strings.Contains(err.Error(), "invalid") {
 		status = http.StatusBadRequest
+	} else if errors.As(err, &conflict) || errors.Is(err, log.ErrExists) {
+		status = http.StatusConflict
 	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func (s *Server) threadAgent(ctx context.Context, thread, requested string) (string, error) {
+	info, err := s.cfg.Store.Stat(ctx, thread)
+	if err != nil {
+		return "", err
+	}
+	registered := info.Header.Meta["agent"]
+	if requested == "" {
+		if registered == "" {
+			return "", errBadRequest("agent is required for a thread without registered agent metadata")
+		}
+		return registered, nil
+	}
+	if registered != "" && registered != requested {
+		return "", errConflict("thread belongs to agent " + registered)
+	}
+	return requested, nil
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -59,7 +93,7 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"agents": s.cfg.Agents.Agents()})
+	writeJSON(w, 200, map[string]any{"agents": s.cfg.Agents.Catalog()})
 }
 
 type createThreadRequest struct {
@@ -70,6 +104,10 @@ type createThreadRequest struct {
 func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	var req createThreadRequest
 	if !decode(w, r, &req) {
+		return
+	}
+	if req.Agent == "" {
+		writeErr(w, errBadRequest("agent is required"))
 		return
 	}
 	if _, err := s.agent(r.Context(), req.Agent); err != nil {
@@ -87,12 +125,130 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
-	info, err := s.cfg.Store.Stat(r.Context(), r.PathValue("id"))
+	thread := r.PathValue("id")
+	info, err := s.cfg.Store.Stat(r.Context(), thread)
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": info.Header.ID, "agent": info.Header.Meta["agent"], "entries": info.Entries, "updated": info.Updated, "parent": info.Header.Parent, "forked_at": info.Header.ForkedAt})
+	status, pending, err := s.projectThread(r.Context(), thread)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if active := s.activeRunStatus(thread); active != "" && status != "outcome_unknown" {
+		status = active
+	}
+	writeJSON(w, 200, map[string]any{"id": info.Header.ID, "agent": info.Header.Meta["agent"], "entries": info.Entries, "updated": info.Updated, "parent": info.Header.Parent, "forked_at": info.Header.ForkedAt, "status": status, "pending": pending})
+}
+
+func (s *Server) activeRunStatus(thread string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	queued := false
+	for _, r := range s.runs {
+		if r.task.Thread != thread {
+			continue
+		}
+		if r.status == "running" {
+			return "running"
+		}
+		if r.status == "queued" {
+			queued = true
+		}
+	}
+	if queued {
+		return "queued"
+	}
+	return ""
+}
+
+func (s *Server) projectThread(ctx context.Context, thread string) (string, []durable.Pending, error) {
+	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return "", nil, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return "", nil, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return "", nil, err
+	}
+	awaits := map[string]log.AwaitData{}
+	effects := map[string]log.EffectData{}
+	var order []string
+	open := func(key string) {
+		for _, existing := range order {
+			if existing == key {
+				return
+			}
+		}
+		order = append(order, key)
+	}
+	for _, e := range path {
+		switch e.Type {
+		case log.Await.Name():
+			d, err := log.Await.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			awaits[d.Key] = d
+			open(d.Key)
+		case log.Resume.Name():
+			d, err := log.Resume.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			delete(awaits, d.Key)
+		case log.Effect.Name():
+			d, err := log.Effect.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			if d.Phase == log.EffectPhaseStarted {
+				effects[d.Key] = d
+				open(d.Key)
+			} else {
+				delete(effects, d.Key)
+			}
+		case log.Reconcile.Name():
+			d, err := log.Reconcile.Decode(e)
+			if err != nil {
+				return "", nil, err
+			}
+			delete(effects, d.Key)
+		}
+	}
+	pending := make([]durable.Pending, 0, len(awaits)+len(effects))
+	visibleAwaits := 0
+	inputWaiting := false
+	for _, key := range order {
+		if a, ok := awaits[key]; ok {
+			if strings.HasPrefix(key, "agent/input/") {
+				inputWaiting = true
+				continue
+			}
+			visibleAwaits++
+			pending = append(pending, durable.Pending{Key: key, Prompt: a.Prompt})
+			continue
+		}
+		if e, ok := effects[key]; ok {
+			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: e.Info})
+		}
+	}
+	status := "unknown"
+	switch {
+	case len(effects) > 0:
+		status = "outcome_unknown"
+	case visibleAwaits > 0:
+		status = "paused"
+	case inputWaiting || len(path) == 0:
+		status = "ready"
+	}
+	return status, pending, nil
 }
 
 type runRequest struct {
@@ -108,12 +264,25 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	thread := r.PathValue("id")
+	if req.Prompt != "" && len(req.Messages) != 0 {
+		writeErr(w, errBadRequest("prompt and messages are mutually exclusive"))
+		return
+	}
+	if req.Prompt == "" && len(req.Messages) == 0 {
+		writeErr(w, errBadRequest("prompt or messages is required"))
+		return
+	}
+	agentName, err := s.threadAgent(r.Context(), thread, req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	in := agent.Input{Messages: req.Messages}
 	if req.Prompt != "" {
 		in = agent.Prompt(req.Prompt)
 	}
 	if r.URL.Query().Get("stream") == "true" {
-		a, err := s.agent(r.Context(), req.Agent)
+		a, err := s.agent(r.Context(), agentName)
 		if err != nil {
 			writeErr(w, err)
 			return
@@ -121,7 +290,7 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		s.writeSSE(w, r, thread, a.Stream(r.Context(), thread, in))
 		return
 	}
-	runID, err := s.EnqueueRun(r.Context(), req.Agent, thread, in)
+	runID, err := s.EnqueueRun(r.Context(), agentName, thread, in)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -138,11 +307,20 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, run)
 }
 
-func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string, seq func(func(agent.Event, error) bool)) {
+func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string, seq iter.Seq2[agent.Event, error]) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, errors.New("serve: streaming unsupported"))
 		return
+	}
+	replayFrom := int64(-1)
+	if last := r.Header.Get("Last-Event-ID"); last != "" {
+		parsed, err := strconv.ParseInt(last, 10, 64)
+		if err != nil || parsed < 0 {
+			writeErr(w, errBadRequest("invalid Last-Event-ID"))
+			return
+		}
+		replayFrom = parsed
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -154,22 +332,19 @@ func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string,
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		fl.Flush()
 	}
-	if last := r.Header.Get("Last-Event-ID"); last != "" {
-		var from int64
-		if _, err := fmt.Sscan(last, &from); err == nil {
-			if h, err := s.cfg.Store.Open(r.Context(), thread, log.ReadOnly); err == nil {
-				es, _ := h.Read(r.Context(), from+1, 0)
-				for _, e := range es {
-					if e.Type != log.Message.Name() {
-						continue
-					}
-					m, err := log.Message.Decode(e)
-					if err == nil {
-						write(e.Seq, string(agent.EventMessage), agent.Event{Kind: agent.EventMessage, Seq: e.Seq, Message: &m})
-					}
+	if replayFrom >= 0 {
+		if h, err := s.cfg.Store.Open(r.Context(), thread, log.ReadOnly); err == nil {
+			es, _ := h.Read(r.Context(), replayFrom+1, 0)
+			for _, e := range es {
+				if e.Type != log.Message.Name() {
+					continue
 				}
-				h.Close()
+				m, err := log.Message.Decode(e)
+				if err == nil {
+					write(e.Seq, string(agent.EventMessage), agent.Event{Kind: agent.EventMessage, Seq: e.Seq, Message: &m})
+				}
 			}
+			h.Close()
 		}
 	}
 	for ev, err := range seq {
@@ -210,7 +385,12 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	a, err := s.agent(r.Context(), req.Agent)
+	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := s.agent(r.Context(), agentName)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -236,7 +416,12 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	a, err := s.agent(r.Context(), req.Agent)
+	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := s.agent(r.Context(), agentName)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -257,7 +442,12 @@ func (s *Server) handleSteer(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	a, err := s.agent(r.Context(), req.Agent)
+	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	a, err := s.agent(r.Context(), agentName)
 	if err != nil {
 		writeErr(w, err)
 		return
