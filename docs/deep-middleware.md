@@ -12,15 +12,15 @@ Every Go identifier in this reference is verified against the source by `interna
 
 ```text
 1. Core stack
-   todo_list → filesystem → [subagents] → [truncate_args → summarization → compact_tool] → [async_subagents] → [interpreter]
+   [human_in_the_loop] → todo_list → filesystem → [subagents] → [truncate_args → summarization → compact_tool] → [async_subagents] → [interpreter]
 2. User middleware (`deep.WithMiddleware`) & harness profile (`deep.RegisterProfile` / `deep.WithProfiles`)
    - Same `Name()` replaces an entry in place; new names append here.
    - `deep.WithoutMiddleware` and `Profile.ExcludedMiddleware` drop entries (never `filesystem`).
 3. Tail stack
-   [skills] → [memory_tools] → prompt_caching → [memory] → [human_in_the_loop] → unsupported_content → model_refusal
+   [skills] → [memory_tools] → prompt_caching → [memory] → unsupported_content → model_refusal
 ```
 
-For `agent` middleware execution order, earlier entries are outer wrappers: their `WrapModel`/`WrapTool` code runs before later entries on the way in and after them on the way out. Durable operations performed by a wrapper (`durable.Await`, `durable.Step`, `durable.Effect`) are part of replay.
+`human_in_the_loop` is placed first when configured so an edited call is rechecked by the inner filesystem permission gate. For `agent` middleware execution order, earlier entries are outer wrappers: their `WrapModel`/`WrapTool` code runs before later entries on the way in and after them on the way out. Durable operations performed by a wrapper (`durable.Await`, `durable.Step`, `durable.Effect`) are part of replay.
 
 ## Built-In Middleware Table
 

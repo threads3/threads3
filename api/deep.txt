@@ -140,7 +140,7 @@ field Permission.Deny bool
 field Permission.Operations []Operation
 field Permission.Paths []string
 field PersistenceConfig.Durability durable.Durability
-field PersistenceConfig.Multitask durable.Multitask
+field PersistenceConfig.Multitask *durable.Multitask
 field PersistenceConfig.RequestLog bool
 field PersistenceConfig.Store log.Store
 field PolicyConfig.Env policy.Env

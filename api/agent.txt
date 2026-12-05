@@ -117,6 +117,7 @@ field Runtime.Model string
 field Runtime.Store kv.Store
 field Runtime.Thread string
 field Runtime.View log.View
+field Runtime.Workdir string
 field SubAgent.Background bool
 field SubAgent.Description string
 field SubAgent.Model string
