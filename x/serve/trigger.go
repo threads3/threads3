@@ -123,7 +123,7 @@ func (s *Server) handleTrigger(w http.ResponseWriter, r *http.Request) {
 		if t.ID != id {
 			continue
 		}
-		if !s.authorizeThreadID(w, r, t.Thread, ScopeWrite) {
+		if !s.authorizeThreadID(w, r, t.Thread) {
 			return
 		}
 		var body json.RawMessage

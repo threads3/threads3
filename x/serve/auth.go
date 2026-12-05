@@ -106,8 +106,8 @@ func principalThreadAccess(p Principal, thread string) bool {
 	return parts[1] == p.User || hasScope(p, ScopeAdmin)
 }
 
-func (s *Server) authorizeThreadID(w http.ResponseWriter, r *http.Request, id, scope string) bool {
-	if !s.authorize(w, r, scope) {
+func (s *Server) authorizeThreadID(w http.ResponseWriter, r *http.Request, id string) bool {
+	if !s.authorize(w, r, ScopeWrite) {
 		return false
 	}
 	if s.cfg.Auth == nil || id == "" {
