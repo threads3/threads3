@@ -349,6 +349,7 @@ func (s *Server) execute(lease Lease) {
 	if r.status == "cancelled" {
 		s.mu.Unlock()
 		cancel()
+		doneLease(lease)
 		return
 	}
 	if terminalRun(r.status) {
