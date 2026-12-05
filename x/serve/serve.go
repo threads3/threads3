@@ -207,6 +207,10 @@ func (s *Server) execute(t Task) {
 		s.mu.Unlock()
 		return
 	}
+	if r.status == "cancelled" {
+		s.mu.Unlock()
+		return
+	}
 	r.status = "running"
 	s.mu.Unlock()
 
@@ -288,7 +292,7 @@ func snapshotRun(r *runState) *Run {
 
 // CancelRun cancels a running invocation's context. Durable side effects
 // are not killed; cancellation is observed at execution boundaries.
-func (s *Server) CancelRun(runID string) error {
+func (s *Server) cancelRun(runID string) error {
 	s.mu.Lock()
 	r := s.runs[runID]
 	if r == nil {
@@ -312,6 +316,18 @@ func (s *Server) CancelRun(runID string) error {
 type errNotFound string
 
 func (e errNotFound) Error() string { return "serve: " + string(e) + " not found" }
+
+// CancelRun cancels runID when it belongs to thread.
+func (s *Server) CancelRun(thread, runID string) error {
+	s.mu.Lock()
+	r := s.runs[runID]
+	match := r != nil && r.task.Thread == thread
+	s.mu.Unlock()
+	if !match {
+		return errNotFound("run")
+	}
+	return s.cancelRun(runID)
+}
 
 // Close releases the queue. Registered agents are owned by their factories.
 func (s *Server) Close() error { return s.cfg.Queue.Close() }

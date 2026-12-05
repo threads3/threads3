@@ -184,7 +184,7 @@ func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string,
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
-	if err := s.CancelRun(r.PathValue("run")); err != nil {
+	if err := s.CancelRun(r.PathValue("id"), r.PathValue("run")); err != nil {
 		writeErr(w, err)
 		return
 	}

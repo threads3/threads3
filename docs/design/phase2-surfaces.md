@@ -194,6 +194,9 @@ extensions:
 | 5 | `code` TUI、工具、会话、审批模式 |
 | 6 | `code` 扩展与信任、无头模式；三者联调与文档 |
 
+
+P2M1 实施时固定两点：同步 `stream=true` 请求在 HTTP 连接所在的调用方上下文执行（断开连接即取消），只有后台 / 非流式运行进入 Runner 队列；SSE 的 `id` 只对持久 `message` 事件使用日志 `Seq`，瞬时 delta/result 事件没有游标 id，`Last-Event-ID` 重连重放的是持久消息而不是瞬时 token。
+
 ## 8. 风险与待决问题
 
 | 风险 / 问题 | 应对 |
