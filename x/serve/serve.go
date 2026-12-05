@@ -460,7 +460,6 @@ func (s *Server) execute(lease Lease) {
 		}
 	}
 	var res *agent.Result
-	before := s.threadLeaf(ctx, t.Thread)
 	if err == nil {
 		if t.Input.Key == "" {
 			t.Input.Key = t.ID
@@ -487,7 +486,7 @@ func (s *Server) execute(lease Lease) {
 		}
 	}
 
-	quota.Done(s.invocationTokens(ctx, t.Thread, before))
+	quota.Done(runTokens(candidate))
 	s.mu.Lock()
 	closing := s.closing
 	s.mu.Unlock()

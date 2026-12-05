@@ -219,7 +219,7 @@ P2M2a（第 2 周前半，SQL 队列）实施时固定以下边界：
 P2M2b（第 2 周后半，访问控制 / 配额 / 触发器 / JSON-RPC）实施时固定以下边界：
 
 - 认证只定义 `Authenticator`/`Principal` 与静态 Bearer 实现；OIDC、mTLS 和组织级审批路由通过同一接口由宿主或后续 profile 扩展接入。启用认证后，服务端自动生成的线程 id 使用调用方 `tenant/user/thread` 命名空间，越权读写按 404 隐藏；`tenant:admin` 是本租户管理范围，不是跨租户超级用户。
-- 配额优先在入队前准入，避免单进程部署中的超配请求先占用队列；SQL/共享运行队列的执行权可能转移到其他进程，因此只在执行 worker 上准入，避免无法序列化的租约被重复计费。`MemoryQuota` 是单进程实现；多进程部署必须注入共享 `QuotaPolicy`。token 预算依赖模型供应商返回的 usage，多轮/多模型调用只能作为尽力而为的记账信号，不是精确计费系统。
+- 配额优先在入队前准入，避免单进程部署中的超配请求先占用队列；SQL/共享运行队列的执行权可能转移到其他进程，因此只在执行 worker 上准入，避免无法序列化的租约被重复计费。`MemoryQuota` 是单进程实现；多进程部署必须注入共享 `QuotaPolicy`。token 预算依赖 `agent.Result.Usage` 汇总本次调用实际执行的模型 usage，持久重放不重复计费；嵌套 agent 和供应商未报告的 usage 仍是尽力而为信号，不是精确计费系统。
 - 内置触发器是基础原语：标准五字段 cron、固定间隔、以及 JSON webhook（模板仅支持 `{{body}}` 原文替换）。复杂 payload 映射、队列消息触发器和触发失败重试策略由宿主扩展或后续调度里程碑实现。
 - JSON-RPC 覆盖当前 REST 的线程/运行方法；stdio 是可信本地宿主通道，因此绕过 HTTP 认证和命名空间检查，WebSocket 则在升级时执行同一个 `Authenticator`。`runs.stream` 用 `run.event` notification 推送事件；后台队列运行本身不建立事件订阅，跨连接事件订阅/背压缓冲留给 SDK 协议细化。
 - WebSocket 使用 coder/websocket：标准库没有 WebSocket，coder/websocket 是无传递依赖、持续维护的窄依赖；引入版本固定为 v1.8.12。cron 解析使用 robfig/cron/v3 v3.0.1，避免手写cron 语义。

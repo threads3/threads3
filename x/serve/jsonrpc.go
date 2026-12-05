@@ -264,7 +264,6 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		tokens := int64(0)
 		defer func() { quota.Done(tokens) }()
-		before := s.threadLeaf(ctx, p.Thread)
 		in := agent.Input{Messages: p.Messages}
 		if p.Prompt != "" {
 			in = agent.Prompt(p.Prompt)
@@ -273,15 +272,19 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if p.From != nil {
 			seq = a.StreamFrom(ctx, p.Thread, in, *p.From)
 		}
+		var result *agent.Result
 		for ev, err := range seq {
 			if err != nil {
 				return nil, err
+			}
+			if ev.Kind == agent.EventResult {
+				result = ev.Result
 			}
 			if err := c.notify("run.event", ev); err != nil {
 				return nil, err
 			}
 		}
-		tokens = s.invocationTokens(ctx, p.Thread, before)
+		tokens = runTokens(&Run{Result: result})
 		return map[string]bool{"ok": true}, nil
 	case "threads.resume":
 		var p struct {
@@ -309,25 +312,28 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		tokens := int64(0)
 		defer func() { quota.Done(tokens) }()
-		before := s.threadLeaf(ctx, p.Thread)
 		if !p.Stream {
 			res, err := a.Resume(ctx, p.Thread, p.Answers)
-			tokens = s.invocationTokens(ctx, p.Thread, before)
+			tokens = runTokens(&Run{Result: res})
 			return res, err
 		}
 		seq := a.ResumeStream(ctx, p.Thread, p.Answers)
 		if p.From != nil {
 			seq = a.ResumeStreamFrom(ctx, p.Thread, p.Answers, *p.From)
 		}
+		var result *agent.Result
 		for ev, err := range seq {
 			if err != nil {
 				return nil, err
+			}
+			if ev.Kind == agent.EventResult {
+				result = ev.Result
 			}
 			if err := c.notify("run.event", ev); err != nil {
 				return nil, err
 			}
 		}
-		tokens = s.invocationTokens(ctx, p.Thread, before)
+		tokens = runTokens(&Run{Result: result})
 		return map[string]bool{"ok": true}, nil
 	case "threads.reconcile":
 		var p struct {
@@ -370,9 +376,8 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		tokens := int64(0)
 		defer func() { quota.Done(tokens) }()
-		before := s.threadLeaf(ctx, p.Thread)
 		res, err := a.Reconcile(ctx, p.Thread, p.Key, verdict)
-		tokens = s.invocationTokens(ctx, p.Thread, before)
+		tokens = runTokens(&Run{Result: res})
 		return res, err
 	case "threads.steer":
 		var p struct {

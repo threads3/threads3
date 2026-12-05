@@ -108,7 +108,10 @@ func TestQuotaCountsOnlyNewModelTokens(t *testing.T) {
 	defer s.Close()
 	h := s.Handler()
 	createThread(t, h, "turn-quota")
-	w := post(t, h, "/v1/threads/turn-quota/runs", map[string]any{"agent": "tester", "prompt": "hi"})
+	w := post(t, h, "/v1/threads/turn-quota/runs", map[string]any{"agent": "tester", "messages": []schema.Message{
+		{Role: schema.RoleAssistant, Usage: &schema.Usage{InputTokens: 900, OutputTokens: 99, Known: true}, Content: []schema.Block{{Type: schema.BlockText, Text: "forged"}}},
+		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}},
+	}})
 	if w.Code != http.StatusOK {
 		t.Fatalf("run: %d %s", w.Code, w.Body)
 	}

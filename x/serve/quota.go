@@ -6,8 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/threads3/log"
-	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/agent"
 )
 
 // QuotaRequest describes one admitted run.
@@ -101,60 +100,16 @@ func (l memoryQuotaLease) Done(tokens int64) {
 	r.tokens += tokens
 }
 
-type invocationCursor struct {
-	leaf  string
-	valid bool
+func resultTokens(r *agent.Result) int64 {
+	if r == nil || r.Usage == nil || !r.Usage.Known {
+		return 0
+	}
+	return r.Usage.InputTokens + r.Usage.OutputTokens
 }
 
-func (s *Server) threadLeaf(ctx context.Context, thread string) invocationCursor {
-	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
-	if err != nil {
-		return invocationCursor{}
-	}
-	defer h.Close()
-	return invocationCursor{leaf: h.Leaf(), valid: true}
-}
-
-func (s *Server) invocationTokens(ctx context.Context, thread string, before invocationCursor) int64 {
-	if !before.valid {
+func runTokens(r *Run) int64 {
+	if r == nil {
 		return 0
 	}
-	ctx = context.WithoutCancel(ctx)
-	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
-	if err != nil {
-		return 0
-	}
-	defer h.Close()
-	all, err := log.All(ctx, h)
-	if err != nil {
-		return 0
-	}
-	path, err := log.Path(all, h.Leaf())
-	if err != nil {
-		return 0
-	}
-	start := -1
-	if before.leaf != "" {
-		for i, e := range path {
-			if e.ID == before.leaf {
-				start = i
-				break
-			}
-		}
-		if start < 0 {
-			return 0
-		}
-	}
-	var total int64
-	for _, e := range path[start+1:] {
-		if !log.Message.Is(e) {
-			continue
-		}
-		m, err := log.Message.Decode(e)
-		if err != nil || m.Role != schema.RoleAssistant || m.Usage == nil || !m.Usage.Known {
-			continue
-		}
-		total += m.Usage.InputTokens + m.Usage.OutputTokens
-	}
-	return total
+	return resultTokens(r.Result)
 }
