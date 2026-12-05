@@ -229,11 +229,12 @@ type Config struct {
 
 // Server is the protocol-independent service kernel plus REST adapter.
 type Server struct {
-	cfg   Config
-	wg    sync.WaitGroup
-	mu    sync.Mutex
-	runs  map[string]*runState
-	order []string
+	cfg     Config
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	runs    map[string]*runState
+	order   []string
+	closing bool
 }
 
 type runState struct {
@@ -383,6 +384,7 @@ func (s *Server) execute(lease Lease) {
 	}
 	cancel()
 	s.mu.Lock()
+	closing := s.closing
 	r.active--
 	if r.active == 0 {
 		r.result = res
@@ -406,7 +408,7 @@ func (s *Server) execute(lease Lease) {
 		s.pruneRunsLocked()
 	}
 	s.mu.Unlock()
-	if !errors.Is(err, context.Canceled) {
+	if !closing && !errors.Is(err, context.Canceled) {
 		doneLease(lease)
 	}
 }
@@ -523,6 +525,7 @@ func (s *Server) CancelRun(ctx context.Context, thread, runID string) error {
 func (s *Server) Close() error {
 	err := s.cfg.Queue.Close()
 	s.mu.Lock()
+	s.closing = true
 	for _, r := range s.runs {
 		if r.active != 0 {
 			for _, cancel := range r.cancels {
