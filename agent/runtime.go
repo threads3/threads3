@@ -525,7 +525,6 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 		if err != nil {
 			return err
 		}
-		toolCtx := c.WithValue(branchContextKey{}, branch)
 		futs := make([]durable.Future[ToolOutcome], len(calls))
 		for i, call := range calls {
 			i, call := i, call
@@ -535,7 +534,7 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 				if a.cfg.Output != nil && call.Name == a.cfg.Output.Name && outputIndex != i {
 					return ToolOutcome{Result: tool.TextResult("error: call the structured output tool exactly once, alone in a reply", true)}, nil
 				}
-				return a.toolChain(toolCtx, thread, &call)
+				return a.toolChain(c.WithValue(branchContextKey{}, branch), thread, &call)
 			})
 		}
 		results := make([]ToolOutcome, len(futs))
