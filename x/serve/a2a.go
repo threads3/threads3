@@ -345,13 +345,17 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 		writeJSON(w, 200, a2aError(req.ID, -32603, err.Error()))
 		return
 	}
-	if send.Configuration.ReturnImmediately {
-		run, _ := s.Run(r.Context(), thread, runID)
-		writeJSON(w, 200, a2aResult(req.ID, map[string]any{"task": s.a2aTask(run)}))
-		return
-	}
 	if req.Method == "SendStreamingMessage" {
 		s.a2aStreamRun(w, r, req.ID, thread, runID)
+		return
+	}
+	if send.Configuration.ReturnImmediately {
+		run, err := s.Run(r.Context(), thread, runID)
+		if err != nil {
+			writeJSON(w, 200, a2aError(req.ID, -32603, err.Error()))
+			return
+		}
+		writeJSON(w, 200, a2aResult(req.ID, map[string]any{"task": s.a2aTask(run)}))
 		return
 	}
 	run, err := s.WaitRun(r.Context(), runID)
