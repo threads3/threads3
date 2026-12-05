@@ -67,7 +67,7 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			if err := tool.Validate(spec, dec.Args); err != nil {
 				return agent.ToolOutcome{Result: tool.TextResult("edited arguments are invalid: "+err.Error(), true)}, nil
 			}
-			if decide(dec.Args) != policy.DecisionAllow {
+			if decide(dec.Args) == policy.DecisionDeny {
 				return agent.ToolOutcome{Result: tool.TextResult("edited arguments are still denied by policy", true)}, nil
 			}
 			cp := *call
