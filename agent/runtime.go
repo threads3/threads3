@@ -758,6 +758,13 @@ func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelRespons
 }
 
 func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
+	if call.Tool == nil {
+		if t, ok := a.registry.Get(call.Name); ok {
+			cp := *call
+			cp.Tool = t
+			call = &cp
+		}
+	}
 	a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
 	started := time.Now()
 	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
