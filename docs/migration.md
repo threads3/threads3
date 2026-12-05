@@ -23,7 +23,7 @@ The three layers map one to one: `kernel` is LangGraph, `agentkit` is LangChain'
 | `interrupt(value)` / `Command(resume=...)` | `kernel.Interrupt` / `kernel.InterruptAs[T]` (or keyed `kernel.InterruptFor`), resumed with `kernel.Resume` / `kernel.ResumeEach` |
 | `get_state`, `get_state_history`, `update_state` | `Runnable.GetState`, `Runnable.History`, `Runnable.UpdateState` (on a past checkpoint = fork) |
 | `stream(stream_mode=...)` | `Runnable.Stream` / `Runnable.Events` (range-over-func, backpressure); custom events with `kernel.Emit` |
-| `context_schema` / runtime `context`, `store` | `kernel.Config.WithContext`, `kernel.GetRuntime`, `kernel.ContextAs[T]`; long-term store `kvstore` |
+| `context_schema` / runtime `context`, `store` | `kernel.Config.WithContext`, `kernel.GetRuntime`, `kernel.ContextAs[T]`; long-term store `kv` |
 | Subgraphs | `Graph.AddSubgraph`, `Graph.AddSubgraphMapped` |
 | Node `cache_policy` | `kernel.WithCachePolicy` + `kernel.NewMemoryCache` |
 | `durability="sync\|async\|exit"` | `kernel.Durability` (`kernel.DurabilitySync`, `kernel.DurabilityAsync`, `kernel.DurabilityExit`) |
@@ -65,6 +65,18 @@ A deep agent built in Go can be served with the engine's durability, approvals a
 ## Go requirement: 1.26 (unreleased)
 
 The framework now requires Go 1.26 across the main module and every sub-module. Upgrade the toolchain used to build dependents; no source change is required. One dependency reason is `integrations/otel/otelsdk`: OpenTelemetry v1.47.0, which addresses GO-2026-6974, itself requires Go 1.26.
+
+## Package rename: `kernel/kvstore` → `kv` (unreleased)
+
+The long-term key-value store is now independent of the kernel package tree. Rewrite imports and qualifiers:
+
+```go
+import "github.com/threads3/threads3/kv"
+
+st := kv.NewMemory(nil)
+```
+
+The contract suite moved to `github.com/threads3/threads3/kv/kvtest`, and the SQL adapter to `github.com/threads3/threads3/kv/storekv`. There is no compatibility facade at the old import path. Existing databases do not need migration: the SQL table remains `kernel_store` for compatibility with already-deployed data.
 
 ## Package rename: `session` → `log` (unreleased)
 

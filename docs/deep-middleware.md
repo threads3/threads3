@@ -47,7 +47,7 @@ For `agentkit` hook execution order:
 
 ## Sub-Agent Default Stack
 
-Declarative sub-agents configured with `deep.WithSubAgents` (without a prebuilt `SubAgent.Agent` or `SubAgent.Run`) build a leaner stack sharing the parent's checkpointer and `kvstore`:
+Declarative sub-agents configured with `deep.WithSubAgents` (without a prebuilt `SubAgent.Agent` or `SubAgent.Run`) build a leaner stack sharing the parent's checkpointer and `kv`:
 
 ```text
 todo_list → filesystem (parent or SubAgent.Permissions) → summarization → [SubAgent.Middleware...] → [human_in_the_loop (parent or SubAgent.InterruptOn)] → [harness_profile (for the sub-agent's own model)]

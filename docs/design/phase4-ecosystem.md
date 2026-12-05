@@ -36,7 +36,7 @@ type Reranker interface {
 }
 ```
 
-- 现在 `rag` 包（kvstore 上的 BM25 + RRF、docx、splitter、rewrite、rerank）重构为上述接口的默认实现。
+- 现在 `rag` 包（kv 上的 BM25 + RRF、docx、splitter、rewrite、rerank）重构为上述接口的默认实现。
 - `Pipeline`：`Loader → Transformer* → Embedder → Indexer` 的增量索引流水线，用 `durable` 跑，可中断续跑；按文档内容哈希跳过未变化的文档。
 - `SearchTool(retriever, opts)`：把检索器包装成 agent 工具（已有，迁移过来）。
 - 每个接口配一套契约测试：`loadertest`、`embeddertest`、`retrievertest`（召回正确性、过滤、TopK、删除后不可见、并发写）。

@@ -9,7 +9,7 @@
 | 问题 | 现状 | 代价 |
 |---|---|---|
 | 执行模型 | `kernel`（Pregel 状态图）、`agentkit` session loop（`sloop*.go`）、`graph/` + `kernelgraph`（声明式工作流） | agent 名义上编译成 kernel 图，实际跑在 sloop 上，`Graph()` 只剩拓扑，`GetState`/`History` 报 `ErrNoCheckpoints` |
-| 存储 | `checkpoint.Saver`、`store.Store`/`KernelTx`、`session.Store`、`kvstore.Store`、`memory` stores，另有 `ModelLog`、`WithSessionLog` 两条旁路 | 两种恢复语义，三处 SQL 方言适配 |
+| 存储 | `checkpoint.Saver`、`store.Store`/`KernelTx`、`session.Store`、`kv.Store`、`memory` stores，另有 `ModelLog`、`WithSessionLog` 两条旁路 | 两种恢复语义，三处 SQL 方言适配 |
 | 中间件 | 9 种 hook 接口，外加 Phase/Placement/Stack/FailMode/Restrict 治理链 | 每个 hook 都是一个 checkpoint 节点，心智负担重 |
 | 持久原语 | `Journal`、`BeginEffect`/`Reconcile`、`RunTask`、函数式 `NewEntrypoint/NewTask` | 四套机制表达同一件事：已完成的工作不重做 |
 
@@ -250,7 +250,18 @@ func (a *Agent) loop(c durable.Ctx, in Input) (*Result, error) {
 
 ```go
 type ModelHandler func(ctx context.Context, req *ModelRequest) (*ModelResponse, error)
-type ToolHandler  func(c durable.Ctx, call *ToolCall) (tool.Result, error)
+type ToolOutcome struct {
+    Result  tool.Result
+    Entries []log.Entry // 与 Result 同一原子批次提交
+}
+type ToolHandler func(c durable.Ctx, call *ToolCall) (ToolOutcome, error)
+
+type PromptContext struct {
+    Context context.Context
+    Thread  string
+    View    log.View
+    Entries []log.Entry // 当前分支路径，供 agent.State 投影
+}
 
 type Middleware interface {
     Name() string
@@ -258,7 +269,7 @@ type Middleware interface {
 type ModelWrapper interface{ WrapModel(next ModelHandler) ModelHandler }
 type ToolWrapper  interface{ WrapTool(next ToolHandler) ToolHandler }
 type ToolProvider interface{ Tools() []tool.Tool }
-type PromptProvider interface{ Prompt(v log.View) string }
+type PromptProvider interface{ Prompt(PromptContext) string }
 ```
 
 - 执行顺序就是 slice 顺序（洋葱：先注册的在最外层）。
@@ -270,7 +281,7 @@ type PromptProvider interface{ Prompt(v log.View) string }
 ### 6.3 状态与上下文
 
 - 对话历史就是日志里的 `message` 条目，`BuildView` 投影出模型请求（复用 session 的 Pi 语义：压缩、上下文编辑、分支摘要）。请求构造发生在 model `StepEntries` 的步骤体内，避免重放时读到未来条目。
-- 自定义状态：`agent.NewState[T](name)` 存成命名空间化的 `agent.state` 条目，`Set(c, v)` 通过 `StepEntries` 原子提交，`Get(path)` 从当前分支路径取最新值。原稿的 `State[T](name)`/`Get(view)` 不可直接实现：Go 不能同时拥有泛型类型和同名构造函数，且 `log.View` 不含自定义条目；因此 M3 固定为这个显式 API。
+- 自定义状态：`agent.NewState[T](name)` 存成命名空间化的 `agent.state` 条目，`Set(c, v)` 通过 `StepEntries` 原子提交，`Get(path)` 从当前分支路径取最新值。工具中间件要随工具结果原子更新状态时，用 `State.Entry(v)` 编码条目并放进 `ToolOutcome.Entries`；核心在 `tool-results` 批次里把结果和这些条目一起提交。`PromptContext.Entries` 给动态 prompt 同一条分支路径，避免它只能看到 `log.View` 的对话投影。原稿的 `State[T](name)`/`Get(view)` 不可直接实现：Go 不能同时拥有泛型类型和同名构造函数，且 `log.View` 不含自定义条目；因此 M3 固定为显式 API，M6a 补齐这两个 deep 迁移必需的原语。
 - `MaxTurns` 达到上限时暂停为 `TurnLimitPrompt` 的布尔 Await：true 用新的 turn 预算继续当前输入，false 放弃当前输入并进入下一次输入等待；不能把一个持久线程永久卡在根错误上。
 - 结构化输出：`Config.Output` + `agent.Output[T](result)`。工具有余时使用 tool strategy（合成 `final_answer` 工具，必须单独调用一次）；没有业务工具且模型声明 `StructuredOutput` 时使用 provider strategy（`ResponseFormat`）。两种策略都接受符合 schema 的纯 JSON 文本；不合规回复会写入一条请求重试的用户提醒，直到产出或达到 MaxTurns。
 - Steering：`Agent.Steer(thread, msgs...)` 写入 `agent.inbox` 条目。线程停在输入 `Await` 时，Steer 直接把它作为下一轮输入答复；停在回合中间（例如审批）时写入 inbox。下一个 model step 在步骤体内扫描 inbox，把未消费消息复制成普通 user `message`，复制件和 assistant 回复在同一个 `StepEntries` 批次提交；model 调用失败则复制件丢弃，因此不丢不重。复制件排在未决工具结果之后，避免破坏 tool_use/tool_result 邻接。线程正在运行时默认因写租约拒绝，`MultitaskEnqueue` 下等待它暂停。
@@ -342,9 +353,13 @@ M5 的 `flow` 只覆盖设计句明确要求的类型化状态图核心：静态
 | M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用；节点 hook、channel、jump、嵌套 interrupt、steering、outcome-unknown 对账和流式事件都必须保持语义 parity，不做能力检测降级 |
 | M4 | `deep` Config 化（迁移期为 `NewConfig`/`OpenConfig`）；`With*` 兼容包装 | 旧调用方式编译通过 |
 | M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行 |
-| M6 | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
+| M6a | `agent` 的 deep 迁移原语（`ToolOutcome` 原子工具状态、`PromptContext` 分支投影）；`kernel/kvstore` 迁为 `kv` | 无旧执行包删除；破坏性 API 写入迁移文档 |
+| M6b | `deep` 真正改写到 `agent` 核心与洋葱中间件，移植完整语义回归 | 工具恰好一次、审批、子 agent、文件系统、异步任务、解释器、上下文管理不降语义 |
+| M6c | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
 
 M3 拆分是实施时修正：`agent` 核心循环本身已经改变线程模型（持久执行 + 输入 Await），需要先单独审查；`agentkit` API 面和语义回归很大， façade 迁移放在 M3b，避免一个不可审查的大 PR。
+
+M6 拆分是实施时修正：M3b 的 agentkit 兼容层保留了 kernel `State`/channel/write/interrupt 作为过渡数据语义，deep 仍大量直接依赖这些类型；把 deep 真正迁到 `agent` 核心不是机械删除。为避免一个不可审查的大 PR，先落地 deep 迁移所需的 `agent` 原语和 `kv` 独立包（M6a），再做 deep 全量语义重写（M6b），最后删除旧执行包（M6c）。
 
 M3b 实施时进一步明确：这里说的“facade”不是只在简单配置下转调、复杂配置回退旧引擎，而是完整兼容层。兼容层可以把旧 kernel 的 `State`/channel/write/interrupt 类型当作过渡期的数据语义继续使用，但调度执行必须改由 durable 的 `Step`/`Await`/`Effect`/`Go` 承载：每次 hook 尝试是 memoized step，interrupt 是 keyed await，副作用仍按 outcome-unknown 对账。实施时再固定三点：一个 superstep 内各 task 先分别记忆化控制 outcome，所有 task 就绪后用一个 `commit` StepEntries 按 task 顺序原子写入 message 条目；在审批/暂停中收到新 input 时，facade 用保留的 preemption 答复结束当前未决等待并丢弃该 superstep 的全部 outcome 写入；`kernel.Journal` 通过 `TaskEnv.JournalRun` 映射为嵌套 durable step，崩溃恢复不重跑已记录子步骤。这样 M6 删除旧 Pregel/session-loop 引擎时不会丢掉节点 hook、jump、嵌套审批或 steering 语义。
 
