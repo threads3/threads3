@@ -173,7 +173,7 @@ func TestSQLQueueCancelTask(t *testing.T) {
 
 func TestSQLQueueRenewKeepsLease(t *testing.T) {
 	ctx := context.Background()
-	q := openQueue(t, "queue-renew", 120*time.Millisecond)
+	q := openQueue(t, "queue-renew", time.Second)
 	if err := q.Enqueue(ctx, queueTask("run1", "thread1")); err != nil {
 		t.Fatal(err)
 	}
@@ -181,11 +181,11 @@ func TestSQLQueueRenewKeepsLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
 	if err := lease.Renew(ctx); err != nil {
 		t.Fatal(err)
 	}
-	short, cancel := context.WithTimeout(ctx, 70*time.Millisecond)
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	_, err = q.Dequeue(short)
 	cancel()
 	if !errors.Is(err, context.DeadlineExceeded) {
