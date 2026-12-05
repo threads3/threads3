@@ -236,11 +236,11 @@ func (s *Server) handleA2ARPC(w http.ResponseWriter, r *http.Request) {
 	case "SendMessage", "SendStreamingMessage":
 		s.a2aSend(w, r, req, agentName)
 	case "GetTask":
-		s.a2aGetTask(w, r, req)
+		s.a2aGetTask(w, r, req, agentName)
 	case "CancelTask":
-		s.a2aCancelTask(w, r, req)
+		s.a2aCancelTask(w, r, req, agentName)
 	case "ListTasks":
-		s.a2aListTasks(w, r, req)
+		s.a2aListTasks(w, r, req, agentName)
 	case "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig":
 		writeJSON(w, 200, a2aError(req.ID, -32003, "push notifications are not supported"))
 	case "SubscribeToTask", "GetExtendedAgentCard":
@@ -405,7 +405,7 @@ func a2aTerminal(state string) bool {
 	return state == "TASK_STATE_COMPLETED" || state == "TASK_STATE_FAILED" || state == "TASK_STATE_CANCELED" || state == "TASK_STATE_INPUT_REQUIRED"
 }
 
-func (s *Server) a2aGetTask(w http.ResponseWriter, r *http.Request, req a2aRPCRequest) {
+func (s *Server) a2aGetTask(w http.ResponseWriter, r *http.Request, req a2aRPCRequest, agentName string) {
 	var p struct {
 		Tenant        string `json:"tenant,omitempty"`
 		ID            string `json:"id"`
@@ -421,14 +421,14 @@ func (s *Server) a2aGetTask(w http.ResponseWriter, r *http.Request, req a2aRPCRe
 		return
 	}
 	run, err := s.Run(r.Context(), thread, p.ID)
-	if err != nil {
+	if err != nil || run.Agent != agentName {
 		writeJSON(w, 200, a2aError(req.ID, -32001, "task not found"))
 		return
 	}
 	writeJSON(w, 200, a2aResult(req.ID, s.a2aTask(run)))
 }
 
-func (s *Server) a2aCancelTask(w http.ResponseWriter, r *http.Request, req a2aRPCRequest) {
+func (s *Server) a2aCancelTask(w http.ResponseWriter, r *http.Request, req a2aRPCRequest, agentName string) {
 	var p struct {
 		Tenant   string         `json:"tenant,omitempty"`
 		ID       string         `json:"id"`
@@ -444,7 +444,7 @@ func (s *Server) a2aCancelTask(w http.ResponseWriter, r *http.Request, req a2aRP
 		return
 	}
 	run, err := s.Run(r.Context(), thread, p.ID)
-	if err != nil {
+	if err != nil || run.Agent != agentName {
 		writeJSON(w, 200, a2aError(req.ID, -32001, "task not found"))
 		return
 	}
@@ -470,7 +470,7 @@ func (s *Server) a2aCancelTask(w http.ResponseWriter, r *http.Request, req a2aRP
 	writeJSON(w, 200, a2aResult(req.ID, s.a2aTask(run)))
 }
 
-func (s *Server) a2aListTasks(w http.ResponseWriter, r *http.Request, req a2aRPCRequest) {
+func (s *Server) a2aListTasks(w http.ResponseWriter, r *http.Request, req a2aRPCRequest, agentName string) {
 	var p struct {
 		Tenant               string `json:"tenant,omitempty"`
 		ContextID            string `json:"contextId,omitempty"`
@@ -515,7 +515,7 @@ func (s *Server) a2aListTasks(w http.ResponseWriter, r *http.Request, req a2aRPC
 			continue
 		}
 		run, err := s.Run(r.Context(), thread, idv)
-		if err != nil {
+		if err != nil || run.Agent != agentName {
 			continue
 		}
 		t := s.a2aTask(run)
