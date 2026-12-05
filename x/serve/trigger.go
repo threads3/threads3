@@ -104,6 +104,16 @@ type WebhookTrigger struct {
 	Template string
 }
 
+func webhookTenant(t WebhookTrigger) string {
+	if t.Tenant != "" {
+		return t.Tenant
+	}
+	if parts := strings.SplitN(t.Thread, "/", 2); len(parts) == 2 {
+		return parts[0]
+	}
+	return ""
+}
+
 func (s *Server) handleTrigger(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, ScopeWrite) {
 		return
@@ -127,13 +137,7 @@ func (s *Server) handleTrigger(w http.ResponseWriter, r *http.Request) {
 		} else {
 			prompt = strings.ReplaceAll(prompt, "{{body}}", string(body))
 		}
-		tenant := t.Tenant
-		if tenant == "" {
-			if parts := strings.SplitN(t.Thread, "/", 2); len(parts) == 2 {
-				tenant = parts[0]
-			}
-		}
-		run, err := s.EnqueueRunFor(r.Context(), tenant, t.Agent, t.Thread, agent.Prompt(prompt))
+		run, err := s.EnqueueRunFor(r.Context(), webhookTenant(t), t.Agent, t.Thread, agent.Prompt(prompt))
 		if err != nil {
 			writeErr(w, err)
 			return

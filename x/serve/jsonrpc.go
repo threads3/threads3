@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/coder/websocket"
@@ -150,7 +151,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := h.Close(); err != nil {
 			return nil, err
 		}
-		return map[string]string{"id": id}, nil
+		return map[string]string{"id": id, "agent": p.Agent}, nil
 	case "threads.get":
 		var p struct{ ID string }
 		if err := params(raw, &p); err != nil {
@@ -338,7 +339,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		var p struct {
 			Agent, Thread, Key string
 			Verdict            struct {
-				Applied bool            `json:"applied"`
+				Applied *bool           `json:"applied"`
 				Result  json.RawMessage `json:"result,omitempty"`
 				Note    string          `json:"note,omitempty"`
 			}
@@ -357,7 +358,10 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err != nil {
 			return nil, err
 		}
-		verdict := durable.Verdict{Applied: p.Verdict.Applied, Note: p.Verdict.Note}
+		if p.Verdict.Applied == nil {
+			return nil, errBadRequest("verdict.applied is required")
+		}
+		verdict := durable.Verdict{Applied: *p.Verdict.Applied, Note: p.Verdict.Note}
 		if len(p.Verdict.Result) != 0 {
 			var outcome agent.ToolOutcome
 			if err := json.Unmarshal(p.Verdict.Result, &outcome); err == nil && (len(outcome.Result.Content) != 0 || len(outcome.Entries) != 0) {
@@ -448,6 +452,37 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			return nil, err
 		}
 		return map[string]string{"id": forked}, nil
+	case "triggers.invoke":
+		var p struct {
+			ID   string          `json:"id"`
+			Body json.RawMessage `json:"body"`
+		}
+		if err := params(raw, &p); err != nil {
+			return nil, err
+		}
+		if len(p.Body) == 0 {
+			return nil, errBadRequest("body is required")
+		}
+		for _, t := range s.cfg.Webhooks {
+			if t.ID != p.ID {
+				continue
+			}
+			if err := c.check(ctx, t.Thread, ScopeWrite); err != nil {
+				return nil, err
+			}
+			prompt := t.Template
+			if prompt == "" {
+				prompt = string(p.Body)
+			} else {
+				prompt = strings.ReplaceAll(prompt, "{{body}}", string(p.Body))
+			}
+			run, err := s.EnqueueRunFor(ctx, webhookTenant(t), t.Agent, t.Thread, agent.Prompt(prompt))
+			if err != nil {
+				return nil, err
+			}
+			return map[string]string{"run": run}, nil
+		}
+		return nil, errNotFound("trigger")
 	default:
 		return nil, errMethodNotFound(method)
 	}
