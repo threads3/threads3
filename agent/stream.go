@@ -33,8 +33,11 @@ const (
 // Event is one streamed increment. Delta events are transient; Message and
 // Result events are derived from persistent log state.
 type Event struct {
-	Kind       EventKind
-	Agent      string
+	Kind  EventKind
+	Agent string
+	// Task is the top-level delegated task id when a parent agent forwarded
+	// this event from a sub-agent.
+	Task       string
 	Index      int
 	Delta      string
 	ToolCallID string

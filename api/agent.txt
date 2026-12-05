@@ -80,6 +80,7 @@ field Event.Index int
 field Event.Kind EventKind
 field Event.Message *schema.Message
 field Event.Result *Result
+field Event.Task string
 field Event.Tool *ToolEvent
 field Event.ToolCallID string
 field Event.ToolName string
