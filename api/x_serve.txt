@@ -21,10 +21,11 @@ method (*MemoryQueue) Enqueue(context.Context, Task) error
 method (*Registry) Agents() []string
 method (*Registry) Factory(string) (AgentFactory, bool)
 method (*Registry) Register(string, AgentFactory)
-method (*Server) CancelRun(string) error
+method (*Server) CancelRun(string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueRun(context.Context, string, string, agent.Input) (string, error)
 method (*Server) Handler() http.Handler
+method (*Server) Run(string, string) (*Run, error)
 method (*Server) WaitRun(context.Context, string) (*Run, error)
 method Agent.Invoke(context.Context, string, agent.Input) (*agent.Result, error)
 method Agent.Reconcile(context.Context, string, string, durable.Verdict) (*agent.Result, error)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/threads3/threads3/agent"
@@ -20,6 +21,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/threads", s.handleCreateThread)
 	m.HandleFunc("GET /v1/threads/{id}", s.handleThread)
 	m.HandleFunc("POST /v1/threads/{id}/runs", s.handleRun)
+	m.HandleFunc("GET /v1/threads/{id}/runs/{run}", s.handleRunState)
 	m.HandleFunc("DELETE /v1/threads/{id}/runs/{run}", s.handleCancel)
 	m.HandleFunc("POST /v1/threads/{id}/resume", s.handleResume)
 	m.HandleFunc("POST /v1/threads/{id}/reconcile", s.handleReconcile)
@@ -183,6 +185,15 @@ func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string,
 	}
 }
 
+func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {
+	run, err := s.Run(r.PathValue("id"), r.PathValue("run"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, run)
+}
+
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 	if err := s.CancelRun(r.PathValue("id"), r.PathValue("run")); err != nil {
 		writeErr(w, err)
@@ -272,7 +283,11 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer src.Close()
-	h, err := log.Fork(r.Context(), s.cfg.Store, src, req.At, log.Header{ID: req.ID})
+	meta := map[string]string{}
+	for k, v := range src.Header().Meta {
+		meta[k] = v
+	}
+	h, err := log.Fork(r.Context(), s.cfg.Store, src, req.At, log.Header{ID: req.ID, Meta: meta})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -289,7 +304,23 @@ func (s *Server) handleEntries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.Close()
-	es, err := log.All(r.Context(), h)
+	from := int64(0)
+	limit := 0
+	if v := r.URL.Query().Get("from"); v != "" {
+		from, err = strconv.ParseInt(v, 10, 64)
+		if err != nil || from < 0 {
+			writeJSON(w, 400, map[string]string{"error": "invalid from"})
+			return
+		}
+	}
+	if v := r.URL.Query().Get("limit"); v != "" {
+		limit, err = strconv.Atoi(v)
+		if err != nil || limit < 0 {
+			writeJSON(w, 400, map[string]string{"error": "invalid limit"})
+			return
+		}
+	}
+	es, err := h.Read(r.Context(), from, limit)
 	if err != nil {
 		writeErr(w, err)
 		return

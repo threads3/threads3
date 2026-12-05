@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"slices"
 	"sync"
 
 	"github.com/threads3/threads3/agent"
@@ -65,6 +66,7 @@ func (r *Registry) Agents() []string {
 	for name := range r.m {
 		out = append(out, name)
 	}
+	slices.Sort(out)
 	return out
 }
 
@@ -201,21 +203,15 @@ func (s *Server) worker() {
 }
 
 func (s *Server) execute(t Task) {
+	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
 	r := s.runs[t.ID]
-	if r == nil {
+	if r == nil || r.status == "cancelled" {
 		s.mu.Unlock()
-		return
-	}
-	if r.status == "cancelled" {
-		s.mu.Unlock()
+		cancel()
 		return
 	}
 	r.status = "running"
-	s.mu.Unlock()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	s.mu.Lock()
 	r.cancel = cancel
 	s.mu.Unlock()
 	defer cancel()
@@ -316,6 +312,17 @@ func (s *Server) cancelRun(runID string) error {
 type errNotFound string
 
 func (e errNotFound) Error() string { return "serve: " + string(e) + " not found" }
+
+// Run returns the current state of runID when it belongs to thread.
+func (s *Server) Run(thread, runID string) (*Run, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.runs[runID]
+	if r == nil || r.task.Thread != thread {
+		return nil, errNotFound("run")
+	}
+	return snapshotRun(r), nil
+}
 
 // CancelRun cancels runID when it belongs to thread.
 func (s *Server) CancelRun(thread, runID string) error {
