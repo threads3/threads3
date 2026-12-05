@@ -7,13 +7,16 @@ import (
 	"encoding/hex"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable/durabletest"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/log/logtest"
+	"github.com/threads3/threads3/x/serve"
 )
 
 // pgSessionStore supplies a log.Store in a dedicated per-test schema
@@ -78,4 +81,44 @@ func TestSessionSQLContractPostgres(t *testing.T) {
 	logtest.Run(t, func(t *testing.T) log.Store {
 		return pgSessionStore(t)
 	})
+}
+
+func TestSQLQueueSmokePostgres(t *testing.T) {
+	dsn := os.Getenv("THREADS3_PG_DSN")
+	if dsn == "" {
+		t.Skip("THREADS3_PG_DSN not set")
+	}
+	ctx := context.Background()
+	schema := freshSchema(t, ctx, dsn)
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = schema
+	db := sql.OpenDB(stdlib.GetConnector(*cfg))
+	defer db.Close()
+	q, err := serve.NewSQLQueue(db, log.Postgres, "queue-smoke", serve.WithSQLQueueLeaseTTL(100*time.Millisecond), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "run1", Agent: "tester", Thread: "thread1", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().Input.Messages[0].Content[0].Text != "hello" {
+		t.Fatalf("input roundtrip %+v", lease.Task().Input)
+	}
+	if err := lease.Renew(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.CancelTask(ctx, "run1"); err != nil {
+		t.Fatal(err)
+	}
 }

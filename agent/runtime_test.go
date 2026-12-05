@@ -80,6 +80,96 @@ func TestPersistentThreadAcceptsMultipleInputs(t *testing.T) {
 	}
 }
 
+func TestKeyedInputRetryDoesNotStartDuplicateTurn(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := agent.Prompt("same")
+	in.Key = "run-1"
+	res, err := a.Invoke(ctx, "keyed", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Invoke(ctx, res.Thread, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(fm.Requests()); got != 1 {
+		t.Fatalf("keyed retry started a new turn: requests=%d", got)
+	}
+	if messageText(res.Message) != "one" {
+		t.Fatalf("retry result %+v", res)
+	}
+	in.Key = "run-2"
+	if _, err := a.Invoke(ctx, res.Thread, in); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(fm.Requests()); got != 2 {
+		t.Fatalf("new key did not start a new turn: requests=%d", got)
+	}
+}
+
+func TestKeyedInputRetryReturnsItsOwnTurn(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := agent.Prompt("first")
+	first.Key = "run-1"
+	res, err := a.Invoke(ctx, "keyed-history", first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := agent.Prompt("second")
+	second.Key = "run-2"
+	if _, err := a.Invoke(ctx, res.Thread, second); err != nil {
+		t.Fatal(err)
+	}
+	res, err = a.Invoke(ctx, res.Thread, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if messageText(res.Message) != "one" {
+		t.Fatalf("retry returned %+v", res.Message)
+	}
+	if got := len(fm.Requests()); got != 2 {
+		t.Fatalf("keyed retry started a new turn: requests=%d", got)
+	}
+}
+
+func TestKeyedInputRetryAfterResumeDoesNotConflict(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Model: fm, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "keyed-resume", agent.Prompt("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, store, res.Thread, map[string]any{"agent/input/0": map[string]any{
+		"key":      "run-2",
+		"messages": agent.Prompt("second").Messages,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	in := agent.Prompt("second")
+	in.Key = "run-2"
+	if _, err := a.Invoke(ctx, res.Thread, in); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(fm.Requests()); got != 2 {
+		t.Fatalf("resumed keyed input did not continue exactly once: requests=%d", got)
+	}
+}
+
 func TestIdempotentToolRunsExactlyOnceAcrossReplay(t *testing.T) {
 	ctx := context.Background()
 	var calls atomic.Int32

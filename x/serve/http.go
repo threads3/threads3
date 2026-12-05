@@ -146,24 +146,39 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if active := s.activeRunStatus(thread); active != "" && status != "outcome_unknown" {
+	if active := s.activeRunStatus(r.Context(), thread); active != "" && status != "outcome_unknown" {
 		status = active
 	}
 	writeJSON(w, 200, map[string]any{"id": info.Header.ID, "agent": info.Header.Meta["agent"], "entries": info.Entries, "updated": info.Updated, "parent": info.Header.Parent, "forked_at": info.Header.ForkedAt, "status": status, "pending": pending})
 }
 
-func (s *Server) activeRunStatus(thread string) string {
+func (s *Server) activeRunStatus(ctx context.Context, thread string) string {
+	type ref struct {
+		id     string
+		status string
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	queued := false
+	refs := make([]ref, 0)
 	for _, r := range s.runs {
-		if r.task.Thread != thread {
-			continue
+		if r.task.Thread == thread {
+			refs = append(refs, ref{id: r.id, status: r.status})
 		}
-		if r.status == "running" {
+	}
+	s.mu.Unlock()
+	shared, recording := s.cfg.Queue.(RunRecordingQueue)
+	queued := false
+	for _, ref := range refs {
+		status := ref.status
+		if recording {
+			run, err := shared.Run(ctx, ref.id)
+			if err == nil {
+				status = run.Status
+			}
+		}
+		if status == "running" {
 			return "running"
 		}
-		if r.status == "queued" {
+		if status == "queued" {
 			queued = true
 		}
 	}
@@ -368,7 +383,7 @@ func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, erro
 }
 
 func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {
-	run, err := s.Run(r.PathValue("id"), r.PathValue("run"))
+	run, err := s.Run(r.Context(), r.PathValue("id"), r.PathValue("run"))
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -377,7 +392,7 @@ func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
-	if err := s.CancelRun(r.PathValue("id"), r.PathValue("run")); err != nil {
+	if err := s.CancelRun(r.Context(), r.PathValue("id"), r.PathValue("run")); err != nil {
 		writeErr(w, err)
 		return
 	}

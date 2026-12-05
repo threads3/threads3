@@ -367,7 +367,7 @@ func TestCancelQueuedRunDoesNotExecute(t *testing.T) {
 	if blocked.invoked.Load() != 1 {
 		t.Fatalf("cancelled queued run executed: invoked=%d", blocked.invoked.Load())
 	}
-	run, err := s.Run("queued", second.Run)
+	run, err := s.Run(t.Context(), "queued", second.Run)
 	if err != nil || run.Status != "cancelled" {
 		t.Fatalf("cancelled state %+v err=%v", run, err)
 	}
@@ -390,5 +390,42 @@ func TestSSEReplayIncludesBothPersistedReplies(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if !strings.Contains(w.Body.String(), "hello") || !strings.Contains(w.Body.String(), "again") || !strings.Contains(w.Body.String(), "event: message") {
 		t.Fatalf("replay: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestDuplicateLeaseExecutionsShareRunState(t *testing.T) {
+	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return blocked, nil })
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { blocked.finish(); s.Close() })
+	task := Task{ID: "run-dup", Agent: "tester", Thread: "thread", Input: agent.Prompt("hi")}
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.execute(memoryLease{task: task})
+		}()
+	}
+	select {
+	case <-blocked.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first execution did not start")
+	}
+	for blocked.invoked.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	blocked.finish()
+	wg.Wait()
+	run, err := s.WaitRun(t.Context(), "run-dup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" {
+		t.Fatalf("duplicate run %+v", run)
 	}
 }
