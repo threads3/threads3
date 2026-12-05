@@ -188,9 +188,7 @@ func (c Config) options() []Option {
 	if c.Persistence.Durability != "" {
 		opts = append(opts, WithDurability(c.Persistence.Durability))
 	}
-	// durable.MultitaskEnqueue is zero and the default; pass every other
-	// value through the existing validation.
-	if c.Persistence.Multitask != durable.MultitaskEnqueue {
+	if c.Persistence.Multitask != durable.MultitaskReject {
 		opts = append(opts, WithMultitask(c.Persistence.Multitask))
 	}
 	if c.Persistence.RequestLog {

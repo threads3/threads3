@@ -438,7 +438,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	if m == nil {
 		return config{}, nil, errors.New("deep: nil model")
 	}
-	cfg := config{name: "deep-agent", backend: StateBackend()}
+	cfg := config{name: "deep-agent", backend: StateBackend(), multitask: durable.MultitaskEnqueue}
 	for _, o := range opts {
 		if err := o(&cfg); err != nil {
 			return cfg, nil, err
