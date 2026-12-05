@@ -237,6 +237,11 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	return a.result(ctx, run.Thread, run.Status, run.Pending)
 }
 
+// Run starts a new thread with one text prompt.
+func (a *Agent) Run(ctx context.Context, prompt string) (*Result, error) {
+	return a.Invoke(ctx, "", Prompt(prompt))
+}
+
 // Continue continues a paused thread whose answers are already in the log.
 func (a *Agent) Continue(ctx context.Context, thread string) (*Result, error) {
 	return a.Invoke(ctx, thread, Input{})

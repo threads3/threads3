@@ -153,6 +153,7 @@ method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
 method (*Agent) Name() string
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
 method (*Agent) Resume(context.Context, string, map[string]any) (*Result, error)
+method (*Agent) Run(context.Context, string) (*Result, error)
 method (*Agent) Steer(context.Context, string, ...schema.Message) error
 method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
 method (*Agent) View(context.Context, string) (log.View, error)
