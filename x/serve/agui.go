@@ -16,9 +16,10 @@ import (
 )
 
 type aguiMessage struct {
-	ID      string          `json:"id,omitempty"`
-	Role    string          `json:"role"`
-	Content json.RawMessage `json:"content"`
+	ID        string            `json:"id,omitempty"`
+	Role      string            `json:"role"`
+	Content   json.RawMessage   `json:"content"`
+	ToolCalls []json.RawMessage `json:"toolCalls,omitempty"`
 }
 
 type aguiRunInput struct {
@@ -72,12 +73,18 @@ func aguiTranscript(in []aguiMessage) ([]aguiTranscriptMessage, error) {
 			// Server-side agent definitions own system instructions.
 			continue
 		case "user", "assistant":
+		case "tool":
+			// Server-side tool results are authoritative in the thread log.
+			continue
 		default:
-			return nil, errBadRequest("tool, activity and reasoning input messages are unsupported")
+			return nil, errBadRequest("activity and reasoning input messages are unsupported")
 		}
 		text, err := aguiText(m.Content, m.Role)
 		if err != nil {
 			return nil, err
+		}
+		if text == "" {
+			continue
 		}
 		out = append(out, aguiTranscriptMessage{role: m.Role, text: text})
 	}
@@ -113,12 +120,25 @@ func aguiInputMessages(ctx context.Context, store log.Store, thread string, in [
 		if closeErr != nil {
 			return nil, closeErr
 		}
-		view, viewErr := log.BuildView(entries)
-		if viewErr != nil {
-			return nil, viewErr
-		}
-		for _, m := range view.Messages {
-			if m.Role == schema.RoleUser || m.Role == schema.RoleAssistant {
+		for _, e := range entries {
+			var m schema.Message
+			switch {
+			case log.Message.Is(e):
+				decoded, decodeErr := log.Message.Decode(e)
+				if decodeErr != nil {
+					return nil, decodeErr
+				}
+				m = decoded
+			case log.Injected.Is(e):
+				decoded, decodeErr := log.Injected.Decode(e)
+				if decodeErr != nil {
+					return nil, decodeErr
+				}
+				m = decoded.Message
+			default:
+				continue
+			}
+			if (m.Role == schema.RoleUser || m.Role == schema.RoleAssistant) && schemaTranscriptText(m) != "" {
 				existing = append(existing, aguiTranscriptMessage{role: string(m.Role), text: schemaTranscriptText(m)})
 			}
 		}
