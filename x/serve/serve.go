@@ -430,9 +430,24 @@ func (s *Server) CancelRun(thread, runID string) error {
 	return s.cancelRun(runID)
 }
 
-// Close releases the queue. Registered agents are owned by their factories.
+// Close releases the queue, cancels unfinished runs, and waits for workers.
+// Registered agents are owned by their factories.
 func (s *Server) Close() error {
 	err := s.cfg.Queue.Close()
+	s.mu.Lock()
+	for _, r := range s.runs {
+		if r.cancel != nil {
+			r.cancel()
+			continue
+		}
+		select {
+		case <-r.done:
+		default:
+			r.status = "cancelled"
+			close(r.done)
+		}
+	}
+	s.mu.Unlock()
 	s.wg.Wait()
 	return err
 }
