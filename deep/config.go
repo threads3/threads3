@@ -92,7 +92,9 @@ type ContextConfig struct {
 type PersistenceConfig struct {
 	Store      log.Store
 	Durability durable.Durability
-	Multitask  durable.Multitask
+	// Multitask overrides the default enqueue behavior. It is a pointer so
+	// an explicit durable.MultitaskReject is distinguishable from an unset field.
+	Multitask  *durable.Multitask
 	RequestLog bool
 }
 
@@ -188,8 +190,8 @@ func (c Config) options() []Option {
 	if c.Persistence.Durability != "" {
 		opts = append(opts, WithDurability(c.Persistence.Durability))
 	}
-	if c.Persistence.Multitask != durable.MultitaskReject {
-		opts = append(opts, WithMultitask(c.Persistence.Multitask))
+	if c.Persistence.Multitask != nil {
+		opts = append(opts, WithMultitask(*c.Persistence.Multitask))
 	}
 	if c.Persistence.RequestLog {
 		opts = append(opts, WithRequestLog())
