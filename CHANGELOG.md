@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- **A2A 1.0 adapter prototype:** `x/serve` exposes an agent card and JSON-RPC endpoint at `/v1/a2a/{agent}/...`, mapping A2A contexts to server threads, tasks to runner invocations, text output to artifacts, and `messageId` to durable input idempotency keys; unsupported protocol features fail explicitly.
 - **OpenAI Responses and AG-UI adapters:** `x/serve` now exposes `POST /v1/responses` and `POST /v1/agui/{agent}` compatibility endpoints over the same authenticated, quota-controlled durable server kernel.
 ### Added
 - **Invocation-scoped model usage:** `agent.Result.Usage` aggregates provider-reported usage for model calls actually executed by that invocation; memoized durable replay does not charge the same response again. Auxiliary model callers such as deep summarization report through `agent.ReportUsage`.
