@@ -326,14 +326,14 @@ func (l *sqlLease) DoneRun(ctx context.Context, run *Run) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := l.q.writeRun(ctx, tx, run, false); err != nil {
+		return err
+	}
 	res, err := tx.ExecContext(ctx, l.q.query(`DELETE FROM serve_queue WHERE scope=? AND id=? AND owner=?`), l.q.scope, l.task.ID, l.owner)
 	if err != nil {
 		return err
 	}
 	if err := leaseRowsAffected(res); err != nil {
-		return err
-	}
-	if err := l.q.writeRun(ctx, tx, run, false); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
