@@ -514,7 +514,8 @@ func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread st
 		return "", errNotFound("agent")
 	}
 	var quota QuotaLease
-	if s.cfg.Quota != nil {
+	_, distributed := s.cfg.Queue.(RunRecordingQueue)
+	if s.cfg.Quota != nil && !distributed {
 		q, err := s.cfg.Quota.Admit(ctx, tenant, QuotaRequest{Agent: agentName, Thread: thread})
 		if err != nil {
 			return "", err
