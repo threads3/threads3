@@ -360,7 +360,11 @@ func (l *sqlLease) DoneRun(ctx context.Context, run *Run) error {
 
 func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTerminal bool) error {
 	var existingAgent, existingThread, existingStatus string
-	err := tx.QueryRowContext(ctx, q.query(`SELECT agent,thread_id,run_status FROM serve_runs WHERE scope=? AND id=?`), q.scope, run.ID).Scan(&existingAgent, &existingThread, &existingStatus)
+	lock := ""
+	if q.d != log.SQLite {
+		lock = " FOR UPDATE"
+	}
+	err := tx.QueryRowContext(ctx, q.query(`SELECT agent,thread_id,run_status FROM serve_runs WHERE scope=? AND id=?`+lock), q.scope, run.ID).Scan(&existingAgent, &existingThread, &existingStatus)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
