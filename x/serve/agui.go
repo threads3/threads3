@@ -16,10 +16,11 @@ import (
 )
 
 type aguiMessage struct {
-	ID        string            `json:"id,omitempty"`
-	Role      string            `json:"role"`
-	Content   json.RawMessage   `json:"content"`
-	ToolCalls []json.RawMessage `json:"toolCalls,omitempty"`
+	ID         string            `json:"id,omitempty"`
+	Role       string            `json:"role"`
+	Content    json.RawMessage   `json:"content"`
+	ToolCalls  []json.RawMessage `json:"toolCalls,omitempty"`
+	ToolCallID string            `json:"toolCallId,omitempty"`
 }
 
 type aguiRunInput struct {
@@ -83,7 +84,7 @@ func aguiTranscript(in []aguiMessage) ([]aguiTranscriptMessage, error) {
 		if err != nil {
 			return nil, err
 		}
-		if text == "" {
+		if text == "" && m.Role == "assistant" {
 			continue
 		}
 		out = append(out, aguiTranscriptMessage{role: m.Role, text: text})
