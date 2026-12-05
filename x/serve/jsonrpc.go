@@ -76,11 +76,14 @@ func (c rpcConn) check(ctx context.Context, thread, scope string) error {
 	if c.s.cfg.Auth == nil || c.trusted {
 		return nil
 	}
+	if !hasScope(c.principal, scope) && !hasScope(c.principal, ScopeAdmin) {
+		return ErrForbidden
+	}
 	checkThread := thread
 	if info, err := c.s.cfg.Store.Stat(ctx, thread); err == nil {
 		checkThread = info.Header.ID
 	}
-	if (!hasScope(c.principal, scope) && !hasScope(c.principal, ScopeAdmin)) || !principalThreadAccess(c.principal, checkThread) {
+	if !principalThreadAccess(c.principal, checkThread) {
 		return ErrForbidden
 	}
 	return nil
