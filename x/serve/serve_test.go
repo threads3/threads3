@@ -299,10 +299,16 @@ func (a *blockingAgent) Invoke(ctx context.Context, thread string, in agent.Inpu
 func (a *blockingAgent) Stream(context.Context, string, agent.Input) iter.Seq2[agent.Event, error] {
 	return func(func(agent.Event, error) bool) {}
 }
+func (a *blockingAgent) StreamFrom(context.Context, string, agent.Input, int64) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
 func (a *blockingAgent) Resume(context.Context, string, map[string]any) (*agent.Result, error) {
 	return nil, context.Canceled
 }
 func (a *blockingAgent) ResumeStream(context.Context, string, map[string]any) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
+func (a *blockingAgent) ResumeStreamFrom(context.Context, string, map[string]any, int64) iter.Seq2[agent.Event, error] {
 	return func(func(agent.Event, error) bool) {}
 }
 func (a *blockingAgent) Reconcile(context.Context, string, string, durable.Verdict) (*agent.Result, error) {

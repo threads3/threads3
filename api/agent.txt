@@ -166,9 +166,11 @@ method (*Agent) Name() string
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
 method (*Agent) Resume(context.Context, string, map[string]any) (*Result, error)
 method (*Agent) ResumeStream(context.Context, string, map[string]any) iter.Seq2[Event, error]
+method (*Agent) ResumeStreamFrom(context.Context, string, map[string]any, int64) iter.Seq2[Event, error]
 method (*Agent) Run(context.Context, string) (*Result, error)
 method (*Agent) Steer(context.Context, string, ...schema.Message) error
 method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
+method (*Agent) StreamFrom(context.Context, string, Input, int64) iter.Seq2[Event, error]
 method (*Agent) View(context.Context, string) (log.View, error)
 method (*Compaction) Validate() error
 method (*ModelResponse) ToolCalls() []ToolCall

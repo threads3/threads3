@@ -296,7 +296,15 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, err)
 			return
 		}
-		s.writeSSE(w, r, thread, a.Stream(r.Context(), thread, in))
+		from, ok := sseCursor(w, r)
+		if !ok {
+			return
+		}
+		seq := a.Stream(r.Context(), thread, in)
+		if from >= 0 {
+			seq = a.StreamFrom(r.Context(), thread, in, from)
+		}
+		s.writeSSE(w, r, thread, seq)
 		return
 	}
 	runID, err := s.EnqueueRun(r.Context(), agentName, thread, in)
@@ -316,20 +324,24 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, run)
 }
 
+func sseCursor(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	last := r.Header.Get("Last-Event-ID")
+	if last == "" {
+		return -1, true
+	}
+	from, err := strconv.ParseInt(last, 10, 64)
+	if err != nil || from < 0 {
+		writeErr(w, errBadRequest("invalid Last-Event-ID"))
+		return 0, false
+	}
+	return from, true
+}
+
 func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string, seq iter.Seq2[agent.Event, error]) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		writeErr(w, errors.New("serve: streaming unsupported"))
 		return
-	}
-	replayFrom := int64(-1)
-	if last := r.Header.Get("Last-Event-ID"); last != "" {
-		parsed, err := strconv.ParseInt(last, 10, 64)
-		if err != nil || parsed < 0 {
-			writeErr(w, errBadRequest("invalid Last-Event-ID"))
-			return
-		}
-		replayFrom = parsed
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -340,21 +352,6 @@ func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string,
 		}
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b)
 		fl.Flush()
-	}
-	if replayFrom >= 0 {
-		if h, err := s.cfg.Store.Open(r.Context(), thread, log.ReadOnly); err == nil {
-			es, _ := h.Read(r.Context(), replayFrom+1, 0)
-			for _, e := range es {
-				if e.Type != log.Message.Name() {
-					continue
-				}
-				m, err := log.Message.Decode(e)
-				if err == nil {
-					write(e.Seq, string(agent.EventMessage), agent.Event{Kind: agent.EventMessage, Seq: e.Seq, Message: &m})
-				}
-			}
-			h.Close()
-		}
 	}
 	for ev, err := range seq {
 		if err != nil {
@@ -405,7 +402,15 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("stream") == "true" {
-		s.writeSSE(w, r, r.PathValue("id"), a.ResumeStream(r.Context(), r.PathValue("id"), req.Answers))
+		from, ok := sseCursor(w, r)
+		if !ok {
+			return
+		}
+		seq := a.ResumeStream(r.Context(), r.PathValue("id"), req.Answers)
+		if from >= 0 {
+			seq = a.ResumeStreamFrom(r.Context(), r.PathValue("id"), req.Answers, from)
+		}
+		s.writeSSE(w, r, r.PathValue("id"), seq)
 		return
 	}
 	res, err := a.Resume(r.Context(), r.PathValue("id"), req.Answers)

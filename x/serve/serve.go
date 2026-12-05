@@ -21,8 +21,10 @@ import (
 type Agent interface {
 	Invoke(ctx context.Context, thread string, in agent.Input) (*agent.Result, error)
 	Stream(ctx context.Context, thread string, in agent.Input) iter.Seq2[agent.Event, error]
+	StreamFrom(ctx context.Context, thread string, in agent.Input, from int64) iter.Seq2[agent.Event, error]
 	Resume(ctx context.Context, thread string, answers map[string]any) (*agent.Result, error)
 	ResumeStream(ctx context.Context, thread string, answers map[string]any) iter.Seq2[agent.Event, error]
+	ResumeStreamFrom(ctx context.Context, thread string, answers map[string]any, from int64) iter.Seq2[agent.Event, error]
 	Reconcile(ctx context.Context, thread, key string, v durable.Verdict) (*agent.Result, error)
 	Steer(ctx context.Context, thread string, msgs ...schema.Message) error
 }
