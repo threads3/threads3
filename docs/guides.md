@@ -185,7 +185,7 @@ Core endpoints:
 | `POST` | `/v1/threads/{id}/resume` | Answer approval/input waits (`{"answers":{"<key>":true}}`). |
 | `POST` | `/v1/threads/{id}/reconcile` | Apply or rerun an outcome-unknown side effect. |
 | `POST` | `/v1/threads/{id}/steer` | Insert steering messages. |
-| `POST` | `/v1/threads/{id}/fork` | Fork at a log entry. |
+| `POST` | `/v1/threads/{id}/fork` | Fork at a durable execution boundary (or at the leaf when `at` is omitted). |
 | `GET` | `/v1/threads/{id}/entries?from=&limit=` | Audit/debug entries. |
 
 Hierarchical thread ids must be escaped as one path segment, for example `tenant%2Fuser%2Fthread`. SSE `id` values exist only for persistent message events; reconnect with `Last-Event-ID` to replay those messages. Token deltas and result events are transient and intentionally have no cursor id.
