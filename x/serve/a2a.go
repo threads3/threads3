@@ -237,7 +237,9 @@ func (s *Server) handleA2ARPC(w http.ResponseWriter, r *http.Request) {
 		s.a2aCancelTask(w, r, req)
 	case "ListTasks":
 		s.a2aListTasks(w, r, req)
-	case "SubscribeToTask", "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig", "GetExtendedAgentCard":
+	case "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig":
+		writeJSON(w, 200, a2aError(req.ID, -32003, "push notifications are not supported"))
+	case "SubscribeToTask", "GetExtendedAgentCard":
 		writeJSON(w, 200, a2aError(req.ID, -32004, "operation is not supported"))
 	default:
 		writeJSON(w, 200, a2aError(req.ID, -32601, "method not found"))
@@ -258,8 +260,12 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 		writeJSON(w, 200, a2aError(req.ID, -32602, "tenant is not used by this agent interface"))
 		return
 	}
-	if len(send.Message.Extensions) != 0 || len(send.Message.ReferenceTaskIDs) != 0 || len(send.Configuration.TaskPushNotificationConfig) != 0 {
-		writeJSON(w, 200, a2aError(req.ID, -32004, "message extensions, reference tasks and push notifications are not supported"))
+	if len(send.Configuration.TaskPushNotificationConfig) != 0 {
+		writeJSON(w, 200, a2aError(req.ID, -32003, "push notifications are not supported"))
+		return
+	}
+	if len(send.Message.Extensions) != 0 || len(send.Message.ReferenceTaskIDs) != 0 {
+		writeJSON(w, 200, a2aError(req.ID, -32004, "message extensions and reference tasks are not supported"))
 		return
 	}
 	if len(send.Configuration.AcceptedOutputModes) != 0 {
@@ -435,6 +441,10 @@ func (s *Server) a2aCancelTask(w http.ResponseWriter, r *http.Request, req a2aRP
 		return
 	}
 	if terminalRun(run.Status) {
+		if run.Status == "cancelled" {
+			writeJSON(w, 200, a2aResult(req.ID, s.a2aTask(run)))
+			return
+		}
 		writeJSON(w, 200, a2aError(req.ID, -32002, "task is not cancelable"))
 		return
 	}
