@@ -298,8 +298,12 @@ func (s *Server) CancelRun(runID string) error {
 	if r.cancel != nil {
 		r.cancel()
 	} else {
-		close(r.done)
-		delete(s.runs, runID)
+		select {
+		case <-r.done:
+		default:
+			r.status = "cancelled"
+			close(r.done)
+		}
 	}
 	s.mu.Unlock()
 	return nil
