@@ -96,13 +96,13 @@ func (c rpcConn) notify(method string, params any) error {
 	return c.write(rpcResponse{JSONRPC: "2.0", Method: method, Params: params})
 }
 
-func (c rpcConn) agentFor(ctx context.Context, thread, requested string) (Agent, error) {
+func (c rpcConn) agentFor(ctx context.Context, thread, requested string) (Agent, string, error) {
 	name, err := c.s.threadAgent(ctx, thread, requested)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	a, err := c.s.agent(ctx, name)
-	return a, err
+	return a, name, err
 }
 
 func params(v json.RawMessage, out any) error {
@@ -253,7 +253,11 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
-		a, err := c.agentFor(ctx, p.Thread, p.Agent)
+		a, agentName, err := c.agentFor(ctx, p.Thread, p.Agent)
+		if err != nil {
+			return nil, err
+		}
+		quota, err := s.admitQuota(ctx, c.principal.Tenant, agentName, p.Thread)
 		if err != nil {
 			return nil, err
 		}
@@ -265,14 +269,21 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if p.From != nil {
 			seq = a.StreamFrom(ctx, p.Thread, in, *p.From)
 		}
+		var result *agent.Result
 		for ev, err := range seq {
 			if err != nil {
+				quota.Done(0)
 				return nil, err
 			}
+			if ev.Kind == agent.EventResult {
+				result = ev.Result
+			}
 			if err := c.notify("run.event", ev); err != nil {
+				quota.Done(0)
 				return nil, err
 			}
 		}
+		quota.Done(runTokens(&Run{Result: result}))
 		return map[string]bool{"ok": true}, nil
 	case "threads.resume":
 		var p struct {
@@ -290,25 +301,38 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := c.check(ctx, p.Thread, ScopeApprove); err != nil {
 			return nil, err
 		}
-		a, err := c.agentFor(ctx, p.Thread, p.Agent)
+		a, agentName, err := c.agentFor(ctx, p.Thread, p.Agent)
+		if err != nil {
+			return nil, err
+		}
+		quota, err := s.admitQuota(ctx, c.principal.Tenant, agentName, p.Thread)
 		if err != nil {
 			return nil, err
 		}
 		if !p.Stream {
-			return a.Resume(ctx, p.Thread, p.Answers)
+			res, err := a.Resume(ctx, p.Thread, p.Answers)
+			quota.Done(runTokens(&Run{Result: res}))
+			return res, err
 		}
 		seq := a.ResumeStream(ctx, p.Thread, p.Answers)
 		if p.From != nil {
 			seq = a.ResumeStreamFrom(ctx, p.Thread, p.Answers, *p.From)
 		}
+		var result *agent.Result
 		for ev, err := range seq {
 			if err != nil {
+				quota.Done(0)
 				return nil, err
 			}
+			if ev.Kind == agent.EventResult {
+				result = ev.Result
+			}
 			if err := c.notify("run.event", ev); err != nil {
+				quota.Done(0)
 				return nil, err
 			}
 		}
+		quota.Done(runTokens(&Run{Result: result}))
 		return map[string]bool{"ok": true}, nil
 	case "threads.reconcile":
 		var p struct {
@@ -325,7 +349,11 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := c.check(ctx, p.Thread, ScopeApprove); err != nil {
 			return nil, err
 		}
-		a, err := c.agentFor(ctx, p.Thread, p.Agent)
+		a, agentName, err := c.agentFor(ctx, p.Thread, p.Agent)
+		if err != nil {
+			return nil, err
+		}
+		quota, err := s.admitQuota(ctx, c.principal.Tenant, agentName, p.Thread)
 		if err != nil {
 			return nil, err
 		}
@@ -342,7 +370,9 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 				verdict.Result = tr
 			}
 		}
-		return a.Reconcile(ctx, p.Thread, p.Key, verdict)
+		res, err := a.Reconcile(ctx, p.Thread, p.Key, verdict)
+		quota.Done(runTokens(&Run{Result: res}))
+		return res, err
 	case "threads.steer":
 		var p struct {
 			Agent, Thread string
@@ -354,7 +384,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
-		a, err := c.agentFor(ctx, p.Thread, p.Agent)
+		a, _, err := c.agentFor(ctx, p.Thread, p.Agent)
 		if err != nil {
 			return nil, err
 		}

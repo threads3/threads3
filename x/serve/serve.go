@@ -376,6 +376,20 @@ func renewLease(lease Lease) error {
 	return lease.Renew(ctx)
 }
 
+func (s *Server) admitQuota(ctx context.Context, tenant, agentName, thread string) (QuotaLease, error) {
+	if s.cfg.Quota == nil {
+		return noopQuotaLease{}, nil
+	}
+	q, err := s.cfg.Quota.Admit(ctx, tenant, QuotaRequest{Agent: agentName, Thread: thread})
+	if err != nil {
+		return nil, err
+	}
+	if q == nil {
+		return noopQuotaLease{}, nil
+	}
+	return q, nil
+}
+
 func (s *Server) execute(lease Lease) {
 	t := lease.Task()
 	ctx, cancelCause := context.WithCancelCause(context.Background())
@@ -438,10 +452,10 @@ func (s *Server) execute(lease Lease) {
 		quota = noopQuotaLease{}
 	}
 	a, err := s.agent(ctx, t.Agent)
-	if err == nil && !t.QuotaAdmitted && quota == (noopQuotaLease{}) && s.cfg.Quota != nil {
-		if q, qerr := s.cfg.Quota.Admit(ctx, t.Tenant, QuotaRequest{Agent: t.Agent, Thread: t.Thread}); qerr != nil {
+	if err == nil && !t.QuotaAdmitted && quota == (noopQuotaLease{}) {
+		if q, qerr := s.admitQuota(ctx, t.Tenant, t.Agent, t.Thread); qerr != nil {
 			err = qerr
-		} else if q != nil {
+		} else {
 			quota = q
 		}
 	}
@@ -516,7 +530,7 @@ func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread st
 	var quota QuotaLease
 	_, distributed := s.cfg.Queue.(RunRecordingQueue)
 	if s.cfg.Quota != nil && !distributed {
-		q, err := s.cfg.Quota.Admit(ctx, tenant, QuotaRequest{Agent: agentName, Thread: thread})
+		q, err := s.admitQuota(ctx, tenant, agentName, thread)
 		if err != nil {
 			return "", err
 		}
