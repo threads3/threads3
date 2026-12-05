@@ -348,7 +348,16 @@ func (t *Thread) Chat(ctx context.Context, prompt string) (*agent.Result, error)
 
 // Stream streams input on the thread.
 func (t *Thread) Stream(ctx context.Context, in agent.Input) iter.Seq2[agent.Event, error] {
-	return t.agent.Stream(ctx, t.id, in)
+	return func(yield func(agent.Event, error) bool) {
+		for ev, err := range t.agent.Stream(ctx, t.id, in) {
+			if ev.Kind == agent.EventResult {
+				t.remember(ev.Result)
+			}
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
 }
 
 // StreamChat streams one text prompt.
