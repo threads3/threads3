@@ -337,8 +337,8 @@ func (s *Server) execute(t Task) {
 
 // EnqueueRun queues one agent invocation and returns its run id.
 func (s *Server) EnqueueRun(ctx context.Context, agentName, thread string, in agent.Input) (string, error) {
-	if _, err := s.agent(ctx, agentName); err != nil {
-		return "", err
+	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
+		return "", errNotFound("agent")
 	}
 	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Input: in}
 	r := &runState{id: t.ID, task: t, status: "queued", done: make(chan struct{})}

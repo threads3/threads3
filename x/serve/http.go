@@ -61,6 +61,10 @@ func writeErr(w http.ResponseWriter, err error) {
 	} else if errors.As(err, &conflict) || errors.Is(err, log.ErrExists) {
 		status = http.StatusConflict
 	}
+	if status == http.StatusInternalServerError {
+		writeJSON(w, status, map[string]string{"error": "internal server error"})
+		return
+	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
@@ -110,8 +114,8 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errBadRequest("agent is required"))
 		return
 	}
-	if _, err := s.agent(r.Context(), req.Agent); err != nil {
-		writeErr(w, err)
+	if _, ok := s.cfg.Agents.Factory(req.Agent); !ok {
+		writeErr(w, errNotFound("agent"))
 		return
 	}
 	h, err := s.cfg.Store.Create(r.Context(), log.Header{ID: req.ID, Meta: map[string]string{"agent": req.Agent}})
