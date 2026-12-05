@@ -344,15 +344,13 @@ func (l *sqlLease) DoneRun(ctx context.Context, run *Run) error {
 }
 
 func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTerminal bool) error {
-	if keepTerminal {
-		var status string
-		err := tx.QueryRowContext(ctx, q.query(`SELECT run_status FROM serve_runs WHERE scope=? AND id=?`), q.scope, run.ID).Scan(&status)
-		if err == nil && terminalRun(status) {
-			return nil
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
+	var existingAgent, existingThread, existingStatus string
+	err := tx.QueryRowContext(ctx, q.query(`SELECT agent,thread_id,run_status FROM serve_runs WHERE scope=? AND id=?`), q.scope, run.ID).Scan(&existingAgent, &existingThread, &existingStatus)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if keepTerminal && err == nil && terminalRun(existingStatus) {
+		return nil
 	}
 	var result string
 	if run.Result != nil {
@@ -367,26 +365,14 @@ func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTermi
 	}
 	agentName, thread := run.Agent, run.Thread
 	if agentName == "" {
-		agentName = q.agentName(ctx, tx, run.ID)
+		agentName = existingAgent
 	}
 	if thread == "" {
-		thread = q.threadID(ctx, tx, run.ID)
+		thread = existingThread
 	}
-	_, err := tx.ExecContext(ctx, q.query(`INSERT INTO serve_runs (scope,id,agent,thread_id,run_status,run_result,run_error,updated_ms) VALUES (?,?,?,?,?,?,?,`+q.nowExpr()+`)`),
+	_, err = tx.ExecContext(ctx, q.query(`INSERT INTO serve_runs (scope,id,agent,thread_id,run_status,run_result,run_error,updated_ms) VALUES (?,?,?,?,?,?,?,`+q.nowExpr()+`)`),
 		q.scope, run.ID, agentName, thread, run.Status, result, run.Error)
 	return err
-}
-
-func (q *SQLQueue) agentName(ctx context.Context, tx *sql.Tx, id string) string {
-	var v string
-	_ = tx.QueryRowContext(ctx, q.query(`SELECT agent FROM serve_queue WHERE scope=? AND id=?`), q.scope, id).Scan(&v)
-	return v
-}
-
-func (q *SQLQueue) threadID(ctx context.Context, tx *sql.Tx, id string) string {
-	var v string
-	_ = tx.QueryRowContext(ctx, q.query(`SELECT thread_id FROM serve_queue WHERE scope=? AND id=?`), q.scope, id).Scan(&v)
-	return v
 }
 
 // Run returns the shared terminal or in-flight state for id.
