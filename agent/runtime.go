@@ -127,9 +127,25 @@ func New(cfg Config) (*Agent, error) {
 	return a, nil
 }
 
-// Input is one user input batch.
+// Input is one user input batch. Entries are application-owned log entries
+// committed with the input step (for example pinned UI state); they must use
+// registered entry types and be derivable from this input.
 type Input struct {
 	Messages []schema.Message
+	Entries  []log.Entry
+}
+
+type inputPayload struct {
+	Messages []schema.Message `json:"messages"`
+	Entries  []log.Entry      `json:"entries,omitempty"`
+}
+
+func (p *inputPayload) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '[' { // M3 answer shape: bare messages
+		return json.Unmarshal(data, &p.Messages)
+	}
+	type alias inputPayload
+	return json.Unmarshal(data, (*alias)(p))
 }
 
 // Prompt returns Input holding one user text message.
@@ -195,10 +211,11 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		}
 		switch {
 		case waiting:
-			if err := durable.Resume(ctx, a.store, thread, map[string]any{key: in.Messages}); err != nil {
+			if err := durable.Resume(ctx, a.store, thread, map[string]any{key: inputPayload{Messages: in.Messages, Entries: in.Entries}}); err != nil {
 				return nil, err
 			}
 			in.Messages = nil
+			in.Entries = nil
 		case fresh:
 			// The first input step never committed (for example because the
 			// process crashed before its batch). It is still the initial input.
@@ -318,10 +335,10 @@ func turnLimitKey(input, n int) string { return fmt.Sprintf("agent/turn-limit/%d
 var errMaxTurns = errors.New("agent: max turns exceeded")
 
 func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
-	messages := append([]schema.Message(nil), in.Messages...)
+	payload := inputPayload{Messages: append([]schema.Message(nil), in.Messages...), Entries: append([]log.Entry(nil), in.Entries...)}
 	toolSeq := 0
 	for inputNo := 0; ; inputNo++ {
-		if err := a.appendInput(c, messages, inputNo == 0); err != nil {
+		if err := a.appendInput(c, payload.Messages, inputNo == 0, payload.Entries); err != nil {
 			return err
 		}
 		maxTurns, err := durable.Step(c, "max-turns", func(context.Context) (int, error) {
@@ -346,7 +363,7 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 				break
 			}
 		}
-		messages, err = durable.Await[[]schema.Message](c, inputKey(inputNo), map[string]string{"kind": "agent_input"})
+		payload, err = durable.Await[inputPayload](c, inputKey(inputNo), map[string]string{"kind": "agent_input"})
 		if err != nil {
 			return err
 		}
@@ -357,7 +374,7 @@ func messageEntry(m schema.Message) (log.Entry, error) {
 	return log.Message.New(m)
 }
 
-func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool) error {
+func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, extra []log.Entry) error {
 	_, err := durable.StepEntries(c, "input", func(context.Context) (int, []log.Entry, error) {
 		entries := make([]log.Entry, 0, len(msgs)+2)
 		if initial {
@@ -386,6 +403,10 @@ func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool) 
 			if err != nil {
 				return 0, nil, err
 			}
+			entries = append(entries, e)
+		}
+		for _, e := range extra {
+			e.Data = append(json.RawMessage(nil), e.Data...)
 			entries = append(entries, e)
 		}
 		return len(msgs), entries, nil

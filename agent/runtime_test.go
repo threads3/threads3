@@ -910,3 +910,36 @@ func TestToolWriteEntriesAreMemoizedWithToolOutcome(t *testing.T) {
 		t.Fatalf("state=%d found=%v err=%v", v, found, err)
 	}
 }
+
+func TestInputEntriesCommitWithEveryInput(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := agent.NewState[string]("agent.test.input")
+	first, err := state.Entry("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Input{Messages: agent.Prompt("first").Messages, Entries: []log.Entry{first}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := state.Entry("second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, res.Thread, agent.Input{Messages: agent.Prompt("second").Messages, Entries: []log.Entry{second}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := a.Entries(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := state.Get(entries)
+	if err != nil || !found || got != "second" {
+		t.Fatalf("state = %q, %v, %v", got, found, err)
+	}
+}
