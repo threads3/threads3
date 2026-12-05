@@ -573,7 +573,7 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
 
-func (t *sqlTx) Kernel() store.KernelTx { return kernelTx{t} }
+func (t *sqlTx) KV() store.KVTx { return kvTx{t} }
 
 // --- helpers --------------------------------------------------------------
 

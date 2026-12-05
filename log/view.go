@@ -107,7 +107,7 @@ func (s SystemState) Apply(p SystemPatch) SystemState {
 //   - Message and Injected entries become their messages as stored,
 //     BranchSummary entries user messages (source SourceBranchSummary);
 //     other types none;
-//   - messages combine like agentkit's Messages channel (LangGraph's
+//   - messages combine like the agent Messages projection (LangGraph's
 //     add_messages): a message whose id equals an earlier message's
 //     replaces it in place; consecutive user messages holding only tool
 //     results merge into the first (Sources keeps its entry), their

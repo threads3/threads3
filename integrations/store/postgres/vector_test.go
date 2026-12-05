@@ -26,7 +26,7 @@ func (a *axisEmbedder) Embed(_ context.Context, texts []string) ([][]float32, er
 
 // With pgvector the nearest items come from the database (more items
 // than the candidate limit) and rank like the in-process search.
-func TestKernelStoreVectorSearch(t *testing.T) {
+func TestKVStoreVectorSearch(t *testing.T) {
 	st, _ := pgStore(t)
 	if !st.(*postgres.Store).VectorSearch() {
 		t.Skip("pgvector not installed")

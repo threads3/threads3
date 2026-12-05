@@ -212,7 +212,7 @@ field TaskRecord.Scope string
 field TaskRecord.UpdatedAt time.Time
 func CallHasResult(string) bool
 func KVFilterExact(map[string]json.RawMessage) bool
-func KernelStoreOf(Store) KernelStore
+func KVStoreOf(Store) KVStore
 func TerminalRun(string) bool
 method ApprovalTx.Create(context.Context, *ApprovalRecord) error
 method ApprovalTx.Decide(context.Context, string, string, string, string, int64, time.Time) (ApprovalRecord, error)
@@ -241,18 +241,18 @@ method InputTx.Insert(context.Context, *InputRecord) (*InputRecord, bool, error)
 method InputTx.NextQueueSeq(context.Context, string, string) (int64, error)
 method InputTx.OldestQueuedEnqueue(context.Context, string, string) (InputRecord, bool, error)
 method InputTx.UpdateStatus(context.Context, string, string, []string, string) (InputRecord, error)
-method KernelStore.Close() error
-method KernelStore.ReadKernel(context.Context, func(KernelTx) error) error
-method KernelStore.TransactKernel(context.Context, func(KernelTx) error) error
-method KernelTx.HoldsLease(context.Context, string, string, string) (bool, error)
-method KernelTx.KVDelete(context.Context, string, string, string) error
-method KernelTx.KVGet(context.Context, string, string, string) (KVRecord, error)
-method KernelTx.KVList(context.Context, string, string, KVListQuery) ([]KVRecord, error)
-method KernelTx.KVPut(context.Context, *KVRecord) error
-method KernelTx.KVSweep(context.Context, string, time.Time) (int64, error)
-method KernelTx.KVTouch(context.Context, string, string, string, time.Time) error
-method KernelTx.Lease(context.Context, string, string, string, time.Time, time.Duration) (bool, error)
-method KernelTx.ReleaseLease(context.Context, string, string, string) error
+method KVStore.Close() error
+method KVStore.ReadKV(context.Context, func(KVTx) error) error
+method KVStore.TransactKV(context.Context, func(KVTx) error) error
+method KVTx.HoldsLease(context.Context, string, string, string) (bool, error)
+method KVTx.KVDelete(context.Context, string, string, string) error
+method KVTx.KVGet(context.Context, string, string, string) (KVRecord, error)
+method KVTx.KVList(context.Context, string, string, KVListQuery) ([]KVRecord, error)
+method KVTx.KVPut(context.Context, *KVRecord) error
+method KVTx.KVSweep(context.Context, string, time.Time) (int64, error)
+method KVTx.KVTouch(context.Context, string, string, string, time.Time) error
+method KVTx.Lease(context.Context, string, string, string, time.Time, time.Duration) (bool, error)
+method KVTx.ReleaseLease(context.Context, string, string, string) error
 method Liveness.DeadEpochs(context.Context, time.Time) ([]int64, error)
 method Liveness.Forget(context.Context, int64) error
 method Liveness.Heartbeat(context.Context, int64, time.Time) error
@@ -304,7 +304,7 @@ method Tx.Calls() CallTx
 method Tx.Events() EventTx
 method Tx.Graph() GraphTx
 method Tx.Inputs() InputTx
-method Tx.Kernel() KernelTx
+method Tx.KV() KVTx
 method Tx.Manifests() ManifestTx
 method Tx.Memories() MemoryTx
 method Tx.Messages() MessageTx
@@ -329,8 +329,8 @@ type InputRecord struct
 type InputTx interface
 type KVListQuery struct
 type KVRecord struct
-type KernelStore interface
-type KernelTx interface
+type KVStore interface
+type KVTx interface
 type Liveness interface
 type ManifestRecord struct
 type ManifestTx interface

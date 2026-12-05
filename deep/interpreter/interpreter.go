@@ -39,7 +39,7 @@ type Config struct {
 	// Tools callable from code as tools.<camelName>(args): names, or "*"
 	// for every read-only tool of the agent. Tools that are not read-only
 	// must be named explicitly. Calls from code go through the agent's
-	// wrap_tool_call chain (agentkit.CallTool): a tool under human approval
+	// wrap_tool_call chain (agent.CallTool): a tool under human approval
 	// pauses the evaluation, which runs again once answered (finished
 	// calls answer from the journal, never twice).
 	Tools []string

@@ -4,7 +4,7 @@
 // tables.
 //
 //	st, _ := postgres.Open(ctx, dsn)
-//	r, _ := g.Compile(kernel.WithStore(storekv.New(st, "tenant-a", nil)))
+//	kvstore := storekv.New(st, "tenant-a", nil)
 //
 // Search narrows in the database (filters on top-level fields, expiry,
 // paging when there is no query and the filter is scalar, the query's
@@ -80,7 +80,7 @@ func (s *Store) Put(ctx context.Context, namespace []string, key string, value a
 	if rec.TTL > 0 {
 		rec.ExpiresAt = now.Add(rec.TTL)
 	}
-	return s.st.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().KVPut(ctx, rec) })
+	return s.st.Transact(ctx, func(tx store.Tx) error { return tx.KV().KVPut(ctx, rec) })
 }
 
 func item(r store.KVRecord) kv.Item {
@@ -93,14 +93,14 @@ func (s *Store) refresh(ctx context.Context, tx store.Tx, r *store.KVRecord, now
 		return nil
 	}
 	r.ExpiresAt = now.Add(r.TTL)
-	return tx.Kernel().KVTouch(ctx, s.scope, r.Namespace, r.Key, r.ExpiresAt)
+	return tx.KV().KVTouch(ctx, s.scope, r.Namespace, r.Key, r.ExpiresAt)
 }
 
 func (s *Store) Get(ctx context.Context, namespace []string, key string) (kv.Item, error) {
 	var r store.KVRecord
 	now := time.Now().UTC()
 	err := s.st.Transact(ctx, func(tx store.Tx) (err error) {
-		if r, err = tx.Kernel().KVGet(ctx, s.scope, join(namespace), key); err != nil {
+		if r, err = tx.KV().KVGet(ctx, s.scope, join(namespace), key); err != nil {
 			return err
 		}
 		if item(r).Expired(now) {
@@ -121,19 +121,19 @@ func (s *Store) Get(ctx context.Context, namespace []string, key string) (kv.Ite
 func (s *Store) Sweep(ctx context.Context) (int, error) {
 	var n int64
 	err := s.st.Transact(ctx, func(tx store.Tx) (err error) {
-		n, err = tx.Kernel().KVSweep(ctx, s.scope, time.Now().UTC())
+		n, err = tx.KV().KVSweep(ctx, s.scope, time.Now().UTC())
 		return err
 	})
 	return int(n), err
 }
 
 func (s *Store) Delete(ctx context.Context, namespace []string, key string) error {
-	return s.st.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().KVDelete(ctx, s.scope, join(namespace), key) })
+	return s.st.Transact(ctx, func(tx store.Tx) error { return tx.KV().KVDelete(ctx, s.scope, join(namespace), key) })
 }
 
 func (s *Store) list(ctx context.Context, prefix []string, lq store.KVListQuery) (recs []store.KVRecord, err error) {
 	err = s.st.Transact(ctx, func(tx store.Tx) error {
-		recs, err = tx.Kernel().KVList(ctx, s.scope, join(prefix), lq)
+		recs, err = tx.KV().KVList(ctx, s.scope, join(prefix), lq)
 		return err
 	})
 	return recs, err

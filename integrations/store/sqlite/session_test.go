@@ -185,6 +185,6 @@ func TestSessionSQLReadersRefresh(t *testing.T) {
 	}
 }
 
-// An agentkit thread running on the SQL store end to end: the session
+// An agent thread running on the SQL store end to end: the session
 // log is the thread's only state, so a fresh agent on the same database
 // continues the conversation.

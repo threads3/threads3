@@ -21,7 +21,7 @@ Semantic guarantees are preserved: finished tool calls are memoized exactly once
 
 ## Data migration
 
-Old kernel checkpoints and old agentkit in-flight scheduler records are not converted. Persisted v0.4.x agent threads keep their completed conversation history but must be restarted as new durable threads. SQL long-term memory data does not need migration: the table name remains `kernel_store` for compatibility with deployed databases. JSONL logs written as format v2 are not readable by older binaries.
+Old kernel checkpoints and old agentkit in-flight scheduler records are not converted. Their logs remain readable as audit data with the last v0.4.x binaries, but v0.5.0 agents cannot continue those executions; start replacement durable threads instead. SQL long-term memory data does not need migration: the table name remains `kernel_store` for compatibility with deployed databases. The remaining SQL lease/KV contract is `store.KVStore`/`store.KVTx`; checkpoint methods and the old `KernelStore`/`KernelTx` names are removed. JSONL logs written as format v2 are not readable by older binaries.
 
 ## Earlier migrations
 

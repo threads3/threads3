@@ -22,7 +22,7 @@ import (
 // Dialect is what differs between the adapters.
 type Dialect struct {
 	// MySQL selects MySQL's spellings (INSERT IGNORE, the request_keys
-	// key column req_key, kernelsql's MySQL mode).
+	// key column req_key, the shared KV helper's MySQL mode).
 	MySQL bool
 	// IsBusy reports a transient lock error (BEGIN is retried);
 	// IsConstraint a unique / foreign-key / check violation.
@@ -177,7 +177,7 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
 
-func (t *sqlTx) Kernel() store.KernelTx { return sqlkv.Tx{Q: t.q, MySQL: t.d.MySQL} }
+func (t *sqlTx) KV() store.KVTx { return sqlkv.Tx{Q: t.q, MySQL: t.d.MySQL} }
 
 // --- blob refs ------------------------------------------------------------
 

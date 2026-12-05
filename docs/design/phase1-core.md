@@ -9,7 +9,7 @@
 | 问题 | 现状 | 代价 |
 |---|---|---|
 | 执行模型 | `kernel`（Pregel 状态图）、`agentkit` session loop（`sloop*.go`）、`graph/` + `kernelgraph`（声明式工作流） | agent 名义上编译成 kernel 图，实际跑在 sloop 上，`Graph()` 只剩拓扑，`GetState`/`History` 报 `ErrNoCheckpoints` |
-| 存储 | `checkpoint.Saver`、`store.Store`/`KernelTx`、`session.Store`、`kv.Store`、`memory` stores，另有 `ModelLog`、`WithSessionLog` 两条旁路 | 两种恢复语义，三处 SQL 方言适配 |
+| 存储 | `checkpoint.Saver`、`store.Store`/`KVTx`、`session.Store`、`kv.Store`、`memory` stores，另有 `ModelLog`、`WithSessionLog` 两条旁路 | 两种恢复语义，三处 SQL 方言适配 |
 | 中间件 | 9 种 hook 接口，外加 Phase/Placement/Stack/FailMode/Restrict 治理链 | 每个 hook 都是一个 checkpoint 节点，心智负担重 |
 | 持久原语 | `Journal`、`BeginEffect`/`Reconcile`、`RunTask`、函数式 `NewEntrypoint/NewTask` | 四套机制表达同一件事：已完成的工作不重做 |
 
@@ -130,7 +130,7 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 |---|---|
 | `session.Store` | 改名 `log.Store`，接口基本不变 |
 | `kernel/checkpoint.Saver` + `storesaver` | 删除；`flow` 状态图的步骤结果也写成 `step` 条目 |
-| `store.KernelStore` / `KernelTx` | 删除；`store.Tx` 里 Runs/Approvals/Requests/Manifests 等业务表移到 runtime 仓库 |
+| `store.KVStore` / `KVTx` | 删除；`store.Tx` 里 Runs/Approvals/Requests/Manifests 等业务表移到 runtime 仓库 |
 | `agentkit.WithModelLog`、`WithSessionLog` | 合并成 `agent.WithRequestLog(true)`：在同一份日志里记录完整请求 |
 | `kv` | 改名 `kv`，接口不变 |
 
@@ -310,7 +310,7 @@ type Config struct {
     Profiles           *Profiles
     Interpreter        Interpreter
     WithoutMiddleware  []string
-    AgentOptions       []agentkit.Option // 迁移期 escape hatch（含泛型 Output）
+    AgentOptions       []AgentOption // 底层 agent.Config escape hatch（含泛型 Output）
     Debug              io.Writer
 }
 func NewConfig(cfg Config) (*Agent, error)
@@ -341,7 +341,7 @@ M5 的 `flow` 只覆盖设计句明确要求的类型化状态图核心：静态
 | `agentkit/agenttest`、`mwtest`、`trajectory` | `agent/agenttest` 等 | 保留 |
 | `deep` | `deep` | 改为 Config 预设 |
 | `graph/`、`graph/kernelgraph` | runtime 仓库 | 搬走 |
-| `store` | `log`/`kv` 的 SQL 实现 + runtime | 拆分 |
+| `store` | `log`/`kv` 的 SQL 实现 + runtime | kernel checkpoint 部分删除；KV/lease 表面改名保留，runtime 业务表拆分延后 |
 
 ## 10. 迁移计划
 
@@ -352,7 +352,7 @@ M5 的 `flow` 只覆盖设计句明确要求的类型化状态图核心：静态
 | M3a | `agent` 持久循环 + 中间件 + 状态 / steering / 结构化输出 / 事件流核心 | 新增 API；`agentkit` 暂不变 |
 | M3b | `agentkit` 变成转调 `agent` 的门面，移植完整语义回归 | agentkit 的 hook 通过适配器继续可用；节点 hook、channel、jump、嵌套 interrupt、steering、outcome-unknown 对账和流式事件都必须保持语义 parity，不做能力检测降级 |
 | M4 | `deep` Config 化（迁移期为 `NewConfig`/`OpenConfig`）；`With*` 兼容包装 | 旧调用方式编译通过 |
-| M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行 |
+| M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行（M6c 随 checkpoint API 删除该工具；未迁移的 checkpoint 不再可在线升级） |
 | M6a | `agent` 的 deep 迁移原语（`ToolOutcome` 原子工具状态、`PromptContext` 分支投影）；`kernel/kvstore` 迁为 `kv` | 无旧执行包删除；破坏性 API 写入迁移文档 |
 | M6b | `deep` 真正改写到 `agent` 核心与洋葱中间件，移植完整语义回归 | 工具恰好一次、审批、子 agent、文件系统、异步任务、解释器、上下文管理不降语义 |
 | M6c | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |

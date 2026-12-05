@@ -243,41 +243,40 @@ type Store interface {
 	Close() error
 }
 
-// KernelStore is the minimal persistence contract required by library-mode
-// kernel components (checkpoints, thread leases, and long-term KV store)
-// without pulling in engine domain tables (tasks, runs, messages,
-// approvals, graph steps). Any full Store can be adapted via KernelStoreOf.
-type KernelStore interface {
-	TransactKernel(ctx context.Context, fn func(KernelTx) error) error
-	ReadKernel(ctx context.Context, fn func(KernelTx) error) error
+// KVStore is the minimal persistence contract for thread leases and
+// long-term KV items without pulling in engine domain tables (tasks, runs,
+// messages, approvals, graph steps). Any full Store can be adapted via KVStoreOf.
+type KVStore interface {
+	TransactKV(ctx context.Context, fn func(KVTx) error) error
+	ReadKV(ctx context.Context, fn func(KVTx) error) error
 	Close() error
 }
 
-// KernelStoreOf adapts a full Store to the minimal KernelStore interface,
+// KVStoreOf adapts a full Store to the minimal KVStore interface,
 // using Reader.Read when available for read-only transactions.
-func KernelStoreOf(st Store) KernelStore {
+func KVStoreOf(st Store) KVStore {
 	if st == nil {
 		return nil
 	}
-	return kernelStoreAdapter{st: st}
+	return kvStoreAdapter{st: st}
 }
 
-type kernelStoreAdapter struct{ st Store }
+type kvStoreAdapter struct{ st Store }
 
-func (a kernelStoreAdapter) TransactKernel(ctx context.Context, fn func(KernelTx) error) error {
-	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+func (a kvStoreAdapter) TransactKV(ctx context.Context, fn func(KVTx) error) error {
+	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.KV()) })
 }
 
-func (a kernelStoreAdapter) ReadKernel(ctx context.Context, fn func(KernelTx) error) error {
+func (a kvStoreAdapter) ReadKV(ctx context.Context, fn func(KVTx) error) error {
 	if r, ok := a.st.(interface {
 		Read(context.Context, func(Tx) error) error
 	}); ok {
-		return r.Read(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+		return r.Read(ctx, func(tx Tx) error { return fn(tx.KV()) })
 	}
-	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.Kernel()) })
+	return a.st.Transact(ctx, func(tx Tx) error { return fn(tx.KV()) })
 }
 
-func (a kernelStoreAdapter) Close() error { return a.st.Close() }
+func (a kvStoreAdapter) Close() error { return a.st.Close() }
 
 // Tx is the domain-level transaction surface.
 type Tx interface {
@@ -296,12 +295,12 @@ type Tx interface {
 	Memories() MemoryTx
 	Reconciliations() ReconciliationTx
 	Graph() GraphTx
-	Kernel() KernelTx
+	KV() KVTx
 }
 
-// KernelTx persists thread leases and long-term KV items next to the
-// domain tables. The name is historical; kernel checkpoints were removed in v0.5.0.
-type KernelTx interface {
+// KVTx persists thread leases and long-term KV items next to the domain
+// tables. Kernel checkpoints were removed in v0.5.0.
+type KVTx interface {
 	// Lease takes or renews the thread's lease for owner until now+ttl:
 	// true when the thread had no lease, an expired one (before now) or
 	// one of owner's; false when another owner holds it. Times come from

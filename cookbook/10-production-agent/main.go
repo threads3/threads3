@@ -98,7 +98,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		res, err = a.Approve(runCtx, thread, res)
 		if err != nil && !live {
 			fmt.Fprintf(out, "simulated mid-flight crash: %v\n", err)
-			// 3. Recover on a fresh context: kernel detects the open effect mark
+			// 3. Recover on a fresh context: durable replay detects the open effect mark
 			// and pauses with KindOutcomeUnknown instead of blindly re-running it.
 			res, err = a.Continue(ctx, thread)
 			if err != nil {

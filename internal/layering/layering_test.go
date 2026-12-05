@@ -1,5 +1,5 @@
 // Package layering pins the framework's dependency direction: core library
-// packages stay strictly layered (schema → model → kernel → agentkit → deep)
+// packages stay strictly layered (schema → model/tool → log → durable → agent → deep)
 // and never import runnable examples (cookbook) or optional heavy runtimes.
 package layering
 
@@ -65,68 +65,48 @@ func TestCoreLayerBoundaries(t *testing.T) {
 	}{
 		{
 			from:   []string{"schema"},
-			forbid: []string{"model", "tool", "kernel", "agent", "agentkit", "deep", "graph", "store", "flow"},
+			forbid: []string{"model", "tool", "log", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "schema is the dependency-free foundation",
 		},
 		{
 			from:   []string{"model"},
-			forbid: []string{"tool", "kernel", "agent", "agentkit", "deep", "graph", "flow"},
+			forbid: []string{"tool", "log", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "model must stay below tool and execution layers",
 		},
 		{
 			from:   []string{"log"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "durable", "agent", "flow"},
+			forbid: []string{"tool", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "log is the foundation event log (schema + model only) the execution layers build on",
 		},
 		{
 			from:   []string{"durable"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "agent", "flow"},
+			forbid: []string{"tool", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "durable is the replay execution layer directly above log",
 		},
 		{
 			from:   []string{"flow"},
-			forbid: []string{"schema", "model", "tool", "kernel", "agentkit", "deep", "graph", "store", "agent", "ext", "integrations"},
-			why:    "flow compiles typed state graphs directly onto durable/log and stays independent of kernel and agent layers",
+			forbid: []string{"schema", "model", "tool", "agent", "deep", "store", "kv", "ext", "integrations"},
+			why:    "flow compiles typed state graphs directly onto durable/log and stays independent of agent layers",
 		},
 		{
 			from:   []string{"session"},
-			forbid: []string{"tool", "kernel", "agentkit", "deep", "graph", "store", "flow"},
+			forbid: []string{"tool", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "session is only the compatibility facade of log",
 		},
 		{
 			from:   []string{"agent"},
-			forbid: []string{"kernel", "agentkit", "deep", "graph", "store", "ext", "integrations", "flow"},
+			forbid: []string{"deep", "store", "ext", "integrations", "flow"},
 			why:    "agent is the durable conversational loop below deep and composition layers",
 		},
 		{
 			from:   []string{"kv"},
-			forbid: []string{"kernel", "agentkit", "agent", "deep", "graph", "flow", "durable", "log", "ext", "integrations"},
+			forbid: []string{"agent", "deep", "flow", "durable", "log", "ext", "integrations"},
 			why:    "kv is the independent long-term store layer and must not depend on execution or thread-log layers",
 		},
 		{
-			from:   []string{"kernel"},
-			forbid: []string{"agentkit", "deep", "graph", "flow"},
-			why:    "kernel is layer 1 and must not depend on higher layers",
-		},
-		{
-			from:   []string{"agentkit"},
-			forbid: []string{"deep", "graph"},
-			why:    "agentkit is layer 2 and must not depend on layer 3 or graph",
-		},
-		{
 			from:   []string{"ext"},
-			forbid: []string{"deep", "graph"},
-			why:    "ext assembles agentkit capabilities; deep consumes it (deep.WithExtensions)",
-		},
-		{
-			from:   []string{"deep"},
-			forbid: []string{"graph"},
-			why:    "deep is layer 3 and must not depend on graph",
-		},
-		{
-			from:   []string{"graph"},
-			forbid: []string{"deep"},
-			why:    "graph must not depend on deep",
+			forbid: []string{"deep", "flow", "store", "integrations"},
+			why:    "ext assembles agent capabilities; deep consumes it (deep.WithExtensions)",
 		},
 	}
 	pkgs := moduleImports(t)
@@ -149,7 +129,7 @@ func TestCoreLayerBoundaries(t *testing.T) {
 // through deep/interpreter or the engine's js_eval, never by the layers.
 func TestHeavyRuntimesAreOptIn(t *testing.T) {
 	heavy := []string{"github.com/tetratelabs/wazero", "github.com/fastschema/qjs"}
-	for _, pkg := range []string{"kernel", "agentkit", "agentkit/prebuilt", "deep", "tool", "model"} {
+	for _, pkg := range []string{"deep", "tool", "model"} {
 		out, err := exec.Command("go", "list", "-deps", mod+pkg).Output()
 		if err != nil {
 			t.Skip("go list unavailable:", err)

@@ -19,6 +19,9 @@ import (
 // (relative to the framework root).
 var pkgDirs = map[string]string{
 	"agent":       "agent",
+	"durable":     "durable",
+	"flow":        "flow",
+	"mwtest":      "agent/mwtest",
 	"mcpserver":   "mcp/mcpserver",
 	"kv":          "kv",
 	"deep":        "deep",

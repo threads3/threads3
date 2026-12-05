@@ -10,10 +10,10 @@ import (
 	"github.com/threads3/threads3/store"
 )
 
-// kernelTx implements store.KernelTx (tables: store/sqlkv.DDL).
-type kernelTx struct{ *sqlTx }
+// kvTx implements store.KVTx (tables: store/sqlkv.DDL).
+type kvTx struct{ *sqlTx }
 
-func (t kernelTx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
+func (t kvTx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
 	if now.IsZero() {
 		tag, err := t.q.Exec(ctx,
 			`INSERT INTO kernel_leases (scope, thread_id, owner, expires_ms)
@@ -37,19 +37,19 @@ func (t kernelTx) Lease(ctx context.Context, scope, threadID, owner string, now 
 	return tag.RowsAffected() > 0, nil
 }
 
-func (t kernelTx) HoldsLease(ctx context.Context, scope, threadID, owner string) (bool, error) {
+func (t kvTx) HoldsLease(ctx context.Context, scope, threadID, owner string) (bool, error) {
 	var n int
 	err := t.q.QueryRow(ctx,
 		`SELECT COUNT(*) FROM kernel_leases WHERE scope=$1 AND thread_id=$2 AND owner=$3`, scope, threadID, owner).Scan(&n)
 	return n > 0, err
 }
 
-func (t kernelTx) ReleaseLease(ctx context.Context, scope, threadID, owner string) error {
+func (t kvTx) ReleaseLease(ctx context.Context, scope, threadID, owner string) error {
 	_, err := t.q.Exec(ctx, `DELETE FROM kernel_leases WHERE scope=$1 AND thread_id=$2 AND owner=$3`, scope, threadID, owner)
 	return err
 }
 
-func (t kernelTx) KVPut(ctx context.Context, r *store.KVRecord) error {
+func (t kvTx) KVPut(ctx context.Context, r *store.KVRecord) error {
 	if t.vec {
 		var emb any // the JSON vector doubles as pgvector text; anything else = no embedding
 		if v := strings.TrimSpace(string(r.Vector)); strings.HasPrefix(v, "[") && v != "[]" {
@@ -72,7 +72,7 @@ func (t kernelTx) KVPut(ctx context.Context, r *store.KVRecord) error {
 
 const kvCols = sqlkv.KVCols
 
-func (t kernelTx) KVGet(ctx context.Context, scope, namespace, key string) (store.KVRecord, error) {
+func (t kvTx) KVGet(ctx context.Context, scope, namespace, key string) (store.KVRecord, error) {
 	r := store.KVRecord{Scope: scope}
 	err := sqlkv.ScanKV(t.q.QueryRow(ctx, `SELECT `+kvCols+` FROM kernel_store WHERE scope=$1 AND namespace=$2 AND item_key=$3`,
 		scope, namespace, key).Scan, &r)
@@ -82,18 +82,18 @@ func (t kernelTx) KVGet(ctx context.Context, scope, namespace, key string) (stor
 	return r, nil
 }
 
-func (t kernelTx) KVDelete(ctx context.Context, scope, namespace, key string) error {
+func (t kvTx) KVDelete(ctx context.Context, scope, namespace, key string) error {
 	_, err := t.q.Exec(ctx, `DELETE FROM kernel_store WHERE scope=$1 AND namespace=$2 AND item_key=$3`, scope, namespace, key)
 	return err
 }
 
-func (t kernelTx) KVTouch(ctx context.Context, scope, namespace, key string, expires time.Time) error {
+func (t kvTx) KVTouch(ctx context.Context, scope, namespace, key string, expires time.Time) error {
 	_, err := t.q.Exec(ctx, `UPDATE kernel_store SET expires_ms=$1 WHERE scope=$2 AND namespace=$3 AND item_key=$4`,
 		sqlkv.ExpiresMs(expires), scope, namespace, key)
 	return err
 }
 
-func (t kernelTx) KVSweep(ctx context.Context, scope string, now time.Time) (int64, error) {
+func (t kvTx) KVSweep(ctx context.Context, scope string, now time.Time) (int64, error) {
 	tag, err := t.q.Exec(ctx, `DELETE FROM kernel_store WHERE scope=$1 AND expires_ms>0 AND expires_ms<=$2`, scope, now.UnixMilli())
 	if err != nil {
 		return 0, err
@@ -101,7 +101,7 @@ func (t kernelTx) KVSweep(ctx context.Context, scope string, now time.Time) (int
 	return tag.RowsAffected(), nil
 }
 
-func (t kernelTx) KVList(ctx context.Context, scope, prefix string, lq store.KVListQuery) ([]store.KVRecord, error) {
+func (t kvTx) KVList(ctx context.Context, scope, prefix string, lq store.KVListQuery) ([]store.KVRecord, error) {
 	q, args := sqlkv.KVListSQL(scope, prefix, lq, func(n int) string { return "$" + strconv.Itoa(n) }, sqlkv.Postgres, t.vec)
 	rows, err := t.q.Query(ctx, q, args...)
 	if err != nil {

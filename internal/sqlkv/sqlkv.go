@@ -1,5 +1,5 @@
 // Package sqlkv implements the lease and long-term KV portion of
-// store.KernelTx over database/sql for the stores using "?" placeholders
+// store.KVTx over database/sql for the stores using "?" placeholders
 // (SQLite, MySQL). Table names keep their historical kernel_* spelling for
 // deployed databases.
 package sqlkv
@@ -60,14 +60,14 @@ func KVTTLDDL() []string {
 	}
 }
 
-// Tx is store.KernelTx over a Querier; MySQL selects that dialect's
+// Tx is store.KVTx over a Querier; MySQL selects that dialect's
 // insert-or-ignore and upsert forms (else SQLite's).
 type Tx struct {
 	Q     Querier
 	MySQL bool
 }
 
-var _ store.KernelTx = Tx{}
+var _ store.KVTx = Tx{}
 
 func (t Tx) Lease(ctx context.Context, scope, threadID, owner string, now time.Time, ttl time.Duration) (bool, error) {
 	if now.IsZero() && t.MySQL {

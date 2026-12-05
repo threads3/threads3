@@ -41,17 +41,17 @@ func Run(t *testing.T, f Factory) {
 	t.Run("Memories", func(t *testing.T) { testMemories(t, f(t)) })
 	t.Run("Reconciliations", func(t *testing.T) { testReconciliations(t, f(t)) })
 	t.Run("Graph", func(t *testing.T) { testGraph(t, f(t)) })
-	t.Run("KernelStore", func(t *testing.T) {
+	t.Run("KVStore", func(t *testing.T) {
 		kvtest.Run(t, func(t *testing.T, index *kv.Index, opts ...kv.Option) kv.Store {
 			return storekv.New(f(t), "s1", index, opts...)
 		})
 	})
-	t.Run("KernelStoreScopes", func(t *testing.T) { testKernelStoreScopes(t, f(t)) })
+	t.Run("KVStoreScopes", func(t *testing.T) { testKVStoreScopes(t, f(t)) })
 }
 
-// testKernelStoreScopes: scopes never see each other's items, and prefix
+// testKVStoreScopes: scopes never see each other's items, and prefix
 // matching is by whole labels even when labels look like SQL patterns.
-func testKernelStoreScopes(t *testing.T, s store.Store) {
+func testKVStoreScopes(t *testing.T, s store.Store) {
 	ctx := context.Background()
 	a, b := storekv.New(s, "a", nil), storekv.New(s, "b", nil)
 	for _, ns := range [][]string{{"u_1", "x%"}, {"u_1"}, {"u_12"}, {"uX1"}} {
