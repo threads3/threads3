@@ -32,6 +32,7 @@ var public = []string{
 	"backend", "backend/backendtest",
 	"log", "log/logtest", "durable", "durable/durabletest", "flow", "session", "session/sessiontest",
 	"integrations/model/provider", "integrations/model/fake", "integrations/otel",
+	"x/serve",
 }
 
 func TestAPI(t *testing.T) {

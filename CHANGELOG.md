@@ -4,6 +4,11 @@ All notable changes to the framework will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once `v1.0.0` is released. While pre-1.0, breaking changes are called out under `Changed` / `Removed` and tracked in [docs/migration.md](docs/migration.md).
 
+## [Unreleased]
+
+### Added
+- **Server kernel prototype (`x/serve`):** agent `Registry`, queue-backed Runner with in-memory FIFO queue, cancellation tracking, and REST/SSE endpoints for agent discovery, threads, runs, resume, reconcile, steering, forks and log entries.
+
 ## [0.5.0] - 2026-12-04
 
 ### Added
