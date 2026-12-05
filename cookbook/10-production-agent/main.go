@@ -19,12 +19,10 @@ import (
 	"os"
 	"sync/atomic"
 
-	"github.com/threads3/threads3/agentkit"
-	"github.com/threads3/threads3/agentkit/prebuilt"
 	"github.com/threads3/threads3/cookbook/internal/demo"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/tool"
 )
@@ -71,15 +69,11 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		deep.WithName("release-manager"),
 		deep.WithSystemPrompt("You are a release manager. Deploy the requested version, then notify #releases."),
 		deep.WithSessionStore(sessions),
-		deep.WithMultitask(kernel.MultitaskEnqueue),
+		deep.WithMultitask(durable.MultitaskEnqueue),
 		deep.WithoutGeneralPurpose(),
 		deep.WithTools(deploy, notify),
 		deep.WithInterruptOn("deploy"),
-		deep.WithMiddleware(
-			agentkit.ModelFallback(backup),
-			prebuilt.CostBudget(prebuilt.CostBudgetConfig{MaxCostUSD: 1.0, FallbackModel: backup}),
-			prebuilt.ModelRefusal(false),
-		),
+		deep.WithMiddleware(deep.ModelFallback(backup)),
 	)
 	if err != nil {
 		return err
@@ -88,17 +82,17 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 
 	// 1. Inspect the active middleware stack at startup.
 	chain := a.Chain()
-	fmt.Fprintf(out, "chain: %d middleware (warnings=%d)\n", len(chain.Entries), len(chain.Warnings))
+	fmt.Fprintf(out, "chain: %d middleware\n", len(chain.Entries))
 
 	// 2. Start the release; deploy pauses for human approval.
-	const thread = "release-v1.4.0"
+	const thread = "release-v1-4-0"
 	res, err := a.Chat(runCtx, thread, "Deploy v1.4.0 and notify #releases")
 	if err != nil {
 		return err
 	}
 	if res.Interrupted() {
-		for _, req := range res.Approvals() {
-			fmt.Fprintf(out, "approval required: tool=%s kind=%s\n", req.Tool, req.Kind)
+		for _, req := range deep.Requests(res) {
+			fmt.Fprintf(out, "approval required: tool=%s\n", req.Tool)
 		}
 		// Approve deploy; in offline mode notify_release then crashes mid-flight.
 		res, err = a.Approve(runCtx, thread, res)
@@ -106,17 +100,15 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 			fmt.Fprintf(out, "simulated mid-flight crash: %v\n", err)
 			// 3. Recover on a fresh context: kernel detects the open effect mark
 			// and pauses with KindOutcomeUnknown instead of blindly re-running it.
-			res, err = a.Invoke(ctx, thread, deep.Continue())
+			res, err = a.Continue(ctx, thread)
 			if err != nil {
-				return err
+				return fmt.Errorf("continue after crash: %w", err)
 			}
-			if res.Interrupted() {
-				res, err = a.Decide(ctx, thread, res, func(req agentkit.ApprovalRequest) agentkit.Decision {
-					fmt.Fprintf(out, "reconciling: tool=%s kind=%s\n", req.Tool, req.Kind)
-					return agentkit.Decision{Type: agentkit.Applied, Message: "verified posted in #releases"}
-				})
+			if res.Status == deep.StatusOutcomeUnknown && len(res.Pending) != 0 {
+				fmt.Fprintf(out, "reconciling outcome-unknown effect\n")
+				res, err = a.Reconcile(ctx, thread, res.Pending[0].Key, durable.Verdict{Applied: true, Result: tool.TextResult("verified posted in #releases", false), Note: "verified posted in #releases"})
 				if err != nil {
-					return err
+					return fmt.Errorf("reconcile: %w", err)
 				}
 			}
 		} else if err != nil {

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/interpreter"
 	"github.com/threads3/threads3/integrations/model/fake"
@@ -30,11 +29,11 @@ func call(id, name, input string) fake.Step {
 		Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
 }
 
-func toolText(r *agentkit.Result, callID string) string {
+func toolText(r *deep.Result, callID string) string {
 	for _, m := range r.Messages {
 		for _, b := range m.Content {
 			if b.Type == schema.BlockToolResult && b.ToolCallID == callID {
-				return agentkit.TextOf(schema.Message{Content: b.Content})
+				return schema.Text(b.Content)
 			}
 		}
 	}
@@ -67,15 +66,15 @@ func TestInterpreterBridgesToolsAndKeepsState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// e3's send_mail is under approval: the evaluation pauses
-	if len(res.Interrupts) != 1 || sent.Load() != 0 || lookups.Load() != 3 {
-		t.Fatalf("approval pause: interrupts=%d sent=%d lookups=%d", len(res.Interrupts), sent.Load(), lookups.Load())
+	if len(res.Pending) != 1 || sent.Load() != 0 || lookups.Load() != 3 {
+		t.Fatalf("approval pause: interrupts=%d sent=%d lookups=%d", len(res.Pending), sent.Load(), lookups.Load())
 	}
-	if res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res)); err != nil {
+	if res, err = a.Resume(ctx, "t", deep.ApproveAll(res)); err != nil {
 		t.Fatal(err)
 	}
 	if got := toolText(res, "e1"); !strings.Contains(got, "fetched") || !strings.Contains(got, "result:\n21") {
@@ -100,7 +99,7 @@ func TestInterpreterDynamicSubAgents(t *testing.T) {
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSubAgents(deep.SubAgent{Name: "analyst", Description: "analyses", Model: child}),
 		deep.WithInterpreter(interpreter.New(interpreter.Config{})))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil || !strings.Contains(toolText(res, "e"), `["report A","report B"]`) {
 		t.Fatalf("%v %q", err, toolText(res, "e"))
 	}
@@ -109,7 +108,7 @@ func TestInterpreterDynamicSubAgents(t *testing.T) {
 func TestInterpreterLimits(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{call("e", "eval", `{"code":"while(true){}"}`), text("done")}})
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithInterpreter(interpreter.New(interpreter.Config{Timeout: 300_000_000})))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil || !strings.Contains(toolText(res, "e"), "stopped") {
 		t.Fatalf("%v %q", err, toolText(res, "e"))
 	}
@@ -141,19 +140,20 @@ func TestInterpreterNestedApprovalsReachTheirCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
-	if err != nil || len(res.Interrupts) != 1 {
-		t.Fatalf("first pause: %v %d", err, len(res.Interrupts))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || len(res.Pending) != 1 {
+		t.Fatalf("first pause: %v %d", err, len(res.Pending))
 	}
-	if res, err = a.Invoke(ctx, "t", agentkit.ApproveAll(res)); err != nil || len(res.Interrupts) != 1 {
-		t.Fatalf("second pause: %v %d sent=%v", err, len(res.Interrupts), sent)
+	if res, err = a.Resume(ctx, "t", deep.ApproveAll(res)); err != nil || len(res.Pending) != 1 {
+		t.Fatalf("second pause: %v %d sent=%v", err, len(res.Pending), sent)
 	}
-	res, err = a.Invoke(ctx, "t", agentkit.Decide(res, func(agentkit.ApprovalRequest) agentkit.Decision {
-		return agentkit.Decision{Type: agentkit.Reject, Message: "no"}
+	res, err = a.Resume(ctx, "t", deep.Decide(res, func(deep.ApprovalRequest) deep.Decision {
+		return deep.Decision{Type: deep.Reject, Message: "no"}
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("final status=%s pending=%v e=%q", res.Status, res.Pending, toolText(res, "e"))
 	got := toolText(res, "e")
 	mu.Lock()
 	defer mu.Unlock()
@@ -191,7 +191,7 @@ func TestInterpreterParallelTasksWithSchema(t *testing.T) {
 	a, _ := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSubAgents(deep.SubAgent{Name: "analyst", Description: "analyses", Model: child}),
 		deep.WithInterpreter(interpreter.New(interpreter.Config{})))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil || !strings.HasSuffix(toolText(res, "e"), "3") {
 		t.Fatalf("%v %q", err, toolText(res, "e"))
 	}

@@ -52,13 +52,12 @@ func ParseLayer(string, []byte) (Layer, error)
 func ReadLayer(string) (Layer, error)
 func SessionEvent[T any](*Registry, string, int, func(T) error, string) (log.Type[T], error)
 func Subscribe[T any](*Registry, Event[T], Handler[T]) error
-method (*Host) AgentOptions() []agentkit.Option
 method (*Host) Close() error
 method (*Host) Commands() []Command
 method (*Host) Events() []EventSpec
 method (*Host) Load(...Extension) error
 method (*Host) Loaded() []string
-method (*Host) Middleware() []agentkit.Middleware
+method (*Host) Middleware() []agent.Middleware
 method (*Host) Model(string) (model.Model, error)
 method (*Host) Providers() []string
 method (*Host) RunCommand(context.Context, string, string) (string, error)
@@ -67,7 +66,7 @@ method (*Host) Unload(string) error
 method (*Host) Version() uint64
 method (*Registry) Command(Command) error
 method (*Registry) Host() *Host
-method (*Registry) Middleware(...agentkit.Middleware) error
+method (*Registry) Middleware(...agent.Middleware) error
 method (*Registry) Model(string, ModelFactory) error
 method (*Registry) Name() string
 method (*Registry) OnDispose(func())

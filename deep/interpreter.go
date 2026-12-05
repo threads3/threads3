@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"context"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -18,7 +18,7 @@ const NameInterpreter = "interpreter"
 type Interpreter interface {
 	// Middleware builds the interpreter for one agent (main or sub-agent
 	// stack), once per build.
-	Middleware(env InterpreterEnv) agentkit.Middleware
+	Middleware(env InterpreterEnv) agent.Middleware
 }
 
 // InterpreterEnv is what an interpreter may reach in the agent it is built
@@ -46,11 +46,11 @@ func WithInterpreter(in Interpreter) Option {
 }
 
 // interpreterMW builds the configured interpreter (nil when none).
-func (c *config) interpreterMW(subs *subAgents) agentkit.Middleware {
+func (c *config) interpreterMW(subs *subAgents) agent.Middleware {
 	if c.interp == nil {
 		return nil
 	}
-	env := InterpreterEnv{Tools: append(append([]tool.Tool(nil), c.tools...), c.filesystem().(agentkit.ToolProvider).Tools()...),
+	env := InterpreterEnv{Tools: append(append([]tool.Tool(nil), c.tools...), c.filesystem().(agent.ToolProvider).Tools()...),
 		NeedsApproval: c.needsApproval}
 	if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
 		env.Task = func(ctx context.Context, call tool.Call, req TaskRequest) (tool.Result, error) {

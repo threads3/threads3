@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/threads3/threads3/agentkit"
-	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/ext"
 )
 
@@ -15,8 +14,8 @@ import (
 // would be silently replaced — or replace deep's own approval gate — so
 // WithExtensions refuses it.
 func tailNames() []string {
-	return []string{NameSkills, memoryTools(nil).Name(), prebuilt.PromptCaching("5m").Name(), NameMemory,
-		agentkit.HumanInTheLoop(nil).Name(), prebuilt.UnsupportedContent().Name(), prebuilt.ModelRefusal(true).Name()}
+	return []string{NameSkills, memoryTools(nil).Name(), "prompt_caching", NameMemory,
+		"human_in_the_loop", "unsupported_content", "model_refusal"}
 }
 
 // WithExtensions installs the tools and middleware of an extension Host
@@ -42,8 +41,12 @@ func WithExtensions(h *ext.Host) Option {
 			}
 		}
 		c.tools = append(c.tools, h.Tools()...)
-		c.middleware = append(c.middleware, mws...)
-		c.subMW = append(c.subMW, mws...)
+		amws := make([]agent.Middleware, 0, len(mws))
+		for _, mw := range mws {
+			amws = append(amws, mw)
+		}
+		c.middleware = append(c.middleware, amws...)
+		c.subMW = append(c.subMW, amws...)
 		return nil
 	}
 }

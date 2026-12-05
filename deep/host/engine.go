@@ -96,14 +96,14 @@ type hostEntry struct {
 
 // Middleware is def's assembled stack (its tools offered by a
 // deep_tools middleware).
-func (h *Harnesses) Middleware(def agent.Definition) []agentkit.Middleware {
+func (h *Harnesses) Middleware(def agent.Definition) []agent.Middleware {
 	hs, err := h.Get(def)
 	if err != nil {
-		return []agentkit.Middleware{failedHarness{err}}
+		return []agent.Middleware{failedHarness{err}}
 	}
 	mws := hs.Middleware
 	if len(hs.Tools) > 0 {
-		mws = append([]agentkit.Middleware{toolsMW(hs.Tools)}, mws...)
+		mws = append([]agent.Middleware{toolsMW(hs.Tools)}, mws...)
 	}
 	return mws
 }

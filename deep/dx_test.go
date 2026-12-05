@@ -27,7 +27,6 @@ func TestDeepSinglePackageDX(t *testing.T) {
 	a, err := deep.New(m,
 		deep.WithTools(deploy),
 		deep.WithInterruptOn("deploy"),
-		deep.WithModelLog(deep.NewModelLog(10)),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +48,7 @@ func TestDeepSinglePackageDX(t *testing.T) {
 
 	var toolDone *deep.ToolEvent
 	var text strings.Builder
-	for ev, err := range a.Stream(ctx, "rel-1", deep.ApproveAll(res)) {
+	for ev, err := range a.ResumeStream(ctx, "rel-1", deep.ApproveAll(res)) {
 		if err != nil {
 			t.Fatal(err)
 		}

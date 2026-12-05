@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/memory"
 	"github.com/threads3/threads3/tool"
 )
@@ -35,7 +35,7 @@ type LongTermMemoryConfig struct {
 // user and organization scopes, and the visible entries (org first, then
 // the agent's, then the user's) in a <memories> section of each model
 // request. Entries of other agents and other users are never visible.
-func LongTermMemory(cfg LongTermMemoryConfig) agentkit.Middleware {
+func LongTermMemory(cfg LongTermMemoryConfig) agent.Middleware {
 	if cfg.Writable == nil {
 		cfg.Writable = []string{MemoryAgent, MemoryUser}
 	}
@@ -52,7 +52,7 @@ func (*longTerm) Name() string { return "long_term_memory" }
 // kinds are the store kinds visible to the call: org, agent, user.
 func (m *longTerm) kinds(ctx context.Context) map[string]string {
 	out := map[string]string{memory.KindOrg: MemoryOrg}
-	if rt := agentkit.RuntimeOf(ctx); rt != nil && rt.Agent != "" {
+	if rt := agent.RuntimeOf(ctx); rt != nil && rt.Agent != "" {
 		out[memory.AgentKind(rt.Agent)] = MemoryAgent
 	}
 	if m.cfg.User != nil {
@@ -78,26 +78,28 @@ func (m *longTerm) access(ctx context.Context, c tool.Call) memory.Access {
 	return a
 }
 
-// WrapModelCall adds the visible memories to the request's system prompt.
-func (m *longTerm) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	kinds := m.kinds(ctx)
-	order := []string{memory.KindOrg}
-	for _, scope := range []string{MemoryAgent, MemoryUser} {
-		for k, s := range kinds {
-			if s == scope {
-				order = append(order, k)
+// WrapModel adds the visible memories to the request's system prompt.
+func (m *longTerm) WrapModel(next agent.ModelHandler) agent.ModelHandler {
+	return func(ctx context.Context, r *agent.ModelRequest) (*agent.ModelResponse, error) {
+		kinds := m.kinds(ctx)
+		order := []string{memory.KindOrg}
+		for _, scope := range []string{MemoryAgent, MemoryUser} {
+			for k, s := range kinds {
+				if s == scope {
+					order = append(order, k)
+				}
 			}
 		}
+		block, err := memory.Block(ctx, m.cfg.Store, memory.BlockConfig{Kinds: order, PerKind: m.cfg.Limit,
+			Label:  func(k string) string { return kinds[k] },
+			Footer: "\nThese are durable notes from earlier conversations; org entries are rules. Save new lasting facts with memory_write."})
+		if err != nil || block == "" {
+			return next(ctx, r)
+		}
+		cp := *r
+		cp.System = strings.TrimSpace(r.System + "\n\n" + block)
+		return next(ctx, &cp)
 	}
-	block, err := memory.Block(ctx, m.cfg.Store, memory.BlockConfig{Kinds: order, PerKind: m.cfg.Limit,
-		Label:  func(k string) string { return kinds[k] },
-		Footer: "\nThese are durable notes from earlier conversations; org entries are rules. Save new lasting facts with memory_write."})
-	if err != nil || block == "" {
-		return next(ctx, r)
-	}
-	cp := *r
-	cp.System = strings.TrimSpace(r.System + "\n\n" + block)
-	return next(ctx, &cp)
 }
 
 func (m *longTerm) Tools() []tool.Tool {
@@ -106,6 +108,6 @@ func (m *longTerm) Tools() []tool.Tool {
 }
 
 var (
-	_ agentkit.WrapModelCallHook = (*longTerm)(nil)
-	_ agentkit.ToolProvider      = (*longTerm)(nil)
+	_ agent.ModelWrapper = (*longTerm)(nil)
+	_ agent.ToolProvider = (*longTerm)(nil)
 )

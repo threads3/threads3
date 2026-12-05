@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/backend"
 )
 
@@ -65,7 +65,7 @@ type Sandboxes struct {
 
 // key is the sandbox key of the agent call ctx belongs to.
 func (s *Sandboxes) key(ctx context.Context) string {
-	rt := agentkit.RuntimeOf(ctx)
+	rt := agent.RuntimeOf(ctx)
 	if rt == nil {
 		return "default"
 	}

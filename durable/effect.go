@@ -74,7 +74,7 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 	if err := c.ex.appendRecord(context.WithoutCancel(c), start, true); err != nil {
 		return zero, err
 	}
-	v, runErr := fn(c)
+	v, runErr := fn(Ctx{ctx: c.ctx, ex: c.ex, scope: key})
 	if runErr != nil && cancelledByParent(c, runErr) {
 		return zero, systemf(runErr)
 	}

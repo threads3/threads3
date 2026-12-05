@@ -1,9 +1,9 @@
-const Approve
+const Approve DecisionType
+const CompactionPrompt
 const DialectCoding
 const DialectDeepAgents
-const Edit
+const Edit DecisionType
 const EventCustom
-const EventInterrupt
 const EventMessage
 const EventSubagentEnd
 const EventSubagentStart
@@ -14,6 +14,7 @@ const EventToolResult
 const EventToolStart
 const GeneralPrompt
 const GeneralPurpose
+const MaxMediaBytes
 const MemoryAgent
 const MemoryOrg
 const MemoryUser
@@ -27,10 +28,15 @@ const NameSummarization
 const NameTodoList
 const OpRead Operation
 const OpWrite Operation
-const Reject
-const Respond
+const Reject DecisionType
+const Respond DecisionType
 const ScopeAssistant
 const ScopeThread SandboxScope
+const StatusOutcomeUnknown
+const StatusPaused
+const StatusReady
+const SummaryDirective
+const SummaryMaxTokens
 const TaskCancelled
 const TaskError
 const TaskRunning
@@ -46,11 +52,18 @@ const ToolGrep
 const ToolLs
 const ToolReadFile
 const ToolWriteFile
-embed Agent *agentkit.Agent
+embed Agent *agent.Agent
 embed Sandbox Backend
 embed Sandbox Executor
-field ApprovalConfig.Configs map[string]agentkit.InterruptConfig
+field ApprovalConfig.Configs map[string]InterruptConfig
 field ApprovalConfig.InterruptOn []string
+field ApprovalRequest.Agent string
+field ApprovalRequest.Allowed []DecisionType
+field ApprovalRequest.Args json.RawMessage
+field ApprovalRequest.CallID string
+field ApprovalRequest.Description string
+field ApprovalRequest.Nested map[string]ApprovalRequest
+field ApprovalRequest.Tool string
 field AsyncTask.Agent string
 field AsyncTask.ID string
 field AsyncTask.Result string
@@ -58,7 +71,13 @@ field AsyncTask.Status string
 field BrowserConfig.AllowedDomains []string
 field BrowserConfig.Provider BrowserProvider
 field BrowserConfig.Scope SandboxScope
-field Config.AgentOptions []agentkit.Option
+field BudgetConfig.MaxDuration time.Duration
+field BudgetConfig.MaxInputTokens int
+field BudgetConfig.MaxOutputTokens int
+field BudgetConfig.MaxTurns int
+field ChainEntry.Name string
+field ChainInfo.Entries []ChainEntry
+field Config.AgentOptions []AgentOption
 field Config.Approval ApprovalConfig
 field Config.Context ContextConfig
 field Config.Debug io.Writer
@@ -67,7 +86,7 @@ field Config.Files FilesConfig
 field Config.Interpreter Interpreter
 field Config.MCP []mcp.ServerConfig
 field Config.Memory MemoryConfig
-field Config.Middleware []agentkit.Middleware
+field Config.Middleware []agent.Middleware
 field Config.Model model.Model
 field Config.Name string
 field Config.Persistence PersistenceConfig
@@ -80,11 +99,14 @@ field Config.WithoutMiddleware []string
 field ConsolidateConfig.Agent string
 field ConsolidateConfig.Context any
 field ConsolidateConfig.MaxChars int
-field ConsolidateConfig.Memory agentkit.Middleware
+field ConsolidateConfig.Memory agent.Middleware
 field ConsolidateConfig.Model model.Model
 field ContextConfig.NoSummarization bool
 field ContextConfig.PromptCaching string
 field ContextConfig.Summarization SummarizationConfig
+field Decision.Args json.RawMessage
+field Decision.Message string
+field Decision.Type DecisionType
 field FileData.Content string
 field FileData.Data []byte
 field FileData.Modified time.Time
@@ -97,13 +119,16 @@ field FilesystemConfig.Permissions []Permission
 field FilesystemConfig.Tools []string
 field GeneralPurposeProfile.Description string
 field GeneralPurposeProfile.SystemPrompt string
-field Harness.Middleware []agentkit.Middleware
+field Harness.Middleware []agent.Middleware
 field Harness.Name string
 field Harness.System string
 field Harness.Tools []tool.Tool
 field InterpreterEnv.NeedsApproval func(string) bool
 field InterpreterEnv.Task func(context.Context, tool.Call, TaskRequest) (tool.Result, error)
 field InterpreterEnv.Tools []tool.Tool
+field InterruptConfig.Allowed []DecisionType
+field InterruptConfig.Description string
+field InterruptConfig.When func(*agent.ToolCall) bool
 field LongTermMemoryConfig.Limit int
 field LongTermMemoryConfig.Store memory.Store
 field LongTermMemoryConfig.User func(context.Context) string
@@ -114,16 +139,17 @@ field Permission.Ask bool
 field Permission.Deny bool
 field Permission.Operations []Operation
 field Permission.Paths []string
-field PersistenceConfig.Durability kernel.Durability
-field PersistenceConfig.ModelLog agentkit.ModelLog
-field PersistenceConfig.Multitask kernel.MultitaskStrategy
-field PersistenceConfig.SessionLog *agentkit.SessionLog
+field PersistenceConfig.Durability durable.Durability
+field PersistenceConfig.Multitask durable.Multitask
+field PersistenceConfig.RequestLog bool
 field PersistenceConfig.Store log.Store
+field PolicyConfig.Env policy.Env
+field PolicyConfig.Policy policy.Config
 field Profile.BaseSystemPrompt string
 field Profile.ExcludedMiddleware []string
 field Profile.ExcludedTools []string
 field Profile.GeneralPurpose *GeneralPurposeProfile
-field Profile.Middleware []agentkit.Middleware
+field Profile.Middleware []agent.Middleware
 field Profile.NoGeneralPurpose bool
 field Profile.PromptSuffix string
 field Profile.Settings *ProfileSettings
@@ -144,12 +170,12 @@ field SkillsConfig.Backend Backend
 field SkillsConfig.Catalog func(context.Context) *skills.Catalog
 field SkillsConfig.Dirs []string
 field SkillsConfig.GateOffered bool
-field SkillsConfig.Resolve func(string, *agentkit.Runtime) []tool.Tool
+field SkillsConfig.Resolve func(string, *agent.Runtime) []tool.Tool
 field SkillsConfig.Tools []tool.Tool
-field SubAgent.Agent *agentkit.Agent
+field SubAgent.Agent *agent.Agent
 field SubAgent.Description string
-field SubAgent.InterruptOn map[string]agentkit.InterruptConfig
-field SubAgent.Middleware []agentkit.Middleware
+field SubAgent.InterruptOn map[string]InterruptConfig
+field SubAgent.Middleware []agent.Middleware
 field SubAgent.Model model.Model
 field SubAgent.Name string
 field SubAgent.Permissions []Permission
@@ -164,31 +190,56 @@ field SubAgentsConfig.Remote []RemoteSubAgent
 field SubAgentsConfig.Runner SubAgentRunner
 field SubAgentsConfig.Wake func(context.Context, string)
 field SubAgentsConfig.WakePoll time.Duration
+field SubagentEvent.Agent string
+field SubagentEvent.End bool
+field SubagentEvent.Task string
+field SubagentEvent.Text string
+field SummarizationConfig.Archive func(context.Context, string, []schema.Message) (string, []log.Entry, error)
+field SummarizationConfig.KeepFraction float64
+field SummarizationConfig.KeepMessages int
+field SummarizationConfig.Model model.Model
+field SummarizationConfig.Prompt string
+field SummarizationConfig.Trigger int
+field SummarizationConfig.TriggerFraction float64
 field TaskEvent.Agent string
-field TaskEvent.Event agentkit.Event
+field TaskEvent.Event agent.Event
 field TaskEvent.Task string
 field TaskRequest.Agent string
 field TaskRequest.Description string
 field TaskRequest.Prompt string
 field TaskRequest.ResponseSchema json.RawMessage
-field UIState.Approvals map[string]agentkit.ApprovalRequest
+field TruncateArgsConfig.MaxChars int
+field TruncateArgsConfig.Suffix string
+field TruncateArgsConfig.Tools []string
+field TruncateArgsConfig.TriggerFraction float64
+field UIState.Approvals map[string]ApprovalRequest
 field UIState.AsyncTasks map[string]string
 field UIState.Files []string
 field UIState.Messages int
 field UIState.Todos []coding.TodoItem
 func Allow([]Operation, ...string) Permission
+func ApproveAll(*agent.Result) map[string]any
 func AskFor([]Operation, ...string) Permission
-func Browser(BrowserConfig) agentkit.Middleware
-func ByTask(iter.Seq2[agentkit.Event, error]) iter.Seq2[TaskEvent, error]
+func AudioFile(string) Part
+func Browser(BrowserConfig) agent.Middleware
+func Budget(BudgetConfig) agent.Middleware
+func ByTask(iter.Seq2[agent.Event, error]) iter.Seq2[TaskEvent, error]
 func CodingFileTools(...coding.Mount) []tool.Tool
 func CodingTools(...coding.Mount) []tool.Tool
+func CompactTool() agent.Middleware
 func Consolidate(context.Context, *Agent, ConsolidateConfig, ...string) (string, error)
+func Decide(*agent.Result, func(ApprovalRequest) Decision) map[string]any
 func Deny([]Operation, ...string) Permission
 func Download(context.Context, Backend, string) (map[string][]byte, error)
-func Filesystem(FilesystemConfig) agentkit.Middleware
+func Filesystem(FilesystemConfig) agent.Middleware
+func HumanInTheLoop(map[string]InterruptConfig) agent.Middleware
+func ImageBytes(string, []byte) Part
+func ImageFile(string) Part
+func ImageURL(string) Part
 func LoadProfiles(io.Reader) error
-func LongTermMemory(LongTermMemoryConfig) agentkit.Middleware
-func Memory(Backend, ...string) agentkit.Middleware
+func LongTermMemory(LongTermMemoryConfig) agent.Middleware
+func Memory(Backend, ...string) agent.Middleware
+func ModelFallback(...model.Model) agent.Middleware
 func New(model.Model, ...Option) (*Agent, error)
 func NewConfig(Config) (*Agent, error)
 func NewHarness(model.Model, ...Option) (*Harness, error)
@@ -197,51 +248,63 @@ func Open(string, ...Option) (*Agent, error)
 func OpenConfig(string, Config) (*Agent, error)
 func OpenWith(string, ProviderOptions, ...Option) (*Agent, error)
 func OpenWithConfig(string, ProviderOptions, Config) (*Agent, error)
-func Output[T any](*Result) (T, error)
-func PerAgent(*agentkit.Runtime) []string
-func PerThread(*agentkit.Runtime) []string
-func PerUser(func(*agentkit.Runtime) string) func(*agentkit.Runtime) []string
+func Output[T any](*agent.Result) (T, error)
+func PDFBytes(string, []byte) Part
+func PDFFile(string) Part
+func PerAgent(context.Context, *agent.Runtime) []string
+func PerThread(context.Context, *agent.Runtime) []string
+func PerUser(func(context.Context) string) Namespace
+func Policy(PolicyConfig) agent.Middleware
 func ProfileFor(model.Model) Profile
-func PromptWithSkills(string, ...string) agentkit.Input
+func Prompt(string) Input
+func PromptWith(string, ...Part) (Input, error)
+func PromptWithSkills(string, ...string) agent.Input
 func RegisterProfile(string, Profile)
+func RejectAll(*agent.Result) map[string]any
+func Requests(*agent.Result) map[string]ApprovalRequest
 func SandboxBackend(SandboxConfig) *Sandboxes
 func ShellRules([]Permission) (backend.ShellRules, []string)
-func Skills(Backend, ...string) agentkit.Middleware
-func SkillsWith(SkillsConfig) agentkit.Middleware
+func Skills(Backend, ...string) agent.Middleware
+func SkillsWith(SkillsConfig) agent.Middleware
 func StateBackend() Backend
-func StoreBackend(kv.Store, func(*agentkit.Runtime) []string) Backend
+func StoreBackend(kv.Store, Namespace) Backend
+func SubagentLifecycle(context.Context, string, string, bool, string)
+func Summarization(SummarizationConfig, model.Model) agent.Middleware
+func TextPart(string) Part
 func ThreadUIState(context.Context, *Agent, string) (UIState, error)
-func TodoList() agentkit.Middleware
+func TodoList() agent.Middleware
+func TruncateArgs(TruncateArgsConfig) agent.Middleware
 func Upload(context.Context, Backend, map[string][]byte) error
+func UserMessages(...schema.Message) Input
 func UserText(string) schema.Message
-func WithAgentOptions(...agentkit.Option) Option
+func VideoFile(string) Part
+func WithAgentOptions(...AgentOption) Option
 func WithAsyncSubAgents(...AsyncSubAgent) Option
 func WithBackend(Backend) Option
 func WithBinaryOffload(string) Option
 func WithDebug(io.Writer) Option
-func WithDurability(kernel.Durability) Option
+func WithDurability(durable.Durability) Option
 func WithExtensions(*ext.Host) Option
 func WithFileToolDialect(string) Option
 func WithFileTools(...string) Option
 func WithFilesystem(FilesystemConfig) Option
 func WithInterpreter(Interpreter) Option
-func WithInterruptConfig(map[string]agentkit.InterruptConfig) Option
+func WithInterruptConfig(map[string]InterruptConfig) Option
 func WithInterruptOn(...string) Option
 func WithKVStore(kv.Store) Option
 func WithMCPServers(...mcp.ServerConfig) Option
 func WithMaxRunningTasks(int) Option
 func WithMemory(...string) Option
-func WithMiddleware(...agentkit.Middleware) Option
-func WithModelLog(agentkit.ModelLog) Option
-func WithMultitask(kernel.MultitaskStrategy) Option
+func WithMiddleware(...agent.Middleware) Option
+func WithMultitask(durable.Multitask) Option
 func WithName(string) Option
 func WithOutput[T any]() Option
 func WithPermissions(...Permission) Option
 func WithProfiles(*Profiles) Option
 func WithRemoteSubAgents(...RemoteSubAgent) Option
-func WithSessionLog(*agentkit.SessionLog) Option
+func WithRequestLog() Option
 func WithSessionStore(log.Store) Option
-func WithSkillToolResolver(func(string, *agentkit.Runtime) []tool.Tool) Option
+func WithSkillToolResolver(func(string, *agent.Runtime) []tool.Tool) Option
 func WithSkillTools(...tool.Tool) Option
 func WithSkills(...string) Option
 func WithSubAgentRunner(SubAgentRunner) Option
@@ -253,7 +316,15 @@ func WithWake(func(context.Context, string), time.Duration) Option
 func WithoutGeneralPurpose() Option
 func WithoutMiddleware(...string) Option
 func WithoutSummarization() Option
+method (*Agent) Approve(context.Context, string, *agent.Result) (*agent.Result, error)
+method (*Agent) Chain() ChainInfo
+method (*Agent) Chat(context.Context, string, string) (*agent.Result, error)
+method (*Agent) ChatWith(context.Context, string, string, ...Part) (*agent.Result, error)
 method (*Agent) Close() error
+method (*Agent) NewThread() *Thread
+method (*Agent) Reject(context.Context, string, *agent.Result, string) (*agent.Result, error)
+method (*Agent) StreamChat(context.Context, string, string) iter.Seq2[agent.Event, error]
+method (*Agent) Thread(string) *Thread
 method (*FileData) Bytes() []byte
 method (*Harness) Close() error
 method (*Profiles) For(model.Model) Profile
@@ -270,6 +341,13 @@ method (*Sandboxes) Read(context.Context, string) ([]byte, error)
 method (*Sandboxes) ReadLines(context.Context, string, int, int) (backend.Lines, error)
 method (*Sandboxes) Release(context.Context, string) error
 method (*Sandboxes) Write(context.Context, string, []byte) error
+method (*Thread) Approve(context.Context, *agent.Result) (*agent.Result, error)
+method (*Thread) Chat(context.Context, string) (*agent.Result, error)
+method (*Thread) ID() string
+method (*Thread) Invoke(context.Context, agent.Input) (*agent.Result, error)
+method (*Thread) Stream(context.Context, agent.Input) iter.Seq2[agent.Event, error]
+method (*Thread) StreamChat(context.Context, string) iter.Seq2[agent.Event, error]
+method (*Thread) StreamChatCollect(context.Context, string, func(agent.Event)) (*agent.Result, error)
 method BrowserProvider.Close(context.Context, string) error
 method BrowserProvider.Open(context.Context, string) (BrowserSession, error)
 method BrowserSession.Act(context.Context, string) (string, error)
@@ -277,7 +355,7 @@ method BrowserSession.Extract(context.Context, string) (string, error)
 method BrowserSession.Navigate(context.Context, string) (string, error)
 method BrowserSession.Observe(context.Context) (string, error)
 method BrowserSession.Screenshot(context.Context) ([]byte, error)
-method Interpreter.Middleware(InterpreterEnv) agentkit.Middleware
+method Interpreter.Middleware(InterpreterEnv) agent.Middleware
 method RemoteAgent.Cancel(context.Context, string) error
 method RemoteAgent.Start(context.Context, string, string) (string, error)
 method RemoteAgent.Status(context.Context, string) (string, string, error)
@@ -285,8 +363,9 @@ method RemoteAgent.Update(context.Context, string, string) (string, error)
 method SandboxProvider.Close(context.Context, string) error
 method SandboxProvider.Open(context.Context, string) (Sandbox, bool, error)
 type Agent struct
+type AgentOption func(*agent.Config)
 type ApprovalConfig struct
-type ApprovalRequest = agentkit.ApprovalRequest
+type ApprovalRequest struct
 type AsyncSubAgent = SubAgent
 type AsyncTask struct
 type Backend = backend.Backend
@@ -295,13 +374,16 @@ type BatchWriter = backend.BatchWriter
 type BrowserConfig struct
 type BrowserProvider interface
 type BrowserSession interface
+type BudgetConfig struct
+type ChainEntry struct
+type ChainInfo struct
 type Config struct
 type ConsolidateConfig struct
 type ContextConfig struct
-type Decision = agentkit.Decision
-type DecisionType = agentkit.DecisionType
-type Event = agentkit.Event
-type EventKind = agentkit.EventKind
+type Decision struct
+type DecisionType string
+type Event = agent.Event
+type EventKind = agent.EventKind
 type ExecResult = backend.ExecResult
 type Executor = backend.Executor
 type FileData struct
@@ -313,75 +395,57 @@ type GrepMatch = backend.GrepMatch
 type GrepQuery = backend.GrepQuery
 type Grepper = backend.Grepper
 type Harness struct
-type Input = agentkit.Input
+type Input = agent.Input
 type Interpreter interface
 type InterpreterEnv struct
-type InterruptConfig = agentkit.InterruptConfig
-type InvokeOption = agentkit.InvokeOption
+type InterruptConfig struct
 type LineReader = backend.LineReader
 type Lines = backend.Lines
 type LongTermMemoryConfig struct
 type MemoryConfig struct
+type Namespace func(context.Context, *agent.Runtime) []string
 type Operation string
 type Option func(*config) error
-type Part = agentkit.Part
+type Part struct
 type Permission struct
 type PersistenceConfig struct
+type PolicyConfig struct
 type Profile struct
 type ProfileSettings struct
 type Profiles struct
 type ProviderOptions = provider.Options
 type RemoteAgent interface
 type RemoteSubAgent struct
-type Result = agentkit.Result
+type Result = agent.Result
 type Sandbox interface
 type SandboxConfig struct
 type SandboxProvider interface
 type SandboxScope int
 type Sandboxes struct
 type SkillsConfig struct
+type Status = agent.Status
 type StreamExecutor = backend.StreamExecutor
 type SubAgent struct
 type SubAgentRunner func(context.Context, tool.Call, TaskRequest) (tool.Result, bool)
 type SubAgentsConfig struct
-type SummarizationConfig = prebuilt.SummarizationConfig
+type SubagentEvent struct
+type SummarizationConfig struct
 type TaskEvent struct
 type TaskRequest struct
-type Thread = agentkit.Thread
-type ToolCallDelta = agentkit.ToolCallDelta
-type ToolEvent = agentkit.ToolEvent
+type Thread struct
+type ToolEvent = agent.ToolEvent
+type TruncateArgsConfig struct
 type UIState struct
-var ApproveAll
-var AudioFile
 var CompositeBackend
-var Continue
-var Decide
-var ErrInterrupted
 var ErrNoOutput
 var ErrUnsupported
 var FileTools
-var Files
+var Files fileProjection
 var FilesystemBackend
 var IgnoredDirs
-var ImageBytes
-var ImageFile
-var ImageURL
 var LocalShellBackend
-var NewModelLog
-var PDFBytes
-var PDFFile
 var PinnedSkills
-var Prompt
-var PromptWith
 var Read
 var ReadWrite
-var RejectAll
-var Requests
-var Resume
-var ResumeEach
-var TextPart
 var Todos
-var UserMessages
-var VideoFile
-var WithContext
 var Write

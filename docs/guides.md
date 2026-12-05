@@ -174,28 +174,19 @@ for i, e := range info.Entries {
 
 Attach `agentkit.WithDebug(os.Stderr)` (or `deep.WithDebug(os.Stderr)`) to print compact per-call summaries (model latency, token usage, tool calls, and durations) without modifying your agent logic.
 
-### 3. Capture exact Model I/O and open the Debugger UI (`WithModelLog` + `InspectHandler`)
+### 3. Capture exact model I/O (`WithRequestLog`)
 
-`agentkit.NewModelLog` records the **final** request sent to the provider (after every `BeforeModel` and `WrapModelCall` middleware ran) along with raw provider HTTP attempts (with credentials stripped). Wire it into the embedded local debugger UI:
+`deep.WithRequestLog()` records successful innermost model requests and replies in the same append-only thread log as the conversation. This keeps audit data durable and aligned with the exact branch the model saw:
 
 ```go
-mlog := agentkit.NewModelLog(50) // keep last 50 model calls per thread in memory (debug only)
 a, err := deep.Open("anthropic:claude-sonnet-4-5",
-	deep.WithModelLog(mlog),
+	deep.WithRequestLog(),
 )
 if err != nil {
 	log.Fatal(err)
 }
 defer a.Close()
-
-// Serve the embedded UI locally (topology SVG, checkpoint timeline, state diffs,
-// Model I/O tab, live approval buttons, checkpoint replay & fork):
-go func() {
-	_ = a.ServeInspector(ctx, "127.0.0.1:7433", inspect.Options{ModelLog: mlog})
-}()
 ```
-
-You can also mount `a.InspectHandler(inspect.Options{ModelLog: mlog})` on an existing `net/http` mux (keep it local-only or behind admin authentication).
 
 ### 4. Verify custom middleware under replay (`mwtest.Check`)
 

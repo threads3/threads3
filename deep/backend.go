@@ -5,15 +5,13 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"maps"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/backend"
-	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kv"
 )
 
@@ -79,23 +77,6 @@ func newFileData(data []byte) *FileData {
 	return &FileData{Data: bytes.Clone(data), Modified: time.Now().UTC()}
 }
 
-// Files is StateBackend's channel: path → file; a nil entry in an update
-// deletes the path.
-var Files = kernel.NewReducedChannel("files", func(old, upd map[string]*FileData) map[string]*FileData {
-	out := maps.Clone(old)
-	if out == nil {
-		out = map[string]*FileData{}
-	}
-	for k, v := range upd {
-		if v == nil {
-			delete(out, k)
-		} else {
-			out[k] = v
-		}
-	}
-	return out
-})
-
 type stateBackend struct{}
 
 // StateBackend keeps files in the thread's state (default): checkpointed
@@ -103,8 +84,11 @@ type stateBackend struct{}
 func StateBackend() Backend { return stateBackend{} }
 
 func stateFiles(ctx context.Context) map[string]*FileData {
-	s, _ := agentkit.ToolState(ctx)
-	return Files.Get(s)
+	files, err := projectFiles(stateEntries(ctx))
+	if err != nil || files == nil {
+		return map[string]*FileData{}
+	}
+	return files
 }
 
 func (stateBackend) Read(ctx context.Context, p string) ([]byte, error) {
@@ -116,11 +100,11 @@ func (stateBackend) Read(ctx context.Context, p string) ([]byte, error) {
 }
 
 func (stateBackend) Write(ctx context.Context, p string, data []byte) error {
-	if _, ok := agentkit.ToolState(ctx); !ok {
-		return errors.New("deep: StateBackend needs an agent tool call")
+	e, err := fileUpdateEntry(map[string]*FileData{p: newFileData(data)})
+	if err != nil {
+		return err
 	}
-	agentkit.ToolWrites(ctx, Files.Set(map[string]*FileData{p: newFileData(data)}))
-	return nil
+	return writeStateEntries(ctx, e)
 }
 
 func (stateBackend) Delete(ctx context.Context, p string) error {
@@ -130,10 +114,14 @@ func (stateBackend) Delete(ctx context.Context, p string) error {
 			del[k] = nil
 		}
 	}
-	if len(del) > 0 {
-		agentkit.ToolWrites(ctx, Files.Set(del))
+	if len(del) == 0 {
+		return nil
 	}
-	return nil
+	e, err := fileUpdateEntry(del)
+	if err != nil {
+		return err
+	}
+	return writeStateEntries(ctx, e)
 }
 
 func (stateBackend) List(ctx context.Context, dir string, recursive bool) ([]FileInfo, error) {
@@ -154,26 +142,35 @@ func (stateBackend) List(ctx context.Context, dir string, recursive bool) ([]Fil
 
 type storeBackend struct {
 	st kv.Store
-	ns func(rt *agentkit.Runtime) []string
+	ns Namespace
 }
+
+// Namespace picks the long-term store namespace of a backend operation.
+type Namespace func(context.Context, *agent.Runtime) []string
 
 // StoreBackend keeps files in a long-term store (Deep Agents'
 // StoreBackend): they outlive the thread. namespace picks the space per
 // call — per user, per assistant or per thread (nil = one space,
 // ["files"]). Use it for /memories/ through CompositeBackend.
-func StoreBackend(st kv.Store, namespace func(rt *agentkit.Runtime) []string) Backend {
+func StoreBackend(st kv.Store, namespace Namespace) Backend {
 	if namespace == nil {
-		namespace = func(*agentkit.Runtime) []string { return []string{"files"} }
+		namespace = func(context.Context, *agent.Runtime) []string { return []string{"files"} }
 	}
 	return &storeBackend{st: st, ns: namespace}
 }
 
 // PerThread, PerAgent and PerUser are StoreBackend namespaces; PerUser
 // reads the user from the run-time context with id.
-func PerThread(rt *agentkit.Runtime) []string { return []string{"threads", label(rt.Thread), "files"} }
-func PerAgent(rt *agentkit.Runtime) []string  { return []string{"agents", label(rt.Agent), "files"} }
-func PerUser(id func(rt *agentkit.Runtime) string) func(*agentkit.Runtime) []string {
-	return func(rt *agentkit.Runtime) []string { return []string{"users", label(id(rt)), "files"} }
+func PerThread(_ context.Context, rt *agent.Runtime) []string {
+	return []string{"threads", label(rt.Thread), "files"}
+}
+func PerAgent(_ context.Context, rt *agent.Runtime) []string {
+	return []string{"agents", label(rt.Agent), "files"}
+}
+func PerUser(id func(context.Context) string) Namespace {
+	return func(ctx context.Context, _ *agent.Runtime) []string {
+		return []string{"users", label(id(ctx)), "files"}
+	}
 }
 
 func label(s string) string {
@@ -184,11 +181,11 @@ func label(s string) string {
 }
 
 func (b *storeBackend) space(ctx context.Context) []string {
-	rt := agentkit.RuntimeOf(ctx)
+	rt := agent.RuntimeOf(ctx)
 	if rt == nil {
-		rt = &agentkit.Runtime{}
+		rt = &agent.Runtime{}
 	}
-	return b.ns(rt)
+	return b.ns(ctx, rt)
 }
 
 // storedFile is a StoreBackend item: text in Content (indexed for

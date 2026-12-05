@@ -113,6 +113,7 @@ field Result.Status Status
 field Result.Thread string
 field Runtime.Agent string
 field Runtime.Entries []log.Entry
+field Runtime.Model string
 field Runtime.Store kv.Store
 field Runtime.Thread string
 field Runtime.View log.View
@@ -132,13 +133,19 @@ field ToolEvent.Input json.RawMessage
 field ToolEvent.IsError bool
 field ToolEvent.Name string
 field ToolEvent.Output string
+field ToolInvocation.ID string
+field ToolInvocation.Input json.RawMessage
+field ToolInvocation.Name string
 field ToolOutcome.Entries []log.Entry
 field ToolOutcome.Result tool.Result
 field TurnLimitPrompt.MaxTurns int
 func After(string, func(context.Context) error) Middleware
 func Before(string, func(context.Context) error) Middleware
+func CallTool(context.Context, ToolInvocation) (tool.Result, error)
+func ContextAs[T any](context.Context) (T, bool)
 func Emit(context.Context, any)
 func Forward(context.Context, Event)
+func ForwardTask(context.Context, string, string, Event)
 func JSONAnswer(string, json.RawMessage) (json.RawMessage, error)
 func MiddlewareFuncs(string, MiddlewareOptions) Middleware
 func NamedSubAgents(...string) []SubAgent
@@ -148,6 +155,7 @@ func Output[T any](*Result) (T, error)
 func Prompt(string) Input
 func RequireApproval(...string) Middleware
 func RuntimeOf(context.Context) *Runtime
+func WithContext(context.Context, any) context.Context
 func WriteEntries(context.Context, ...log.Entry) error
 method (*Agent) Continue(context.Context, string) (*Result, error)
 method (*Agent) Entries(context.Context, string) ([]log.Entry, error)
@@ -155,6 +163,7 @@ method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
 method (*Agent) Name() string
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
 method (*Agent) Resume(context.Context, string, map[string]any) (*Result, error)
+method (*Agent) ResumeStream(context.Context, string, map[string]any) iter.Seq2[Event, error]
 method (*Agent) Run(context.Context, string) (*Result, error)
 method (*Agent) Steer(context.Context, string, ...schema.Message) error
 method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
@@ -170,6 +179,7 @@ method (*State[T]) Set(durable.Ctx, T) error
 method (Definition) Digest() string
 method (Definition) Normalize() Definition
 method (Definition) SubAgentNames() []string
+method InputProcessor.ProcessInput(context.Context, Input) (Input, error)
 method Middleware.Name() string
 method ModelWrapper.WrapModel(ModelHandler) ModelHandler
 method PromptProvider.Prompt(PromptContext) string
@@ -184,6 +194,7 @@ type Definition struct
 type Event struct
 type EventKind string
 type Input struct
+type InputProcessor interface
 type Middleware interface
 type MiddlewareOptions struct
 type ModelExchange struct
@@ -202,6 +213,7 @@ type SubAgent struct
 type ToolCall struct
 type ToolEvent struct
 type ToolHandler func(durable.Ctx, *ToolCall) (ToolOutcome, error)
+type ToolInvocation struct
 type ToolOutcome struct
 type ToolProvider interface
 type ToolWrapper interface

@@ -5,14 +5,13 @@ package host
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
 	"slices"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/agentkit"
-	"github.com/threads3/threads3/agentkit/prebuilt"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/integrations/model/provider"
@@ -78,7 +77,7 @@ type Host struct {
 	// Wake starts a new turn on a task when a background task finished.
 	Wake func(ctx context.Context, def agent.Definition, taskID string)
 	// Compaction manages the main agent's context; nil = deep's.
-	Compaction agentkit.Middleware
+	Compaction agent.Middleware
 	// Gates: the host decides every tool call; false = the assembly enforces
 	// Definition.Policy and Definition.Budget as middleware.
 	Gates bool
@@ -110,10 +109,13 @@ func FromDefinition(def agent.Definition, h Host) (*deep.Agent, error) {
 	if def.Agent == "" {
 		opts = append(opts, deep.WithSystemPrompt(def.Instructions))
 	}
-	opts = append(opts, deep.WithAgentOptions(agentkit.WithModelSettings(agentkit.ModelSettings{MaxOutputTokens: def.MaxOutputTokens,
-		Temperature: def.Temperature, TopP: def.TopP, Stop: def.Stop, Thinking: def.Thinking})))
+	opts = append(opts, deep.WithAgentOptions(func(c *agent.Config) {
+		c.MaxOutputTokens, c.Temperature, c.TopP, c.Stop, c.Thinking = def.MaxOutputTokens, def.Temperature, def.TopP, append([]string(nil), def.Stop...), def.Thinking
+	}))
 	if def.Output != nil {
-		opts = append(opts, deep.WithAgentOptions(agentkit.WithResponseSchema(def.Output.Schema)))
+		opts = append(opts, deep.WithAgentOptions(func(c *agent.Config) {
+			c.Output = &agent.OutputSpec{Schema: append(json.RawMessage(nil), def.Output.Schema...)}
+		}))
 	}
 	if len(def.FallbackModels) > 0 {
 		var fb []model.Model
@@ -124,7 +126,7 @@ func FromDefinition(def agent.Definition, h Host) (*deep.Agent, error) {
 			}
 			fb = append(fb, m)
 		}
-		opts = append(opts, deep.WithMiddleware(agentkit.ModelFallback(fb...)))
+		opts = append(opts, deep.WithMiddleware(deep.ModelFallback(fb...)))
 	}
 	return deep.New(models[0], opts...)
 }
@@ -277,10 +279,10 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 		opts = append(opts, deep.WithWake(func(ctx context.Context, taskID string) { wake(ctx, def, taskID) }, 0))
 	}
 	if !h.Gates {
-		gate := prebuilt.Policy(prebuilt.PolicyConfig{Policy: def.Policy})
+		gate := deep.Policy(deep.PolicyConfig{Policy: def.Policy})
 		opts = append(opts, deep.WithMiddleware(gate), hostbridge.WithSubAgentMiddleware(gate).(deep.Option))
 		if b := def.Normalize().Budget; b != (agent.Budget{}) {
-			opts = append(opts, deep.WithMiddleware(prebuilt.Budget(prebuilt.BudgetConfig{MaxTurns: b.MaxTurns,
+			opts = append(opts, deep.WithMiddleware(deep.Budget(deep.BudgetConfig{MaxTurns: b.MaxTurns,
 				MaxInputTokens: int(b.MaxInputTokens), MaxOutputTokens: int(b.MaxOutputTokens), MaxDuration: b.MaxActiveTime})))
 		}
 	}
@@ -289,10 +291,10 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 
 func (h Host) skillOptions(def agent.Definition) deep.Option {
 	cat := func(context.Context) *skills.Catalog { return h.Skills(def) }
-	var resolve func(string, *agentkit.Runtime) []tool.Tool
+	var resolve func(string, *agent.Runtime) []tool.Tool
 	if h.SkillTools != nil {
 		plan := def.Policy.Mode == policy.ModePlan
-		resolve = func(pattern string, _ *agentkit.Runtime) []tool.Tool {
+		resolve = func(pattern string, _ *agent.Runtime) []tool.Tool {
 			var out []tool.Tool
 			for _, t := range h.SkillTools() {
 				s := t.Spec()

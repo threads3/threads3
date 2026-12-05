@@ -24,7 +24,8 @@ func Example() {
 
 	res, _ := a.Chat(context.Background(), "research-1", "Research Go generics and keep notes")
 	fmt.Println(res.Text())
-	fmt.Printf("%q\n", deep.Files.Get(res.State)["/notes.md"].Content)
+	entries, _ := a.Entries(context.Background(), res.Thread)
+	fmt.Printf("%q\n", deep.Files.Get(entries)["/notes.md"].Content)
 	// Output:
 	// Saved my findings to /notes.md.
 	// "# Findings\n"

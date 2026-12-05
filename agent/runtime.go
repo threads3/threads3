@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
@@ -229,7 +231,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		}
 	}
 	ctx = context.WithValue(ctx, threadContextKey{}, thread)
-	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Store: a.cfg.KV})
+	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Store: a.cfg.KV, Model: a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model})
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
@@ -303,7 +305,7 @@ func (a *Agent) View(ctx context.Context, thread string) (log.View, error) {
 }
 
 func (a *Agent) ensureThread(ctx context.Context, thread string) (string, error) {
-	h, err := a.store.Create(ctx, log.Header{ID: thread})
+	h, err := a.store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"thread": thread, "agent": a.cfg.Name}})
 	if errors.Is(err, log.ErrExists) {
 		return thread, nil
 	}
@@ -381,11 +383,30 @@ func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
 }
 
 func messageEntry(m schema.Message) (log.Entry, error) {
+	if m.ID == "" {
+		m.ID = id.New("msg")
+	}
+	if m.CreatedAt.IsZero() {
+		m.CreatedAt = time.Now().UTC()
+	}
 	return log.Message.New(m)
 }
 
 func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, extra []log.Entry) error {
-	_, err := durable.StepEntries(c, "input", func(context.Context) (int, []log.Entry, error) {
+	in := Input{Messages: append([]schema.Message(nil), msgs...), Entries: append([]log.Entry(nil), extra...)}
+	_, err := durable.StepEntries(c, "input", func(ctx context.Context) (int, []log.Entry, error) {
+		var err error
+		for _, mw := range a.mws {
+			p, ok := mw.(InputProcessor)
+			if !ok {
+				continue
+			}
+			in, err = p.ProcessInput(ctx, in)
+			if err != nil {
+				return 0, nil, err
+			}
+		}
+		msgs, extra = in.Messages, in.Entries
 		entries := make([]log.Entry, 0, len(msgs)+2)
 		if initial {
 			if sys, err := a.initialSystemEntry(); err != nil {
@@ -834,12 +855,42 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		IdempotencyKey: thread + "/" + call.ID,
 		Input:          append(json.RawMessage(nil), call.Input...),
 		Workdir:        a.cfg.Workdir,
+		Emit: func(eventType string, data any) {
+			Emit(c, map[string]any{"type": eventType, "data": data})
+		},
 	}
 	writes := new(entryWrites)
 	c = c.WithValue(entryWritesKey{}, writes)
+	var nestedSeq atomic.Int32
 	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
+		caller := func(callCtx context.Context, inv ToolInvocation) (tool.Result, error) {
+			dc, ok := durable.FromContext(callCtx)
+			if !ok {
+				return tool.Result{}, errors.New("agent: nested tool call outside durable execution")
+			}
+			nt, ok := a.registry.Get(inv.Name)
+			if !ok {
+				return tool.Result{}, fmt.Errorf("unknown tool %s", inv.Name)
+			}
+			id := inv.ID
+			if id == "" {
+				id = fmt.Sprintf("%s-j%d", tc.CallID, nestedSeq.Add(1))
+			}
+			nested := &ToolCall{ID: id, Name: inv.Name, Input: append(json.RawMessage(nil), inv.Input...), Tool: nt}
+			out, err := a.toolChain(dc, thread, nested)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			if len(out.Entries) != 0 {
+				if err := WriteEntries(callCtx, out.Entries...); err != nil {
+					return tool.Result{}, err
+				}
+			}
+			return out.Result, nil
+		}
+		ctx = context.WithValue(ctx, nestedToolCallerKey{}, caller)
 		res, err := t.Execute(ctx, tc)
 		if err != nil {
 			return ToolOutcome{}, err
@@ -918,7 +969,13 @@ func (a *Agent) Entries(ctx context.Context, thread string) ([]log.Entry, error)
 }
 
 func (a *Agent) result(ctx context.Context, thread string, st durable.Status, pending []durable.Pending) (*Result, error) {
-	res := &Result{Thread: thread, Pending: append([]durable.Pending(nil), pending...)}
+	visible := make([]durable.Pending, 0, len(pending))
+	for _, p := range pending {
+		if !strings.HasPrefix(p.Key, inputPrefix) {
+			visible = append(visible, p)
+		}
+	}
+	res := &Result{Thread: thread, Pending: visible}
 	res.Status = StatusPaused
 	if st == durable.StatusOutcomeUnknown {
 		res.Status = StatusOutcomeUnknown

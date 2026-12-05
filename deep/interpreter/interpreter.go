@@ -24,11 +24,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/interpreter/internal/interp"
 	"github.com/threads3/threads3/deep/interpreter/internal/jsrt"
-	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -52,15 +53,31 @@ type Config struct {
 	MaxCalls int
 }
 
-// interpState persists `state` across evaluations of a thread.
-var interpState = kernel.NewChannel[json.RawMessage]("interpreter_state")
+type interpreterState struct {
+	State json.RawMessage `json:"state"`
+}
+
+var interpStateEntry = log.Register[interpreterState]("deep.interpreter_state", func(interpreterState) error { return nil })
+
+func interpreterStateOf(entries []log.Entry) json.RawMessage {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if !interpStateEntry.Is(entries[i]) {
+			continue
+		}
+		st, err := interpStateEntry.Decode(entries[i])
+		if err == nil {
+			return st.State
+		}
+	}
+	return nil
+}
 
 // New returns the interpreter for deep.WithInterpreter.
 func New(cfg Config) deep.Interpreter { return factory(cfg) }
 
 type factory Config
 
-func (f factory) Middleware(env deep.InterpreterEnv) agentkit.Middleware {
+func (f factory) Middleware(env deep.InterpreterEnv) agent.Middleware {
 	approval := env.NeedsApproval
 	if approval == nil {
 		approval = func(string) bool { return false }
@@ -75,10 +92,8 @@ type interpreter struct {
 	task func(ctx context.Context, c tool.Call, req deep.TaskRequest) (tool.Result, error)
 }
 
-func (in *interpreter) Name() string                  { return deep.NameInterpreter }
-func (in *interpreter) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{interpState} }
-
-func (in *interpreter) SystemPrompt(kernel.State) string {
+func (in *interpreter) Name() string { return deep.NameInterpreter }
+func (in *interpreter) Prompt(agent.PromptContext) string {
 	var names []string
 	for _, n := range slices.Sorted(maps.Keys(in.tools)) {
 		names = append(names, "tools."+jsrt.Camel(n))
@@ -97,21 +112,17 @@ func (in *interpreter) Tools() []tool.Tool {
 	type evalIn struct {
 		Code string `json:"code" desc:"JavaScript: the body of an async function"`
 	}
-	effect := tool.EffectReadOnly
-	for _, t := range in.tools {
-		if t.Spec().Effect != tool.EffectReadOnly {
-			effect = tool.EffectExternalWrite
-		}
-	}
-	return []tool.Tool{tool.Typed(tool.Spec{Name: "eval", Version: "1", Effect: effect, Idempotent: effect == tool.EffectReadOnly,
+	// Nested writes are individually durable operations; evaluation itself is
+	// deterministic replayable computation, so eval stays idempotent.
+	return []tool.Tool{tool.Typed(tool.Spec{Name: "eval", Version: "1", Effect: tool.EffectReadOnly, Idempotent: true,
 		Description: "Run JavaScript in a sandboxed interpreter (no filesystem or network); returns console output and the returned value."},
 		func(ctx context.Context, c tool.Call, a evalIn) (tool.Result, error) { return in.eval(ctx, c, a.Code) })}
 }
 
 func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (tool.Result, error) {
 	var saved json.RawMessage
-	if st, ok := agentkit.ToolState(ctx); ok {
-		saved, _ = interpState.Lookup(st)
+	if rt := agent.RuntimeOf(ctx); rt != nil {
+		saved = interpreterStateOf(rt.Entries)
 	}
 	specs := map[string]tool.Spec{}
 	for n, t := range in.tools {
@@ -140,10 +151,20 @@ func (in *interpreter) eval(ctx context.Context, c tool.Call, code string) (tool
 		Prelude: taskPrelude,
 	}, code)
 	if err != nil {
+		var pause interp.Pause
+		if errors.As(err, &pause) {
+			panic(pause.Value)
+		}
 		return tool.Result{}, err
 	}
 	if res.State != nil {
-		agentkit.ToolWrites(ctx, interpState.Set(res.State))
+		e, err := interpStateEntry.New(interpreterState{State: res.State})
+		if err != nil {
+			return tool.Result{}, err
+		}
+		if err := agent.WriteEntries(ctx, e); err != nil {
+			return tool.Result{}, err
+		}
 	}
 	return tool.TextResult(res.Text, res.IsError), nil
 }
@@ -219,7 +240,7 @@ type taskOutcome struct {
 // finished ones answer from their threads).
 func (in *interpreter) runTasks(ctx context.Context, calls []tool.Call, batch []interpTaskIn) (string, error) {
 	out := make([]taskOutcome, len(batch))
-	pauses := make([]error, len(batch))
+	pauses := make([]any, len(batch))
 	sem := make(chan struct{}, maxParallelTasks)
 	var wg sync.WaitGroup
 	for i, b := range batch {
@@ -235,10 +256,16 @@ func (in *interpreter) runTasks(ctx context.Context, calls []tool.Call, batch []
 		wg.Go(func() {
 			sem <- struct{}{}
 			defer func() { <-sem }()
+			defer func() {
+				if r := recover(); r != nil {
+					if !durable.IsPause(r) {
+						panic(r)
+					}
+					pauses[i] = r
+				}
+			}()
 			r, err := in.task(ctx, calls[i], ti)
 			switch {
-			case kernel.IsInterrupt(err):
-				pauses[i] = err
 			case err != nil:
 				out[i].Error = "task: " + err.Error()
 			case r.IsError:
@@ -251,7 +278,7 @@ func (in *interpreter) runTasks(ctx context.Context, calls []tool.Call, batch []
 	wg.Wait()
 	for _, p := range pauses {
 		if p != nil {
-			return "", jsrt.Stop(p) // a sub-agent waits for a person: the eval call pauses
+			return "", jsrt.Stop(interp.Pause{Value: p}) // a sub-agent waits for a person: the eval call pauses
 		}
 	}
 	raw, err := json.Marshal(out)

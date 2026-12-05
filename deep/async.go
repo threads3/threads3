@@ -10,9 +10,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
-	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -42,12 +42,12 @@ type AsyncTask struct {
 }
 
 // asyncTasks is the supervisor's task list (id → agent); notified holds
-// the ids whose final status was reported to it.
+// the ids whose final status was reported to it ("-"+id resets one).
 var (
-	asyncTasks    = kernel.NewChannel[map[string]string]("async_tasks")
-	asyncNotified = kernel.NewReducedChannel("async_notified", kernel.Append[string])
-	// asyncRemote maps a task id to its service's id (RemoteAgent.Start)
-	asyncRemote = kernel.NewChannel[map[string]string]("async_remote")
+	asyncTasks    = agent.NewState[map[string]string]("deep.async_tasks")
+	asyncNotified = agent.NewState[[]string]("deep.async_notified")
+	// asyncRemote maps a task id to its service's id (RemoteAgent.Start).
+	asyncRemote = agent.NewState[map[string]string]("deep.async_remote")
 )
 
 // RemoteAgent runs background tasks in another service (Deep Agents'
@@ -130,7 +130,7 @@ type localTasks struct {
 // localAgent is one async sub-agent served by localTasks.
 type localAgent struct {
 	tasks *localTasks
-	a     *agentkit.Agent
+	a     *agent.Agent
 }
 
 func (localAgent) wakesSupervisor() {}
@@ -161,14 +161,19 @@ func supervisorOf(ctx context.Context) string {
 	return c.TaskID
 }
 
+func threadExists(ctx context.Context, a *agent.Agent, thread string) bool {
+	entries, err := a.Entries(ctx, thread)
+	return err == nil && len(entries) > 0
+}
+
 func (la localAgent) Start(ctx context.Context, key, text string) (string, error) {
-	if _, err := la.a.State(ctx, key); !errors.Is(err, kernel.ErrNoThread) || la.tasks.job(key) != nil {
+	if threadExists(ctx, la.a, key) || la.tasks.job(key) != nil {
 		return key, nil // started before: a re-run of the call finds it
 	}
 	if la.tasks.running() >= la.tasks.max {
 		return "", fmt.Errorf("too many background tasks running (max %d): wait for one to finish or cancel one", la.tasks.max)
 	}
-	la.start(ctx, key, agentkit.Prompt(text), supervisorOf(ctx))
+	la.start(ctx, key, agent.Prompt(text), supervisorOf(ctx))
 	return key, nil
 }
 
@@ -180,25 +185,42 @@ func (la localAgent) Status(ctx context.Context, id string) (string, string, err
 		defer la.tasks.mu.Unlock()
 		return j.status, j.result, nil
 	}
-	snap, err := la.a.State(ctx, id)
-	switch {
-	case err != nil:
+	entries, err := la.a.Entries(ctx, id)
+	if err != nil || len(entries) == 0 {
 		return TaskStopped, "", nil
-	case len(snap.Interrupts) > 0:
+	}
+	input, approvals, err := childWaits(entries)
+	if err != nil {
+		return TaskError, err.Error(), nil
+	}
+	switch {
+	case len(approvals) > 0:
 		return TaskWaiting, "", nil
-	case len(snap.Next) > 0:
+	case input:
+		msgs, err := childMessages(ctx, la.a, id)
+		if err != nil {
+			return TaskError, err.Error(), nil
+		}
+		return TaskSuccess, lastAssistantText(msgs), nil
+	default:
 		if la.tasks.running() < la.tasks.max {
-			la.start(ctx, id, agentkit.Continue(), "")
+			la.start(ctx, id, agent.Input{}, "")
 			return TaskRunning, "", nil
 		}
 		return TaskStopped, "", nil
 	}
-	return TaskSuccess, (&agentkit.Result{Messages: agentkit.Messages.Get(snap.State)}).Text(), nil
 }
 
 // Update stops the task's current run and continues its thread with text.
 func (la localAgent) Update(ctx context.Context, id, text string) (string, error) {
-	la.start(ctx, id, agentkit.Prompt(text), supervisorOf(ctx))
+	if j := la.tasks.job(id); j != nil && j.status == TaskRunning {
+		j.cancel()
+		<-j.done
+	}
+	if err := la.a.Steer(ctx, id, schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: text}}}); err != nil {
+		return "", err
+	}
+	la.start(ctx, id, agent.Input{}, supervisorOf(ctx))
 	return id, nil
 }
 
@@ -217,14 +239,8 @@ func (la localAgent) Cancel(_ context.Context, id string) error {
 // start runs the agent on thread in the background with input; when it
 // ends (not cancelled) the supervisor's task (supervisor, "" = none) is
 // woken.
-func (la localAgent) start(ctx context.Context, thread string, in agentkit.Input, supervisor string) {
+func (la localAgent) start(ctx context.Context, thread string, in agent.Input, supervisor string) {
 	l := la.tasks
-	// the task outlives the tool call; it keeps the run-time context
-	rt := agentkit.RuntimeOf(ctx)
-	var opts []agentkit.InvokeOption
-	if rt != nil && rt.Context != nil {
-		opts = append(opts, agentkit.WithContext(rt.Context))
-	}
 	jctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	j := &job{cancel: cancel, done: make(chan struct{}), status: TaskRunning}
 	l.mu.Lock()
@@ -243,17 +259,20 @@ func (la localAgent) start(ctx context.Context, thread string, in agentkit.Input
 	wctx := context.WithoutCancel(ctx)
 	go func() {
 		defer close(j.done)
-		res, err := la.a.Invoke(jctx, thread, in, opts...)
+		res, err := la.a.Invoke(jctx, thread, in)
 		l.mu.Lock()
 		switch {
 		case jctx.Err() != nil:
 			j.status = TaskCancelled
 		case err != nil:
 			j.status, j.result = TaskError, err.Error()
-		case res.Interrupted():
+		case res != nil && res.Status == agent.StatusPaused:
 			j.status = TaskWaiting
 		default:
-			j.status, j.result = TaskSuccess, res.Text()
+			j.status, j.result = TaskSuccess, ""
+			if res != nil && res.Message != nil {
+				j.result = schema.Text(res.Message.Content)
+			}
 		}
 		j.ended = time.Now()
 		cancelled := j.status == TaskCancelled
@@ -284,7 +303,7 @@ func newAsyncSubAgents(wake func(ctx context.Context, taskID string), poll time.
 }
 
 // addLocal registers an in-process async sub-agent.
-func (s *asyncSubAgents) addLocal(name string, a *agentkit.Agent) {
+func (s *asyncSubAgents) addLocal(name string, a *agent.Agent) {
 	s.agents[name] = localAgent{tasks: s.local, a: a}
 }
 
@@ -292,32 +311,44 @@ func (s *asyncSubAgents) addLocal(name string, a *agentkit.Agent) {
 const NameAsyncSubAgents = "async_subagents"
 
 func (s *asyncSubAgents) Name() string { return NameAsyncSubAgents }
-func (s *asyncSubAgents) Channels() []kernel.ChannelDef {
-	return []kernel.ChannelDef{asyncTasks, asyncNotified, asyncRemote}
+
+func (s *asyncSubAgents) Prompt(agent.PromptContext) string {
+	return "## Background tasks\nFor long or parallel work, start a background task with `start_async_task` and keep helping the user; do not poll. Use `check_async_task` when the user asks or when you need the result, `update_async_task` to send new instructions, `cancel_async_task` to stop one and `list_async_tasks` for an overview. Finished tasks are reported to you as notifications. Available:\n" + strings.Join(s.descs, "\n")
 }
 
-func (s *asyncSubAgents) SystemPrompt(kernel.State) string {
-	return "## Background tasks\nFor long or parallel work, start a background task with `start_async_task` and keep helping the user; do not poll. Use `check_async_task` when the user asks or when you need the result, `update_async_task` to send new instructions, `cancel_async_task` to stop one and `list_async_tasks` for an overview. Finished tasks are reported to you as notifications. Available:\n" + strings.Join(s.descs, "\n")
+func asyncEntries(ctx context.Context) []log.Entry {
+	if rt := agent.RuntimeOf(ctx); rt != nil {
+		return rt.Entries
+	}
+	return nil
+}
+
+func asyncMap(entries []log.Entry, state *agent.State[map[string]string]) map[string]string {
+	m, found, err := state.Get(entries)
+	if err != nil || !found {
+		return map[string]string{}
+	}
+	return m
 }
 
 // rid is the service's id of task id (local tasks: the id itself, also
 // for tasks tracked before ids were recorded).
-func rid(st kernel.State, id string) string {
-	if r, ok := asyncRemote.Get(st)[id]; ok {
+func rid(entries []log.Entry, id string) string {
+	if r, ok := asyncMap(entries, asyncRemote)[id]; ok {
 		return r
 	}
 	return id
 }
 
 // status reports a task from the service that runs it.
-func (s *asyncSubAgents) status(ctx context.Context, st kernel.State, id, agent string) AsyncTask {
-	t := AsyncTask{ID: id, Agent: agent}
-	ra := s.agents[agent]
+func (s *asyncSubAgents) status(ctx context.Context, entries []log.Entry, id, agentName string) AsyncTask {
+	t := AsyncTask{ID: id, Agent: agentName}
+	ra := s.agents[agentName]
 	if ra == nil {
-		t.Status, t.Result = TaskError, "unknown agent "+agent
+		t.Status, t.Result = TaskError, "unknown agent "+agentName
 		return t
 	}
-	status, result, err := ra.Status(ctx, rid(st, id))
+	status, result, err := ra.Status(ctx, rid(entries, id))
 	if err != nil {
 		status, result = TaskRunning, "" // unreachable: try again later
 	}
@@ -333,6 +364,27 @@ func taskLine(t AsyncTask) string {
 	return line
 }
 
+func writeAsyncState(ctx context.Context, entries ...log.Entry) error {
+	return agent.WriteEntries(ctx, entries...)
+}
+
+func mapStateEntry(state *agent.State[map[string]string], entries []log.Entry, mutate func(map[string]string)) (log.Entry, error) {
+	m := maps.Clone(asyncMap(entries, state))
+	if m == nil {
+		m = map[string]string{}
+	}
+	mutate(m)
+	return state.Entry(m)
+}
+
+func listStateEntry(entries []log.Entry, mutate func([]string) []string) (log.Entry, error) {
+	cur, _, err := asyncNotified.Get(entries)
+	if err != nil {
+		return log.Entry{}, err
+	}
+	return asyncNotified.Entry(mutate(append([]string(nil), cur...)))
+}
+
 func (s *asyncSubAgents) Tools() []tool.Tool {
 	type startIn struct {
 		Description  string `json:"description" desc:"the complete task: the sub-agent sees nothing else"`
@@ -345,27 +397,15 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 		TaskID  string `json:"task_id"`
 		Message string `json:"message" desc:"new instructions"`
 	}
-	state := func(ctx context.Context) kernel.State {
-		st, _ := agentkit.ToolState(ctx)
-		return st
-	}
-	tracked := func(ctx context.Context) map[string]string { return asyncTasks.Get(state(ctx)) }
-	setRemote := func(ctx context.Context, id, r string) {
-		m := maps.Clone(asyncRemote.Get(state(ctx)))
-		if m == nil {
-			m = map[string]string{}
-		}
-		m[id] = r
-		agentkit.ToolWrites(ctx, asyncRemote.Set(m))
-	}
-	// lookup resolves a tracked task to its agent's service
+	tracked := func(ctx context.Context) map[string]string { return asyncMap(asyncEntries(ctx), asyncTasks) }
+	// lookup resolves a tracked task to its agent's service.
 	lookup := func(ctx context.Context, id string) (string, RemoteAgent, *tool.Result) {
-		agent, ok := tracked(ctx)[id]
-		if !ok || s.agents[agent] == nil {
+		agentName, ok := tracked(ctx)[id]
+		if !ok || s.agents[agentName] == nil {
 			r := tool.TextResult("unknown task "+id, true)
 			return "", nil, &r
 		}
-		return agent, s.agents[agent], nil
+		return agentName, s.agents[agentName], nil
 	}
 	return []tool.Tool{
 		tool.Typed(tool.Spec{Name: "start_async_task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true,
@@ -376,31 +416,38 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 					names := slices.Sorted(maps.Keys(s.agents))
 					return tool.TextResult(fmt.Sprintf("unknown subagent_type %q; available: %s", in.SubagentType, strings.Join(names, ", ")), true), nil
 				}
-				// the call id names the task: a re-run of this call finds it
+				entries := asyncEntries(ctx)
 				id := c.TaskID + "/async/" + c.CallID
-				if _, ok := asyncRemote.Get(state(ctx))[id]; !ok {
+				if _, ok := asyncMap(entries, asyncRemote)[id]; !ok {
 					r, err := ra.Start(tool.WithCall(ctx, c), id, in.Description)
 					if err != nil {
 						return tool.TextResult("could not start the task: "+err.Error(), true), nil
 					}
-					setRemote(ctx, id, r)
+					re, err := mapStateEntry(asyncRemote, entries, func(m map[string]string) { m[id] = r })
+					if err != nil {
+						return tool.Result{}, err
+					}
+					if err := writeAsyncState(ctx, re); err != nil {
+						return tool.Result{}, err
+					}
 					s.watch(ctx, ra, r, c.TaskID)
 				}
-				tasks := maps.Clone(tracked(ctx))
-				if tasks == nil {
-					tasks = map[string]string{}
+				te, err := mapStateEntry(asyncTasks, entries, func(m map[string]string) { m[id] = in.SubagentType })
+				if err != nil {
+					return tool.Result{}, err
 				}
-				tasks[id] = in.SubagentType
-				agentkit.ToolWrites(ctx, asyncTasks.Set(tasks))
+				if err := writeAsyncState(ctx, te); err != nil {
+					return tool.Result{}, err
+				}
 				return tool.TextResult("started task "+id, false), nil
 			}),
 		tool.Typed(tool.Spec{Name: "check_async_task", Version: "1", Effect: tool.EffectReadOnly, Description: "Status and, when done, result of a background task."},
 			func(ctx context.Context, _ tool.Call, in idIn) (tool.Result, error) {
-				agent, _, bad := lookup(ctx, in.TaskID)
+				agentName, _, bad := lookup(ctx, in.TaskID)
 				if bad != nil {
 					return *bad, nil
 				}
-				return tool.TextResult(taskLine(s.status(ctx, state(ctx), in.TaskID, agent)), false), nil
+				return tool.TextResult(taskLine(s.status(ctx, asyncEntries(ctx), in.TaskID, agentName)), false), nil
 			}),
 		tool.Typed(tool.Spec{Name: "update_async_task", Version: "1", Effect: tool.EffectExternalWrite,
 			Description: "Send new instructions to a background task; its current run stops and it continues with its history plus the message."},
@@ -409,14 +456,23 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 				if bad != nil {
 					return *bad, nil
 				}
-				r, err := ra.Update(tool.WithCall(ctx, c), rid(state(ctx), in.TaskID), in.Message)
+				entries := asyncEntries(ctx)
+				r, err := ra.Update(tool.WithCall(ctx, c), rid(entries, in.TaskID), in.Message)
 				if err != nil {
 					return tool.TextResult("could not update the task: "+err.Error(), true), nil
 				}
-				setRemote(ctx, in.TaskID, r)
+				re, err := mapStateEntry(asyncRemote, entries, func(m map[string]string) { m[in.TaskID] = r })
+				if err != nil {
+					return tool.Result{}, err
+				}
+				ne, err := listStateEntry(entries, func(cur []string) []string { return append(cur, "-"+in.TaskID) })
+				if err != nil {
+					return tool.Result{}, err
+				}
+				if err := writeAsyncState(ctx, re, ne); err != nil {
+					return tool.Result{}, err
+				}
 				s.watch(ctx, ra, r, c.TaskID)
-				// a new round: report it when it finishes
-				agentkit.ToolWrites(ctx, asyncNotified.Set([]string{"-" + in.TaskID}))
 				return tool.TextResult("updated task "+in.TaskID+": running", false), nil
 			}),
 		tool.Typed(tool.Spec{Name: "cancel_async_task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true, Description: "Stop a background task."},
@@ -425,7 +481,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 				if bad != nil {
 					return *bad, nil
 				}
-				if err := ra.Cancel(ctx, rid(state(ctx), in.TaskID)); err != nil {
+				if err := ra.Cancel(ctx, rid(asyncEntries(ctx), in.TaskID)); err != nil {
 					return tool.TextResult("could not cancel the task: "+err.Error(), true), nil
 				}
 				return tool.TextResult("cancelled task "+in.TaskID, false), nil
@@ -438,7 +494,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 				}
 				var lines []string
 				for _, id := range slices.Sorted(maps.Keys(tasks)) {
-					t := s.status(ctx, state(ctx), id, tasks[id])
+					t := s.status(ctx, asyncEntries(ctx), id, tasks[id])
 					lines = append(lines, fmt.Sprintf("task %s (%s): %s", t.ID, t.Agent, t.Status))
 				}
 				return tool.TextResult(strings.Join(lines, "\n"), false), nil
@@ -505,40 +561,64 @@ func closed() chan struct{} {
 	return c
 }
 
-// BeforeAgent reports tasks that finished since the last report as a
-// notification message at the start of the supervisor's run.
-func (s *asyncSubAgents) BeforeAgent(ctx context.Context, c *agentkit.Context) error {
-	tasks := asyncTasks.Get(c.State)
-	notified := asyncNotified.Get(c.State)
-	var done []string
-	var lines []string
-	for _, id := range slices.Sorted(maps.Keys(tasks)) {
-		if reported(notified, id) {
-			continue
+// WrapModel reports tasks that finished since the last report as a
+// notification message at the start of the supervisor's next model call.
+// The message and the notified state commit atomically with that reply.
+func (s *asyncSubAgents) WrapModel(next agent.ModelHandler) agent.ModelHandler {
+	return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+		rt := agent.RuntimeOf(ctx)
+		if rt == nil {
+			return next(ctx, req)
 		}
-		t := s.status(ctx, c.State, id, tasks[id])
-		if t.Status == TaskRunning {
-			continue
+		entries := rt.Entries
+		tasks := asyncMap(entries, asyncTasks)
+		notified, _, err := asyncNotified.Get(entries)
+		if err != nil {
+			return nil, err
 		}
-		done = append(done, id)
-		lines = append(lines, taskLine(t))
+		var done []string
+		var lines []string
+		for _, id := range slices.Sorted(maps.Keys(tasks)) {
+			if reported(notified, id) {
+				continue
+			}
+			t := s.status(ctx, entries, id, tasks[id])
+			if t.Status == TaskRunning {
+				continue
+			}
+			done = append(done, id)
+			lines = append(lines, taskLine(t))
+		}
+		if len(done) == 0 {
+			return next(ctx, req)
+		}
+		m := schema.Message{ID: fmt.Sprintf("async-notification-%d", len(entries)), Role: schema.RoleUser,
+			Content: []schema.Block{{Type: schema.BlockText, Text: "[background task update]\n" + strings.Join(lines, "\n\n")}}}
+		cp := *req
+		cp.Messages = append(append([]schema.Message(nil), req.Messages...), m)
+		resp, err := next(ctx, &cp)
+		if err != nil {
+			return nil, err
+		}
+		me, err := log.Message.New(m)
+		if err != nil {
+			return nil, err
+		}
+		ne, err := asyncNotified.Entry(append(append([]string(nil), notified...), done...))
+		if err != nil {
+			return nil, err
+		}
+		resp.Entries = append(resp.Entries, me, ne)
+		return resp, nil
 	}
-	if len(done) == 0 {
-		return nil
-	}
-	m := schema.Message{ID: "async-notification-" + done[0], Role: schema.RoleUser,
-		Content: []schema.Block{{Type: schema.BlockText, Text: "[background task update]\n" + strings.Join(lines, "\n\n")}}}
-	c.Write(agentkit.Messages.Set([]schema.Message{m}))
-	c.Write(asyncNotified.Set(done))
-	return nil
 }
 
-var (
-	_ agentkit.ToolProvider    = (*asyncSubAgents)(nil)
-	_ agentkit.BeforeAgentHook = (*asyncSubAgents)(nil)
-	_ agentkit.PromptProvider  = (*asyncSubAgents)(nil)
-)
+var _ agent.Middleware = (*asyncSubAgents)(nil)
 
 // selfWaking is a RemoteAgent whose host wakes the supervisor itself (the
 // engine re-queues a run whose background children end): no polling.
 type selfWaking interface{ wakesSupervisor() }
+
+var errAsyncNoThread = errors.New("deep: async task thread does not exist")
+
+var _ = errAsyncNoThread

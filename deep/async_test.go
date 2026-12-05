@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/model"
@@ -49,18 +48,18 @@ func TestAsyncSubAgentReportsWhenDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("research X please"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("research X please"))
 	if err != nil || res.Text() != "started, I'll tell you" || !strings.Contains(toolText(res, "s"), "started task t/async/s") {
 		t.Fatalf("%q %v %q", res.Text(), err, toolText(res, "s"))
 	}
-	res, _ = a.Invoke(ctx, "t", agentkit.Prompt("how is it going?"))
+	res, _ = a.Invoke(ctx, "t", deep.Prompt("how is it going?"))
 	if !strings.Contains(toolText(res, "c"), "running") {
 		t.Fatalf("check while running: %q", toolText(res, "c"))
 	}
 	close(release)
 	waitFor(t, func() bool { return len(child.Requests()) == 2 })
 	time.Sleep(50 * time.Millisecond)
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("and now?")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("and now?")); err != nil {
 		t.Fatal(err)
 	}
 	last := sup.Requests()[len(sup.Requests())-1]
@@ -90,7 +89,7 @@ func TestAsyncSubAgentCancelAndList(t *testing.T) {
 	}})
 	a, _ := deep.New(sup, deep.WithoutGeneralPurpose(),
 		deep.WithAsyncSubAgents(deep.AsyncSubAgent{Name: "w", Description: "waits", Model: child, Tools: []tool.Tool{wait}}))
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
 	if err != nil || !strings.Contains(toolText(res, "l"), "t/async/s (w): cancelled") {
 		t.Fatalf("%v list=%q", err, toolText(res, "l"))
 	}
@@ -109,7 +108,7 @@ func TestLocalAsyncTaskWakesTheSupervisor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "sup", agentkit.Prompt("go")); err != nil {
+	if _, err := a.Invoke(ctx, "sup", deep.Prompt("go")); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -137,23 +136,23 @@ func TestLocalAsyncTaskUpdateIsReportedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return len(child.Requests()) == 1 })
 	time.Sleep(50 * time.Millisecond)
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("status?")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("status?")); err != nil {
 		t.Fatal(err)
 	}
 	if !reqHas(sup.Requests()[len(sup.Requests())-1], "FIRST REPORT") {
 		t.Fatal("first result not reported")
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("do it again")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("do it again")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return len(child.Requests()) == 2 })
 	time.Sleep(50 * time.Millisecond)
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("and now?")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("and now?")); err != nil {
 		t.Fatal(err)
 	}
 	if !reqHas(sup.Requests()[len(sup.Requests())-1], "SECOND REPORT") {

@@ -68,6 +68,16 @@ type eventSink struct {
 	thread string
 }
 
+// ForwardTask republishes a nested agent event as part of task. It is the
+// attribution-aware form of Forward for delegated sub-agent work.
+func ForwardTask(ctx context.Context, child, task string, ev Event) {
+	if ev.Agent == "" {
+		ev.Agent = child
+	}
+	ev.Task = task
+	Forward(ctx, ev)
+}
+
 // Emit streams a custom event to current Stream subscribers. Events are
 // transient execution observability, never persisted in the thread log.
 func Emit(ctx context.Context, v any) {
@@ -128,6 +138,20 @@ func (b *eventBroker) publish(thread string, ev Event) {
 // for work executed by this Agent process; replayed memoized work is still
 // represented by its persistent message entries.
 func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
+	return a.stream(ctx, thread, func(ctx context.Context, thread string) (*Result, error) {
+		return a.Invoke(ctx, thread, in)
+	})
+}
+
+// ResumeStream resumes a paused thread in the background and yields the
+// same event stream as Stream.
+func (a *Agent) ResumeStream(ctx context.Context, thread string, answers map[string]any) iter.Seq2[Event, error] {
+	return a.stream(ctx, thread, func(ctx context.Context, thread string) (*Result, error) {
+		return a.Resume(ctx, thread, answers)
+	})
+}
+
+func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.Context, string) (*Result, error)) iter.Seq2[Event, error] {
 	return func(yield func(Event, error) bool) {
 		var err error
 		thread, err = a.ensureThread(ctx, thread)
@@ -152,7 +176,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 		}
 		done := make(chan outcome, 1)
 		go func() {
-			res, err := a.Invoke(ctx, thread, in)
+			res, err := invoke(ctx, thread)
 			done <- outcome{res, err}
 		}()
 
@@ -175,7 +199,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 						return yield(Event{}, err)
 					}
 					cp := m
-					if !yield(Event{Kind: EventMessage, Message: &cp}, nil) {
+					if !yield(Event{Kind: EventMessage, Agent: a.cfg.Name, Message: &cp}, nil) {
 						return false
 					}
 				}
@@ -216,7 +240,7 @@ func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[E
 					yield(Event{}, out.err)
 					return
 				}
-				yield(Event{Kind: EventResult, Result: out.res}, nil)
+				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, nil)
 				return
 			case <-ctx.Done():
 				yield(Event{}, ctx.Err())
@@ -232,7 +256,7 @@ func (a *Agent) publishModelDelta(ctx context.Context, ev model.StreamEvent) {
 	if thread == "" {
 		return
 	}
-	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Index: ev.Index, Delta: ev.Delta, Text: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
+	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Agent: a.cfg.Name, Index: ev.Index, Delta: ev.Delta, Text: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
 }
 
 // Forward republishes a child agent event through the current agent's stream.

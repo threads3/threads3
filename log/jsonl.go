@@ -3,6 +3,7 @@ package log
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -67,7 +69,25 @@ type headerLine struct {
 	Header
 }
 
-func (s *jsonlStore) sessDir(id string) string { return filepath.Join(s.dir, id) }
+func threadDirName(id string) string {
+	if validIDRe.MatchString(id) {
+		return id
+	}
+	return "~" + base64.RawURLEncoding.EncodeToString([]byte(id))
+}
+
+func decodeThreadDirName(name string) (string, bool) {
+	if !strings.HasPrefix(name, "~") {
+		return name, true
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(name, "~"))
+	if err != nil {
+		return "", false
+	}
+	return string(raw), true
+}
+
+func (s *jsonlStore) sessDir(id string) string { return filepath.Join(s.dir, threadDirName(id)) }
 
 func genPath(dir string, v int) string {
 	return filepath.Join(dir, "session.v"+strconv.Itoa(v)+".jsonl")
@@ -159,7 +179,7 @@ func (s *jsonlStore) Open(ctx context.Context, id string, access Access) (Handle
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !validIDRe.MatchString(id) {
+	if !validThreadRe.MatchString(id) || len(id) > 256 {
 		return nil, ErrNotFound
 	}
 	dir := s.sessDir(id)
@@ -185,7 +205,7 @@ func (s *jsonlStore) Stat(ctx context.Context, id string) (Info, error) {
 	if err := ctx.Err(); err != nil {
 		return Info{}, err
 	}
-	if !validIDRe.MatchString(id) {
+	if !validThreadRe.MatchString(id) || len(id) > 256 {
 		return Info{}, ErrNotFound
 	}
 	path, v, err := latest(s.sessDir(id))
@@ -216,7 +236,11 @@ func (s *jsonlStore) List(ctx context.Context) ([]Info, error) {
 		if !de.IsDir() {
 			continue
 		}
-		info, err := s.Stat(ctx, de.Name())
+		id, ok := decodeThreadDirName(de.Name())
+		if !ok {
+			continue
+		}
+		info, err := s.Stat(ctx, id)
 		if errors.Is(err, ErrNotFound) {
 			continue
 		}
@@ -233,7 +257,7 @@ func (s *jsonlStore) Delete(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !validIDRe.MatchString(id) {
+	if !validThreadRe.MatchString(id) || len(id) > 256 {
 		return nil
 	}
 	dir := s.sessDir(id)

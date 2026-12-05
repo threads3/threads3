@@ -46,7 +46,7 @@ func TestWithExtensions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t1", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,11 @@ func TestWithExtensions(t *testing.T) {
 	if got := toolText(res, "w"); !strings.Contains(got, "denied") || len(denied) != 1 {
 		t.Fatalf("write_file = %q denied %v", got, denied)
 	}
-	if files := deep.Files.Get(res.State); files["/a.md"] != nil {
+	entries, err := a.Entries(ctx, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := deep.Files.Get(entries); files["/a.md"] != nil {
 		t.Fatal("denied write ran")
 	}
 	if !strings.Contains(m.Requests()[0].System, "Search the knowledge base first.") {
@@ -97,7 +101,7 @@ func TestWithExtensionsReachesSubAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t1", agentkit.Prompt("go")); err != nil {
+	if _, err := a.Invoke(ctx, "t1", deep.Prompt("go")); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(seen, "write_file") {

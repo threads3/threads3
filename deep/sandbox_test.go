@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/sandbox"
@@ -54,7 +53,7 @@ func TestSandboxBackendSeedsScopesAndMasksSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	res, err := a.Invoke(ctx, "t1", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "t1", deep.Prompt("go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +61,7 @@ func TestSandboxBackendSeedsScopesAndMasksSecrets(t *testing.T) {
 	if !strings.Contains(out, "input") || strings.Contains(out, "s3cr3t-value") || !strings.Contains(out, "[secret:API_TOKEN]") {
 		t.Fatalf("execute output: %q", out)
 	}
-	if _, err := a.Invoke(ctx, "t2", agentkit.Prompt("hi")); err != nil {
+	if _, err := a.Invoke(ctx, "t2", deep.Prompt("hi")); err != nil {
 		t.Fatal(err)
 	}
 	// thread scope: t1's sandbox was seeded; a second thread gets its own

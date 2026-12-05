@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 )
@@ -18,9 +19,9 @@ type ConsolidateConfig struct {
 	Model model.Model
 	// Memory is the LongTermMemory middleware to write into (same Store
 	// and User function as the agent's).
-	Memory agentkit.Middleware
+	Memory agent.Middleware
 	// Agent names the memories' owner (the agent scope) and Context is
-	// passed as the runtime context (e.g. who the user is).
+	// passed as the invocation context (e.g. who the user is).
 	Agent   string
 	Context any
 	// MaxChars bounds the transcript (default 60000, oldest cut first).
@@ -40,12 +41,16 @@ func Consolidate(ctx context.Context, a *Agent, cfg ConsolidateConfig, threads .
 	}
 	var b strings.Builder
 	for _, th := range threads {
-		snap, err := a.State(ctx, th)
+		entries, err := a.Entries(ctx, th)
+		if err != nil {
+			continue
+		}
+		view, err := log.BuildView(entries)
 		if err != nil {
 			continue
 		}
 		fmt.Fprintf(&b, "\n=== conversation %s ===\n", th)
-		for _, m := range agentkit.Messages.Get(snap.State) {
+		for _, m := range view.Messages {
 			for _, bl := range m.Content {
 				if bl.Type == schema.BlockText && strings.TrimSpace(bl.Text) != "" {
 					fmt.Fprintf(&b, "%s: %s\n", m.Role, bl.Text)
@@ -64,18 +69,19 @@ func Consolidate(ctx context.Context, a *Agent, cfg ConsolidateConfig, threads .
 	if name == "" {
 		name = a.Name()
 	}
-	c, err := agentkit.New(cfg.Model, agentkit.WithName(name), agentkit.WithSystemPrompt(consolidatorPrompt),
-		agentkit.WithMiddleware(cfg.Memory))
+	c, err := agent.New(agent.Config{Name: name, SystemPrompt: consolidatorPrompt, Model: cfg.Model, Middleware: []agent.Middleware{cfg.Memory}})
 	if err != nil {
 		return "", err
 	}
-	var opts []agentkit.InvokeOption
 	if cfg.Context != nil {
-		opts = append(opts, agentkit.WithContext(cfg.Context))
+		ctx = agent.WithContext(ctx, cfg.Context)
 	}
-	res, err := c.Invoke(ctx, "", agentkit.Prompt("Conversations to review:\n"+transcript), opts...)
+	res, err := c.Invoke(ctx, "", agent.Prompt("Conversations to review:\n"+transcript))
 	if err != nil {
 		return "", err
 	}
-	return res.Text(), nil
+	if res.Message == nil {
+		return "", nil
+	}
+	return schema.Text(res.Message.Content), nil
 }

@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/model"
@@ -30,7 +29,7 @@ func TestReadFileImagesAndUnsupportedContent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.Invoke(context.Background(), "t", agentkit.Prompt("look")); err != nil {
+		if _, err := a.Invoke(context.Background(), "t", deep.Prompt("look")); err != nil {
 			t.Fatal(err)
 		}
 		var kinds []schema.BlockType

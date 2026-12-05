@@ -34,6 +34,7 @@ func Child[T any](Ctx, string, string, func(Ctx) (T, error)) (T, error)
 func Effect[T any](Ctx, string, any, func(context.Context) (T, error)) (T, error)
 func FromContext(context.Context) (Ctx, bool)
 func Go[T any](Ctx, string, func(Ctx) (T, error)) Future[T]
+func IsPause(any) bool
 func IsSystemError(error) bool
 func Now(Ctx) (time.Time, error)
 func Rand(Ctx) (uint64, error)

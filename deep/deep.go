@@ -37,15 +37,15 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
-	"github.com/threads3/threads3/agentkit/prebuilt"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/backend"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/integrations/model/provider"
-	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/mcp"
@@ -61,8 +61,9 @@ import (
 // Like agentkit.Agent it is safe for concurrent use: share one agent
 // across requests, one thread per conversation.
 type Agent struct {
-	*agentkit.Agent
+	*agent.Agent
 	closer io.Closer
+	chain  []ChainEntry
 }
 
 // Close releases resources owned by the agent (a registered default
@@ -78,14 +79,12 @@ func (a *Agent) Close() error {
 type Option func(*config) error
 
 type config struct {
-	modelLog      agentkit.ModelLog    // also given to sub-agents
-	sessionLog    *agentkit.SessionLog // also given to sub-agents
-	profiles      *Profiles            // nil = the process-wide registry
+	profiles      *Profiles // nil = the process-wide registry
 	name          string
 	system        string
 	tools         []tool.Tool
-	middleware    []agentkit.Middleware
-	subMW         []agentkit.Middleware // withSubAgentMiddleware
+	middleware    []agent.Middleware
+	subMW         []agent.Middleware // withSubAgentMiddleware
 	subagents     []SubAgent
 	async         []AsyncSubAgent
 	remote        []RemoteSubAgent
@@ -99,7 +98,7 @@ type config struct {
 	skills        []string
 	blobRoot      string // WithBinaryOffload
 	skillTools    []tool.Tool
-	skillRes      func(string, *agentkit.Runtime) []tool.Tool
+	skillRes      func(string, *agent.Runtime) []tool.Tool
 	skillBackend  Backend
 	skillCat      func(context.Context) *skills.Catalog // Host.Skills
 	skillGate     bool
@@ -109,17 +108,21 @@ type config struct {
 	permissions   []Permission
 	fileTools     []string
 	fsCfg         *FilesystemConfig
-	interruptOn   map[string]agentkit.InterruptConfig
+	interruptOn   map[string]InterruptConfig
 	sessions      log.Store
 	summary       SummarizationConfig
 	noSummary     bool
 	promptCaching string
-	compaction    agentkit.Middleware // Host.Compaction: replaces deep's context management
+	compaction    agent.Middleware // Host.Compaction: replaces deep's context management
 	without       []string
 	runner        SubAgentRunner
 	lean          bool // withLean
 	dialect       string
-	extra         []agentkit.Option
+	extra         []AgentOption
+	durability    durable.Durability
+	multitask     durable.Multitask
+	output        *agent.OutputSpec
+	requestLog    bool
 }
 
 // WithName names the agent.
@@ -137,7 +140,7 @@ func WithTools(ts ...tool.Tool) Option {
 // WithMiddleware adds middleware; one named like a built-in (NameTodoList,
 // NameFilesystem, …) replaces it in place, the others run after the
 // built-in core and before skills, memory and approvals.
-func WithMiddleware(ms ...agentkit.Middleware) Option {
+func WithMiddleware(ms ...agent.Middleware) Option {
 	return func(c *config) error { c.middleware = append(c.middleware, ms...); return nil }
 }
 
@@ -171,7 +174,7 @@ func WithSkillTools(ts ...tool.Tool) Option {
 
 // WithSkillToolResolver maps the include_tools names of read skills to
 // tools at run time (SkillsConfig.Resolve).
-func WithSkillToolResolver(fn func(name string, rt *agentkit.Runtime) []tool.Tool) Option {
+func WithSkillToolResolver(fn func(name string, rt *agent.Runtime) []tool.Tool) Option {
 	return func(c *config) error { c.skillRes = fn; return nil }
 }
 
@@ -222,7 +225,7 @@ func WithFilesystem(fc FilesystemConfig) Option {
 	return func(c *config) error { c.fsCfg = &fc; return nil }
 }
 
-func (c *config) filesystem() agentkit.Middleware {
+func (c *config) filesystem() agent.Middleware {
 	if c.fsCfg != nil {
 		fc := *c.fsCfg
 		if fc.Dialect == "" {
@@ -246,20 +249,20 @@ func WithBinaryOffload(root string) Option {
 func WithInterruptOn(tools ...string) Option {
 	return func(c *config) error {
 		if c.interruptOn == nil {
-			c.interruptOn = map[string]agentkit.InterruptConfig{}
+			c.interruptOn = map[string]InterruptConfig{}
 		}
 		for _, t := range tools {
-			c.interruptOn[t] = agentkit.InterruptConfig{}
+			c.interruptOn[t] = InterruptConfig{}
 		}
 		return nil
 	}
 }
 
 // WithInterruptConfig pauses tools with per-tool settings.
-func WithInterruptConfig(rules map[string]agentkit.InterruptConfig) Option {
+func WithInterruptConfig(rules map[string]InterruptConfig) Option {
 	return func(c *config) error {
 		if c.interruptOn == nil {
-			c.interruptOn = map[string]agentkit.InterruptConfig{}
+			c.interruptOn = map[string]InterruptConfig{}
 		}
 		for k, v := range rules {
 			c.interruptOn[k] = v
@@ -295,39 +298,24 @@ func WithSessionStore(st log.Store) Option {
 func WithKVStore(kv kv.Store) Option { return func(c *config) error { c.kv = kv; return nil } }
 
 // WithMultitask sets what an Invoke on a thread that is already running
-// does: wait for it (kernel.MultitaskEnqueue, default) or fail with
-// kernel.ErrThreadBusy (kernel.MultitaskReject) — LangGraph's deployment
+// does: wait for it (durable.MultitaskEnqueue, default) or fail with
+// kernel.ErrThreadBusy (durable.MultitaskReject) — LangGraph's deployment
 // "double texting" strategies, in the library.
-func WithMultitask(s kernel.MultitaskStrategy) Option {
-	return func(c *config) error { c.extra = append(c.extra, agentkit.WithMultitask(s)); return nil }
+func WithMultitask(s durable.Multitask) Option {
+	return func(c *config) error { c.multitask = s; return nil }
 }
 
-// WithModelLog records every model call of the agent and of its
-// sub-agents (their threads are below the parent's, so a log's
-// ModelCalls(thread) lists them with the parent's)
-// (request as sent, reply, raw provider exchanges) — for debugging, e.g.
-// the kernel inspector's Model I/O tab (agentkit.WithModelLog).
-func WithModelLog(l agentkit.ModelLog) Option {
-	return func(c *config) error { c.modelLog = l; c.extra = append(c.extra, agentkit.WithModelLog(l)); return nil }
-}
-
-// WithSessionLog records what the model sees — prompt, tools, model and
-// messages of every request, and every reply — into l's session store,
-// for the agent and its sub-agents (one session per thread; sub-agent
-// threads are below the parent's, so their session ids are hashed:
-// agentkit.SessionLog.SessionID). The caller closes l.
-func WithSessionLog(l *agentkit.SessionLog) Option {
+// WithRequestLog records raw model requests and replies in the thread log.
+func WithRequestLog() Option {
 	return func(c *config) error {
-		c.sessionLog = l
-		c.extra = append(c.extra, agentkit.WithSessionLog(l))
+		c.requestLog = true
 		return nil
 	}
 }
 
-// WithDurability sets when the agent's steps reach the checkpointer
-// (agentkit.WithDurability).
-func WithDurability(d kernel.Durability) Option {
-	return func(c *config) error { c.extra = append(c.extra, agentkit.WithDurability(d)); return nil }
+// WithDurability sets when the agent's steps reach durable storage.
+func WithDurability(d durable.Durability) Option {
+	return func(c *config) error { c.durability = d; return nil }
 }
 
 // WithSummarization tunes history summarization.
@@ -342,13 +330,18 @@ func WithoutSummarization() Option { return func(c *config) error { c.noSummary 
 
 // WithAgentOptions passes agentkit options through (WithOutput[T],
 // WithWorkdir, WithSandbox, WithMaxSteps, WithChannels, ...).
-func WithAgentOptions(opts ...agentkit.Option) Option {
+func WithAgentOptions(opts ...AgentOption) Option {
 	return func(c *config) error { c.extra = append(c.extra, opts...); return nil }
 }
 
 // WithOutput asks for a structured answer of type T (read it with
 // agentkit.Output[T]).
-func WithOutput[T any]() Option { return WithAgentOptions(agentkit.WithOutput[T]()) }
+func WithOutput[T any]() Option {
+	return func(c *config) error {
+		c.output = &agent.OutputSpec{Schema: tool.SchemaOf(reflect.New(reflect.TypeFor[T]()).Elem().Interface())}
+		return nil
+	}
+}
 
 // Open resolves a "provider:model" string (e.g. "anthropic:claude-sonnet-4-5",
 // "openai:gpt-5", "openrouter:vendor/model"; "" = from the environment)
@@ -378,7 +371,7 @@ func OpenWith(modelSpec string, pOpts ProviderOptions, opts ...Option) (*Agent, 
 // their own agent loop (the engine: engine.Config.DefinitionAgentMiddleware)
 // use it to serve deep agents; New builds an agentkit agent on it.
 type Harness struct {
-	Middleware []agentkit.Middleware
+	Middleware []agent.Middleware
 	Tools      []tool.Tool
 	System     string
 	Name       string
@@ -400,10 +393,16 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		return nil, err
 	}
 	out := &Agent{closer: h.closer}
-	aopts := append([]agentkit.Option{agentkit.WithName(cfg.name), agentkit.WithSystemPrompt(cfg.system), agentkit.WithTools(cfg.tools...),
-		agentkit.WithMiddleware(h.Middleware...), agentkit.WithStore(cfg.kv)}, threadsOption(cfg)...)
-	aopts = append(aopts, cfg.extra...)
-	a, err := agentkit.New(m, aopts...)
+	for _, mw := range h.Middleware {
+		out.chain = append(out.chain, ChainEntry{Name: mw.Name()})
+	}
+	acfg := agent.Config{Name: cfg.name, SystemPrompt: cfg.system, Model: m, Tools: cfg.tools,
+		Middleware: h.Middleware, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv,
+		Durability: cfg.durability, Multitask: cfg.multitask, Output: cfg.output, RequestLog: cfg.requestLog}
+	for _, opt := range cfg.extra {
+		opt(&acfg)
+	}
+	a, err := agent.New(acfg)
 	if err != nil {
 		out.Close()
 		return nil, err
@@ -435,16 +434,6 @@ func (c closeAll) Close() error {
 	return errors.Join(errs...)
 }
 
-// threadsOption is the agentkit thread storage of the agent and its
-// sub-agents: the configured session-log store, in-memory by default.
-func threadsOption(cfg config) []agentkit.Option {
-	st := cfg.sessions
-	if st == nil {
-		st = log.NewMemory()
-	}
-	return []agentkit.Option{agentkit.WithSessionStore(st)}
-}
-
 func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	if m == nil {
 		return config{}, nil, errors.New("deep: nil model")
@@ -470,7 +459,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		cfg.tools = append(cfg.tools, mcptool.FromServer(srv)...)
 	}
 	out.Tools = slices.Clone(cfg.tools)
-	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agentkit.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
+	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agent.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
 	specs := slices.Clone(cfg.subagents)
 	ps := cfg.profiles
 	if ps == nil {
@@ -491,7 +480,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		gp.hosted = cfg.lean && cfg.runner != nil // the host derives it from the definition
 		specs = append(specs, gp)
 	}
-	build := func(s SubAgent) (*agentkit.Agent, error) {
+	build := func(s SubAgent) (*agent.Agent, error) {
 		if s.Agent != nil {
 			return s.Agent, nil
 		}
@@ -511,14 +500,14 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			fc.Permissions = s.Permissions
 			fsMW = Filesystem(fc)
 		}
-		stack := append([]agentkit.Middleware{TodoList(), fsMW, prebuilt.Summarization(summaryFor(cfg.summary, sm))}, s.Middleware...)
+		stack := append([]agent.Middleware{TodoList(), fsMW, Summarization(summaryFor(cfg.summary, sm), sm)}, s.Middleware...)
 		stack = mergeByName(stack, cfg.subMW)
 		interrupt := cfg.interruptOn
 		if s.InterruptOn != nil {
 			interrupt = s.InterruptOn
 		}
 		if len(interrupt) > 0 {
-			stack = append(stack, agentkit.HumanInTheLoop(interrupt))
+			stack = append(stack, HumanInTheLoop(interrupt))
 		}
 		// the sub-agent's own model selects its profile (Deep Agents
 		// applies harness profiles to declarative sub-agents too)
@@ -528,15 +517,9 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			system = sprof.BaseSystemPrompt
 		}
 		stack = applyProfile(sprof, stack)
-		sopts := append([]agentkit.Option{agentkit.WithName(s.Name), agentkit.WithSystemPrompt(system), agentkit.WithTools(tools...),
-			agentkit.WithMiddleware(stack...), agentkit.WithStore(cfg.kv)}, threadsOption(cfg)...)
-		if cfg.modelLog != nil {
-			sopts = append(sopts, agentkit.WithModelLog(cfg.modelLog))
-		}
-		if cfg.sessionLog != nil {
-			sopts = append(sopts, agentkit.WithSessionLog(cfg.sessionLog))
-		}
-		return agentkit.New(sm, sopts...)
+		return agent.New(agent.Config{Name: s.Name, SystemPrompt: system, Model: sm, Tools: tools,
+			Middleware: stack, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv,
+			Durability: cfg.durability, Multitask: cfg.multitask, RequestLog: cfg.requestLog})
 	}
 	for _, s := range specs {
 		if s.hosted && s.Name != "" && !subs.hosted[s.Name] {
@@ -589,18 +572,18 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	// contents become pointers to the files, then old messages fold into a
 	// summary whose sources stay readable under /conversation_history/;
 	// the agent may also compact on its own between tasks
-	var ctxMW []agentkit.Middleware
+	var ctxMW []agent.Middleware
 	switch {
 	case cfg.compaction != nil:
-		ctxMW = []agentkit.Middleware{cfg.compaction}
+		ctxMW = []agent.Middleware{cfg.compaction}
 	case !cfg.noSummary:
 		sc := summaryFor(cfg.summary, m)
 		if sc.Archive == nil {
 			sc.Archive = historyArchive(cfg.fsBackend())
 		}
-		ctxMW = []agentkit.Middleware{prebuilt.TruncateArgs(prebuilt.TruncateArgsConfig{TriggerFraction: 0.5, MaxChars: 2000,
+		ctxMW = []agent.Middleware{TruncateArgs(TruncateArgsConfig{TriggerFraction: 0.5, MaxChars: 2000,
 			Tools: []string{ToolWriteFile, ToolEditFile}, Suffix: "…(truncated: the file has the full content)"}),
-			prebuilt.Summarization(sc), prebuilt.CompactTool()}
+			Summarization(sc, m), CompactTool()}
 	}
 	if cfg.lean {
 		// only the capabilities the definition asked for, plus context
@@ -625,7 +608,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	// (dangling tool calls are closed by agentkit), the caller's
 	// middleware (same name = replaced in place), skills, prompt caching,
 	// memory, human-in-the-loop, refusals.
-	core := []agentkit.Middleware{TodoList(), cfg.filesystem()}
+	core := []agent.Middleware{TodoList(), cfg.filesystem()}
 	if len(subs.agents)+len(subs.funcs)+len(subs.hosted) > 0 {
 		core = append(core, subs)
 	}
@@ -637,24 +620,24 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		core = append(core, in)
 	}
 	stack := applyProfile(prof, mergeByName(core, cfg.middleware))
-	stack = slices.DeleteFunc(stack, func(mw agentkit.Middleware) bool {
+	stack = slices.DeleteFunc(stack, func(mw agent.Middleware) bool {
 		return mw.Name() != NameFilesystem && slices.Contains(cfg.without, mw.Name())
 	})
-	var tail []agentkit.Middleware
+	var tail []agent.Middleware
 	if sk := cfg.skillsMW(); sk != nil {
 		tail = append(tail, sk)
 	}
 	if len(cfg.memTools) > 0 {
 		tail = append(tail, memoryTools(cfg.memTools))
 	}
-	tail = append(tail, prebuilt.PromptCaching(cmp.Or(cfg.promptCaching, "5m")))
+	tail = append(tail, promptCachingMW(cmp.Or(cfg.promptCaching, "5m")))
 	if len(cfg.memory) > 0 {
 		tail = append(tail, Memory(cfg.fsBackend(), cfg.memory...))
 	}
 	if len(cfg.interruptOn) > 0 {
-		tail = append(tail, agentkit.HumanInTheLoop(cfg.interruptOn))
+		tail = append(tail, HumanInTheLoop(cfg.interruptOn))
 	}
-	tail = append(tail, prebuilt.UnsupportedContent(), prebuilt.ModelRefusal(true))
+	tail = append(tail, unsupportedContent{m}, modelRefusal(true))
 	stack = mergeByName(stack, tail)
 
 	out.Middleware = stack
@@ -663,7 +646,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 
 // skillsMW is the skills middleware of the configured dirs and host
 // catalog (nil: none).
-func (c *config) skillsMW() agentkit.Middleware {
+func (c *config) skillsMW() agent.Middleware {
 	if len(c.skills) == 0 && c.skillCat == nil && len(c.skillTools) == 0 && c.skillRes == nil {
 		return nil
 	}
@@ -704,12 +687,13 @@ func (c *config) needsApproval(name string) bool {
 
 // historyArchive keeps summarized messages as Markdown files under
 // /conversation_history/ in the agent's file backend.
-func historyArchive(b Backend) func(context.Context, *agentkit.ModelRequest, string, []schema.Message) (string, []kernel.Write, error) {
-	return func(ctx context.Context, _ *agentkit.ModelRequest, name string, msgs []schema.Message) (string, []kernel.Write, error) {
+func historyArchive(b Backend) func(context.Context, string, []schema.Message) (string, []log.Entry, error) {
+	return func(ctx context.Context, name string, msgs []schema.Message) (string, []log.Entry, error) {
 		p := "/conversation_history/" + label(name) + ".md"
-		text := prebuilt.Transcript(msgs)
+		text := transcript(msgs)
 		if inState(b, p) { // no tool call to write through: commit with the reply
-			return p, []kernel.Write{Files.Set(map[string]*FileData{p: {Content: text, Modified: time.Now().UTC()}})}, nil
+			e, err := fileUpdateEntry(map[string]*FileData{p: {Content: text, Modified: time.Now().UTC()}})
+			return p, []log.Entry{e}, err
 		}
 		return p, nil, b.Write(ctx, p, []byte(text))
 	}
@@ -731,10 +715,10 @@ func summaryFor(c SummarizationConfig, m model.Model) SummarizationConfig {
 
 // mergeByName appends extra to base; an entry named like one already in
 // base replaces it in place.
-func mergeByName(base, extra []agentkit.Middleware) []agentkit.Middleware {
+func mergeByName(base, extra []agent.Middleware) []agent.Middleware {
 	out := slices.Clone(base)
 	for _, mw := range extra {
-		if i := slices.IndexFunc(out, func(b agentkit.Middleware) bool { return b.Name() == mw.Name() }); i >= 0 {
+		if i := slices.IndexFunc(out, func(b agent.Middleware) bool { return b.Name() == mw.Name() }); i >= 0 {
 			out[i] = mw
 			continue
 		}

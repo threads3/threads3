@@ -92,10 +92,11 @@ type entryType struct {
 }
 
 var (
-	registry   sync.Map // name → entryType
-	extName    = regexp.MustCompile(`^[a-z][a-z0-9_]*([./][a-z][a-z0-9_]*)+$`)
-	validIDRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	errNoValue = errors.New("no value")
+	registry      sync.Map // name → entryType
+	extName       = regexp.MustCompile(`^[a-z][a-z0-9_]*([./][a-z][a-z0-9_]*)+$`)
+	validIDRe     = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	validThreadRe = regexp.MustCompile(`^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+){0,15}$`)
+	errNoValue    = errors.New("no value")
 )
 
 // Register declares an extension entry type: name must be namespaced

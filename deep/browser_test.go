@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 )
@@ -44,7 +43,7 @@ func TestBrowserTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "t", agentkit.Prompt("price?"))
+	res, err := a.Invoke(ctx, "t", deep.Prompt("price?"))
 	if err != nil {
 		t.Fatal(err)
 	}

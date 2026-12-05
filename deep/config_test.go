@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/model/provider"
@@ -33,11 +32,11 @@ func TestNewConfigBuildsConfiguredAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := a.Invoke(ctx, "config-smoke", agentkit.Prompt("go"))
+	res, err := a.Invoke(ctx, "config-smoke", deep.Prompt("go"))
 	if err != nil || !res.Interrupted() {
 		t.Fatalf("approval pause: %v %+v", err, res)
 	}
-	res, err = a.Invoke(ctx, "config-smoke", agentkit.ApproveAll(res))
+	res, err = a.Resume(ctx, "config-smoke", deep.ApproveAll(res))
 	if err != nil || res.Text() != "configured done" {
 		t.Fatalf("resume: %v %q", err, res.Text())
 	}
@@ -123,8 +122,8 @@ func TestOpenConfigUsesRegisteredProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := a.Run(ctx, "go")
-	if err != nil || res != "open config" {
-		t.Fatalf("%q %v", res, err)
+	if err != nil || res.Text() != "open config" {
+		t.Fatalf("%q %v", res.Text(), err)
 	}
 }
 

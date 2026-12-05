@@ -12,9 +12,9 @@ import (
 	"sync"
 	"testing/fstest"
 
-	"github.com/threads3/threads3/agentkit"
-	"github.com/threads3/threads3/agentkit/prebuilt"
-	"github.com/threads3/threads3/kernel"
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/skills"
@@ -34,7 +34,7 @@ const (
 )
 
 // Todos is the plan written by todo_write.
-var Todos = kernel.NewChannel[[]coding.TodoItem]("todos")
+var Todos = agent.NewState[[]coding.TodoItem]("deep.todos")
 
 // --- todo list -------------------------------------------------------------
 
@@ -42,13 +42,11 @@ type todoList struct{}
 
 // TodoList gives the agent a todo_write planning tool; the plan is kept
 // in the Todos channel.
-func TodoList() agentkit.Middleware { return todoList{} }
+func TodoList() agent.Middleware { return todoList{} }
 
 func (todoList) Name() string { return NameTodoList }
 
 func (todoList) Tools() []tool.Tool { return pick(coding.ShellTools(), "todo_write") }
-
-func (todoList) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{Todos} }
 
 // SystemPrompt is the planning guidance. The plan itself is not in it
 // while the model can see it in the conversation (its last successful
@@ -56,10 +54,10 @@ func (todoList) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{Todo
 // would invalidate the provider's prompt cache for the whole thread. Only
 // once that call is out of the model's view (folded into a summary,
 // compacted away) is the plan listed here, until the next todo_write.
-func (todoList) SystemPrompt(s kernel.State) string {
+func (todoList) Prompt(pc agent.PromptContext) string {
 	p := "## Planning\nFor tasks with several steps, keep a plan with `todo_write` (mark one item in_progress, complete items as you go). Skip it for simple requests."
-	todos, _ := Todos.Lookup(s)
-	if len(todos) == 0 || planVisible(s) {
+	todos, found, err := Todos.Get(pc.Entries)
+	if err != nil || !found || len(todos) == 0 || planVisible(pc.View.Messages) {
 		return p
 	}
 	var b strings.Builder
@@ -69,12 +67,11 @@ func (todoList) SystemPrompt(s kernel.State) string {
 	return p + "\nCurrent plan (your earlier todo_write call is no longer in the conversation):" + b.String()
 }
 
-// planVisible reports whether the thread's messages still show the model
-// a successful todo_write call (the newest one wrote the current plan).
-func planVisible(s kernel.State) bool {
-	msgs := agentkit.Messages.Shared(s)
+// planVisible reports whether the model-visible messages still show a
+// successful todo_write call (the newest one wrote the current plan).
+func planVisible(msgs []schema.Message) bool {
 	failed := map[string]bool{} // tool results seen so far (scanning back): call id → is error
-	for i, start := len(msgs)-1, prebuilt.FoldStart(s, msgs); i >= start; i-- {
+	for i := len(msgs) - 1; i >= 0; i-- {
 		for _, b := range msgs[i].Content {
 			switch {
 			case b.Type == schema.BlockToolResult:
@@ -89,17 +86,21 @@ func planVisible(s kernel.State) bool {
 	return false
 }
 
-func (todoList) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
-	res, err := next(ctx, c)
-	if err == nil && !res.IsError && c.Name == "todo_write" {
-		var in struct {
-			Todos []coding.TodoItem `json:"todos"`
+func (todoList) WrapTool(next agent.ToolHandler) agent.ToolHandler {
+	return func(c durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
+		out, err := next(c, call)
+		if err == nil && !out.Result.IsError && call.Name == "todo_write" {
+			var in struct {
+				Todos []coding.TodoItem `json:"todos"`
+			}
+			if json.Unmarshal(call.Input, &in) == nil {
+				if e, err := Todos.Entry(in.Todos); err == nil {
+					out.Entries = append(out.Entries, e)
+				}
+			}
 		}
-		if json.Unmarshal(c.Input, &in) == nil {
-			agentkit.ToolWrites(ctx, Todos.Set(in.Todos))
-		}
+		return out, err
 	}
-	return res, err
 }
 
 func pick(ts []tool.Tool, names ...string) []tool.Tool {
@@ -125,17 +126,17 @@ type SubAgent struct {
 	// Model defaults to the main agent's.
 	Model model.Model
 	// Middleware is added to the sub-agent's default stack.
-	Middleware []agentkit.Middleware
+	Middleware []agent.Middleware
 	// Permissions replace the main agent's file permission rules for this
 	// sub-agent (nil = inherit); InterruptOn replaces its approval rules
 	// (nil = inherit, empty map = none).
 	Permissions []Permission
-	InterruptOn map[string]agentkit.InterruptConfig
+	InterruptOn map[string]InterruptConfig
 	// Agent is a ready-made sub-agent (an agentkit or deep agent with its
 	// own stack, Deep Agents' CompiledSubAgent); Model, Tools and
 	// Middleware are then ignored. It must use a durable checkpointer for
 	// its threads to survive restarts.
-	Agent *agentkit.Agent
+	Agent *agent.Agent
 	// Run is a sub-agent as a function — a kernel graph, a workflow, a
 	// remote call — given the task's thread id and prompt, returning the
 	// report. It runs once per task call (kernel.Journal).
@@ -164,7 +165,7 @@ type TaskRequest struct {
 type subAgents struct {
 	runner SubAgentRunner
 	hosted map[string]bool // run by the runner only
-	agents map[string]*agentkit.Agent
+	agents map[string]*agent.Agent
 	funcs  map[string]func(ctx context.Context, thread, prompt string) (string, error)
 	descs  []string
 }
@@ -188,8 +189,8 @@ const maxSchemaRetries = 2
 func taskPrompt(ctx context.Context, in taskIn) string {
 	var b strings.Builder
 	if in.Fork {
-		if st, ok := agentkit.ToolState(ctx); ok {
-			if fc := prebuilt.ForkedContext(agentkit.Messages.Get(st)); fc != "" {
+		if rt := agent.RuntimeOf(ctx); rt != nil {
+			if fc := forkedContext(rt.View.Messages); fc != "" {
 				b.WriteString(fc + "\n\n")
 			}
 		}
@@ -203,7 +204,7 @@ func taskPrompt(ctx context.Context, in taskIn) string {
 
 func (s *subAgents) Name() string { return NameSubAgents }
 
-func (s *subAgents) SystemPrompt(kernel.State) string {
+func (s *subAgents) Prompt(agent.PromptContext) string {
 	return "## Sub-agents\nUse `task` to hand an isolated, self-contained piece of work to a sub-agent (it starts with a fresh context — or with this conversation when you set fork — and returns one report; set response_schema for a JSON answer). Run independent tasks in parallel by calling `task` several times in one turn. Available:\n" + strings.Join(s.descs, "\n")
 }
 
@@ -225,98 +226,186 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			return res, nil
 		}
 	}
+	thread := c.TaskID + "/task/" + c.CallID
 	if fn := s.funcs[in.SubagentType]; fn != nil {
-		thread := c.TaskID + "/task/" + c.CallID
-		agentkit.SubagentLifecycle(ctx, in.SubagentType, c.CallID, false, in.Description)
-		raw, err := kernel.Journal(ctx, "task:"+c.CallID, func() (json.RawMessage, error) {
-			out, err := fn(ctx, thread, taskPrompt(ctx, in))
-			if err != nil {
-				return nil, err
-			}
-			return json.Marshal(out)
-		})
+		SubagentLifecycle(ctx, in.SubagentType, c.CallID, false, in.Description)
+		out, err := fn(ctx, thread, taskPrompt(ctx, in))
 		if err != nil {
 			return tool.TextResult("sub-agent "+in.SubagentType+" failed: "+err.Error(), true), nil
 		}
-		var text string
-		_ = json.Unmarshal(raw, &text)
-		agentkit.SubagentLifecycle(ctx, in.SubagentType, c.CallID, true, text)
-		return tool.TextResult(text, false), nil
+		SubagentLifecycle(ctx, in.SubagentType, c.CallID, true, out)
+		return tool.TextResult(out, false), nil
 	}
 	sub := s.agents[in.SubagentType]
 	if sub == nil {
 		return tool.TextResult(fmt.Sprintf("unknown subagent_type %q; available: %s", in.SubagentType, strings.Join(s.names(), ", ")), true), nil
 	}
-	thread := c.TaskID + "/task/" + c.CallID
-	// drive runs the child and pipes its stream into ours, so parallel
-	// sub-agents show up live (interleaved, tagged with their name).
-	drive := func(in agentkit.Input) error {
-		for ev, err := range sub.Stream(ctx, thread, in) {
-			if err != nil {
-				return err
-			}
-			agentkit.ForwardTask(ctx, sub.Name(), c.CallID, ev)
-		}
-		return nil
+	dc, ok := durable.FromContext(ctx)
+	if !ok {
+		return tool.Result{}, errors.New("deep: task outside durable execution")
 	}
-	for {
-		snap, err := sub.State(ctx, thread)
-		switch {
-		case errors.Is(err, kernel.ErrNoThread):
-			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, false, in.Description)
-			if err := drive(agentkit.Prompt(taskPrompt(ctx, in))); err != nil {
-				return tool.Result{}, err
-			}
-			continue
-		case err != nil:
-			return tool.Result{}, err
-		case len(snap.Interrupts) > 0:
-			pending := map[string]agentkit.ApprovalRequest{}
-			for id, req := range agentkit.Requests(&agentkit.Result{Interrupts: snap.Interrupts}) {
-				pending[id] = req
-			}
-			answers, err := kernel.InterruptAs[map[string]json.RawMessage](ctx, agentkit.ApprovalRequest{Tool: "task", Agent: sub.Name(), Nested: pending})
+
+	drive := func(input agent.Input) (*agent.Result, error) {
+		var res *agent.Result
+		for ev, err := range sub.Stream(ctx, thread, input) {
 			if err != nil {
-				return tool.Result{}, err
+				return nil, err
+			}
+			if ev.Kind == agent.EventResult {
+				res = ev.Result
+				continue
+			}
+			agent.ForwardTask(ctx, in.SubagentType, c.CallID, ev)
+		}
+		if res == nil {
+			return nil, errors.New("deep: sub-agent stream ended without a result")
+		}
+		return res, nil
+	}
+
+	started := false
+	for {
+		entries, err := sub.Entries(ctx, thread)
+		exists := err == nil && len(entries) > 0
+		if err != nil && !errors.Is(err, log.ErrNotFound) {
+			return tool.Result{}, err
+		}
+		waitingInput, nested, err := childWaits(entries)
+		if err != nil {
+			return tool.Result{}, err
+		}
+		var res *agent.Result
+		switch {
+		case !exists:
+			SubagentLifecycle(ctx, in.SubagentType, c.CallID, false, in.Description)
+			res, err = drive(agent.Input{Messages: []schema.Message{UserText(taskPrompt(ctx, in))}})
+			started = true
+		case len(nested) > 0:
+			key := "deep/task-approval/" + c.CallID
+			answers, aerr := durable.Await[map[string]json.RawMessage](dc, key, ApprovalRequest{Tool: "task", Agent: in.SubagentType, Nested: nested})
+			if aerr != nil {
+				return tool.Result{}, aerr
 			}
 			fwd := map[string]any{}
 			for id, v := range answers {
-				if _, ok := pending[id]; ok {
+				if _, ok := nested[id]; ok {
 					fwd[id] = v
 				}
 			}
 			if len(fwd) == 0 {
-				continue // an answer replayed from an earlier pause: ask the next one
+				continue
 			}
-			if err := drive(kernel.ResumeEach(fwd)); err != nil {
+			if _, err := sub.Resume(ctx, thread, fwd); err != nil {
 				return tool.Result{}, err
 			}
-		case len(snap.Next) > 0:
-			if err := drive(agentkit.Continue()); err != nil {
-				return tool.Result{}, err
-			}
+			continue
+		case waitingInput:
+			res = &agent.Result{Thread: thread, Status: agent.StatusReady}
 		default:
-			res := &agentkit.Result{Messages: agentkit.Messages.Get(snap.State)}
-			text := res.Text()
-			if len(in.ResponseSchema) > 0 {
-				out, verr := agentkit.JSONAnswer(text, in.ResponseSchema)
-				if verr != nil {
-					// sends back so far: the user turns after the first
-					if tries := countUserTurns(res.Messages) - 1; tries < maxSchemaRetries {
-						if err := drive(agentkit.Prompt("Your answer does not match the response schema: " + verr.Error() + ". Reply with only the corrected JSON object.")); err != nil {
-							return tool.Result{}, err
-						}
-						continue
-					}
-					agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, text)
-					return tool.TextResult("the sub-agent's answer does not match the response schema: "+verr.Error()+"\n"+text, true), nil
-				}
-				text = string(out)
+			res, err = drive(agent.Input{})
+		}
+		if err != nil {
+			return tool.Result{}, err
+		}
+		if res == nil {
+			continue
+		}
+		entries, err = sub.Entries(ctx, thread)
+		if err == nil {
+			_, nested, err = childWaits(entries)
+			if err != nil {
+				return tool.Result{}, err
 			}
-			agentkit.SubagentLifecycle(ctx, sub.Name(), c.CallID, true, text)
-			return tool.TextResult(text, false), nil
+			if len(nested) > 0 {
+				continue
+			}
+		}
+		if !started && !exists {
+			continue
+		}
+		msgs, err := childMessages(ctx, sub, thread)
+		if err != nil {
+			return tool.Result{}, err
+		}
+		text := lastAssistantText(msgs)
+		if len(in.ResponseSchema) > 0 {
+			out, verr := agent.JSONAnswer(text, in.ResponseSchema)
+			if verr != nil {
+				if tries := countUserTurns(msgs) - 1; tries < maxSchemaRetries {
+					if _, err := drive(agent.Input{Messages: []schema.Message{UserText("Your answer does not match the response schema: " + verr.Error() + ". Reply with only the corrected JSON object.")}}); err != nil {
+						return tool.Result{}, err
+					}
+					continue
+				}
+				SubagentLifecycle(ctx, in.SubagentType, c.CallID, true, text)
+				return tool.TextResult("the sub-agent's answer does not match the response schema: "+verr.Error()+"\n"+text, true), nil
+			}
+			text = string(out)
+		}
+		SubagentLifecycle(ctx, in.SubagentType, c.CallID, true, text)
+		return tool.TextResult(text, false), nil
+	}
+}
+
+// childWaits inspects a child branch for unanswered input and approval awaits.
+func childWaits(entries []log.Entry) (input bool, approvals map[string]ApprovalRequest, err error) {
+	answered := map[string]bool{}
+	pending := map[string]log.AwaitData{}
+	for _, e := range entries {
+		switch {
+		case log.Await.Is(e):
+			a, derr := log.Await.Decode(e)
+			if derr != nil {
+				return false, nil, derr
+			}
+			pending[a.Key] = a
+		case log.Resume.Is(e):
+			r, derr := log.Resume.Decode(e)
+			if derr != nil {
+				return false, nil, derr
+			}
+			answered[r.Key] = true
 		}
 	}
+	approvals = map[string]ApprovalRequest{}
+	for key, a := range pending {
+		if answered[key] {
+			continue
+		}
+		if strings.HasPrefix(key, "agent/input/") {
+			input = true
+			continue
+		}
+		if strings.HasPrefix(key, "agent/turn-limit/") {
+			continue
+		}
+		var req ApprovalRequest
+		if json.Unmarshal(a.Prompt, &req) == nil && req.Tool != "" {
+			approvals[key] = req
+		}
+	}
+	return input, approvals, nil
+}
+
+func childMessages(ctx context.Context, sub *agent.Agent, thread string) ([]schema.Message, error) {
+	entries, err := sub.Entries(ctx, thread)
+	if err != nil {
+		return nil, err
+	}
+	view, err := log.BuildView(entries)
+	if err != nil {
+		return nil, err
+	}
+	return view.Messages, nil
+}
+
+func lastAssistantText(msgs []schema.Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == schema.RoleAssistant {
+			return schema.Text(msgs[i].Content)
+		}
+	}
+	return ""
 }
 
 func countUserTurns(msgs []schema.Message) int {
@@ -344,13 +433,6 @@ func (s *subAgents) names() []string {
 	return out
 }
 
-// --- summarization ---------------------------------------------------------
-
-// SummarizationConfig tunes the default stack's summarization (see
-// prebuilt.Summarization: request-only, 85% of the context window, the
-// fold kept in the "summarization" channel).
-type SummarizationConfig = prebuilt.SummarizationConfig
-
 // --- skills ----------------------------------------------------------------
 
 type skillsMW struct {
@@ -374,7 +456,7 @@ type skillsCache struct {
 // any other from the agent's backend (e.g. /skills/ in a StoreBackend),
 // so skills can live with the agent's files. Names and descriptions are
 // in the prompt; the skill tool loads the full instructions.
-func Skills(b Backend, dirs ...string) agentkit.Middleware {
+func Skills(b Backend, dirs ...string) agent.Middleware {
 	return SkillsWith(SkillsConfig{Backend: b, Dirs: dirs})
 }
 
@@ -392,7 +474,7 @@ type SkillsConfig struct {
 	// Resolve maps an include_tools name of a read skill to tools at run
 	// time (generated MCP names, per-user tools); called per model call
 	// and per tool call, keep it fast.
-	Resolve func(name string, rt *agentkit.Runtime) []tool.Tool
+	Resolve func(name string, rt *agent.Runtime) []tool.Tool
 	// Catalog is a host's skill catalog (the engine's, live and per
 	// definition), merged with the dirs' skills.
 	Catalog func(ctx context.Context) *skills.Catalog
@@ -402,7 +484,7 @@ type SkillsConfig struct {
 }
 
 // SkillsWith is Skills with skill tools.
-func SkillsWith(cfg SkillsConfig) agentkit.Middleware {
+func SkillsWith(cfg SkillsConfig) agent.Middleware {
 	var local []string
 	for _, d := range cfg.Dirs {
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
@@ -416,22 +498,23 @@ func SkillsWith(cfg SkillsConfig) agentkit.Middleware {
 // (Deep Agents' pinned_skills): their full instructions are in every
 // model call's system prompt and they count as read (their skill tools
 // are offered) until the next write replaces the list — an empty list
-// unpins. Write it with the input: PromptWithSkills, or
-// kernel.Values(..., PinnedSkills.Set(names)). Unknown names are skipped.
-var PinnedSkills = kernel.NewChannel[[]string]("pinned_skills")
+// unpins. Unknown names are skipped.
+var PinnedSkills = agent.NewState[[]string]("deep.pinned_skills")
 
 // PromptWithSkills is new user input that pins skills (none = unpin),
 // e.g. the names an app found as "/skill-name" in the message.
-func PromptWithSkills(text string, names ...string) agentkit.Input {
-	return kernel.Values(agentkit.Messages.Set([]schema.Message{agentkit.UserText(text)}), PinnedSkills.Set(names))
+func PromptWithSkills(text string, names ...string) agent.Input {
+	in := Prompt(text)
+	if e, err := PinnedSkills.Entry(append([]string(nil), names...)); err == nil {
+		in.Entries = append(in.Entries, e)
+	}
+	return in
 }
 
-func (*skillsMW) Channels() []kernel.ChannelDef { return []kernel.ChannelDef{PinnedSkills} }
-
 // usable are the skills read in msgs plus the pinned ones.
-func usable(msgs []schema.Message, st kernel.State) map[string]bool {
+func usable(msgs []schema.Message, entries []log.Entry) map[string]bool {
 	out := skills.Loaded(msgs)
-	if pinned, ok := PinnedSkills.Lookup(st); ok {
+	if pinned, ok, err := PinnedSkills.Get(entries); err == nil && ok {
 		for _, n := range pinned {
 			out[n] = true
 		}
@@ -441,7 +524,7 @@ func usable(msgs []schema.Message, st kernel.State) map[string]bool {
 
 // skillTools are the skill tools usable with loaded: the gated tools
 // (cfg.Tools claimed by a skill) disclosed, the resolved ones.
-func (s *skillsMW) skillTools(cat *skills.Catalog, loaded map[string]bool, rt *agentkit.Runtime, offered ...string) (hidden map[string]bool, extra []tool.Tool) {
+func (s *skillsMW) skillTools(cat *skills.Catalog, loaded map[string]bool, rt *agent.Runtime, offered ...string) (hidden map[string]bool, extra []tool.Tool) {
 	hidden = map[string]bool{}
 	names := offered
 	if !s.cfg.GateOffered {
@@ -475,25 +558,33 @@ func (s *skillsMW) skillTools(cat *skills.Catalog, loaded map[string]bool, rt *a
 	return hidden, extra
 }
 
-// WrapToolCall refuses gated skill tools whose skill was not read and
-// runs resolved ones.
-func (s *skillsMW) WrapToolCall(ctx context.Context, c *agentkit.ToolCall, next agentkit.ToolHandler) (tool.Result, error) {
-	if len(s.cfg.Tools) == 0 && s.cfg.Resolve == nil && !s.cfg.GateOffered {
-		return next(ctx, c)
-	}
-	cat := s.catalog(agentkit.StateContext(ctx, c.State))
-	hidden, extra := s.skillTools(cat, usable(agentkit.Messages.Shared(c.State), c.State), c.Runtime, c.Name)
-	if hidden[c.Name] {
-		return tool.TextResult(fmt.Sprintf("unknown tool %q: read the skill that provides it first", c.Name), true), nil
-	}
-	if c.Tool == nil {
-		if i := slices.IndexFunc(extra, func(t tool.Tool) bool { return t.Spec().Name == c.Name }); i >= 0 {
-			cp := *c
-			cp.Tool = extra[i]
-			return next(ctx, &cp)
+// WrapTool refuses gated skill tools whose skill was not read and
+// deterministically resolves dynamically disclosed tools.
+func (s *skillsMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
+	return func(dc durable.Ctx, c *agent.ToolCall) (agent.ToolOutcome, error) {
+		if len(s.cfg.Tools) == 0 && s.cfg.Resolve == nil && !s.cfg.GateOffered {
+			return next(dc, c)
 		}
+		rt := agent.RuntimeOf(dc)
+		var entries []log.Entry
+		var msgs []schema.Message
+		if rt != nil {
+			entries, msgs = rt.Entries, rt.View.Messages
+		}
+		cat := s.catalog(dc)
+		hidden, extra := s.skillTools(cat, usable(msgs, entries), rt, c.Name)
+		if hidden[c.Name] {
+			return agent.ToolOutcome{Result: tool.TextResult(fmt.Sprintf("unknown tool %q: read the skill that provides it first", c.Name), true)}, nil
+		}
+		if c.Tool == nil {
+			if i := slices.IndexFunc(extra, func(t tool.Tool) bool { return t.Spec().Name == c.Name }); i >= 0 {
+				cp := *c
+				cp.Tool = extra[i]
+				return next(dc, &cp)
+			}
+		}
+		return next(dc, c)
 	}
-	return next(ctx, c)
 }
 
 func (*skillsMW) Name() string { return NameSkills }
@@ -536,7 +627,7 @@ func (s *skillsMW) backendDir(ctx context.Context, dir string) *skills.Catalog {
 		fmt.Fprintf(&stamp, "%s\x00%d\x00%d\n", f.Path, f.Size, f.ModTime.UnixNano())
 	}
 	key := dir
-	if rt := agentkit.RuntimeOf(ctx); rt != nil {
+	if rt := agent.RuntimeOf(ctx); rt != nil {
 		key = rt.Agent + "\x00" + rt.Thread + "\x00" + dir
 	}
 	s.mu.Lock()
@@ -563,40 +654,46 @@ func (s *skillsMW) backendDir(ctx context.Context, dir string) *skills.Catalog {
 	return cat
 }
 
-func (s *skillsMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	cat := s.catalog(agentkit.StateContext(ctx, r.State))
-	if len(cat.Skills) == 0 {
-		return next(ctx, r)
-	}
-	var b strings.Builder
-	b.WriteString(skills.Prompt(cat))
-	if pinned, ok := PinnedSkills.Lookup(r.State); ok {
-		for _, n := range pinned {
-			if sk, ok := cat.Get(n); ok {
-				if data, err := sk.Body(); err == nil {
-					fmt.Fprintf(&b, "\n\n## Pinned skill: %s\n%s", sk.Name, data)
+func (s *skillsMW) WrapModel(next agent.ModelHandler) agent.ModelHandler {
+	return func(ctx context.Context, r *agent.ModelRequest) (*agent.ModelResponse, error) {
+		cat := s.catalog(ctx)
+		if len(cat.Skills) == 0 {
+			return next(ctx, r)
+		}
+		rt := agent.RuntimeOf(ctx)
+		var entries []log.Entry
+		if rt != nil {
+			entries = rt.Entries
+		}
+		var b strings.Builder
+		b.WriteString(skills.Prompt(cat))
+		if pinned, ok, err := PinnedSkills.Get(entries); err == nil && ok {
+			for _, n := range pinned {
+				if sk, ok := cat.Get(n); ok {
+					if data, err := sk.Body(); err == nil {
+						fmt.Fprintf(&b, "\n\n## Pinned skill: %s\n%s", sk.Name, data)
+					}
 				}
 			}
 		}
-	}
-	cp := *r
-	cp.System = strings.TrimSpace(cp.System + "\n\n" + b.String())
-	if len(s.cfg.Tools) > 0 || s.cfg.Resolve != nil || s.cfg.GateOffered {
-		// skill tools appear once their skill was read in this request
-		// (or pinned)
-		offered := make([]string, 0, len(r.Tools))
-		for _, t := range r.Tools {
-			offered = append(offered, t.Spec().Name)
-		}
-		hidden, extra := s.skillTools(cat, usable(r.Messages, r.State), r.Runtime, offered...)
-		cp.Tools = slices.DeleteFunc(slices.Clone(r.Tools), func(t tool.Tool) bool { return hidden[t.Spec().Name] })
-		for _, t := range extra {
-			if !slices.ContainsFunc(cp.Tools, func(o tool.Tool) bool { return o.Spec().Name == t.Spec().Name }) {
-				cp.Tools = append(cp.Tools, t)
+		cp := *r
+		cp.System = strings.TrimSpace(cp.System + "\n\n" + b.String())
+		if len(s.cfg.Tools) > 0 || s.cfg.Resolve != nil || s.cfg.GateOffered {
+			offered := make([]string, 0, len(r.Tools))
+			for _, t := range r.Tools {
+				offered = append(offered, t.Name)
+			}
+			hidden, extra := s.skillTools(cat, usable(r.Messages, entries), rt, offered...)
+			cp.Tools = slices.DeleteFunc(slices.Clone(r.Tools), func(t model.ToolDef) bool { return hidden[t.Name] })
+			for _, t := range extra {
+				sp := t.Spec()
+				if !slices.ContainsFunc(cp.Tools, func(o model.ToolDef) bool { return o.Name == sp.Name }) {
+					cp.Tools = append(cp.Tools, model.ToolDef{Name: sp.Name, Description: sp.Description, InputSchema: append(json.RawMessage(nil), sp.InputSchema...)})
+				}
 			}
 		}
+		return next(ctx, &cp)
 	}
-	return next(ctx, &cp)
 }
 
 // Tools are the skill tool (skills.Tool over this middleware's catalog)
@@ -616,38 +713,33 @@ type memoryMW struct {
 // model call (Deep Agents' MemoryMiddleware): each path is read from the
 // agent's backend — so the agent can update its memory with edit_file —
 // falling back to the local disk; missing files are skipped.
-func Memory(b Backend, paths ...string) agentkit.Middleware { return &memoryMW{paths: paths, b: b} }
+func Memory(b Backend, paths ...string) agent.Middleware { return &memoryMW{paths: paths, b: b} }
 
 func (*memoryMW) Name() string { return NameMemory }
 
-func (m *memoryMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest, next agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	sctx := agentkit.StateContext(ctx, r.State)
-	var b strings.Builder
-	for _, p := range m.paths {
-		var data []byte
-		var err error = fs.ErrNotExist
-		if m.b != nil {
-			data, err = m.b.Read(sctx, cleanPath(p))
+func (m *memoryMW) WrapModel(next agent.ModelHandler) agent.ModelHandler {
+	return func(ctx context.Context, r *agent.ModelRequest) (*agent.ModelResponse, error) {
+		sctx := ctx
+		var b strings.Builder
+		for _, p := range m.paths {
+			var data []byte
+			var err error = fs.ErrNotExist
+			if m.b != nil {
+				data, err = m.b.Read(sctx, cleanPath(p))
+			}
+			if err != nil {
+				data, err = os.ReadFile(p)
+			}
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			fmt.Fprintf(&b, "<agent_memory path=%q>\n%s\n</agent_memory>\n", p, data)
 		}
-		if err != nil {
-			data, err = os.ReadFile(p)
+		if b.Len() == 0 {
+			return next(ctx, r)
 		}
-		if err != nil || len(data) == 0 {
-			continue
-		}
-		fmt.Fprintf(&b, "<agent_memory path=%q>\n%s\n</agent_memory>\n", p, data)
+		cp := *r
+		cp.System = strings.TrimSpace(cp.System + "\n\n## Memory\n" + strings.TrimSpace(b.String()))
+		return next(ctx, &cp)
 	}
-	if b.Len() == 0 {
-		return next(ctx, r)
-	}
-	cp := *r
-	cp.System = strings.TrimSpace(cp.System + "\n\n## Memory\n" + strings.TrimSpace(b.String()))
-	return next(ctx, &cp)
 }
-
-var (
-	_ agentkit.WrapToolCallHook  = todoList{}
-	_ agentkit.ToolProvider      = (*subAgents)(nil)
-	_ agentkit.WrapModelCallHook = (*skillsMW)(nil)
-	_ agentkit.WrapModelCallHook = (*memoryMW)(nil)
-)

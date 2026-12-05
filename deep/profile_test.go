@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/model"
@@ -85,7 +84,7 @@ func TestProfilesReachSubAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); err != nil {
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
 		t.Fatal(err)
 	}
 	main := m.Requests()[0]
