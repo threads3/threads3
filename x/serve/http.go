@@ -14,6 +14,7 @@ import (
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 // Handler returns the REST/SSE adapter.
@@ -87,6 +88,10 @@ func (s *Server) threadAgent(ctx context.Context, thread, requested string) (str
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+		return false
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -357,7 +362,7 @@ func (s *Server) writeSSE(w http.ResponseWriter, r *http.Request, thread string,
 			return
 		}
 		id := ev.Seq
-		if ev.Kind != agent.EventMessage {
+		if ev.Kind != agent.EventMessage || ev.Task != "" {
 			id = -1
 		}
 		write(id, string(ev.Kind), ev)
@@ -413,9 +418,13 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Agent   string          `json:"agent"`
-		Key     string          `json:"key"`
-		Verdict durable.Verdict `json:"verdict"`
+		Agent   string `json:"agent"`
+		Key     string `json:"key"`
+		Verdict struct {
+			Applied *bool           `json:"applied"`
+			Result  json.RawMessage `json:"result,omitempty"`
+			Note    string          `json:"note,omitempty"`
+		} `json:"verdict"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -430,7 +439,25 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	res, err := a.Reconcile(r.Context(), r.PathValue("id"), req.Key, req.Verdict)
+	if req.Verdict.Applied == nil {
+		writeErr(w, errBadRequest("verdict.applied is required"))
+		return
+	}
+	verdict := durable.Verdict{Applied: *req.Verdict.Applied, Note: req.Verdict.Note}
+	if len(req.Verdict.Result) != 0 {
+		var outcome agent.ToolOutcome
+		if err := json.Unmarshal(req.Verdict.Result, &outcome); err == nil && (len(outcome.Result.Content) != 0 || len(outcome.Entries) != 0) {
+			verdict.Result = outcome
+		} else {
+			var tr tool.Result
+			if err := json.Unmarshal(req.Verdict.Result, &tr); err != nil {
+				writeErr(w, errBadRequest("invalid verdict.result"))
+				return
+			}
+			verdict.Result = tr
+		}
+	}
+	res, err := a.Reconcile(r.Context(), r.PathValue("id"), req.Key, verdict)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -481,13 +508,45 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 	for k, v := range src.Header().Meta {
 		meta[k] = v
 	}
+	if req.At != "" {
+		all, err := log.All(r.Context(), src)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		path, err := log.Path(all, src.Leaf())
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		var target log.Entry
+		for _, e := range path {
+			if e.ID == req.At {
+				target = e
+				break
+			}
+		}
+		if target.ID == "" {
+			writeErr(w, errBadRequest("fork target is not on the active branch"))
+			return
+		}
+		switch target.Type {
+		case log.Step.Name(), log.Await.Name(), log.Effect.Name(), log.Reconcile.Name():
+		default:
+			writeErr(w, errBadRequest("fork target must be a durable execution boundary"))
+			return
+		}
+	}
 	h, err := log.Fork(r.Context(), s.cfg.Store, src, req.At, log.Header{ID: req.ID, Meta: meta})
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
 	id := h.Header().ID
-	_ = h.Close()
+	if err := h.Close(); err != nil {
+		writeErr(w, err)
+		return
+	}
 	writeJSON(w, 201, map[string]string{"id": id})
 }
 

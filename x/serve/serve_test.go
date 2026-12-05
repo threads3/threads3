@@ -50,6 +50,7 @@ func post(t *testing.T, h http.Handler, path string, body any) *httptest.Respons
 	t.Helper()
 	raw, _ := json.Marshal(body)
 	r := httptest.NewRequest("POST", path, bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
@@ -92,6 +93,7 @@ func TestSSEReplaysMessagesAfterLastEventID(t *testing.T) {
 	}
 	raw, _ := json.Marshal(map[string]any{"agent": "tester", "prompt": "again"})
 	r = httptest.NewRequest("POST", "/v1/threads/t3/runs?stream=true", bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Last-Event-ID", "0")
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -106,6 +108,7 @@ func TestSSEStream(t *testing.T) {
 	post(t, h, "/v1/threads", map[string]string{"agent": "tester", "id": "t2"})
 	raw, _ := json.Marshal(map[string]any{"agent": "tester", "prompt": "hi"})
 	r := httptest.NewRequest("POST", "/v1/threads/t2/runs?stream=true", bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "event: result") || !strings.Contains(w.Body.String(), "hello") {
@@ -375,6 +378,7 @@ func TestSSEReplayIncludesBothPersistedReplies(t *testing.T) {
 	}
 	raw, _ := json.Marshal(map[string]any{"prompt": "ignored"})
 	r := httptest.NewRequest("POST", "/v1/threads/replay/runs?stream=true", bytes.NewReader(raw))
+	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Last-Event-ID", "0")
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, r)
