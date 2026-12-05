@@ -104,6 +104,7 @@ field PromptContext.Entries []log.Entry
 field PromptContext.Thread string
 field PromptContext.View log.View
 field Result.Message *schema.Message
+field Result.Messages []schema.Message
 field Result.Output json.RawMessage
 field Result.Pending []durable.Pending
 field Result.Status Status
@@ -157,6 +158,8 @@ method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
 method (*Agent) View(context.Context, string) (log.View, error)
 method (*Compaction) Validate() error
 method (*ModelResponse) ToolCalls() []ToolCall
+method (*Result) Interrupted() bool
+method (*Result) Text() string
 method (*State[T]) Entry(T) (log.Entry, error)
 method (*State[T]) Get([]log.Entry) (T, bool, error)
 method (*State[T]) Name() string

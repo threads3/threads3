@@ -178,8 +178,10 @@ type Result struct {
 	Thread  string
 	Status  Status
 	Message *schema.Message
-	Pending []durable.Pending
-	Output  json.RawMessage
+	// Messages is the model-visible conversation after this invocation.
+	Messages []schema.Message
+	Pending  []durable.Pending
+	Output   json.RawMessage
 }
 
 // Invoke starts a thread or continues one waiting for input. On an existing
@@ -915,6 +917,7 @@ func (a *Agent) result(ctx context.Context, thread string, st durable.Status, pe
 		res.Status = StatusReady
 	}
 	if v, err := a.View(ctx, thread); err == nil {
+		res.Messages = append([]schema.Message(nil), v.Messages...)
 		for i := len(v.Messages) - 1; i >= 0; i-- {
 			if v.Messages[i].Role == schema.RoleAssistant {
 				m := v.Messages[i]
