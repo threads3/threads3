@@ -174,6 +174,14 @@ func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errBadRequest("threadId and runId are required"))
 		return
 	}
+	if len(req.Tools) != 0 {
+		writeErr(w, errBadRequest("client-provided tools are unsupported"))
+		return
+	}
+	if len(req.Context) != 0 || req.State != nil {
+		writeErr(w, errBadRequest("client context and state injection are unsupported"))
+		return
+	}
 	msgs, err := aguiInputMessages(r.Context(), s.cfg.Store, req.ThreadID, req.Messages)
 	if err != nil {
 		writeErr(w, err)

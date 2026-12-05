@@ -143,3 +143,16 @@ func TestAGUIRunIDIsIdempotencyKey(t *testing.T) {
 		t.Fatalf("retry %d %s", w.Code, w.Body)
 	}
 }
+
+func TestAGUIRejectsClientTools(t *testing.T) {
+	s, _ := testServer(t)
+	h := s.Handler()
+	w := post(t, h, "/v1/agui/tester", map[string]any{
+		"threadId": "agui-tools", "runId": "run-tools",
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
+		"tools":    []map[string]any{{"name": "client_tool", "parameters": map[string]any{}}},
+	})
+	if w.Code != 400 {
+		t.Fatalf("status %d %s", w.Code, w.Body)
+	}
+}
