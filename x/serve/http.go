@@ -590,6 +590,19 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
+	if s.cfg.Auth != nil {
+		if req.ID == "" {
+			p, err := s.cfg.Auth.Authenticate(r.Context(), r)
+			if err != nil {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated"})
+				return
+			}
+			req.ID = p.Tenant + "/" + p.User + "/" + id.New("thread")
+		}
+		if !s.authorizeThreadID(w, r, req.ID, ScopeWrite) {
+			return
+		}
+	}
 	src, err := s.cfg.Store.Open(r.Context(), r.PathValue("id"), log.ReadOnly)
 	if err != nil {
 		writeErr(w, err)

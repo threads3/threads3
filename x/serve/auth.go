@@ -85,9 +85,15 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, scope string)
 		}
 		return false
 	}
-	if id := r.PathValue("id"); id != "" && !principalThreadAccess(p, id) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "serve: thread not found"})
-		return false
+	if id := r.PathValue("id"); id != "" {
+		checkID := id
+		if info, statErr := s.cfg.Store.Stat(r.Context(), id); statErr == nil {
+			checkID = info.Header.ID
+		}
+		if !principalThreadAccess(p, checkID) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "serve: thread not found"})
+			return false
+		}
 	}
 	return true
 }
