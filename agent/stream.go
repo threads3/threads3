@@ -263,7 +263,12 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
 				return
 			case <-ctx.Done():
-				yield(Event{}, ctx.Err())
+				select {
+				case out := <-done:
+					yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
+				case <-time.After(100 * time.Millisecond):
+					yield(Event{}, ctx.Err())
+				}
 				return
 			case <-time.After(10 * time.Millisecond):
 			}

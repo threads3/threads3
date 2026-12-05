@@ -144,9 +144,11 @@ func (q *SQLQueue) query(query string) string {
 }
 
 type sqlInput struct {
-	Key      string           `json:"key,omitempty"`
-	Messages []schema.Message `json:"messages"`
-	Entries  []log.Entry      `json:"entries,omitempty"`
+	Tenant        string           `json:"tenant,omitempty"`
+	QuotaAdmitted bool             `json:"quota_admitted,omitempty"`
+	Key           string           `json:"key,omitempty"`
+	Messages      []schema.Message `json:"messages"`
+	Entries       []log.Entry      `json:"entries,omitempty"`
 }
 
 // Enqueue durably adds t.
@@ -156,7 +158,7 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		return ErrQueueClosed
 	default:
 	}
-	raw, err := json.Marshal(sqlInput{Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries})
+	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries})
 	if err != nil {
 		return err
 	}
@@ -244,6 +246,8 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	if err := json.Unmarshal([]byte(raw), &in); err != nil {
 		return nil, false, err
 	}
+	t.Tenant = in.Tenant
+	t.QuotaAdmitted = in.QuotaAdmitted
 	t.Input.Key = in.Key
 	t.Input.Messages = in.Messages
 	t.Input.Entries = in.Entries

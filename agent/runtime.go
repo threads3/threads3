@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -187,6 +188,9 @@ type Result struct {
 	Thread  string
 	Status  Status
 	Message *schema.Message
+	// Usage is provider-reported model usage produced by this invocation.
+	// Memoized replay does not count again.
+	Usage *schema.Usage
 	// Messages is the model-visible conversation after this invocation.
 	Messages []schema.Message
 	Pending  []durable.Pending
@@ -284,16 +288,26 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	ctx = context.WithValue(ctx, threadContextKey{}, thread)
 	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Workdir: a.cfg.Workdir, Store: a.cfg.KV, Model: a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model})
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
+	usage := new(invocationUsage)
+	ctx = context.WithValue(ctx, invocationUsageKey{}, usage)
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
 	if err != nil {
-		return &Result{Thread: thread}, err
+		return &Result{Thread: thread, Usage: usage.snapshot()}, err
 	}
 	if keyed.doneEntry != "" {
-		return a.resultAt(ctx, run.Thread, keyed.doneEntry)
+		res, err := a.resultAt(ctx, run.Thread, keyed.doneEntry)
+		if res != nil {
+			res.Usage = usage.snapshot()
+		}
+		return res, err
 	}
-	return a.result(ctx, run.Thread, run.Status, run.Pending)
+	res, err := a.result(ctx, run.Thread, run.Status, run.Pending)
+	if res != nil {
+		res.Usage = usage.snapshot()
+	}
+	return res, err
 }
 
 // Run starts a new thread with one text prompt.
@@ -413,6 +427,40 @@ func (a *Agent) runOptions() []durable.RunOption {
 type threadContextKey struct{}
 type runtimeContextKey struct{}
 type branchContextKey struct{}
+type invocationUsageKey struct{}
+
+type invocationUsage struct {
+	mu    sync.Mutex
+	total *schema.Usage
+}
+
+func (u *invocationUsage) add(usage *schema.Usage) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.total == nil {
+		u.total = &schema.Usage{Known: true}
+	}
+	u.total.Add(usage)
+}
+
+// ReportUsage adds provider-reported usage from an auxiliary model call made
+// inside this invocation. Memoized durable replay does not execute the caller,
+// so reported usage is not counted twice.
+func ReportUsage(ctx context.Context, usage *schema.Usage) {
+	if u, ok := ctx.Value(invocationUsageKey{}).(*invocationUsage); ok {
+		u.add(usage)
+	}
+}
+
+func (u *invocationUsage) snapshot() *schema.Usage {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.total == nil {
+		return nil
+	}
+	cp := *u.total
+	return &cp
+}
 
 func inputKey(n int) string { return fmt.Sprintf("%s%d", inputPrefix, n) }
 
@@ -641,6 +689,7 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		if resp == nil {
 			return nil, nil, errors.New("agent: model chain returned nil response")
 		}
+		ReportUsage(ctx, resp.Message.Usage)
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
 		if a.cfg.RequestLog {

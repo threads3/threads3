@@ -282,6 +282,61 @@ func TestApprovalPausesBeforeToolAndResumeContinues(t *testing.T) {
 	}
 }
 
+func TestResultUsageSurvivesInvocationError(t *testing.T) {
+	step := callStep("c1", "lookup", `{}`)
+	step.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	step.Message.Content = append(step.Message.Content, step.Message.Content[0])
+	fm := fake.New(fake.Config{Steps: []fake.Step{step}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(context.Background(), "", agent.Prompt("start"))
+	if err == nil {
+		t.Fatal("duplicate tool call accepted")
+	}
+	if res == nil || res.Usage == nil || res.Usage.InputTokens != 3 || res.Usage.OutputTokens != 4 {
+		t.Fatalf("error result usage %+v", res)
+	}
+}
+
+func TestResultUsageCountsOnlyExecutedModels(t *testing.T) {
+	ctx := context.Background()
+	step := callStep("c1", "lookup", `{}`)
+	step.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	fm := fake.New(fake.Config{Steps: []fake.Step{step}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, MaxTurns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("not paused for more turns: %+v", res)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 3 || res.Usage.OutputTokens != 4 {
+		t.Fatalf("initial usage %+v", res.Usage)
+	}
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Usage != nil {
+		t.Fatalf("memoized replay counted usage: %+v", res.Usage)
+	}
+	res, err = a.Continue(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Usage != nil {
+		t.Fatalf("continue counted replayed usage: %+v", res.Usage)
+	}
+}
+
 func TestSteeringEntersNextModelRequestOnce(t *testing.T) {
 	ctx := context.Background()
 	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},

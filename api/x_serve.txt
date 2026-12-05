@@ -1,3 +1,7 @@
+const ScopeAdmin
+const ScopeApprove
+const ScopeRead
+const ScopeWrite
 embed CancelingQueue Queue
 embed RunRecordingQueue Queue
 field AgentInfo.Capabilities []string
@@ -5,10 +9,34 @@ field AgentInfo.Description string
 field AgentInfo.Name string
 field AgentInfo.Version string
 field Config.Agents *Registry
+field Config.Auth Authenticator
 field Config.MaxRuns int
 field Config.Queue Queue
+field Config.Quota QuotaPolicy
 field Config.Store log.Store
+field Config.Triggers []Trigger
+field Config.Webhooks []WebhookTrigger
 field Config.Workers int
+field CronTrigger.Agent string
+field CronTrigger.Messages []schema.Message
+field CronTrigger.Prompt string
+field CronTrigger.Schedule string
+field CronTrigger.Tenant string
+field CronTrigger.Thread string
+field IntervalTrigger.Agent string
+field IntervalTrigger.Every time.Duration
+field IntervalTrigger.Messages []schema.Message
+field IntervalTrigger.Prompt string
+field IntervalTrigger.Tenant string
+field IntervalTrigger.Thread string
+field MemoryQuota.MaxConcurrent int
+field MemoryQuota.RunsPerMinute int
+field MemoryQuota.TokensPerMinute int64
+field Principal.Scopes []string
+field Principal.Tenant string
+field Principal.User string
+field QuotaRequest.Agent string
+field QuotaRequest.Thread string
 field Run.Agent string
 field Run.Error string
 field Run.ID string
@@ -18,7 +46,15 @@ field Run.Thread string
 field Task.Agent string
 field Task.ID string
 field Task.Input agent.Input
+field Task.QuotaAdmitted bool
+field Task.Tenant string
 field Task.Thread string
+field WebhookTrigger.Agent string
+field WebhookTrigger.ID string
+field WebhookTrigger.Template string
+field WebhookTrigger.Tenant string
+field WebhookTrigger.Thread string
+func BearerAuth(map[string]Principal) Authenticator
 func New(Config) (*Server, error)
 func NewMemoryQueue(int) *MemoryQueue
 func NewRegistry() *Registry
@@ -29,6 +65,7 @@ func WithSQLQueuePollInterval(time.Duration) SQLQueueOption
 method (*MemoryQueue) Close() error
 method (*MemoryQueue) Dequeue(context.Context) (Lease, error)
 method (*MemoryQueue) Enqueue(context.Context, Task) error
+method (*MemoryQuota) Admit(context.Context, string, QuotaRequest) (QuotaLease, error)
 method (*Registry) Agents() []string
 method (*Registry) Catalog() []AgentInfo
 method (*Registry) Factory(string) (AgentFactory, bool)
@@ -42,9 +79,16 @@ method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueRun(context.Context, string, string, agent.Input) (string, error)
+method (*Server) EnqueueRunFor(context.Context, string, string, string, agent.Input) (string, error)
 method (*Server) Handler() http.Handler
 method (*Server) Run(context.Context, string, string) (*Run, error)
+method (*Server) ServeStdio(context.Context, io.Reader, io.Writer) error
 method (*Server) WaitRun(context.Context, string) (*Run, error)
+method (AuthFunc) Authenticate(context.Context, *http.Request) (Principal, error)
+method (CronTrigger) Start(context.Context, *Server) error
+method (CronTrigger) Validate() error
+method (IntervalTrigger) Start(context.Context, *Server) error
+method (TriggerFunc) Start(context.Context, *Server) error
 method Agent.Invoke(context.Context, string, agent.Input) (*agent.Result, error)
 method Agent.Reconcile(context.Context, string, string, durable.Verdict) (*agent.Result, error)
 method Agent.Resume(context.Context, string, map[string]any) (*agent.Result, error)
@@ -53,6 +97,7 @@ method Agent.ResumeStreamFrom(context.Context, string, map[string]any, int64) it
 method Agent.Steer(context.Context, string, ...schema.Message) error
 method Agent.Stream(context.Context, string, agent.Input) iter.Seq2[agent.Event, error]
 method Agent.StreamFrom(context.Context, string, agent.Input, int64) iter.Seq2[agent.Event, error]
+method Authenticator.Authenticate(context.Context, *http.Request) (Principal, error)
 method CancelingQueue.CancelTask(context.Context, string) error
 method Lease.Done(context.Context) error
 method Lease.Renew(context.Context) error
@@ -61,15 +106,27 @@ method Lease.Task() Task
 method Queue.Close() error
 method Queue.Dequeue(context.Context) (Lease, error)
 method Queue.Enqueue(context.Context, Task) error
+method QuotaLease.Done(int64)
+method QuotaPolicy.Admit(context.Context, string, QuotaRequest) (QuotaLease, error)
 method RunRecordingQueue.Run(context.Context, string) (*Run, error)
+method Trigger.Start(context.Context, *Server) error
 type Agent interface
 type AgentFactory func(context.Context) (Agent, error)
 type AgentInfo struct
+type AuthFunc func(context.Context, *http.Request) (Principal, error)
+type Authenticator interface
 type CancelingQueue interface
 type Config struct
+type CronTrigger struct
+type IntervalTrigger struct
 type Lease interface
 type MemoryQueue struct
+type MemoryQuota struct
+type Principal struct
 type Queue interface
+type QuotaLease interface
+type QuotaPolicy interface
+type QuotaRequest struct
 type Registry struct
 type Run struct
 type RunRecordingQueue interface
@@ -77,6 +134,12 @@ type SQLQueue struct
 type SQLQueueOption func(*SQLQueue)
 type Server struct
 type Task struct
+type Trigger interface
+type TriggerFunc func(context.Context, *Server) error
+type WebhookTrigger struct
+var ErrForbidden
 var ErrQueueClosed
 var ErrQueueFull
 var ErrQueueLeaseLost
+var ErrQuotaExceeded
+var ErrUnauthenticated

@@ -166,6 +166,7 @@ func summarize(ctx context.Context, m model.Model, req *model.Request) (string, 
 	if msg == nil {
 		return "", fmt.Errorf("the summarizer returned no message")
 	}
+	agent.ReportUsage(ctx, msg.Usage)
 	return schema.Text(msg.Content), nil
 }
 
