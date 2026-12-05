@@ -68,7 +68,7 @@ func WithSQLQueuePollInterval(interval time.Duration) SQLQueueOption {
 	}
 }
 
-// SQLQueue is a durable FIFO queue stored in SQL. A lease expires unless
+// SQLQueue is a durable queue stored in SQL, ordered by database enqueue time. A lease expires unless
 // renewed; a worker crash therefore makes the task visible to another worker.
 type SQLQueue struct {
 	db     *sql.DB

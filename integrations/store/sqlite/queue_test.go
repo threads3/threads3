@@ -31,7 +31,7 @@ func queueTask(id, thread string) serve.Task {
 	return serve.Task{ID: id, Agent: "tester", Thread: thread, Input: agent.Prompt("hello")}
 }
 
-func TestSQLQueueFIFO(t *testing.T) {
+func TestSQLQueueDequeueOrder(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-fifo", time.Second)
 	for _, id := range []string{"run1", "run2"} {

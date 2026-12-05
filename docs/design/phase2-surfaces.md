@@ -211,7 +211,7 @@ P2M2a（第 2 周前半，SQL 队列）实施时固定以下边界：
 
 - 第 2 周按语义边界拆成两个可独立合并的里程碑：P2M2a 先做队列租约与崩溃恢复；认证、配额、触发器和 JSON-RPC 归 P2M2b。
 - `Queue` 从一次性 dequeue 改为租约接口：`Dequeue` 返回 `Lease`，worker 用 `Renew` 续租，只在到达终态后 `Done` 确认。未确认而崩溃的任务在租约过期后重新可见；因此队列投递是 at-least-once，副作用恰好一次仍由 `agent`/`durable` 的日志重放保证。
-- `SQLQueue` 是 `database/sql` 实现，复用 SQLite/PostgreSQL/MySQL 方言；表 `serve_queue` 记录输入、owner、租约截止时间和尝试次数；租约比较使用数据库服务器时钟，避免 worker 时钟偏差造成提前接管。PostgreSQL/MySQL 使用 `FOR UPDATE SKIP LOCKED`，SQLite 用条件更新竞争租约。输入以 `agent.Input` 的 JSON 形式保存。
+- `SQLQueue` 是 `database/sql` 实现，复用 SQLite/PostgreSQL/MySQL 方言；表 `serve_queue` 记录输入、owner、租约截止时间和尝试次数；租约比较使用数据库服务器时钟，避免 worker 时钟偏差造成提前接管。PostgreSQL/MySQL 使用 `FOR UPDATE SKIP LOCKED`，SQLite 用条件更新竞争租约。输入以 `agent.Input` 的 JSON 形式保存；出队按数据库入队时间排序，但不是跨并发写入的严格 FIFO 保证。
 - 续租失败不会强杀已经启动的执行：执行中的非幂等副作用不能安全中止；线程写租约和 memoization 会阻止重复副作用。过期租约可能造成额外重放工作，但不会改变语义结果。
 - 应用层失败（agent 构造失败、模型失败、逻辑失败）视为该次运行的终态并确认出队，不自动无限重试；SQL 队列保证的是 worker/进程崩溃后的恢复，不是业务错误重试策略。退避、最大尝试次数和死信队列留到后续触发器/调度设计。
 - SQL 队列实现 `CancelingQueue.CancelTask`，通过删除 queue task 持久化取消；即使 worker 在取消后崩溃，任务也不会恢复重跑。因用户取消或服务关闭而产生的 `context.Canceled` 不作为终态确认出队：取消成功时行已删除，取消未持久化或 worker 只是 shutdown 时租约过期后会重新投递。run 状态索引仍是单进程易失操作状态，重启后的运行恢复依赖 queue task 与线程日志。
