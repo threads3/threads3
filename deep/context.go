@@ -309,7 +309,7 @@ func (t truncateArgs) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 						continue
 					}
 					var str string
-					if json.Unmarshal(raw, &str) != nil {
+					if json.Unmarshal(raw, &str) != nil || len(str) <= t.cfg.MaxChars {
 						continue
 					}
 					str = str[:t.cfg.MaxChars] + t.cfg.Suffix
