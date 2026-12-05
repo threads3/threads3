@@ -236,11 +236,7 @@ func (a *Agent) stream(ctx context.Context, thread string, invoke func(context.C
 				if !drainDeltas() || !persistent() {
 					return
 				}
-				if out.err != nil {
-					yield(Event{}, out.err)
-					return
-				}
-				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, nil)
+				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
 				return
 			case <-ctx.Done():
 				yield(Event{}, ctx.Err())
