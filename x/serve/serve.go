@@ -626,6 +626,7 @@ func snapshotRun(r *runState) *Run {
 // CancelRun cancels a running invocation's context. Durable side effects
 // are not killed; cancellation is observed at execution boundaries.
 func (s *Server) cancelRun(ctx context.Context, runID string) error {
+	var quota QuotaLease
 	s.mu.Lock()
 	r := s.runs[runID]
 	if r == nil {
@@ -640,16 +641,16 @@ func (s *Server) cancelRun(ctx context.Context, runID string) error {
 		select {
 		case <-r.done:
 		default:
-			quota := r.quota
+			quota = r.quota
 			r.quota = nil
-			if quota != nil {
-				defer quota.Done(0)
-			}
 			r.status = "cancelled"
 			close(r.done)
 		}
 	}
 	s.mu.Unlock()
+	if quota != nil {
+		quota.Done(0)
+	}
 	if c, ok := s.cfg.Queue.(CancelingQueue); ok {
 		return c.CancelTask(ctx, runID)
 	}
@@ -726,6 +727,7 @@ func (s *Server) Close() error {
 	if s.trigCancel != nil {
 		s.trigCancel()
 	}
+	var quotas []QuotaLease
 	s.mu.Lock()
 	s.closing = true
 	for _, r := range s.runs {
@@ -739,7 +741,7 @@ func (s *Server) Close() error {
 		case <-r.done:
 		default:
 			if r.quota != nil {
-				r.quota.Done(0)
+				quotas = append(quotas, r.quota)
 				r.quota = nil
 			}
 			r.status = "cancelled"
@@ -748,6 +750,9 @@ func (s *Server) Close() error {
 		}
 	}
 	s.mu.Unlock()
+	for _, quota := range quotas {
+		quota.Done(0)
+	}
 	err := s.cfg.Queue.Close()
 	s.wg.Wait()
 	return err
