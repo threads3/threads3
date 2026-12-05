@@ -413,7 +413,7 @@ func (s *Server) execute(lease Lease) {
 	s.mu.Lock()
 	closing := s.closing
 	r.active--
-	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost) && errors.Is(err, context.Canceled)
+	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
 	if !leaseLoss && !terminalRun(r.status) {
 		r.result = res
 		if err != nil {
