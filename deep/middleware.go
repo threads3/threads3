@@ -331,6 +331,13 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		if !started && !exists {
 			continue
 		}
+		if res.Status == agent.StatusOutcomeUnknown {
+			var keys []string
+			for _, p := range res.Pending {
+				keys = append(keys, p.Key)
+			}
+			return tool.TextResult(fmt.Sprintf("sub-agent %s on thread %s stopped with an outcome-unknown side effect; reconcile keys %s before using its result", in.SubagentType, thread, strings.Join(keys, ", ")), true), nil
+		}
 		msgs, err := childMessages(ctx, sub, thread)
 		if err != nil {
 			return tool.Result{}, err

@@ -268,6 +268,8 @@ func (la localAgent) start(ctx context.Context, thread string, in agent.Input, s
 			j.status, j.result = TaskError, err.Error()
 		case res != nil && res.Status == agent.StatusPaused:
 			j.status = TaskWaiting
+		case res != nil && res.Status == agent.StatusOutcomeUnknown:
+			j.status, j.result = TaskError, "outcome-unknown side effect; reconcile thread "+thread
 		default:
 			j.status, j.result = TaskSuccess, ""
 			if res != nil && res.Message != nil {
