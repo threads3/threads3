@@ -312,6 +312,26 @@ func validateAnswer(key string, answer any) error {
 
 // Reconcile writes an outcome-unknown verdict and continues the thread.
 func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Verdict) (*Result, error) {
+	if r, ok := v.Result.(tool.Result); ok {
+		if entries, err := a.Entries(ctx, thread); err == nil {
+			for _, e := range entries {
+				if !log.Effect.Is(e) {
+					continue
+				}
+				data, err := log.Effect.Decode(e)
+				if err != nil || data.Key != key || data.Phase != log.EffectPhaseStarted {
+					continue
+				}
+				var info struct {
+					Tool string `json:"tool"`
+				}
+				if json.Unmarshal(data.Info, &info) == nil && info.Tool != "" {
+					v.Result = ToolOutcome{Result: r}
+				}
+				break
+			}
+		}
+	}
 	if err := durable.Reconcile(ctx, a.store, thread, key, v); err != nil {
 		return nil, err
 	}
