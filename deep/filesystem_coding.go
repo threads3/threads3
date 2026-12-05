@@ -75,10 +75,6 @@ func sameTurnWrite(ctx context.Context, c *agent.ToolCall) (path, other string) 
 	return p, ""
 }
 
-func cleanInputPath(parts ...string) string {
-	return cleanPath(strings.Join(parts, ""))
-}
-
 func (f *filesystem) gatePaths(dc durable.Ctx, callID string, op Operation, paths ...string) (tool.Result, bool, error) {
 	for _, p := range paths {
 		if r, ok, err := f.gate(dc, callID, op, p); !ok {
