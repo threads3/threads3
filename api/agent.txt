@@ -24,6 +24,7 @@ field Budget.MaxTurns int
 field Compaction.At float64
 field Compaction.MaxTokens int64
 field Config.Durability durable.Durability
+field Config.KV kv.Store
 field Config.MaxOutputTokens int
 field Config.MaxParallelTools int
 field Config.MaxTurns int
@@ -107,6 +108,7 @@ field Result.Status Status
 field Result.Thread string
 field Runtime.Agent string
 field Runtime.Entries []log.Entry
+field Runtime.Store kv.Store
 field Runtime.Thread string
 field Runtime.View log.View
 field SubAgent.Background bool

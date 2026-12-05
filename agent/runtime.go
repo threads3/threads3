@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
@@ -25,6 +26,8 @@ type Config struct {
 	Tools        []tool.Tool
 	Middleware   []Middleware
 	Store        log.Store
+	// KV is the agent's long-term store, shared across threads.
+	KV kv.Store
 
 	Output *OutputSpec
 
@@ -204,7 +207,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		}
 	}
 	ctx = context.WithValue(ctx, threadContextKey{}, thread)
-	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread})
+	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Store: a.cfg.KV})
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)

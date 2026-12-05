@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
@@ -104,6 +105,8 @@ type Runtime struct {
 	Thread  string
 	Entries []log.Entry
 	View    log.View
+	// Store is the agent's configured long-term store (nil when absent).
+	Store kv.Store
 }
 
 // RuntimeOf returns the runtime of an agent model/tool call, or nil outside
