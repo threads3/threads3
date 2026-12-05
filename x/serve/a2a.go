@@ -155,7 +155,7 @@ func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, context
 	if contextID != "" {
 		return contextID, nil
 	}
-	sum := sha256.Sum256([]byte(messageID))
+	sum := sha256.Sum256([]byte(tenant + "\x00" + user + "\x00" + agentName + "\x00" + messageID))
 	thread := "a2a-" + hex.EncodeToString(sum[:16])
 	if s.cfg.Auth != nil {
 		thread = tenant + "/" + user + "/" + thread
