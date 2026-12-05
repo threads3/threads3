@@ -63,6 +63,35 @@ type ToolOutcome struct {
 // ToolHandler is the inner or wrapped tool invocation.
 type ToolHandler func(c durable.Ctx, call *ToolCall) (ToolOutcome, error)
 
+// Runtime is the agent execution metadata available to middleware and tools.
+// Entries and View are the branch snapshot for the model or tool step the
+// context belongs to; they are empty outside one.
+type Runtime struct {
+	Agent   string
+	Thread  string
+	Entries []log.Entry
+	View    log.View
+}
+
+// RuntimeOf returns the runtime of an agent model/tool call, or nil outside
+// one. The returned value is a snapshot owned by the caller.
+func RuntimeOf(ctx context.Context) *Runtime {
+	base, ok := ctx.Value(runtimeContextKey{}).(Runtime)
+	if !ok {
+		return nil
+	}
+	if branch, ok := ctx.Value(branchContextKey{}).(branchRuntime); ok {
+		base.Entries = branch.entries
+		base.View = branch.view
+	}
+	return &base
+}
+
+type branchRuntime struct {
+	entries []log.Entry
+	view    log.View
+}
+
 // Middleware is the marker interface every agent middleware implements.
 type Middleware interface {
 	Name() string

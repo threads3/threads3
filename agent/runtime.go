@@ -203,7 +203,10 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 			return nil, schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
 		}
 	}
-	run, err := durable.Run(context.WithValue(ctx, threadContextKey{}, thread), a.store, thread, func(c durable.Ctx) (struct{}, error) {
+	ctx = context.WithValue(ctx, threadContextKey{}, thread)
+	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread})
+	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
+	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
 	if err != nil {
@@ -302,6 +305,8 @@ func (a *Agent) runOptions() []durable.RunOption {
 }
 
 type threadContextKey struct{}
+type runtimeContextKey struct{}
+type branchContextKey struct{}
 
 func inputKey(n int) string { return fmt.Sprintf("%s%d", inputPrefix, n) }
 
@@ -421,6 +426,9 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 			return err
 		}
 		calls := resp.ToolCalls()
+		if err := validateToolCalls(calls); err != nil {
+			return err
+		}
 		if resp.End {
 			return nil
 		}
@@ -434,6 +442,11 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 		if a.cfg.Output != nil && len(calls) == 1 && calls[0].Name == a.cfg.Output.Name {
 			outputIndex = 0
 		}
+		branch, err := a.toolBranchSnapshot(c, thread, resp.Message)
+		if err != nil {
+			return err
+		}
+		toolCtx := c.WithValue(branchContextKey{}, branch)
 		futs := make([]durable.Future[ToolOutcome], len(calls))
 		for i, call := range calls {
 			i, call := i, call
@@ -443,7 +456,7 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 				if a.cfg.Output != nil && call.Name == a.cfg.Output.Name && outputIndex != i {
 					return ToolOutcome{Result: tool.TextResult("error: call the structured output tool exactly once, alone in a reply", true)}, nil
 				}
-				return a.toolChain(c, thread, &call)
+				return a.toolChain(toolCtx, thread, &call)
 			})
 		}
 		results := make([]ToolOutcome, len(futs))
@@ -466,12 +479,27 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 	}
 }
 
+func validateToolCalls(calls []ToolCall) error {
+	seen := map[string]bool{}
+	for _, call := range calls {
+		if call.ID == "" {
+			return schema.Errorf(schema.CodeInvalidOutput, "model requested tool %s without a call id", call.Name)
+		}
+		if seen[call.ID] {
+			return schema.Errorf(schema.CodeInvalidOutput, "model repeated tool call id %s", call.ID)
+		}
+		seen[call.ID] = true
+	}
+	return nil
+}
+
 func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) {
 	return durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
-		req, inboxEntries, err := a.buildRequest(ctx, thread)
+		req, inboxEntries, branch, err := a.buildRequest(ctx, thread)
 		if err != nil {
 			return nil, nil, err
 		}
+		ctx = context.WithValue(ctx, branchContextKey{}, branch)
 		resp, err := a.modelChain(ctx, req)
 		if err != nil {
 			if schema.IsRetryable(err) {
@@ -519,29 +547,85 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 	})
 }
 
-func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest, []log.Entry, error) {
+func (a *Agent) branchSnapshot(ctx context.Context, thread string) (branchRuntime, error) {
 	// The durable execution owns the write lease, so this read-only handle is
 	// a consistent view of everything committed before the current step.
 	h, err := a.store.Open(ctx, thread, log.ReadOnly)
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
 	defer h.Close()
 	all, err := log.All(ctx, h)
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
 	path, err := log.Path(all, h.Leaf())
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
 	v, err := log.BuildView(path)
 	if err != nil {
-		return nil, nil, err
+		return branchRuntime{}, err
 	}
+	return branchRuntime{entries: path, view: v}, nil
+}
+
+// toolBranchSnapshot reconstructs the branch as the tool tasks of one
+// assistant reply see it. Replay runs against a log that may already contain
+// later entries, so the snapshot is cut at the assistant message that carries
+// the calls instead of reading the current leaf blindly.
+func (a *Agent) toolBranchSnapshot(ctx context.Context, thread string, assistant schema.Message) (branchRuntime, error) {
+	branch, err := a.branchSnapshot(ctx, thread)
+	if err != nil {
+		return branchRuntime{}, err
+	}
+	ids := map[string]bool{}
+	for _, b := range assistant.Content {
+		if b.Type == schema.BlockToolUse {
+			ids[b.ToolCallID] = true
+		}
+	}
+	for i := len(branch.entries) - 1; i >= 0; i-- {
+		e := branch.entries[i]
+		if e.Type != log.Message.Name() {
+			continue
+		}
+		m, err := log.Message.Decode(e)
+		if err != nil {
+			return branchRuntime{}, err
+		}
+		if m.Role != schema.RoleAssistant {
+			continue
+		}
+		matched := false
+		for _, b := range m.Content {
+			if b.Type == schema.BlockToolUse && ids[b.ToolCallID] {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		entries := append([]log.Entry(nil), branch.entries[:i+1]...)
+		v, err := log.BuildView(entries)
+		if err != nil {
+			return branchRuntime{}, err
+		}
+		return branchRuntime{entries: entries, view: v}, nil
+	}
+	return branchRuntime{}, errors.New("agent: assistant tool-call message not found in thread")
+}
+
+func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest, []log.Entry, branchRuntime, error) {
+	branch, err := a.branchSnapshot(ctx, thread)
+	if err != nil {
+		return nil, nil, branchRuntime{}, err
+	}
+	path, v := branch.entries, branch.view
 	inboxEntries, inboxMessages, err := drainInbox(path)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, branchRuntime{}, err
 	}
 	v.Messages = append(v.Messages, inboxMessages...)
 	system := v.System.Prompt()
@@ -577,7 +661,7 @@ func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest,
 	if a.nativeOutput && a.cfg.Output != nil {
 		applyNativeOutput(req, a.cfg.Output)
 	}
-	return req, inboxEntries, nil
+	return req, inboxEntries, branch, nil
 }
 
 func drainInbox(path []log.Entry) ([]log.Entry, []schema.Message, error) {
@@ -649,6 +733,8 @@ func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelRespons
 }
 
 func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
+	a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
+	started := time.Now()
 	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
 		res, err := a.executeTool(c, thread, call)
 		return ToolOutcome{Result: res}, err
@@ -659,7 +745,31 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 		}
 	}
 	cp := *call
-	return h(c, &cp)
+	out, err := h(c, &cp)
+	if err == nil {
+		a.publishTool(c, EventToolResult, call, out, time.Since(started))
+	}
+	return out, err
+}
+
+func (a *Agent) publishTool(ctx context.Context, kind EventKind, call *ToolCall, out ToolOutcome, d time.Duration) {
+	ev := &ToolEvent{ID: call.ID, Name: call.Name, Input: append(json.RawMessage(nil), call.Input...), Duration: d}
+	if kind == EventToolResult {
+		ev.IsError = out.Result.IsError
+		for _, b := range out.Result.Content {
+			if b.Type == schema.BlockText && b.Text != "" {
+				if ev.Output != "" {
+					ev.Output += "\n"
+				}
+				ev.Output += b.Text
+			}
+		}
+	}
+	thread, _ := ctx.Value(threadContextKey{}).(string)
+	if thread == "" {
+		return
+	}
+	a.events.publish(thread, Event{Kind: kind, Agent: a.cfg.Name, Tool: ev})
 }
 
 func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (tool.Result, error) {

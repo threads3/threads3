@@ -57,6 +57,7 @@ method (Ctx) Deadline() (time.Time, bool)
 method (Ctx) Done() <-chan struct{}
 method (Ctx) Err() error
 method (Ctx) Value(any) any
+method (Ctx) WithValue(any, any) Ctx
 type Ctx struct
 type Durability string
 type Error struct

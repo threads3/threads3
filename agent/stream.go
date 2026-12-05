@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"iter"
 	"sync"
 	"time"
@@ -20,6 +21,11 @@ const (
 	EventToolCallDelta EventKind = model.EventToolCallDelta
 	// EventMessage is a persistent message entry committed to the thread log.
 	EventMessage EventKind = "message"
+	// EventToolStart and EventToolResult are transient tool lifecycle events.
+	EventToolStart  EventKind = "tool_start"
+	EventToolResult EventKind = "tool_result"
+	// EventCustom carries middleware and tool events emitted with Emit.
+	EventCustom EventKind = "custom"
 	// EventResult is the final agent result of this invocation.
 	EventResult EventKind = "result"
 )
@@ -28,12 +34,46 @@ const (
 // Result events are derived from persistent log state.
 type Event struct {
 	Kind       EventKind
+	Agent      string
 	Index      int
 	Delta      string
 	ToolCallID string
 	ToolName   string
 	Message    *schema.Message
+	Tool       *ToolEvent
+	Custom     json.RawMessage
 	Result     *Result
+}
+
+// ToolEvent describes a tool execution lifecycle event.
+type ToolEvent struct {
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Input    json.RawMessage `json:"input,omitempty"`
+	Output   string          `json:"output,omitempty"`
+	IsError  bool            `json:"is_error,omitempty"`
+	Duration time.Duration   `json:"duration,omitempty"`
+}
+
+type eventContextKey struct{}
+
+type eventSink struct {
+	agent  *Agent
+	thread string
+}
+
+// Emit streams a custom event to current Stream subscribers. Events are
+// transient execution observability, never persisted in the thread log.
+func Emit(ctx context.Context, v any) {
+	sink, ok := ctx.Value(eventContextKey{}).(eventSink)
+	if !ok {
+		return
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		raw, _ = json.Marshal(map[string]string{"error": "agent custom event does not encode as JSON"})
+	}
+	sink.agent.events.publish(sink.thread, Event{Kind: EventCustom, Agent: sink.agent.cfg.Name, Custom: raw})
 }
 
 type eventBroker struct {

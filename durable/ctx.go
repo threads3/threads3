@@ -55,6 +55,17 @@ func (c Ctx) Value(key any) any {
 	return c.ctx.Value(key)
 }
 
+// WithValue returns a copy of c carrying key/value in its ordinary context.
+// The durable operation scope is unchanged. Values are run-time metadata, not
+// execution state, so workflow code must keep them deterministic across replay.
+func (c Ctx) WithValue(key, value any) Ctx {
+	if c.ctx == nil {
+		return c
+	}
+	c.ctx = context.WithValue(c.ctx, key, value)
+	return c
+}
+
 func (c Ctx) valid() bool { return c.ctx != nil && c.ex != nil }
 
 func (c Ctx) key(name string) (string, error) {

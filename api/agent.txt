@@ -1,9 +1,12 @@
 const DefaultMaxTurns
+const EventCustom EventKind
 const EventMessage EventKind
 const EventResult EventKind
 const EventTextDelta EventKind
 const EventThinkingDelta EventKind
 const EventToolCallDelta EventKind
+const EventToolResult EventKind
+const EventToolStart EventKind
 const MaxCompactAt
 const MinCompactAt
 const MinCompactTokens
@@ -69,11 +72,14 @@ field Definition.Tools []string
 field Definition.TopP *float64
 field Definition.Version string
 field Definition.Workdir string
+field Event.Agent string
+field Event.Custom json.RawMessage
 field Event.Delta string
 field Event.Index int
 field Event.Kind EventKind
 field Event.Message *schema.Message
 field Event.Result *Result
+field Event.Tool *ToolEvent
 field Event.ToolCallID string
 field Event.ToolName string
 field Input.Messages []schema.Message
@@ -98,6 +104,10 @@ field Result.Output json.RawMessage
 field Result.Pending []durable.Pending
 field Result.Status Status
 field Result.Thread string
+field Runtime.Agent string
+field Runtime.Entries []log.Entry
+field Runtime.Thread string
+field Runtime.View log.View
 field SubAgent.Background bool
 field SubAgent.Description string
 field SubAgent.Model string
@@ -107,11 +117,18 @@ field ToolCall.ID string
 field ToolCall.Input json.RawMessage
 field ToolCall.Name string
 field ToolCall.Sequence int
+field ToolEvent.Duration time.Duration
+field ToolEvent.ID string
+field ToolEvent.Input json.RawMessage
+field ToolEvent.IsError bool
+field ToolEvent.Name string
+field ToolEvent.Output string
 field ToolOutcome.Entries []log.Entry
 field ToolOutcome.Result tool.Result
 field TurnLimitPrompt.MaxTurns int
 func After(string, func(context.Context) error) Middleware
 func Before(string, func(context.Context) error) Middleware
+func Emit(context.Context, any)
 func JSONAnswer(string, json.RawMessage) (json.RawMessage, error)
 func MiddlewareFuncs(string, MiddlewareOptions) Middleware
 func NamedSubAgents(...string) []SubAgent
@@ -120,6 +137,7 @@ func NewState[T any](string) *State[T]
 func Output[T any](*Result) (T, error)
 func Prompt(string) Input
 func RequireApproval(...string) Middleware
+func RuntimeOf(context.Context) *Runtime
 method (*Agent) Continue(context.Context, string) (*Result, error)
 method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
@@ -161,10 +179,12 @@ type OutputSpec struct
 type PromptContext struct
 type PromptProvider interface
 type Result struct
+type Runtime struct
 type State[T any] struct
 type Status string
 type SubAgent struct
 type ToolCall struct
+type ToolEvent struct
 type ToolHandler func(durable.Ctx, *ToolCall) (ToolOutcome, error)
 type ToolOutcome struct
 type ToolProvider interface
