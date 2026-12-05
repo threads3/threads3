@@ -362,7 +362,21 @@ func writeResponsesSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error],
 			if ev.Message == nil || ev.Message.Role != schema.RoleAssistant {
 				continue
 			}
+			wasOpen := st.openText
 			closeText()
+			if !wasOpen {
+				if text := schemaTranscriptText(*ev.Message); text != "" {
+					st.itemID = id.New("msg")
+					part := map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
+					st.event(w, "response.output_item.added", map[string]any{"output_index": st.outputIndex, "item": map[string]any{"id": st.itemID, "type": "message", "status": "in_progress", "role": "assistant", "content": []any{}}})
+					st.event(w, "response.content_part.added", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": 0, "part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}}})
+					st.event(w, "response.output_text.delta", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": 0, "delta": text})
+					st.event(w, "response.output_text.done", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": 0, "text": text})
+					st.event(w, "response.content_part.done", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": 0, "part": part})
+					st.event(w, "response.output_item.done", map[string]any{"output_index": st.outputIndex, "item": map[string]any{"id": st.itemID, "type": "message", "status": "completed", "role": "assistant", "content": []any{part}}})
+					st.outputIndex++
+				}
+			}
 			for _, b := range ev.Message.Content {
 				if b.Type != schema.BlockToolUse {
 					continue
