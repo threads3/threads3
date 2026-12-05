@@ -269,7 +269,7 @@ func (s *Server) worker() {
 }
 
 func terminalRun(status string) bool {
-	return status == "done" || status == "failed" || status == "cancelled"
+	return status == "done" || status == "paused" || status == "outcome_unknown" || status == "failed" || status == "cancelled"
 }
 
 func (s *Server) pruneRunsLocked() {
@@ -322,7 +322,14 @@ func (s *Server) execute(t Task) {
 		}
 		r.err = err.Error()
 	} else {
-		r.status = "done"
+		switch res.Status {
+		case agent.StatusPaused:
+			r.status = "paused"
+		case agent.StatusOutcomeUnknown:
+			r.status = "outcome_unknown"
+		default:
+			r.status = "done"
+		}
 	}
 	close(r.done)
 	s.pruneRunsLocked()

@@ -246,7 +246,7 @@ func TestApprovalPauseAndResumeThroughREST(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
 		t.Fatal(err)
 	}
-	if run.Result == nil || len(run.Result.Pending) != 1 || calls.Load() != 0 {
+	if run.Status != "paused" || run.Result == nil || len(run.Result.Pending) != 1 || calls.Load() != 0 {
 		t.Fatalf("pending result %+v calls=%d", run, calls.Load())
 	}
 	w = get(t, h, "/v1/threads/approval")
