@@ -272,6 +272,8 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		var p struct {
 			Agent, Thread string
 			Answers       map[string]any
+			Stream        bool
+			From          int64
 		}
 		if err := params(raw, &p); err != nil {
 			return nil, err
@@ -283,7 +285,22 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err != nil {
 			return nil, err
 		}
-		return a.Resume(ctx, p.Thread, p.Answers)
+		if !p.Stream {
+			return a.Resume(ctx, p.Thread, p.Answers)
+		}
+		seq := a.ResumeStream(ctx, p.Thread, p.Answers)
+		if p.From >= 0 {
+			seq = a.ResumeStreamFrom(ctx, p.Thread, p.Answers, p.From)
+		}
+		for ev, err := range seq {
+			if err != nil {
+				return nil, err
+			}
+			if err := c.notify("run.event", ev); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]bool{"ok": true}, nil
 	case "threads.reconcile":
 		var p struct {
 			Agent, Thread, Key string
