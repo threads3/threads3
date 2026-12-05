@@ -247,6 +247,9 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := params(raw, &p); err != nil {
 			return nil, err
 		}
+		if p.From != nil && *p.From < 0 {
+			return nil, errBadRequest("from must be non-negative")
+		}
 		if err := c.check(ctx, p.Thread, ScopeWrite); err != nil {
 			return nil, err
 		}
@@ -280,6 +283,9 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		if err := params(raw, &p); err != nil {
 			return nil, err
+		}
+		if p.From != nil && *p.From < 0 {
+			return nil, errBadRequest("from must be non-negative")
 		}
 		if err := c.check(ctx, p.Thread, ScopeApprove); err != nil {
 			return nil, err
