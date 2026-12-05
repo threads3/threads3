@@ -152,7 +152,7 @@ func WithSubAgents(ss ...SubAgent) Option {
 // WithAsyncSubAgents adds background specialists the agent starts with
 // start_async_task and follows with check / update / cancel / list
 // (Deep Agents' async subagents). Tasks run in this process on threads of
-// the agent's checkpointer; finished ones are reported at the start of
+// the agent's thread-log store; finished ones are reported at the start of
 // the next run.
 func WithAsyncSubAgents(ss ...AsyncSubAgent) Option {
 	return func(c *config) error { c.async = append(c.async, ss...); return nil }
