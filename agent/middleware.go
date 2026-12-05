@@ -50,6 +50,9 @@ type ToolCall struct {
 	ID    string          `json:"id"`
 	Name  string          `json:"name"`
 	Input json.RawMessage `json:"input"`
+	// Tool is an optional middleware-resolved implementation. It is run-time
+	// metadata, never memoized; resolution must be deterministic across replay.
+	Tool tool.Tool `json:"-"`
 	// Sequence is the deterministic zero-based position of this call among
 	// all tool calls declared by the durable thread. It makes approval keys
 	// unique even when a provider reuses a call id in a later turn.

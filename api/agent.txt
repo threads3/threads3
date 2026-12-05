@@ -122,6 +122,7 @@ field ToolCall.ID string
 field ToolCall.Input json.RawMessage
 field ToolCall.Name string
 field ToolCall.Sequence int
+field ToolCall.Tool tool.Tool
 field ToolEvent.Duration time.Duration
 field ToolEvent.ID string
 field ToolEvent.Input json.RawMessage

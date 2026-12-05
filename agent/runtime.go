@@ -797,9 +797,13 @@ func (a *Agent) publishTool(ctx context.Context, kind EventKind, call *ToolCall,
 }
 
 func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
-	t, ok := a.registry.Get(call.Name)
-	if !ok {
-		return ToolOutcome{Result: tool.TextResult("unknown tool "+call.Name, true)}, nil
+	t := call.Tool
+	if t == nil {
+		var ok bool
+		t, ok = a.registry.Get(call.Name)
+		if !ok {
+			return ToolOutcome{Result: tool.TextResult("unknown tool "+call.Name, true)}, nil
+		}
 	}
 	spec := t.Spec()
 	if err := tool.Validate(spec, call.Input); err != nil {
@@ -808,7 +812,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	tc := tool.Call{
 		Agent:          a.cfg.Name,
 		CallID:         call.ID,
-		TaskID:         call.ID,
+		TaskID:         thread,
 		RunID:          thread,
 		IdempotencyKey: thread + "/" + call.ID,
 		Input:          append(json.RawMessage(nil), call.Input...),
