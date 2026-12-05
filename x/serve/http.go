@@ -198,7 +198,7 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		}
 		req.ID = p.Tenant + "/" + p.User + "/" + id.New("thread")
 	}
-	if req.ID != "" && !s.authorizeThreadID(w, r, req.ID, ScopeWrite) {
+	if req.ID != "" && !s.authorizeThreadID(w, r, req.ID) {
 		return
 	}
 	if _, ok := s.cfg.Agents.Factory(req.Agent); !ok {
@@ -639,7 +639,7 @@ func (s *Server) handleFork(w http.ResponseWriter, r *http.Request) {
 			}
 			req.ID = p.Tenant + "/" + p.User + "/" + id.New("thread")
 		}
-		if !s.authorizeThreadID(w, r, req.ID, ScopeWrite) {
+		if !s.authorizeThreadID(w, r, req.ID) {
 			return
 		}
 	}

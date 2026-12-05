@@ -224,7 +224,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		thread = ref.Thread
-		if !s.authorizeThreadID(w, r, thread, ScopeWrite) {
+		if !s.authorizeThreadID(w, r, thread) {
 			return
 		}
 		if _, err := s.threadAgent(r.Context(), thread, req.Model); err != nil {
