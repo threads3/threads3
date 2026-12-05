@@ -245,7 +245,7 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 			}
 		}
 		for {
-			if !drainDeltas() || !persistent() {
+			if !persistent() || !drainDeltas() {
 				return
 			}
 			select {
@@ -257,7 +257,7 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 					return
 				}
 			case out := <-done:
-				if !drainDeltas() || !persistent() {
+				if !persistent() || !drainDeltas() {
 					return
 				}
 				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
