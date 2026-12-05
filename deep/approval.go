@@ -64,15 +64,20 @@ func approvalKey(call *agent.ToolCall) string {
 }
 
 func interruptMatch(patterns map[string]InterruptConfig, name string) (InterruptConfig, bool) {
-	var out InterruptConfig
-	found := false
-	for pat, cfg := range patterns {
-		if ok, _ := path.Match(pat, name); ok || pat == name {
-			out = cfg
-			found = true
+	if cfg, ok := patterns[name]; ok {
+		return cfg, true
+	}
+	keys := make([]string, 0, len(patterns))
+	for pat := range patterns {
+		keys = append(keys, pat)
+	}
+	slices.Sort(keys)
+	for _, pat := range keys {
+		if ok, _ := path.Match(pat, name); ok {
+			return patterns[pat], true
 		}
 	}
-	return out, found
+	return InterruptConfig{}, false
 }
 
 type humanInTheLoop struct {
