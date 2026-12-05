@@ -2,6 +2,8 @@ package deep
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -281,7 +283,13 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			res, err = drive(agent.Input{Messages: []schema.Message{UserText(taskPrompt(ctx, in))}})
 			started = true
 		case len(nested) > 0:
-			key := "deep/task-approval/" + c.CallID
+			ids := make([]string, 0, len(nested))
+			for id := range nested {
+				ids = append(ids, id)
+			}
+			slices.Sort(ids)
+			sum := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
+			key := "deep/task-approval/" + c.CallID + "/" + hex.EncodeToString(sum[:8])
 			answers, aerr := durable.Await[map[string]json.RawMessage](dc, key, ApprovalRequest{Tool: "task", Agent: in.SubagentType, Nested: nested})
 			if aerr != nil {
 				return tool.Result{}, aerr
