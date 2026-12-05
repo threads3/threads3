@@ -368,7 +368,7 @@ func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, erro
 }
 
 func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {
-	run, err := s.Run(r.PathValue("id"), r.PathValue("run"))
+	run, err := s.Run(r.Context(), r.PathValue("id"), r.PathValue("run"))
 	if err != nil {
 		writeErr(w, err)
 		return

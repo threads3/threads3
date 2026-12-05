@@ -147,6 +147,12 @@ type CancelingQueue interface {
 	CancelTask(ctx context.Context, id string) error
 }
 
+// RunRecordingQueue exposes run states shared across worker processes.
+type RunRecordingQueue interface {
+	Queue
+	Run(ctx context.Context, id string) (*Run, error)
+}
+
 var (
 	// ErrQueueFull reports a bounded queue without room for another task.
 	ErrQueueFull = errors.New("serve: queue full")
@@ -238,14 +244,15 @@ type Server struct {
 }
 
 type runState struct {
-	id      string
-	task    Task
-	status  string
-	result  *agent.Result
-	err     string
-	done    chan struct{}
-	active  int
-	cancels []context.CancelFunc
+	id       string
+	task     Task
+	status   string
+	result   *agent.Result
+	err      string
+	done     chan struct{}
+	active   int
+	cancels  []context.CancelFunc
+	shutdown bool
 }
 
 // New constructs a server. Store defaults to an in-memory log store;
@@ -324,9 +331,17 @@ func (s *Server) pruneRunsLocked() {
 	s.order = keep
 }
 
-func doneLease(lease Lease) {
+func doneLease(lease Lease, run *Run) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	if run != nil {
+		if l, ok := lease.(interface {
+			DoneRun(context.Context, *Run) error
+		}); ok {
+			_ = l.DoneRun(ctx, run)
+			return
+		}
+	}
 	_ = lease.Done(ctx)
 }
 
@@ -347,9 +362,12 @@ func (s *Server) execute(lease Lease) {
 		s.order = append(s.order, t.ID)
 	}
 	if r.status == "cancelled" {
+		shutdown := r.shutdown
 		s.mu.Unlock()
 		cancel()
-		doneLease(lease)
+		if !shutdown {
+			doneLease(lease, nil)
+		}
 		return
 	}
 	if terminalRun(r.status) {
@@ -381,9 +399,13 @@ func (s *Server) execute(lease Lease) {
 	a, err := s.agent(ctx, t.Agent)
 	var res *agent.Result
 	if err == nil {
+		if t.Input.Key == "" {
+			t.Input.Key = t.ID
+		}
 		res, err = a.Invoke(ctx, t.Thread, t.Input)
 	}
 	cancel()
+	var final *Run
 	s.mu.Lock()
 	closing := s.closing
 	r.active--
@@ -407,10 +429,11 @@ func (s *Server) execute(lease Lease) {
 		}
 		close(r.done)
 		s.pruneRunsLocked()
+		final = snapshotRun(r)
 	}
 	s.mu.Unlock()
 	if !closing && !errors.Is(err, context.Canceled) {
-		doneLease(lease)
+		doneLease(lease, final)
 	}
 }
 
@@ -437,18 +460,55 @@ func (s *Server) EnqueueRun(ctx context.Context, agentName, thread string, in ag
 
 // WaitRun waits for a queued run and returns its final state.
 func (s *Server) WaitRun(ctx context.Context, runID string) (*Run, error) {
-	s.mu.Lock()
-	r := s.runs[runID]
-	s.mu.Unlock()
-	if r == nil {
-		return nil, errNotFound("run")
+	shared, recording := s.cfg.Queue.(RunRecordingQueue)
+	if !recording {
+		s.mu.Lock()
+		r := s.runs[runID]
+		s.mu.Unlock()
+		if r == nil {
+			return nil, errNotFound("run")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-r.done:
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return snapshotRun(r), nil
 	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-r.done:
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		s.mu.Lock()
+		r := s.runs[runID]
+		var local *Run
+		if r != nil && terminalRun(r.status) {
+			local = snapshotRun(r)
+		}
+		s.mu.Unlock()
+		if local != nil {
+			return local, nil
+		}
+		run, err := shared.Run(ctx, runID)
+		if err == nil && terminalRun(run.Status) {
+			return run, nil
+		}
+		if err != nil {
+			var nf errNotFound
+			if !errors.As(err, &nf) {
+				return nil, err
+			}
+			if r == nil {
+				return nil, errNotFound("run")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
 	}
-	return snapshotRun(r), nil
 }
 
 // Run describes a queued invocation.
@@ -499,14 +559,37 @@ type errNotFound string
 func (e errNotFound) Error() string { return "serve: " + string(e) + " not found" }
 
 // Run returns the current state of runID when it belongs to thread.
-func (s *Server) Run(thread, runID string) (*Run, error) {
+func (s *Server) Run(ctx context.Context, thread, runID string) (*Run, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	r := s.runs[runID]
-	if r == nil || r.task.Thread != thread {
+	var local *Run
+	if r != nil && r.task.Thread == thread {
+		local = snapshotRun(r)
+	}
+	s.mu.Unlock()
+	if local != nil && terminalRun(local.Status) {
+		return local, nil
+	}
+	if shared, ok := s.cfg.Queue.(RunRecordingQueue); ok {
+		run, err := shared.Run(ctx, runID)
+		if err == nil {
+			if run.Thread != thread {
+				return nil, errNotFound("run")
+			}
+			if local == nil || run.Status != "queued" {
+				return run, nil
+			}
+		} else {
+			var nf errNotFound
+			if !errors.As(err, &nf) {
+				return nil, err
+			}
+		}
+	}
+	if local == nil {
 		return nil, errNotFound("run")
 	}
-	return snapshotRun(r), nil
+	return local, nil
 }
 
 // CancelRun cancels runID when it belongs to thread.
@@ -538,6 +621,7 @@ func (s *Server) Close() error {
 		case <-r.done:
 		default:
 			r.status = "cancelled"
+			r.shutdown = true
 			close(r.done)
 		}
 	}

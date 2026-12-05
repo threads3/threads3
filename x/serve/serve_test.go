@@ -367,7 +367,7 @@ func TestCancelQueuedRunDoesNotExecute(t *testing.T) {
 	if blocked.invoked.Load() != 1 {
 		t.Fatalf("cancelled queued run executed: invoked=%d", blocked.invoked.Load())
 	}
-	run, err := s.Run("queued", second.Run)
+	run, err := s.Run(t.Context(), "queued", second.Run)
 	if err != nil || run.Status != "cancelled" {
 		t.Fatalf("cancelled state %+v err=%v", run, err)
 	}

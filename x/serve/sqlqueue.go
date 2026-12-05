@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
@@ -36,10 +37,21 @@ func SQLQueueDDL(d log.SQLDialect) []string {
     attempts BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (scope, id)` + index + `
 )` + opts
+	runs := `CREATE TABLE IF NOT EXISTS serve_runs (
+    scope ` + key + ` NOT NULL,
+    id ` + key + ` NOT NULL,
+    agent ` + key + ` NOT NULL,
+    thread_id ` + key + ` NOT NULL,
+    run_status ` + key + ` NOT NULL,
+    run_result ` + data + `,
+    run_error ` + data + `,
+    updated_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, id)
+)` + opts
 	if d == log.MySQL {
-		return []string{ddl}
+		return []string{ddl, runs}
 	}
-	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`}
+	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`, runs}
 }
 
 const (
@@ -68,8 +80,8 @@ func WithSQLQueuePollInterval(interval time.Duration) SQLQueueOption {
 	}
 }
 
-// SQLQueue is a durable queue stored in SQL, ordered by database enqueue time. A lease expires unless
-// renewed; a worker crash therefore makes the task visible to another worker.
+// SQLQueue is a durable queue stored in SQL, ordered by database enqueue
+// time. A lease expires unless renewed; a worker crash therefore makes the task visible to another worker.
 type SQLQueue struct {
 	db     *sql.DB
 	d      log.SQLDialect
@@ -132,6 +144,7 @@ func (q *SQLQueue) query(query string) string {
 }
 
 type sqlInput struct {
+	Key      string           `json:"key,omitempty"`
 	Messages []schema.Message `json:"messages"`
 	Entries  []log.Entry      `json:"entries,omitempty"`
 }
@@ -143,13 +156,24 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		return ErrQueueClosed
 	default:
 	}
-	raw, err := json.Marshal(sqlInput{Messages: t.Input.Messages, Entries: t.Input.Entries})
+	raw, err := json.Marshal(sqlInput{Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries})
 	if err != nil {
 		return err
 	}
-	_, err = q.db.ExecContext(ctx, q.query(`INSERT INTO serve_queue (scope,id,agent,thread_id,input,enqueued_ms) VALUES (?,?,?,?,?,`+q.nowExpr()+`)`),
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, q.query(`INSERT INTO serve_queue (scope,id,agent,thread_id,input,enqueued_ms) VALUES (?,?,?,?,?,`+q.nowExpr()+`)`),
 		q.scope, t.ID, t.Agent, t.Thread, string(raw))
-	return err
+	if err != nil {
+		return err
+	}
+	if err := q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "queued"}, false); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Dequeue leases the next available task, polling while the queue is empty.
@@ -220,8 +244,12 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	if err := json.Unmarshal([]byte(raw), &in); err != nil {
 		return nil, false, err
 	}
+	t.Input.Key = in.Key
 	t.Input.Messages = in.Messages
 	t.Input.Entries = in.Entries
+	if err := q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "running"}, false); err != nil {
+		return nil, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, false, err
 	}
@@ -231,8 +259,32 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 // CancelTask removes a queued or leased task, making cancellation durable:
 // a crashed worker cannot cause the task to be retried. It is idempotent.
 func (q *SQLQueue) CancelTask(ctx context.Context, id string) error {
-	_, err := q.db.ExecContext(ctx, q.query(`DELETE FROM serve_queue WHERE scope=? AND id=?`), q.scope, id)
-	return err
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var queued, recorded int
+	if err := tx.QueryRowContext(ctx, q.query(`SELECT COUNT(*) FROM serve_queue WHERE scope=? AND id=?`), q.scope, id).Scan(&queued); err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, q.query(`SELECT COUNT(*) FROM serve_runs WHERE scope=? AND id=?`), q.scope, id).Scan(&recorded); err != nil {
+		return err
+	}
+	if queued+recorded == 0 {
+		return nil
+	}
+	if err := q.writeRun(ctx, tx, &Run{ID: id, Status: "cancelled"}, true); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, q.query(`DELETE FROM serve_queue WHERE scope=? AND id=?`), q.scope, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	q.pruneRuns(context.Background())
+	return nil
 }
 
 // Close stops Dequeue callers. It does not close the underlying database.
@@ -265,6 +317,103 @@ func (l *sqlLease) Done(ctx context.Context) error {
 		return err
 	}
 	return leaseRowsAffected(res)
+}
+
+// DoneRun acknowledges the lease and records its terminal state atomically.
+func (l *sqlLease) DoneRun(ctx context.Context, run *Run) error {
+	tx, err := l.q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, l.q.query(`DELETE FROM serve_queue WHERE scope=? AND id=? AND owner=?`), l.q.scope, l.task.ID, l.owner)
+	if err != nil {
+		return err
+	}
+	if err := leaseRowsAffected(res); err != nil {
+		return err
+	}
+	if err := l.q.writeRun(ctx, tx, run, false); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	l.q.pruneRuns(context.Background())
+	return nil
+}
+
+func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTerminal bool) error {
+	if keepTerminal {
+		var status string
+		err := tx.QueryRowContext(ctx, q.query(`SELECT run_status FROM serve_runs WHERE scope=? AND id=?`), q.scope, run.ID).Scan(&status)
+		if err == nil && terminalRun(status) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	var result string
+	if run.Result != nil {
+		raw, err := json.Marshal(run.Result)
+		if err != nil {
+			return err
+		}
+		result = string(raw)
+	}
+	if _, err := tx.ExecContext(ctx, q.query(`DELETE FROM serve_runs WHERE scope=? AND id=?`), q.scope, run.ID); err != nil {
+		return err
+	}
+	agentName, thread := run.Agent, run.Thread
+	if agentName == "" {
+		agentName = q.agentName(ctx, tx, run.ID)
+	}
+	if thread == "" {
+		thread = q.threadID(ctx, tx, run.ID)
+	}
+	_, err := tx.ExecContext(ctx, q.query(`INSERT INTO serve_runs (scope,id,agent,thread_id,run_status,run_result,run_error,updated_ms) VALUES (?,?,?,?,?,?,?,`+q.nowExpr()+`)`),
+		q.scope, run.ID, agentName, thread, run.Status, result, run.Error)
+	return err
+}
+
+func (q *SQLQueue) agentName(ctx context.Context, tx *sql.Tx, id string) string {
+	var v string
+	_ = tx.QueryRowContext(ctx, q.query(`SELECT agent FROM serve_queue WHERE scope=? AND id=?`), q.scope, id).Scan(&v)
+	return v
+}
+
+func (q *SQLQueue) threadID(ctx context.Context, tx *sql.Tx, id string) string {
+	var v string
+	_ = tx.QueryRowContext(ctx, q.query(`SELECT thread_id FROM serve_queue WHERE scope=? AND id=?`), q.scope, id).Scan(&v)
+	return v
+}
+
+// Run returns the shared terminal or in-flight state for id.
+func (q *SQLQueue) Run(ctx context.Context, id string) (*Run, error) {
+	var r Run
+	var result, runErr sql.NullString
+	err := q.db.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,run_status,run_result,run_error FROM serve_runs WHERE scope=? AND id=?`), q.scope, id).
+		Scan(&r.ID, &r.Agent, &r.Thread, &r.Status, &result, &runErr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errNotFound("run")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if result.Valid && result.String != "" {
+		r.Result = &agent.Result{}
+		if err := json.Unmarshal([]byte(result.String), r.Result); err != nil {
+			return nil, err
+		}
+	}
+	r.Error = runErr.String
+	return &r, nil
+}
+
+func (q *SQLQueue) pruneRuns(ctx context.Context) {
+	day := int64(24 * time.Hour / time.Millisecond)
+	_, _ = q.db.ExecContext(ctx, q.query(fmt.Sprintf(`DELETE FROM serve_runs WHERE scope=? AND run_status IN ('done','paused','outcome_unknown','failed','cancelled') AND updated_ms<(%s-%d)`, q.nowExpr(), day)), q.scope)
 }
 
 // ErrQueueLeaseLost reports a renewal or acknowledgement after another owner took the task.

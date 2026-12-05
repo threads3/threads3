@@ -53,6 +53,36 @@ func TestSQLQueueDequeueOrder(t *testing.T) {
 	}
 }
 
+func TestSQLQueueSharedRunStates(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-runs", time.Second)
+	if err := q.Enqueue(ctx, queueTask("run1", "thread1")); err != nil {
+		t.Fatal(err)
+	}
+	run, err := q.Run(ctx, "run1")
+	if err != nil || run.Status != "queued" || run.Agent != "tester" || run.Thread != "thread1" {
+		t.Fatalf("queued state %+v err=%v", run, err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err = q.Run(ctx, "run1")
+	if err != nil || run.Status != "running" {
+		t.Fatalf("running state %+v err=%v", run, err)
+	}
+	final := &serve.Run{ID: "run1", Agent: "tester", Thread: "thread1", Status: "done", Result: &agent.Result{Thread: "thread1", Status: agent.StatusReady}}
+	if err := lease.(interface {
+		DoneRun(context.Context, *serve.Run) error
+	}).DoneRun(ctx, final); err != nil {
+		t.Fatal(err)
+	}
+	run, err = q.Run(ctx, "run1")
+	if err != nil || run.Status != "done" || run.Result == nil || run.Result.Status != agent.StatusReady {
+		t.Fatalf("done state %+v err=%v", run, err)
+	}
+}
+
 func TestSQLQueueLeaseExpiryAndDone(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-test", 80*time.Millisecond)
@@ -270,5 +300,46 @@ func TestServeShutdownLeavesSQLTaskForRecovery(t *testing.T) {
 	}
 	if err := lease.Done(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestServeWaitRunUsesSharedSQLState(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "serve-shared", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := serve.NewRegistry()
+	reg.Register("tester", func(context.Context) (serve.Agent, error) { return a, nil })
+	s, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h, err := st.Create(ctx, log.Header{ID: "shared-run", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "remote-run", Agent: "tester", Thread: "shared-run", Input: agent.Prompt("hi")}); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	run, err := s.WaitRun(wait, "remote-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result.Text() != "hello" {
+		t.Fatalf("shared run %+v", run)
 	}
 }
