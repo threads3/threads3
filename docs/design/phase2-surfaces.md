@@ -187,7 +187,7 @@ extensions:
 
 | 周 | 交付 |
 |---|---|
-| 1 | 服务内核（Registry、Runner、内存队列）+ REST/SSE |
+| 1（P2M1） | 服务内核（Registry、Runner、内存队列）+ REST/SSE |
 | 2 | SQL 队列、认证、配额、触发器；JSON-RPC |
 | 3 | ACP、A2A、AG-UI、Responses 适配；预置 profile |
 | 4 | `dev` 后端端点 + 前端（线程、会话树、时间线、上下文检视器） |
@@ -195,7 +195,15 @@ extensions:
 | 6 | `code` 扩展与信任、无头模式；三者联调与文档 |
 
 
-P2M1 实施时固定两点：同步 `stream=true` 请求在 HTTP 连接所在的调用方上下文执行（断开连接即取消），只有后台 / 非流式运行进入 Runner 队列；SSE 的 `id` 只对持久 `message` 事件使用日志 `Seq`，瞬时 delta/result 事件没有游标 id，`Last-Event-ID` 重连重放的是持久消息而不是瞬时 token。
+P2M1（第 1 周，REST/SSE 原型）实施时固定以下边界：
+
+- 同步 `stream=true` 请求在 HTTP 连接所在的调用方上下文执行（断开连接即取消），只有后台 / 非流式运行进入 Runner 队列。
+- SSE 的 `id` 只对持久 `message` 事件使用日志 `Seq`，瞬时 delta/result 事件没有游标 id，`Last-Event-ID` 重连重放的是持久消息而不是瞬时 token。
+- 线程 id 是层级路径；REST 客户端必须把整个 id 作为单个 URL path segment 转义（例如 `tenant%2Fuser%2Fthread`）。
+- `GET /v1/threads/{id}` 的 ready/paused/outcome-unknown 由分支上的 `Await`/`Resume`/`Effect`/`Reconcile` 纯投影得出；内部 `agent/input/` 等待视为 ready。执行到 Step 中间且没有 Runner 活跃记录时无法只靠日志区分“崩溃”与“仍在跑”，状态报告为 `unknown`；子线程内部待办的递归汇总留给后续 Runner 投影。
+- P2M1 的内存队列与 run 状态是易失操作状态，并受 `Config.MaxRuns` 上限约束；它们不是权威业务表。SQL 队列、跨进程租约恢复和完整日志投影在第 2 周实现。
+- P2M1 的取消先取消排队项或运行 context；进行中的 `Effect` 仍按阶段 1 语义在边界停止。是否额外写显式 `cancel` 会话条目推迟到取消语义进入核心日志词汇时再定，避免服务层私造执行记录。
+- Registry 目录携带调用方登记的描述、版本和能力声明；不会因为列目录而主动构建 factory 来探测可用性（构建 agent 可能打开外部资源）。真实健康/可用性探测留给后续 profile 生命周期管理。
 
 ## 8. 风险与待决问题
 
