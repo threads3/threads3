@@ -2,8 +2,10 @@ package sqlite_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -366,6 +368,18 @@ func TestSQLCancellationStopsLeasedWorker(t *testing.T) {
 	}
 	if run.Status != "cancelled" {
 		t.Fatalf("run %+v", run)
+	}
+	req := httptest.NewRequest("GET", "/v1/threads/sql-cancel-run", nil)
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, req)
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status == "running" || body.Status == "queued" {
+		t.Fatalf("thread still active after cancellation: %+v", body)
 	}
 }
 
