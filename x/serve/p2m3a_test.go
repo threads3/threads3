@@ -2,12 +2,16 @@ package serve
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/tool"
 )
 
 func TestResponsesRunAndChain(t *testing.T) {
@@ -166,5 +170,24 @@ func TestAGUIAcceptsEmptyClientState(t *testing.T) {
 	})
 	if w.Code != 200 {
 		t.Fatalf("status %d %s", w.Code, w.Body)
+	}
+}
+
+func TestResponsesIncludesToolCallsInFinalOutput(t *testing.T) {
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.CallID("c1", "lookup", `{}`), fake.Reply("done")), Store: store, Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serverWithAgent(t, store, a)
+	w := post(t, s.Handler(), "/v1/responses", map[string]any{"model": "tester", "input": "look"})
+	if w.Code != 200 {
+		t.Fatalf("status %d %s", w.Code, w.Body)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"type":"function_call"`) || !strings.Contains(body, `"call_id":"c1"`) || !strings.Contains(body, `"text":"done"`) {
+		t.Fatalf("output %s", body)
 	}
 }

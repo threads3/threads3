@@ -143,6 +143,54 @@ func responseOutput(m *schema.Message) []map[string]any {
 	return out
 }
 
+func responseOutputMessages(messages []*schema.Message) []map[string]any {
+	var out []map[string]any
+	for _, m := range messages {
+		out = append(out, responseOutput(m)...)
+	}
+	return out
+}
+
+func threadLogLen(ctx context.Context, store log.Store, thread string) (int64, error) {
+	h, err := store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return 0, err
+	}
+	n := h.Len()
+	return n, h.Close()
+}
+
+func assistantMessagesAfter(ctx context.Context, store log.Store, thread string, from int64, skipInputs int) ([]*schema.Message, error) {
+	h, err := store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	entries, err := h.Read(ctx, from, 0)
+	if err != nil {
+		return nil, err
+	}
+	var out []*schema.Message
+	for _, e := range entries {
+		if !log.Message.Is(e) {
+			continue
+		}
+		m, err := log.Message.Decode(e)
+		if err != nil {
+			return nil, err
+		}
+		if skipInputs > 0 {
+			skipInputs--
+			continue
+		}
+		if m.Role == schema.RoleAssistant {
+			cp := m
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+
 func responseObject(id, model string, res *agent.Result, err error) map[string]any {
 	return responseObjectAt(id, model, res, err, time.Now().Unix())
 }
@@ -243,6 +291,11 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !req.Stream {
+		startLen, err := threadLogLen(r.Context(), s.cfg.Store, thread)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
 		runID, err := s.EnqueueRunFor(r.Context(), tenant, req.Model, thread, agent.Input{Messages: msgs})
 		if err != nil {
 			writeErr(w, err)
@@ -257,7 +310,14 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		if run.Error != "" {
 			runErr = fmt.Errorf("%s", run.Error)
 		}
-		writeJSON(w, http.StatusOK, responseObject(encodeResponseID(thread, runID), req.Model, run.Result, runErr))
+		obj := responseObject(encodeResponseID(thread, runID), req.Model, run.Result, runErr)
+		messages, err := assistantMessagesAfter(r.Context(), s.cfg.Store, thread, startLen, len(msgs))
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		obj["output"] = responseOutputMessages(messages)
+		writeJSON(w, http.StatusOK, obj)
 		return
 	}
 
@@ -288,6 +348,7 @@ type responsesStreamState struct {
 	openText                  bool
 	text                      strings.Builder
 	result                    *agent.Result
+	items                     []map[string]any
 }
 
 func (st *responsesStreamState) event(w http.ResponseWriter, typ string, v map[string]any) {
@@ -331,7 +392,9 @@ func writeResponsesSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error],
 		part := map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
 		st.event(w, "response.output_text.done", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": st.contentIndex, "text": text})
 		st.event(w, "response.content_part.done", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": st.contentIndex, "part": part})
-		st.event(w, "response.output_item.done", map[string]any{"output_index": st.outputIndex, "item": map[string]any{"id": st.itemID, "type": "message", "status": "completed", "role": "assistant", "content": []any{part}}})
+		item := map[string]any{"id": st.itemID, "type": "message", "status": "completed", "role": "assistant", "content": []any{part}}
+		st.event(w, "response.output_item.done", map[string]any{"output_index": st.outputIndex, "item": item})
+		st.items = append(st.items, item)
 		st.openText = false
 		st.text.Reset()
 		st.outputIndex++
@@ -373,7 +436,9 @@ func writeResponsesSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error],
 					st.event(w, "response.output_text.delta", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": 0, "delta": text})
 					st.event(w, "response.output_text.done", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": 0, "text": text})
 					st.event(w, "response.content_part.done", map[string]any{"item_id": st.itemID, "output_index": st.outputIndex, "content_index": 0, "part": part})
-					st.event(w, "response.output_item.done", map[string]any{"output_index": st.outputIndex, "item": map[string]any{"id": st.itemID, "type": "message", "status": "completed", "role": "assistant", "content": []any{part}}})
+					item := map[string]any{"id": st.itemID, "type": "message", "status": "completed", "role": "assistant", "content": []any{part}}
+					st.event(w, "response.output_item.done", map[string]any{"output_index": st.outputIndex, "item": item})
+					st.items = append(st.items, item)
 					st.outputIndex++
 				}
 			}
@@ -389,12 +454,14 @@ func writeResponsesSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, error],
 				item["status"] = "completed"
 				item["arguments"] = args
 				st.event(w, "response.output_item.done", map[string]any{"output_index": st.outputIndex, "item": item})
+				st.items = append(st.items, item)
 				st.outputIndex++
 			}
 		}
 	}
 	closeText()
 	final := responseObjectAt(responseID, model, st.result, nil, created)
+	final["output"] = st.items
 	st.event(w, "response.completed", map[string]any{"response": final})
 	fl.Flush()
 	return st.result
