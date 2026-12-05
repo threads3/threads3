@@ -216,6 +216,14 @@ P2M2a（第 2 周前半，SQL 队列）实施时固定以下边界：
 - 应用层失败（agent 构造失败、模型失败、逻辑失败）视为该次运行的终态并确认出队，不自动无限重试；SQL 队列保证的是 worker/进程崩溃后的恢复，不是业务错误重试策略。退避、最大尝试次数和死信队列留到后续触发器/调度设计。
 - SQL 队列实现 `CancelingQueue.CancelTask`，通过删除 queue task 持久化取消；即使 worker 在取消后崩溃，任务也不会恢复重跑。因用户取消或服务关闭而产生的 `context.Canceled` 不作为终态确认出队：取消成功时行已删除，取消未持久化或 worker 只是 shutdown 时租约过期后会重新投递。内存 run 索引仍用于活跃执行和取消；SQL 队列另用 `serve_runs` 表共享 queued/running/terminal 状态，任一服务进程都能轮询已由其他 worker 完成的 run；普通 `Done` 也记录终态，且取消不会覆盖已提交的完成结果。该表是操作状态并会清理过期终态，不是业务审计日志。
 
+P2M2b（第 2 周后半，访问控制 / 配额 / 触发器 / JSON-RPC）实施时固定以下边界：
+
+- 认证只定义 `Authenticator`/`Principal` 与静态 Bearer 实现；OIDC、mTLS 和组织级审批路由通过同一接口由宿主或后续 profile 扩展接入。启用认证后，服务端自动生成的线程 id 使用调用方 `tenant/user/thread` 命名空间，越权读写按 404 隐藏；`tenant:admin` 是本租户管理范围，不是跨租户超级用户。
+- 配额在入队前准入，避免超配请求先占用队列；worker 恢复一条由其他进程早已入队、本进程没有准入租约的 SQL 任务时仍会在执行前补一次准入。`MemoryQuota` 是单进程实现；多进程部署必须注入共享 `QuotaPolicy`。token 预算依赖模型供应商返回的 usage，多轮/多模型调用只能作为尽力而为的记账信号，不是精确计费系统。
+- 内置触发器是基础原语：标准五字段 cron、固定间隔、以及 JSON webhook（模板仅支持 `{{body}}` 原文替换）。复杂 payload 映射、队列消息触发器和触发失败重试策略由宿主扩展或后续调度里程碑实现。
+- JSON-RPC 覆盖当前 REST 的线程/运行方法；stdio 是可信本地宿主通道，因此绕过 HTTP 认证和命名空间检查，WebSocket 则在升级时执行同一个 `Authenticator`。`runs.stream` 用 `run.event` notification 推送事件；后台队列运行本身不建立事件订阅，跨连接事件订阅/背压缓冲留给 SDK 协议细化。
+- WebSocket 使用 Gorilla WebSocket：标准库没有 WebSocket，gorilla/websocket 是成熟且广泛部署的窄依赖；引入版本固定为 v1.5.3。cron 解析使用 robfig/cron/v3 v3.0.1，避免手写cron 语义。
+
 ## 8. 风险与待决问题
 
 | 风险 / 问题 | 应对 |
