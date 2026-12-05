@@ -61,13 +61,13 @@ func TestStreamIdle(t *testing.T) {
 
 	// slow but alive: longer than the limit in total, never idle that long
 	srv = idleServer(t, func(w http.ResponseWriter, r *http.Request) {
-		for range 8 {
+		for range 20 {
 			io.WriteString(w, "x")
 			w.(http.Flusher).Flush()
-			time.Sleep(50 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 	})
-	if got, err := get(ctx, srv.URL); err != nil || got != "xxxxxxxx" {
+	if got, err := get(ctx, srv.URL); err != nil || got != "xxxxxxxxxxxxxxxxxxxx" {
 		t.Fatalf("live stream: %q %v", got, err)
 	}
 
