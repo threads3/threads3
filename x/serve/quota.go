@@ -90,6 +90,11 @@ func (l memoryQuotaLease) Done(tokens int64) {
 	if r.active > 0 {
 		r.active--
 	}
+	if time.Since(r.start) >= time.Minute {
+		r.start = time.Now()
+		r.runs = 0
+		r.tokens = 0
+	}
 	r.tokens += tokens
 }
 

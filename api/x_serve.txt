@@ -46,6 +46,7 @@ field Run.Thread string
 field Task.Agent string
 field Task.ID string
 field Task.Input agent.Input
+field Task.QuotaAdmitted bool
 field Task.Tenant string
 field Task.Thread string
 field WebhookTrigger.Agent string

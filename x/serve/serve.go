@@ -114,11 +114,12 @@ func (r *Registry) Catalog() []AgentInfo {
 
 // Task is one queued unit of work.
 type Task struct {
-	ID     string
-	Agent  string
-	Thread string
-	Tenant string
-	Input  agent.Input
+	ID            string
+	Agent         string
+	Thread        string
+	Tenant        string
+	QuotaAdmitted bool
+	Input         agent.Input
 }
 
 // Lease is one checked-out task. Done acknowledges terminal processing;
@@ -437,7 +438,7 @@ func (s *Server) execute(lease Lease) {
 		quota = noopQuotaLease{}
 	}
 	a, err := s.agent(ctx, t.Agent)
-	if err == nil && quota == (noopQuotaLease{}) && s.cfg.Quota != nil {
+	if err == nil && !t.QuotaAdmitted && quota == (noopQuotaLease{}) && s.cfg.Quota != nil {
 		if q, qerr := s.cfg.Quota.Admit(ctx, t.Tenant, QuotaRequest{Agent: t.Agent, Thread: t.Thread}); qerr != nil {
 			err = qerr
 		} else if q != nil {
@@ -520,7 +521,7 @@ func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread st
 		}
 		quota = q
 	}
-	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, Input: in}
+	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, QuotaAdmitted: quota != nil, Input: in}
 	r := &runState{id: t.ID, task: t, quota: quota, status: "queued", done: make(chan struct{})}
 	s.mu.Lock()
 	s.runs[t.ID] = r
@@ -624,6 +625,11 @@ func (s *Server) cancelRun(ctx context.Context, runID string) error {
 		select {
 		case <-r.done:
 		default:
+			quota := r.quota
+			r.quota = nil
+			if quota != nil {
+				defer quota.Done(0)
+			}
 			r.status = "cancelled"
 			close(r.done)
 		}
@@ -717,6 +723,10 @@ func (s *Server) Close() error {
 		select {
 		case <-r.done:
 		default:
+			if r.quota != nil {
+				r.quota.Done(0)
+				r.quota = nil
+			}
 			r.status = "cancelled"
 			r.shutdown = true
 			close(r.done)
