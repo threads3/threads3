@@ -19,7 +19,6 @@ fi
 cd "$(dirname "$0")/.."
 
 submods=(
-	kernel/checkpoint/sqlite
 	integrations/store/sqlite
 	integrations/store/postgres
 	integrations/store/mysql

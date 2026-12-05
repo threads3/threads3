@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -32,13 +32,13 @@ func TestAgentJoinsTheCallersTrace(t *testing.T) {
 		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "probe", Input: json.RawMessage(`{}`)}}}},
 		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
 	}})
-	a, err := agentkit.New(m, agentkit.WithName("main"), agentkit.WithTools(probe), agentkit.WithMiddleware(e.Middleware()))
+	a, err := agent.New(agent.Config{Name: "main", Model: m, Tools: []tool.Tool{probe}, Middleware: []agent.Middleware{e.Middleware()}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// the caller's request, through Propagate
 	h := Propagate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, err := a.Invoke(r.Context(), "t1", agentkit.Prompt("hi")); err != nil {
+		if _, err := a.Invoke(r.Context(), "t1", agent.Prompt("hi")); err != nil {
 			t.Error(err)
 		}
 	}))

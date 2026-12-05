@@ -14,9 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/threads3/internal/sqlkv"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
-	"github.com/threads3/threads3/store/kernelsql"
 )
 
 // Dialect is what differs between the adapters.
@@ -177,7 +177,7 @@ func (t *sqlTx) Reconciliations() store.ReconciliationTx {
 }
 func (t *sqlTx) Graph() store.GraphTx { return graphTx{t} }
 
-func (t *sqlTx) Kernel() store.KernelTx { return kernelsql.Tx{Q: t.q, MySQL: t.d.MySQL} }
+func (t *sqlTx) Kernel() store.KernelTx { return sqlkv.Tx{Q: t.q, MySQL: t.d.MySQL} }
 
 // --- blob refs ------------------------------------------------------------
 

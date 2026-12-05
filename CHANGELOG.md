@@ -4,7 +4,7 @@ All notable changes to the framework will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once `v1.0.0` is released. While pre-1.0, breaking changes are called out under `Changed` / `Removed` and tracked in [docs/migration.md](docs/migration.md).
 
-## [Unreleased]
+## [0.5.0] - 2026-12-04
 
 ### Added
 - **Durable typed state graphs (`flow`, prototype):** `flow.NewStateGraph[S]` compiles struct-channel state graphs (partial-state nodes, commands, reducers, static/conditional/Send routing, retry and concurrency/recursion limits) onto `durable` execution records. Input is memoized for idempotent thread replay, keyed `flow.InterruptAs`/`flow.Resume` waits survive crashes, and `flow.DurableContext` exposes nested exactly-once `durable.Effect` operations.
@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Main-module dependency `go.yaml.in/yaml/v3` (the maintained YAML v3 line) for profile layers.
 
 ### Removed
+- **Legacy kernel/agentkit execution APIs:** packages `kernel`, `kernel/checkpoint`, `agentkit`, `graph`, `graph/kernelgraph`, `internal/migrate` and the SQLite checkpoint command are removed in v0.5.0. Use `durable`, `flow`, `agent` and `deep`; see docs/migration.md. Obsolete cookbook examples 02, 06, 08 and 09 were removed with the APIs they demonstrated; OTel middleware now wraps `agent`.
 - **`deep.WithModelLog` and `deep.WithSessionLog`:** use `deep.WithRequestLog()`; model exchanges are recorded in the same thread log rather than a separate side-channel session log.
 - **agentkit-specific `deep` compatibility types** (`agentkit.Input`, `Result`, `Event`, middleware, interrupt decisions, model/session logs): use the corresponding `agent`/`deep` types described in docs/migration.md.
 
@@ -68,6 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Release pipeline hardening:** wired `./scripts/release-check.sh` and sub-module test runs into `.github/workflows/release.yml` and added `scripts/bump-version.sh` to keep `version/version.go` and all 8 sub-module `go.mod` pins aligned.
 
 ### Removed
+- **Legacy kernel/agentkit execution APIs:** packages `kernel`, `kernel/checkpoint`, `agentkit`, `graph`, `graph/kernelgraph`, `internal/migrate` and the SQLite checkpoint command are removed in v0.5.0. Use `durable`, `flow`, `agent` and `deep`; see docs/migration.md. Obsolete cookbook examples 02, 06, 08 and 09 were removed with the APIs they demonstrated; OTel middleware now wraps `agent`.
 - **`deep.WithModelLog` and `deep.WithSessionLog`:** use `deep.WithRequestLog()`; model exchanges are recorded in the same thread log rather than a separate side-channel session log.
 - **agentkit-specific `deep` compatibility types** (`agentkit.Input`, `Result`, `Event`, middleware, interrupt decisions, model/session logs): use the corresponding `agent`/`deep` types described in docs/migration.md.
 
@@ -116,6 +118,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`sandbox/bwrap` symlink resolution:** bubblewrap arguments now resolve symlinks consistently with Seatbelt across workspace, read/writable roots, and deny/allow paths.
 
 ### Removed
+- **Legacy kernel/agentkit execution APIs:** packages `kernel`, `kernel/checkpoint`, `agentkit`, `graph`, `graph/kernelgraph`, `internal/migrate` and the SQLite checkpoint command are removed in v0.5.0. Use `durable`, `flow`, `agent` and `deep`; see docs/migration.md. Obsolete cookbook examples 02, 06, 08 and 09 were removed with the APIs they demonstrated; OTel middleware now wraps `agent`.
 - **`deep.WithModelLog` and `deep.WithSessionLog`:** use `deep.WithRequestLog()`; model exchanges are recorded in the same thread log rather than a separate side-channel session log.
 - **agentkit-specific `deep` compatibility types** (`agentkit.Input`, `Result`, `Event`, middleware, interrupt decisions, model/session logs): use the corresponding `agent`/`deep` types described in docs/migration.md.
 
@@ -149,6 +152,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `trace` span names are English formats localized through `i18n` (the Chinese ones moved to `i18n/zh`).
 
 ### Removed
+- **Legacy kernel/agentkit execution APIs:** packages `kernel`, `kernel/checkpoint`, `agentkit`, `graph`, `graph/kernelgraph`, `internal/migrate` and the SQLite checkpoint command are removed in v0.5.0. Use `durable`, `flow`, `agent` and `deep`; see docs/migration.md. Obsolete cookbook examples 02, 06, 08 and 09 were removed with the APIs they demonstrated; OTel middleware now wraps `agent`.
 - **`deep.WithModelLog` and `deep.WithSessionLog`:** use `deep.WithRequestLog()`; model exchanges are recorded in the same thread log rather than a separate side-channel session log.
 - **agentkit-specific `deep` compatibility types** (`agentkit.Input`, `Result`, `Event`, middleware, interrupt decisions, model/session logs): use the corresponding `agent`/`deep` types described in docs/migration.md.
 

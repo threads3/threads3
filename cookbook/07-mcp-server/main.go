@@ -10,7 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/cookbook/internal/demo"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/mcp"
@@ -27,7 +27,7 @@ func run(ctx context.Context, live bool, out io.Writer) error {
 		return fmt.Sprintf("%d", in.A+in.B), nil
 	})
 	m := demo.Model(live, fake.Reply("Go 1.25 is ready."))
-	a, err := agentkit.New(m, agentkit.WithName("advisor"))
+	a, err := agent.New(agent.Config{Name: "advisor", Model: m})
 	if err != nil {
 		return err
 	}

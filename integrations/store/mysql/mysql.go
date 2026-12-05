@@ -27,9 +27,9 @@ import (
 
 	gomysql "github.com/go-sql-driver/mysql"
 
+	"github.com/threads3/threads3/internal/sqlkv"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
-	"github.com/threads3/threads3/store/kernelsql"
 	"github.com/threads3/threads3/store/sqlstore"
 )
 
@@ -249,9 +249,8 @@ var schemaDDL = append([]string{
     PRIMARY KEY (scope, run_id, step_key),
     UNIQUE KEY graph_steps_seq (scope, run_id, seq)
 )` + tableOpts,
-}, slices.Concat(kernelsql.DDL(id, "LONGTEXT", tableOpts),
-	kernelsql.LeaseDDL(id, tableOpts),
-	kernelsql.KVDDL(id, "LONGTEXT", tableOpts))...)
+}, slices.Concat(sqlkv.LeaseDDL(id, tableOpts),
+	sqlkv.KVDDL(id, "LONGTEXT", tableOpts))...)
 
 // Store is a MySQL-backed store.Store.
 type Store struct {
@@ -320,7 +319,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	default:
 		return err
 	}
-	stmts := kernelsql.KVTTLDDL() // v2
+	stmts := sqlkv.KVTTLDDL() // v2
 	if version == 0 {
 		stmts = append(slices.Clone(schemaDDL), stmts...)
 	}

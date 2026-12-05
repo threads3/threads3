@@ -17,7 +17,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -74,12 +74,12 @@ func (s *Server) Register(t tool.Tool) {
 	s.tools[name] = t
 }
 
-// AgentRunner is satisfied by both *agentkit.Agent and *deep.Agent.
+// AgentRunner is satisfied by both *agent.Agent and *deep.Agent.
 type AgentRunner interface {
-	Chat(ctx context.Context, thread, prompt string, opts ...agentkit.InvokeOption) (*agentkit.Result, error)
+	Invoke(ctx context.Context, thread string, in agent.Input) (*agent.Result, error)
 }
 
-// AgentTool wraps an agentkit.Agent or deep.Agent as a single MCP-callable
+// AgentTool wraps an agent.Agent or deep.Agent as a single MCP-callable
 // tool accepting {"prompt": "...", "thread_id": "..."}.
 func AgentTool(name, description string, a AgentRunner) tool.Tool {
 	type in struct {
@@ -90,11 +90,11 @@ func AgentTool(name, description string, a AgentRunner) tool.Tool {
 		if strings.TrimSpace(arg.Prompt) == "" {
 			return "", tool.UserError("prompt is required")
 		}
-		res, err := a.Chat(ctx, arg.ThreadID, arg.Prompt)
+		res, err := a.Invoke(ctx, arg.ThreadID, agent.Prompt(arg.Prompt))
 		if err != nil {
 			return "", tool.UserError("agent error: %v", err)
 		}
-		if res.Interrupted() {
+		if res.Status == agent.StatusPaused {
 			return "", tool.UserError("agent paused for human approval on thread %s", res.Thread)
 		}
 		return res.Text(), nil

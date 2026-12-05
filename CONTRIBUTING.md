@@ -36,7 +36,7 @@ For live tests against a real model, put a key in the environment (`ANTHROPIC_AP
   - A side effect interrupted mid-flight is reconciled, not repeated.
   - State writes commit together with the outcome that produced them.
 
-  Contract suites help here: `kernel/checkpoint/checkpointtest`, `kv/kvtest`, `store/storetest`, `agentkit/mwtest`, `backend/backendtest`, `model/modeltest` (every model adapter's tests stream through `modeltest.Stream`).
+  Contract suites help here: `log/logtest`, `kv/kvtest`, `store/storetest`, `agent/mwtest`, `backend/backendtest`, `model/modeltest` (every model adapter's tests stream through `modeltest.Stream`).
 - **Model output is data.** Model and tool output is rendered as text, never executed or rendered as HTML. Tools never see the engine state directory.
 - **Tests run offline.** Use the scripted model (`integrations/model/fake`). Tests must not touch the real home directory: set `THREADS3_CONFIG_DIR` to a temporary directory.
 - **The public API is pinned.** `api/*.txt` lists every exported name of the public packages; `go test ./internal/apicheck` fails when the code differs. Accept a deliberate change with `THREADS3_UPDATE_API=1 go test ./internal/apicheck`, and note removed or changed lines (breaking changes) in `CHANGELOG.md` and `docs/migration.md`.
@@ -46,7 +46,7 @@ For live tests against a real model, put a key in the environment (`ANTHROPIC_AP
 
 - `kernel`, `agentkit`, `deep` — the public agent API: state graphs, agents with middleware, and the one-call deep agent.
 - `tool`, `model`, `schema`, `integrations/model/*` — the core types and the model providers.
-- `graph`, `graph/kernelgraph`, `store`, `integrations/store/*`, `rag`, `mcp` — declarative workflows, storage backends, retrieval, and MCP.
+- `graph`, `flow`, `store`, `integrations/store/*`, `rag`, `mcp` — declarative workflows, storage backends, retrieval, and MCP.
 
 The full multi-tenant engine, HTTP/A2A/ACP server, governance layer, and CLI live in the companion `github.com/threads3/runtime` module.
 

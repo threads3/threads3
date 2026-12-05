@@ -12,7 +12,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/otel/otelsdk"
 	"github.com/threads3/threads3/model"
@@ -41,28 +41,30 @@ func TestMiddlewareUsesTheApplicationsProviders(t *testing.T) {
 	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
 	mw := otelsdk.Middleware(otelsdk.Config{TracerProvider: tp, MeterProvider: mp})
 
-	child, err := agentkit.New(fake.New(fake.Config{Info: model.Info{Provider: "fake", Model: "small"},
-		Steps: []fake.Step{reply(schema.Block{Type: schema.BlockText, Text: "child answer"})}}),
-		agentkit.WithName("child"), agentkit.WithMiddleware(mw))
+	child, err := agent.New(agent.Config{Name: "child", Model: fake.New(fake.Config{Info: model.Info{Provider: "fake", Model: "small"},
+		Steps: []fake.Step{reply(schema.Block{Type: schema.BlockText, Text: "child answer"})}}), Middleware: []agent.Middleware{mw}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ask := tool.Func(tool.Spec{Name: "ask_child", Version: "1", Effect: tool.EffectReadOnly, Description: "ask"},
 		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
 			out, err := child.Run(ctx, "sub question")
-			return tool.TextResult(out, false), err
+			if err != nil {
+				return tool.Result{}, err
+			}
+			return tool.TextResult(out.Text(), false), nil
 		})
-	a, err := agentkit.New(fake.New(fake.Config{Info: model.Info{Provider: "fake", Model: "big"}, Steps: []fake.Step{
+	a, err := agent.New(agent.Config{Name: "main", Model: fake.New(fake.Config{Info: model.Info{Provider: "fake", Model: "big"}, Steps: []fake.Step{
 		reply(schema.Block{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "ask_child", Input: json.RawMessage(`{}`)}),
 		reply(schema.Block{Type: schema.BlockText, Text: "done"}),
-	}}), agentkit.WithName("main"), agentkit.WithTools(ask), agentkit.WithMiddleware(mw))
+	}}), Tools: []tool.Tool{ask}, Middleware: []agent.Middleware{mw}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// the request span of the application calling the agent
 	ctx, request := tp.Tracer("app").Start(context.Background(), "POST /chat")
-	if _, err := a.Invoke(ctx, "t1", agentkit.Prompt("a secret question")); err != nil {
+	if _, err := a.Invoke(ctx, "t1", agent.Prompt("a secret question")); err != nil {
 		t.Fatal(err)
 	}
 	request.End()
@@ -128,12 +130,12 @@ func TestOpenRunsAreBounded(t *testing.T) {
 	send := tool.Func(tool.Spec{Name: "send", Version: "1", Effect: tool.EffectExternalWrite, Description: "send"},
 		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("sent", false), nil })
 	for _, thread := range []string{"a", "b"} {
-		a, err := agentkit.New(fake.Script(fake.Call("send", map[string]any{})), agentkit.WithTools(send), agentkit.WithMiddleware(mw),
-			agentkit.WithMiddleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"send": {}})))
+		a, err := agent.New(agent.Config{Model: fake.Script(fake.Call("send", map[string]any{})), Tools: []tool.Tool{send},
+			Middleware: []agent.Middleware{agent.RequireApproval("send"), mw}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res, err := a.Invoke(context.Background(), thread, agentkit.Prompt("go")); err != nil || !res.Interrupted() {
+		if res, err := a.Invoke(context.Background(), thread, agent.Prompt("go")); err != nil || !res.Interrupted() {
 			t.Fatalf("%v %+v", err, res)
 		}
 	}

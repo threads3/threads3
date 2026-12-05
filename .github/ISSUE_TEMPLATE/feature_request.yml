@@ -13,7 +13,7 @@ body:
     id: proposal
     attributes:
       label: Proposed API or design
-      description: Sketch how callers would use this feature (and which layer it belongs in: kernel, agentkit, deep, tool, model, integrations).
+      description: Sketch how callers would use this feature (and which layer it belongs in: durable, agent, deep, tool, model, integrations).
     validations:
       required: true
   - type: checkboxes

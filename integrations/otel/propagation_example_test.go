@@ -3,7 +3,7 @@ package otel_test
 import (
 	"net/http"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/otel"
 )
@@ -15,12 +15,12 @@ func ExamplePropagate() {
 		panic(err)
 	}
 	defer exp.Close()
-	a, err := agentkit.New(fake.Script(fake.Reply("hi")), agentkit.WithMiddleware(exp.Middleware()))
+	a, err := agent.New(agent.Config{Model: fake.Script(fake.Reply("hi")), Middleware: []agent.Middleware{exp.Middleware()}})
 	if err != nil {
 		panic(err)
 	}
 	http.Handle("/chat", otel.Propagate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		res, err := a.Chat(r.Context(), r.FormValue("thread"), r.FormValue("q"))
+		res, err := a.Invoke(r.Context(), r.FormValue("thread"), agent.Prompt(r.FormValue("q")))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

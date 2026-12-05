@@ -13,9 +13,9 @@ import (
 	_ "modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 
+	"github.com/threads3/threads3/internal/sqlkv"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
-	"github.com/threads3/threads3/store/kernelsql"
 	"github.com/threads3/threads3/store/sqlstore"
 )
 
@@ -26,11 +26,10 @@ const SchemaVersion = 2
 // migrations[v-1] upgrades a database from version v-1 to v; v1 is the
 // whole schema.
 var migrations = [][]string{slices.Concat([]string{schemaDDL},
-	kernelsql.DDL("TEXT", "TEXT", ""),
-	kernelsql.LeaseDDL("TEXT", ""),
-	kernelsql.KVDDL("TEXT", "TEXT", "")),
+	sqlkv.LeaseDDL("TEXT", ""),
+	sqlkv.KVDDL("TEXT", "TEXT", "")),
 	// v2: long-term store item expiry (kv TTL)
-	kernelsql.KVTTLDDL()}
+	sqlkv.KVTTLDDL()}
 
 var schemaDDL = `
 CREATE TABLE IF NOT EXISTS meta (

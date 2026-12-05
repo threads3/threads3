@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 
-	"github.com/threads3/threads3/agentkit"
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/otel"
 )
@@ -21,11 +21,11 @@ func ExampleExporter_Middleware() {
 	defer collector.Close()
 
 	exp := otel.New(collector.URL, nil, "demo-agent")
-	a, _ := agentkit.New(fake.Script(fake.Reply("traced!")), agentkit.WithMiddleware(exp.Middleware()))
+	a, _ := agent.New(agent.Config{Model: fake.Script(fake.Reply("traced!")), Middleware: []agent.Middleware{exp.Middleware()}})
 	ans, _ := a.Run(context.Background(), "hello")
 	exp.Close()
 
-	fmt.Println(ans, received.Load() > 0)
+	fmt.Println(ans.Text(), received.Load() > 0)
 	// Output:
 	// traced! true
 }

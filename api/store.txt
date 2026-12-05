@@ -126,14 +126,6 @@ field KVRecord.TTL time.Duration
 field KVRecord.UpdatedAt time.Time
 field KVRecord.Value json.RawMessage
 field KVRecord.Vector json.RawMessage
-field KernelCheckpointRecord.Body json.RawMessage
-field KernelCheckpointRecord.ID string
-field KernelCheckpointRecord.Scope string
-field KernelCheckpointRecord.Seq int64
-field KernelCheckpointRecord.ThreadID string
-field KernelRecord.Data json.RawMessage
-field KernelRecord.Kind string
-field KernelRecord.TaskID string
 field ManifestRecord.ActualInputTokens int64
 field ManifestRecord.ContextStartSeq int64
 field ManifestRecord.CreatedAt time.Time
@@ -252,11 +244,6 @@ method InputTx.UpdateStatus(context.Context, string, string, []string, string) (
 method KernelStore.Close() error
 method KernelStore.ReadKernel(context.Context, func(KernelTx) error) error
 method KernelStore.TransactKernel(context.Context, func(KernelTx) error) error
-method KernelThreadRecords.ThreadRecords(context.Context, string, string) (map[string][]KernelRecord, error)
-method KernelTx.DeleteCheckpoints(context.Context, string, string, []string) error
-method KernelTx.DeleteThread(context.Context, string, string) error
-method KernelTx.DeleteThreadTree(context.Context, string, string) error
-method KernelTx.GetCheckpoint(context.Context, string, string, string) (KernelCheckpointRecord, error)
 method KernelTx.HoldsLease(context.Context, string, string, string) (bool, error)
 method KernelTx.KVDelete(context.Context, string, string, string) error
 method KernelTx.KVGet(context.Context, string, string, string) (KVRecord, error)
@@ -265,10 +252,6 @@ method KernelTx.KVPut(context.Context, *KVRecord) error
 method KernelTx.KVSweep(context.Context, string, time.Time) (int64, error)
 method KernelTx.KVTouch(context.Context, string, string, string, time.Time) error
 method KernelTx.Lease(context.Context, string, string, string, time.Time, time.Duration) (bool, error)
-method KernelTx.ListCheckpoints(context.Context, string, string, int) ([]KernelCheckpointRecord, error)
-method KernelTx.PutCheckpoint(context.Context, *KernelCheckpointRecord) error
-method KernelTx.PutRecord(context.Context, string, string, string, KernelRecord) error
-method KernelTx.Records(context.Context, string, string, string) ([]KernelRecord, error)
 method KernelTx.ReleaseLease(context.Context, string, string, string) error
 method Liveness.DeadEpochs(context.Context, time.Time) ([]int64, error)
 method Liveness.Forget(context.Context, int64) error
@@ -346,10 +329,7 @@ type InputRecord struct
 type InputTx interface
 type KVListQuery struct
 type KVRecord struct
-type KernelCheckpointRecord struct
-type KernelRecord struct
 type KernelStore interface
-type KernelThreadRecords interface
 type KernelTx interface
 type Liveness interface
 type ManifestRecord struct
