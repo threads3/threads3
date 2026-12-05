@@ -9,16 +9,16 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agentkit"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/schema"
 )
 
 // SemanticCacheConfig configures SemanticCache.
 type SemanticCacheConfig struct {
-	// Store backs cached replies (typically created with a kvstore.Index
+	// Store backs cached replies (typically created with a kv.Index
 	// carrying an Embedder for cosine semantic similarity; without an
-	// embedder, kvstore falls back to word overlap).
-	Store kvstore.Store
+	// embedder, kv falls back to word overlap).
+	Store kv.Store
 	// Namespace partitions cached entries (default ["semantic_cache"]).
 	Namespace []string
 	// Threshold is the minimum similarity score in (0, 1] required for a
@@ -32,7 +32,7 @@ type SemanticCacheConfig struct {
 	MaxHistoryMessages int
 }
 
-// SemanticCache caches final plain-text assistant replies in kvstore.Store
+// SemanticCache caches final plain-text assistant replies in kv.Store
 // and serves semantically similar future queries without calling the model.
 // Replies that propose tool calls are never cached.
 func SemanticCache(cfg SemanticCacheConfig) agentkit.Middleware {
@@ -65,7 +65,7 @@ func (m *semCacheMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest
 		return next(ctx, r)
 	}
 
-	items, err := m.cfg.Store.Search(ctx, kvstore.Query{
+	items, err := m.cfg.Store.Search(ctx, kv.Query{
 		Prefix: m.cfg.Namespace,
 		Query:  query,
 		Limit:  1,
@@ -109,10 +109,10 @@ func (m *semCacheMW) WrapModelCall(ctx context.Context, r *agentkit.ModelRequest
 		"prompt": query,
 		"reply":  reply,
 	})
-	var putOpts []kvstore.PutOption
-	putOpts = append(putOpts, kvstore.IndexFields("prompt"))
+	var putOpts []kv.PutOption
+	putOpts = append(putOpts, kv.IndexFields("prompt"))
 	if m.cfg.TTL > 0 {
-		putOpts = append(putOpts, kvstore.TTL(m.cfg.TTL))
+		putOpts = append(putOpts, kv.TTL(m.cfg.TTL))
 	}
 	_ = m.cfg.Store.Put(ctx, m.cfg.Namespace, key, json.RawMessage(val), putOpts...)
 	return resp, nil

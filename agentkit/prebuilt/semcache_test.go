@@ -9,7 +9,7 @@ import (
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/agentkit/prebuilt"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 type toyEmbedder struct{}
@@ -35,7 +35,7 @@ func (toyEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error)
 
 func TestSemanticCacheServesSimilarPromptWithoutCallingModel(t *testing.T) {
 	ctx := context.Background()
-	st := kvstore.NewMemory(&kvstore.Index{Embed: toyEmbedder{}})
+	st := kv.NewMemory(&kv.Index{Embed: toyEmbedder{}})
 	mw := prebuilt.SemanticCache(prebuilt.SemanticCacheConfig{
 		Store:     st,
 		Threshold: 0.9,

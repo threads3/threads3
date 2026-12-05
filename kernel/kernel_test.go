@@ -13,7 +13,7 @@ import (
 
 	"github.com/threads3/threads3/kernel"
 	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 var (
@@ -398,7 +398,7 @@ func TestCompileValidation(t *testing.T) {
 // invoked from inside a node inherits what it leaves unset.
 func TestRuntimeContextAndStore(t *testing.T) {
 	type user struct{ ID string }
-	st := kvstore.NewMemory(nil)
+	st := kv.NewMemory(nil)
 	inner := kernel.New(log).
 		AddNode("remember", func(ctx context.Context, _ kernel.State) (*kernel.Command, error) {
 			rt, _ := kernel.GetRuntime(ctx)

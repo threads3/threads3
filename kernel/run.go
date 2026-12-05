@@ -10,7 +10,7 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // Runnable is a compiled graph, safe for concurrent use. Threads are
@@ -25,7 +25,7 @@ type Runnable struct {
 	workers       int
 	multitask     MultitaskStrategy
 	durability    Durability
-	store         kvstore.Store
+	store         kv.Store
 	subs          map[string]*Runnable // AddSubgraph nodes, compiled with this saver
 	cache         Cache
 	upcaster      Upcaster

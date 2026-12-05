@@ -230,11 +230,11 @@ out, _, _ := wf.Resume(ctx, kernel.Thread("essay-1"), true) // draft is not writ
 
 ### Retrieval
 
-`rag` loads documents (text, Markdown, HTML, CSV, JSON/JSONL, whole directories; register more `Loaders`), splits them (`Splitter`), stores chunks in any kernel store (`rag.Index`; ranked by the store's embedder — pgvector on PostgreSQL — or hybrid semantic + BM25 RRF via `Index.SearchHybrid`) and gives agents a `search_documents` tool with numbered, cited passages. `integrations/embedding/openai` is an OpenAI-compatible embeddings client with built-in presets (`openai.Ollama`, `openai.Gemini`, `openai.OpenRouter`, `openai.FromEnv`).
+`rag` loads documents (text, Markdown, HTML, CSV, JSON/JSONL, whole directories; register more `Loaders`), splits them (`Splitter`), stores chunks in any kv store (`rag.Index`; ranked by the store's embedder — pgvector on PostgreSQL — or hybrid semantic + BM25 RRF via `Index.SearchHybrid`) and gives agents a `search_documents` tool with numbered, cited passages. `integrations/embedding/openai` is an OpenAI-compatible embeddings client with built-in presets (`openai.Ollama`, `openai.Gemini`, `openai.OpenRouter`, `openai.FromEnv`).
 
 ```go
 emb, _ := openai.New(openai.Config{APIKey: os.Getenv("OPENAI_API_KEY"), Model: "text-embedding-3-small"})
-ix := &rag.Index{Store: kvstore.NewMemory(&kvstore.Index{Embed: emb})}
+ix := &rag.Index{Store: kv.NewMemory(&kv.Index{Embed: emb})}
 docs, _ := rag.LoadDir("./docs")
 ix.Add(ctx, docs...)
 agent, _ := deep.New(model, deep.WithTools(rag.SearchTool(ix, rag.ToolConfig{})))
@@ -295,7 +295,7 @@ Every extension point is an interface with a contract suite you can run in your 
 | A model provider | `model.Model` — or `model.FromFunc(info, caps, fn)` for any request → message function, `model.NewStream` for streaming ones | `model/modeltest` (`modeltest.Stream(t, m, req)`) |
 | Where file tools keep files | `backend.Backend` (+ optional `Executor`, `Grepper`) | `backend/backendtest` (`backendtest.Run`) |
 | Checkpoints | `checkpoint.Saver` | `kernel/checkpoint/checkpointtest` |
-| Long-term memory store | `kvstore.Store` | `kernel/kvstore/kvstoretest` |
+| Long-term memory store | `kv.Store` | `kv/kvtest` |
 | Engine storage | `store.Store` | `store/storetest` |
 | Middleware | `agentkit.Middleware` | `agentkit/mwtest` (same behavior on recovery and resume) |
 | Providers by name | `provider.RegisterWith("name", factory)` | — |

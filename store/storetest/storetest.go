@@ -15,9 +15,9 @@ import (
 	"github.com/threads3/threads3/kernel/checkpoint"
 	"github.com/threads3/threads3/kernel/checkpoint/checkpointtest"
 	"github.com/threads3/threads3/kernel/checkpoint/storesaver"
-	"github.com/threads3/threads3/kernel/kvstore"
-	"github.com/threads3/threads3/kernel/kvstore/kvstoretest"
-	"github.com/threads3/threads3/kernel/kvstore/storekv"
+	"github.com/threads3/threads3/kv"
+	"github.com/threads3/threads3/kv/kvtest"
+	"github.com/threads3/threads3/kv/storekv"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 	"github.com/threads3/threads3/tool"
@@ -49,7 +49,7 @@ func Run(t *testing.T, f Factory) {
 	t.Run("KernelLeases", func(t *testing.T) { testKernelLeases(t, f(t)) })
 	t.Run("KernelDeletes", func(t *testing.T) { testKernelDeletes(t, f(t)) })
 	t.Run("KernelStore", func(t *testing.T) {
-		kvstoretest.Run(t, func(t *testing.T, index *kvstore.Index, opts ...kvstore.Option) kvstore.Store {
+		kvtest.Run(t, func(t *testing.T, index *kv.Index, opts ...kv.Option) kv.Store {
 			return storekv.New(f(t), "s1", index, opts...)
 		})
 	})
@@ -66,14 +66,14 @@ func testKernelStoreScopes(t *testing.T, s store.Store) {
 			t.Fatal(err)
 		}
 	}
-	if got, _ := b.Search(ctx, kvstore.Query{}); len(got) != 0 {
+	if got, _ := b.Search(ctx, kv.Query{}); len(got) != 0 {
 		t.Fatalf("scope b sees %d items", len(got))
 	}
-	got, err := a.Search(ctx, kvstore.Query{Prefix: []string{"u_1"}})
+	got, err := a.Search(ctx, kv.Query{Prefix: []string{"u_1"}})
 	if err != nil || len(got) != 2 {
 		t.Fatalf("prefix u_1: %d %v", len(got), err)
 	}
-	if got, _ = a.Search(ctx, kvstore.Query{Prefix: []string{"u_1", "x%"}}); len(got) != 1 {
+	if got, _ = a.Search(ctx, kv.Query{Prefix: []string{"u_1", "x%"}}); len(got) != 1 {
 		t.Fatalf("prefix u_1/x%%: %d", len(got))
 	}
 }

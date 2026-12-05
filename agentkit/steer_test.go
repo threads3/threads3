@@ -8,12 +8,12 @@ import (
 
 	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/tool"
 )
 
 func TestSteerFoldsInputBeforeNextModelCall(t *testing.T) {
-	for name, q := range map[string]agentkit.SteerQueue{"memory": agentkit.NewMemorySteerQueue(), "store": agentkit.NewStoreSteerQueue(kvstore.NewMemory(nil))} {
+	for name, q := range map[string]agentkit.SteerQueue{"memory": agentkit.NewMemorySteerQueue(), "store": agentkit.NewStoreSteerQueue(kv.NewMemory(nil))} {
 		t.Run(name, func(t *testing.T) {
 			var a *agentkit.Agent
 			look := tool.Func(tool.Spec{Name: "look", Version: "1", Effect: tool.EffectReadOnly, Description: "look"},

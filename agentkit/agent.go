@@ -22,7 +22,7 @@ import (
 	"slices"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/sandbox"
@@ -54,7 +54,7 @@ type config struct {
 	sessionLog *SessionLog
 	// sessions holds the threads on the session log (WithSessionStore)
 	sessions log.Store
-	store    kvstore.Store
+	store    kv.Store
 	settings ModelSettings
 	steer    SteerQueue
 	after    func(context.Context, Commit)

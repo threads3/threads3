@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/kernel/checkpoint"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // START and END are the virtual entry and exit nodes.
@@ -256,7 +256,7 @@ func WithMaxConcurrency(n int) CompileOption { return func(r *Runnable) { r.work
 
 // WithStore gives nodes a long-term store shared across threads
 // (LangGraph's compile(store=...)): GetRuntime(ctx).Store.
-func WithStore(s kvstore.Store) CompileOption { return func(r *Runnable) { r.store = s } }
+func WithStore(s kv.Store) CompileOption { return func(r *Runnable) { r.store = s } }
 
 // WithRecursionLimit bounds the supersteps of one Invoke (default 25).
 func WithRecursionLimit(n int) CompileOption { return func(r *Runnable) { r.limit = n } }

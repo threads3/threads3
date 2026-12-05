@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 )
 
 // TaskInfo identifies the task a node runs in. (ThreadID, CheckpointID,
@@ -170,7 +170,7 @@ type runCtxKey struct{}
 // runCtx is one invocation's run-time values.
 type runCtx struct {
 	context any
-	store   kvstore.Store
+	store   kv.Store
 	self    *Runnable // the graph being invoked (subgraph nodes find theirs)
 	// subgraphs: forward subgraph events into this invocation's stream
 	subgraphs bool
@@ -184,7 +184,7 @@ type Runtime struct {
 	// Context is Config.Context of the invocation (nil when none).
 	Context any
 	// Store is the store the graph was compiled with (WithStore), or nil.
-	Store kvstore.Store
+	Store kv.Store
 	// Task is the running task (zero outside a node).
 	Task TaskInfo
 }

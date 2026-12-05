@@ -143,7 +143,7 @@ field Result.Thread string
 field Runtime.Agent string
 field Runtime.Context any
 field Runtime.Models func(string) (model.Model, bool)
-field Runtime.Store kvstore.Store
+field Runtime.Store kv.Store
 field Runtime.Thread string
 field SessionLog.MaxOpen int
 field SessionLog.Store log.Store
@@ -215,7 +215,7 @@ func NewModelLog(int) *MemoryModelLog
 func NewSessionLog(log.Store) *SessionLog
 func NewStack(...Middleware) *Stack
 func NewStateSchema[S any]() (*StateSchema[S], error)
-func NewStoreSteerQueue(kvstore.Store) SteerQueue
+func NewStoreSteerQueue(kv.Store) SteerQueue
 func Only(iter.Seq2[Event, error], ...EventKind) iter.Seq2[Event, error]
 func Output[T any](*Result) (T, error)
 func PDFBytes(string, []byte) Part
@@ -270,7 +270,7 @@ func WithSandbox(sandbox.Spec) Option
 func WithSessionLog(*SessionLog) Option
 func WithSessionStore(log.Store) Option
 func WithSteering(SteerQueue) Option
-func WithStore(kvstore.Store) Option
+func WithStore(kv.Store) Option
 func WithSystemPrompt(string) Option
 func WithToolBatches(func([]ToolUse) int) Option
 func WithToolWrapper(func(tool.Tool) tool.Tool) Option

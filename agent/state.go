@@ -40,15 +40,21 @@ func NewState[T any](name string) *State[T] {
 // Name returns the log namespace of s.
 func (s *State[T]) Name() string { return s.name }
 
+// Entry encodes v as the state's log entry without committing it. Middleware
+// use it when the write must commit atomically with a tool result.
+func (s *State[T]) Entry(v T) (log.Entry, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return log.Entry{}, err
+	}
+	return stateEntry.New(stateData{Name: s.name, Value: raw})
+}
+
 // Set records v as the state's latest value. The state entry commits in the
 // same all-or-nothing batch as its durable step record.
 func (s *State[T]) Set(c durable.Ctx, v T) error {
 	_, err := durable.StepEntries(c, "state", func(context.Context) (bool, []log.Entry, error) {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return false, nil, err
-		}
-		e, err := stateEntry.New(stateData{Name: s.name, Value: raw})
+		e, err := s.Entry(v)
 		if err != nil {
 			return false, nil, err
 		}

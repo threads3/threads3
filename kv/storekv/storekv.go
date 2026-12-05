@@ -1,4 +1,4 @@
-// Package storekv keeps a kvstore.Store in a framework store (SQLite,
+// Package storekv keeps a kv.Store in a framework store (SQLite,
 // PostgreSQL, MySQL: table kernel_store), partitioned by scope — the
 // long-term store next to the threads (storesaver) and the runtime's
 // tables.
@@ -23,37 +23,37 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/store"
 )
 
-// Store is a kvstore.Store over a framework store.
+// Store is a kv.Store over a framework store.
 type Store struct {
 	st    store.Store
 	scope string
-	index *kvstore.Index
-	ttl   kvstore.TTLConfig
+	index *kv.Index
+	ttl   kv.TTLConfig
 }
 
 var (
-	_ kvstore.Store   = (*Store)(nil)
-	_ kvstore.Sweeper = (*Store)(nil)
+	_ kv.Store   = (*Store)(nil)
+	_ kv.Sweeper = (*Store)(nil)
 )
 
 // New returns the store for scope; index (nil = keyword ranking only)
-// enables semantic Search; kvstore.WithTTL sets item lifetimes.
-func New(st store.Store, scope string, index *kvstore.Index, opts ...kvstore.Option) *Store {
-	return &Store{st: st, scope: scope, index: index, ttl: kvstore.OptionsOf(opts...).TTL}
+// enables semantic Search; kv.WithTTL sets item lifetimes.
+func New(st store.Store, scope string, index *kv.Index, opts ...kv.Option) *Store {
+	return &Store{st: st, scope: scope, index: index, ttl: kv.OptionsOf(opts...).TTL}
 }
 
 func join(ns []string) string { return strings.Join(ns, "/") }
 
-func (s *Store) Put(ctx context.Context, namespace []string, key string, value any, opts ...kvstore.PutOption) error {
-	if err := kvstore.Validate(namespace, key); err != nil {
+func (s *Store) Put(ctx context.Context, namespace []string, key string, value any, opts ...kv.PutOption) error {
+	if err := kv.Validate(namespace, key); err != nil {
 		return err
 	}
-	raw, err := kvstore.EncodeValue(value)
+	raw, err := kv.EncodeValue(value)
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func (s *Store) Put(ctx context.Context, namespace []string, key string, value a
 	if s.index != nil {
 		fields = s.index.Fields
 	}
-	text := kvstore.IndexText(raw, fields, opts...)
+	text := kv.IndexText(raw, fields, opts...)
 	vec := json.RawMessage("null")
 	if s.index != nil && s.index.Embed != nil && text != "" {
 		out, err := s.index.Embed.Embed(ctx, []string{text})
@@ -83,8 +83,8 @@ func (s *Store) Put(ctx context.Context, namespace []string, key string, value a
 	return s.st.Transact(ctx, func(tx store.Tx) error { return tx.Kernel().KVPut(ctx, rec) })
 }
 
-func item(r store.KVRecord) kvstore.Item {
-	return kvstore.Item{Namespace: strings.Split(r.Namespace, "/"), Key: r.Key, Value: r.Value, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ExpiresAt: r.ExpiresAt}
+func item(r store.KVRecord) kv.Item {
+	return kv.Item{Namespace: strings.Split(r.Namespace, "/"), Key: r.Key, Value: r.Value, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, ExpiresAt: r.ExpiresAt}
 }
 
 // refresh pushes a read item's expiry (RefreshOnRead) in tx.
@@ -96,7 +96,7 @@ func (s *Store) refresh(ctx context.Context, tx store.Tx, r *store.KVRecord, now
 	return tx.Kernel().KVTouch(ctx, s.scope, r.Namespace, r.Key, r.ExpiresAt)
 }
 
-func (s *Store) Get(ctx context.Context, namespace []string, key string) (kvstore.Item, error) {
+func (s *Store) Get(ctx context.Context, namespace []string, key string) (kv.Item, error) {
 	var r store.KVRecord
 	now := time.Now().UTC()
 	err := s.st.Transact(ctx, func(tx store.Tx) (err error) {
@@ -109,15 +109,15 @@ func (s *Store) Get(ctx context.Context, namespace []string, key string) (kvstor
 		return s.refresh(ctx, tx, &r, now)
 	})
 	if schema.CodeOf(err) == schema.CodeNotFound {
-		return kvstore.Item{}, kvstore.ErrNotFound
+		return kv.Item{}, kv.ErrNotFound
 	}
 	if err != nil {
-		return kvstore.Item{}, err
+		return kv.Item{}, err
 	}
 	return item(r), nil
 }
 
-// Sweep implements kvstore.Sweeper.
+// Sweep implements kv.Sweeper.
 func (s *Store) Sweep(ctx context.Context) (int, error) {
 	var n int64
 	err := s.st.Transact(ctx, func(tx store.Tx) (err error) {
@@ -139,8 +139,8 @@ func (s *Store) list(ctx context.Context, prefix []string, lq store.KVListQuery)
 	return recs, err
 }
 
-func (s *Store) Search(ctx context.Context, q kvstore.Query) ([]kvstore.Item, error) {
-	var embed kvstore.Embedder
+func (s *Store) Search(ctx context.Context, q kv.Query) ([]kv.Item, error) {
+	var embed kv.Embedder
 	if s.index != nil {
 		embed = s.index.Embed
 	}
@@ -191,14 +191,14 @@ func (s *Store) Search(ctx context.Context, q kvstore.Query) ([]kvstore.Item, er
 	if err != nil {
 		return nil, err
 	}
-	items := make([]kvstore.Item, len(recs))
+	items := make([]kv.Item, len(recs))
 	texts := make([]string, len(recs))
 	vecs := make([][]float32, len(recs))
 	for i, r := range recs {
 		items[i], texts[i] = item(r), r.IndexText
 		_ = json.Unmarshal(r.Vector, &vecs[i])
 	}
-	out, err := kvstore.Page(ctx, q, items, texts, vecs, embed)
+	out, err := kv.Page(ctx, q, items, texts, vecs, embed)
 	if err != nil || !s.ttl.RefreshOnRead || len(out) == 0 {
 		return out, err
 	}
@@ -247,7 +247,7 @@ func (s *Store) ListNamespaces(ctx context.Context, prefix []string, maxDepth in
 	for i, r := range recs {
 		all[i] = strings.Split(r.Namespace, "/")
 	}
-	return kvstore.Namespaces(all, prefix, maxDepth), nil
+	return kv.Namespaces(all, prefix, maxDepth), nil
 }
 
 // fixedEmbedder answers with a vector computed already.

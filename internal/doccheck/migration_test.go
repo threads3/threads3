@@ -30,7 +30,7 @@ var pkgDirs = map[string]string{
 	"checkpoint":  "kernel/checkpoint",
 	"sqlite":      "kernel/checkpoint/sqlite",
 	"storesaver":  "kernel/checkpoint/storesaver",
-	"kvstore":     "kernel/kvstore",
+	"kv":          "kv",
 	"inspect":     "kernel/inspect",
 	"deep":        "deep",
 	"host":        "deep/host",

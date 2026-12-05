@@ -77,7 +77,7 @@ field Event.Result *Result
 field Event.ToolCallID string
 field Event.ToolName string
 field Input.Messages []schema.Message
-field MiddlewareOptions.Prompt func(log.View) string
+field MiddlewareOptions.Prompt func(PromptContext) string
 field MiddlewareOptions.Tools func() []tool.Tool
 field MiddlewareOptions.WrapModel func(ModelHandler) ModelHandler
 field MiddlewareOptions.WrapTool func(ToolHandler) ToolHandler
@@ -89,6 +89,10 @@ field ModelResponse.Retry bool
 field OutputSpec.Description string
 field OutputSpec.Name string
 field OutputSpec.Schema json.RawMessage
+field PromptContext.Context context.Context
+field PromptContext.Entries []log.Entry
+field PromptContext.Thread string
+field PromptContext.View log.View
 field Result.Message *schema.Message
 field Result.Output json.RawMessage
 field Result.Pending []durable.Pending
@@ -103,6 +107,8 @@ field ToolCall.ID string
 field ToolCall.Input json.RawMessage
 field ToolCall.Name string
 field ToolCall.Sequence int
+field ToolOutcome.Entries []log.Entry
+field ToolOutcome.Result tool.Result
 field TurnLimitPrompt.MaxTurns int
 func After(string, func(context.Context) error) Middleware
 func Before(string, func(context.Context) error) Middleware
@@ -123,6 +129,7 @@ method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
 method (*Agent) View(context.Context, string) (log.View, error)
 method (*Compaction) Validate() error
 method (*ModelResponse) ToolCalls() []ToolCall
+method (*State[T]) Entry(T) (log.Entry, error)
 method (*State[T]) Get([]log.Entry) (T, bool, error)
 method (*State[T]) Name() string
 method (*State[T]) Set(durable.Ctx, T) error
@@ -131,7 +138,7 @@ method (Definition) Normalize() Definition
 method (Definition) SubAgentNames() []string
 method Middleware.Name() string
 method ModelWrapper.WrapModel(ModelHandler) ModelHandler
-method PromptProvider.Prompt(log.View) string
+method PromptProvider.Prompt(PromptContext) string
 method ToolProvider.Tools() []tool.Tool
 method ToolWrapper.WrapTool(ToolHandler) ToolHandler
 type Agent struct
@@ -151,13 +158,15 @@ type ModelRequest = model.Request
 type ModelResponse struct
 type ModelWrapper interface
 type OutputSpec struct
+type PromptContext struct
 type PromptProvider interface
 type Result struct
 type State[T any] struct
 type Status string
 type SubAgent struct
 type ToolCall struct
-type ToolHandler func(durable.Ctx, *ToolCall) (tool.Result, error)
+type ToolHandler func(durable.Ctx, *ToolCall) (ToolOutcome, error)
+type ToolOutcome struct
 type ToolProvider interface
 type ToolWrapper interface
 type TurnLimitPrompt struct

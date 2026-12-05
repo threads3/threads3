@@ -9,7 +9,7 @@ import (
 
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -58,9 +58,9 @@ func (s *memSteer) Ack(_ context.Context, thread string, ids []string) error {
 
 // NewStoreSteerQueue keeps queued input in a long-term store (namespace
 // ["steer", thread]): durable, and shared by processes on one database.
-func NewStoreSteerQueue(st kvstore.Store) SteerQueue { return &kvSteer{st: st} }
+func NewStoreSteerQueue(st kv.Store) SteerQueue { return &kvSteer{st: st} }
 
-type kvSteer struct{ st kvstore.Store }
+type kvSteer struct{ st kv.Store }
 
 func steerNS(thread string) []string {
 	if thread == "" {
@@ -75,11 +75,11 @@ type steerItem struct {
 }
 
 func (s *kvSteer) Push(ctx context.Context, thread string, m schema.Message) error {
-	return s.st.Put(ctx, steerNS(thread), m.ID, steerItem{Message: m, At: time.Now().UTC()}, kvstore.NoIndex())
+	return s.st.Put(ctx, steerNS(thread), m.ID, steerItem{Message: m, At: time.Now().UTC()}, kv.NoIndex())
 }
 
 func (s *kvSteer) Pending(ctx context.Context, thread string) ([]schema.Message, error) {
-	items, err := s.st.Search(ctx, kvstore.Query{Prefix: steerNS(thread), Limit: 1000})
+	items, err := s.st.Search(ctx, kv.Query{Prefix: steerNS(thread), Limit: 1000})
 	if err != nil {
 		return nil, err
 	}

@@ -29,7 +29,7 @@ var migrations = [][]string{slices.Concat([]string{schemaDDL},
 	kernelsql.DDL("TEXT", "TEXT", ""),
 	kernelsql.LeaseDDL("TEXT", ""),
 	kernelsql.KVDDL("TEXT", "TEXT", "")),
-	// v2: long-term store item expiry (kvstore TTL)
+	// v2: long-term store item expiry (kv TTL)
 	kernelsql.KVTTLDDL()}
 
 var schemaDDL = `

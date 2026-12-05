@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/model"
 )
 
@@ -18,7 +18,7 @@ type Runtime struct {
 	// none. Not checkpointed: pass it again when resuming.
 	Context any
 	// Store is the long-term store (WithStore), nil when none.
-	Store kvstore.Store
+	Store kv.Store
 	// Thread is the conversation thread; Agent the agent's name.
 	Thread string
 	Agent  string
@@ -66,7 +66,7 @@ func threadConfig(thread string, opts []InvokeOption) kernel.Config {
 
 // WithStore gives the agent a long-term store shared across threads
 // (LangChain's store=): Runtime.Store.
-func WithStore(s kvstore.Store) Option { return func(c *config) error { c.store = s; return nil } }
+func WithStore(s kv.Store) Option { return func(c *config) error { c.store = s; return nil } }
 
 // ModelSettings are per-call model parameters; zero fields leave the
 // provider's defaults.

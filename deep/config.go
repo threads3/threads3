@@ -9,7 +9,7 @@ import (
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/mcp"
 	"github.com/threads3/threads3/model"
@@ -67,7 +67,7 @@ type SubAgentsConfig struct {
 // the agent and its sub-agents.
 type MemoryConfig struct {
 	Files []string
-	Store kvstore.Store
+	Store kv.Store
 }
 
 // ApprovalConfig configures human approval. InterruptOn names tools or

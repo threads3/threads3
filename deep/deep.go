@@ -46,7 +46,7 @@ import (
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/kernel"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/mcp"
 	"github.com/threads3/threads3/mcp/mcptool"
@@ -93,7 +93,7 @@ type config struct {
 	wake          func(ctx context.Context, taskID string)
 	wakePoll      time.Duration
 	maxRunning    int
-	kv            kvstore.Store
+	kv            kv.Store
 	interp        Interpreter
 	noGeneral     bool
 	skills        []string
@@ -292,7 +292,7 @@ func WithSessionStore(st log.Store) Option {
 // WithKVStore gives the agent and its sub-agents a long-term store shared
 // across threads (LangChain's store=): agentkit Runtime.Store, used by
 // StoreBackend and memory.
-func WithKVStore(kv kvstore.Store) Option { return func(c *config) error { c.kv = kv; return nil } }
+func WithKVStore(kv kv.Store) Option { return func(c *config) error { c.kv = kv; return nil } }
 
 // WithMultitask sets what an Invoke on a thread that is already running
 // does: wait for it (kernel.MultitaskEnqueue, default) or fail with

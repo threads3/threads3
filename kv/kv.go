@@ -1,16 +1,13 @@
-// Package kvstore is the kernel's long-term store (LangGraph's BaseStore):
+// Package kv is the framework's long-term store (LangGraph's BaseStore):
 // JSON documents under hierarchical namespaces, shared across threads —
-// user preferences, learned facts, memories — next to the per-thread
-// checkpoints. Search lists a namespace prefix, filters on top-level
+// user preferences, learned facts, memories — alongside per-thread
+// state. Search lists a namespace prefix, filters on top-level
 // fields and, with an Embedder, ranks by meaning.
 //
-//	st := kvstore.NewMemory(nil)
+//	st := kv.NewMemory(nil)
 //	st.Put(ctx, []string{"alice", "memories"}, "m1", map[string]any{"food": "pizza"})
-//	items, _ := st.Search(ctx, kvstore.Query{Prefix: []string{"alice"}})
-//
-// Nodes reach the store a graph was compiled with through
-// kernel.GetRuntime(ctx).Store.
-package kvstore
+//	items, _ := st.Search(ctx, kv.Query{Prefix: []string{"alice"}})
+package kv
 
 import (
 	"context"
@@ -70,7 +67,7 @@ type Store interface {
 }
 
 // ErrNotFound reports a missing item.
-var ErrNotFound = errors.New("kvstore: not found")
+var ErrNotFound = errors.New("kv: not found")
 
 // Embedder turns texts into vectors for semantic search.
 type Embedder interface {
@@ -176,18 +173,18 @@ const MaxLen = 191
 // none containing "/" (the storage separator), both within MaxLen.
 func Validate(namespace []string, key string) error {
 	if len(namespace) == 0 {
-		return errors.New("kvstore: empty namespace")
+		return errors.New("kv: empty namespace")
 	}
 	for _, l := range namespace {
 		if l == "" || strings.Contains(l, "/") {
-			return errors.New("kvstore: namespace labels must be non-empty and contain no '/'")
+			return errors.New("kv: namespace labels must be non-empty and contain no '/'")
 		}
 	}
 	if key == "" {
-		return errors.New("kvstore: empty key")
+		return errors.New("kv: empty key")
 	}
 	if len([]rune(strings.Join(namespace, "/"))) > MaxLen || len([]rune(key)) > MaxLen {
-		return fmt.Errorf("kvstore: namespace and key are limited to %d characters each", MaxLen)
+		return fmt.Errorf("kv: namespace and key are limited to %d characters each", MaxLen)
 	}
 	return nil
 }
@@ -203,7 +200,7 @@ func EncodeValue(v any) (json.RawMessage, error) {
 	}
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
-		return nil, errors.New("kvstore: value must be a JSON object")
+		return nil, errors.New("kv: value must be a JSON object")
 	}
 	return raw, nil
 }

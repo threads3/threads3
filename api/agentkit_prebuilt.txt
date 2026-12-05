@@ -103,7 +103,7 @@ field RunReport.Context any
 field RunReport.Thread string
 field SemanticCacheConfig.MaxHistoryMessages int
 field SemanticCacheConfig.Namespace []string
-field SemanticCacheConfig.Store kvstore.Store
+field SemanticCacheConfig.Store kv.Store
 field SemanticCacheConfig.TTL time.Duration
 field SemanticCacheConfig.Threshold float64
 field SummarizationConfig.Archive func(context.Context, *agentkit.ModelRequest, string, []schema.Message) (string, []kernel.Write, error)

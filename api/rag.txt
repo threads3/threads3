@@ -22,7 +22,7 @@ field HTTPReranker.ModelName string
 field Hit.Score float64
 field Index.Namespace []string
 field Index.Splitter Splitter
-field Index.Store kvstore.Store
+field Index.Store kv.Store
 field Splitter.Overlap int
 field Splitter.Size int
 field ToolConfig.Description string

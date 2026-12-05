@@ -13,12 +13,12 @@ import (
 	"github.com/threads3/threads3/agentkit/evals"
 	"github.com/threads3/threads3/cookbook/internal/demo"
 	"github.com/threads3/threads3/integrations/model/fake"
-	"github.com/threads3/threads3/kernel/kvstore"
+	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/rag"
 )
 
 func run(ctx context.Context, live bool, out io.Writer) error {
-	ix := &rag.Index{Store: kvstore.NewMemory(nil)}
+	ix := &rag.Index{Store: kv.NewMemory(nil)}
 	_, err := ix.Add(ctx,
 		rag.Document{ID: "durability", Title: "Durability", Text: "threads3 checkpoints every superstep and reconciles interrupted side effects."},
 		rag.Document{ID: "sandboxes", Title: "Sandboxes", Text: "Local execution uses Seatbelt on macOS and bubblewrap on Linux."},
