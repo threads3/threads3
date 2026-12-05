@@ -367,7 +367,7 @@ func (s *Server) execute(lease Lease) {
 		s.mu.Unlock()
 		cancel()
 		if !shutdown {
-			doneLease(lease, nil)
+			doneLease(lease, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "cancelled"})
 		}
 		return
 	}
