@@ -32,7 +32,7 @@ func policyApprovalKey(call *agent.ToolCall) string {
 	return "deep/policy-approval/" + hex.EncodeToString(sum[:16])
 }
 
-func denyText(spec tool.Spec, input json.RawMessage) string {
+func denyText(spec tool.Spec) string {
 	if spec.Effect != tool.EffectReadOnly {
 		return "tool call denied by policy: " + spec.Name + " changes state in plan mode"
 	}
@@ -52,7 +52,7 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		case policy.DecisionAllow:
 			return next(c, call)
 		case policy.DecisionDeny:
-			return agent.ToolOutcome{Result: tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: denyText(spec, call.Input)}}}}, nil
+			return agent.ToolOutcome{Result: tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: denyText(spec)}}}}, nil
 		}
 		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: append(json.RawMessage(nil), call.Input...),
 			Description: "policy requires approval for " + call.Name, Allowed: []DecisionType{Approve, Edit, Reject}}
