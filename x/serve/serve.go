@@ -331,18 +331,17 @@ func (s *Server) pruneRunsLocked() {
 	s.order = keep
 }
 
-func doneLease(lease Lease, run *Run) {
+func doneLease(lease Lease, run *Run) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if run != nil {
 		if l, ok := lease.(interface {
 			DoneRun(context.Context, *Run) error
 		}); ok {
-			_ = l.DoneRun(ctx, run)
-			return
+			return l.DoneRun(ctx, run)
 		}
 	}
-	_ = lease.Done(ctx)
+	return lease.Done(ctx)
 }
 
 func renewLease(lease Lease) error {
@@ -367,7 +366,7 @@ func (s *Server) execute(lease Lease) {
 		s.mu.Unlock()
 		cancel()
 		if !shutdown {
-			doneLease(lease, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "cancelled"})
+			_ = doneLease(lease, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "cancelled"})
 		}
 		return
 	}
@@ -409,37 +408,53 @@ func (s *Server) execute(lease Lease) {
 		res, err = a.Invoke(ctx, t.Thread, t.Input)
 	}
 	cancel()
-	var final *Run
+	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
+	candidate := &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Result: res}
+	if err != nil {
+		candidate.Status = "failed"
+		if errors.Is(err, context.Canceled) {
+			candidate.Status = "cancelled"
+		}
+		candidate.Error = err.Error()
+	} else {
+		switch res.Status {
+		case agent.StatusPaused:
+			candidate.Status = "paused"
+		case agent.StatusOutcomeUnknown:
+			candidate.Status = "outcome_unknown"
+		default:
+			candidate.Status = "done"
+		}
+	}
+
 	s.mu.Lock()
 	closing := s.closing
+	s.mu.Unlock()
+	acked := false
+	if !closing && !leaseLoss && !errors.Is(err, context.Canceled) {
+		acked = doneLease(lease, candidate) == nil
+	}
+
+	s.mu.Lock()
 	r.active--
-	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
-	if !leaseLoss && !terminalRun(r.status) {
-		r.result = res
-		if err != nil {
-			r.status = "failed"
-			if errors.Is(err, context.Canceled) {
-				r.status = "cancelled"
-			}
-			r.err = err.Error()
-		} else {
-			switch res.Status {
-			case agent.StatusPaused:
-				r.status = "paused"
-			case agent.StatusOutcomeUnknown:
-				r.status = "outcome_unknown"
-			default:
-				r.status = "done"
-			}
+	switch {
+	case leaseLoss:
+	case errors.Is(err, context.Canceled):
+		if !terminalRun(r.status) {
+			r.result = candidate.Result
+			r.err = candidate.Error
+			r.status = "cancelled"
+			close(r.done)
+			s.pruneRunsLocked()
 		}
+	case acked && !terminalRun(r.status):
+		r.result = candidate.Result
+		r.err = candidate.Error
+		r.status = candidate.Status
 		close(r.done)
 		s.pruneRunsLocked()
-		final = snapshotRun(r)
 	}
 	s.mu.Unlock()
-	if !closing && !errors.Is(err, context.Canceled) {
-		doneLease(lease, final)
-	}
 }
 
 // EnqueueRun queues one agent invocation and returns its run id.
