@@ -974,3 +974,16 @@ func (a *Agent) inputWait(ctx context.Context, thread string) (key string, waiti
 
 // Name returns the configured agent name.
 func (a *Agent) Name() string { return a.cfg.Name }
+
+// Text is the final assistant message's text.
+func (r *Result) Text() string {
+	if r == nil || r.Message == nil {
+		return ""
+	}
+	return schema.Text(r.Message.Content)
+}
+
+// Interrupted reports whether the thread waits for an external answer.
+func (r *Result) Interrupted() bool {
+	return r != nil && len(r.Pending) > 0 && r.Status == StatusPaused
+}
