@@ -377,7 +377,7 @@ func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
-	if err := s.CancelRun(r.PathValue("id"), r.PathValue("run")); err != nil {
+	if err := s.CancelRun(r.Context(), r.PathValue("id"), r.PathValue("run")); err != nil {
 		writeErr(w, err)
 		return
 	}

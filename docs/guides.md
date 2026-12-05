@@ -190,4 +190,4 @@ Core endpoints:
 
 Hierarchical thread ids must be escaped as one path segment, for example `tenant%2Fuser%2Fthread`. SSE `id` values exist only for persistent message events; reconnect with `Last-Event-ID` to replay those messages. Token deltas and result events are transient and intentionally have no cursor id.
 
-The default memory queue and run-state registry are volatile and bounded (`Config.MaxRuns`); use them for development and single-process prototypes. SQL queues, authentication, quota and cross-process recovery are later phase-2 milestones.
+The default memory queue and run-state registry are volatile and bounded (`Config.MaxRuns`); use them for development and single-process prototypes. For multi-process worker crash recovery, inject `serve.NewSQLQueue(db, dialect, scope)` over the same SQL database family as the log store. SQL queue delivery is at-least-once; durable replay preserves exactly-once side effects. Authentication and quota are later phase-2 milestones.

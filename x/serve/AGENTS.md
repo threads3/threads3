@@ -5,7 +5,7 @@ Prototype service kernel and REST/SSE adapter above `agent` / `durable` / `log` 
 ## Invariants
 
 - Durable execution semantics belong to `agent`/`durable`: the server must not reimplement memoization, replay ownership or effect reconciliation. Runner workers invoke agents and let the log write handle serialize one thread.
-- The memory queue is volatile and only a development/default implementation. Do not add server-local state as a substitute for durable log records; queued/running metadata is operational and bounded by `Config.MaxRuns`.
+- The memory queue is volatile and only a development/default implementation. `SQLQueue` provides durable at-least-once delivery through lease renewal and terminal acknowledgement; exactly-once side effects still come from agent/durable replay. Do not add server-local state as a substitute for durable log records; queued/running metadata is operational and bounded by `Config.MaxRuns`.
 - Synchronous `stream=true` requests run in the HTTP request context, so disconnects cancel them. Non-stream/background invocations go through the runner queue.
 - SSE cursor ids exist only for persistent `message` events (`agent.Event.Seq`); transient deltas/results have no id. `Last-Event-ID` replays persistent log messages, then starts the new invocation.
 - Thread ids are hierarchical and must be URL-escaped as one path segment (`tenant%2Fuser%2Fthread`). Do not leak a run across threads: every run lookup/cancel checks ownership.
@@ -13,4 +13,4 @@ Prototype service kernel and REST/SSE adapter above `agent` / `durable` / `log` 
 
 ## Testing
 
-Keep tests offline with `integrations/model/fake` and `httptest`. Cover REST lifecycle, approval resume, cancellation of queued work, fork metadata, pagination, and SSE replay. No real home directory or network.
+Keep tests offline with `integrations/model/fake` and `httptest`. Cover REST lifecycle, approval resume, cancellation of queued work, fork metadata, pagination, SSE replay, duplicate lease execution and SQL lease expiry/renewal/cancellation. SQL integration tests live in `integrations/store/sqlite` so the main module links no SQLite. No real home directory or network.

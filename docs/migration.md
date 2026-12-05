@@ -1,5 +1,10 @@
 # Migration guide
 
+## Unreleased: `x/serve` queue lease API
+
+The prototype `x/serve.Queue` interface is lease-oriented: implement `Dequeue(context.Context) (serve.Lease, error)` and acknowledge terminal processing with `Lease.Done`. `Server.CancelRun` now takes a context as its first argument. The in-memory queue keeps the previous single-process behavior; use `serve.NewSQLQueue` for crash recovery across workers.
+
+
 ## v0.5.0: durable core rewrite (breaking)
 
 v0.5.0 removes the legacy `kernel`, `kernel/checkpoint`, `agentkit`, `graph` and `internal/migrate` APIs. There is no compatibility facade at the old import paths.

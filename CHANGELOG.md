@@ -7,7 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Durable SQL runner queue (`x/serve`):** `SQLQueue` stores runner tasks in SQLite/PostgreSQL/MySQL with lease renewal, crash recovery, durable cancellation and FIFO retry semantics. Queue delivery is at-least-once while agent/durable replay preserves exactly-once side effects.
 - **Server kernel prototype (`x/serve`):** agent catalog `Registry`, queue-backed Runner with bounded in-memory FIFO queue, cancellation and shutdown tracking, log-projected thread status/pending approvals, and REST/SSE endpoints for agent discovery, threads, runs, resume, reconcile, steering, forks and log entries. `agent.Event.Seq` identifies persistent message events by thread-log sequence so SSE clients can resume with `Last-Event-ID`.
+
+### Changed
+- **`x/serve` queue API (prototype):** `Queue.Dequeue` now returns a `Lease` that workers renew and acknowledge with `Done`; `Server.CancelRun` accepts a context so SQL-backed cancellation can be persisted. Custom queue implementations and direct Go callers must be updated.
 
 ## [0.5.0] - 2026-12-04
 

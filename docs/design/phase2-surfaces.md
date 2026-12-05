@@ -188,7 +188,8 @@ extensions:
 | 周 | 交付 |
 |---|---|
 | 1（P2M1） | 服务内核（Registry、Runner、内存队列）+ REST/SSE |
-| 2 | SQL 队列、认证、配额、触发器；JSON-RPC |
+| 2a（P2M2a） | SQL 队列与 Runner 崩溃恢复 |
+| 2b（P2M2b） | 认证、配额、触发器；JSON-RPC |
 | 3 | ACP、A2A、AG-UI、Responses 适配；预置 profile |
 | 4 | `dev` 后端端点 + 前端（线程、会话树、时间线、上下文检视器） |
 | 5 | `code` TUI、工具、会话、审批模式 |
@@ -205,6 +206,15 @@ P2M1（第 1 周，REST/SSE 原型）实施时固定以下边界：
 - P2M1 的取消先取消排队项或运行 context；进行中的 `Effect` 仍按阶段 1 语义在边界停止。是否额外写显式 `cancel` 会话条目推迟到取消语义进入核心日志词汇时再定，避免服务层私造执行记录。
 - Registry 目录携带调用方登记的描述、版本和能力声明；不会因为列目录而主动构建 factory 来探测可用性（构建 agent 可能打开外部资源）。真实健康/可用性探测留给后续 profile 生命周期管理。
 - 显式 `at` fork 目标必须位于当前分支的 durable 执行边界（`Step`/`Await`/`Effect`/`Reconcile`）；否则可能切开原子提交批次并重放已提交回复。按会话条目任意 fork 的友好映射需要核心层记录批次/安全边界，留到后续里程碑。
+
+P2M2a（第 2 周前半，SQL 队列）实施时固定以下边界：
+
+- 第 2 周按语义边界拆成两个可独立合并的里程碑：P2M2a 先做队列租约与崩溃恢复；认证、配额、触发器和 JSON-RPC 归 P2M2b。
+- `Queue` 从一次性 dequeue 改为租约接口：`Dequeue` 返回 `Lease`，worker 用 `Renew` 续租，只在到达终态后 `Done` 确认。未确认而崩溃的任务在租约过期后重新可见；因此队列投递是 at-least-once，副作用恰好一次仍由 `agent`/`durable` 的日志重放保证。
+- `SQLQueue` 是 `database/sql` 实现，复用 SQLite/PostgreSQL/MySQL 方言；表 `serve_queue` 记录输入、owner、租约截止时间和尝试次数；租约比较使用数据库服务器时钟，避免 worker 时钟偏差造成提前接管。PostgreSQL/MySQL 使用 `FOR UPDATE SKIP LOCKED`，SQLite 用条件更新竞争租约。输入以 `agent.Input` 的 JSON 形式保存。
+- 续租失败不会强杀已经启动的执行：执行中的非幂等副作用不能安全中止；线程写租约和 memoization 会阻止重复副作用。过期租约可能造成额外重放工作，但不会改变语义结果。
+- 应用层失败（agent 构造失败、模型失败、逻辑失败）视为该次运行的终态并确认出队，不自动无限重试；SQL 队列保证的是 worker/进程崩溃后的恢复，不是业务错误重试策略。退避、最大尝试次数和死信队列留到后续触发器/调度设计。
+- SQL 队列实现 `CancelingQueue.CancelTask`，通过删除 queue task 持久化取消；即使 worker 在取消后崩溃，任务也不会恢复重跑。因用户取消或服务关闭而产生的 `context.Canceled` 不作为终态确认出队：取消成功时行已删除，取消未持久化或 worker 只是 shutdown 时租约过期后会重新投递。run 状态索引仍是单进程易失操作状态，重启后的运行恢复依赖 queue task 与线程日志。
 
 ## 8. 风险与待决问题
 

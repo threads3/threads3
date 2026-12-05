@@ -1,3 +1,4 @@
+embed CancelingQueue Queue
 field AgentInfo.Capabilities []string
 field AgentInfo.Description string
 field AgentInfo.Name string
@@ -20,15 +21,23 @@ field Task.Thread string
 func New(Config) (*Server, error)
 func NewMemoryQueue(int) *MemoryQueue
 func NewRegistry() *Registry
+func NewSQLQueue(*sql.DB, log.SQLDialect, string, ...SQLQueueOption) (*SQLQueue, error)
+func SQLQueueDDL(log.SQLDialect) []string
+func WithSQLQueueLeaseTTL(time.Duration) SQLQueueOption
+func WithSQLQueuePollInterval(time.Duration) SQLQueueOption
 method (*MemoryQueue) Close() error
-method (*MemoryQueue) Dequeue(context.Context) (Task, bool)
+method (*MemoryQueue) Dequeue(context.Context) (Lease, error)
 method (*MemoryQueue) Enqueue(context.Context, Task) error
 method (*Registry) Agents() []string
 method (*Registry) Catalog() []AgentInfo
 method (*Registry) Factory(string) (AgentFactory, bool)
 method (*Registry) Register(string, AgentFactory)
 method (*Registry) RegisterInfo(AgentInfo, AgentFactory)
-method (*Server) CancelRun(string, string) error
+method (*SQLQueue) CancelTask(context.Context, string) error
+method (*SQLQueue) Close() error
+method (*SQLQueue) Dequeue(context.Context) (Lease, error)
+method (*SQLQueue) Enqueue(context.Context, Task) error
+method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueRun(context.Context, string, string, agent.Input) (string, error)
 method (*Server) Handler() http.Handler
@@ -42,18 +51,28 @@ method Agent.ResumeStreamFrom(context.Context, string, map[string]any, int64) it
 method Agent.Steer(context.Context, string, ...schema.Message) error
 method Agent.Stream(context.Context, string, agent.Input) iter.Seq2[agent.Event, error]
 method Agent.StreamFrom(context.Context, string, agent.Input, int64) iter.Seq2[agent.Event, error]
+method CancelingQueue.CancelTask(context.Context, string) error
+method Lease.Done(context.Context) error
+method Lease.Renew(context.Context) error
+method Lease.RenewInterval() time.Duration
+method Lease.Task() Task
 method Queue.Close() error
-method Queue.Dequeue(context.Context) (Task, bool)
+method Queue.Dequeue(context.Context) (Lease, error)
 method Queue.Enqueue(context.Context, Task) error
 type Agent interface
 type AgentFactory func(context.Context) (Agent, error)
 type AgentInfo struct
+type CancelingQueue interface
 type Config struct
+type Lease interface
 type MemoryQueue struct
 type Queue interface
 type Registry struct
 type Run struct
+type SQLQueue struct
+type SQLQueueOption func(*SQLQueue)
 type Server struct
 type Task struct
 var ErrQueueClosed
 var ErrQueueFull
+var ErrQueueLeaseLost

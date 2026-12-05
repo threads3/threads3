@@ -1,0 +1,274 @@
+package sqlite_test
+
+import (
+	"context"
+	"errors"
+	"iter"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/x/serve"
+)
+
+func openQueue(t *testing.T, scope string, ttl time.Duration) *serve.SQLQueue {
+	t.Helper()
+	q, err := serve.NewSQLQueue(openSessionDB(t), log.SQLite, scope,
+		serve.WithSQLQueueLeaseTTL(ttl), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	return q
+}
+
+func queueTask(id, thread string) serve.Task {
+	return serve.Task{ID: id, Agent: "tester", Thread: thread, Input: agent.Prompt("hello")}
+}
+
+func TestSQLQueueFIFO(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-fifo", time.Second)
+	for _, id := range []string{"run1", "run2"} {
+		if err := q.Enqueue(ctx, queueTask(id, "thread1")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"run1", "run2"} {
+		lease, err := q.Dequeue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lease.Task().ID != want {
+			t.Fatalf("dequeued %q, want %q", lease.Task().ID, want)
+		}
+		if err := lease.Done(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSQLQueueLeaseExpiryAndDone(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-test", 80*time.Millisecond)
+	if err := q.Enqueue(ctx, queueTask("run1", "thread1")); err != nil {
+		t.Fatal(err)
+	}
+	first, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := first.Task(); got.ID != "run1" || got.Input.Messages[0].Content[0].Text != "hello" {
+		t.Fatalf("first task %+v", got)
+	}
+	short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	_, err = q.Dequeue(short)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("leased task visible early: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var second serve.Lease
+	for {
+		second, err = q.Dequeue(ctx)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expired lease did not reappear: %v", err)
+		}
+	}
+	if second.Task().ID != "run1" {
+		t.Fatalf("recovered task %+v", second.Task())
+	}
+	if err := first.Done(ctx); !errors.Is(err, serve.ErrQueueLeaseLost) {
+		t.Fatalf("stale done: %v, want ErrQueueLeaseLost", err)
+	}
+	if err := second.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel = context.WithTimeout(ctx, 30*time.Millisecond)
+	_, err = q.Dequeue(short)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("done task reappeared: %v", err)
+	}
+}
+
+func TestSQLQueueCancelTask(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-cancel", time.Second)
+	if err := q.Enqueue(ctx, queueTask("run1", "thread1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.CancelTask(ctx, "run1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.CancelTask(ctx, "run1"); err != nil {
+		t.Fatalf("cancel is not idempotent: %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	_, err := q.Dequeue(short)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("cancelled task dequeued: %v", err)
+	}
+}
+
+func TestSQLQueueRenewKeepsLease(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-renew", 120*time.Millisecond)
+	if err := q.Enqueue(ctx, queueTask("run1", "thread1")); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if err := lease.Renew(ctx); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 70*time.Millisecond)
+	_, err = q.Dequeue(short)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("renewed lease visible early: %v", err)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServeRunnerOnSQLQueue(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "serve-test", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := serve.NewRegistry()
+	reg.Register("tester", func(context.Context) (serve.Agent, error) { return a, nil })
+	s, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h, err := st.Create(ctx, log.Header{ID: "sql-run", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	runID, err := s.EnqueueRun(ctx, "tester", "sql-run", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	run, err := s.WaitRun(wait, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result.Text() != "hello" {
+		t.Fatalf("run %+v", run)
+	}
+}
+
+type crashTestAgent struct {
+	started chan struct{}
+	once    sync.Once
+}
+
+func (a *crashTestAgent) Invoke(ctx context.Context, thread string, in agent.Input) (*agent.Result, error) {
+	a.once.Do(func() { close(a.started) })
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (a *crashTestAgent) Stream(context.Context, string, agent.Input) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
+func (a *crashTestAgent) StreamFrom(context.Context, string, agent.Input, int64) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
+func (a *crashTestAgent) Resume(context.Context, string, map[string]any) (*agent.Result, error) {
+	return nil, context.Canceled
+}
+func (a *crashTestAgent) ResumeStream(context.Context, string, map[string]any) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
+func (a *crashTestAgent) ResumeStreamFrom(context.Context, string, map[string]any, int64) iter.Seq2[agent.Event, error] {
+	return func(func(agent.Event, error) bool) {}
+}
+func (a *crashTestAgent) Reconcile(context.Context, string, string, durable.Verdict) (*agent.Result, error) {
+	return nil, context.Canceled
+}
+func (a *crashTestAgent) Steer(context.Context, string, ...schema.Message) error { return nil }
+
+func TestServeShutdownLeavesSQLTaskForRecovery(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-shutdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1, err := serve.NewSQLQueue(db, log.SQLite, "serve-shutdown", serve.WithSQLQueueLeaseTTL(80*time.Millisecond), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &crashTestAgent{started: make(chan struct{})}
+	reg := serve.NewRegistry()
+	reg.Register("tester", func(context.Context) (serve.Agent, error) { return a, nil })
+	s, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: q1, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.Create(ctx, log.Header{ID: "shutdown-run", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	runID, err := s.EnqueueRun(ctx, "tester", "shutdown-run", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-a.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("run did not start")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	q2, err := serve.NewSQLQueue(db, log.SQLite, "serve-shutdown", serve.WithSQLQueueLeaseTTL(80*time.Millisecond), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q2.Close()
+	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	lease, err := q2.Dequeue(wait)
+	if err != nil {
+		t.Fatalf("shutdown task was not recoverable: %v", err)
+	}
+	if lease.Task().ID != runID {
+		t.Fatalf("recovered %+v, want %q", lease.Task(), runID)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
