@@ -282,6 +282,24 @@ func TestApprovalPausesBeforeToolAndResumeContinues(t *testing.T) {
 	}
 }
 
+func TestResultUsageSurvivesInvocationError(t *testing.T) {
+	step := callStep("c1", "lookup", `{}`)
+	step.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	step.Message.Content = append(step.Message.Content, step.Message.Content[0])
+	fm := fake.New(fake.Config{Steps: []fake.Step{step}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(context.Background(), "", agent.Prompt("start"))
+	if err == nil {
+		t.Fatal("duplicate tool call accepted")
+	}
+	if res == nil || res.Usage == nil || res.Usage.InputTokens != 3 || res.Usage.OutputTokens != 4 {
+		t.Fatalf("error result usage %+v", res)
+	}
+}
+
 func TestResultUsageCountsOnlyExecutedModels(t *testing.T) {
 	ctx := context.Background()
 	step := callStep("c1", "lookup", `{}`)

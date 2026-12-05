@@ -274,11 +274,12 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		var result *agent.Result
 		for ev, err := range seq {
-			if err != nil {
-				return nil, err
-			}
 			if ev.Kind == agent.EventResult {
 				result = ev.Result
+			}
+			if err != nil {
+				tokens = runTokens(&Run{Result: result})
+				return nil, err
 			}
 			if err := c.notify("run.event", ev); err != nil {
 				return nil, err
@@ -323,11 +324,12 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		var result *agent.Result
 		for ev, err := range seq {
-			if err != nil {
-				return nil, err
-			}
 			if ev.Kind == agent.EventResult {
 				result = ev.Result
+			}
+			if err != nil {
+				tokens = runTokens(&Run{Result: result})
+				return nil, err
 			}
 			if err := c.notify("run.event", ev); err != nil {
 				return nil, err

@@ -450,12 +450,12 @@ func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, erro
 	}
 	var result *agent.Result
 	for ev, err := range seq {
+		if ev.Kind == agent.EventResult {
+			result = ev.Result
+		}
 		if err != nil {
 			write(-1, "error", map[string]string{"error": err.Error()})
 			return result
-		}
-		if ev.Kind == agent.EventResult {
-			result = ev.Result
 		}
 		id := ev.Seq
 		if ev.Kind != agent.EventMessage || ev.Task != "" {

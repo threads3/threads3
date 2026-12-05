@@ -157,6 +157,7 @@ func New(Config) (*Agent, error)
 func NewState[T any](string) *State[T]
 func Output[T any](*Result) (T, error)
 func Prompt(string) Input
+func ReportUsage(context.Context, *schema.Usage)
 func RequireApproval(...string) Middleware
 func RuntimeOf(context.Context) *Runtime
 func WithContext(context.Context, any) context.Context

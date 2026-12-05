@@ -101,7 +101,7 @@ func (l memoryQuotaLease) Done(tokens int64) {
 }
 
 func resultTokens(r *agent.Result) int64 {
-	if r == nil || r.Usage == nil || !r.Usage.Known {
+	if r == nil || r.Usage == nil {
 		return 0
 	}
 	return r.Usage.InputTokens + r.Usage.OutputTokens
