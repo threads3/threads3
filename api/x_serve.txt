@@ -38,8 +38,10 @@ method Agent.Invoke(context.Context, string, agent.Input) (*agent.Result, error)
 method Agent.Reconcile(context.Context, string, string, durable.Verdict) (*agent.Result, error)
 method Agent.Resume(context.Context, string, map[string]any) (*agent.Result, error)
 method Agent.ResumeStream(context.Context, string, map[string]any) iter.Seq2[agent.Event, error]
+method Agent.ResumeStreamFrom(context.Context, string, map[string]any, int64) iter.Seq2[agent.Event, error]
 method Agent.Steer(context.Context, string, ...schema.Message) error
 method Agent.Stream(context.Context, string, agent.Input) iter.Seq2[agent.Event, error]
+method Agent.StreamFrom(context.Context, string, agent.Input, int64) iter.Seq2[agent.Event, error]
 method Queue.Close() error
 method Queue.Dequeue(context.Context) (Task, bool)
 method Queue.Enqueue(context.Context, Task) error
