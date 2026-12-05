@@ -297,7 +297,7 @@ type Config struct {
     Name, SystemPrompt string
     Model              model.Model
     Tools              []tool.Tool
-    Middleware         []agentkit.Middleware // M4 仍暴露 deep 当前的 agentkit 中间件类型
+    Middleware         []agent.Middleware
     Files              FilesConfig       // Backend、Tools、Dialect、Permissions、BinaryOffload
     SubAgents          SubAgentsConfig   // Agents、Async、Remote、GeneralPurpose(*bool)、Runner、MaxRunning、Wake
     Skills             SkillsConfig      // Dirs、Tools、Resolver、Backend/Catalog/GateOffered
@@ -317,7 +317,7 @@ func NewConfig(cfg Config) (*Agent, error)
 func OpenConfig(spec string, cfg Config) (*Agent, error)
 ```
 
-现有 `With*` option 一一映射到上述字段（M4 的 `Middleware` 暂为 `agentkit.Middleware`，因为 deep 仍运行在 agentkit 门面上；切到新 `agent.Middleware` 属于后续删除门面时的一次性迁移），迁移期保留并继续编译，一个版本后删除。Go 没有函数重载：若直接把 `New`/`Open` 改成 Config 签名，`deep.New(model, opts...)` 和 `deep.Open(spec, opts...)` 会立即失去源码兼容，违背本里程碑的兼容目标；因此迁移期构造函数使用 `NewConfig`/`OpenConfig`（另有 `OpenWithConfig`），破坏性改名留给 M6。原表的 `RequestLog` 在 M4 不伪装成布尔字段：deep 仍通过 agentkit 兼容层运行，现有可迁移能力是两个旁路观测配置 `ModelLog`/`SessionLog`；同线程 `RequestLog` 语义已由新 `agent` 核心提供，等 deep 后续切到该核心时再合并替换。
+现有 `With*` option 一一映射到上述字段。M4 时 `Middleware` 曾暂为 `agentkit.Middleware`；M6b 删除门面时按原计划一次性迁到 `agent.Middleware`。Go 没有函数重载：若直接把 `New`/`Open` 改成 Config 签名，`deep.New(model, opts...)` 和 `deep.Open(spec, opts...)` 会立即失去源码兼容，违背本里程碑的兼容目标；因此迁移期构造函数使用 `NewConfig`/`OpenConfig`（另有 `OpenWithConfig`），破坏性改名留给 M6。M4 时 deep 仍通过 agentkit 兼容层运行，`ModelLog`/`SessionLog` 只是旁路观测配置；M6b 切到 `agent` 核心后两者删除，合并为同线程 `RequestLog`。
 
 ## 8. 可选的 `flow`
 
@@ -338,9 +338,9 @@ M5 的 `flow` 只覆盖设计句明确要求的类型化状态图核心：静态
 | `kernel/checkpoint`、`store/kernelsql`、`kernel/checkpoint/sqlite` | — | 删除 |
 | `kv` | `kv` | 改名 |
 | `agentkit` | `agent` | 重写循环；`prebuilt` 按阶段 4 拆到 `x/mw` |
-| `agentkit/agenttest`、`mwtest`、`trajectory` | `agent/agenttest` 等 | 保留 |
+| `agentkit/agenttest`、`mwtest`、`trajectory` | `agent/mwtest`；其余暂无替代 | `mwtest` 保留，agenttest/trajectory 待阶段 2/4 重新设计 |
 | `deep` | `deep` | 改为 Config 预设 |
-| `graph/`、`graph/kernelgraph` | runtime 仓库 | 搬走 |
+| `graph/`、`graph/kernelgraph` | — | 删除；声明式状态图由 `flow` 承载，runtime 侧旧 DSL 不迁移 |
 | `store` | `log`/`kv` 的 SQL 实现 + runtime | kernel checkpoint 部分删除；KV/lease 表面改名保留，runtime 业务表拆分延后 |
 
 ## 10. 迁移计划
@@ -355,7 +355,7 @@ M5 的 `flow` 只覆盖设计句明确要求的类型化状态图核心：静态
 | M5 | `flow` + 数据迁移工具 `threads3 migrate`：session v1 日志 → log v2；kernel checkpoint 线程 → flow 线程（只迁最新状态） | 迁移工具幂等、可重复执行（M6c 随 checkpoint API 删除该工具；未迁移的 checkpoint 不再可在线升级） |
 | M6a | `agent` 的 deep 迁移原语（`ToolOutcome` 原子工具状态、`PromptContext` 分支投影）；`kernel/kvstore` 迁为 `kv` | 无旧执行包删除；破坏性 API 写入迁移文档 |
 | M6b | `deep` 真正改写到 `agent` 核心与洋葱中间件，移植完整语义回归 | 工具恰好一次、审批、子 agent、文件系统、异步任务、解释器、上下文管理不降语义 |
-| M6c | 删除 `kernel`、`checkpoint`、`agentkit` 门面；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
+| M6c | 删除 `kernel`、`checkpoint`、`agentkit` 门面与旧 `graph`；更新 `api/*.txt`、`docs/migration.md` | 发布 0.5.0（破坏性） |
 
 M3 拆分是实施时修正：`agent` 核心循环本身已经改变线程模型（持久执行 + 输入 Await），需要先单独审查；`agentkit` API 面和语义回归很大， façade 迁移放在 M3b，避免一个不可审查的大 PR。
 
