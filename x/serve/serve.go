@@ -353,7 +353,8 @@ func renewLease(lease Lease) error {
 
 func (s *Server) execute(lease Lease) {
 	t := lease.Task()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancelCause := context.WithCancelCause(context.Background())
+	cancel := func() { cancelCause(nil) }
 	s.mu.Lock()
 	r := s.runs[t.ID]
 	if r == nil {
@@ -391,7 +392,7 @@ func (s *Server) execute(lease Lease) {
 					return
 				case <-ticker.C:
 					if err := renewLease(lease); errors.Is(err, ErrQueueLeaseLost) {
-						cancel()
+						cancelCause(ErrQueueLeaseLost)
 						return
 					}
 				}
@@ -412,7 +413,8 @@ func (s *Server) execute(lease Lease) {
 	s.mu.Lock()
 	closing := s.closing
 	r.active--
-	if r.active == 0 {
+	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost) && errors.Is(err, context.Canceled)
+	if !leaseLoss && !terminalRun(r.status) {
 		r.result = res
 		if err != nil {
 			r.status = "failed"
