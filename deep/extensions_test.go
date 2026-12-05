@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/fake"
@@ -112,7 +111,7 @@ func TestWithExtensionsReachesSubAgents(t *testing.T) {
 func TestWithExtensionsRefusesDeepTailBuiltins(t *testing.T) {
 	h := ext.NewHost()
 	if err := h.Load(ext.Func("approvals", func(r *ext.Registry) error {
-		return r.Middleware(agentkit.HumanInTheLoop(map[string]agentkit.InterruptConfig{"write_file": {}}))
+		return r.Middleware(deep.HumanInTheLoop(map[string]deep.InterruptConfig{"write_file": {}}))
 	})); err != nil {
 		t.Fatal(err)
 	}

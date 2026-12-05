@@ -12,7 +12,6 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/model"
-	"github.com/threads3/threads3/tool"
 )
 
 // Profile tunes the deep harness for a provider or model (Deep Agents'
@@ -198,14 +197,6 @@ func ProfileFor(m model.Model) Profile { return defaultProfiles.For(m) }
 func (p Profile) empty() bool {
 	return p.PromptSuffix == "" && len(p.ToolDescriptions) == 0 && len(p.ExcludedTools) == 0 && p.Settings == nil
 }
-
-// describedTool overrides a tool's description.
-type describedTool struct {
-	tool.Tool
-	desc string
-}
-
-func (t describedTool) Spec() tool.Spec { s := t.Tool.Spec(); s.Description = t.desc; return s }
 
 // profileMiddleware applies the request side of a profile.
 func profileMiddleware(p Profile) agent.Middleware {

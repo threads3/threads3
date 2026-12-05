@@ -42,9 +42,7 @@ func WithExtensions(h *ext.Host) Option {
 		}
 		c.tools = append(c.tools, h.Tools()...)
 		amws := make([]agent.Middleware, 0, len(mws))
-		for _, mw := range mws {
-			amws = append(amws, mw)
-		}
+		amws = append(amws, mws...)
 		c.middleware = append(c.middleware, amws...)
 		c.subMW = append(c.subMW, amws...)
 		return nil

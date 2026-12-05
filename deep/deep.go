@@ -328,14 +328,14 @@ func WithSummarization(s SummarizationConfig) Option {
 // in its place); sub-agents keep theirs.
 func WithoutSummarization() Option { return func(c *config) error { c.noSummary = true; return nil } }
 
-// WithAgentOptions passes agentkit options through (WithOutput[T],
-// WithWorkdir, WithSandbox, WithMaxSteps, WithChannels, ...).
+// WithAgentOptions passes low-level agent configuration hooks through.
+// Prefer declarative deep options when one exists.
 func WithAgentOptions(opts ...AgentOption) Option {
 	return func(c *config) error { c.extra = append(c.extra, opts...); return nil }
 }
 
 // WithOutput asks for a structured answer of type T (read it with
-// agentkit.Output[T]).
+// deep.Output[T]).
 func WithOutput[T any]() Option {
 	return func(c *config) error {
 		c.output = &agent.OutputSpec{Schema: tool.SchemaOf(reflect.New(reflect.TypeFor[T]()).Elem().Interface())}

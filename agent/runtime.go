@@ -212,22 +212,46 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		}
 	}
 	if exists && len(in.Messages) > 0 {
-		key, waiting, fresh, err := a.inputWait(ctx, thread)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case waiting:
-			if err := durable.Resume(ctx, a.store, thread, map[string]any{key: inputPayload{Messages: in.Messages, Entries: in.Entries}}); err != nil {
+		for {
+			key, waiting, fresh, err := a.inputWait(ctx, thread)
+			if err != nil {
 				return nil, err
 			}
-			in.Messages = nil
-			in.Entries = nil
-		case fresh:
-			// The first input step never committed (for example because the
-			// process crashed before its batch). It is still the initial input.
-		default:
-			return nil, schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
+			if waiting {
+				if err := durable.Resume(ctx, a.store, thread, map[string]any{key: inputPayload{Messages: in.Messages, Entries: in.Entries}}); err != nil {
+					return nil, err
+				}
+				in.Messages = nil
+				in.Entries = nil
+				break
+			}
+			if fresh {
+				// The first input step never committed (for example because the
+				// process crashed before its batch). It is still the initial input.
+				break
+			}
+			conflict := schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
+			h, err := a.store.Open(ctx, thread, log.ReadWrite)
+			if err != nil {
+				if errors.Is(err, log.ErrAlreadyOwned) {
+					if a.cfg.Multitask != durable.MultitaskEnqueue {
+						return nil, fmt.Errorf("%w: %v", durable.ErrThreadBusy, conflict)
+					}
+					t := time.NewTimer(25 * time.Millisecond)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return nil, ctx.Err()
+					case <-t.C:
+					}
+					continue
+				}
+				return nil, err
+			}
+			if err := h.Close(); err != nil {
+				return nil, err
+			}
+			return nil, conflict
 		}
 	}
 	ctx = context.WithValue(ctx, threadContextKey{}, thread)

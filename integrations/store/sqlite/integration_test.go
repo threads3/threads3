@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/store/sqlite"
 	"github.com/threads3/threads3/kernel"
@@ -244,7 +244,7 @@ func TestDeepWithSessionStoreAndMultitask(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := a.Invoke(ctx, "t", agentkit.Prompt("q"))
+		res, err := a.Invoke(ctx, "t", deep.Prompt("q"))
 		if err != nil || len(res.Messages) != want {
 			t.Fatalf("round %d: %d messages %v", i, len(res.Messages), err)
 		}
@@ -273,11 +273,11 @@ func TestDeepWithSessionStoreAndMultitask(t *testing.T) {
 	a, _ := deep.New(fake.Script(fake.Call("wait", nil), fake.Reply("done")),
 		deep.WithSessionStore(sessOf()), deep.WithoutGeneralPurpose(), deep.WithTools(wait))
 	b, _ := deep.New(fake.Script(fake.Reply("other")),
-		deep.WithSessionStore(sessOf()), deep.WithoutGeneralPurpose(), deep.WithMultitask(kernel.MultitaskReject))
+		deep.WithSessionStore(sessOf()), deep.WithoutGeneralPurpose(), deep.WithMultitask(durable.MultitaskReject))
 	done := make(chan error, 1)
-	go func() { _, err := a.Invoke(ctx, "t", agentkit.Prompt("go")); done <- err }()
+	go func() { _, err := a.Invoke(ctx, "t", deep.Prompt("go")); done <- err }()
 	<-started
-	if _, err := b.Invoke(ctx, "t", agentkit.Prompt("again")); !errors.Is(err, kernel.ErrThreadBusy) {
+	if _, err := b.Invoke(ctx, "t", deep.Prompt("again")); !errors.Is(err, durable.ErrThreadBusy) {
 		t.Fatalf("second agent: %v, want ErrThreadBusy", err)
 	}
 	close(release)

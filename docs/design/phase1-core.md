@@ -361,6 +361,13 @@ M3 拆分是实施时修正：`agent` 核心循环本身已经改变线程模型
 
 M6 拆分是实施时修正：M3b 的 agentkit 兼容层保留了 kernel `State`/channel/write/interrupt 作为过渡数据语义，deep 仍大量直接依赖这些类型；把 deep 真正迁到 `agent` 核心不是机械删除。为避免一个不可审查的大 PR，先落地 deep 迁移所需的 `agent` 原语和 `kv` 独立包（M6a），再做 deep 全量语义重写（M6b），最后删除旧执行包（M6c）。
 
+M6b 实施时固定四个原语层面的取舍：
+
+1. 输入变换必须有持久语义。二进制媒体 offload 不能只改单次模型请求，因此 `agent.InputProcessor` 在 memoized input step 内运行；实现必须确定性，外部写入必须幂等（内容寻址 blob 满足这一点），变换后的消息随 input step 原子进入日志。
+2. deep 的总结不再是“只折当前请求”的易失逻辑，而是写入 `log.Compaction`、与 assistant 回复原子提交；`Result.Messages` 因此是压缩后的模型可见投影，完整历史仍在不可变日志里。这纠正了崩溃后压缩上下文丢失的问题，属于有意语义升级。
+3. 解释器桥接工具通过 `agent.CallTool` 重新进入同一条洋葱 tool middleware 链。嵌套调用是调用方 durable scope 下的子操作，审批暂停重放时不重复执行已完成调用；调用顺序由解释器按脚本调用序号串行化，保证 ordinal key 可重放。`eval` 本身是可重放计算，真正的外部写入由被桥接工具各自的 `Effect` 保护，所以 eval 不再因为桥接了写工具而整体变成非幂等 effect。
+4. durable `Effect` 的函数体和 `Step` 一样使用自身 key 作为嵌套 scope。否则 effect 内的嵌套操作会消耗父 scope 的序号并与后续根操作冲突。日志线程 id 允许层次路径段（如 `<thread>/task/<call>`），JSONL 用可逆编码映射目录名；每段仍只允许 ASCII 字母数字、`_`、`-`。
+
 M3b 实施时进一步明确：这里说的“facade”不是只在简单配置下转调、复杂配置回退旧引擎，而是完整兼容层。兼容层可以把旧 kernel 的 `State`/channel/write/interrupt 类型当作过渡期的数据语义继续使用，但调度执行必须改由 durable 的 `Step`/`Await`/`Effect`/`Go` 承载：每次 hook 尝试是 memoized step，interrupt 是 keyed await，副作用仍按 outcome-unknown 对账。实施时再固定三点：一个 superstep 内各 task 先分别记忆化控制 outcome，所有 task 就绪后用一个 `commit` StepEntries 按 task 顺序原子写入 message 条目；在审批/暂停中收到新 input 时，facade 用保留的 preemption 答复结束当前未决等待并丢弃该 superstep 的全部 outcome 写入；`kernel.Journal` 通过 `TaskEnv.JournalRun` 映射为嵌套 durable step，崩溃恢复不重跑已记录子步骤。这样 M6 删除旧 Pregel/session-loop 引擎时不会丢掉节点 hook、jump、嵌套审批或 steering 语义。
 
 ## 11. 测试策略

@@ -135,6 +135,38 @@ The migration command is built from the SQLite checkpoint sub-module so the main
 
 `migrate jsonl` publishes v1 JSONL logs at v2 and is repeatable. `migrate checkpoints` resolves checkpoint delta chains and copies only the latest state into a seeded flow thread; it does not copy checkpoint history, time travel, static interrupts, journals or unfinished task outcomes. Completed threads become completed flow threads without re-running START. Threads with pending checkpoint work are skipped by default; `-in-flight` seeds their pending node list and explicitly accepts that unfinished or partly committed nodes may run again. Threads with deferred checkpoint tasks, kernel subgraph thread IDs, or record-only static interrupt pauses are skipped even then because M5 `flow` has no deferred-node, subgraph, or static-interrupt semantics. Re-running the command reports identical targets as `already`; a target with different contents is an error. Kernel thread IDs unsafe for JSONL paths are mapped to deterministic hash IDs while the source ID is kept in migration metadata. The command covers the SQLite checkpoint saver in M5; encrypted SQLite checkpoint databases are detected and skipped rather than copied as ciphertext (the internal migration API can migrate them when the caller passes a `checkpoint.Encrypted` saver with the key). PostgreSQL/MySQL `storesaver` tables need a later backend-aware migration command, although the internal migration logic is written against `checkpoint.Saver`.
 
+## `deep` moves onto the durable `agent` core (unreleased)
+
+`deep` no longer executes through the agentkit compatibility scheduler. The public constructors keep their names (`deep.New`, `Open`, `NewConfig`, `OpenConfig`), but conversational execution is now package `agent`'s continuous durable loop. The semantic guarantees are intended to carry over: exactly-once tools, outcome-unknown reconciliation, approvals (including nested sub-agent approvals), forks/branches, crash recovery, filesystem permissions and offload, synchronous/asynchronous sub-agents, the interpreter and durable context compaction.
+
+### API mapping
+
+|| Old agentkit-facing form | New form |
+|---|---|---|
+|| `agentkit.Input` / `deep.Prompt` input | `agent.Input` (`deep.Prompt`, `deep.UserMessages` still build it) |
+|| `agentkit.Result` | `agent.Result` (`deep.Result` alias); `res.Text()` and `res.Interrupted()` remain convenience methods |
+|| `res.Interrupts` | `res.Pending` plus `deep.Requests(res)` for decoded approvals |
+|| `agentkit.ApproveAll/Decide` input | `deep.ApproveAll(res)` / `deep.Decide(res, fn)` answer maps passed to `Resume`, or `a.Approve` / `a.Reject` |
+|| outcome-unknown decisions | `a.Continue` then `a.Reconcile(ctx, thread, key, durable.Verdict{...})` |
+|| `agentkit.Middleware` | `agent.Middleware` with curry-shaped `WrapModel`/`WrapTool`; deep built-ins return this type |
+|| `agentkit.InterruptConfig`, `ApprovalRequest`, `Decision` | the native `deep` types of the same names; decision types are `deep.Approve`, `Edit`, `Reject`, `Respond` |
+|| `agentkit.Event` / `ToolEvent` | `agent.Event` / `agent.ToolEvent` (`deep.Event` aliases the agent type) |
+|| `kernel.Durability` / `kernel.MultitaskStrategy` | `durable.Durability` / `durable.Multitask` |
+|| `WithModelLog`, `WithSessionLog` (deep options) | `deep.WithRequestLog()` (model exchanges are entries in the same thread log) |
+|| `agentkit` runtime in skills/store namespaces | `agent.RuntimeOf(ctx)` / `*agent.Runtime` |
+|| interpreter middleware | `deep.Interpreter` now returns `agent.Middleware`; nested tool calls use `agent.CallTool` |
+
+`deep.Agent` embeds `*agent.Agent`. For a paused approval use `a.Resume(ctx, thread, deep.ApproveAll(res))`; for ordinary new input use `Invoke`/`Chat`; for replay after a crash use `Continue`; never answer an outcome-unknown effect with approval helpers. `deep.Thread` is a small convenience wrapper, not the old agentkit thread type.
+
+### Behavioral differences
+
+- `Result.Messages` is the model-visible projection. After durable compaction it begins with the summary and retained tail; the complete immutable history remains in `a.Entries`.
+- Compaction is durable: summaries are `log.Compaction` entries committed atomically with the assistant reply rather than request-only folding that vanishes after a crash.
+- User input can carry application-owned log entries, and input middleware (`agent.InputProcessor`) runs inside the memoized input step. Implementations must be deterministic; any side effect must be idempotent.
+- Nested interpreter tool calls are durable operations beneath the calling `eval` operation. They go through the same middleware chain (including approvals) and completed nested calls are not executed again when a script is replayed after an approval pause.
+- Thread ids are hierarchical path segments (`parent/task/call`) and may contain only ASCII letters, digits, `_` and `-` in each segment.
+- The agentkit facade still exists for source compatibility while the ecosystem migration finishes, but deep no longer depends on it. Its old in-flight scheduler records remain subject to the v0.4.x caveat above.
+
 ## Persistence: the kernel-checkpoint thread runtime is retired (unreleased)
 
 Session-log persistence graduated to stable and is now the **only** runtime for conversational threads — the kernel-checkpoint options are removed:

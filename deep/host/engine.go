@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/agentkit"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/model"
@@ -166,8 +165,9 @@ func (t toolsMW) Tools() []tool.Tool { return t }
 type failedHarness struct{ err error }
 
 func (failedHarness) Name() string { return "deep_harness" }
-func (f failedHarness) WrapModelCall(context.Context, *agentkit.ModelRequest, agentkit.ModelHandler) (*agentkit.ModelResponse, error) {
-	return nil, f.err
+
+func (f failedHarness) WrapModel(agent.ModelHandler) agent.ModelHandler {
+	return func(context.Context, *agent.ModelRequest) (*agent.ModelResponse, error) { return nil, f.err }
 }
 
 func (h Host) child(parent agent.Definition, scope, name string) (agent.Definition, bool) {

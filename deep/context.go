@@ -226,7 +226,7 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 		var archiveEntries []log.Entry
 		if s.cfg.Archive != nil {
 			through := req.Messages[cut-1].ID
-			ref, entries, aerr := s.cfg.Archive(ctx, fmt.Sprintf("%s", through), old)
+			ref, entries, aerr := s.cfg.Archive(ctx, through, old)
 			if aerr == nil && ref != "" {
 				archived = append(archived, ref)
 				archiveEntries = append(archiveEntries, entries...)
