@@ -92,25 +92,29 @@ func a2aDecodeParams(raw json.RawMessage, v any) error {
 
 var errA2ANonText = errors.New("only text parts are supported")
 
-func a2aTextParts(m a2aMessage) (string, error) {
+func a2aTextParts(m a2aMessage) ([]schema.Block, error) {
 	if m.Role != "ROLE_USER" {
-		return "", errBadRequest("message role must be ROLE_USER")
+		return nil, errBadRequest("message role must be ROLE_USER")
 	}
+	var blocks []schema.Block
 	var text string
 	for _, p := range m.Parts {
 		if len(p.Data) != 0 || p.Raw != "" || p.URL != "" {
-			return "", errA2ANonText
+			return nil, errA2ANonText
 		}
-		text += p.Text
+		if p.Text != "" {
+			blocks = append(blocks, schema.Block{Type: schema.BlockText, Text: p.Text})
+			text += p.Text
+		}
 	}
 	if strings.TrimSpace(text) == "" {
-		return "", errBadRequest("message must contain text")
+		return nil, errBadRequest("message must contain text")
 	}
-	return text, nil
+	return blocks, nil
 }
 
-func a2aInput(text string) []schema.Message {
-	return []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: text}}}}
+func a2aInput(blocks []schema.Block) []schema.Message {
+	return []schema.Message{{Role: schema.RoleUser, Content: blocks}}
 }
 
 func a2aState(status string) string {
@@ -268,6 +272,10 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 		writeJSON(w, 200, a2aError(req.ID, -32004, "message extensions and reference tasks are not supported"))
 		return
 	}
+	if send.Configuration.HistoryLength != nil && *send.Configuration.HistoryLength < 0 {
+		writeJSON(w, 200, a2aError(req.ID, -32602, "historyLength must be non-negative"))
+		return
+	}
 	if len(send.Configuration.AcceptedOutputModes) != 0 {
 		ok := false
 		for _, mode := range send.Configuration.AcceptedOutputModes {
@@ -280,7 +288,7 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 			return
 		}
 	}
-	text, err := a2aTextParts(send.Message)
+	blocks, err := a2aTextParts(send.Message)
 	if err != nil {
 		code := -32602
 		if errors.Is(err, errA2ANonText) {
@@ -332,7 +340,7 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 			}
 		}
 	}
-	runID, err := s.EnqueueRunFor(r.Context(), tenant, agentName, thread, agent.Input{Key: send.Message.MessageID, Messages: a2aInput(text)})
+	runID, err := s.EnqueueRunFor(r.Context(), tenant, agentName, thread, agent.Input{Key: send.Message.MessageID, Messages: a2aInput(blocks)})
 	if err != nil {
 		writeJSON(w, 200, a2aError(req.ID, -32603, err.Error()))
 		return
@@ -403,8 +411,8 @@ func (s *Server) a2aGetTask(w http.ResponseWriter, r *http.Request, req a2aRPCRe
 		ID            string `json:"id"`
 		HistoryLength *int   `json:"historyLength,omitempty"`
 	}
-	if a2aDecodeParams(req.Params, &p) != nil || p.ID == "" || p.Tenant != "" {
-		writeJSON(w, 200, a2aError(req.ID, -32602, "id is required"))
+	if a2aDecodeParams(req.Params, &p) != nil || p.ID == "" || p.Tenant != "" || p.HistoryLength != nil && *p.HistoryLength < 0 {
+		writeJSON(w, 200, a2aError(req.ID, -32602, "valid id and non-negative historyLength are required"))
 		return
 	}
 	thread := s.a2aFindThread(r.Context(), p.ID)
@@ -467,7 +475,7 @@ func (s *Server) a2aListTasks(w http.ResponseWriter, r *http.Request, req a2aRPC
 		Tenant               string `json:"tenant,omitempty"`
 		ContextID            string `json:"contextId,omitempty"`
 		Status               string `json:"status,omitempty"`
-		PageSize             int    `json:"pageSize,omitempty"`
+		PageSize             *int   `json:"pageSize,omitempty"`
 		PageToken            string `json:"pageToken,omitempty"`
 		HistoryLength        *int   `json:"historyLength,omitempty"`
 		StatusTimestampAfter string `json:"statusTimestampAfter,omitempty"`
@@ -480,6 +488,22 @@ func (s *Server) a2aListTasks(w http.ResponseWriter, r *http.Request, req a2aRPC
 	if p.Tenant != "" || p.PageToken != "" || p.StatusTimestampAfter != "" {
 		writeJSON(w, 200, a2aError(req.ID, -32004, "tenant routing, pagination cursors and status timestamp filtering are not supported"))
 		return
+	}
+	if p.HistoryLength != nil && *p.HistoryLength < 0 || p.PageSize != nil && (*p.PageSize < 1 || *p.PageSize > 100) {
+		writeJSON(w, 200, a2aError(req.ID, -32602, "historyLength and pageSize are out of range"))
+		return
+	}
+	if p.Status != "" {
+		valid := false
+		for _, state := range []string{"TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"} {
+			if p.Status == state {
+				valid = true
+			}
+		}
+		if !valid {
+			writeJSON(w, 200, a2aError(req.ID, -32602, "invalid task status"))
+			return
+		}
 	}
 	s.mu.Lock()
 	ids := append([]string(nil), s.order...)
@@ -503,12 +527,13 @@ func (s *Server) a2aListTasks(w http.ResponseWriter, r *http.Request, req a2aRPC
 		}
 		out = append(out, t)
 	}
-	if p.PageSize <= 0 || p.PageSize > 100 {
-		p.PageSize = 50
+	pageSize := 50
+	if p.PageSize != nil {
+		pageSize = *p.PageSize
 	}
 	total := len(out)
-	if len(out) > p.PageSize {
-		out = out[:p.PageSize]
+	if len(out) > pageSize {
+		out = out[:pageSize]
 	}
-	writeJSON(w, 200, a2aResult(req.ID, map[string]any{"tasks": out, "nextPageToken": "", "pageSize": p.PageSize, "totalSize": total}))
+	writeJSON(w, 200, a2aResult(req.ID, map[string]any{"tasks": out, "nextPageToken": "", "pageSize": pageSize, "totalSize": total}))
 }
