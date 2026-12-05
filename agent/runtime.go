@@ -939,3 +939,6 @@ func (a *Agent) inputWait(ctx context.Context, thread string) (key string, waiti
 	defer h.Close()
 	return scanInputWait(ctx, h)
 }
+
+// Name returns the configured agent name.
+func (a *Agent) Name() string { return a.cfg.Name }

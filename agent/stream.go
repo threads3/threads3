@@ -228,3 +228,28 @@ func (a *Agent) publishModelDelta(ctx context.Context, ev model.StreamEvent) {
 	}
 	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Index: ev.Index, Delta: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
 }
+
+// Forward republishes a child agent event through the current agent's stream.
+// The event is copied and its Agent field is preserved when already set, so a
+// chain of nested agents keeps the innermost producer's name.
+func Forward(ctx context.Context, ev Event) {
+	sink, ok := ctx.Value(eventContextKey{}).(eventSink)
+	if !ok {
+		return
+	}
+	if ev.Agent == "" {
+		ev.Agent = sink.agent.cfg.Name
+	}
+	if ev.Message != nil {
+		m := *ev.Message
+		m.Content = append([]schema.Block(nil), m.Content...)
+		ev.Message = &m
+	}
+	if ev.Tool != nil {
+		t := *ev.Tool
+		t.Input = append(json.RawMessage(nil), t.Input...)
+		ev.Tool = &t
+	}
+	ev.Custom = append(json.RawMessage(nil), ev.Custom...)
+	sink.agent.events.publish(sink.thread, ev)
+}
