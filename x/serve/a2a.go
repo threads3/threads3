@@ -208,10 +208,6 @@ func (s *Server) handleA2ACard(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleA2ARPC(w http.ResponseWriter, r *http.Request) {
 	agentName := r.PathValue("agent")
-	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
-		writeErr(w, errNotFound("agent"))
-		return
-	}
 	var req a2aRPCRequest
 	if !decodeResponses(w, r, &req) {
 		return
@@ -222,6 +218,10 @@ func (s *Server) handleA2ARPC(w http.ResponseWriter, r *http.Request) {
 		scope = ScopeRead
 	}
 	if !s.authorize(w, r, scope) {
+		return
+	}
+	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
+		writeErr(w, errNotFound("agent"))
 		return
 	}
 	if v := r.Header.Get("A2A-Version"); v != "1.0" {
@@ -299,7 +299,7 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 	}
 	thread := send.Message.ContextID
 	if send.Message.TaskID != "" {
-		if taskThread := s.a2aFindThread(r.Context(), send.Message.TaskID); taskThread == "" {
+		if taskThread := s.a2aFindThread(r.Context(), send.Message.TaskID); taskThread == "" || !s.principalCanThread(r.Context(), r, taskThread) {
 			writeJSON(w, 200, a2aError(req.ID, -32001, "task not found"))
 			return
 		} else if thread != "" && thread != taskThread {
@@ -439,7 +439,7 @@ func (s *Server) a2aCancelTask(w http.ResponseWriter, r *http.Request, req a2aRP
 		return
 	}
 	thread := s.a2aFindThread(r.Context(), p.ID)
-	if thread == "" || !s.authorizeThreadID(w, r, thread) {
+	if thread == "" || !s.principalCanThread(r.Context(), r, thread) {
 		writeJSON(w, 200, a2aError(req.ID, -32001, "task not found"))
 		return
 	}
