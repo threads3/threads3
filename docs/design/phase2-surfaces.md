@@ -96,7 +96,7 @@ SSE 事件就是阶段 1 的 `agent.Event` 的 JSON 形式；`Last-Event-ID` 对
 | ACP | 接入编辑器（Zed 等） | session ↔ thread，tool call 权限请求 ↔ Approval |
 | A2A | agent 之间互调 | Task ↔ Run，artifact ↔ 结构化输出 |
 | AG-UI | 前端流式协议 | 文本/工具/状态增量事件直接翻译 |
-| OpenAI Responses | 兼容现有客户端 | `previous_response_id` ↔ 日志条目 |
+| OpenAI Responses | 兼容现有客户端 | `previous_response_id` ↔ 服务端线程续接 |
 
 每个协议是一个 `ext` 扩展（注册 HTTP 路由或 stdio 方法），profile 里按需启用。
 
@@ -190,7 +190,9 @@ extensions:
 | 1（P2M1） | 服务内核（Registry、Runner、内存队列）+ REST/SSE |
 | 2a（P2M2a） | SQL 队列与 Runner 崩溃恢复 |
 | 2b（P2M2b） | 认证、配额、触发器；JSON-RPC |
-| 3 | ACP、A2A、AG-UI、Responses 适配；预置 profile |
+| 3a（P2M3a） | OpenAI Responses、AG-UI 适配 |
+| 3b（P2M3b） | A2A 适配 |
+| 3c（P2M3c） | ACP 适配；预置 profile |
 | 4 | `dev` 后端端点 + 前端（线程、会话树、时间线、上下文检视器） |
 | 5 | `code` TUI、工具、会话、审批模式 |
 | 6 | `code` 扩展与信任、无头模式；三者联调与文档 |
@@ -223,6 +225,15 @@ P2M2b（第 2 周后半，访问控制 / 配额 / 触发器 / JSON-RPC）实施�
 - 内置触发器是基础原语：标准五字段 cron、固定间隔、以及 JSON webhook（模板仅支持 `{{body}}` 原文替换）。复杂 payload 映射、队列消息触发器和触发失败重试策略由宿主扩展或后续调度里程碑实现。
 - JSON-RPC 覆盖当前 REST 的线程/运行方法；stdio 是可信本地宿主通道，因此绕过 HTTP 认证和命名空间检查，WebSocket 则在升级时执行同一个 `Authenticator`。`runs.stream` 用 `run.event` notification 推送事件；后台队列运行本身不建立事件订阅，跨连接事件订阅/背压缓冲留给 SDK 协议细化。
 - WebSocket 使用 coder/websocket：标准库没有 WebSocket，coder/websocket 是无传递依赖、持续维护的窄依赖；引入版本固定为 v1.8.12。cron 解析使用 robfig/cron/v3 v3.0.1，避免手写cron 语义。
+
+
+P2M3a（第 3 周前半，Responses / AG-UI）实施时固定以下边界：
+
+- 第 3 周按协议边界拆分：P2M3a 先做 OpenAI Responses 与 AG-UI，A2A、ACP 和预置 profile 分别归 P2M3b/P2M3c。适配器当前作为 `x/serve` 的 HTTP 路由挂载；把协议适配包装成可逆 `ext` 扩展并由 profile 启用，与 ACP 一起在 P2M3c 完成。
+- `POST /v1/responses` 是 OpenAI Responses 的兼容子集，不是完整 OpenAI API：`model` 是服务端注册的 agent 名；`input` 支持字符串或文本 message 数组；`previous_response_id` 继续同一服务端线程；`stream` 输出 Responses SSE。多模态内容、client tools、instructions、response format、后台模式、conversation 对象和 response 检索/删除端点暂未实现，未知字段按 400 显式拒绝而不是静默忽略。响应 id 是携带线程/运行引用的兼容令牌，不是独立可检索资源。
+- Responses 非流式请求进入 Runner 队列并等待终态；流式请求与现有 `stream=true` REST 一致，在 HTTP 请求上下文直接执行。工具调用以 `function_call` 输出项表示；文本增量按语义事件输出。审批暂停和 outcome-unknown 映射为 `incomplete`，实际审批仍走 threads3 原生 REST/JSON-RPC，因为 Responses 没有等价语义。
+- `POST /v1/agui/{agent}` 实现 AG-UI 1.0 的 HTTP+SSE 绑定：请求体是 `RunAgentInput`，响应每帧 data 为一个协议事件。服务端线程日志是权威历史；适配器把客户端 transcript 与服务端投影的最长一致前缀对齐，只提交新增尾部，冲突返回 409。`runId` 映射为 `agent.Input.Key`，传输重试不会重复执行同一逻辑输入；已经去重的重试只保证终态，不完整重建已丢失的瞬时 delta 流。client-provided tools、tool/activity/reasoning 输入消息、客户端 state 注入和 resume 输入暂不映射，收到后显式拒绝。
+- 两种协议都复用同一 `Auth`/`Quota`/线程命名空间检查；协议适配层不得绕过 `agent`/`durable` 的 memoization、审批和副作用对账语义。
 
 ## 8. 风险与待决问题
 

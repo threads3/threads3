@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- **OpenAI Responses and AG-UI adapters:** `x/serve` now exposes `POST /v1/responses` and `POST /v1/agui/{agent}` compatibility endpoints over the same authenticated, quota-controlled durable server kernel.
 ### Added
 - **Invocation-scoped model usage:** `agent.Result.Usage` aggregates provider-reported usage for model calls actually executed by that invocation; memoized durable replay does not charge the same response again. Auxiliary model callers such as deep summarization report through `agent.ReportUsage`.
 - **Service access, quota, triggers and JSON-RPC (`x/serve`):** pluggable `Authenticator`/`BearerAuth` principals with tenant/user thread namespaces and read/write/approve/admin scopes; pre-enqueue `QuotaPolicy` plus process-local `MemoryQuota`; cron, interval and webhook triggers; newline-delimited JSON-RPC 2.0 over stdio and WebSocket (`GET /v1/rpc`) with REST-mirroring thread/run methods and `run.event` notifications.

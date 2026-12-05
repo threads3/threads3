@@ -187,8 +187,13 @@ Core endpoints:
 | `POST` | `/v1/threads/{id}/steer` | Insert steering messages. |
 | `POST` | `/v1/threads/{id}/fork` | Fork at a durable execution boundary (or at the leaf when `at` is omitted). |
 | `GET` | `/v1/threads/{id}/entries?from=&limit=` | Audit/debug entries. |
+| `POST` | `/v1/responses` | OpenAI Responses-compatible subset (`model` is the registered agent name); non-stream runs use the queue, `stream:true` emits Responses SSE. |
+| `POST` | `/v1/agui/{agent}` | AG-UI 1.0 HTTP+SSE binding for `RunAgentInput`; the server thread log is authoritative and `runId` is the input idempotency key. |
 
 Hierarchical thread ids must be escaped as one path segment, for example `tenant%2Fuser%2Fthread`. SSE `id` values exist only for persistent message events; reconnect with `Last-Event-ID` to replay those messages. Token deltas and result events are transient and intentionally have no cursor id.
+
+
+The protocol adapters intentionally expose a compatibility subset. Responses accepts text input, `previous_response_id` thread chaining and streaming semantic events; unsupported OpenAI features are rejected explicitly. AG-UI reconciles the client transcript with the authoritative server thread before submitting the new tail. Neither adapter bypasses approval, quota, tenant namespace checks or durable execution semantics; human approval and outcome reconciliation remain on the native threads3 endpoints.
 
 The default memory queue and run-state registry are volatile and bounded (`Config.MaxRuns`); use them for development and single-process prototypes. For multi-process worker crash recovery, inject `serve.NewSQLQueue(db, dialect, scope)` over the same SQL database family as the log store. SQL queue delivery is at-least-once; durable replay preserves exactly-once side effects.
 

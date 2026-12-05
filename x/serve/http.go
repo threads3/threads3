@@ -77,6 +77,16 @@ func (s *Server) Handler() http.Handler {
 			s.handleEntries(w, r)
 		}
 	})
+	m.HandleFunc("POST /v1/responses", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeWrite) {
+			s.handleResponses(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/agui/{agent}", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeWrite) {
+			s.handleAGUI(w, r)
+		}
+	})
 	m.HandleFunc("POST /v1/triggers/{trigger}", s.handleTrigger)
 	m.HandleFunc("GET /v1/rpc", s.handleRPC)
 	return m
