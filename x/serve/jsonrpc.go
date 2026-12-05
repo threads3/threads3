@@ -239,7 +239,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		var p struct {
 			Agent, Thread, Prompt string
 			Messages              []schema.Message
-			From                  int64
+			From                  *int64
 		}
 		if err := params(raw, &p); err != nil {
 			return nil, err
@@ -256,8 +256,8 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			in = agent.Prompt(p.Prompt)
 		}
 		seq := a.Stream(ctx, p.Thread, in)
-		if p.From >= 0 {
-			seq = a.StreamFrom(ctx, p.Thread, in, p.From)
+		if p.From != nil {
+			seq = a.StreamFrom(ctx, p.Thread, in, *p.From)
 		}
 		for ev, err := range seq {
 			if err != nil {
@@ -273,7 +273,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			Agent, Thread string
 			Answers       map[string]any
 			Stream        bool
-			From          int64
+			From          *int64
 		}
 		if err := params(raw, &p); err != nil {
 			return nil, err
@@ -289,8 +289,8 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			return a.Resume(ctx, p.Thread, p.Answers)
 		}
 		seq := a.ResumeStream(ctx, p.Thread, p.Answers)
-		if p.From >= 0 {
-			seq = a.ResumeStreamFrom(ctx, p.Thread, p.Answers, p.From)
+		if p.From != nil {
+			seq = a.ResumeStreamFrom(ctx, p.Thread, p.Answers, *p.From)
 		}
 		for ev, err := range seq {
 			if err != nil {
