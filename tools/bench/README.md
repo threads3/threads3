@@ -1,15 +1,8 @@
-# LangGraph comparison benchmarks
+# Historical LangGraph comparison benchmarks
 
-The Python halves of the kernel / agentkit benchmarks, same graphs on
-LangGraph's in-memory saver. The Go benchmarks take a `saver=` dimension:
-`saver=memory` (the kernel alone, comparable to LangGraph's in-memory
-saver) and `saver=sqlite` (durable threads — every task outcome fsync'd
-as it ends), so the price of durability is measured too.
+These notes archive the v0.4.x kernel/agentkit comparison measurements. The Go kernel and agentkit packages were removed in v0.5.0, so the old Go benchmark commands no longer exist; durable-core benchmarks need to be rewritten against `durable`, `agent` and `flow` before publishing new comparisons.
 
-| Go | Python |
-|---|---|
-| `go test -run '^$' -bench Fanout ./kernel/` | `fanout.py` |
-| `go test -run '^$' -bench LongThread ./agentkit/` | `longthread.py` |
+The Python reference scripts (`fanout.py`, `longthread.py`) remain in this directory for methodology comparison:
 
 ```sh
 python3 -m venv /tmp/lgvenv && /tmp/lgvenv/bin/pip install langgraph==1.0.2 langgraph-prebuilt==1.0.2
@@ -19,34 +12,22 @@ python3 -m venv /tmp/lgvenv && /tmp/lgvenv/bin/pip install langgraph==1.0.2 lang
 
 Numbers depend on the machine; compare both sides on the same one.
 
-Apple M3, 2026-11-22 (LangGraph 1.0.2 on Python 3.14 vs this tree; Go: `-benchtime 2-3s -count 3`, median of three):
+Apple M3, 2026-11-22 (LangGraph 1.0.2 on Python 3.14 vs v0.4.x threads3; Go: `-benchtime 2-3s -count 3`, median of three):
 
-| | LangGraph | threads3 |
+| | LangGraph | threads3 v0.4.x |
 |---|---|---|
 | fan-out, µs per task (10 / 50 / 200 tasks) | 191 / 119 / 148 | 6 / 6 / 12 |
 | long thread, µs per turn (50 / 200 / 800 turns) | 886 / 1577 / 4546 | 46 / 70 / 96 |
 
-Durable threads (saver=sqlite, WAL, every outcome fsync'd): fan-out ~0.10–0.12 ms
-per task; long thread ~0.39–0.47 ms per turn — durability adds
-~0.1–0.4 ms per recorded step. Allocation per long thread is linear in its
-turns (segmented checkpoints: 800 turns ≈ 24 MB).
+Durable v0.4.x threads (SQLite WAL, every outcome fsync'd): fan-out ~0.10–0.12 ms per task; long thread ~0.39–0.47 ms per turn — durability added ~0.1–0.4 ms per recorded step.
 
-## Checkpoint vs session-log persistence
+## Historical checkpoint vs session-log persistence
 
-`BenchmarkLongThreadPersisted` (`integrations/store/sqlite`) compares the two
-persistence architectures on the same SQLite store — `storesaver` checkpoints
-vs `WithSessionStore` — so the only variable is the persistence
-model. Apple M3, 2026-12, `-benchtime 1s -count 2`:
+`BenchmarkLongThreadPersisted` in v0.4.x compared checkpoint and session-log persistence on the same SQLite store. Apple M3, 2026-12, `-benchtime 1s -count 2`:
 
 | µs per turn | 50 turns | 200 turns |
 |---|---|---|
 | kernel checkpoints (storesaver) | ~440–455 | ~364 |
 | thread log (WithSessionStore) | ~541–561 | ~450–454 |
 
-The thread log costs roughly 1.2x the checkpoint path per turn — the price of
-append-only entries carrying branches, audit and per-entry encryption, written
-through ownership-checked lease transactions. In exchange the log is the
-conversational record itself: retries and steers live on branches instead of
-overwrites, and recovery is a replay rather than a snapshot load. Both paths
-get *cheaper* per turn as threads grow (amortized batching / segmented
-checkpoints); neither degrades with history length.
+The v0.4.x thread log cost roughly 1.2x the checkpoint path per turn — the price of append-only entries carrying branches, audit and per-entry encryption, written through ownership-checked lease transactions. These numbers are historical context only and are not measurements of the v0.5.0 durable core.

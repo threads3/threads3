@@ -112,7 +112,7 @@ exp, _ := evals.Run(ctx, evals.Config{
     Target:     evals.AgentTarget(a),
     Evaluators: []evals.Evaluator{
         evals.ExactMatch(), evals.JSONSchema(schema),
-        evals.Trajectory(trajectory.Subset),        // 复用 agentkit/trajectory
+        evals.Trajectory(trajectory.Subset),        // 基于 agent 事件流重新实现 trajectory
         evals.ToolAccuracy(),
         evals.LLMJudge(judgeModel, "答案是否准确、是否引用了知识库"),
         evals.Cost(maxUSD), evals.Latency(p95),

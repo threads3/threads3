@@ -15,7 +15,7 @@ go run ./cookbook/01-deep-agent -live    # real provider
 | [`04-custom-model`](04-custom-model) | `model` | Your own provider with `model.FromFunc` (a per-request router), checked by `model/modeltest` |
 | [`05-custom-backend`](05-custom-backend) | `backend` + `deep` | Your own file backend (a versioned store) for the file tools, checked by `backend/backendtest` |
 | [`07-mcp-server`](07-mcp-server) | `mcp/mcpserver` | Exposing Go tools and agents (`AgentTool`) as a stdlib MCP server over Streamable HTTP |
-| [`10-production-agent`](10-production-agent) | `deep` + `agent` | End-to-end production template: multitask, fallback, cost budget, `a.Chain()`, HITL approval, and `KindOutcomeUnknown` crash reconciliation |
+| [`10-production-agent`](10-production-agent) | `deep` + `agent` | End-to-end production template: multitask, fallback, cost budget, `a.Chain()`, HITL approval, and outcome-unknown crash reconciliation |
 | [`11-session-log`](11-session-log) | `deep` + `log` | The thread log difference: restart-proof continuity, branching a live conversation (`log.Fork`), and auditing exactly what the model saw |
 | [`12-extensions`](12-extensions) | `ext` + `deep` | An agent assembled from a YAML profile of extensions: layered patches by row id, a tool-seam guard, an audit trail with a host command, live reversible unload |
 
