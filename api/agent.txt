@@ -88,6 +88,7 @@ field Event.Tool *ToolEvent
 field Event.ToolCallID string
 field Event.ToolName string
 field Input.Entries []log.Entry
+field Input.Key string
 field Input.Messages []schema.Message
 field MiddlewareOptions.Prompt func(PromptContext) string
 field MiddlewareOptions.Tools func() []tool.Tool

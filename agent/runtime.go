@@ -136,11 +136,14 @@ func New(cfg Config) (*Agent, error) {
 // committed with the input step (for example pinned UI state); they must use
 // registered entry types and be derivable from this input.
 type Input struct {
+	// Key, when set, uniquely identifies one logical input and deduplicates its retries.
+	Key      string
 	Messages []schema.Message
 	Entries  []log.Entry
 }
 
 type inputPayload struct {
+	Key      string           `json:"key,omitempty"`
 	Messages []schema.Message `json:"messages"`
 	Entries  []log.Entry      `json:"entries,omitempty"`
 }
@@ -211,6 +214,16 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 			return nil, err
 		}
 	}
+	if exists && len(in.Messages) > 0 && in.Key != "" {
+		committed, err := a.inputCommitted(ctx, thread, in.Key)
+		if err != nil {
+			return nil, err
+		}
+		if committed {
+			in.Messages = nil
+			in.Entries = nil
+		}
+	}
 	if exists && len(in.Messages) > 0 {
 		for {
 			key, waiting, fresh, err := a.inputWait(ctx, thread)
@@ -218,7 +231,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 				return nil, err
 			}
 			if waiting {
-				if err := durable.Resume(ctx, a.store, thread, map[string]any{key: inputPayload{Messages: in.Messages, Entries: in.Entries}}); err != nil {
+				if err := durable.Resume(ctx, a.store, thread, map[string]any{key: inputPayload{Key: in.Key, Messages: in.Messages, Entries: in.Entries}}); err != nil {
 					return nil, err
 				}
 				in.Messages = nil
@@ -391,10 +404,10 @@ func turnLimitKey(input, n int) string { return fmt.Sprintf("agent/turn-limit/%d
 var errMaxTurns = errors.New("agent: max turns exceeded")
 
 func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
-	payload := inputPayload{Messages: append([]schema.Message(nil), in.Messages...), Entries: append([]log.Entry(nil), in.Entries...)}
+	payload := inputPayload{Key: in.Key, Messages: append([]schema.Message(nil), in.Messages...), Entries: append([]log.Entry(nil), in.Entries...)}
 	toolSeq := 0
 	for inputNo := 0; ; inputNo++ {
-		if err := a.appendInput(c, payload.Messages, inputNo == 0, payload.Entries); err != nil {
+		if err := a.appendInput(c, payload.Messages, inputNo == 0, payload.Key, payload.Entries); err != nil {
 			return err
 		}
 		maxTurns, err := durable.Step(c, "max-turns", func(context.Context) (int, error) {
@@ -436,7 +449,7 @@ func messageEntry(m schema.Message) (log.Entry, error) {
 	return log.Message.New(m)
 }
 
-func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, extra []log.Entry) error {
+func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, key string, extra []log.Entry) error {
 	in := Input{Messages: append([]schema.Message(nil), msgs...), Entries: append([]log.Entry(nil), extra...)}
 	_, err := durable.StepEntries(c, "input", func(ctx context.Context) (int, []log.Entry, error) {
 		var err error
@@ -483,6 +496,9 @@ func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, 
 		for _, e := range extra {
 			e.Data = append(json.RawMessage(nil), e.Data...)
 			entries = append(entries, e)
+		}
+		if key != "" {
+			entries = append(entries, inputReceipt.MustNew(inputReceiptData{Key: key}))
 		}
 		return len(msgs), entries, nil
 	})
@@ -1084,6 +1100,50 @@ func (a *Agent) inputWait(ctx context.Context, thread string) (key string, waiti
 	return scanInputWait(ctx, h)
 }
 
+func (a *Agent) inputCommitted(ctx context.Context, thread, key string) (bool, error) {
+	h, err := a.store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return false, err
+	}
+	defer h.Close()
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return false, err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return false, err
+	}
+	for _, e := range path {
+		switch {
+		case inputReceipt.Is(e):
+			d, err := inputReceipt.Decode(e)
+			if err != nil {
+				return false, err
+			}
+			if d.Key == key {
+				return true, nil
+			}
+		case log.Resume.Is(e):
+			d, err := log.Resume.Decode(e)
+			if err != nil {
+				return false, err
+			}
+			if !strings.HasPrefix(d.Key, inputPrefix) {
+				continue
+			}
+			var p inputPayload
+			if err := json.Unmarshal(d.Value, &p); err != nil {
+				return false, err
+			}
+			if p.Key == key {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // Name returns the configured agent name.
 func (a *Agent) Name() string { return a.cfg.Name }
 
@@ -1099,3 +1159,14 @@ func (r *Result) Text() string {
 func (r *Result) Interrupted() bool {
 	return r != nil && len(r.Pending) > 0 && r.Status == StatusPaused
 }
+
+type inputReceiptData struct {
+	Key string `json:"key"`
+}
+
+var inputReceipt = log.Register("agent/input", func(d inputReceiptData) error {
+	if d.Key == "" {
+		return errors.New("no key")
+	}
+	return nil
+})
