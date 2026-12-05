@@ -468,8 +468,11 @@ func (s *Server) a2aCancelTask(w http.ResponseWriter, r *http.Request, req a2aRP
 	defer cancel()
 	if done, err := s.WaitRun(waitCtx, p.ID); err == nil {
 		run = done
+	} else if current, rerr := s.Run(r.Context(), thread, p.ID); rerr == nil {
+		run = current
 	} else {
-		run, _ = s.Run(r.Context(), thread, p.ID)
+		writeJSON(w, 200, a2aError(req.ID, -32603, rerr.Error()))
+		return
 	}
 	writeJSON(w, 200, a2aResult(req.ID, s.a2aTask(run)))
 }
