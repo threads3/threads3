@@ -607,10 +607,11 @@ func (*skillsMW) Name() string { return NameSkills }
 // catalog merges the local skills with the backend ones under the other
 // dirs (read on every call: the agent may write skills).
 func (s *skillsMW) catalog(ctx context.Context) *skills.Catalog {
-	cats := []*skills.Catalog{s.host}
+	var cats []*skills.Catalog
 	if s.cfg.Catalog != nil {
 		cats = append(cats, s.cfg.Catalog(ctx))
 	}
+	cats = append(cats, s.host)
 	if s.b == nil {
 		return skills.Merge(cats...)
 	}

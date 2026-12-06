@@ -333,6 +333,41 @@ func TestCustomSkillDirectoriesLoad(t *testing.T) {
 	}
 }
 
+func TestDiscoveredSkillsPrecedeDeepOptionSkills(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	writeSkill := func(dir, description string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: x\ndescription: " + description + "\n---\nbody"
+		if err := os.WriteFile(filepath.Join(dir, "x", "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill(filepath.Join(root, ".threads3", "skills"), "project-version")
+	extra := filepath.Join(t.TempDir(), "extra-skills")
+	writeSkill(extra, "extra-version")
+
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("done")}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, DeepOptions: []deep.Option{deep.WithSkills(extra)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Invoke(ctx, "", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Requests()) != 1 {
+		t.Fatalf("requests %d", len(m.Requests()))
+	}
+	system := m.Requests()[0].System
+	if !strings.Contains(system, "project-version") || strings.Contains(system, "extra-version") {
+		t.Fatalf("skill priority wrong: %s", system)
+	}
+}
+
 func TestAutoModeWritesInWorkspaceAndPersistsSession(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{
