@@ -3,6 +3,7 @@ field Config.Endpoint string
 field Config.Headers map[string]string
 field Config.MutateSpan SpanMutator
 field Config.Service string
+field Config.TracesEndpoint bool
 func FromEnv(string) *Exporter
 func FromEnvFunc(func(string) string, string) *Exporter
 func New(Config) *Exporter

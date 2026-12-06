@@ -64,4 +64,4 @@ h := oteltrace.NewHandler(oteltrace.Config{Endpoint: endpoint}, tracing.HandlerC
 agent.WithCallbacks(h)
 ```
 
-`x/tracing/otel.FromEnv` 继续读取标准 `OTEL_EXPORTER_OTLP_*` 环境变量。`integrations/otel/otelsdk` 仍适用于需要把 span 接到应用自身 OTel SDK `TracerProvider` 的场景。
+`x/tracing/otel.FromEnv` 继续读取标准 `OTEL_EXPORTER_OTLP_*` 环境变量；`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` 按规范视为完整 traces URL，`OTEL_EXPORTER_OTLP_ENDPOINT` 视为 collector 根地址并自动追加 `/v1/traces`。手工构造 `Config.Endpoint` 时默认使用根地址，完整 traces URL 需设置 `Config.TracesEndpoint`。`integrations/otel/otelsdk` 仍适用于需要把 span 接到应用自身 OTel SDK `TracerProvider` 的场景。
