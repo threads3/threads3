@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- **ACP adapter and service profiles:** `x/serve` adds `ServeACP` for ACP v1 over stdio JSON-RPC (sessions, replayed history, streaming chunks/tool updates, cancellation and approval permission requests) plus composable preset service profiles (`server`, `headless`, `sdk`, `acp`, `minimal`) through `PresetProfile`/`ApplyProfile`.
+
 - **A2A 1.0 adapter prototype:** `x/serve` exposes an agent card and JSON-RPC endpoint at `/v1/a2a/{agent}/...`, mapping A2A contexts to server threads, tasks to runner invocations, text output to artifacts, and `messageId` to durable input idempotency keys; unsupported protocol features fail explicitly.
 - **OpenAI Responses and AG-UI adapters:** `x/serve` now exposes `POST /v1/responses` and `POST /v1/agui/{agent}` compatibility endpoints over the same authenticated, quota-controlled durable server kernel.
 ### Added

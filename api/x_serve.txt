@@ -2,6 +2,13 @@ const ScopeAdmin
 const ScopeApprove
 const ScopeRead
 const ScopeWrite
+const SurfaceA2A Surface
+const SurfaceACP Surface
+const SurfaceAGUI Surface
+const SurfaceJSONRPC Surface
+const SurfaceREST Surface
+const SurfaceResponses Surface
+const SurfaceTriggers Surface
 embed CancelingQueue Queue
 embed RunRecordingQueue Queue
 field AgentInfo.Capabilities []string
@@ -14,6 +21,7 @@ field Config.MaxRuns int
 field Config.Queue Queue
 field Config.Quota QuotaPolicy
 field Config.Store log.Store
+field Config.Surfaces []Surface
 field Config.Triggers []Trigger
 field Config.Webhooks []WebhookTrigger
 field Config.Workers int
@@ -54,11 +62,13 @@ field WebhookTrigger.ID string
 field WebhookTrigger.Template string
 field WebhookTrigger.Tenant string
 field WebhookTrigger.Thread string
+func ApplyProfile(*Config, ...ext.Layer) error
 func BearerAuth(map[string]Principal) Authenticator
 func New(Config) (*Server, error)
 func NewMemoryQueue(int) *MemoryQueue
 func NewRegistry() *Registry
 func NewSQLQueue(*sql.DB, log.SQLDialect, string, ...SQLQueueOption) (*SQLQueue, error)
+func PresetProfile(string) (ext.Layer, error)
 func SQLQueueDDL(log.SQLDialect) []string
 func WithSQLQueueLeaseTTL(time.Duration) SQLQueueOption
 func WithSQLQueuePollInterval(time.Duration) SQLQueueOption
@@ -82,6 +92,7 @@ method (*Server) EnqueueRun(context.Context, string, string, agent.Input) (strin
 method (*Server) EnqueueRunFor(context.Context, string, string, string, agent.Input) (string, error)
 method (*Server) Handler() http.Handler
 method (*Server) Run(context.Context, string, string) (*Run, error)
+method (*Server) ServeACP(context.Context, string, io.Reader, io.Writer) error
 method (*Server) ServeStdio(context.Context, io.Reader, io.Writer) error
 method (*Server) WaitRun(context.Context, string) (*Run, error)
 method (AuthFunc) Authenticate(context.Context, *http.Request) (Principal, error)
@@ -133,6 +144,7 @@ type RunRecordingQueue interface
 type SQLQueue struct
 type SQLQueueOption func(*SQLQueue)
 type Server struct
+type Surface string
 type Task struct
 type Trigger interface
 type TriggerFunc func(context.Context, *Server) error

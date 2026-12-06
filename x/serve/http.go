@@ -77,25 +77,44 @@ func (s *Server) Handler() http.Handler {
 			s.handleEntries(w, r)
 		}
 	})
-	m.HandleFunc("POST /v1/responses", func(w http.ResponseWriter, r *http.Request) {
-		if s.authorize(w, r, ScopeWrite) {
-			s.handleResponses(w, r)
+	if s.surfaceEnabled(SurfaceResponses) {
+		m.HandleFunc("POST /v1/responses", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeWrite) {
+				s.handleResponses(w, r)
+			}
+		})
+	}
+	if s.surfaceEnabled(SurfaceAGUI) {
+		m.HandleFunc("POST /v1/agui/{agent}", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeWrite) {
+				s.handleAGUI(w, r)
+			}
+		})
+	}
+	if s.surfaceEnabled(SurfaceA2A) {
+		m.HandleFunc("GET /v1/a2a/{agent}/agent-card", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleA2ACard(w, r)
+			}
+		})
+		m.HandleFunc("POST /v1/a2a/{agent}/rpc", s.handleA2ARPC)
+	}
+	if s.surfaceEnabled(SurfaceTriggers) {
+		m.HandleFunc("POST /v1/triggers/{trigger}", s.handleTrigger)
+	}
+	if s.surfaceEnabled(SurfaceJSONRPC) {
+		m.HandleFunc("GET /v1/rpc", s.handleRPC)
+	}
+	if s.surfaceEnabled(SurfaceREST) {
+		return m
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/agents" || strings.HasPrefix(r.URL.Path, "/v1/threads/") {
+			http.NotFound(w, r)
+			return
 		}
+		m.ServeHTTP(w, r)
 	})
-	m.HandleFunc("POST /v1/agui/{agent}", func(w http.ResponseWriter, r *http.Request) {
-		if s.authorize(w, r, ScopeWrite) {
-			s.handleAGUI(w, r)
-		}
-	})
-	m.HandleFunc("GET /v1/a2a/{agent}/agent-card", func(w http.ResponseWriter, r *http.Request) {
-		if s.authorize(w, r, ScopeRead) {
-			s.handleA2ACard(w, r)
-		}
-	})
-	m.HandleFunc("POST /v1/a2a/{agent}/rpc", s.handleA2ARPC)
-	m.HandleFunc("POST /v1/triggers/{trigger}", s.handleTrigger)
-	m.HandleFunc("GET /v1/rpc", s.handleRPC)
-	return m
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

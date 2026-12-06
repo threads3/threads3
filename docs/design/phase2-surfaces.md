@@ -244,6 +244,15 @@ P2M3b（第 3 周中段，A2A）实施时固定以下边界：
 - `SendStreamingMessage` 用 SSE 返回初始 Task、状态迁移和最终 artifact 事件；当前从 Runner 操作状态轮询，不做 token/artifact 增量切片。`GetTask` 可通过 SQLQueue 的共享运行状态跨进程查找；`ListTasks` 当前基于本进程 Runner 顺序，仅适合原型部署，不支持真实分页游标。任务历史不能从共享运行状态准确重建前保持省略，`historyLength` 被接受但不会编造跨任务历史。
 - `SubscribeToTask`、push notification 配置和 extended agent card 显式返回 UnsupportedOperation。认证按方法区分读/写 scope，线程命名空间过滤与 REST 相同；适配器不得把其他 tenant/user 的 task 暴露在 List/Get 中。
 
+
+P2M3c（第 3 周后段，ACP / 预置 profile）实施时固定以下边界：
+
+- `Server.ServeACP` 以 ACP v1 的 newline-delimited stdio JSON-RPC 服务单个已注册 agent；stdio 是可信本地宿主通道，不经 HTTP `Auth`/`Quota`。ACP session 映射为服务端 thread，`session/new` 创建 thread，`session/load` 恢复并先把持久文本历史重放为 `session/update`。
+- prompt 的 `text` 原样进入会话；`resource_link` 基线映射为文本资源引用（不主动读取客户端文件或 URI），`resource`/image/audio 因未声明能力而显式拒绝。client-supplied MCP servers 不能安全地动态装进已经构建的服务端 agent，非空配置显式拒绝。
+- 文本/thinking delta 映射为 message/thought chunks；tool start/result 映射为 `tool_call` 和 `tool_call_update`。`agent.RequireApproval` 暂停映射为 agent-to-client `session/request_permission`；只有 allow 选项按布尔 true 恢复，拒绝/取消按 false 恢复，恢复仍走 `agent.Resume`，不绕过 durable 审批日志。
+- `session/cancel` 取消当前 prompt 调用并以 `cancelled` 结束该轮；文件系统、terminal、subagent、plan、模式、认证和 client-supplied MCP 生命周期不属于本原型。
+- 预置 profile 先作为 `ext.Layer` 组合输入而非动态热加载：`PresetProfile` 返回 `server`、`headless`、`sdk`、`acp`、`minimal`，`ApplyProfile` 把行组合结果写入 `serve.Config.Surfaces`。HTTP 适配器仍在构建 Handler 时静态挂载/隐藏，ACP 由宿主显式调用 `ServeACP` 启动；真正运行期可逆 surface 注册需要后续 service-host 生命周期设计，不在本里程碑伪造。
+
 ## 8. 风险与待决问题
 
 | 风险 / 问题 | 应对 |

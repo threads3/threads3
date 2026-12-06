@@ -227,7 +227,9 @@ func (l memoryLease) Done(context.Context) error   { return nil }
 
 // Config configures a Server.
 type Config struct {
-	Agents   *Registry
+	Agents *Registry
+	// Surfaces restricts optional protocol surfaces. Empty keeps every surface enabled.
+	Surfaces []Surface
 	Store    log.Store
 	Queue    Queue
 	Auth     Authenticator
