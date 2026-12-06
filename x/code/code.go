@@ -216,10 +216,17 @@ func Prepare(cfg Config) (*Environment, error) {
 	// Existing paths are checked before creating anything. Creating first then
 	// lets EvalSymlinks apply the operating system's exact symlink semantics;
 	// a dangling config symlink is invalid rather than being resolved in Go.
-	if resolved, err := filepath.EvalSymlinks(conf); err == nil && insideWorkspace(filepath.Join(resolved, "sessions", key)) {
-		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", resolved)
-	}
 	sessionDir := filepath.Join(conf, "sessions", key)
+	if resolved, err := filepath.EvalSymlinks(conf); err == nil {
+		if insideWorkspace(filepath.Join(resolved, "sessions", key)) {
+			return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", resolved)
+		}
+	} else if insideWorkspace(sessionDir) {
+		// The path cannot be canonicalized yet (usually because it does not
+		// exist). Reject lexically in-workspace layouts before creating them;
+		// an existing symlink pointing outside was accepted above.
+		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
+	}
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create session directory: %w", err)
 	}

@@ -314,6 +314,17 @@ func TestResumeRejectsDifferentWorkspace(t *testing.T) {
 	}
 }
 
+func TestRejectedWorkspaceConfigLeavesNoDirectories(t *testing.T) {
+	workdir, _ := setupProject(t)
+	conf := filepath.Join(workdir, "cfg")
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf}); err == nil {
+		t.Fatal("workspace config accepted")
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("rejected config left %q: %v", conf, err)
+	}
+}
+
 func TestConfigSymlinkInsideWorkspaceMayPointOutside(t *testing.T) {
 	workdir, _ := setupProject(t)
 	outside := canonicalPath(t, t.TempDir())
