@@ -1,6 +1,6 @@
 # threads3 — framework agent notes
 
-Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent framework library (`log` → `durable` → `agent` → `deep`, typed `flow`, cross-cutting `ext`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`, `cmd/threads3`) lives in `../runtime` (`github.com/threads3/runtime`).
+Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent framework library (`log` → `durable` → `agent` → `deep`, typed `flow`, cross-cutting `ext`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`) lives in `../runtime` (`github.com/threads3/runtime`); `cmd/threads3` here is only the framework debugging CLI prototype.
 
 ## Documentation Map
 
@@ -37,6 +37,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `kv/` — long-term key-value store contract, memory implementation, TTL/indexing helpers; `kv/storekv` adapts SQL-backed framework stores; `kv/kvtest` is the contract suite.
 - `store/` — backend-agnostic persistence contract used by the SQL store integrations (`Store`, `Tx`, KV/lease surface `KVStore`/`KVTx`), shared SQL implementation pieces (`store/sqlstore`, internal `internal/sqlkv`), and `store/storetest` contract suite. Runtime domain tables remain here until the runtime repository split.
 - `x/serve/` — prototype service kernel and REST/SSE adapter (agent registry/catalog, bounded in-memory run queue, thread/run endpoints, approvals, reconcile, steering, forks, entries): see `x/serve/AGENTS.md`.
+- `cmd/threads3/` — loopback local debugging CLI prototype (`dev`, `logs`, `tree`, `fork`) over the opt-in `/v1/dev` API.
 - `integrations/` — model adapters, cloudauth, embeddings, browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes, stores (**separate sub-modules** `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`): see `integrations/AGENTS.md`.
 - `i18n/`, `version/` — localization primitives and semantic version contract.
 - `cookbook/` — runnable core-library examples.

@@ -1,0 +1,410 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/threads3/threads3/internal/configdir"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/x/serve"
+)
+
+const defaultDevAddr = "127.0.0.1:7733"
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		usage(stderr)
+		return 2
+	}
+	var err error
+	switch args[0] {
+	case "dev":
+		err = runDev(ctx, args[1:], stdout)
+	case "logs":
+		err = runLogs(ctx, args[1:], stdout)
+	case "tree":
+		err = runTree(ctx, args[1:], stdout)
+	case "fork":
+		err = runFork(ctx, args[1:], stdout)
+	case "help", "-h", "--help":
+		usage(stdout)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "unknown command %q\n", args[0])
+		usage(stderr)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "threads3:", err)
+		return 1
+	}
+	return 0
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintln(w, `Usage:
+  threads3 dev [--store DIR] [--addr 127.0.0.1:7733] [--allow-write]
+  threads3 logs [--server URL] [--token TOKEN] [--limit N] THREAD
+  threads3 tree [--server URL] [--token TOKEN] THREAD
+  threads3 fork [--server URL] [--token TOKEN] THREAD ENTRY [NEW-ID]
+
+The dev server exposes the read-only /v1/dev API by default and only binds loopback.`)
+}
+
+func runDev(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	storeDir := fs.String("store", "", "JSONL thread store directory")
+	addr := fs.String("addr", defaultDevAddr, "loopback listen address")
+	allowWrite := fs.Bool("allow-write", false, "allow fork/resume writes through /v1/dev")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("dev accepts no positional arguments")
+	}
+	if *storeDir == "" {
+		base := configdir.Dir()
+		if base == "" {
+			return errors.New("cannot resolve config directory; pass --store")
+		}
+		*storeDir = filepath.Join(base, "devlogs")
+	}
+	host, port, err := net.SplitHostPort(*addr)
+	if err != nil {
+		return fmt.Errorf("invalid addr: %w", err)
+	}
+	if !loopbackHost(host) {
+		return errors.New("dev only binds loopback addresses")
+	}
+	if port == "" {
+		return errors.New("addr needs a port")
+	}
+	if err := os.MkdirAll(*storeDir, 0o700); err != nil {
+		return err
+	}
+	s, err := serve.New(serve.Config{
+		Agents:   serve.NewRegistry(),
+		Store:    log.NewJSONL(*storeDir),
+		Workers:  1,
+		Surfaces: []serve.Surface{serve.SurfaceDev},
+		DevWrite: *allowWrite,
+	})
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		return err
+	}
+	hs := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = hs.Shutdown(shutdown)
+	}()
+	fmt.Fprintf(stdout, "threads3 dev listening at http://%s (store %s)\n", ln.Addr().String(), *storeDir)
+	err = hs.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func loopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func serverFlag(fs *flag.FlagSet) *string {
+	return fs.String("server", "", "dev server URL (default THREADS3_DEV_SERVER or http://"+defaultDevAddr+")")
+}
+
+func tokenFlag(fs *flag.FlagSet) *string {
+	return fs.String("token", "", "bearer token (default THREADS3_DEV_TOKEN)")
+}
+
+func serverURL(flagValue string) string {
+	if flagValue != "" {
+		return strings.TrimRight(flagValue, "/")
+	}
+	if v := os.Getenv("THREADS3_DEV_SERVER"); v != "" {
+		return strings.TrimRight(v, "/")
+	}
+	return "http://" + defaultDevAddr
+}
+
+type cliClient struct {
+	base  string
+	token string
+	hc    *http.Client
+}
+
+func (c cliClient) do(ctx context.Context, method, path string, body any, out any) error {
+	var rdr io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rdr = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rdr)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&e)
+		if e.Error == "" {
+			e.Error = resp.Status
+		}
+		return errors.New(e.Error)
+	}
+	if out == nil {
+		io.Copy(io.Discard, resp.Body)
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+func newClient(serverFlagValue, tokenFlagValue string) (cliClient, error) {
+	base := serverURL(serverFlagValue)
+	token := tokenFlagValue
+	if token == "" {
+		token = os.Getenv("THREADS3_DEV_TOKEN")
+	}
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return cliClient{}, errors.New("server must be a plain http(s) URL")
+	}
+	if token != "" && u.Scheme == "http" && !loopbackHost(u.Hostname()) {
+		return cliClient{}, errors.New("refusing to send a bearer token over non-loopback plain HTTP")
+	}
+	return cliClient{base: base, token: token, hc: &http.Client{Timeout: 15 * time.Second}}, nil
+}
+
+type cliEntry struct {
+	ID     string          `json:"id"`
+	Parent string          `json:"parent,omitempty"`
+	Seq    int64           `json:"seq"`
+	Time   time.Time       `json:"time"`
+	Type   string          `json:"type"`
+	Data   json.RawMessage `json:"data"`
+	Active bool            `json:"active"`
+}
+
+type cliTree struct {
+	Leaf      string     `json:"leaf"`
+	Total     int        `json:"total"`
+	Entries   []cliEntry `json:"entries"`
+	Truncated bool       `json:"truncated"`
+}
+
+func getTree(ctx context.Context, c cliClient, thread string) (cliTree, error) {
+	var out cliTree
+	err := c.do(ctx, "GET", "/v1/dev/threads/"+url.PathEscape(thread)+"/tree", nil, &out)
+	return out, err
+}
+
+func runLogs(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	server := serverFlag(fs)
+	token := tokenFlag(fs)
+	limit := fs.Int("limit", 0, "maximum entries (0 = all returned by the server)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("logs needs exactly one thread id")
+	}
+	if *limit < 0 {
+		return errors.New("limit must not be negative")
+	}
+	client, err := newClient(*server, *token)
+	if err != nil {
+		return err
+	}
+	tree, err := getTree(ctx, client, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	entries := tree.Entries
+	if *limit > 0 && len(entries) > *limit {
+		entries = entries[len(entries)-*limit:]
+	}
+	enc := json.NewEncoder(stdout)
+	for _, e := range entries {
+		if err := enc.Encode(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func entrySummary(e cliEntry) string {
+	switch e.Type {
+	case log.Message.Name():
+		var m schema.Message
+		if json.Unmarshal(e.Data, &m) == nil {
+			text := schema.Text(m.Content)
+			if r := []rune(text); len(r) > 72 {
+				text = string(r[:69]) + "..."
+			}
+			return string(m.Role) + " " + strconvQuote(text)
+		}
+	case log.Step.Name():
+		var d log.StepData
+		if json.Unmarshal(e.Data, &d) == nil {
+			return "step " + d.Key
+		}
+	case log.Await.Name():
+		var d log.AwaitData
+		if json.Unmarshal(e.Data, &d) == nil {
+			return "await " + d.Key
+		}
+	case log.Effect.Name():
+		var d log.EffectData
+		if json.Unmarshal(e.Data, &d) == nil {
+			return string(d.Phase) + " " + d.Key
+		}
+	}
+	return e.Type
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func runTree(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("tree", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	server := serverFlag(fs)
+	token := tokenFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("tree needs exactly one thread id")
+	}
+	client, err := newClient(*server, *token)
+	if err != nil {
+		return err
+	}
+	tree, err := getTree(ctx, client, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	children := map[string][]cliEntry{}
+	var roots []cliEntry
+	present := map[string]bool{}
+	for _, e := range tree.Entries {
+		present[e.ID] = true
+	}
+	for _, e := range tree.Entries {
+		if e.Parent == "" || !present[e.Parent] {
+			roots = append(roots, e)
+		} else {
+			children[e.Parent] = append(children[e.Parent], e)
+		}
+	}
+	for parent := range children {
+		sort.Slice(children[parent], func(i, j int) bool { return children[parent][i].Seq < children[parent][j].Seq })
+	}
+	var walk func(e cliEntry, prefix string, last bool)
+	walk = func(e cliEntry, prefix string, last bool) {
+		mark := " "
+		if e.Active {
+			mark = "*"
+		}
+		branch := "└── "
+		next := prefix + "    "
+		if !last {
+			branch = "├── "
+			next = prefix + "│   "
+		}
+		fmt.Fprintf(stdout, "%s%s%s #%d %s %s\n", prefix, branch, mark, e.Seq, e.ID, entrySummary(e))
+		kids := children[e.ID]
+		for i, kid := range kids {
+			walk(kid, next, i == len(kids)-1)
+		}
+	}
+	for i, root := range roots {
+		walk(root, "", i == len(roots)-1)
+	}
+	if tree.Truncated {
+		fmt.Fprintln(stdout, "… truncated by server limit")
+	}
+	return nil
+}
+
+func runFork(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("fork", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	server := serverFlag(fs)
+	token := tokenFlag(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 || fs.NArg() > 3 {
+		return errors.New("fork needs THREAD ENTRY [NEW-ID]")
+	}
+	body := map[string]string{"at": fs.Arg(1)}
+	if fs.NArg() == 3 {
+		body["id"] = fs.Arg(2)
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	client, err := newClient(*server, *token)
+	if err != nil {
+		return err
+	}
+	if err := client.do(ctx, "POST", "/v1/dev/threads/"+url.PathEscape(fs.Arg(0))+"/fork", body, &out); err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, out.ID)
+	return nil
+}
