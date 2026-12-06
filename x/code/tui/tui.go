@@ -40,20 +40,19 @@ type streamMsg struct {
 }
 
 type uiModel struct {
-	cfg       Config
-	a         *code.Agent
-	thread    string
-	lines     []string
-	input     string
-	running   bool
-	cancel    context.CancelFunc
-	events    chan streamMsg
-	pending   map[string]deep.ApprovalRequest
-	queue     []code.QueuedMessage
-	width     int
-	height    int
-	quitting  bool
-	lastUsage string
+	cfg      Config
+	a        *code.Agent
+	thread   string
+	lines    []string
+	input    string
+	running  bool
+	cancel   context.CancelFunc
+	events   chan streamMsg
+	pending  map[string]deep.ApprovalRequest
+	queue    []code.QueuedMessage
+	width    int
+	height   int
+	quitting bool
 }
 
 var (
@@ -76,9 +75,7 @@ func New(cfg Config) tea.Model {
 func (m *uiModel) Init() tea.Cmd { return nil }
 
 func (m *uiModel) line(s string) {
-	for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
-		m.lines = append(m.lines, l)
-	}
+	m.lines = append(m.lines, strings.Split(strings.TrimRight(s, "\n"), "\n")...)
 	if len(m.lines) > 2000 {
 		m.lines = append([]string(nil), m.lines[len(m.lines)-2000:]...)
 	}
