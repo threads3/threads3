@@ -3,18 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
+	codepkg "github.com/threads3/threads3/x/code"
 	"github.com/threads3/threads3/x/serve"
 )
 
@@ -213,5 +218,127 @@ func TestClientDoesNotFollowRedirects(t *testing.T) {
 	_, err = getTree(context.Background(), client, "x")
 	if err == nil || !strings.Contains(err.Error(), "307") {
 		t.Fatalf("redirect followed or unexpected error: %v", err)
+	}
+}
+
+var cliModelMu sync.Mutex
+var cliModelSteps []fake.Step
+
+func init() {
+	provider.Register("testcli", func(func(string) string, string) (model.Model, error) {
+		cliModelMu.Lock()
+		defer cliModelMu.Unlock()
+		return fake.New(fake.Config{Steps: append([]fake.Step(nil), cliModelSteps...)}), nil
+	})
+}
+
+func setCLIModel(steps ...fake.Step) {
+	cliModelMu.Lock()
+	defer cliModelMu.Unlock()
+	cliModelSteps = append([]fake.Step(nil), steps...)
+}
+
+func setupHeadless(t *testing.T) string {
+	t.Helper()
+	workdir := t.TempDir()
+	conf := t.TempDir()
+	t.Setenv("THREADS3_CONFIG_DIR", conf)
+	if err := os.Mkdir(filepath.Join(workdir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return workdir
+}
+
+func TestCodeHeadlessJSON(t *testing.T) {
+	workdir := setupHeadless(t)
+	setCLIModel(fake.Reply("headless answer"))
+	out, errb, code := runCLI("code", "--workdir", workdir, "--model", "testcli:x", "-p", "hello", "--output", "json")
+	if code != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errb)
+	}
+	var res struct {
+		Thread string `json:"thread"`
+		Status string `json:"status"`
+		Text   string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(out), &res); err != nil {
+		t.Fatalf("json %q: %v", out, err)
+	}
+	if res.Thread == "" || res.Status != "ready" || res.Text != "headless answer" {
+		t.Fatalf("result %+v", res)
+	}
+}
+
+func TestCodeHeadlessExpandsFileRefs(t *testing.T) {
+	workdir := setupHeadless(t)
+	if err := os.WriteFile(filepath.Join(workdir, "note.txt"), []byte("file fact"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setCLIModel(fake.Reply("read it"))
+	out, errb, code := runCLI("code", "--workdir", workdir, "--model", "testcli:x", "-p", "read @note.txt")
+	if code != 0 || strings.TrimSpace(out) != "read it" {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errb)
+	}
+}
+
+func TestTrustCommandEnablesProjectProfile(t *testing.T) {
+	workdir := setupHeadless(t)
+	conf := os.Getenv("THREADS3_CONFIG_DIR")
+	if err := os.MkdirAll(filepath.Join(workdir, ".threads3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profile := "extensions:\n  - id: rules\n    use: code/prompt\n    config: {text: trusted prompt}\n"
+	if err := os.WriteFile(filepath.Join(workdir, ".threads3", "profile.yaml"), []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setCLIModel(fake.Reply("ok"))
+	_, errb, code := runCLI("code", "--workdir", workdir, "--model", "testcli:x", "-p", "hi")
+	if code == 0 || !strings.Contains(errb, "not trusted") {
+		t.Fatalf("untrusted code=%d err=%q", code, errb)
+	}
+	out, errb, code := runCLI("trust", "--workdir", workdir)
+	if code != 0 || !strings.Contains(out, "trusted ") {
+		t.Fatalf("trust code=%d out=%q err=%q", code, out, errb)
+	}
+	if _, err := os.Stat(filepath.Join(conf, "trusted-code-profile.json")); err != nil {
+		t.Fatal(err)
+	}
+	out, errb, code = runCLI("code", "--workdir", workdir, "--model", "testcli:x", "-p", "hi")
+	if code != 0 || strings.TrimSpace(out) != "ok" {
+		t.Fatalf("trusted code=%d out=%q err=%q", code, out, errb)
+	}
+}
+
+func TestHeadlessRejectsInteractiveResumeAndBadOutput(t *testing.T) {
+	workdir := setupHeadless(t)
+	setCLIModel(fake.Reply("ok"))
+	_, _, code := runCLI("code", "--workdir", workdir, "--model", "testcli:x", "-p", "hi", "--resume")
+	if code == 0 {
+		t.Fatal("--resume with -p accepted")
+	}
+	_, _, code = runCLI("code", "--workdir", workdir, "--model", "testcli:x", "-p", "hi", "--output", "yaml")
+	if code == 0 {
+		t.Fatal("bad output accepted")
+	}
+}
+
+func TestExtensionCommandsComeFromProfile(t *testing.T) {
+	workdir := setupHeadless(t)
+	conf := os.Getenv("THREADS3_CONFIG_DIR")
+	if err := os.WriteFile(filepath.Join(conf, "profile.yaml"), []byte("extensions:\n  - id: hello\n    use: code/command\n    config: {text: hello command}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := codepkg.Prepare(codepkg.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof, err := codepkg.LoadProfile(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prof.Close()
+	cmds := extensionCommands(prof)
+	if got := cmds["hello"]("ignored"); got != "hello command" {
+		t.Fatalf("command %q", got)
 	}
 }

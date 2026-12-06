@@ -17,6 +17,7 @@ field Command.Name string
 field Config.ApprovalMode ApprovalMode
 field Config.ConfigDir string
 field Config.DeepOptions []deep.Option
+field Config.Extensions *ext.Host
 field Config.ExtraTools []tool.Tool
 field Config.Middleware []agent.Middleware
 field Config.Name string
@@ -35,8 +36,15 @@ field Environment.SessionDir string
 field Environment.SkillDirs []string
 field Environment.Store log.Store
 field Environment.Workdir string
+field Profile.Host *ext.Host
+field Profile.ProjectLoaded bool
+field Profile.ProjectPath string
+field Profile.Rows []ext.Row
+field Profile.UserPath string
 field QueuedMessage.Mode QueueMode
 field QueuedMessage.Text string
+field UntrustedProfileError.Path string
+field UntrustedProfileError.ProjectRoot string
 field UsageSummary.Models map[string]schema.Usage
 field UsageSummary.Total schema.Usage
 field UsageSummary.UnknownCall int
@@ -45,7 +53,9 @@ func DiscoverContext(string, string, string) []string
 func ExpandFileRefs(string, string) (string, error)
 func ExpandMediaRefs(string, string) (string, []schema.Block, error)
 func GitTools() []tool.Tool
+func IsUntrustedProfile(error) bool
 func LatestCheckpoint(context.Context, string) (*Checkpoint, error)
+func LoadProfile(*Environment) (*Profile, error)
 func New(model.Model, Config) (*Agent, error)
 func NewWithEnvironment(model.Model, *Environment, Config) (*Agent, error)
 func ParseApprovalMode(string) (ApprovalMode, error)
@@ -54,6 +64,7 @@ func ParseQueuedInput(string) QueuedMessage
 func Prepare(Config) (*Environment, error)
 func ProjectKey(string) string
 func ProjectRoot(string) string
+func TrustProjectProfile(string, string) (string, error)
 func UndoCheckpoint(context.Context, string, string) error
 method (*Agent) Close() error
 method (*Agent) Continue(context.Context, string) (*agent.Result, error)
@@ -65,12 +76,16 @@ method (*Agent) ThreadUsage(context.Context, string) (*UsageSummary, error)
 method (*Environment) LatestSession(context.Context) (string, error)
 method (*Environment) SessionTree(context.Context) (string, error)
 method (*Environment) Sessions(context.Context) ([]log.Info, error)
+method (*Profile) Close() error
+method (*UntrustedProfileError) Error() string
 type Agent struct
 type ApprovalMode string
 type Checkpoint struct
 type Command struct
 type Config struct
 type Environment struct
+type Profile struct
 type QueueMode string
 type QueuedMessage struct
+type UntrustedProfileError struct
 type UsageSummary struct

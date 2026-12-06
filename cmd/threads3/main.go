@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/internal/configdir"
 	"github.com/threads3/threads3/log"
@@ -50,6 +52,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "code":
 		err = runCode(ctx, args[1:], os.Stdin, stdout)
+	case "trust":
+		err = runTrust(ctx, args[1:], stdout)
 	case "dev":
 		err = runDev(ctx, args[1:], stdout)
 	case "logs":
@@ -76,6 +80,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 func usage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
   threads3 code [--workdir DIR] [--model SPEC] [--approve-mode plan|ask|auto|yolo] [--continue] [--resume]
+  threads3 code -p PROMPT [--output text|json] [same options]
+  threads3 trust [--workdir DIR]
   threads3 dev [--store DIR] [--addr 127.0.0.1:7733] [--allow-write] [--watch]
   threads3 logs [--server URL] [--token TOKEN] [--limit N] THREAD
   threads3 tree [--server URL] [--token TOKEN] THREAD
@@ -92,11 +98,19 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 	modeFlag := fs.String("approve-mode", string(code.ModeAsk), "approval mode")
 	cont := fs.Bool("continue", false, "continue the latest session of this project")
 	resume := fs.Bool("resume", false, "select a session of this project")
+	prompt := fs.String("p", "", "run one prompt non-interactively")
+	output := fs.String("output", "text", "headless output format: text or json")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("code accepts no positional arguments")
+	}
+	if *prompt != "" && *resume {
+		return errors.New("--resume is interactive and cannot be used with -p")
+	}
+	if *output != "text" && *output != "json" {
+		return fmt.Errorf("unknown output format %q (want text or json)", *output)
 	}
 	if *workdir == "" {
 		wd, err := os.Getwd()
@@ -110,6 +124,14 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 	env, err := code.Prepare(cfg)
 	if err != nil {
 		return err
+	}
+	prof, err := code.LoadProfile(env)
+	if err != nil {
+		return err
+	}
+	if prof != nil {
+		defer prof.Close()
+		cfg.Extensions = prof.Host
 	}
 	thread := ""
 	if *cont {
@@ -164,11 +186,112 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 		return err
 	}
 	defer current.Close()
+	if *prompt != "" {
+		return runHeadlessCode(ctx, a, thread, env.Workdir, *prompt, *output, stdout)
+	}
+	if *output != "text" {
+		return errors.New("--output requires -p")
+	}
 	return tui.Run(ctx, tui.Config{
 		Agent: a, Workdir: env.Workdir, Thread: thread, ApprovalMode: mode, Model: *modelSpec,
 		SetApprovalMode: func(mode code.ApprovalMode) (*code.Agent, error) { return openAgent(currentSpec, mode) },
 		SetModel:        func(spec string) (*code.Agent, error) { return openAgent(spec, currentMode) },
+		Commands:        extensionCommands(prof),
 	})
+}
+
+func extensionCommands(prof *code.Profile) map[string]func(string) string {
+	out := map[string]func(string) string{}
+	if prof == nil || prof.Host == nil {
+		return out
+	}
+	for _, cmd := range prof.Host.Commands() {
+		cmd := cmd
+		out[cmd.Name] = func(args string) string {
+			text, err := cmd.Run(context.Background(), args)
+			if err != nil {
+				return "error: " + err.Error()
+			}
+			return text
+		}
+	}
+	return out
+}
+
+type headlessResult struct {
+	Thread  string            `json:"thread"`
+	Status  string            `json:"status"`
+	Text    string            `json:"text"`
+	Usage   *schema.Usage     `json:"usage,omitempty"`
+	Pending []durable.Pending `json:"pending,omitempty"`
+	Output  json.RawMessage   `json:"output,omitempty"`
+}
+
+func runHeadlessCode(ctx context.Context, a *code.Agent, thread, workdir, prompt, output string, stdout io.Writer) error {
+	if output != "text" && output != "json" {
+		return fmt.Errorf("unknown output format %q (want text or json)", output)
+	}
+	withoutImages, images, err := code.ExpandMediaRefs(workdir, prompt)
+	if err != nil {
+		return err
+	}
+	expanded, err := code.ExpandFileRefs(workdir, withoutImages)
+	if err != nil {
+		return err
+	}
+	msg := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: expanded}}}
+	msg.Content = append(msg.Content, images...)
+	res, err := a.Invoke(ctx, thread, deep.UserMessages(msg))
+	if err != nil {
+		return err
+	}
+	if output == "text" {
+		if text := res.Text(); text != "" {
+			_, err := fmt.Fprintln(stdout, text)
+			return err
+		}
+		return nil
+	}
+	enc := json.NewEncoder(stdout)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(headlessResult{Thread: res.Thread, Status: string(res.Status), Text: res.Text(), Usage: res.Usage, Pending: res.Pending, Output: res.Output})
+}
+
+func runTrust(_ context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("trust", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	workdir := fs.String("workdir", "", "workspace directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("trust accepts no positional arguments")
+	}
+	if *workdir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		*workdir = wd
+	}
+	abs, err := filepath.Abs(*workdir)
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		abs = resolved
+	}
+	conf := configdir.Dir()
+	if conf == "" {
+		return errors.New("cannot resolve threads3 config directory")
+	}
+	root := code.ProjectRoot(abs)
+	digest, err := code.TrustProjectProfile(conf, root)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "trusted %s (%s)\n", filepath.Join(root, ".threads3", "profile.yaml"), digest)
+	return nil
 }
 
 type modelCloser interface{ Close() error }

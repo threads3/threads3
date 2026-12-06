@@ -18,6 +18,17 @@ type trustedFile struct {
 	Trusted map[string]string `json:"trusted"`
 }
 
+// CheckBytes reports whether raw matches the digest pinned for key
+// (usually the workspace abs path) in configDir/storeFile.
+func CheckBytes(configDir, storeFile, key string, raw []byte) (bool, error) {
+	sum := sha256.Sum256(raw)
+	tf, err := read(configDir, storeFile)
+	if err != nil {
+		return false, err
+	}
+	return tf.Trusted[key] == hex.EncodeToString(sum[:]), nil
+}
+
 // Check reports whether target's current bytes match the digest pinned
 // for key (usually the workspace abs path) in configDir/storeFile.
 func Check(configDir, storeFile, key, target string) (bool, error) {
@@ -25,12 +36,7 @@ func Check(configDir, storeFile, key, target string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	sum := sha256.Sum256(raw)
-	tf, err := read(configDir, storeFile)
-	if err != nil {
-		return false, err
-	}
-	return tf.Trusted[key] == hex.EncodeToString(sum[:]), nil
+	return CheckBytes(configDir, storeFile, key, raw)
 }
 
 // Pin records the sha256 of target's current bytes under key in
