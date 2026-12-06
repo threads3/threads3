@@ -212,8 +212,17 @@ func TestDevUsageCountsGeneratedAndAuxiliaryCalls(t *testing.T) {
 	store := log.NewMemory()
 	mw := agent.MiddlewareFuncs("usage-reporter", agent.MiddlewareOptions{WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
 		return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
-			agent.ReportUsage(ctx, usage(11, 1))
-			return next(ctx, req)
+			resp, err := next(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Usage: *usage(11, 1)})
+			if err != nil {
+				return nil, err
+			}
+			cp := *resp
+			cp.Entries = append(append([]log.Entry(nil), resp.Entries...), ue)
+			return &cp, nil
 		}
 	}})
 	a, err := agent.New(agent.Config{Name: "tester", Model: fm, Store: store, Middleware: []agent.Middleware{mw}})
