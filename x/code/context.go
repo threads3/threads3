@@ -111,10 +111,14 @@ func resolveExistingPath(p string) string {
 func discoverSkillDirs(configDir, projectRoot string) []string {
 	var out []string
 	projectSkills := filepath.Join(projectRoot, ".threads3", "skills")
-	if resolved, err := filepath.EvalSymlinks(projectSkills); err == nil && directoryWithin(projectRoot, resolved) {
-		if st, err := os.Stat(resolved); err == nil && st.IsDir() {
-			out = append(out, resolved)
+	if root, err := os.OpenRoot(projectRoot); err == nil {
+		// os.Root applies the platform's symlink and junction rules while
+		// confining the lookup to the project. EvalSymlinks does not resolve
+		// Windows junctions in intermediate components.
+		if st, err := root.Stat(filepath.Join(".threads3", "skills")); err == nil && st.IsDir() {
+			out = append(out, projectSkills)
 		}
+		_ = root.Close()
 	}
 	configSkills := filepath.Join(configDir, "skills")
 	if st, err := os.Stat(configSkills); err == nil && st.IsDir() {
