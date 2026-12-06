@@ -44,7 +44,7 @@
     },
     {
       "name": "tools",
-      "priority": 70,
+      "priority": 95,
       "sticky": true,
       "tokens": 15
     },

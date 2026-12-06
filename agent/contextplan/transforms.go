@@ -633,10 +633,10 @@ func (fit) Apply(ctx context.Context, p *Plan) error {
 	if dropped > 0 {
 		p.Record("fit", "drop_turns", "history", fmt.Sprintf("%d oldest messages", dropped), before)
 	}
-	// If the history is already at its minimum, continue descending the
-	// measured priority order: optional system sections first (they are
-	// additive context), then tool definitions from the end. system.base is
-	// never removed automatically.
+	// If the history is already at its minimum, continue in ascending section
+	// priority: optional system sections first (they are additive context),
+	// then tool definitions from the end. system.base is never removed
+	// automatically.
 	for p.Tokens() > limit {
 		parts := splitSystem(p.Request.System)
 		cut := -1

@@ -244,7 +244,7 @@ func measureSections(req *model.Request) []Section {
 		toolTokens += tokens.Tool(t.Name, t.Description, t.InputSchema)
 	}
 	if len(req.Tools) > 0 {
-		out = append(out, Section{Name: "tools", Priority: 70, Sticky: true, Tokens: toolTokens,
+		out = append(out, Section{Name: "tools", Priority: 95, Sticky: true, Tokens: toolTokens,
 			Content: []schema.Block{{Type: schema.BlockText, Text: toolText.String()}}})
 	}
 	var content []schema.Block
