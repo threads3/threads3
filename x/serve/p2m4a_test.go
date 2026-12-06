@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -133,12 +134,20 @@ func TestDevEndpointsEnforceTenantNamespace(t *testing.T) {
 	if err := h.Close(); err != nil {
 		t.Fatal(err)
 	}
+	h, err = store.Create(t.Context(), log.Header{ID: "tenant-b/user-b/other-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
 	s, err := New(Config{
 		Agents: NewRegistry(),
 		Store:  store,
 		Auth: BearerAuth(map[string]Principal{
 			"user-token":  {Tenant: "tenant-a", User: "user-a", Scopes: []string{ScopeRead}},
 			"other-token": {Tenant: "tenant-b", User: "user-b", Scopes: []string{ScopeRead}},
+			"admin-token": {Tenant: "tenant-a", User: "admin", Scopes: []string{ScopeRead, ScopeAdmin}},
 		}),
 		Workers:  1,
 		Surfaces: []Surface{SurfaceDev},
@@ -171,6 +180,21 @@ func TestDevEndpointsEnforceTenantNamespace(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != 404 {
 		t.Fatalf("other tenant status %d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest("GET", ts.URL+"/v1/dev/threads", nil)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	resp, err = ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("admin list status %d", resp.StatusCode)
+	}
+	if strings.Contains(string(body), "tenant-b/") {
+		t.Fatalf("tenant admin list leaks another tenant: %s", body)
 	}
 }
 

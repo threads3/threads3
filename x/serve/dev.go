@@ -112,8 +112,11 @@ func (s *Server) handleDevThreads(w http.ResponseWriter, r *http.Request) {
 	prefix := ""
 	if s.cfg.Auth != nil {
 		p, err := s.cfg.Auth.Authenticate(r.Context(), r)
-		if err == nil && !hasScope(p, ScopeAdmin) {
-			prefix = p.Tenant + "/" + p.User + "/"
+		if err == nil {
+			prefix = p.Tenant + "/"
+			if !hasScope(p, ScopeAdmin) {
+				prefix += p.User + "/"
+			}
 		}
 	}
 	out := make([]map[string]any, 0, min(limit, len(infos)))
