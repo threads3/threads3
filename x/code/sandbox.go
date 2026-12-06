@@ -15,7 +15,7 @@ type sandboxedTool struct {
 
 func (t sandboxedTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	cp := c
-	if !asksOutsideSandbox(c.Input) {
+	if !runsOutsideSandbox(t.Tool.Spec(), c.Input) {
 		sp := t.spec
 		cp.Sandbox = &sp
 	}
@@ -29,16 +29,13 @@ func (t sandboxedTool) RunsLocally(input json.RawMessage) bool {
 	return false
 }
 
-func asksOutsideSandbox(input json.RawMessage) bool {
-	var v struct {
-		Outside bool `json:"outside_sandbox"`
-	}
-	return json.Unmarshal(input, &v) == nil && v.Outside
+func runsOutsideSandbox(spec tool.Spec, input json.RawMessage) bool {
+	return spec.Classify != nil && spec.Classify(input) == tool.ClassOutsideSandbox
 }
 
 // sandboxedTools wraps exec-effect tools so the durable agent runtime supplies
-// the workspace sandbox. A call explicitly classified outside_sandbox runs
-// unsandboxed only after policy has allowed exactly that input.
+// the workspace sandbox. Only a call whose own classifier returns
+// outside_sandbox runs unsandboxed, after policy has allowed exactly that input.
 func sandboxedTools(spec sandbox.Spec, tools ...tool.Tool) []tool.Tool {
 	out := make([]tool.Tool, 0, len(tools))
 	for _, t := range tools {
