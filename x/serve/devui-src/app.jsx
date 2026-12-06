@@ -69,7 +69,7 @@ function ModelIO({data}){
  <div class="card"><h3>Exchange</h3>{sel?<><h3>Request</h3><Json value={sel.request}/><h3>Response</h3><Json value={sel.response}/></>:<div class="empty">Select an exchange.</div>}</div></div>
 }
 function Usage({data}){
- if(!data)return null;const models=Object.entries(data.by_model||{});
+ if(!data)return null;const models=Object.entries(data.models||{});
  return <div class="cards"><div class="usagegrid"><div class="card"><div class="muted small">input tokens</div><div class="num">{num(data.total?.input_tokens)}</div></div><div class="card"><div class="muted small">output tokens</div><div class="num">{num(data.total?.output_tokens)}</div></div><div class="card"><div class="muted small">unknown calls</div><div class="num">{num(data.unknown_calls)}</div></div></div>
  <div class="card"><h3>By model</h3><table><thead><tr><th>model</th><th>input</th><th>output</th><th>known</th></tr></thead><tbody>{models.map(([m,u])=><tr><td>{m}</td><td>{num(u.input_tokens)}</td><td>{num(u.output_tokens)}</td><td>{String(u.known)}</td></tr>)}</tbody></table></div></div>
 }
