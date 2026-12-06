@@ -352,6 +352,35 @@ func TestPlanModeDeniesWrite(t *testing.T) {
 	}
 }
 
+func TestCompactionArchivesOutsideCheckout(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("a1"), textStep("SUMMARY"), textStep("a2")}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf,
+		DeepOptions: []deep.Option{deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	first, err := a.Invoke(ctx, "", deep.Prompt("q1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, first.Thread, deep.Prompt("q2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "conversation_history")); !os.IsNotExist(err) {
+		t.Fatalf("archive dirtied checkout: %v", err)
+	}
+	ui, err := deep.ThreadUIState(ctx, a.Agent, first.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := slices.ContainsFunc(ui.Files, func(p string) bool { return strings.HasPrefix(p, "/conversation_history/") })
+	if !found {
+		t.Fatalf("archive files %v", ui.Files)
+	}
+}
+
 func TestAskModePausesBashAndResumeUsesDecision(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{
