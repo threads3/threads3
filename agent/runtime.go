@@ -305,7 +305,11 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	if replay {
 		attrs["replay"] = true
 	}
-	ctx, runInfo := a.callbackStart(ctx, KindAgent, a.cfg.Name, thread, "input", callbackCopy(in), attrs)
+	var callbackInput any
+	if len(a.cfg.Callbacks.Handlers) != 0 {
+		callbackInput = callbackCopy(in)
+	}
+	ctx, runInfo := a.callbackStart(ctx, KindAgent, a.cfg.Name, thread, "input", callbackInput, attrs)
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
@@ -714,7 +718,11 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		}
 		ctx = context.WithValue(ctx, branchContextKey{}, branch)
 		modelName := a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model
-		ctx, modelInfo := a.callbackStart(ctx, KindModel, modelName, thread, "model", callbackCopy(*req), nil)
+		var modelInput any
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			modelInput = callbackCopy(*req)
+		}
+		ctx, modelInfo := a.callbackStart(ctx, KindModel, modelName, thread, "model", modelInput, nil)
 		ctx = context.WithValue(ctx, modelCallbackKey{}, modelInfo)
 		resp, err := a.modelChain(ctx, req)
 		if err != nil {
@@ -729,7 +737,11 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 			a.callbackError(ctx, modelInfo, err)
 			return nil, nil, err
 		}
-		a.callbackEnd(ctx, modelInfo, callbackCopy(*resp))
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			a.callbackEnd(ctx, modelInfo, callbackCopy(*resp))
+		} else {
+			a.callbackEnd(ctx, modelInfo, nil)
+		}
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
 		ReportUsage(ctx, resp.Message.Usage)
@@ -1038,7 +1050,11 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
-		ctx, callbackInfo := a.callbackStart(ctx, KindTool, call.Name, thread, "execute", callbackCopy(*call), nil)
+		var toolInput any
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			toolInput = callbackCopy(*call)
+		}
+		ctx, callbackInfo := a.callbackStart(ctx, KindTool, call.Name, thread, "execute", toolInput, nil)
 		caller := func(callCtx context.Context, inv ToolInvocation) (tool.Result, error) {
 			dc, ok := durable.FromContext(callCtx)
 			if !ok {
@@ -1074,7 +1090,11 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		entries := append([]log.Entry(nil), writes.entries...)
 		writes.mu.Unlock()
 		out := ToolOutcome{Result: res, Entries: entries}
-		a.callbackEnd(ctx, callbackInfo, callbackCopy(out))
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			a.callbackEnd(ctx, callbackInfo, callbackCopy(out))
+		} else {
+			a.callbackEnd(ctx, callbackInfo, nil)
+		}
 		return out, nil
 	}
 	info := map[string]any{"tool": call.Name, "call_id": call.ID}
