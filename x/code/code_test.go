@@ -13,6 +13,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
@@ -76,6 +77,34 @@ func TestPrepareDiscoversProjectContextAndSessions(t *testing.T) {
 	if got, err := env.LatestSession(ctx); err != nil || got != "" {
 		t.Fatalf("latest %q %v", got, err)
 	}
+}
+
+func TestSessionsHideSubAgentThreads(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"main", "main/task/call", "main/async/call"} {
+		h, err := env.Store.Create(ctx, logHeader(id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	infos, err := env.Sessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 || infos[0].Header.ID != "main" {
+		t.Fatalf("sessions %+v", infos)
+	}
+}
+
+func logHeader(id string) log.Header {
+	return log.Header{ID: id}
 }
 
 func TestApprovalModeParsingIsNormalized(t *testing.T) {

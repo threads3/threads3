@@ -108,9 +108,25 @@ type Environment struct {
 	Sandbox      sandbox.Spec
 }
 
-// Sessions lists the project's durable sessions in store order.
+// Sessions lists the project's user-facing durable sessions in store order.
+// Threads belonging to delegated sub-agents are execution details, not
+// resumable top-level coding sessions.
 func (e *Environment) Sessions(ctx context.Context) ([]log.Info, error) {
-	return e.Store.List(ctx)
+	infos, err := e.Store.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := infos[:0]
+	for _, info := range infos {
+		if topLevelSession(info.Header.ID) {
+			out = append(out, info)
+		}
+	}
+	return out, nil
+}
+
+func topLevelSession(id string) bool {
+	return !strings.Contains(id, "/task/") && !strings.Contains(id, "/async/")
 }
 
 // LatestSession returns the most recently updated session id, or "" when
