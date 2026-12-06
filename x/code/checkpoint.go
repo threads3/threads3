@@ -559,6 +559,24 @@ func validateCheckpointConflicts(root *os.Root, entries []treeEntry) error {
 			continue
 		}
 		rel := filepath.FromSlash(e.path)
+		parent := filepath.Dir(rel)
+		if parent != "." {
+			cur := ""
+			for part := range strings.SplitSeq(parent, string(filepath.Separator)) {
+				if part == "" || part == "." {
+					continue
+				}
+				if cur == "" {
+					cur = part
+				} else {
+					cur = filepath.Join(cur, part)
+				}
+				st, err := root.Lstat(cur)
+				if err == nil && (!st.IsDir() || st.Mode()&os.ModeSymlink != 0) {
+					return fmt.Errorf("checkpoint parent %s is occupied by a post-checkpoint file; remove it and retry undo", cur)
+				}
+			}
+		}
 		st, err := root.Lstat(rel)
 		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 			continue
