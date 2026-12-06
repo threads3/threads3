@@ -289,6 +289,35 @@ func TestGitStatusRunsSandboxedInAutoMode(t *testing.T) {
 	}
 }
 
+func TestResumeRejectsDifferentWorkspace(t *testing.T) {
+	workdir, conf := setupProject(t)
+	first := fake.New(fake.Config{Steps: []fake.Step{textStep("first")}})
+	a, err := code.New(first, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", deep.Prompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(workdir), "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	second := fake.New(fake.Config{Steps: []fake.Step{textStep("second")}})
+	reopened, err := code.New(second, code.Config{Workdir: other, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err := reopened.Invoke(ctx, res.Thread, deep.Prompt("again")); err == nil || !strings.Contains(err.Error(), "belongs to workspace") {
+		t.Fatalf("resume err %v", err)
+	}
+}
+
 func TestPlanModeDeniesWrite(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{
