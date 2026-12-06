@@ -128,6 +128,18 @@ func TestVirtualModel(t *testing.T) {
 	if len(res.used) == 0 {
 		t.Fatal("resolver not used")
 	}
+	st, err := v.Stream(context.Background(), &model.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := model.Collect(st, nil)
+	_ = st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Provider != "test" || msg.Model != "cheap" {
+		t.Fatalf("routed identity = %q/%q", msg.Provider, msg.Model)
+	}
 }
 
 func ExamplePool() {

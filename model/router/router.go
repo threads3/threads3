@@ -207,6 +207,24 @@ func Failover(models ...model.Model) model.Model {
 	return failover{models: slices.Clone(models)}
 }
 
+type identityStream struct {
+	model.Stream
+	info model.Info
+}
+
+func (s identityStream) Recv() (model.StreamEvent, error) {
+	ev, err := s.Stream.Recv()
+	if err == nil && ev.Type == model.EventMessageDone && ev.Message != nil {
+		if ev.Message.Provider == "" {
+			ev.Message.Provider = s.info.Provider
+		}
+		if ev.Message.Model == "" {
+			ev.Message.Model = s.info.Model
+		}
+	}
+	return ev, err
+}
+
 type failoverStream struct {
 	models []model.Model
 	req    *model.Request
@@ -221,7 +239,7 @@ func (s *failoverStream) open() error {
 	for s.index < len(s.models) {
 		st, err := s.models[s.index].Stream(s.ctx, s.req)
 		if err == nil {
-			s.cur = st
+			s.cur = identityStream{Stream: st, info: s.models[s.index].Info()}
 			return nil
 		}
 		errs = append(errs, err)
@@ -300,5 +318,9 @@ func (v *Virtual) Stream(ctx context.Context, req *model.Request) (model.Stream,
 	if err != nil {
 		return nil, err
 	}
-	return m.Stream(ctx, req)
+	st, err := m.Stream(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return identityStream{Stream: st, info: m.Info()}, nil
 }
