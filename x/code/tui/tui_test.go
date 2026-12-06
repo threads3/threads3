@@ -134,7 +134,7 @@ func TestEachApprovalNeedsDecision(t *testing.T) {
 		t.Fatalf("second approval not shown: %q", model.View().Content)
 	}
 	model, cmd = model.Update(key('y', "y"))
-	model = drain(t, model, cmd)
+	_ = drain(t, model, cmd)
 	for _, name := range []string{"a.txt", "b.txt"} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("%s: %v", name, err)
