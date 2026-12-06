@@ -279,7 +279,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	shell := coding.ShellTools()
 	shell = slices.DeleteFunc(shell, func(t tool.Tool) bool { return t.Spec().Name == "todo_write" })
 	tools := append([]tool.Tool{}, sandboxedTools(env.Sandbox, shell...)...)
-	tools = append(tools, GitTools()...)
+	tools = append(tools, sandboxedTools(env.Sandbox, GitTools()...)...)
 	tools = append(tools, webtool.Tools(webcfg)...)
 	tools = append(tools, sandboxedTools(env.Sandbox, cfg.ExtraTools...)...)
 	pmw := deep.Policy(deep.PolicyConfig{Policy: env.Policy, Env: policy.Env{Sandboxed: true}})
