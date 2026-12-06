@@ -63,7 +63,7 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 		e.mu.Unlock()
 		if newTrace {
 			traceBody := map[string]any{"id": ev.TraceID, "name": "threads3", "metadata": map[string]any{"thread": ev.Thread}}
-			batch = append(batch, envelope("trace-create", ev.TraceID, ev.Start, traceBody))
+			batch = append(batch, envelope("trace-create", ev.TraceID+"-trace", ev.Start, traceBody))
 		}
 		typ := "span-create"
 		if ev.Kind == agent.KindModel {
@@ -102,10 +102,13 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 			}
 		}
 		at := ev.Start
-		if at.IsZero() {
+		if !ev.End.IsZero() {
 			at = ev.End
 		}
-		batch = append(batch, envelope(typ, ev.SpanID, at, body))
+		if at.IsZero() {
+			at = ev.Start
+		}
+		batch = append(batch, envelope(typ, ev.SpanID+"-"+string(ev.Type), at, body))
 	}
 	if len(batch) == 0 {
 		return nil

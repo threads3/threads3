@@ -47,3 +47,29 @@ func TestExportMapsGenerationUsageAndCost(t *testing.T) {
 		t.Fatalf("generation %+v batch %+v", gen, batch)
 	}
 }
+
+func TestLifecycleIngestionIDsAreUnique(t *testing.T) {
+	var payload map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+	}))
+	defer srv.Close()
+	ex := langfuse.New(langfuse.Config{Endpoint: srv.URL})
+	now := time.Now()
+	events := []tracing.Event{
+		{Type: tracing.EventStart, Kind: agent.KindTool, Name: "lookup", TraceID: "tr", SpanID: "sp", Start: now},
+		{Type: tracing.EventEnd, Kind: agent.KindTool, Name: "lookup", TraceID: "tr", SpanID: "sp", Start: now, End: now},
+	}
+	if err := ex.Export(context.Background(), events); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, item := range payload["batch"].([]any) {
+		e := item.(map[string]any)
+		id := e["id"].(string)
+		if ids[id] {
+			t.Fatalf("duplicate ingestion id %q in %+v", id, payload["batch"])
+		}
+		ids[id] = true
+	}
+}
