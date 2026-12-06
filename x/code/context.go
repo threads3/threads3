@@ -65,49 +65,57 @@ func canonicalDir(p string) string {
 	return filepath.Clean(resolvePath(p))
 }
 
-// resolvePath resolves every symlink component of p, including a symlink
-// whose target does not exist yet. EvalSymlinks cannot do the latter, and
-// config directories are commonly created only after this check.
+// resolvePath resolves symlink components without first cleaning away "..".
+// Cleaning too early is wrong when a symlink target contains "..": the parent
+// is then the parent of the symlink's target, not of its link name. Missing
+// trailing components are kept, so not-yet-created config paths still resolve.
 func resolvePath(p string) string {
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
-	}
-	p = filepath.Clean(p)
-	for range 255 {
-		vol := filepath.VolumeName(p)
-		rest := strings.TrimPrefix(p, vol)
-		abs := strings.HasPrefix(rest, string(filepath.Separator))
-		rest = strings.TrimPrefix(rest, string(filepath.Separator))
-		cur := vol
-		if abs {
-			cur += string(filepath.Separator)
+	if !filepath.IsAbs(p) {
+		if cwd, err := os.Getwd(); err == nil {
+			p = cwd + string(filepath.Separator) + p
 		}
-		parts := strings.Split(rest, string(filepath.Separator))
-		changed := false
-		for i, part := range parts {
-			if part == "" || part == "." {
-				continue
-			}
-			next := filepath.Join(cur, part)
-			target, err := os.Readlink(next)
-			if err == nil {
-				if !filepath.IsAbs(target) {
-					target = filepath.Join(filepath.Dir(next), target)
-				}
-				for _, tail := range parts[i+1:] {
-					target = filepath.Join(target, tail)
-				}
-				p = filepath.Clean(target)
-				changed = true
-				break
-			}
+	}
+	sep := string(filepath.Separator)
+	vol := filepath.VolumeName(p)
+	rest := strings.TrimPrefix(p, vol)
+	if !strings.HasPrefix(rest, sep) {
+		return filepath.Clean(p)
+	}
+	parts := strings.Split(strings.TrimPrefix(rest, sep), sep)
+	root := vol + sep
+	cur := root
+	for links := 0; len(parts) > 0 && links < 255; {
+		part := parts[0]
+		parts = parts[1:]
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := cur
+		if !strings.HasSuffix(next, sep) {
+			next += sep
+		}
+		next += part
+		target, err := os.Readlink(next)
+		if err != nil {
 			cur = next
+			continue
 		}
-		if !changed {
-			return p
+		links++
+		tvol := filepath.VolumeName(target)
+		trest := strings.TrimPrefix(target, tvol)
+		tparts := strings.Split(strings.TrimPrefix(trest, sep), sep)
+		if strings.HasPrefix(trest, sep) {
+			cur = tvol + sep
+		} else {
+			cur = filepath.Dir(next)
 		}
+		parts = append(tparts, parts...)
 	}
-	return p
+	return filepath.Clean(cur)
 }
 
 func discoverSkillDirs(configDir, projectRoot string) []string {

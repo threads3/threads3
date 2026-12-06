@@ -349,6 +349,30 @@ func TestPlanModeDeniesWrite(t *testing.T) {
 	}
 }
 
+func TestConfigSymlinkTargetDotDotUsesResolvedParent(t *testing.T) {
+	workdir, _ := setupProject(t)
+	base := canonicalPath(t, t.TempDir())
+	real := filepath.Join(base, "real", "inner")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(base, "hop")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	link := filepath.Join(workdir, "cfg-link")
+	if err := os.Symlink(base+string(filepath.Separator)+"hop"+string(filepath.Separator)+".."+string(filepath.Separator)+"cfg", link); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(base, "real", "cfg", "sessions")
+	if !strings.HasPrefix(env.SessionDir, want+string(filepath.Separator)) {
+		t.Fatalf("session dir %q want under %q", env.SessionDir, want)
+	}
+}
+
 func TestCompactionArchivesOutsideCheckout(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{textStep("a1"), textStep("SUMMARY"), textStep("a2")}})

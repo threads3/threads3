@@ -198,7 +198,6 @@ func Prepare(cfg Config) (*Environment, error) {
 	if absConf, err := filepath.Abs(conf); err == nil {
 		conf = absConf
 	}
-	conf = resolvePath(conf)
 	mode := cfg.ApprovalMode
 	if mode == "" {
 		mode = ModeAsk
@@ -208,18 +207,15 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, err
 	}
 	mode = parsed
-	if rel, err := filepath.Rel(abs, filepath.Join(conf, "sessions")); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
-	}
+	conf = resolvePath(conf)
 	root := ProjectRoot(abs)
 	key := ProjectKey(root)
 	sessionDir := filepath.Join(conf, "sessions", key)
+	if rel, err := filepath.Rel(abs, sessionDir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
+	}
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return nil, err
-	}
-	if resolved, err := filepath.EvalSymlinks(conf); err == nil {
-		conf = resolved
-		sessionDir = filepath.Join(conf, "sessions", key)
 	}
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
