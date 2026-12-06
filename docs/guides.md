@@ -273,7 +273,7 @@ The JSON result is a single line with `thread`, `status`, `text` and optional `u
 
 ## 6. Model Catalog, Routing and Cross-Provider Threads
 
-`model/catalog.DefaultCatalog()` is the embedded offline catalog generated from public model metadata. Use `Lookup` for one `provider:model`, `List` with `catalog.Filter` for capability search, and `catalog.Merge` to overlay private or corrected entries. Prices are per million tokens; `Pricing.Tiers` models long-context rate changes. The data is a snapshot, so cost output is an estimate and is marked partial when usage or a price card is missing.
+`model/catalog.DefaultCatalog()` is the embedded offline catalog generated from public model metadata. Use `Lookup` for one `provider:model`, `List` with `catalog.Filter` for capability search, and `catalog.Merge` to overlay private or corrected entries. Prices are per million tokens; `Pricing.Tiers` models long-context rate changes. Set `PriceKnown` for an explicit zero price so a free private model is distinguishable from missing price data. The data is a snapshot, so cost output is an estimate and is marked partial when usage or a price card is missing.
 
 Provider strings support the virtual models `auto:cheap` and `auto:capable`:
 
