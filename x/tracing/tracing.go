@@ -24,6 +24,13 @@ const (
 	EventStream EventType = "stream"
 )
 
+// SpanRef is one ancestor in a trace span chain. SpanPath order is root-first
+// and includes the current span as its last element.
+type SpanRef struct {
+	SpanID string    `json:"span_id"`
+	Start  time.Time `json:"start"`
+}
+
 // Event is the vendor-neutral trace event exported in batches. Input, Output
 // and Chunk are nil unless HandlerConfig.IncludeContent is true; metadata and
 // usage are always retained.
@@ -37,6 +44,7 @@ type Event struct {
 	TraceID   string         `json:"trace_id"`
 	SpanID    string         `json:"span_id"`
 	ParentID  string         `json:"parent_span_id,omitempty"`
+	SpanPath  []SpanRef      `json:"span_path,omitempty"`
 	Start     time.Time      `json:"start"`
 	End       time.Time      `json:"end,omitempty"`
 	Error     string         `json:"error,omitempty"`
@@ -73,6 +81,8 @@ type spanState struct {
 	trace, span, parent string
 	start               time.Time
 	sampled             bool
+	input               any
+	lineage             []SpanRef
 }
 type spanKey struct{ h *Handler }
 
@@ -222,9 +232,13 @@ func (h *Handler) OnStart(ctx context.Context, info agent.RunInfo, input any) co
 		sampled = sampleByte() <= h.cfg.SampleRate
 	}
 	sp := spanState{trace: trace, span: randomID(8), parent: parent.span, start: time.Now(), sampled: sampled}
+	sp.lineage = append(append([]SpanRef(nil), parent.lineage...), SpanRef{SpanID: sp.span, Start: sp.start})
+	if h.cfg.IncludeContent {
+		sp.input = input
+	}
 	if sampled {
 		ev := Event{Type: EventStart, Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
-			TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, Start: sp.start, Attrs: baseAttrs(info)}
+			TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, SpanPath: append([]SpanRef(nil), sp.lineage...), Start: sp.start, Attrs: baseAttrs(info)}
 		if h.cfg.IncludeContent {
 			ev.Input = input
 		}
@@ -266,7 +280,7 @@ func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, er
 	}
 	now := time.Now()
 	ev := Event{Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
-		TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, Start: sp.start, End: now, Usage: usageOf(output), Attrs: baseAttrs(info)}
+		TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, SpanPath: append([]SpanRef(nil), sp.lineage...), Start: sp.start, End: now, Usage: usageOf(output), Attrs: baseAttrs(info)}
 	if info.Kind == agent.KindModel && ev.Usage != nil {
 		if cost, ok := catalog.Cost(catalog.DefaultCatalog(), info.Name, *ev.Usage); ok {
 			ev.Attrs["threads3.cost_usd"] = cost
@@ -281,6 +295,7 @@ func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, er
 	case err != nil:
 		ev.Type = EventError
 		if h.cfg.IncludeContent {
+			ev.Input = sp.input
 			ev.Error = err.Error()
 		} else {
 			ev.Error = "<redacted>"
@@ -289,6 +304,7 @@ func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, er
 	default:
 		ev.Type = EventEnd
 		if h.cfg.IncludeContent {
+			ev.Input = sp.input
 			ev.Output = output
 		}
 	}

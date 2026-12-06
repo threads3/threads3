@@ -75,3 +75,28 @@ func TestErrorMessagesAreRedactedByDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalEventsCarryOptedInInputAndSpanPath(t *testing.T) {
+	ex := &memExporter{}
+	h := tracing.NewHandler(tracing.HandlerConfig{Exporter: ex, BatchSize: 1, IncludeContent: true})
+	root := agent.RunInfo{Kind: agent.KindAgent, Name: "a"}
+	ctx := h.OnStart(context.Background(), root, "root-input")
+	child := agent.RunInfo{Kind: agent.KindModel, Name: "p:m"}
+	ctx = h.OnStart(ctx, child, "model-input")
+	h.OnEnd(ctx, child, "model-output")
+	h.Close()
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	var end *tracing.Event
+	for i := range ex.events {
+		if ex.events[i].Type == tracing.EventEnd {
+			end = &ex.events[i]
+		}
+	}
+	if end == nil || end.Input != "model-input" || end.Output != "model-output" {
+		t.Fatalf("end event %+v", end)
+	}
+	if len(end.SpanPath) != 2 || end.SpanPath[1].SpanID != end.SpanID {
+		t.Fatalf("span path %+v", end.SpanPath)
+	}
+}
