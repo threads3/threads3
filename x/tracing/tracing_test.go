@@ -1,0 +1,48 @@
+package tracing_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/x/tracing"
+)
+
+type memExporter struct {
+	mu     sync.Mutex
+	events []tracing.Event
+}
+
+func (m *memExporter) Export(ctx context.Context, batch []tracing.Event) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.events = append(m.events, batch...)
+	return nil
+}
+
+func TestHandlerCorrelatesAndRedacts(t *testing.T) {
+	ex := &memExporter{}
+	h := tracing.NewHandler(tracing.HandlerConfig{Exporter: ex, BatchSize: 1})
+	ctx := context.Background()
+	info := agent.RunInfo{Kind: agent.KindAgent, Name: "a", Thread: "t"}
+	ctx = h.OnStart(ctx, info, map[string]string{"secret": "content"})
+	model := agent.RunInfo{Kind: agent.KindModel, Name: "m", Thread: "t"}
+	ctx = h.OnStart(ctx, model, map[string]string{"secret": "request"})
+	h.OnEnd(ctx, model, map[string]string{"secret": "response"})
+	h.OnEnd(ctx, info, nil)
+	h.Close()
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	if len(ex.events) != 4 {
+		t.Fatalf("events %d %+v", len(ex.events), ex.events)
+	}
+	if ex.events[1].ParentID != ex.events[0].SpanID || ex.events[1].TraceID != ex.events[0].TraceID {
+		t.Fatalf("bad correlation %+v", ex.events)
+	}
+	for _, e := range ex.events {
+		if e.Input != nil || e.Output != nil {
+			t.Fatalf("unredacted payload %+v", e)
+		}
+	}
+}

@@ -51,6 +51,7 @@ type Config struct {
 	Multitask        durable.Multitask
 	SnapshotEvery    int64
 	RequestLog       bool
+	Callbacks        CallbacksConfig
 }
 
 // Agent is a durable conversational agent. A thread never ends after an
@@ -88,6 +89,15 @@ func New(cfg Config) (*Agent, error) {
 			return nil, err
 		}
 	}
+	mws := make([]Middleware, 0, len(cfg.Middleware))
+	for _, mw := range cfg.Middleware {
+		if reg, ok := mw.(callbackRegistration); ok {
+			cfg.Callbacks.Handlers = append(cfg.Callbacks.Handlers, reg.handlers...)
+			continue
+		}
+		mws = append(mws, mw)
+	}
+	cfg.Middleware = mws
 	seen := map[string]bool{}
 	for _, mw := range cfg.Middleware {
 		if mw == nil {
@@ -290,22 +300,35 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
 	usage := new(invocationUsage)
 	ctx = context.WithValue(ctx, invocationUsageKey{}, usage)
+	ctx, runInfo := a.callbackStart(ctx, KindAgent, a.cfg.Name, thread, "input", callbackCopy(in), nil)
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
 	if err != nil {
-		return &Result{Thread: thread, Usage: usage.snapshot()}, err
+		out := &Result{Thread: thread, Usage: usage.snapshot()}
+		a.callbackError(ctx, runInfo, err)
+		return out, err
 	}
 	if keyed.doneEntry != "" {
 		res, err := a.resultAt(ctx, run.Thread, keyed.doneEntry)
 		if res != nil {
 			res.Usage = usage.snapshot()
 		}
+		if err != nil {
+			a.callbackError(ctx, runInfo, err)
+		} else {
+			a.callbackEnd(ctx, runInfo, callbackCopy(res))
+		}
 		return res, err
 	}
 	res, err := a.result(ctx, run.Thread, run.Status, run.Pending)
 	if res != nil {
 		res.Usage = usage.snapshot()
+	}
+	if err != nil {
+		a.callbackError(ctx, runInfo, err)
+	} else {
+		a.callbackEnd(ctx, runInfo, callbackCopy(res))
 	}
 	return res, err
 }
@@ -684,16 +707,23 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 			return nil, nil, err
 		}
 		ctx = context.WithValue(ctx, branchContextKey{}, branch)
+		modelName := a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model
+		ctx, modelInfo := a.callbackStart(ctx, KindModel, modelName, thread, "model", callbackCopy(*req), nil)
+		ctx = context.WithValue(ctx, modelCallbackKey{}, modelInfo)
 		resp, err := a.modelChain(ctx, req)
 		if err != nil {
+			a.callbackError(ctx, modelInfo, err)
 			if schema.IsRetryable(err) {
 				return nil, nil, durable.System(err)
 			}
 			return nil, nil, err
 		}
 		if resp == nil {
-			return nil, nil, errors.New("agent: model chain returned nil response")
+			err := errors.New("agent: model chain returned nil response")
+			a.callbackError(ctx, modelInfo, err)
+			return nil, nil, err
 		}
+		a.callbackEnd(ctx, modelInfo, callbackCopy(*resp))
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
 		ReportUsage(ctx, resp.Message.Usage)
@@ -934,6 +964,8 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 		}
 	}
 	a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
+	cbCtx, toolInfo := a.callbackStart(c, KindTool, call.Name, thread, "execute", callbackCopy(*call), nil)
+	c = c.WithContext(cbCtx)
 	started := time.Now()
 	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
 		return a.executeTool(c, thread, call)
@@ -947,6 +979,9 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 	out, err := h(c, &cp)
 	if err == nil {
 		a.publishTool(c, EventToolResult, call, out, time.Since(started))
+		a.callbackEnd(c, toolInfo, callbackCopy(out))
+	} else {
+		a.callbackError(c, toolInfo, err)
 	}
 	return out, err
 }

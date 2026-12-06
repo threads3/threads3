@@ -1,0 +1,288 @@
+// Package tracing provides the shared asynchronous plumbing for agent
+// execution tracing exporters.
+package tracing
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"sync"
+	"time"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/schema"
+)
+
+// EventType is one point in a span's lifecycle.
+type EventType string
+
+const (
+	EventStart  EventType = "start"
+	EventEnd    EventType = "end"
+	EventError  EventType = "error"
+	EventStream EventType = "stream"
+)
+
+// Event is the vendor-neutral trace event exported in batches. Input, Output
+// and Chunk are nil unless HandlerConfig.IncludeContent is true; metadata and
+// usage are always retained.
+type Event struct {
+	Type     EventType      `json:"type"`
+	Kind     agent.Kind     `json:"kind"`
+	Name     string         `json:"name"`
+	Thread   string         `json:"thread,omitempty"`
+	Path     []string       `json:"path,omitempty"`
+	StepKey  string         `json:"step_key,omitempty"`
+	TraceID  string         `json:"trace_id"`
+	SpanID   string         `json:"span_id"`
+	ParentID string         `json:"parent_span_id,omitempty"`
+	Start    time.Time      `json:"start"`
+	End      time.Time      `json:"end,omitempty"`
+	Error    string         `json:"error,omitempty"`
+	Input    any            `json:"input,omitempty"`
+	Output   any            `json:"output,omitempty"`
+	Chunk    any            `json:"chunk,omitempty"`
+	Usage    *schema.Usage  `json:"usage,omitempty"`
+	Attrs    map[string]any `json:"attrs,omitempty"`
+}
+
+// Exporter consumes one batch. Errors are logged nowhere and never affect
+// the agent; exporters may retry internally.
+type Exporter interface {
+	Export(ctx context.Context, events []Event) error
+}
+
+// ExporterFunc adapts a function to Exporter.
+type ExporterFunc func(context.Context, []Event) error
+
+func (f ExporterFunc) Export(ctx context.Context, events []Event) error { return f(ctx, events) }
+
+// HandlerConfig configures a Handler.
+type HandlerConfig struct {
+	Exporter       Exporter
+	SampleRate     float64
+	IncludeContent bool
+	BatchSize      int
+	FlushInterval  time.Duration
+	QueueSize      int
+}
+
+type spanState struct {
+	trace, span, parent string
+	sampled             bool
+}
+type spanKey struct{ h *Handler }
+
+// Handler is an agent.Handler that correlates agent/model/tool spans and
+// exports them asynchronously in batches.
+type Handler struct {
+	cfg       HandlerConfig
+	ch        chan Event
+	done      chan struct{}
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	droppedMu sync.Mutex
+	dropped   int64
+}
+
+// NewHandler starts the asynchronous exporter. A nil exporter discards events.
+func NewHandler(cfg HandlerConfig) *Handler {
+	if cfg.SampleRate <= 0 {
+		cfg.SampleRate = 1
+	}
+	if cfg.SampleRate > 1 {
+		cfg.SampleRate = 1
+	}
+	if cfg.BatchSize <= 0 {
+		cfg.BatchSize = 64
+	}
+	if cfg.FlushInterval <= 0 {
+		cfg.FlushInterval = 2 * time.Second
+	}
+	if cfg.QueueSize <= 0 {
+		cfg.QueueSize = 1024
+	}
+	h := &Handler{cfg: cfg, ch: make(chan Event, cfg.QueueSize), done: make(chan struct{})}
+	h.wg.Add(1)
+	go h.run()
+	return h
+}
+
+// Dropped counts events dropped because the asynchronous queue was full.
+func (h *Handler) Dropped() int64 { h.droppedMu.Lock(); defer h.droppedMu.Unlock(); return h.dropped }
+
+func (h *Handler) run() {
+	defer h.wg.Done()
+	buf := make([]Event, 0, h.cfg.BatchSize)
+	tick := time.NewTicker(h.cfg.FlushInterval)
+	defer tick.Stop()
+	flush := func() {
+		if len(buf) == 0 || h.cfg.Exporter == nil {
+			buf = buf[:0]
+			return
+		}
+		batch := append([]Event(nil), buf...)
+		buf = buf[:0]
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_ = h.cfg.Exporter.Export(ctx, batch)
+		cancel()
+	}
+	for {
+		select {
+		case ev, ok := <-h.ch:
+			if !ok {
+				flush()
+				return
+			}
+			buf = append(buf, ev)
+			if len(buf) >= h.cfg.BatchSize {
+				flush()
+			}
+		case <-tick.C:
+			flush()
+		}
+	}
+}
+
+// Close flushes and stops the asynchronous worker.
+func (h *Handler) Close() {
+	h.closeOnce.Do(func() {
+		close(h.ch)
+		h.wg.Wait()
+		close(h.done)
+	})
+}
+
+func (h *Handler) emit(ev Event) {
+	select {
+	case h.ch <- ev:
+	default:
+		h.droppedMu.Lock()
+		h.dropped++
+		h.droppedMu.Unlock()
+	}
+}
+
+func randomID(bytesLen int) string {
+	b := make([]byte, bytesLen)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func sampleByte() float64 {
+	var b [1]byte
+	_, _ = rand.Read(b[:])
+	return float64(b[0]) / 255
+}
+
+func cloneAttrs(attrs map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range attrs {
+		out[k] = v
+	}
+	return out
+}
+
+func baseAttrs(info agent.RunInfo) map[string]any {
+	out := cloneAttrs(info.Attrs)
+	out["threads3.kind"] = string(info.Kind)
+	out["threads3.name"] = info.Name
+	if info.Thread != "" {
+		out["threads3.thread"] = info.Thread
+	}
+	if info.StepKey != "" {
+		out["threads3.step_key"] = info.StepKey
+	}
+	return out
+}
+
+// OnStart implements agent.Handler.
+func (h *Handler) OnStart(ctx context.Context, info agent.RunInfo, input any) context.Context {
+	key := spanKey{h}
+	parent, _ := ctx.Value(key).(spanState)
+	trace := parent.trace
+	sampled := parent.sampled
+	if trace == "" {
+		trace = randomID(16)
+		sampled = sampleByte() <= h.cfg.SampleRate
+	}
+	sp := spanState{trace: trace, span: randomID(8), parent: parent.span, sampled: sampled}
+	if sampled {
+		ev := Event{Type: EventStart, Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
+			TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, Start: time.Now(), Attrs: baseAttrs(info)}
+		if h.cfg.IncludeContent {
+			ev.Input = input
+		}
+		h.emit(ev)
+	}
+	return context.WithValue(ctx, key, sp)
+}
+
+func usageOf(v any) *schema.Usage {
+	switch x := v.(type) {
+	case agent.ModelResponse:
+		if x.Message.Usage != nil {
+			u := *x.Message.Usage
+			return &u
+		}
+	case *agent.ModelResponse:
+		if x != nil && x.Message.Usage != nil {
+			u := *x.Message.Usage
+			return &u
+		}
+	case *agent.Result:
+		if x != nil && x.Usage != nil {
+			u := *x.Usage
+			return &u
+		}
+	case agent.Result:
+		if x.Usage != nil {
+			u := *x.Usage
+			return &u
+		}
+	}
+	return nil
+}
+
+func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, err error, stream bool, chunk any) {
+	sp, ok := ctx.Value(spanKey{h}).(spanState)
+	if !ok || !sp.sampled {
+		return
+	}
+	now := time.Now()
+	ev := Event{Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
+		TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, End: now, Usage: usageOf(output), Attrs: baseAttrs(info)}
+	switch {
+	case stream:
+		ev.Type = EventStream
+		if h.cfg.IncludeContent {
+			ev.Chunk = chunk
+		}
+	case err != nil:
+		ev.Type = EventError
+		ev.Error = err.Error()
+	default:
+		ev.Type = EventEnd
+		if h.cfg.IncludeContent {
+			ev.Output = output
+		}
+	}
+	h.emit(ev)
+}
+
+// OnEnd implements agent.Handler.
+func (h *Handler) OnEnd(ctx context.Context, info agent.RunInfo, output any) {
+	h.finish(ctx, info, output, nil, false, nil)
+}
+
+// OnError implements agent.Handler.
+func (h *Handler) OnError(ctx context.Context, info agent.RunInfo, err error) {
+	h.finish(ctx, info, nil, err, false, nil)
+}
+
+// OnStream implements agent.Handler.
+func (h *Handler) OnStream(ctx context.Context, info agent.RunInfo, chunk any) {
+	h.finish(ctx, info, nil, nil, true, chunk)
+}

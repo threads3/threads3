@@ -55,6 +55,15 @@ func (c Ctx) Value(key any) any {
 	return c.ctx.Value(key)
 }
 
+// WithContext returns a copy of c carrying ctx as its ordinary context while
+// preserving the durable execution and operation scope. It is for framework
+// runtime metadata propagation; workflow code must keep the replacement
+// deterministic across replay.
+func (c Ctx) WithContext(ctx context.Context) Ctx {
+	c.ctx = ctx
+	return c
+}
+
 // WithValue returns a copy of c carrying key/value in its ordinary context.
 // The durable operation scope is unchanged. Values are run-time metadata, not
 // execution state, so workflow code must keep them deterministic across replay.
