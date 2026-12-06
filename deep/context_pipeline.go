@@ -81,7 +81,7 @@ func deepSummarizer(cfg *config, m model.Model) contextplan.SummarizeFunc {
 	}
 }
 
-func contextPlanTransforms(cfg *config, sc SummarizationConfig, m model.Model, includeCompaction bool) []contextplan.Transform {
+func contextPlanTransforms(cfg *config, sc SummarizationConfig, includeCompaction bool) []contextplan.Transform {
 	out := []contextplan.Transform{
 		contextplan.OffloadResults(contextplan.OffloadResultsConfig{Store: contextOffloadStore{backend: cfg.fsBackend()}, ThresholdTokens: 20000, KeepRecent: 8}),
 		contextplan.TruncateArgs(contextplan.TruncateArgsConfig{TriggerFraction: 0.5, MaxChars: 2000,
@@ -108,5 +108,5 @@ func contextPipelineMW(cfg *config, m model.Model, sc SummarizationConfig, inclu
 	if est, ok := m.(model.TokenEstimator); ok {
 		estimator = est
 	}
-	return contextplan.Middleware(contextplan.Config{Model: cm, Budget: budget, Estimator: estimator, Transforms: contextPlanTransforms(cfg, sc, m, includeCompaction)})
+	return contextplan.Middleware(contextplan.Config{Model: cm, Budget: budget, Estimator: estimator, Transforms: contextPlanTransforms(cfg, sc, includeCompaction)})
 }
