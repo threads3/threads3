@@ -156,9 +156,10 @@ func summaryRequest(prompt string, msgs []schema.Message) *model.Request {
 }
 
 type summaryOutcome struct {
-	Text  string        `json:"text"`
-	Model string        `json:"model,omitempty"`
-	Usage *schema.Usage `json:"usage,omitempty"`
+	Text     string        `json:"text"`
+	Provider string        `json:"provider,omitempty"`
+	Model    string        `json:"model,omitempty"`
+	Usage    *schema.Usage `json:"usage,omitempty"`
 }
 
 func (o *summaryOutcome) UnmarshalJSON(raw []byte) error {
@@ -193,7 +194,7 @@ func summarize(ctx context.Context, m model.Model, req *model.Request) (summaryO
 		cp := *msg.Usage
 		usage = &cp
 	}
-	return summaryOutcome{Text: schema.Text(msg.Content), Model: msg.Model, Usage: usage}, nil
+	return summaryOutcome{Text: schema.Text(msg.Content), Provider: msg.Provider, Model: msg.Model, Usage: usage}, nil
 }
 
 func usageModelName(m model.Model) string {
@@ -271,7 +272,11 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 			if outcome.Usage != nil {
 				usage = *outcome.Usage
 			}
-			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Provider: s.model.Info().Provider, Model: modelName, Usage: usage})
+			providerName := outcome.Provider
+			if providerName == "" {
+				providerName = s.model.Info().Provider
+			}
+			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Provider: providerName, Model: modelName, Usage: usage})
 			if err != nil {
 				return summaryOutcome{}, nil, err
 			}
