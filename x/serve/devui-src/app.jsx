@@ -78,7 +78,7 @@ function App(){
  async function loadThreads(){try{setError('');const q=new URLSearchParams();if(status)q.set('status',status);const d=await api('/threads?'+q,token);setThreads(d.threads||[])}catch(e){setError(e.message)}}
  async function loadDetail(t=thread,v=view){if(!t)return;setLoading(true);try{setError('');setData(await api('/threads/'+esc(t)+'/'+v,token))}catch(e){setError(e.message);setData(null)}finally{setLoading(false)}}
  useEffect(()=>{loadThreads()},[token,status]);
- useEffect(()=>{if(thread)loadDetail()},[thread,view,token]);
+ useEffect(()=>{setData(null);if(thread)loadDetail()},[thread,view,token]);
  const shown=threads.filter(t=>!filter||t.id.includes(filter)||(t.agent||'').includes(filter));
  return <div class="app"><header><h1>threads3 dev</h1><div class="tabs">{views.map(v=><button class={view===v?'active':''} onClick={()=>setView(v)}>{labels[v]}</button>)}</div><button onClick={()=>{loadThreads();loadDetail()}}>Refresh</button><div class="token"><input type="password" placeholder="Bearer token" value={token} onInput={e=>setToken(e.currentTarget.value)}/></div></header>
  <Err error={error}/><div class="layout"><aside class="side"><div class="filters"><input placeholder="Filter threads" value={filter} onInput={e=>setFilter(e.currentTarget.value)}/><select value={status} onChange={e=>setStatus(e.currentTarget.value)}><option value="">all statuses</option>{['running','paused','failed','done','ready','unknown','outcome_unknown'].map(s=><option>{s}</option>)}</select></div>
