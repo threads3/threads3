@@ -469,3 +469,37 @@ func TestFlowNodeCallbacksAreDurableScoped(t *testing.T) {
 		t.Fatalf("events %v", h.events)
 	}
 }
+
+func TestInterruptedFlowNodeClosesCallbackObservation(t *testing.T) {
+	type state struct {
+		Value string `json:"value"`
+	}
+	g := flow.NewStateGraph[state]().AddNode("work", func(ctx context.Context, s state) (state, error) {
+		answer, err := flow.InterruptAs[bool](ctx, "approval", nil)
+		if err != nil || !answer {
+			return state{}, err
+		}
+		return s, nil
+	}).AddEdge(flow.START, "work").AddEdge("work", flow.END)
+	r, err := g.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &flowCallbackRecorder{}
+	_, pending, err := r.Run(context.Background(), log.NewMemory(), "flow-cb-pause", r.Input(state{}), durable.WithCallbacks(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("pending %+v", pending)
+	}
+	found := false
+	for _, e := range h.events {
+		if e == "error:flow_node:work" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("events %v", h.events)
+	}
+}
