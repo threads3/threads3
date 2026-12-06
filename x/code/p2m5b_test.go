@@ -318,3 +318,18 @@ func TestCheckpointDoesNotRunFiltersOrRefHooks(t *testing.T) {
 		t.Fatalf("filter or hook executed: %v", err)
 	}
 }
+
+func TestCheckpointRefusesSubdirectoryWorkspace(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := code.CreateCheckpoint(ctx, sub, "sub"); err == nil {
+		t.Fatal("subdirectory checkpoint accepted")
+	}
+	if err := code.UndoCheckpoint(ctx, sub, ""); err == nil {
+		t.Fatal("subdirectory undo accepted")
+	}
+}

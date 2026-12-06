@@ -211,12 +211,28 @@ func snapshotWorktree(ctx context.Context, workdir, tmp string) (string, error) 
 	return gitOutput(ctx, workdir, env, "write-tree")
 }
 
+func requireGitWorktreeRoot(ctx context.Context, workdir string) error {
+	top, err := gitOutput(ctx, workdir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return err
+	}
+	a, err1 := filepath.EvalSymlinks(workdir)
+	b, err2 := filepath.EvalSymlinks(top)
+	if err1 != nil || err2 != nil || a != b {
+		return fmt.Errorf("checkpoints require the workspace to be the git worktree root (%s)", top)
+	}
+	return nil
+}
+
 // CreateCheckpoint records the worktree in a recovery commit without
 // modifying the working tree or index. A temporary index is used to include
 // ordinary untracked files while respecting ignore rules. Blob bytes are
 // copied without Git filters, so creating a checkpoint never executes a
 // repository-configured filter or hook.
 func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint, error) {
+	if err := requireGitWorktreeRoot(ctx, workdir); err != nil {
+		return nil, err
+	}
 	if message == "" {
 		message = "threads3 checkpoint"
 	}
@@ -350,6 +366,9 @@ func validCheckpointID(id string) bool {
 // UndoCheckpoint restores a checkpoint. Files that are neither tracked nor
 // ordinary untracked files (notably ignored build output) are left alone.
 func UndoCheckpoint(ctx context.Context, workdir, id string) error {
+	if err := requireGitWorktreeRoot(ctx, workdir); err != nil {
+		return err
+	}
 	if id == "" {
 		cp, err := LatestCheckpoint(ctx, workdir)
 		if err != nil {
