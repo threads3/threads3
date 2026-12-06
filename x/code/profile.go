@@ -103,10 +103,11 @@ func TrustProjectProfile(configDir, projectRoot string) (string, error) {
 		abs = resolved
 	}
 	target := filepath.Join(abs, ".threads3", projectProfileFile)
-	if _, err := readProfileBytes(target); err != nil {
+	raw, err := readProfileBytes(target)
+	if err != nil {
 		return "", err
 	}
-	return trustpin.Pin(configDir, profileTrustStore, abs, target)
+	return trustpin.PinBytes(configDir, profileTrustStore, abs, raw)
 }
 
 // LoadProfile reads the project and user profile layers, composes them in

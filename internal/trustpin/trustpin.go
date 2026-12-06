@@ -39,13 +39,9 @@ func Check(configDir, storeFile, key, target string) (bool, error) {
 	return CheckBytes(configDir, storeFile, key, raw)
 }
 
-// Pin records the sha256 of target's current bytes under key in
-// configDir/storeFile (atomic write, 0600) and returns the digest.
-func Pin(configDir, storeFile, key, target string) (string, error) {
-	raw, err := os.ReadFile(target)
-	if err != nil {
-		return "", fmt.Errorf("trust: read %s: %w", target, err)
-	}
+// PinBytes records the sha256 of raw under key in configDir/storeFile
+// (atomic write, 0600) and returns the digest.
+func PinBytes(configDir, storeFile, key string, raw []byte) (string, error) {
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
 	tf, err := read(configDir, storeFile)
@@ -68,6 +64,16 @@ func Pin(configDir, storeFile, key, target string) (string, error) {
 		return "", err
 	}
 	return digest, nil
+}
+
+// Pin records the sha256 of target's current bytes under key in
+// configDir/storeFile (atomic write, 0600) and returns the digest.
+func Pin(configDir, storeFile, key, target string) (string, error) {
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		return "", fmt.Errorf("trust: read %s: %w", target, err)
+	}
+	return PinBytes(configDir, storeFile, key, raw)
 }
 
 func read(configDir, storeFile string) (*trustedFile, error) {
