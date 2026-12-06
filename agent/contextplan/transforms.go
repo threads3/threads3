@@ -73,7 +73,7 @@ func (o offloadResults) Apply(ctx context.Context, p *Plan) error {
 		return nil
 	}
 	before := p.Tokens()
-	changed := 0
+	changed, skipped := 0, 0
 	cut := len(p.Request.Messages) - o.cfg.KeepRecent
 	if cut < 0 {
 		cut = 0
@@ -95,6 +95,7 @@ func (o offloadResults) Apply(ctx context.Context, p *Plan) error {
 				// Offloading is an optimization. Some backends (notably a
 				// workspace scoped to a tool call) cannot write outside tool
 				// execution; keep the original result rather than blocking the turn.
+				skipped++
 				continue
 			}
 			p.Entries = append(p.Entries, entries...)
@@ -106,6 +107,9 @@ func (o offloadResults) Apply(ctx context.Context, p *Plan) error {
 	}
 	if changed > 0 {
 		p.Record(o.Name(), "offload", "history", fmt.Sprintf("%d tool results", changed), before)
+	}
+	if skipped > 0 {
+		p.Record(o.Name(), "skip", "history", fmt.Sprintf("%d tool results could not be written", skipped), before)
 	}
 	return nil
 }
