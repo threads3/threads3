@@ -496,10 +496,6 @@ func (c *acpConn) call(ctx context.Context, method string, raw json.RawMessage) 
 		if err != nil {
 			return nil, err
 		}
-		a, err := c.agent(ctx)
-		if err != nil {
-			return nil, err
-		}
 		runCtx, cancel := context.WithCancel(ctx)
 		c.sessionsMu.Lock()
 		sess := c.sessions[p.SessionID]
@@ -511,6 +507,11 @@ func (c *acpConn) call(ctx context.Context, method string, raw json.RawMessage) 
 		sess.cancel = cancel
 		sess.mu.Unlock()
 		c.sessionsMu.Unlock()
+		a, err := c.agent(runCtx)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
 		defer func() {
 			sess.mu.Lock()
 			sess.cancel = nil
