@@ -14,8 +14,16 @@ function useToken(){
  const setToken=v=>{setTokenState(v);if(v)localStorage.setItem('threads3-dev-token',v);else localStorage.removeItem('threads3-dev-token')};
  return [token,setToken];
 }
+function loopbackHost(){
+ const h=location.hostname;
+ return h==='localhost'||h==='::1'||h==='[::1]'||/^127\./.test(h);
+}
 async function api(path,token){
- const headers={};if(token)headers.Authorization='Bearer '+token;
+ const headers={};
+ if(token){
+  if(location.protocol==='http:'&&!loopbackHost())throw new Error('refusing to send a bearer token over non-loopback plain HTTP');
+  headers.Authorization='Bearer '+token;
+ }
  const r=await fetch(apiBase+path,{headers});
  if(!r.ok){let msg=r.status+' '+r.statusText;try{msg=(await r.json()).error||msg}catch{}throw new Error(msg)}
  return r.json();
