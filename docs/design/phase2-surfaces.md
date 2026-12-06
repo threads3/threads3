@@ -235,6 +235,15 @@ P2M3a（第 3 周前半，Responses / AG-UI）实施时固定以下边界：
 - `POST /v1/agui/{agent}` 实现 AG-UI 1.0 的 HTTP+SSE 绑定：请求体是 `RunAgentInput`，响应每帧 data 为一个协议事件。服务端线程日志是权威历史；适配器把客户端 transcript 与服务端投影的最长一致前缀对齐，只提交新增尾部，冲突返回 409。`runId` 映射为 `agent.Input.Key`，传输重试不会重复执行同一逻辑输入；已经去重的重试只保证终态，不完整重建已丢失的瞬时 delta 流。client-provided tools、tool/activity/reasoning 输入消息、客户端 state 注入和 resume 输入暂不映射，收到后显式拒绝。
 - 两种协议都复用同一 `Auth`/`Quota`/线程命名空间检查；协议适配层不得绕过 `agent`/`durable` 的 memoization、审批和副作用对账语义。
 
+
+P2M3b（第 3 周中段，A2A）实施时固定以下边界：
+
+- A2A 适配器仍以 `x/serve` HTTP 路由原型挂载：agent card 在 `GET /v1/a2a/{agent}/agent-card`，JSON-RPC 在 `POST /v1/a2a/{agent}/rpc`；标准 `.well-known` 发现路径和可逆 `ext` 包装留到 P2M3c。服务端只实现 A2A 1.0 的 PascalCase JSON-RPC 方法，因此 RPC 请求必须带 `A2A-Version: 1.0`；省略版本时按规范代表 0.3，本适配器显式返回版本错误而不是误当成 1.0。
+- `contextId` 映射为服务端线程 id；缺省时服务端创建线程并返回该 id。一个 A2A Task 映射为一次 Runner invocation，而不是跨多次用户输入的逻辑任务：终态 Task 不接受继续输入，`taskId` 续接显式返回 UnsupportedOperation，下一零散用户轮次必须用 `contextId` 创建新 Task。`messageId` 映射为 `agent.Input.Key`，因此传输层重试同一逻辑消息不会重复执行。
+- 当前只接受文本 parts；file/data parts 显式返回 ContentTypeNotSupported。最终 assistant 文本映射为 `response` artifact。审批暂停和 outcome-unknown 映射为 `TASK_STATE_INPUT_REQUIRED`，但恢复审批/对账仍必须走 threads3 原生 REST/JSON-RPC；A2A 输入不会绕过审批语义。
+- `SendStreamingMessage` 用 SSE 返回初始 Task、状态迁移和最终 artifact 事件；当前从 Runner 操作状态轮询，不做 token/artifact 增量切片。`GetTask` 可通过 SQLQueue 的共享运行状态跨进程查找；`ListTasks` 当前基于本进程 Runner 顺序，仅适合原型部署，不支持真实分页游标。任务历史不能从共享运行状态准确重建前保持省略，`historyLength` 被接受但不会编造跨任务历史。
+- `SubscribeToTask`、push notification 配置和 extended agent card 显式返回 UnsupportedOperation。认证按方法区分读/写 scope，线程命名空间过滤与 REST 相同；适配器不得把其他 tenant/user 的 task 暴露在 List/Get 中。
+
 ## 8. 风险与待决问题
 
 | 风险 / 问题 | 应对 |

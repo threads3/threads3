@@ -106,6 +106,18 @@ func principalThreadAccess(p Principal, thread string) bool {
 	return parts[1] == p.User || hasScope(p, ScopeAdmin)
 }
 
+func (s *Server) principalCanThread(ctx context.Context, r *http.Request, id string) bool {
+	if s.cfg.Auth == nil || id == "" {
+		return true
+	}
+	checkID := id
+	if info, statErr := s.cfg.Store.Stat(ctx, id); statErr == nil {
+		checkID = info.Header.ID
+	}
+	p, err := s.cfg.Auth.Authenticate(ctx, r)
+	return err == nil && principalThreadAccess(p, checkID)
+}
+
 func (s *Server) authorizeThreadID(w http.ResponseWriter, r *http.Request, id string) bool {
 	if !s.authorize(w, r, ScopeWrite) {
 		return false

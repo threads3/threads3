@@ -87,6 +87,12 @@ func (s *Server) Handler() http.Handler {
 			s.handleAGUI(w, r)
 		}
 	})
+	m.HandleFunc("GET /v1/a2a/{agent}/agent-card", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeRead) {
+			s.handleA2ACard(w, r)
+		}
+	})
+	m.HandleFunc("POST /v1/a2a/{agent}/rpc", s.handleA2ARPC)
 	m.HandleFunc("POST /v1/triggers/{trigger}", s.handleTrigger)
 	m.HandleFunc("GET /v1/rpc", s.handleRPC)
 	return m
