@@ -1,0 +1,263 @@
+package code_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+	code "github.com/threads3/threads3/x/code"
+)
+
+var ctx = context.Background()
+
+func textStep(s string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
+}
+
+func callStep(id, name, input string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+}
+
+func setupProject(t *testing.T) (workdir, conf string) {
+	t.Helper()
+	root := t.TempDir()
+	conf = t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workdir = filepath.Join(root, "sub")
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return workdir, conf
+}
+
+func TestPrepareDiscoversProjectContextAndSessions(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	if err := os.WriteFile(filepath.Join(conf, "AGENTS.md"), []byte("global"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("root"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdir, "CLAUDE.md"), []byte("nested"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".threads3", "skills", "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.ProjectRoot != root || !strings.Contains(env.SessionDir, filepath.Join("sessions", code.ProjectKey(root))) {
+		t.Fatalf("env %+v", env)
+	}
+	want := []string{filepath.Join(conf, "AGENTS.md"), filepath.Join(root, "AGENTS.md"), filepath.Join(workdir, "CLAUDE.md")}
+	if !slices.Equal(env.ContextFiles, want) {
+		t.Fatalf("context %v want %v", env.ContextFiles, want)
+	}
+	if !slices.Equal(env.SkillDirs, []string{filepath.Join(root, ".threads3", "skills")}) {
+		t.Fatalf("skills %v", env.SkillDirs)
+	}
+	if got, err := env.LatestSession(ctx); err != nil || got != "" {
+		t.Fatalf("latest %q %v", got, err)
+	}
+}
+
+func TestApprovalModeParsingIsNormalized(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: "PLAN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Policy.Mode != "plan" || env.Sandbox.Mode != "read-only" {
+		t.Fatalf("policy %+v sandbox %+v", env.Policy, env.Sandbox)
+	}
+}
+
+func TestYoloAllowsClassifiedCalls(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeYolo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := tool.Spec{Name: "bash", Effect: tool.EffectExec, Classify: func(json.RawMessage) string { return tool.ClassOutsideSandbox }}
+	if got := policy.Evaluate(env.Policy, spec, json.RawMessage(`{}`), policy.Env{Sandboxed: true}); got != policy.DecisionAllow {
+		t.Fatalf("decision %s", got)
+	}
+}
+
+func TestExpandFileRefs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := code.ExpandFileRefs(dir, "fix @a.txt please")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `<untrusted_file_content path="a.txt"`) || !strings.Contains(out, "alpha") {
+		t.Fatalf("expanded %q", out)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dir), "outside"), []byte("out"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := code.ExpandFileRefs(dir, "fix @../outside"); err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("escape err %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin"), []byte{0, 1}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := code.ExpandFileRefs(dir, "fix @bin"); err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Fatalf("binary err %v", err)
+	}
+}
+
+func TestAutoModeWritesInWorkspaceAndPersistsSession(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("w", "write_file", `{"path":"src/a.txt","content":"alpha"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("status %+v", res)
+	}
+	if b, err := os.ReadFile(filepath.Join(workdir, "src", "a.txt")); err != nil || string(b) != "alpha" {
+		t.Fatalf("file %q %v", b, err)
+	}
+	latest, err := a.Env.LatestSession(ctx)
+	if err != nil || latest != res.Thread {
+		t.Fatalf("latest %q thread %q err %v", latest, res.Thread, err)
+	}
+}
+
+func TestSessionSurvivesAgentRestart(t *testing.T) {
+	workdir, conf := setupProject(t)
+	first := fake.New(fake.Config{Steps: []fake.Step{textStep("first")}})
+	a, err := code.New(first, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", deep.Prompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := res.Thread
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := fake.New(fake.Config{Steps: []fake.Step{textStep("second")}})
+	reopened, err := code.New(second, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	res, err = reopened.Invoke(ctx, thread, deep.Prompt("again"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || len(second.Requests()) != 1 || len(second.Requests()[0].Messages) < 3 {
+		t.Fatalf("resumed %+v requests %d messages %d", res, len(second.Requests()), len(second.Requests()[0].Messages))
+	}
+}
+
+func TestGitStatusRunsSandboxedInAutoMode(t *testing.T) {
+	if !sandbox.Default().Available() {
+		t.Skip("sandbox unavailable")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	workdir, conf := setupProject(t)
+	init := exec.Command("git", "init")
+	init.Dir = workdir
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s %v", out, err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("g", "git_status", `{}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("status %+v", res)
+	}
+}
+
+func TestPlanModeDeniesWrite(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("w", "write_file", `{"path":"a.txt","content":"alpha"}`),
+		textStep("cannot write"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModePlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Invoke(ctx, "", deep.Prompt("write")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("plan write exists: %v", err)
+	}
+}
+
+func TestAskModePausesBashAndResumeUsesDecision(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("b", "bash", `{"command":"true"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("paused %+v", res)
+	}
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: deep.Decision{Type: deep.Approve}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("resumed %+v", res)
+	}
+}

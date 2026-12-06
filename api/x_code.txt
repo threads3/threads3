@@ -1,0 +1,44 @@
+const MaxFileRefBytes
+const MaxFileRefTotalBytes
+const ModeAsk ApprovalMode
+const ModeAuto ApprovalMode
+const ModePlan ApprovalMode
+const ModeYolo ApprovalMode
+embed Agent *deep.Agent
+field Agent.Env *Environment
+field Config.ApprovalMode ApprovalMode
+field Config.ConfigDir string
+field Config.DeepOptions []deep.Option
+field Config.ExtraTools []tool.Tool
+field Config.Middleware []agent.Middleware
+field Config.Name string
+field Config.Rules []policy.Rule
+field Config.SandboxNetwork bool
+field Config.SystemPrompt string
+field Config.Web webtool.Config
+field Config.Workdir string
+field Config.WritableRoots []string
+field Environment.ConfigDir string
+field Environment.ContextFiles []string
+field Environment.Policy policy.Config
+field Environment.ProjectRoot string
+field Environment.Sandbox sandbox.Spec
+field Environment.SessionDir string
+field Environment.SkillDirs []string
+field Environment.Store log.Store
+field Environment.Workdir string
+func DiscoverContext(string, string, string) []string
+func ExpandFileRefs(string, string) (string, error)
+func GitTools() []tool.Tool
+func New(model.Model, Config) (*Agent, error)
+func NewWithEnvironment(model.Model, *Environment, Config) (*Agent, error)
+func ParseApprovalMode(string) (ApprovalMode, error)
+func Prepare(Config) (*Environment, error)
+func ProjectKey(string) string
+func ProjectRoot(string) string
+method (*Environment) LatestSession(context.Context) (string, error)
+method (*Environment) Sessions(context.Context) ([]log.Info, error)
+type Agent struct
+type ApprovalMode string
+type Config struct
+type Environment struct

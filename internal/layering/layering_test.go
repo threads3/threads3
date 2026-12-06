@@ -113,6 +113,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			forbid: []string{"deep", "integrations"},
 			why:    "serve is a protocol composition layer over agent/durable/log and stays independent of deep presets",
 		},
+		{
+			from:   []string{"x/code"},
+			forbid: []string{"flow", "store", "integrations", "x/serve"},
+			why:    "code is a terminal composition layer over deep and stays independent of workflows, storage drivers and service adapters",
+		},
 	}
 	pkgs := moduleImports(t)
 	for pkg, imports := range pkgs {
