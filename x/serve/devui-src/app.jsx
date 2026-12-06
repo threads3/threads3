@@ -116,6 +116,7 @@ function App(){
  async function loadThreads(){try{setError('');const q=new URLSearchParams();if(status)q.set('status',status);const d=await api('/threads?'+q,token);setThreads(d.threads||[])}catch(e){setError(e.message)}}
  async function loadDetail(t=thread,v=view,offset=ioOffset){
   if(!t)return;setLoading(true);try{setError('');
+   if(v==='compare'){setData({});setLoading(false);return}
    const page=v==='model-io'?`?limit=50${offset==null?'':'&offset='+offset}`:'';
    const d=await api('/threads/'+esc(t)+'/'+v+page,token);
    if(v==='model-io'&&offset==null&&d.total>d.limit&&d.total-d.limit>0){setIoOffset(d.total-d.limit);return}
