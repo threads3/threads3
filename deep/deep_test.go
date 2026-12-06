@@ -210,6 +210,7 @@ func TestSummarizationFoldsRequests(t *testing.T) {
 func TestSummarizationUsageIsPersistedWithModel(t *testing.T) {
 	withUsage := func(step fake.Step, in, out int64) fake.Step {
 		step.Message.Usage = &schema.Usage{InputTokens: in, OutputTokens: out, Known: true}
+		step.Message.Model = "fake:summary-exact"
 		return step
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
@@ -239,7 +240,7 @@ func TestSummarizationUsageIsPersistedWithModel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if d.Kind == "auxiliary" && d.Model == "fake:fake" && d.Usage.InputTokens == 21 && d.Usage.OutputTokens == 4 {
+		if d.Kind == "auxiliary" && d.Model == "fake:summary-exact" && d.Usage.InputTokens == 21 && d.Usage.OutputTokens == 4 {
 			found = true
 		}
 	}

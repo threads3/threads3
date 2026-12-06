@@ -156,6 +156,7 @@ func summaryRequest(prompt string, msgs []schema.Message) *model.Request {
 
 type summaryOutcome struct {
 	Text  string        `json:"text"`
+	Model string        `json:"model,omitempty"`
 	Usage *schema.Usage `json:"usage,omitempty"`
 }
 
@@ -176,7 +177,7 @@ func summarize(ctx context.Context, m model.Model, req *model.Request) (summaryO
 		cp := *msg.Usage
 		usage = &cp
 	}
-	return summaryOutcome{Text: schema.Text(msg.Content), Usage: usage}, nil
+	return summaryOutcome{Text: schema.Text(msg.Content), Model: msg.Model, Usage: usage}, nil
 }
 
 func usageModelName(m model.Model) string {
@@ -246,7 +247,11 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 		if err != nil {
 			return nil, fmt.Errorf("summarization: %w", err)
 		}
-		agent.ReportModelUsage(ctx, usageModelName(s.model), summary.Usage)
+		modelName := summary.Model
+		if modelName == "" {
+			modelName = usageModelName(s.model)
+		}
+		agent.ReportModelUsage(ctx, modelName, summary.Usage)
 		var archived []string
 		var archiveEntries []log.Entry
 		if s.cfg.Archive != nil {
