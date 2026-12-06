@@ -438,10 +438,11 @@ func (s summarizeTransform) Apply(ctx context.Context, p *Plan) error {
 	if !ok {
 		return fmt.Errorf("summarize outside durable execution")
 	}
-	old := CloneRequest(&model.Request{Messages: p.original[:cut]}).Messages
-	if len(old) != cut {
-		old = CloneRequest(&model.Request{Messages: p.Request.Messages[:cut]}).Messages
+	source := p.original
+	if len(source) != len(p.Request.Messages) {
+		source = p.Request.Messages
 	}
+	old := CloneRequest(&model.Request{Messages: source[:cut]}).Messages
 	summary, err := durable.StepEntries(dc, "summarize", func(stepCtx context.Context) (summaryOutcome, []log.Entry, error) {
 		summarizer := s.cfg.Summarizer
 		if summarizer == nil {
