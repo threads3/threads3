@@ -158,12 +158,19 @@ func hashFiles(ctx context.Context, workdir string, paths []string) (map[string]
 		}
 		close(jobs)
 	}()
+	var firstErr error
 	for range paths {
 		r := <-results
 		if r.err != nil {
-			return nil, fmt.Errorf("hash %s: %w", r.path, r.err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("hash %s: %w", r.path, r.err)
+			}
+			continue
 		}
 		res[r.path] = r.oid
+	}
+	if firstErr != nil {
+		return nil, firstErr
 	}
 	return res, nil
 }
