@@ -188,3 +188,14 @@ func TestShellTimeoutConfig(t *testing.T) {
 		t.Fatalf("%+v %v", res, err)
 	}
 }
+
+func TestShellToolsDisableBackgroundSchema(t *testing.T) {
+	spec := ShellToolsWith(ShellConfig{DisableBackground: true})[0].Spec()
+	if strings.Contains(string(spec.InputSchema), "run_in_background") || strings.Contains(spec.Description, "run_in_background") {
+		t.Fatal("background advertised")
+	}
+	res, err := ShellToolsWith(ShellConfig{DisableBackground: true})[0].Execute(context.Background(), tool.Call{Input: json.RawMessage(`{"command":"true","run_in_background":true}`)})
+	if err != nil || !res.IsError || !strings.Contains(res.Content[0].Text, "background processes unavailable") {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}

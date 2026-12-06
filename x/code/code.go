@@ -291,7 +291,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	if webcfg.ConfigDir == "" {
 		webcfg.ConfigDir = env.ConfigDir
 	}
-	shell := coding.ShellTools()
+	shell := coding.ShellToolsWith(coding.ShellConfig{DisableBackground: true})
 	shell = slices.DeleteFunc(shell, func(t tool.Tool) bool { return t.Spec().Name == "todo_write" })
 	tools := append([]tool.Tool{}, sandboxedTools(env.Sandbox, shell...)...)
 	tools = append(tools, sandboxedTools(env.Sandbox, GitTools()...)...)

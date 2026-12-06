@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/threads3/threads3/internal/clip"
@@ -26,21 +27,7 @@ type bashArgs struct {
 	Justification  string `json:"justification"`
 }
 
-func (bashTool) Spec() tool.Spec {
-	return tool.Spec{
-		Classify: classifyBash,
-		Name:     "bash", Version: "1", Effect: tool.EffectExec,
-		// The tool self-bounds at ≤600s; set the runtime bound just above
-		// that so a model-requested long timeout is not cut at 120s.
-		Timeout: 11 * time.Minute,
-		Description: "Run a shell command in the workspace (bash -c). " +
-			"Combined output is truncated to 64 KiB; the result includes the exit code. " +
-			"With run_in_background the command detaches and returns a process_id " +
-			"for bash_output / kill_process. " +
-			"Commands usually run in a sandbox (no outbound network, writes only inside the workspace). " +
-			"Only when a command failed because of the sandbox (e.g. a package install or git push needing the network), " +
-			"retry it with outside_sandbox: true and a one-line justification; the user must approve it.",
-		InputSchema: json.RawMessage(`{
+var bashSchema = json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"command":{"type":"string"},
@@ -51,7 +38,34 @@ func (bashTool) Spec() tool.Spec {
 			},
 			"required":["command"],
 			"additionalProperties":false
-		}`),
+		}`)
+
+var bashForegroundSchema = json.RawMessage(strings.Replace(string(bashSchema), "\n\t\t\t\t\"run_in_background\":{\"type\":\"boolean\"},", "", 1))
+
+func (b bashTool) Spec() tool.Spec {
+	desc := "Run a shell command in the workspace (bash -c). " +
+		"Combined output is truncated to 64 KiB; the result includes the exit code. " +
+		"With run_in_background the command detaches and returns a process_id " +
+		"for bash_output / kill_process. " +
+		"Commands usually run in a sandbox (no outbound network, writes only inside the workspace). " +
+		"Only when a command failed because of the sandbox (e.g. a package install or git push needing the network), " +
+		"retry it with outside_sandbox: true and a one-line justification; the user must approve it."
+	schema := bashSchema
+	if b.cfg.DisableBackground {
+		desc = "Run a shell command in the workspace (bash -c). " +
+			"Combined output is truncated to 64 KiB; the result includes the exit code. " +
+			"Commands usually run in a sandbox (no outbound network, writes only inside the workspace). " +
+			"Only when a command failed because of the sandbox, retry it with outside_sandbox: true and a one-line justification; the user must approve it."
+		schema = bashForegroundSchema
+	}
+	return tool.Spec{
+		Classify: classifyBash,
+		Name:     "bash", Version: "1", Effect: tool.EffectExec,
+		// The tool self-bounds at ≤600s; set the runtime bound just above
+		// that so a model-requested long timeout is not cut at 120s.
+		Timeout:     11 * time.Minute,
+		Description: desc,
+		InputSchema: schema,
 	}
 }
 
@@ -69,6 +83,9 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 		return errf("empty command"), nil
 	}
 	if a.RunInBackground {
+		if b.cfg.DisableBackground {
+			return errf("background processes unavailable"), nil
+		}
 		if c.Procs == nil {
 			return errf("capability_missing: background processes unavailable"), nil
 		}
