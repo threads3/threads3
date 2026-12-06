@@ -36,7 +36,8 @@ function Tree({data}){
  const [selected,setSelected]=useState(null);
  const entries=data?.entries||[];
  const byId=useMemo(()=>new Map(entries.map(e=>[e.id,e])),[entries]);
- const depth=e=>{let d=0,seen=new Set();let p=e?.parent;while(p&&byId.has(p)&&!seen.has(p)){seen.add(p);d++;p=byId.get(p).parent}return d};
+ const childCount=useMemo(()=>{const m=new Map();for(const e of entries)m.set(e.parent,(m.get(e.parent)||0)+1);return m},[entries]);
+ const depth=e=>{let d=0,seen=new Set();let p=e?.parent;while(p&&byId.has(p)&&!seen.has(p)){seen.add(p);if((childCount.get(p)||0)>1)d++;p=byId.get(p).parent}return Math.min(d,10)};
  const sel=entries.find(e=>e.id===selected);
  return <div class="split"><div class="card"><h3>Entries <span class="muted small">{entries.length}{data?.truncated?' of '+data.total:''}</span></h3>
   <ul class="tree">{entries.map(e=><li key={e.id} class={(e.active?'active ':'')+(selected===e.id?'selected':'')} style={{paddingLeft:(depth(e)*14+4)+'px'}} onClick={()=>setSelected(e.id)}>
