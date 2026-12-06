@@ -661,27 +661,10 @@ func (fit) Apply(ctx context.Context, p *Plan) error {
 	if dropped > 0 {
 		p.Record("fit", "drop_turns", "history", fmt.Sprintf("%d oldest messages", dropped), before)
 	}
-	// If the history is already at its minimum, continue in ascending section
-	// priority: optional system sections first (they are additive context),
-	// then tool definitions from the end. system.base is never removed
-	// automatically.
-	for p.Tokens() > limit {
-		parts := splitSystem(p.Request.System)
-		cut := -1
-		for i := len(parts) - 1; i >= 0; i-- {
-			if parts[i].name != "system.base" {
-				cut = i
-				break
-			}
-		}
-		if cut < 0 {
-			break
-		}
-		name := parts[cut].name
-		parts = append(parts[:cut], parts[cut+1:]...)
-		p.Request.System = joinSystemParts(parts)
-		p.Record("fit", "drop_section", name, "over input budget", before)
-	}
+	// System prompt sections are instructions, not disposable context.
+	// Once history reaches its minimum, only tool definitions are dropped;
+	// an irreducible system prompt is sent over budget rather than silently
+	// losing required rules.
 	for p.Tokens() > limit && len(p.Request.Tools) > 0 {
 		name := p.Request.Tools[len(p.Request.Tools)-1].Name
 		p.Request.Tools = p.Request.Tools[:len(p.Request.Tools)-1]
