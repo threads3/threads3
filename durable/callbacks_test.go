@@ -101,3 +101,38 @@ func TestCallbackWrappedStepContextRemainsDurable(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type pauseCallbackRecorder struct {
+	starts int
+	errors int
+}
+
+func (h *pauseCallbackRecorder) OnStart(ctx context.Context, info durable.RunInfo, input any) context.Context {
+	if info.Kind == durable.KindStep {
+		h.starts++
+	}
+	return ctx
+}
+func (h *pauseCallbackRecorder) OnEnd(context.Context, durable.RunInfo, any) {}
+func (h *pauseCallbackRecorder) OnError(_ context.Context, info durable.RunInfo, err error) {
+	if info.Kind == durable.KindStep {
+		h.errors++
+	}
+}
+func (h *pauseCallbackRecorder) OnStream(context.Context, durable.RunInfo, any) {}
+
+func TestPausedStepClosesCallbackObservation(t *testing.T) {
+	st := log.NewMemory()
+	h := &pauseCallbackRecorder{}
+	_, err := durable.Run(context.Background(), st, "cb-pause", func(c durable.Ctx) (int, error) {
+		return durable.Step(c, "pause", func(ctx context.Context) (int, error) {
+			return durable.Await[int](ctx.(durable.Ctx), "answer", nil)
+		})
+	}, durable.WithCallbacks(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.starts != 1 || h.errors != 1 {
+		t.Fatalf("starts=%d errors=%d", h.starts, h.errors)
+	}
+}

@@ -15,6 +15,7 @@ import (
 )
 
 var errOutsideRun = errors.New("durable: operation outside Run")
+var errStepPaused = errors.New("durable: step paused")
 
 // RetryPolicy retries a failing step before its final error is recorded.
 type RetryPolicy struct {
@@ -216,7 +217,19 @@ func runStepAttempts[T any](c Ctx, key string, fn func(context.Context) (T, []lo
 		if _, ok := stepCtx.(Ctx); !ok {
 			stepCtx = Ctx{ctx: stepCtx, ex: c.ex, scope: key}
 		}
-		v, entries, err := fn(stepCtx)
+		var v T
+		var entries []log.Entry
+		var err error
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					perr := stepPanicError(p)
+					CallbackError(stepCtx, stepInfo, perr)
+					panic(p)
+				}
+			}()
+			v, entries, err = fn(stepCtx)
+		}()
 		if err != nil {
 			CallbackError(stepCtx, stepInfo, err)
 		} else {
@@ -242,6 +255,16 @@ func runStepAttempts[T any](c Ctx, key string, fn func(context.Context) (T, []lo
 			delay = maxDelay
 		}
 	}
+}
+
+func stepPanicError(p any) error {
+	if _, ok := p.(pauseSignal); ok {
+		return errStepPaused
+	}
+	if err, ok := p.(error); ok {
+		return err
+	}
+	return &PanicError{Value: p}
 }
 
 func cancelledByParent(c Ctx, err error) bool {
