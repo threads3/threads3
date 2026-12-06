@@ -46,7 +46,7 @@ func GitTools() []tool.Tool {
 					if err := validGitPath(in.Path); err != nil {
 						return tool.TextResult(err.Error(), true), nil
 					}
-					args = append(args, "--", filepath.ToSlash(in.Path))
+					args = append(args, "--", ":/"+filepath.ToSlash(in.Path))
 				}
 				return runGit(ctx, c, args...)
 			}),
