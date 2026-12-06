@@ -224,15 +224,7 @@ func Prepare(cfg Config) (*Environment, error) {
 		// The per-project directory commonly does not exist before Prepare.
 		// Canonicalize the config root and, when present, the sessions directory;
 		// symlinked components still use the operating system's exact semantics.
-		resolvedConf, err := filepath.EvalSymlinks(conf)
-		if err != nil {
-			return ""
-		}
-		sessions := filepath.Join(resolvedConf, "sessions")
-		if resolved, err := filepath.EvalSymlinks(sessions); err == nil {
-			sessions = resolved
-		}
-		return filepath.Join(sessions, key)
+		return resolveExistingPath(sessionDir)
 	}
 	if resolved := canonicalSessionDir(); resolved != "" {
 		if insideWorkspace(resolved) {

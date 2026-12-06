@@ -68,6 +68,29 @@ func canonicalDir(p string) string {
 	return filepath.Clean(p)
 }
 
+// resolveExistingPath canonicalizes the deepest existing ancestor of p with
+// the operating system's symlink rules, then reattaches missing trailing
+// elements. It does not interpret dangling symlinks: Prepare rejects those
+// when the session directory cannot be created.
+func resolveExistingPath(p string) string {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 func discoverSkillDirs(configDir, projectRoot string) []string {
 	var out []string
 	for _, dir := range []string{filepath.Join(projectRoot, ".threads3", "skills"), filepath.Join(configDir, "skills")} {

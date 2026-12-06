@@ -387,6 +387,23 @@ func TestConfigSymlinkTargetDotDotUsesResolvedParent(t *testing.T) {
 	}
 }
 
+func TestMissingConfigBelowWorkspaceSymlinkCanPointOutside(t *testing.T) {
+	workdir, _ := setupProject(t)
+	outside := canonicalPath(t, t.TempDir())
+	link := filepath.Join(workdir, "outside-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: filepath.Join(link, "new-config")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(outside, "new-config", "sessions")
+	if !strings.HasPrefix(env.SessionDir, want+string(filepath.Separator)) {
+		t.Fatalf("session dir %q want under %q", env.SessionDir, want)
+	}
+}
+
 func TestSessionsSymlinkIntoWorkspaceRejected(t *testing.T) {
 	workdir, conf := setupProject(t)
 	target := filepath.Join(workdir, "session-target")
