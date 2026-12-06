@@ -29,6 +29,7 @@ field Snapshot.Events []EventSpec
 field Snapshot.Loaded []string
 field Snapshot.Profile []Row
 field Snapshot.Subscriptions []Subscription
+field Snapshot.Version uint64
 field Subscription.Event string
 field Subscription.Order uint64
 field Subscription.Owner string

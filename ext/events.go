@@ -214,6 +214,7 @@ type Subscription struct {
 // subscriptions for diagnostics. Handler functions are intentionally not
 // exposed.
 type Snapshot struct {
+	Version       uint64         `json:"version"`
 	Loaded        []string       `json:"loaded"`
 	Events        []EventSpec    `json:"events"`
 	Subscriptions []Subscription `json:"subscriptions"`
@@ -224,7 +225,7 @@ type Snapshot struct {
 func (h *Host) Snapshot() Snapshot {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := Snapshot{Loaded: slices.Clone(h.order), Events: make([]EventSpec, 0, len(h.events)), Profile: slices.Clone(h.profile)}
+	out := Snapshot{Version: h.version, Loaded: slices.Clone(h.order), Events: make([]EventSpec, 0, len(h.events)), Profile: slices.Clone(h.profile)}
 	for _, s := range h.events {
 		out.Events = append(out.Events, s)
 	}
