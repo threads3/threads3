@@ -230,7 +230,7 @@ func (c *acpConn) emitEvent(session string, st *acpRunState, ev agent.Event) err
 	return nil
 }
 
-func (c *acpConn) drainStream(ctx context.Context, session string, st *acpRunState, seq func(func(agent.Event, error) bool)) (*agent.Result, error) {
+func (c *acpConn) drainStream(session string, st *acpRunState, seq func(func(agent.Event, error) bool)) (*agent.Result, error) {
 	var result *agent.Result
 	for ev, err := range seq {
 		if ev.Kind == agent.EventResult {
@@ -308,7 +308,7 @@ func (c *acpConn) resolveApprovals(ctx context.Context, session string, st *acpR
 			}
 		}
 		var err error
-		result, err = c.drainStream(ctx, session, st, a.ResumeStream(ctx, session, answers))
+		result, err = c.drainStream(session, st, a.ResumeStream(ctx, session, answers))
 		if err != nil {
 			return result, err
 		}
@@ -509,7 +509,7 @@ func (c *acpConn) call(ctx context.Context, method string, raw json.RawMessage) 
 			cancel()
 		}()
 		st := &acpRunState{}
-		result, err := c.drainStream(runCtx, p.SessionID, st, a.Stream(runCtx, p.SessionID, agent.Input{Messages: []schema.Message{{Role: schema.RoleUser, Content: blocks}}}))
+		result, err := c.drainStream(p.SessionID, st, a.Stream(runCtx, p.SessionID, agent.Input{Messages: []schema.Message{{Role: schema.RoleUser, Content: blocks}}}))
 		if err == nil {
 			result, err = c.resolveApprovals(runCtx, p.SessionID, st, a, result)
 		}
