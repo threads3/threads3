@@ -433,6 +433,7 @@ type modelUsageContextKey struct{}
 
 type invocationUsageCall struct {
 	usage     schema.Usage
+	model     string
 	modelStep any
 }
 
@@ -442,27 +443,27 @@ type invocationUsage struct {
 	calls []invocationUsageCall
 }
 
-func (u *invocationUsage) add(ctx context.Context, usage *schema.Usage) {
+func (u *invocationUsage) add(ctx context.Context, modelName string, usage *schema.Usage) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	cp := schema.Usage{Known: false}
 	if usage != nil {
 		cp = *usage
 	}
-	u.calls = append(u.calls, invocationUsageCall{usage: cp, modelStep: ctx.Value(modelUsageContextKey{})})
+	u.calls = append(u.calls, invocationUsageCall{usage: cp, model: modelName, modelStep: ctx.Value(modelUsageContextKey{})})
 	if u.total == nil {
 		u.total = &schema.Usage{Known: true}
 	}
 	u.total.Add(usage)
 }
 
-func (u *invocationUsage) forModelStep(token any) []schema.Usage {
+func (u *invocationUsage) forModelStep(token any) []invocationUsageCall {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	var out []schema.Usage
+	var out []invocationUsageCall
 	for _, call := range u.calls {
 		if call.modelStep == token {
-			out = append(out, call.usage)
+			out = append(out, call)
 		}
 	}
 	return out
@@ -472,8 +473,13 @@ func (u *invocationUsage) forModelStep(token any) []schema.Usage {
 // inside this invocation. Memoized durable replay does not execute the caller,
 // so reported usage is not counted twice.
 func ReportUsage(ctx context.Context, usage *schema.Usage) {
+	ReportModelUsage(ctx, "", usage)
+}
+
+// ReportModelUsage is ReportUsage with the auxiliary model's name.
+func ReportModelUsage(ctx context.Context, modelName string, usage *schema.Usage) {
 	if u, ok := ctx.Value(invocationUsageKey{}).(*invocationUsage); ok {
-		u.add(ctx, usage)
+		u.add(ctx, modelName, usage)
 	}
 }
 
@@ -701,7 +707,11 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 	return durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
 		usageCounter, _ := ctx.Value(invocationUsageKey{}).(*invocationUsage)
 		usageToken := new(int)
-		ctx = context.WithValue(ctx, modelUsageContextKey{}, usageToken)
+		if dc, ok := durable.FromContext(ctx); ok {
+			ctx = dc.WithValue(modelUsageContextKey{}, usageToken)
+		} else {
+			ctx = context.WithValue(ctx, modelUsageContextKey{}, usageToken)
+		}
 		req, inboxEntries, branch, err := a.buildRequest(ctx, thread)
 		if err != nil {
 			return nil, nil, err
@@ -721,7 +731,7 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		entries = append(entries, resp.Entries...)
 		if usageCounter != nil {
 			for _, call := range usageCounter.forModelStep(usageToken) {
-				ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Usage: call})
+				ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Model: call.model, Usage: call.usage})
 				if err != nil {
 					return nil, nil, err
 				}
