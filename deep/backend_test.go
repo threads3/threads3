@@ -437,6 +437,30 @@ func TestWorkspaceBackendCodingDialect(t *testing.T) {
 	}
 }
 
+func TestWorkdirInheritedBySubAgents(t *testing.T) {
+	dir := t.TempDir()
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"path":"child/out.txt","content":"ok"}`),
+		text("child done"),
+	}})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t", "task", `{"description":"write","subagent_type":"worker"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
+		deep.WithBackend(coding.Workspace()), deep.WithWorkdir(dir),
+		deep.WithSubAgents(deep.SubAgent{Name: "worker", Description: "writes", Model: child}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "child", "out.txt")); err != nil || string(b) != "ok" {
+		t.Fatalf("child file on disk: %q %v", b, err)
+	}
+}
+
 func TestShellRulesCompilePermissions(t *testing.T) {
 	r, skipped := deep.ShellRules([]deep.Permission{
 		deep.Allow(deep.Read, "/secrets/public/**"),

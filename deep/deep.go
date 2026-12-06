@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -131,6 +132,7 @@ type config struct {
 	runner        SubAgentRunner
 	lean          bool // withLean
 	dialect       string
+	workdir       string
 	extra         []AgentOption
 	durability    durable.Durability
 	multitask     durable.Multitask
@@ -347,6 +349,18 @@ func WithAgentOptions(opts ...AgentOption) Option {
 	return func(c *config) error { c.extra = append(c.extra, opts...); return nil }
 }
 
+// WithWorkdir sets the workspace directory of the agent and its sub-agents.
+// Relative-path coding tools resolve inside it.
+func WithWorkdir(dir string) Option {
+	return func(c *config) error { c.workdir = filepath.Clean(dir); return nil }
+}
+
+// WithSubAgentMiddleware adds middleware to sub-agents without adding it to
+// the main agent. Use it for policy that must govern delegated work too.
+func WithSubAgentMiddleware(ms ...agent.Middleware) Option {
+	return func(c *config) error { c.subMW = append(slices.Clone(c.subMW), ms...); return nil }
+}
+
 // WithOutput asks for a structured answer of type T (read it with
 // deep.Output[T]).
 func WithOutput[T any]() Option {
@@ -410,7 +424,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		out.chain = append(out.chain, ChainEntry{Name: mw.Name()})
 	}
 	acfg := agent.Config{Name: cfg.name, SystemPrompt: cfg.system, Model: m, Tools: cfg.tools,
-		Middleware: h.Middleware, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv,
+		Middleware: h.Middleware, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv, Workdir: cfg.workdir,
 		Durability: cfg.durability, Multitask: cfg.multitask, Output: cfg.output, RequestLog: cfg.requestLog}
 	for _, opt := range cfg.extra {
 		opt(&acfg)
@@ -533,7 +547,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		}
 		stack = applyProfile(sprof, stack)
 		return agent.New(agent.Config{Name: s.Name, SystemPrompt: system, Model: sm, Tools: tools,
-			Middleware: stack, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv,
+			Middleware: stack, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv, Workdir: cfg.workdir,
 			Durability: cfg.durability, Multitask: cfg.multitask, RequestLog: cfg.requestLog})
 	}
 	for _, s := range specs {
