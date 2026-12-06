@@ -160,6 +160,21 @@ type summaryOutcome struct {
 	Usage *schema.Usage `json:"usage,omitempty"`
 }
 
+func (o *summaryOutcome) UnmarshalJSON(raw []byte) error {
+	var legacy string
+	if err := json.Unmarshal(raw, &legacy); err == nil {
+		*o = summaryOutcome{Text: legacy}
+		return nil
+	}
+	type wire summaryOutcome
+	var v wire
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	*o = summaryOutcome(v)
+	return nil
+}
+
 func summarize(ctx context.Context, m model.Model, req *model.Request) (summaryOutcome, error) {
 	st, err := m.Stream(ctx, req)
 	if err != nil {
