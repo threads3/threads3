@@ -202,7 +202,7 @@ func (s *Server) handleDevTree(w http.ResponseWriter, r *http.Request) {
 	for _, e := range all {
 		entries = append(entries, devTreeEntry{Entry: redactedEntry(e), Active: active[e.ID]})
 	}
-	writeJSON(w, 200, map[string]any{"leaf": h.Leaf(), "total": total, "entries": entries, "truncated": truncated})
+	writeJSON(w, 200, map[string]any{"leaf": h.Leaf(), "total": total, "entries": entries, "truncated": truncated, "write": s.cfg.DevWrite})
 }
 
 type devTimelineItem struct {

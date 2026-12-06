@@ -34,8 +34,10 @@ function Field({name,value}){return <div class="row"><span class="muted small">{
 function Json({value}){return <pre class="json">{jsonText(value)}</pre>}
 function Err({error}){return error?<div class="errbox">{String(error)}</div>:null}
 
-function Tree({data}){
+function Tree({data,token,thread,openThread}){
  const [selected,setSelected]=useState(null);
+ const [forkID,setForkID]=useState('');
+ const [forkMsg,setForkMsg]=useState('');
  const entries=data?.entries||[];
  const byId=useMemo(()=>new Map(entries.map(e=>[e.id,e])),[entries]);
  const childCount=useMemo(()=>{const m=new Map();for(const e of entries)m.set(e.parent,(m.get(e.parent)||0)+1);return m},[entries]);
@@ -45,7 +47,7 @@ function Tree({data}){
   <ul class="tree">{entries.map(e=><li key={e.id} class={(e.active?'active ':'')+(selected===e.id?'selected':'')} style={{paddingLeft:(depth(e)*14+4)+'px'}} onClick={()=>setSelected(e.id)}>
    <span class="key">{e.seq}</span> <strong>{e.type}</strong> <span class="muted small">{e.id.slice(0,8)}</span>{e.active&&<span class="pill active">active</span>}
   </li>)}</ul></div>
- <div class="card"><h3>Entry detail</h3>{sel?<><Field name="id" value={sel.id}/><Field name="type" value={sel.type}/><Field name="time" value={fmtTime(sel.time)}/><Json value={sel.data??sel}/></>:<div class="empty">Select an entry.</div>}</div></div>
+ <div class="card"><h3>Entry detail</h3>{sel?<><Field name="id" value={sel.id}/><Field name="type" value={sel.type}/><Field name="time" value={fmtTime(sel.time)}/><Json value={sel.data??sel}/>{['step','await','effect','reconcile'].includes(sel.type)&&<div class="bar"><input placeholder="new thread id (optional)" value={forkID} onInput={e=>setForkID(e.currentTarget.value)}/><button disabled={!data?.write} onClick={async()=>{try{const r=await api('/threads/'+esc(thread)+'/fork',token,{method:'POST',body:{at:sel.id,id:forkID}});setForkMsg('forked as '+r.id)}catch(e){setForkMsg(e.message)}}}>Fork here</button></div>}{forkMsg&&<div class="small muted">{forkMsg}{forkMsg.startsWith('forked as ')&&<button onClick={()=>openThread(forkMsg.slice(10))}>Open</button>}</div>}</>:<div class="empty">Select an entry.</div>}</div></div>
 }
 function Timeline({data}){
  const items=data?.items||[];
@@ -128,6 +130,6 @@ function App(){
  return <div class="app"><header><h1>threads3 dev</h1><div class="tabs">{views.map(v=><button class={view===v?'active':''} onClick={()=>setView(v)}>{labels[v]}</button>)}</div><button onClick={()=>{loadThreads();loadDetail()}}>Refresh</button><label class="muted small"><input type="checkbox" checked={auto} onChange={e=>setAuto(e.currentTarget.checked)}/> auto</label><div class="token"><input type="password" placeholder="Bearer token" value={token} onInput={e=>setToken(e.currentTarget.value)}/></div></header>
  <Err error={error}/><div class="layout"><aside class="side"><div class="filters"><input placeholder="Filter threads" value={filter} onInput={e=>setFilter(e.currentTarget.value)}/><select value={status} onChange={e=>setStatus(e.currentTarget.value)}><option value="">all statuses</option>{['running','paused','failed','done','ready','unknown','outcome_unknown'].map(s=><option>{s}</option>)}</select></div>
  <ul class="threads">{shown.map(t=><li class={thread===t.id?'selected':''} onClick={()=>setThread(t.id)}><div class="tid">{t.id}</div><div class="meta"><span>{t.agent||'no agent'}</span><span class={t.status}>{t.status}</span><span>{t.entries} entries</span></div></li>)}</ul></aside>
- <main class="main">{!thread?<div class="empty">Select a thread.</div>:loading&&!data?<div class="empty">Loading…</div>:<><div class="bar"><strong class="tid">{thread}</strong><span class="muted small">{labels[view]}</span></div>{view==='tree'&&<Tree data={data}/>} {view==='timeline'&&<Timeline data={data}/>} {view==='context'&&<ContextView data={data}/>} {view==='model-io'&&<ModelIO data={data} onPage={setIoOffset}/>} {view==='usage'&&<Usage data={data}/>} {view==='approvals'&&<Approvals data={data} token={token} thread={thread} reload={()=>{loadThreads();loadDetail()}}/>} {view==='compare'&&<Compare data={data} token={token} thread={thread}/>} {view==='workflow'&&<Workflow data={data}/>} {view==='extensions'&&<Extensions data={data}/>}</>}</main></div></div>
+ <main class="main">{!thread?<div class="empty">Select a thread.</div>:loading&&!data?<div class="empty">Loading…</div>:<><div class="bar"><strong class="tid">{thread}</strong><span class="muted small">{labels[view]}</span></div>{view==='tree'&&<Tree data={data} token={token} thread={thread} openThread={setThread}/>} {view==='timeline'&&<Timeline data={data}/>} {view==='context'&&<ContextView data={data}/>} {view==='model-io'&&<ModelIO data={data} onPage={setIoOffset}/>} {view==='usage'&&<Usage data={data}/>} {view==='approvals'&&<Approvals data={data} token={token} thread={thread} reload={()=>{loadThreads();loadDetail()}}/>} {view==='compare'&&<Compare data={data} token={token} thread={thread}/>} {view==='workflow'&&<Workflow data={data}/>} {view==='extensions'&&<Extensions data={data}/>}</>}</main></div></div>
 }
 render(<App/>,document.getElementById('app'));
