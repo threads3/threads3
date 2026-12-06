@@ -355,7 +355,7 @@ func (m *uiModel) answer(d deep.Decision) tea.Cmd {
 }
 
 func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
-	if m.running && (cmd.Name == "model" || cmd.Name == "approve-mode" || cmd.Name == "fork" || cmd.Name == "undo") && cmd.Args != "" {
+	if m.running && (cmd.Name == "fork" || cmd.Name == "undo" || ((cmd.Name == "model" || cmd.Name == "approve-mode") && cmd.Args != "")) {
 		m.line(errStyle.Render("/" + cmd.Name + " is unavailable while a turn is running"))
 		return m, nil
 	}
