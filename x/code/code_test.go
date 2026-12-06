@@ -316,7 +316,7 @@ func TestResumeRejectsDifferentWorkspace(t *testing.T) {
 
 func TestConfigSymlinkInsideWorkspaceMayPointOutside(t *testing.T) {
 	workdir, _ := setupProject(t)
-	outside := filepath.Join(canonicalPath(t, t.TempDir()), "missing-config")
+	outside := canonicalPath(t, t.TempDir())
 	link := filepath.Join(workdir, "cfg-link")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
@@ -356,6 +356,9 @@ func TestConfigSymlinkTargetDotDotUsesResolvedParent(t *testing.T) {
 	if err := os.MkdirAll(real, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(base, "real", "cfg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(real, filepath.Join(base, "hop")); err != nil {
 		t.Skip("symlink unavailable:", err)
 	}
@@ -370,6 +373,17 @@ func TestConfigSymlinkTargetDotDotUsesResolvedParent(t *testing.T) {
 	want := filepath.Join(base, "real", "cfg", "sessions")
 	if !strings.HasPrefix(env.SessionDir, want+string(filepath.Separator)) {
 		t.Fatalf("session dir %q want under %q", env.SessionDir, want)
+	}
+}
+
+func TestConfigSymlinkCycleRejected(t *testing.T) {
+	workdir, _ := setupProject(t)
+	link := filepath.Join(workdir, "cfg-cycle")
+	if err := os.Symlink(link, link); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: link}); err == nil {
+		t.Fatal("cyclic config symlink accepted")
 	}
 }
 

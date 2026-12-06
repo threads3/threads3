@@ -207,18 +207,30 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, err
 	}
 	mode = parsed
-	conf, err = resolvePath(conf)
-	if err != nil {
-		return nil, err
-	}
 	root := ProjectRoot(abs)
 	key := ProjectKey(root)
-	sessionDir := filepath.Join(conf, "sessions", key)
-	if rel, err := filepath.Rel(abs, sessionDir); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
+	insideWorkspace := func(dir string) bool {
+		rel, err := filepath.Rel(abs, dir)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 	}
+	// Existing paths are checked before creating anything. Creating first then
+	// lets EvalSymlinks apply the operating system's exact symlink semantics;
+	// a dangling config symlink is invalid rather than being resolved in Go.
+	if resolved, err := filepath.EvalSymlinks(conf); err == nil && insideWorkspace(filepath.Join(resolved, "sessions", key)) {
+		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", resolved)
+	}
+	sessionDir := filepath.Join(conf, "sessions", key)
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create session directory: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(conf)
+	if err != nil {
+		return nil, fmt.Errorf("resolve config directory: %w", err)
+	}
+	conf = resolved
+	sessionDir = filepath.Join(conf, "sessions", key)
+	if insideWorkspace(sessionDir) {
+		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
 	}
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
