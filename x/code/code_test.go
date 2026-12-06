@@ -259,8 +259,49 @@ func TestProjectSkillsStayConfinedAfterWorkspaceChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(transcript), "outside") || !strings.Contains(string(transcript), "escapes") {
+	if strings.Contains(string(transcript), "outside") || !strings.Contains(string(transcript), "is_error") {
 		t.Fatalf("skill read was not confined: %s", transcript)
+	}
+}
+
+func TestProjectSkillResourceCannotLeaveSkillDirectory(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	skillsDir := filepath.Join(root, ".threads3", "skills")
+	if err := os.MkdirAll(filepath.Join(skillsDir, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillsDir, "x", "SKILL.md"), []byte("---\nname: x\ndescription: test\n---\ninside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret.txt"), []byte("project secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", "secret.txt"), filepath.Join(skillsDir, "x", "link")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("s", "skill", `{"name":"x","resource":"link"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("load"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || len(m.Requests()) != 2 {
+		t.Fatalf("res %+v requests %d", res, len(m.Requests()))
+	}
+	transcript, err := json.Marshal(m.Requests()[1].Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(transcript), "project secret") || !strings.Contains(string(transcript), "is_error") {
+		t.Fatalf("resource escaped skill directory: %s", transcript)
 	}
 }
 
