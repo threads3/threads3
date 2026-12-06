@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -484,33 +485,54 @@ func prepareCheckpointParent(root *os.Root, rel string) error {
 }
 
 func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool) error {
+	var existing os.FileInfo
+	if st, err := root.Lstat(rel); err == nil {
+		existing = st
+	}
+	if existing != nil && existing.IsDir() && existing.Mode()&os.ModeSymlink == 0 {
+		entries, err := fs.ReadDir(root.FS(), rel)
+		if err != nil {
+			return err
+		}
+		if len(entries) != 0 {
+			return fmt.Errorf("cannot replace non-empty directory %s without risking ignored files; remove it and retry undo", rel)
+		}
+		if err := root.RemoveAll(rel); err != nil {
+			return err
+		}
+		existing = nil
+	} else if existing != nil {
+		if err := root.Remove(rel); err != nil {
+			return err
+		}
+	}
 	perm := os.FileMode(0o600)
 	if executable {
 		perm = 0o700
 	}
-	if st, err := root.Lstat(rel); err == nil && st.Mode().IsRegular() {
-		f, err := root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, 0)
-		if err == nil {
-			_, werr := f.Write(data)
-			cerr := f.Close()
-			if werr == nil && cerr == nil {
-				return nil
+	if existing != nil && existing.Mode().IsRegular() {
+		perm = existing.Mode().Perm()
+		if executable {
+			if perm&0o400 != 0 {
+				perm |= 0o100
 			}
+			if perm&0o040 != 0 {
+				perm |= 0o010
+			}
+			if perm&0o004 != 0 {
+				perm |= 0o001
+			}
+			if perm&0o111 == 0 {
+				perm |= 0o100
+			}
+		} else {
+			perm &^= 0o111
 		}
 	}
-	if st, err := root.Lstat(rel); err == nil {
-		if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-			// A directory at a path that was a file in the checkpoint is
-			// necessarily post-checkpoint work: the two cannot coexist in the
-			// checkpointed tree. Remove the swap itself, never through a symlink.
-			if err := root.RemoveAll(rel); err != nil {
-				return err
-			}
-		} else if err := root.Remove(rel); err != nil {
-			return err
-		}
+	if err := root.WriteFile(rel, data, perm); err != nil {
+		return err
 	}
-	return root.WriteFile(rel, data, perm)
+	return root.Chmod(rel, perm)
 }
 
 // UndoCheckpoint restores a checkpoint. Files that are neither tracked nor

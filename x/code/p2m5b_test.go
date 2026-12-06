@@ -376,11 +376,11 @@ func TestUndoHandlesFileDirectorySwap(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "a", "nested", "x"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
-		t.Fatal(err)
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err == nil {
+		t.Fatal("undo replaced a non-empty directory")
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "a")); err != nil || string(b) != "file" {
-		t.Fatalf("a %q %v", b, err)
+	if b, err := os.ReadFile(filepath.Join(dir, "a", "nested", "x")); err != nil || string(b) != "x" {
+		t.Fatalf("replacement directory file %q %v", b, err)
 	}
 }
 
@@ -463,5 +463,43 @@ func TestCheckpointRejectsSkipWorktree(t *testing.T) {
 	git(t, dir, "update-index", "--skip-worktree", "a")
 	if _, err := code.CreateCheckpoint(ctx, dir, "sparse"); err == nil {
 		t.Fatal("skip-worktree checkpoint accepted")
+	}
+}
+
+func TestUndoBreaksHardLinksAndRestoresExecutableBit(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	one := filepath.Join(dir, "one")
+	two := filepath.Join(dir, "two")
+	if err := os.WriteFile(one, []byte("one"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(two, []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "links")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(two); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(one, two); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if err := os.Chmod(one, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	b1, _ := os.ReadFile(one)
+	b2, _ := os.ReadFile(two)
+	if string(b1) != "one" || string(b2) != "two" {
+		t.Fatalf("contents %q %q", b1, b2)
+	}
+	st, err := os.Stat(one)
+	if err != nil || st.Mode().Perm()&0o100 == 0 {
+		t.Fatalf("mode %v %v", st, err)
 	}
 }
