@@ -91,8 +91,11 @@ func (o offloadResults) Apply(ctx context.Context, p *Plan) error {
 			sum := sha256.Sum256([]byte(block.ToolCallID + "\x00" + text))
 			key := hex.EncodeToString(sum[:8])
 			ref, entries, err := o.cfg.Store.Put(ctx, key, []byte(text))
-			if err != nil || ref == "" {
-				continue
+			if err != nil {
+				return fmt.Errorf("offload tool result %s: %w", block.ToolCallID, err)
+			}
+			if ref == "" {
+				return fmt.Errorf("offload tool result %s: empty reference", block.ToolCallID)
 			}
 			p.Entries = append(p.Entries, entries...)
 			block.Content = []schema.Block{{Type: schema.BlockText, Text: fmt.Sprintf(
@@ -629,6 +632,32 @@ func (fit) Apply(ctx context.Context, p *Plan) error {
 	}
 	if dropped > 0 {
 		p.Record("fit", "drop_turns", "history", fmt.Sprintf("%d oldest messages", dropped), before)
+	}
+	// If the history is already at its minimum, continue descending the
+	// measured priority order: optional system sections first (they are
+	// additive context), then tool definitions from the end. system.base is
+	// never removed automatically.
+	for p.Tokens() > limit {
+		parts := splitSystem(p.Request.System)
+		cut := -1
+		for i := len(parts) - 1; i >= 0; i-- {
+			if parts[i].name != "system.base" {
+				cut = i
+				break
+			}
+		}
+		if cut < 0 {
+			break
+		}
+		name := parts[cut].name
+		parts = append(parts[:cut], parts[cut+1:]...)
+		p.Request.System = joinSystemParts(parts)
+		p.Record("fit", "drop_section", name, "over input budget", before)
+	}
+	for p.Tokens() > limit && len(p.Request.Tools) > 0 {
+		name := p.Request.Tools[len(p.Request.Tools)-1].Name
+		p.Request.Tools = p.Request.Tools[:len(p.Request.Tools)-1]
+		p.Record("fit", "drop_tool", "tools", name, before)
 	}
 	return nil
 }

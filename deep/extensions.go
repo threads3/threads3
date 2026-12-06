@@ -15,7 +15,7 @@ import (
 // would be silently replaced — or replace deep's own approval gate — so
 // WithExtensions refuses it.
 func tailNames() []string {
-	return []string{NameSkills, memoryTools(nil).Name(), "prompt_caching", NameMemory,
+	return []string{NameSkills, memoryTools(nil).Name(), NameMemory,
 		"human_in_the_loop", "unsupported_content", "context_pipeline", "model_refusal"}
 }
 
@@ -25,7 +25,7 @@ func tailNames() []string {
 // sub-agent middleware), its tools join WithTools. A middleware named like
 // a core built-in (todo_list, filesystem, …) replaces it; one named like a
 // built-in deep adds after user middleware (skills, memory_tools,
-// prompt_caching, memory, human_in_the_loop, unsupported_content,
+// memory, human_in_the_loop, unsupported_content, context_pipeline,
 // model_refusal) is an error — configure those through deep's options.
 // Tool transforms adapt contributed tools to the caller's execution
 // environment (for example sandbox injection) and apply in order.

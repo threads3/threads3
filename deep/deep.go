@@ -644,13 +644,18 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		if len(cfg.memTools) > 0 {
 			out.Middleware = append(out.Middleware, memoryTools(cfg.memTools))
 		}
+		// A lean host-provided compaction owns the whole context-management
+		// seam; otherwise use deep's explicit pipeline here too.
+		if pipeline != nil && cfg.compaction == nil {
+			out.Middleware = append(out.Middleware, pipeline)
+		}
 		out.Middleware = mergeByName(out.Middleware, cfg.middleware)
 		return cfg, out, nil
 	}
-	// Deep Agents' stack order: filesystem, sub-agents, summarization,
-	// (dangling tool calls are closed by agentkit), the caller's
-	// middleware (same name = replaced in place), skills, prompt caching,
-	// memory, human-in-the-loop, refusals.
+	// Deep Agents' stack order: filesystem, sub-agents, compact tool,
+	// the caller's middleware (same name = replaced in place), skills,
+	// memory, unsupported-content filtering, the explicit context pipeline,
+	// and refusal handling.
 	var core []agent.Middleware
 	if len(cfg.interruptOn) > 0 {
 		core = append(core, HumanInTheLoop(cfg.interruptOn))
