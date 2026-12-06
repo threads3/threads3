@@ -72,7 +72,7 @@ func TestFromEnvUsesTraceSpecificEndpointUnchanged(t *testing.T) {
 		path = r.URL.Path
 	}))
 	defer srv.Close()
-	full := srv.URL + "/v1/traces"
+	full := srv.URL + "/v1/traces/"
 	ex := oteltrace.FromEnvFunc(func(key string) string {
 		if key == "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" {
 			return full
@@ -87,7 +87,7 @@ func TestFromEnvUsesTraceSpecificEndpointUnchanged(t *testing.T) {
 	if err := ex.Export(context.Background(), events); err != nil {
 		t.Fatal(err)
 	}
-	if path != "/v1/traces" {
+	if path != "/v1/traces/" {
 		t.Fatalf("path %q", path)
 	}
 }

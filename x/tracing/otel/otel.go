@@ -44,7 +44,9 @@ func New(cfg Config) *Exporter {
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 10 * time.Second}
 	}
-	cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
+	if !cfg.TracesEndpoint {
+		cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
+	}
 	if cfg.Headers != nil {
 		headers := make(map[string]string, len(cfg.Headers))
 		for k, v := range cfg.Headers {
