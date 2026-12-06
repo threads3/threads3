@@ -429,18 +429,43 @@ type runtimeContextKey struct{}
 type branchContextKey struct{}
 type invocationUsageKey struct{}
 
+type modelUsageContextKey struct{}
+
+type invocationUsageCall struct {
+	usage     schema.Usage
+	modelStep any
+}
+
 type invocationUsage struct {
 	mu    sync.Mutex
 	total *schema.Usage
+	calls []invocationUsageCall
 }
 
-func (u *invocationUsage) add(usage *schema.Usage) {
+func (u *invocationUsage) add(ctx context.Context, usage *schema.Usage) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	cp := schema.Usage{Known: false}
+	if usage != nil {
+		cp = *usage
+	}
+	u.calls = append(u.calls, invocationUsageCall{usage: cp, modelStep: ctx.Value(modelUsageContextKey{})})
 	if u.total == nil {
 		u.total = &schema.Usage{Known: true}
 	}
 	u.total.Add(usage)
+}
+
+func (u *invocationUsage) forModelStep(token any) []schema.Usage {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var out []schema.Usage
+	for _, call := range u.calls {
+		if call.modelStep == token {
+			out = append(out, call.usage)
+		}
+	}
+	return out
 }
 
 // ReportUsage adds provider-reported usage from an auxiliary model call made
@@ -448,7 +473,7 @@ func (u *invocationUsage) add(usage *schema.Usage) {
 // so reported usage is not counted twice.
 func ReportUsage(ctx context.Context, usage *schema.Usage) {
 	if u, ok := ctx.Value(invocationUsageKey{}).(*invocationUsage); ok {
-		u.add(usage)
+		u.add(ctx, usage)
 	}
 }
 
@@ -674,6 +699,9 @@ func validateToolCalls(calls []ToolCall) error {
 
 func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) {
 	return durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
+		usageCounter, _ := ctx.Value(invocationUsageKey{}).(*invocationUsage)
+		usageToken := new(struct{})
+		ctx = context.WithValue(ctx, modelUsageContextKey{}, usageToken)
 		req, inboxEntries, branch, err := a.buildRequest(ctx, thread)
 		if err != nil {
 			return nil, nil, err
@@ -689,9 +717,25 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		if resp == nil {
 			return nil, nil, errors.New("agent: model chain returned nil response")
 		}
-		ReportUsage(ctx, resp.Message.Usage)
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
+		if usageCounter != nil {
+			var aux *schema.Usage
+			for _, call := range usageCounter.forModelStep(usageToken) {
+				if aux == nil {
+					aux = &schema.Usage{Known: true}
+				}
+				aux.Add(&call)
+			}
+			if aux != nil {
+				ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Usage: *aux})
+				if err != nil {
+					return nil, nil, err
+				}
+				entries = append(entries, ue)
+			}
+		}
+		ReportUsage(ctx, resp.Message.Usage)
 		if a.cfg.RequestLog {
 			x, err := modelExchangeEntry.New(ModelExchange{Request: *req, Response: &resp.Message})
 			if err != nil {

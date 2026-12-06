@@ -637,6 +637,43 @@ func TestToolOutcomeEntriesCommitStateAndInformPrompt(t *testing.T) {
 		t.Fatalf("state=%d found=%v err=%v", v, found, err)
 	}
 }
+
+func TestAuxiliaryUsageIsPersisted(t *testing.T) {
+	mw := agent.MiddlewareFuncs("usage-reporter", agent.MiddlewareOptions{WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
+		return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+			agent.ReportUsage(ctx, &schema.Usage{InputTokens: 7, OutputTokens: 3, Known: true})
+			return next(ctx, req)
+		}
+	}})
+	a, err := agent.New(agent.Config{Model: fake.Script(fake.Reply("ok")), Middleware: []agent.Middleware{mw}, Store: log.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(t.Context(), "usage-thread", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := a.Entries(t.Context(), "usage-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Type != log.Usage.Name() {
+			continue
+		}
+		d, err := log.Usage.Decode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Kind == "auxiliary" && d.Usage.InputTokens == 7 && d.Usage.OutputTokens == 3 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("auxiliary usage entry not persisted")
+	}
+}
+
 func TestMiddlewareOrderFirstIsOuter(t *testing.T) {
 	ctx := context.Background()
 	var order []string
