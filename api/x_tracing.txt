@@ -14,6 +14,7 @@ field Event.Output any
 field Event.ParentID string
 field Event.Path []string
 field Event.SpanID string
+field Event.SpanPath []SpanRef
 field Event.Start time.Time
 field Event.StepKey string
 field Event.Thread string
@@ -26,6 +27,8 @@ field HandlerConfig.FlushInterval time.Duration
 field HandlerConfig.IncludeContent bool
 field HandlerConfig.QueueSize int
 field HandlerConfig.SampleRate float64
+field SpanRef.SpanID string
+field SpanRef.Start time.Time
 func NewHandler(HandlerConfig) *Handler
 method (*Handler) Close()
 method (*Handler) Dropped() int64
@@ -41,3 +44,4 @@ type Exporter interface
 type ExporterFunc func(context.Context, []Event) error
 type Handler struct
 type HandlerConfig struct
+type SpanRef struct
