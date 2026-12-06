@@ -1,11 +1,19 @@
 const MaxFileRefBytes
 const MaxFileRefTotalBytes
+const MaxImageRefBytes
 const ModeAsk ApprovalMode
 const ModeAuto ApprovalMode
 const ModePlan ApprovalMode
 const ModeYolo ApprovalMode
+const QueueFollowUp QueueMode
+const QueueSteer QueueMode
 embed Agent *deep.Agent
 field Agent.Env *Environment
+field Checkpoint.Commit string
+field Checkpoint.ID string
+field Checkpoint.Message string
+field Command.Args string
+field Command.Name string
 field Config.ApprovalMode ApprovalMode
 field Config.ConfigDir string
 field Config.DeepOptions []deep.Option
@@ -27,23 +35,43 @@ field Environment.SessionDir string
 field Environment.SkillDirs []string
 field Environment.Store log.Store
 field Environment.Workdir string
+field QueuedMessage.Mode QueueMode
+field QueuedMessage.Text string
+field UsageSummary.Models map[string]schema.Usage
+field UsageSummary.Total schema.Usage
+field UsageSummary.UnknownCall int
+func CreateCheckpoint(context.Context, string, string) (*Checkpoint, error)
 func DiscoverContext(string, string, string) []string
 func ExpandFileRefs(string, string) (string, error)
+func ExpandMediaRefs(string, string) (string, []schema.Block, error)
+func FormatCheckpoint(*Checkpoint) string
 func GitTools() []tool.Tool
+func LatestCheckpoint(context.Context, string) (*Checkpoint, error)
 func New(model.Model, Config) (*Agent, error)
 func NewWithEnvironment(model.Model, *Environment, Config) (*Agent, error)
 func ParseApprovalMode(string) (ApprovalMode, error)
+func ParseCommand(string) (Command, bool)
+func ParseQueuedInput(string) QueuedMessage
 func Prepare(Config) (*Environment, error)
 func ProjectKey(string) string
 func ProjectRoot(string) string
+func UndoCheckpoint(context.Context, string, string) error
 method (*Agent) Close() error
 method (*Agent) Continue(context.Context, string) (*agent.Result, error)
+method (*Agent) ForkSession(context.Context, string, string) (string, error)
 method (*Agent) Invoke(context.Context, string, agent.Input) (*agent.Result, error)
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*agent.Result, error)
 method (*Agent) Resume(context.Context, string, map[string]any) (*agent.Result, error)
+method (*Agent) ThreadUsage(context.Context, string) (*UsageSummary, error)
 method (*Environment) LatestSession(context.Context) (string, error)
+method (*Environment) SessionTree(context.Context) (string, error)
 method (*Environment) Sessions(context.Context) ([]log.Info, error)
 type Agent struct
 type ApprovalMode string
+type Checkpoint struct
+type Command struct
 type Config struct
 type Environment struct
+type QueueMode string
+type QueuedMessage struct
+type UsageSummary struct

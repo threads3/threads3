@@ -1,0 +1,11 @@
+field Config.Agent *code.Agent
+field Config.ApprovalMode code.ApprovalMode
+field Config.Commands map[string]func(string) string
+field Config.Model string
+field Config.SetApprovalMode func(code.ApprovalMode) (*code.Agent, error)
+field Config.SetModel func(string) (*code.Agent, error)
+field Config.Thread string
+field Config.Workdir string
+func New(Config) tea.Model
+func Run(context.Context, Config, ...tea.ProgramOption) error
+type Config struct

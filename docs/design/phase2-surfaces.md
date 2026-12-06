@@ -298,3 +298,11 @@ P2M5a（第 5a 周，编码基础）实施时固定以下边界：
 | TUI 依赖较重 | 放在独立 module `x/code`，主模块不引入 |
 | 待决：队列默认实现选 SQL 还是 Redis | 倾向 SQL（复用日志存储，部署少一个组件），Redis 作为扩展 |
 | 待决：`code` 是否内置 LSP | 倾向作为扩展提供（`code/lsp`），首版不做 |
+
+P2M5b（TUI、队列、斜杠命令、checkpoint/undo）实施时固定以下边界：
+
+- TUI 使用当前维护的 Bubble Tea v2 / Lip Gloss v2（`charm.land/...`）；它们属于终端交互层的直接依赖，不是核心 durable/agent 层的依赖。
+- steer 通过 `Agent.Steer` 写入当前线程；follow-up 是 TUI 本地队列，在当前 invocation 到达终态后才作为下一次 durable input 提交。取消运行会把未提交的 follow-up 退回编辑器；已经进入 steer 或 durable input 的消息不撤回。
+- `@image` 引用把工作区内 PNG/JPEG/GIF/WebP 作为图片块发送；终端剪贴板二进制图片协议差异较大，本里程碑先支持粘贴/输入图片文件引用，系统剪贴板图片留给后续平台适配。
+- git checkpoint 不用 `git stash push`：它会真实改写工作区/index，且 untracked 恢复语义不适合自动撤销。实现用临时 index 记录整棵工作树（尊重 ignore）到 `refs/threads3/checkpoints/`；`/undo` 恢复该 tree，并删除 checkpoint 后新增的非 ignored 文件。
+- `/compact` 先通过 compact_conversation 工具协议触发，而不是绕过模型直接改写投影；`/fork` 先支持当前叶子的整分支 fork，任意 entry fork 仍由 dev UI 的边界检查承担。
