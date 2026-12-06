@@ -144,7 +144,11 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 		}
 		cfg := cfg
 		cfg.ApprovalMode = mode
-		a, err := code.NewWithEnvironment(m, env, cfg)
+		agentEnv, err := code.Prepare(cfg)
+		if err != nil {
+			return nil, err
+		}
+		a, err := code.NewWithEnvironment(m, agentEnv, cfg)
 		if err != nil {
 			return nil, err
 		}
