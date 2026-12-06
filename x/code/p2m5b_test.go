@@ -446,6 +446,23 @@ func TestUndoKeepsPrivateFilePermissions(t *testing.T) {
 	}
 }
 
+func TestCheckpointRejectsSubmodule(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	h := exec.Command("git", "hash-object", "-w", "--stdin")
+	h.Dir = dir
+	h.Stdin = strings.NewReader("")
+	out, err := h.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oid := strings.TrimSpace(string(out))
+	git(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+oid+",sub")
+	if _, err := code.CreateCheckpoint(ctx, dir, "submodule"); err == nil || !strings.Contains(err.Error(), "submodule") {
+		t.Fatalf("submodule checkpoint error %v", err)
+	}
+}
+
 func TestCheckpointRejectsSkipWorktree(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")

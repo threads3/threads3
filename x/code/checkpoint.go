@@ -327,6 +327,15 @@ func requireGitWorktreeRoot(ctx context.Context, workdir string) error {
 			return errors.New("checkpoints do not support sparse or skip-worktree entries")
 		}
 	}
+	index, err := readIndexEntries(ctx, workdir)
+	if err != nil {
+		return err
+	}
+	for _, e := range index {
+		if e.mode == "160000" {
+			return fmt.Errorf("checkpoints do not support submodule %q", e.path)
+		}
+	}
 	return nil
 }
 
