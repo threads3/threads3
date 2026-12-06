@@ -1,0 +1,200 @@
+package serve
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
+)
+
+func devServer(t *testing.T) (*Server, *agent.Agent) {
+	t.Helper()
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello"), fake.Reply("again")), Store: store, RequestLog: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Surfaces: []Surface{SurfaceDev}, DevWrite: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s, a
+}
+
+func devGet(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	r := httptest.NewRequest("GET", path, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestDevEndpointsRequireOptIn(t *testing.T) {
+	s, _ := testServer(t)
+	w := devGet(t, s.Handler(), "/v1/dev/threads")
+	if w.Code != 404 {
+		t.Fatalf("default dev status %d", w.Code)
+	}
+}
+
+func TestDevThreadsTreeContextModelIOAndUsage(t *testing.T) {
+	s, _ := devServer(t)
+	h := s.Handler()
+	th, err := s.cfg.Store.Create(t.Context(), log.Header{ID: "dev-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := th.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.agent(t.Context(), "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(t.Context(), "dev-thread", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	w := devGet(t, h, "/v1/dev/threads")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "dev-thread") {
+		t.Fatalf("threads %d %s", w.Code, w.Body)
+	}
+	w = devGet(t, h, "/v1/dev/threads/dev-thread/tree")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) || !strings.Contains(w.Body.String(), `"type":"message"`) {
+		t.Fatalf("tree %d %s", w.Code, w.Body)
+	}
+	w = devGet(t, h, "/v1/dev/threads/dev-thread/context")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"messages"`) || !strings.Contains(w.Body.String(), `"tokens"`) {
+		t.Fatalf("context %d %s", w.Code, w.Body)
+	}
+	w = devGet(t, h, "/v1/dev/threads/dev-thread/timeline")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"kind":"step"`) {
+		t.Fatalf("timeline %d %s", w.Code, w.Body)
+	}
+	w = devGet(t, h, "/v1/dev/threads/dev-thread/model-io")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"exchanges"`) || !strings.Contains(w.Body.String(), `"request"`) {
+		t.Fatalf("model io %d %s", w.Code, w.Body)
+	}
+	w = devGet(t, h, "/v1/dev/threads/dev-thread/usage")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"total"`) {
+		t.Fatalf("usage %d %s", w.Code, w.Body)
+	}
+}
+
+func TestDevWriteGateAndFork(t *testing.T) {
+	s, _ := devServer(t)
+	h := s.Handler()
+	a, err := s.agent(t.Context(), "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(t.Context(), "", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	infos, err := s.cfg.Store.List(t.Context())
+	if err != nil || len(infos) == 0 {
+		t.Fatalf("list %v %d", err, len(infos))
+	}
+	thread := infos[0].Header.ID
+	body := strings.NewReader(`{"id":"forked"}`)
+	r := httptest.NewRequest("POST", "/v1/dev/threads/"+thread+"/fork", body)
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 201 || !strings.Contains(w.Body.String(), "forked") {
+		t.Fatalf("fork %d %s", w.Code, w.Body)
+	}
+	s.cfg.DevWrite = false
+	r = httptest.NewRequest("POST", "/v1/dev/threads/"+thread+"/fork", strings.NewReader(`{"id":"blocked"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("blocked fork %d %s", w.Code, w.Body)
+	}
+}
+
+func TestDevEndpointsEnforceTenantNamespace(t *testing.T) {
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: "tenant-a/user-a/dev-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{
+		Agents: NewRegistry(),
+		Store:  store,
+		Auth: BearerAuth(map[string]Principal{
+			"user-token":  {Tenant: "tenant-a", User: "user-a", Scopes: []string{ScopeRead}},
+			"other-token": {Tenant: "tenant-b", User: "user-b", Scopes: []string{ScopeRead}},
+		}),
+		Workers:  1,
+		Surfaces: []Surface{SurfaceDev},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	path := "/v1/dev/threads/" + url.PathEscape("tenant-a/user-a/dev-thread") + "/tree"
+	req, _ := http.NewRequest("GET", ts.URL+path, nil)
+	req.Header.Set("Authorization", "Bearer user-token")
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("own tenant status %d", resp.StatusCode)
+	}
+
+	req, _ = http.NewRequest("GET", ts.URL+path, nil)
+	req.Header.Set("Authorization", "Bearer other-token")
+	resp, err = ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != 404 {
+		t.Fatalf("other tenant status %d", resp.StatusCode)
+	}
+}
+
+func TestDevTreeRedactsSensitiveFields(t *testing.T) {
+	s, _ := devServer(t)
+	h, err := s.cfg.Store.Create(t.Context(), log.Header{ID: "secret-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}})
+	me, err := h.Append(t.Context(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := log.Label.MustNew(log.LabelData{Target: me[0].ID, Label: "secret"})
+	e.Data = json.RawMessage(`{"target":"` + me[0].ID + `","label":"secret","api_key":"sk-test","nested":{"password":"pw"},"text":"ok"}`)
+	if _, err := h.Append(t.Context(), e); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := devGet(t, s.Handler(), "/v1/dev/threads/secret-thread/tree")
+	if strings.Contains(w.Body.String(), "sk-test") || strings.Contains(w.Body.String(), "pw") || !strings.Contains(w.Body.String(), "[redacted]") {
+		t.Fatalf("redaction %s", w.Body)
+	}
+}

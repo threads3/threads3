@@ -99,6 +99,56 @@ func (s *Server) Handler() http.Handler {
 		})
 		m.HandleFunc("POST /v1/a2a/{agent}/rpc", s.handleA2ARPC)
 	}
+	if s.surfaceEnabled(SurfaceDev) {
+		m.HandleFunc("GET /v1/dev/threads", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevThreads(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/tree", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevTree(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/timeline", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevTimeline(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/context", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevContext(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/model-io", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevModelIO(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/usage", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevUsage(w, r)
+			}
+		})
+		m.HandleFunc("POST /v1/dev/threads/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeWrite) {
+				if !s.cfg.DevWrite {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "dev writes disabled"})
+					return
+				}
+				s.handleFork(w, r)
+			}
+		})
+		m.HandleFunc("POST /v1/dev/threads/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeApprove) {
+				if !s.cfg.DevWrite {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "dev writes disabled"})
+					return
+				}
+				s.handleResume(w, r)
+			}
+		})
+	}
 	if s.surfaceEnabled(SurfaceTriggers) {
 		m.HandleFunc("POST /v1/triggers/{trigger}", s.handleTrigger)
 	}

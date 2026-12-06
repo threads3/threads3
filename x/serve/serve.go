@@ -228,8 +228,10 @@ func (l memoryLease) Done(context.Context) error   { return nil }
 // Config configures a Server.
 type Config struct {
 	Agents *Registry
-	// Surfaces restricts optional protocol surfaces. Empty keeps every surface enabled.
+	// Surfaces restricts optional protocol surfaces. Nil keeps every non-debug surface enabled; the dev surface is always opt-in.
 	Surfaces []Surface
+	// DevWrite enables write operations on the /v1/dev debugging API.
+	DevWrite bool
 	Store    log.Store
 	Queue    Queue
 	Auth     Authenticator
