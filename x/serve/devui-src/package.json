@@ -1,0 +1,14 @@
+{
+  "name": "threads3-devui",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild app.jsx --bundle --minify --format=iife --jsx=automatic --jsx-import-source=preact --outfile=../devui/app.js"
+  },
+  "dependencies": {
+    "preact": "11.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

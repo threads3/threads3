@@ -100,6 +100,11 @@ func (s *Server) Handler() http.Handler {
 		m.HandleFunc("POST /v1/a2a/{agent}/rpc", s.handleA2ARPC)
 	}
 	if s.surfaceEnabled(SurfaceDev) {
+		ui := devUIHandler()
+		m.HandleFunc("GET /v1/dev", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/v1/dev/", http.StatusTemporaryRedirect)
+		})
+		m.Handle("GET /v1/dev/", ui)
 		m.HandleFunc("GET /v1/dev/threads", func(w http.ResponseWriter, r *http.Request) {
 			if s.authorize(w, r, ScopeRead) {
 				s.handleDevThreads(w, r)

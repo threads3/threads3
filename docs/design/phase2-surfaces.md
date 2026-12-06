@@ -265,6 +265,11 @@ P2M4a（第 4 周前半，调试 API / CLI）实施时固定以下边界：
 - `threads3 dev` 当前是开源框架仓库里的本地原型 CLI，只监听 loopback，默认使用 `internal/configdir` 解析出的每用户配置目录下的 JSONL store。主模块按 layering 不能链接 SQLite，因此本里程碑不支持 `--store sqlite://...`；生产 SQL store 应由宿主服务直接暴露同一 `/v1/dev` API，CLI 通过 `--server`/`THREADS3_DEV_SERVER` 连接，并可用 `--token`/`THREADS3_DEV_TOKEN` 携带 Bearer token（拒绝向非 loopback 的明文 HTTP 发送 token）。`--profile` 也留到有 service-host 生命周期后的 P2M4c/后续里程碑，当前 CLI 直接构造 dev-only `serve.Config`。
 - CLI 的 `logs`/`tree`/`fork` 都通过 HTTP API，不直接绕过服务端授权与写开关；没有注册 agent 的纯日志 dev server 仍可浏览历史，但不能执行新的运行。
 
+P2M4b（嵌入式前端）实施时固定以下边界：
+
+- 前端挂载在同一 surface 的 `/v1/dev/`（API 仍位于其下的 `/v1/dev/threads...`），Go embed 静态文件；严格 CSP、无外部资源，动态数据全部经 DOM 文本渲染。静态 shell 本身不含线程数据，因此不重复要求 Authorization；所有 API 请求仍由浏览器端输入的 Bearer token 按 read scope 授权。
+- UI 使用 Preact（`x/serve/devui-src` JSX 源码，esbuild 产物提交在 `x/serve/devui`），Go 用户构建/运行不需要 Node；当前产物约 22 KB，低于 300 KB 预算。本里程碑覆盖线程列表、会话树、时间线、上下文检视器、Model I/O 与用量视图；fork/resume 交互、审批面板、扩展/工作流拓扑、分支对比和自动刷新仍归 P2M4c。
+
 ## 8. 风险与待决问题
 
 | 风险 / 问题 | 应对 |

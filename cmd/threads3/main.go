@@ -70,7 +70,7 @@ func usage(w io.Writer) {
   threads3 tree [--server URL] [--token TOKEN] THREAD
   threads3 fork [--server URL] [--token TOKEN] THREAD ENTRY [NEW-ID]
 
-The dev server exposes the read-only /v1/dev API by default and only binds loopback.`)
+The dev server exposes the embedded UI at /v1/dev/ and the read-only /v1/dev API by default; it only binds loopback.`)
 }
 
 func runDev(ctx context.Context, args []string, stdout io.Writer) error {
@@ -129,7 +129,7 @@ func runDev(ctx context.Context, args []string, stdout io.Writer) error {
 		_ = hs.Shutdown(shutdown)
 		close(shutdownDone)
 	}()
-	fmt.Fprintf(stdout, "threads3 dev listening at http://%s (store %s)\n", ln.Addr().String(), *storeDir)
+	fmt.Fprintf(stdout, "threads3 dev UI at http://%s/v1/dev/ (store %s)\n", ln.Addr().String(), *storeDir)
 	err = hs.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
 		if ctx.Err() != nil {

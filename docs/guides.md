@@ -217,6 +217,8 @@ The default memory queue and run-state registry are volatile and bounded (`Confi
 
 The debugging surface is always explicit opt-in: include `serve.SurfaceDev` in `Config.Surfaces` (even the nil default does not enable it). It exposes log projections under `/v1/dev` for thread lists, branch trees, timelines, estimated model context, recorded model I/O and observed token usage (including persisted auxiliary model calls). Reads require the normal thread read authorization. `fork` and `resume` are available only when `Config.DevWrite` is true and the caller has the same write/approval scope as the native endpoints.
 
+The same surface embeds a browser UI at `/v1/dev/`. The static shell is served without thread data and uses a strict same-origin CSP; enter a Bearer token in the UI when the server has authentication enabled. It currently includes thread filtering, the branch tree, execution timeline, context inspector, model I/O and usage projections. Fork/resume forms, approvals, topology views and watch mode are intentionally deferred to the next debugging milestone.
+
 The prototype CLI serves a JSONL log directory on loopback and consumes the same HTTP API:
 
 ```sh
