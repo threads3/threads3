@@ -220,6 +220,7 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 	childArgs := append([]string{"dev"}, withoutWatchArgs(args)...)
 	fmt.Fprintln(stdout, "threads3 dev watch: restarting on source changes")
 	var child *exec.Cmd
+	var childDone chan struct{}
 	build := func() error {
 		uiDir := filepath.Join(root, "x", "serve", "devui-src")
 		if st, err := os.Stat(filepath.Join(uiDir, "package.json")); err == nil && !st.IsDir() {
@@ -246,6 +247,12 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 	stop := func() {
 		if child != nil && child.Process != nil {
 			_ = child.Process.Kill()
+			if childDone != nil {
+				select {
+				case <-childDone:
+				case <-time.After(2 * time.Second):
+				}
+			}
 		}
 	}
 	start := func() error {
@@ -260,7 +267,11 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 			return err
 		}
 		child = c
-		go c.Wait()
+		childDone = make(chan struct{})
+		go func(done chan struct{}) {
+			_ = c.Wait()
+			close(done)
+		}(childDone)
 		return nil
 	}
 	if err := start(); err != nil {
@@ -292,7 +303,6 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 			}
 			fmt.Fprintln(stdout, "threads3 dev watch: source changed, restarting")
 			stop()
-			time.Sleep(100 * time.Millisecond)
 			c := exec.CommandContext(ctx, bin, childArgs...)
 			c.Dir = root
 			c.Stdout = stdout
@@ -301,7 +311,11 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 				return err
 			}
 			child = c
-			go c.Wait()
+			childDone = make(chan struct{})
+			go func(done chan struct{}) {
+				_ = c.Wait()
+				close(done)
+			}(childDone)
 		}
 	}
 }
