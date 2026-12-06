@@ -54,28 +54,36 @@ func IsUntrustedProfile(err error) bool {
 	return errors.As(err, &u)
 }
 
-func readProfileLayer(path string) (ext.Layer, []byte, bool, error) {
+func readProfileBytes(path string) ([]byte, error) {
 	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("profile %s is not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxProfileBytes {
+		return nil, fmt.Errorf("profile %s exceeds %d bytes", path, maxProfileBytes)
+	}
+	return raw, nil
+}
+
+func readProfileLayer(path string) (ext.Layer, []byte, bool, error) {
+	raw, err := readProfileBytes(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return ext.Layer{}, nil, false, nil
 		}
 		return ext.Layer{}, nil, false, err
-	}
-	if !st.Mode().IsRegular() {
-		return ext.Layer{}, nil, false, fmt.Errorf("profile %s is not a regular file", path)
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return ext.Layer{}, nil, false, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
-	if err != nil {
-		return ext.Layer{}, nil, false, err
-	}
-	if len(raw) > maxProfileBytes {
-		return ext.Layer{}, nil, false, fmt.Errorf("profile %s exceeds %d bytes", path, maxProfileBytes)
 	}
 	layer, err := ext.ParseLayer(filepath.Base(path), raw)
 	if err != nil {
@@ -94,7 +102,11 @@ func TrustProjectProfile(configDir, projectRoot string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
 		abs = resolved
 	}
-	return trustpin.Pin(configDir, profileTrustStore, abs, filepath.Join(abs, ".threads3", projectProfileFile))
+	target := filepath.Join(abs, ".threads3", projectProfileFile)
+	if _, err := readProfileBytes(target); err != nil {
+		return "", err
+	}
+	return trustpin.Pin(configDir, profileTrustStore, abs, target)
 }
 
 // LoadProfile reads the project and user profile layers, composes them in
