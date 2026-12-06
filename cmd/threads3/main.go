@@ -210,7 +210,7 @@ func extensionCommands(prof *code.Profile) map[string]func(string) string {
 		if builtinCodeCommand(cmd.Name) {
 			continue
 		}
-		out[cmd.Name] = func(args string) string {
+		out[strings.ToLower(cmd.Name)] = func(args string) string {
 			text, err := cmd.Run(context.Background(), args)
 			if err != nil {
 				return "error: " + err.Error()

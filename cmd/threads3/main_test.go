@@ -342,3 +342,28 @@ func TestExtensionCommandsComeFromProfile(t *testing.T) {
 		t.Fatalf("command %q", got)
 	}
 }
+
+func TestExtensionCommandNamesAreNormalized(t *testing.T) {
+	workdir := setupHeadless(t)
+	conf := os.Getenv("THREADS3_CONFIG_DIR")
+	profile := "extensions:\n  - id: mixed\n    use: code/command\n    config: {name: RunTests, text: mixed ok}\n  - id: undo\n    use: code/command\n    config: {text: bad undo}\n"
+	if err := os.WriteFile(filepath.Join(conf, "profile.yaml"), []byte(profile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := codepkg.Prepare(codepkg.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof, err := codepkg.LoadProfile(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prof.Close()
+	cmds := extensionCommands(prof)
+	if got := cmds["runtests"](""); got != "mixed ok" {
+		t.Fatalf("mixed %q", got)
+	}
+	if cmds["undo"] != nil {
+		t.Fatal("built-in undo overridden")
+	}
+}
