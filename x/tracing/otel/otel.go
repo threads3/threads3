@@ -110,6 +110,21 @@ func makeSpan(ev tracing.Event, start time.Time, mutate SpanMutator) span {
 	for k, v := range ev.Attrs {
 		attrs[k] = v
 	}
+	if ev.Thread != "" {
+		attrs["gen_ai.conversation.id"] = ev.Thread
+	}
+	if len(ev.Path) != 0 {
+		attrs["gen_ai.agent.name"] = ev.Path[len(ev.Path)-1]
+	}
+	copyAttr(attrs, "threads3.model.max_output_tokens", "gen_ai.request.max_tokens")
+	copyAttr(attrs, "threads3.model.temperature", "gen_ai.request.temperature")
+	copyAttr(attrs, "threads3.model.top_p", "gen_ai.request.top_p")
+	copyAttr(attrs, "threads3.model.stop_sequences", "gen_ai.request.stop_sequences")
+	copyAttr(attrs, "threads3.model.tool_choice", "gen_ai.request.tool_choice")
+	copyAttr(attrs, "threads3.model.response_id", "gen_ai.response.id")
+	copyAttr(attrs, "threads3.model.response_model", "gen_ai.response.model")
+	copyAttr(attrs, "threads3.model.finish_reasons", "gen_ai.response.finish_reasons")
+	copyAttr(attrs, "threads3.tool.call_id", "gen_ai.tool.call.id")
 	name := string(ev.Kind) + " " + ev.Name
 	kind := 1
 	switch ev.Kind {
@@ -133,6 +148,7 @@ func makeSpan(ev tracing.Event, start time.Time, mutate SpanMutator) span {
 		name = "execute_tool " + ev.Name
 		attrs["gen_ai.operation.name"] = "execute_tool"
 		attrs["gen_ai.tool.name"] = ev.Name
+		attrs["gen_ai.tool.type"] = "function"
 	default:
 		attrs["gen_ai.operation.name"] = string(ev.Kind)
 	}
@@ -161,6 +177,12 @@ func makeSpan(ev tracing.Event, start time.Time, mutate SpanMutator) span {
 		mutate(attrs, ev)
 	}
 	return span{TraceID: ev.TraceID, SpanID: ev.SpanID, ParentID: ev.ParentID, Name: name, Start: start, End: ev.End, Status: status, Attrs: attrs, Kind: kind}
+}
+
+func copyAttr(attrs map[string]any, from, to string) {
+	if v, ok := attrs[from]; ok {
+		attrs[to] = v
+	}
 }
 
 func jsonString(v any) string {
@@ -247,6 +269,12 @@ func attrValue(v any) map[string]any {
 		return map[string]any{"doubleValue": x}
 	case bool:
 		return map[string]any{"boolValue": x}
+	case []string:
+		vals := make([]any, 0, len(x))
+		for _, v := range x {
+			vals = append(vals, map[string]any{"stringValue": v})
+		}
+		return map[string]any{"arrayValue": map[string]any{"values": vals}}
 	default:
 		return map[string]any{"stringValue": fmt.Sprint(x)}
 	}

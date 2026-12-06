@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/x/tracing"
 )
 
@@ -98,5 +99,35 @@ func TestTerminalEventsCarryOptedInInputAndSpanPath(t *testing.T) {
 	}
 	if len(end.SpanPath) != 2 || end.SpanPath[1].SpanID != end.SpanID {
 		t.Fatalf("span path %+v", end.SpanPath)
+	}
+}
+
+func TestModelMetadataSurvivesContentRedaction(t *testing.T) {
+	ex := &memExporter{}
+	h := tracing.NewHandler(tracing.HandlerConfig{Exporter: ex, BatchSize: 1})
+	temp := 0.3
+	info := agent.RunInfo{Kind: agent.KindModel, Name: "p:m"}
+	ctx := h.OnStart(context.Background(), info, agent.ModelRequest{MaxOutputTokens: 64, Temperature: &temp, Stop: []string{"END"}})
+	h.OnEnd(ctx, info, agent.ModelResponse{Message: schema.Message{ID: "msg", Model: "m", StopReason: "end_turn"}})
+	h.Close()
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	var start, end *tracing.Event
+	for i := range ex.events {
+		if ex.events[i].Type == tracing.EventStart {
+			start = &ex.events[i]
+		}
+		if ex.events[i].Type == tracing.EventEnd {
+			end = &ex.events[i]
+		}
+	}
+	if start == nil || end == nil {
+		t.Fatalf("events %+v", ex.events)
+	}
+	if start.Input != nil || start.Attrs["threads3.model.max_output_tokens"] != 64 || start.Attrs["threads3.model.temperature"] != temp {
+		t.Fatalf("start %+v", start)
+	}
+	if end.Output != nil || end.Attrs["threads3.model.response_id"] != "msg" {
+		t.Fatalf("end %+v", end)
 	}
 }

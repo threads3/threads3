@@ -221,6 +221,71 @@ func baseAttrs(info agent.RunInfo) map[string]any {
 	return out
 }
 
+func inputMetadata(attrs map[string]any, input any) {
+	switch req := input.(type) {
+	case agent.ModelRequest:
+		modelRequestMetadata(attrs, req)
+	case *agent.ModelRequest:
+		if req != nil {
+			modelRequestMetadata(attrs, *req)
+		}
+	case agent.ToolCall:
+		toolCallMetadata(attrs, req)
+	case *agent.ToolCall:
+		if req != nil {
+			toolCallMetadata(attrs, *req)
+		}
+	}
+}
+
+func modelRequestMetadata(attrs map[string]any, req agent.ModelRequest) {
+	if req.MaxOutputTokens != 0 {
+		attrs["threads3.model.max_output_tokens"] = req.MaxOutputTokens
+	}
+	if req.Temperature != nil {
+		attrs["threads3.model.temperature"] = *req.Temperature
+	}
+	if req.TopP != nil {
+		attrs["threads3.model.top_p"] = *req.TopP
+	}
+	if len(req.Stop) != 0 {
+		attrs["threads3.model.stop_sequences"] = append([]string(nil), req.Stop...)
+	}
+	if req.ToolChoice != "" {
+		attrs["threads3.model.tool_choice"] = req.ToolChoice
+	}
+}
+
+func toolCallMetadata(attrs map[string]any, call agent.ToolCall) {
+	if call.ID != "" {
+		attrs["threads3.tool.call_id"] = call.ID
+	}
+}
+
+func outputMetadata(attrs map[string]any, output any) {
+	var msg *schema.Message
+	switch resp := output.(type) {
+	case agent.ModelResponse:
+		msg = &resp.Message
+	case *agent.ModelResponse:
+		if resp != nil {
+			msg = &resp.Message
+		}
+	}
+	if msg == nil {
+		return
+	}
+	if msg.ID != "" {
+		attrs["threads3.model.response_id"] = msg.ID
+	}
+	if msg.Model != "" {
+		attrs["threads3.model.response_model"] = msg.Model
+	}
+	if msg.StopReason != "" {
+		attrs["threads3.model.finish_reasons"] = []string{msg.StopReason}
+	}
+}
+
 // OnStart implements agent.Handler.
 func (h *Handler) OnStart(ctx context.Context, info agent.RunInfo, input any) context.Context {
 	key := spanKey{h}
@@ -239,6 +304,7 @@ func (h *Handler) OnStart(ctx context.Context, info agent.RunInfo, input any) co
 	if sampled {
 		ev := Event{Type: EventStart, Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
 			TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, SpanPath: append([]SpanRef(nil), sp.lineage...), Start: sp.start, Attrs: baseAttrs(info)}
+		inputMetadata(ev.Attrs, input)
 		if h.cfg.IncludeContent {
 			ev.Input = input
 		}
@@ -281,6 +347,7 @@ func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, er
 	now := time.Now()
 	ev := Event{Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
 		TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, SpanPath: append([]SpanRef(nil), sp.lineage...), Start: sp.start, End: now, Usage: usageOf(output), Attrs: baseAttrs(info)}
+	outputMetadata(ev.Attrs, output)
 	if info.Kind == agent.KindModel && ev.Usage != nil {
 		if cost, ok := catalog.Cost(catalog.DefaultCatalog(), info.Name, *ev.Usage); ok {
 			ev.Attrs["threads3.cost_usd"] = cost

@@ -27,7 +27,7 @@ func TestExporterWritesGenAISpan(t *testing.T) {
 	now := time.Now()
 	events := []tracing.Event{
 		{Type: tracing.EventStart, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), Start: now},
-		{Type: tracing.EventEnd, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), End: now.Add(time.Millisecond), Usage: &schema.Usage{InputTokens: 3, OutputTokens: 2}},
+		{Type: tracing.EventEnd, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), End: now.Add(time.Millisecond), Usage: &schema.Usage{InputTokens: 3, OutputTokens: 2}, Attrs: map[string]any{"threads3.model.max_output_tokens": 64, "threads3.model.finish_reasons": []string{"end_turn"}, "threads3.model.response_id": "msg"}},
 	}
 	if err := ex.Export(context.Background(), events); err != nil {
 		t.Fatal(err)
@@ -48,6 +48,13 @@ func TestExporterWritesGenAISpan(t *testing.T) {
 	}
 	if found["gen_ai.usage.input_tokens"].(map[string]any)["intValue"] != "3" {
 		t.Fatalf("usage attrs %+v", found)
+	}
+	if found["gen_ai.request.max_tokens"].(map[string]any)["intValue"] != "64" || found["gen_ai.response.id"].(map[string]any)["stringValue"] != "msg" {
+		t.Fatalf("genai attrs %+v", found)
+	}
+	arr := found["gen_ai.response.finish_reasons"].(map[string]any)["arrayValue"].(map[string]any)["values"].([]any)
+	if len(arr) != 1 || arr[0].(map[string]any)["stringValue"] != "end_turn" {
+		t.Fatalf("finish reasons %+v", arr)
 	}
 }
 
