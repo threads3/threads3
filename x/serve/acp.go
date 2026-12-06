@@ -30,8 +30,9 @@ type acpWire struct {
 }
 
 type acpSession struct {
-	mu     sync.Mutex
-	cancel context.CancelFunc
+	mu        sync.Mutex
+	cancel    context.CancelFunc
+	cancelled bool
 }
 
 type acpConn struct {
@@ -548,6 +549,8 @@ func (c *acpConn) cancelSession(session string) {
 	sess.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	} else {
+		sess.cancelled = true
 	}
 }
 
