@@ -19,6 +19,7 @@ type Config = otel.Config
 // package is an OTLP semantic profile. It returns nil when OTLP is disabled.
 func FromEnv(service string) *otel.Exporter {
 	ep := os.Getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+	tracesEndpoint := ep != ""
 	if ep == "" {
 		ep = os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
@@ -34,7 +35,7 @@ func FromEnv(service string) *otel.Exporter {
 			headers[strings.TrimSpace(kv[:i])] = kv[i+1:]
 		}
 	}
-	return New(otel.Config{Endpoint: ep, Headers: headers, Service: service})
+	return New(otel.Config{Endpoint: ep, TracesEndpoint: tracesEndpoint, Headers: headers, Service: service})
 }
 
 func New(cfg Config) *otel.Exporter {
