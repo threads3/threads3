@@ -193,6 +193,9 @@ func Prepare(cfg Config) (*Environment, error) {
 	if conf == "" {
 		return nil, errors.New("cannot resolve threads3 config directory")
 	}
+	if absConf, err := filepath.Abs(conf); err == nil {
+		conf = absConf
+	}
 	mode := cfg.ApprovalMode
 	if mode == "" {
 		mode = ModeAsk
@@ -207,6 +210,10 @@ func Prepare(cfg Config) (*Environment, error) {
 	sessionDir := filepath.Join(conf, "sessions", key)
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return nil, err
+	}
+	if resolved, err := filepath.EvalSymlinks(conf); err == nil {
+		conf = resolved
+		sessionDir = filepath.Join(conf, "sessions", key)
 	}
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)

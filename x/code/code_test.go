@@ -23,6 +23,15 @@ import (
 
 var ctx = context.Background()
 
+func canonicalPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
 func textStep(s string) fake.Step {
 	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
 }
@@ -33,8 +42,8 @@ func callStep(id, name, input string) fake.Step {
 
 func setupProject(t *testing.T) (workdir, conf string) {
 	t.Helper()
-	root := t.TempDir()
-	conf = t.TempDir()
+	root := canonicalPath(t, t.TempDir())
+	conf = canonicalPath(t, t.TempDir())
 	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +85,26 @@ func TestPrepareDiscoversProjectContextAndSessions(t *testing.T) {
 	}
 	if got, err := env.LatestSession(ctx); err != nil || got != "" {
 		t.Fatalf("latest %q %v", got, err)
+	}
+}
+
+func TestPrepareCanonicalizesSymlinkedPaths(t *testing.T) {
+	realRoot := canonicalPath(t, t.TempDir())
+	realConf := canonicalPath(t, t.TempDir())
+	linkRoot := filepath.Join(t.TempDir(), "root-link")
+	linkConf := filepath.Join(t.TempDir(), "conf-link")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if err := os.Symlink(realConf, linkConf); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: linkRoot, ConfigDir: linkConf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Workdir != realRoot || env.ConfigDir != realConf || !strings.HasPrefix(env.SessionDir, realConf) {
+		t.Fatalf("env %+v real %q %q", env, realRoot, realConf)
 	}
 }
 

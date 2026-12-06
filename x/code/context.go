@@ -13,6 +13,9 @@ import (
 // outermost-to-innermost order. Each directory may contribute AGENTS.md
 // and CLAUDE.md; missing files are ignored.
 func DiscoverContext(configDir, projectRoot, workdir string) []string {
+	configDir = canonicalDir(configDir)
+	projectRoot = canonicalDir(projectRoot)
+	workdir = canonicalDir(workdir)
 	var out []string
 	add := func(path string) {
 		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
@@ -43,6 +46,16 @@ func DiscoverContext(configDir, projectRoot, workdir string) []string {
 	return out
 }
 
+func canonicalDir(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		p = resolved
+	}
+	return filepath.Clean(p)
+}
+
 func discoverSkillDirs(configDir, projectRoot string) []string {
 	var out []string
 	for _, dir := range []string{filepath.Join(projectRoot, ".threads3", "skills"), filepath.Join(configDir, "skills")} {
@@ -66,6 +79,9 @@ const MaxFileRefTotalBytes = 1 << 20
 func ExpandFileRefs(workdir, input string) (string, error) {
 	if abs, err := filepath.Abs(workdir); err == nil {
 		workdir = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(workdir); err == nil {
+		workdir = resolved
 	}
 	fields := strings.Fields(input)
 	type ref struct {
