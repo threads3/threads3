@@ -285,7 +285,6 @@ func requireGitWorktreeRoot(ctx context.Context, workdir string) error {
 		return err
 	}
 	top := strings.TrimSuffix(string(raw), "\n")
-	top = strings.TrimSuffix(top, "\r")
 	abs, err := filepath.Abs(workdir)
 	if err != nil {
 		return err
