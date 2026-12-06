@@ -121,15 +121,20 @@ func runDev(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 	hs := &http.Server{Handler: loopbackHostOnly(s.Handler()), ReadHeaderTimeout: 5 * time.Second}
+	shutdownDone := make(chan struct{})
 	go func() {
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(shutdown)
+		close(shutdownDone)
 	}()
 	fmt.Fprintf(stdout, "threads3 dev listening at http://%s (store %s)\n", ln.Addr().String(), *storeDir)
 	err = hs.Serve(ln)
 	if errors.Is(err, http.ErrServerClosed) {
+		if ctx.Err() != nil {
+			<-shutdownDone
+		}
 		return nil
 	}
 	return err
