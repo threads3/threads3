@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/tokens"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
@@ -607,12 +606,10 @@ func (s *Server) handleDevExtensions(w http.ResponseWriter, r *http.Request) {
 	sort.Slice(out, func(i, j int) bool { return out[i].Type < out[j].Type })
 	agentName, agentErr := s.threadAgent(r.Context(), r.PathValue("id"), "")
 	if agentErr == nil {
-		if a, err := s.agent(r.Context(), agentName); err == nil {
-			if inspector, ok := a.(interface{ DevExtensions() (ext.Snapshot, bool) }); ok {
-				if snapshot, present := inspector.DevExtensions(); present {
-					writeJSON(w, 200, redacted(map[string]any{"observed_types": out, "registry_available": true, "snapshot": snapshot}))
-					return
-				}
+		if reg, ok := s.cfg.Agents.registration(agentName); ok && reg.info.Diagnostics != nil && reg.info.Diagnostics.Extensions != nil {
+			if snapshot, present := reg.info.Diagnostics.Extensions(); present {
+				writeJSON(w, 200, redacted(map[string]any{"observed_types": out, "registry_available": true, "snapshot": snapshot}))
+				return
 			}
 		}
 	}

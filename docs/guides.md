@@ -219,7 +219,7 @@ The debugging surface is always explicit opt-in: include `serve.SurfaceDev` in `
 
 The same surface embeds a browser UI at `/v1/dev/`. The static shell is served without thread data and uses a strict same-origin CSP; enter a Bearer token in the UI when the server has authentication enabled. It includes thread filtering, the branch tree with fork forms at durable boundaries, execution timeline, context inspector, model I/O, usage, approvals, branch comparison, extension diagnostics and an inferred workflow operation chain. Automatic refresh is opt-in. Outcome-unknown effects are not approval prompts: reconcile them through the native reconcile endpoint after checking the external system.
 
-Extension diagnostics are available for agents that expose an extension-host snapshot (`deep.Agent` built with `deep.WithExtensions` does). The workflow view is explicitly inferred from durable execution entries; it is not the exact topology of a `flow.StateGraph` unless a future host supplies workflow metadata.
+Extension diagnostics are available when registration metadata supplies `serve.AgentDiagnostics`; `serve.DiagnosticsFor` adapts an already-built deep agent created with `deep.WithExtensions`. The endpoint never builds an agent just to inspect it. The workflow view is explicitly inferred from durable execution entries; it is not the exact topology of a `flow.StateGraph` unless a future host supplies workflow metadata.
 
 The prototype CLI serves a JSONL log directory on loopback and consumes the same HTTP API:
 

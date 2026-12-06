@@ -31,7 +31,7 @@ func devServerWithThread(t *testing.T) (*httptest.Server, string, []log.Entry) {
 		t.Fatal(err)
 	}
 	reg := NewRegistry()
-	reg.Register("tester", func(context.Context) (Agent, error) { return testDevInspector{a}, nil })
+	reg.RegisterInfo(AgentInfo{Name: "tester", Diagnostics: DiagnosticsFor(testDevInspector{a})}, func(context.Context) (Agent, error) { return a, nil })
 	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Surfaces: []Surface{SurfaceDev}, DevWrite: true})
 	if err != nil {
 		t.Fatal(err)

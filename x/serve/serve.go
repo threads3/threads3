@@ -12,6 +12,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
@@ -42,6 +43,23 @@ type AgentInfo struct {
 	Description  string   `json:"description,omitempty"`
 	Version      string   `json:"version,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	// Diagnostics is optional debug metadata. It is never serialized or
+	// probed through the factory because building an agent can open resources.
+	Diagnostics *AgentDiagnostics `json:"-"`
+}
+
+// AgentDiagnostics exposes live host metadata to the opt-in dev surface.
+type AgentDiagnostics struct {
+	Extensions func() (ext.Snapshot, bool)
+}
+
+// DiagnosticsFor returns dev diagnostics for an already-built agent that
+// exposes them (deep agents built with deep.WithExtensions do).
+func DiagnosticsFor(a Agent) *AgentDiagnostics {
+	if x, ok := a.(interface{ DevExtensions() (ext.Snapshot, bool) }); ok {
+		return &AgentDiagnostics{Extensions: x.DevExtensions}
+	}
+	return nil
 }
 
 type registeredAgent struct {
@@ -80,6 +98,13 @@ func (r *Registry) Factory(name string) (AgentFactory, bool) {
 	defer r.mu.RUnlock()
 	a, ok := r.m[name]
 	return a.factory, ok
+}
+
+func (r *Registry) registration(name string) (registeredAgent, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	a, ok := r.m[name]
+	return a, ok
 }
 
 // Agents returns the registered names in lexicographic order.
