@@ -631,7 +631,7 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 			perm &^= 0o111
 		}
 	}
-	if existing != nil && existing.Mode().IsRegular() {
+	if existing != nil && existing.Mode().IsRegular() && !multipleLinks(existing) {
 		cur, err := root.ReadFile(rel)
 		if err == nil && bytes.Equal(cur, data) {
 			if existing.Mode().Perm() == perm {

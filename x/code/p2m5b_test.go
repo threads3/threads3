@@ -497,6 +497,44 @@ func TestUndoBreaksHardLinksAndRestoresExecutableBit(t *testing.T) {
 	}
 }
 
+func TestUndoBreaksHardLinksBeforeRestoringDistinctPermissions(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("same"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b"), []byte("same"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "hard links")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "a"), filepath.Join(dir, "b")); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	ai, err := os.Stat(filepath.Join(dir, "a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bi, err := os.Stat(filepath.Join(dir, "b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(ai, bi) {
+		t.Fatal("undo left checkpoint files hard-linked")
+	}
+	if ai.Mode().Perm() != 0o600 || bi.Mode().Perm() != 0o644 {
+		t.Fatalf("modes %o %o", ai.Mode().Perm(), bi.Mode().Perm())
+	}
+}
+
 func TestUndoRestoresRecordedPrivatePermissions(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")
