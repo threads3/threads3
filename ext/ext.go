@@ -467,8 +467,13 @@ func (r *Registry) ModelCatalog(entries ...catalog.Model) error {
 		if have, ok := r.h.mcatalog[key]; ok {
 			return fmt.Errorf("%w: model catalog entry %q (by %q)", ErrDuplicate, key, have.owner)
 		}
-		r.h.mcatalog[key] = owned[catalog.Model]{owner: r.Name(), v: entry}
 		registered = append(registered, key)
+	}
+	// Validate the whole batch before mutating the host; a duplicate late in
+	// the batch must not leave earlier entries registered after Load rolls
+	// the extension back.
+	for i, entry := range entries {
+		r.h.mcatalog[registered[i]] = owned[catalog.Model]{owner: r.Name(), v: entry}
 	}
 	r.OnDispose(func() {
 		for _, key := range registered {

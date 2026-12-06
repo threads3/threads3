@@ -454,6 +454,29 @@ func TestObserversGetCopies(t *testing.T) {
 	}
 }
 
+func TestModelCatalogFailureLeavesNoPartialEntries(t *testing.T) {
+	h := ext.NewHost()
+	defer h.Close()
+	existing := ext.Func("existing", func(r *ext.Registry) error {
+		return r.ModelCatalog(catalog.Model{Provider: "acme", ID: "taken", Display: "Taken", Context: 100, Inputs: []catalog.Modality{catalog.ModalityText}, Features: catalog.Features{Tools: true}})
+	})
+	if err := h.Load(existing); err != nil {
+		t.Fatal(err)
+	}
+	bad := ext.Func("badcat", func(r *ext.Registry) error {
+		return r.ModelCatalog(
+			catalog.Model{Provider: "acme", ID: "new", Display: "New", Context: 100, Inputs: []catalog.Modality{catalog.ModalityText}, Features: catalog.Features{Tools: true}},
+			catalog.Model{Provider: "acme", ID: "taken", Display: "Taken", Context: 100, Inputs: []catalog.Modality{catalog.ModalityText}, Features: catalog.Features{Tools: true}},
+		)
+	})
+	if err := h.Load(bad); err == nil {
+		t.Fatal("duplicate registration succeeded")
+	}
+	if _, ok := h.Catalog().Lookup("acme:new"); ok {
+		t.Fatal("partial catalog entry survived failed load")
+	}
+}
+
 func TestModelCatalogConstrainsAndUnloads(t *testing.T) {
 	h := ext.NewHost()
 	defer h.Close()
