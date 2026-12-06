@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -22,22 +23,199 @@ type Checkpoint struct {
 	Message string
 }
 
-const checkpointRefPrefix = "refs/threads3/checkpoints/"
+const checkpointRefPrefix = "refs/worktree/threads3/checkpoints/"
 
-func gitOutput(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+func checkpointIndexRef(id string) string { return checkpointRefPrefix + id + "-index" }
+
+func gitCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	// Recovery operations must not execute repository-configured hooks. Blob
+	// contents are copied with --no-filters, so clean/smudge filters do not
+	// execute either.
+	args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
-	out, err := cmd.CombinedOutput()
+	return cmd
+}
+
+func gitRaw(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+	cmd := gitCmd(ctx, dir, env, args...)
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(errb.String()))
+	}
+	return out.Bytes(), nil
+}
+
+func gitOutput(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	out, err := gitRaw(ctx, dir, env, args...)
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
 }
 
+func zsplitRaw(out []byte) []string {
+	out = bytes.TrimSuffix(out, []byte{0})
+	if len(out) == 0 {
+		return nil
+	}
+	parts := bytes.Split(out, []byte{0})
+	res := make([]string, 0, len(parts))
+	for _, p := range parts {
+		res = append(res, string(p))
+	}
+	sort.Strings(res)
+	return res
+}
+
+type indexEntry struct {
+	mode, oid, stage, path string
+}
+
+func readIndexEntries(ctx context.Context, workdir string) (map[string]indexEntry, error) {
+	out, err := gitRaw(ctx, workdir, nil, "ls-files", "-s", "-z")
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]indexEntry{}
+	for _, rec := range bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(rec, '\t')
+		if tab < 0 {
+			continue
+		}
+		meta := strings.Fields(string(rec[:tab]))
+		if len(meta) != 3 {
+			continue
+		}
+		e := indexEntry{mode: meta[0], oid: meta[1], stage: meta[2], path: string(rec[tab+1:])}
+		res[e.path] = e
+	}
+	return res, nil
+}
+
+func hashObjectBytes(ctx context.Context, workdir string, data []byte) (string, error) {
+	cmd := gitCmd(ctx, workdir, nil, "hash-object", "-w", "--no-filters", "--stdin")
+	var out, errb bytes.Buffer
+	cmd.Stdin = bytes.NewReader(data)
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git hash-object: %w: %s", err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func hashFiles(ctx context.Context, workdir string, paths []string) (map[string]string, error) {
+	res := make(map[string]string, len(paths))
+	for start := 0; start < len(paths); start += 100 {
+		end := min(start+100, len(paths))
+		batch := paths[start:end]
+		args := append([]string{"hash-object", "-w", "--no-filters", "--"}, batch...)
+		out, err := gitRaw(ctx, workdir, nil, args...)
+		if err != nil {
+			return nil, err
+		}
+		lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
+		if len(batch) == 0 {
+			continue
+		}
+		if len(lines) != len(batch) {
+			return nil, fmt.Errorf("git hash-object returned %d hashes for %d files", len(lines), len(batch))
+		}
+		for i, p := range batch {
+			res[p] = lines[i]
+		}
+	}
+	return res, nil
+}
+
+func snapshotWorktree(ctx context.Context, workdir, tmp string) (string, error) {
+	listed, err := gitRaw(ctx, workdir, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return "", err
+	}
+	index, err := readIndexEntries(ctx, workdir)
+	if err != nil {
+		return "", err
+	}
+	paths := zsplitRaw(listed)
+	var regular []string
+	type item struct{ mode, oid, path string }
+	var items []item
+	pending := map[string]bool{}
+	for _, p := range paths {
+		full := filepath.Join(workdir, filepath.FromSlash(p))
+		st, err := os.Lstat(full)
+		if err != nil {
+			continue
+		}
+		if st.IsDir() {
+			if e := index[p]; e.mode == "160000" && e.stage == "0" {
+				items = append(items, item{mode: e.mode, oid: e.oid, path: p})
+			}
+			continue
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(full)
+			if err != nil {
+				return "", err
+			}
+			oid, err := hashObjectBytes(ctx, workdir, []byte(target))
+			if err != nil {
+				return "", err
+			}
+			items = append(items, item{mode: "120000", oid: oid, path: p})
+			continue
+		}
+		if !st.Mode().IsRegular() {
+			continue
+		}
+		regular = append(regular, p)
+		pending[p] = true
+		mode := "100644"
+		if st.Mode().Perm()&0o111 != 0 {
+			mode = "100755"
+		}
+		items = append(items, item{mode: mode, path: p})
+	}
+	hashes, err := hashFiles(ctx, workdir, regular)
+	if err != nil {
+		return "", err
+	}
+	var indexInfo bytes.Buffer
+	kept := items[:0]
+	for _, it := range items {
+		if pending[it.path] {
+			oid, ok := hashes[it.path]
+			if !ok {
+				return "", fmt.Errorf("missing object for %q", it.path)
+			}
+			it.oid = oid
+		}
+		kept = append(kept, it)
+		fmt.Fprintf(&indexInfo, "%s %s\t%s\x00", it.mode, it.oid, it.path)
+	}
+	items = kept
+	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
+	cmd := gitCmd(ctx, workdir, env, "update-index", "-z", "--index-info")
+	cmd.Stdin = &indexInfo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("git update-index: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return gitOutput(ctx, workdir, env, "write-tree")
+}
+
 // CreateCheckpoint records the worktree in a recovery commit without
 // modifying the working tree or index. A temporary index is used to include
-// ordinary untracked files while respecting ignore rules.
+// ordinary untracked files while respecting ignore rules. Blob bytes are
+// copied without Git filters, so creating a checkpoint never executes a
+// repository-configured filter or hook.
 func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint, error) {
 	if message == "" {
 		message = "threads3 checkpoint"
@@ -52,38 +230,41 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
+	tree, err := snapshotWorktree(ctx, workdir, tmp)
+	if err != nil {
+		return nil, err
+	}
+	indexTree, err := gitOutput(ctx, workdir, nil, "write-tree")
+	if err != nil {
+		return nil, fmt.Errorf("checkpoint requires a merge-conflict-free index: %w", err)
+	}
 	head := true
 	if _, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", "HEAD"); err != nil {
 		head = false
 	}
-	if head {
-		if _, err := gitOutput(ctx, workdir, env, "read-tree", "HEAD"); err != nil {
-			return nil, err
-		}
-	} else if _, err := gitOutput(ctx, workdir, env, "read-tree", "--empty"); err != nil {
-		return nil, err
-	}
-	if _, err := gitOutput(ctx, workdir, env, "add", "-A"); err != nil {
-		return nil, err
-	}
-	tree, err := gitOutput(ctx, workdir, env, "write-tree")
-	if err != nil {
-		return nil, err
-	}
-	args := []string{"commit-tree", tree}
-	if head {
-		args = append(args, "-p", "HEAD")
-	}
-	args = append(args, "-m", "threads3 checkpoint: "+message)
 	commitEnv := []string{
 		"GIT_AUTHOR_NAME=threads3",
 		"GIT_AUTHOR_EMAIL=threads3@localhost",
 		"GIT_COMMITTER_NAME=threads3",
 		"GIT_COMMITTER_EMAIL=threads3@localhost",
 	}
-	commit, err := gitOutput(ctx, workdir, commitEnv, args...)
+	commitTree := func(tree, msg string) (string, error) {
+		args := []string{"commit-tree", tree}
+		if head {
+			args = append(args, "-p", "HEAD")
+		}
+		args = append(args, "-m", msg)
+		return gitOutput(ctx, workdir, commitEnv, args...)
+	}
+	commit, err := commitTree(tree, "threads3 checkpoint: "+message)
 	if err != nil {
+		return nil, err
+	}
+	indexCommit, err := commitTree(indexTree, "threads3 checkpoint index: "+message)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := gitOutput(ctx, workdir, nil, "update-ref", checkpointIndexRef(id), indexCommit); err != nil {
 		return nil, err
 	}
 	if _, err := gitOutput(ctx, workdir, nil, "update-ref", checkpointRefPrefix+id, commit); err != nil {
@@ -92,7 +273,8 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 	return &Checkpoint{ID: id, Commit: commit, Message: message}, nil
 }
 
-// LatestCheckpoint returns the most recently created checkpoint ref.
+// LatestCheckpoint returns the most recently created checkpoint ref of this
+// linked worktree (refs/worktree is per-worktree, unlike ordinary refs).
 func LatestCheckpoint(ctx context.Context, workdir string) (*Checkpoint, error) {
 	out, err := gitOutput(ctx, workdir, nil, "for-each-ref", "--sort=-creatordate", "--format=%(refname) %(objectname) %(subject)", checkpointRefPrefix)
 	if err != nil {
@@ -101,25 +283,65 @@ func LatestCheckpoint(ctx context.Context, workdir string) (*Checkpoint, error) 
 	if out == "" {
 		return nil, errors.New("no threads3 checkpoint")
 	}
-	fields := strings.Fields(strings.SplitN(out, "\n", 2)[0])
-	if len(fields) < 2 {
-		return nil, errors.New("malformed checkpoint ref")
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || strings.HasSuffix(fields[0], "-index") {
+			continue
+		}
+		cp := &Checkpoint{ID: strings.TrimPrefix(fields[0], checkpointRefPrefix), Commit: fields[1]}
+		if len(fields) > 2 {
+			cp.Message = strings.Join(fields[2:], " ")
+		}
+		return cp, nil
 	}
-	ref := fields[0]
-	cp := &Checkpoint{ID: strings.TrimPrefix(ref, checkpointRefPrefix), Commit: fields[1]}
-	if len(fields) > 2 {
-		cp.Message = strings.Join(fields[2:], " ")
-	}
-	return cp, nil
+	return nil, errors.New("malformed checkpoint ref")
 }
 
-func zsplit(out string) []string {
-	if out == "" {
-		return nil
+type treeEntry struct {
+	mode, typ, oid, path string
+}
+
+func readTree(ctx context.Context, workdir, commit string) ([]treeEntry, error) {
+	out, err := gitRaw(ctx, workdir, nil, "ls-tree", "-r", "-z", commit)
+	if err != nil {
+		return nil, err
 	}
-	parts := strings.Split(strings.TrimSuffix(out, "\x00"), "\x00")
-	sort.Strings(parts)
-	return parts
+	var res []treeEntry
+	for _, rec := range bytes.Split(bytes.TrimSuffix(out, []byte{0}), []byte{0}) {
+		if len(rec) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(rec, '\t')
+		if tab < 0 {
+			return nil, errors.New("malformed git tree record")
+		}
+		meta := strings.Fields(string(rec[:tab]))
+		if len(meta) != 3 {
+			return nil, errors.New("malformed git tree metadata")
+		}
+		res = append(res, treeEntry{mode: meta[0], typ: meta[1], oid: meta[2], path: string(rec[tab+1:])})
+	}
+	return res, nil
+}
+
+func safeTreePath(p string) bool {
+	if p == "" || strings.ContainsRune(p, 0) || filepath.IsAbs(filepath.FromSlash(p)) || filepath.VolumeName(filepath.FromSlash(p)) != "" {
+		return false
+	}
+	for part := range strings.SplitSeq(strings.ReplaceAll(p, "\\", "/"), "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func validCheckpointID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
 }
 
 // UndoCheckpoint restores a checkpoint. Files that are neither tracked nor
@@ -132,31 +354,81 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		}
 		id = cp.ID
 	}
+	if !validCheckpointID(id) {
+		return fmt.Errorf("invalid checkpoint id %q", id)
+	}
 	ref := checkpointRefPrefix + id
 	commit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", ref)
 	if err != nil {
 		return err
 	}
-	before, err := gitOutput(ctx, workdir, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	entries, err := readTree(ctx, workdir, commit)
 	if err != nil {
-		return err
-	}
-	incp, err := gitOutput(ctx, workdir, nil, "ls-tree", "-r", "-z", "--name-only", commit)
-	if err != nil {
-		return err
-	}
-	if _, err := gitOutput(ctx, workdir, nil, "restore", "--source", commit, "--worktree", "--staged", "--", "."); err != nil {
 		return err
 	}
 	keep := map[string]bool{}
-	for _, p := range zsplit(incp) {
-		keep[p] = true
+	for _, e := range entries {
+		if !safeTreePath(e.path) {
+			return fmt.Errorf("unsafe checkpoint path %q", e.path)
+		}
+		keep[e.path] = true
+		if e.typ != "blob" {
+			continue
+		}
+		data, err := gitRaw(ctx, workdir, nil, "cat-file", "blob", e.oid)
+		if err != nil {
+			return err
+		}
+		full := filepath.Join(workdir, filepath.FromSlash(e.path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			return err
+		}
+		if st, err := os.Lstat(full); err == nil {
+			if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+				return fmt.Errorf("cannot replace non-empty directory with checkpoint file %s", e.path)
+			}
+			if err := os.Remove(full); err != nil {
+				return err
+			}
+		}
+		if e.mode == "120000" {
+			if err := os.Symlink(string(data), full); err != nil {
+				return fmt.Errorf("restore symlink %s: %w", e.path, err)
+			}
+			continue
+		}
+		perm := os.FileMode(0o644)
+		if e.mode == "100755" {
+			perm = 0o755
+		}
+		if err := os.WriteFile(full, data, perm); err != nil {
+			return err
+		}
+		_ = os.Chmod(full, perm)
 	}
-	for _, p := range zsplit(before) {
+	indexSource := commit
+	if indexCommit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", checkpointIndexRef(id)); err == nil {
+		indexSource = indexCommit
+	}
+	if _, err := gitOutput(ctx, workdir, nil, "read-tree", indexSource); err != nil {
+		return err
+	}
+	// List after the ignore rules have been restored: a file ignored at the
+	// checkpoint must survive even when the turn temporarily removed the rule.
+	after, err := gitRaw(ctx, workdir, nil, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	for _, p := range zsplitRaw(after) {
 		if keep[p] || p == "" {
 			continue
 		}
-		if err := os.Remove(filepath.Join(workdir, filepath.FromSlash(p))); err != nil && !errors.Is(err, os.ErrNotExist) {
+		full := filepath.Join(workdir, filepath.FromSlash(p))
+		st, err := os.Lstat(full)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove post-checkpoint file %s: %w", p, err)
 		}
 	}

@@ -70,7 +70,7 @@ func TestCheckpointUndoRestoresWorktree(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "new.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+	if err := code.UndoCheckpoint(ctx, dir, ""); err != nil {
 		t.Fatal(err)
 	}
 	for path, want := range map[string]string{"a.txt": "two", "new.txt": "new"} {
@@ -166,5 +166,155 @@ func TestForkSessionAndTree(t *testing.T) {
 	}
 	if !strings.Contains(tree, res.Thread) || !strings.Contains(tree, "  forked") {
 		t.Fatalf("tree %q", tree)
+	}
+}
+
+func TestCheckpointPreservesWhitespacePaths(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	name := " leading space.txt"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(b) != "one" {
+		t.Fatalf("file %q %v", b, err)
+	}
+}
+
+func TestUndoPreservesFilesIgnoredAtCheckpoint(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("generated.txt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", ".gitignore")
+	git(t, dir, "commit", "-m", "ignore")
+	if err := os.WriteFile(filepath.Join(dir, "generated.txt"), []byte("preexisting"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, ".gitignore")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "generated.txt"), []byte("current"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "generated.txt")); err != nil || string(b) != "current" {
+		t.Fatalf("ignored file %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || string(b) != "generated.txt\n" {
+		t.Fatalf("ignore rule %q %v", b, err)
+	}
+}
+
+func TestUndoRestoresStagedSnapshot(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	git(t, dir, "commit", "-m", "base")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("staged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("worktree"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "staged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("later"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(b) != "worktree" {
+		t.Fatalf("worktree %q", b)
+	}
+	cmd := exec.Command("git", "show", ":a.txt")
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil || string(out) != "staged" {
+		t.Fatalf("staged %q %v", out, err)
+	}
+}
+
+func TestCheckpointsArePerLinkedWorktree(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	git(t, dir, "commit", "-m", "base")
+	first, err := code.CreateCheckpoint(ctx, dir, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	git(t, dir, "worktree", "add", linked, "HEAD")
+	second, err := code.CreateCheckpoint(ctx, linked, "linked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err := code.LatestCheckpoint(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if latest.ID != first.ID || latest.ID == second.ID {
+		t.Fatalf("latest %+v first %+v second %+v", latest, first, second)
+	}
+}
+
+func TestCheckpointDoesNotRunFiltersOrRefHooks(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "filter.pwn.clean", "sh -c 'echo filter > pwned; cat'")
+	git(t, dir, "config", "core.hooksPath", "hooks")
+	if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("a.txt filter=pwn\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := "#!/bin/sh\necho hook > pwned\n"
+	if err := os.WriteFile(filepath.Join(dir, "hooks", "reference-transaction"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := code.CreateCheckpoint(ctx, dir, "safe"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "pwned")); !os.IsNotExist(err) {
+		t.Fatalf("filter or hook executed: %v", err)
 	}
 }
