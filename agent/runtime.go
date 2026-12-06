@@ -700,7 +700,7 @@ func validateToolCalls(calls []ToolCall) error {
 func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) {
 	return durable.StepEntries(c, "model", func(ctx context.Context) (*ModelResponse, []log.Entry, error) {
 		usageCounter, _ := ctx.Value(invocationUsageKey{}).(*invocationUsage)
-		usageToken := new(struct{})
+		usageToken := new(int)
 		ctx = context.WithValue(ctx, modelUsageContextKey{}, usageToken)
 		req, inboxEntries, branch, err := a.buildRequest(ctx, thread)
 		if err != nil {
