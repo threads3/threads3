@@ -679,12 +679,18 @@ func (s *stream) finalize() bool {
 
 func usageFromChunk(u *chunkUsage) *schema.Usage {
 	out := &schema.Usage{
-		InputTokens:  u.PromptTokens,
 		OutputTokens: u.CompletionTokens,
 		Known:        true,
 	}
 	if u.PromptDetails != nil {
 		out.CacheReadTokens = u.PromptDetails.CachedTokens
+	}
+	// OpenAI's prompt_tokens includes cached input. Normalize to the same
+	// shape as the other adapters: InputTokens is uncached input, with
+	// cached input reported only in CacheReadTokens.
+	out.InputTokens = u.PromptTokens - out.CacheReadTokens
+	if out.InputTokens < 0 {
+		out.InputTokens = 0
 	}
 	if u.CompletionDetails != nil {
 		out.ReasoningTokens = u.CompletionDetails.ReasoningTokens

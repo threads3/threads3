@@ -491,11 +491,15 @@ func (s *responsesStream) onCompleted(re respEvent) bool {
 	if resp.Usage != nil {
 		u := &schema.Usage{
 			Known:        true,
-			InputTokens:  resp.Usage.InputTokens,
 			OutputTokens: resp.Usage.OutputTokens,
 		}
 		if resp.Usage.InputDetails != nil {
 			u.CacheReadTokens = resp.Usage.InputDetails.CachedTokens
+		}
+		// responses input_tokens likewise includes cached input.
+		u.InputTokens = resp.Usage.InputTokens - u.CacheReadTokens
+		if u.InputTokens < 0 {
+			u.InputTokens = 0
 		}
 		if resp.Usage.OutputDetails != nil {
 			u.ReasoningTokens = resp.Usage.OutputDetails.ReasoningTokens

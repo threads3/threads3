@@ -76,7 +76,7 @@ data: {"type":"response.completed","response":{"id":"r1","model":"gpt-test","sta
 	if text != "Hello world" {
 		t.Fatalf("text = %q", text)
 	}
-	if m.Usage == nil || !m.Usage.Known || m.Usage.InputTokens != 10 ||
+	if m.Usage == nil || !m.Usage.Known || m.Usage.InputTokens != 7 ||
 		m.Usage.CacheReadTokens != 3 || m.Usage.ReasoningTokens != 1 {
 		t.Fatalf("usage = %+v", m.Usage)
 	}
