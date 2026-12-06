@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -185,6 +186,34 @@ func TestFilesystemBackendStaysInRoot(t *testing.T) {
 		if strings.Contains(toolText(res, id), "s3cret") {
 			t.Fatalf("%s escaped the root: %q", id, toolText(res, id))
 		}
+	}
+}
+
+func TestSubAgentCompactionArchivesHistory(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"file_path":"/notes.md","content":"x"}`),
+		text("SUMMARY"),
+		text("report"),
+	}})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"work","subagent_type":"worker"}`),
+		text("done"),
+	}})
+	store := log.NewMemory()
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithoutSummarization(), deep.WithSessionStore(store), deep.WithSubAgents(deep.SubAgent{Name: "worker", Description: "works", Model: child}),
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "subarchive", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	ui, err := deep.ThreadUIState(ctx, a, "subarchive/task/t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(ui.Files, func(p string) bool { return strings.HasPrefix(p, "/conversation_history/") }) {
+		t.Fatalf("child archive files %v", ui.Files)
 	}
 }
 

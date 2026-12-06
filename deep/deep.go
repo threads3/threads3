@@ -535,7 +535,11 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		if len(interrupt) > 0 {
 			base = append(base, HumanInTheLoop(interrupt))
 		}
-		base = append(base, TodoList(), fsMW, Summarization(summaryFor(cfg.summary, sm), sm))
+		summary := summaryFor(cfg.summary, sm)
+		if summary.Archive == nil {
+			summary.Archive = historyArchive(cfg.fsBackend())
+		}
+		base = append(base, TodoList(), fsMW, Summarization(summary, sm))
 		stack := append(base, s.Middleware...)
 		stack = mergeByName(stack, cfg.subMW)
 		// the sub-agent's own model selects its profile (Deep Agents
