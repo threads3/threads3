@@ -306,3 +306,10 @@ func TestCronTriggerValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestResultTokensIncludesCachedInput(t *testing.T) {
+	got := resultTokens(&agent.Result{Usage: &schema.Usage{InputTokens: 30, OutputTokens: 20, CacheReadTokens: 70, Known: true}})
+	if got != 120 {
+		t.Fatalf("tokens %d want 120", got)
+	}
+}

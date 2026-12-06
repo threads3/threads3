@@ -127,7 +127,9 @@ type Message struct {
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// Usage reports token consumption for a model call.
+// Usage reports token consumption for a model call. InputTokens is uncached
+// input; cache counters are disjoint input classes. Add them when a total
+// input count is required.
 type Usage struct {
 	InputTokens      int64 `json:"input_tokens"`
 	OutputTokens     int64 `json:"output_tokens"`

@@ -24,7 +24,7 @@ Use the new layers instead:
 
 Semantic guarantees are preserved: finished tool calls are memoized exactly once, outcome-unknown side effects pause for reconciliation, approvals and input waits are durable entries, and branches/forks remain in the append-only log.
 
-OpenAI usage accounting is normalized across providers in v0.5.0: `Usage.InputTokens` is uncached input, while cached input appears only in `Usage.CacheReadTokens` / `CacheWriteTokens`. Code that needs total prompt input should add those fields instead of treating `InputTokens` as the provider's total.
+Cached-input usage accounting is normalized across providers in v0.5.0: `Usage.InputTokens` is uncached input, while cached input appears only in `Usage.CacheReadTokens` / `CacheWriteTokens`. Code that needs total prompt input should add those fields instead of treating `InputTokens` as the provider's total. Usage rollups normalize legacy OpenAI-compatible log entries (which predate the provider field and already included cache reads in `InputTokens`) on a best-effort basis.
 
 ## Data migration
 
