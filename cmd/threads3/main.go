@@ -243,7 +243,13 @@ func newClient(serverFlagValue, tokenFlagValue string) (cliClient, error) {
 	if token != "" && u.Scheme == "http" && !loopbackHost(u.Hostname()) {
 		return cliClient{}, errors.New("refusing to send a bearer token over non-loopback plain HTTP")
 	}
-	return cliClient{base: base, token: token, hc: &http.Client{Timeout: 15 * time.Second}}, nil
+	hc := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return cliClient{base: base, token: token, hc: hc}, nil
 }
 
 type cliEntry struct {

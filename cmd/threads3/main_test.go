@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -158,5 +159,23 @@ func TestLoopbackRequestHost(t *testing.T) {
 		if loopbackRequestHost(host) {
 			t.Fatalf("%s accepted", host)
 		}
+	}
+}
+
+func TestClientDoesNotFollowRedirects(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/dev/threads/x/tree" {
+			http.Redirect(w, r, "http://127.0.0.1:1/target", http.StatusTemporaryRedirect)
+			return
+		}
+	}))
+	defer ts.Close()
+	client, err := newClient(ts.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = getTree(context.Background(), client, "x")
+	if err == nil || !strings.Contains(err.Error(), "307") {
+		t.Fatalf("redirect followed or unexpected error: %v", err)
 	}
 }
