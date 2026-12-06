@@ -694,7 +694,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	// The pipeline is a tail built-in for security/ordering reasons, but it is
 	// also the documented replacement point for context management. Let an
 	// explicit user middleware of that name win after the tail is assembled.
-	for _, mw := range cfg.middleware {
+	for _, mw := range append(slices.Clone(cfg.middleware), prof.Middleware...) {
 		if mw != nil && mw.Name() == "context_pipeline" {
 			stack = mergeByName(stack, []agent.Middleware{mw})
 		}
