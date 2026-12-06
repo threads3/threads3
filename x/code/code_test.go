@@ -115,7 +115,7 @@ func TestSessionsHideSubAgentThreads(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"main", "main/task/call", "main/async/call"} {
-		h, err := env.Store.Create(ctx, logHeader(id))
+		h, err := env.Store.Create(ctx, log.Header{ID: id, Meta: map[string]string{"workdir": env.Workdir}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestSessionsHideSubAgentThreads(t *testing.T) {
 }
 
 func logHeader(id string) log.Header {
-	return log.Header{ID: id}
+	return log.Header{ID: id, Meta: map[string]string{"workdir": filepath.Join(filepath.Dir(id), "unused")}}
 }
 
 func TestApprovalModeParsingIsNormalized(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/internal/configdir"
 	"github.com/threads3/threads3/log"
@@ -118,7 +119,7 @@ func (e *Environment) Sessions(ctx context.Context) ([]log.Info, error) {
 	}
 	out := infos[:0]
 	for _, info := range infos {
-		if topLevelSession(info.Header.ID) {
+		if topLevelSession(info.Header.ID) && info.Header.Meta["workdir"] == e.Workdir {
 			out = append(out, info)
 		}
 	}
@@ -205,6 +206,9 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, err
 	}
 	mode = parsed
+	if rel, err := filepath.Rel(abs, filepath.Join(conf, "sessions")); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
+	}
 	root := ProjectRoot(abs)
 	key := ProjectKey(root)
 	sessionDir := filepath.Join(conf, "sessions", key)
@@ -306,14 +310,13 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	opts := []deep.Option{
 		deep.WithSystemPrompt(system),
 		deep.WithSessionStore(env.Store),
-		deep.WithBackend(coding.Workspace()),
+		deep.WithBackend(backend.Composite(coding.Workspace(), map[string]backend.Backend{"/conversation_history/": deep.StateBackend()})),
 		deep.WithFileToolDialect(deep.DialectCoding),
 		deep.WithWorkdir(env.Workdir),
 		deep.WithTools(tools...),
 		deep.WithMiddleware(mws...),
 		deep.WithSubAgentMiddleware(pmw),
 		deep.WithMemory(env.ContextFiles...),
-		deep.WithSummarization(deep.SummarizationConfig{Archive: workspaceArchive(env.Workdir)}),
 		deep.WithSkills(env.SkillDirs...),
 	}
 	opts = append(opts, cfg.DeepOptions...)
