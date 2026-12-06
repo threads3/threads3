@@ -17,6 +17,7 @@ const (
 	SurfaceJSONRPC   Surface = "json-rpc"
 	SurfaceTriggers  Surface = "triggers"
 	SurfaceACP       Surface = "acp"
+	SurfaceDev       Surface = "dev"
 )
 
 var surfaceRows = map[Surface]string{
@@ -27,6 +28,7 @@ var surfaceRows = map[Surface]string{
 	SurfaceJSONRPC:   "threads3/serve/json-rpc",
 	SurfaceTriggers:  "threads3/serve/triggers",
 	SurfaceACP:       "threads3/serve/acp",
+	SurfaceDev:       "threads3/serve/dev",
 }
 
 func profileRow(surface Surface) ext.Row {
@@ -88,7 +90,7 @@ func ApplyProfile(cfg *Config, layers ...ext.Layer) error {
 
 func (s *Server) surfaceEnabled(surface Surface) bool {
 	if s.cfg.Surfaces == nil {
-		return true
+		return surface != SurfaceDev
 	}
 	for _, enabled := range s.cfg.Surfaces {
 		if enabled == surface {

@@ -637,6 +637,27 @@ func TestToolOutcomeEntriesCommitStateAndInformPrompt(t *testing.T) {
 		t.Fatalf("state=%d found=%v err=%v", v, found, err)
 	}
 }
+
+func TestAuxiliaryUsageIsCounted(t *testing.T) {
+	mw := agent.MiddlewareFuncs("usage-reporter", agent.MiddlewareOptions{WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
+		return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+			agent.ReportUsage(ctx, &schema.Usage{InputTokens: 7, OutputTokens: 3, Known: true})
+			return next(ctx, req)
+		}
+	}})
+	a, err := agent.New(agent.Config{Model: fake.Script(fake.Reply("ok")), Middleware: []agent.Middleware{mw}, Store: log.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(t.Context(), "usage-thread", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 7 || res.Usage.OutputTokens != 3 {
+		t.Fatalf("usage %+v", res.Usage)
+	}
+}
+
 func TestMiddlewareOrderFirstIsOuter(t *testing.T) {
 	ctx := context.Background()
 	var order []string

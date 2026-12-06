@@ -154,20 +154,59 @@ func summaryRequest(prompt string, msgs []schema.Message) *model.Request {
 			Text: "<conversation>\n" + transcript(msgs) + "</conversation>\n\n" + SummaryDirective}}}}}
 }
 
-func summarize(ctx context.Context, m model.Model, req *model.Request) (string, error) {
+type summaryOutcome struct {
+	Text  string        `json:"text"`
+	Model string        `json:"model,omitempty"`
+	Usage *schema.Usage `json:"usage,omitempty"`
+}
+
+func (o *summaryOutcome) UnmarshalJSON(raw []byte) error {
+	var legacy string
+	if err := json.Unmarshal(raw, &legacy); err == nil {
+		*o = summaryOutcome{Text: legacy}
+		return nil
+	}
+	type wire summaryOutcome
+	var v wire
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return err
+	}
+	*o = summaryOutcome(v)
+	return nil
+}
+
+func summarize(ctx context.Context, m model.Model, req *model.Request) (summaryOutcome, error) {
 	st, err := m.Stream(ctx, req)
 	if err != nil {
-		return "", err
+		return summaryOutcome{}, err
 	}
 	msg, err := model.Collect(st, nil)
 	if err != nil {
-		return "", err
+		return summaryOutcome{}, err
 	}
 	if msg == nil {
-		return "", fmt.Errorf("the summarizer returned no message")
+		return summaryOutcome{}, fmt.Errorf("the summarizer returned no message")
 	}
-	agent.ReportUsage(ctx, msg.Usage)
-	return schema.Text(msg.Content), nil
+	var usage *schema.Usage
+	if msg.Usage != nil {
+		cp := *msg.Usage
+		usage = &cp
+	}
+	return summaryOutcome{Text: schema.Text(msg.Content), Model: msg.Model, Usage: usage}, nil
+}
+
+func usageModelName(m model.Model) string {
+	if m == nil {
+		return ""
+	}
+	info := m.Info()
+	if info.Provider == "" {
+		return info.Model
+	}
+	if info.Model == "" {
+		return info.Provider
+	}
+	return info.Provider + ":" + info.Model
 }
 
 func sourceForMessage(view log.View, msgs []schema.Message, index int) string {
@@ -214,11 +253,28 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 			return nil, fmt.Errorf("deep: summarization outside durable execution")
 		}
 		old := append([]schema.Message(nil), req.Messages[:cut]...)
-		summary, err := durable.Step(dc, "summarize", func(stepCtx context.Context) (string, error) {
+		summary, err := durable.StepEntries(dc, "summarize", func(stepCtx context.Context) (summaryOutcome, []log.Entry, error) {
 			if s.model == nil {
-				return "", fmt.Errorf("deep: summarization without a model")
+				return summaryOutcome{}, nil, fmt.Errorf("deep: summarization without a model")
 			}
-			return summarize(stepCtx, s.model, summaryRequest(s.cfg.Prompt, old))
+			outcome, err := summarize(stepCtx, s.model, summaryRequest(s.cfg.Prompt, old))
+			if err != nil {
+				return summaryOutcome{}, nil, err
+			}
+			agent.ReportUsage(stepCtx, outcome.Usage)
+			modelName := outcome.Model
+			if modelName == "" {
+				modelName = usageModelName(s.model)
+			}
+			usage := schema.Usage{Known: false}
+			if outcome.Usage != nil {
+				usage = *outcome.Usage
+			}
+			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Model: modelName, Usage: usage})
+			if err != nil {
+				return summaryOutcome{}, nil, err
+			}
+			return outcome, []log.Entry{ue}, nil
 		})
 		if err != nil {
 			return nil, fmt.Errorf("summarization: %w", err)
@@ -233,7 +289,7 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 				archiveEntries = append(archiveEntries, entries...)
 			}
 		}
-		text := summaryText(summary, archived)
+		text := summaryText(summary.Text, archived)
 		folded := schema.Message{ID: "summary-" + req.Messages[cut-1].ID, Role: schema.RoleUser,
 			Content: []schema.Block{{Type: schema.BlockText, Text: text, Source: "summary"}}}
 		cp := *req

@@ -207,6 +207,102 @@ func TestSummarizationFoldsRequests(t *testing.T) {
 	}
 }
 
+func TestSummarizationUsageIsPersistedWithModel(t *testing.T) {
+	withUsage := func(step fake.Step, in, out int64) fake.Step {
+		step.Message.Usage = &schema.Usage{InputTokens: in, OutputTokens: out, Known: true}
+		step.Message.Model = "fake:summary-exact"
+		return step
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		text("a1"), withUsage(text("SUMMARY"), 21, 4), text("a2"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "usage-summary", deep.Prompt("q1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "usage-summary", deep.Prompt("q2")); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := a.Entries(ctx, "usage-summary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Type != log.Usage.Name() {
+			continue
+		}
+		d, err := log.Usage.Decode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Kind == "auxiliary" && d.Model == "fake:summary-exact" && d.Usage.InputTokens == 21 && d.Usage.OutputTokens == 4 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("summarizer usage entry not persisted with model")
+	}
+}
+
+func TestMemoizedSummarizationUsageIsReportedOnRetry(t *testing.T) {
+	summary := text("SUMMARY")
+	summary.Message.Usage = &schema.Usage{InputTokens: 21, OutputTokens: 4, Known: true}
+	answer := text("a2")
+	answer.Message.Usage = &schema.Usage{InputTokens: 5, OutputTokens: 1, Known: true}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		text("a1"), summary,
+		{Err: schema.Errorf(schema.CodeProviderUnavailable, "main model crashed")},
+		answer,
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "usage-summary-retry", deep.Prompt("q1")); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := a.Invoke(ctx, "usage-summary-retry", deep.Prompt("q2"))
+	if err == nil {
+		t.Fatal("first main-model attempt unexpectedly succeeded")
+	}
+	if failed.Usage == nil || failed.Usage.InputTokens != 21 || failed.Usage.OutputTokens != 4 {
+		t.Fatalf("failed attempt usage %+v", failed.Usage)
+	}
+	res, err := a.Continue(ctx, "usage-summary-retry")
+	if err != nil || res.Text() != "a2" {
+		t.Fatalf("retry %q %v", res.Text(), err)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 5 || res.Usage.OutputTokens != 1 {
+		t.Fatalf("retry double-counted memoized summary: %+v", res.Usage)
+	}
+	if got := len(m.Requests()); got != 4 {
+		t.Fatalf("memoized summarize re-executed: %d model requests", got)
+	}
+	entries, err := a.Entries(ctx, "usage-summary-retry")
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range entries {
+		if e.Type != log.Usage.Name() {
+			continue
+		}
+		d, err := log.Usage.Decode(e)
+		if err == nil && d.Kind == "auxiliary" && d.Model == "fake:fake" && d.Usage.InputTokens == 21 {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("memoized summarizer usage entries = %d, want 1", count)
+	}
+}
+
 func TestReplaceBuiltinByName(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("x")}})
 	replacement := agent.MiddlewareFuncs(deep.NameTodoList, agent.MiddlewareOptions{Prompt: func(agent.PromptContext) string { return "CUSTOM PLAN" }})

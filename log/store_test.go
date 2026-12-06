@@ -24,6 +24,45 @@ func TestJSONLContract(t *testing.T) {
 
 func logFile(dir, id string) string { return filepath.Join(dir, id, "session.v2.jsonl") }
 
+func TestForkValidatesBeforeCreatingDestination(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st := log.NewJSONL(dir)
+	h, err := st.Create(ctx, log.Header{ID: "src"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := h.Append(ctx, logtest.Msg(schema.RoleUser, "q"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	unknown := `{"id":"unknown1","parent":"` + out[0].ID + `","seq":1,"time":"2026-01-01T00:00:00Z","type":"unregistered.test","data":{}}`
+	f, err := os.OpenFile(logFile(dir, "src"), os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("[" + unknown + "]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	src, err := st.Open(ctx, "src", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	if _, err := log.Fork(ctx, st, src, "", log.Header{ID: "child"}); !errors.Is(err, log.ErrUnknownType) {
+		t.Fatalf("fork unknown entry: %v", err)
+	}
+	if _, err := st.Stat(ctx, "child"); !errors.Is(err, log.ErrNotFound) {
+		t.Fatalf("failed fork left destination: %v", err)
+	}
+}
+
 func TestJSONLTornTail(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

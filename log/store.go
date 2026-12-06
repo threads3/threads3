@@ -126,13 +126,18 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 		return nil, err
 	}
 	h.Parent, h.ForkedAt = src.Header().ID, at
-	out, err := dst.Create(ctx, h)
-	if err != nil {
-		return nil, err
-	}
 	cp := make([]Entry, len(path))
 	for i, e := range path {
 		cp[i] = Entry{ID: e.ID, Time: e.Time, Type: e.Type, Data: e.Data}
+	}
+	if len(cp) > 0 {
+		if _, err := newLog().prepare(cp, time.Now()); err != nil {
+			return nil, fmt.Errorf("log: fork: %w", err)
+		}
+	}
+	out, err := dst.Create(ctx, h)
+	if err != nil {
+		return nil, err
 	}
 	if len(cp) > 0 {
 		if _, err := out.Append(ctx, cp...); err != nil {

@@ -212,3 +212,18 @@ The default memory queue and run-state registry are volatile and bounded (`Confi
 `Config.Triggers` starts cron/interval/custom triggers with the server, and `Config.Webhooks` exposes `POST /v1/triggers/{id}`. Webhook callers need write access to the configured target thread. A webhook template may use `{{body}}` to interpolate the raw JSON payload; richer payload mapping belongs in host-specific trigger extensions.
 
 `Server.ServeStdio` serves newline-delimited JSON-RPC 2.0 over stdio, and `GET /v1/rpc` upgrades to the same protocol over WebSocket. Methods mirror the REST surface (`threads.create/get/entries/resume/reconcile/steer/fork`, `runs.create/get/cancel/stream`, `agents.list`); `runs.stream` emits `run.event` notifications before its final response. Stdio is a trusted local transport and bypasses `Authenticator` namespace checks; WebSocket callers authenticate during the HTTP upgrade.
+
+### Local debugging API and CLI
+
+The debugging surface is always explicit opt-in: include `serve.SurfaceDev` in `Config.Surfaces` (even the nil default does not enable it). It exposes log projections under `/v1/dev` for thread lists, branch trees, timelines, estimated model context, recorded model I/O and observed token usage (including persisted auxiliary model calls). Reads require the normal thread read authorization. `fork` and `resume` are available only when `Config.DevWrite` is true and the caller has the same write/approval scope as the native endpoints.
+
+The prototype CLI serves a JSONL log directory on loopback and consumes the same HTTP API:
+
+```sh
+threads3 dev --store ~/.threads3/devlogs --addr 127.0.0.1:7733
+threads3 logs --server http://127.0.0.1:7733 my-thread
+threads3 tree --server http://127.0.0.1:7733 my-thread
+threads3 fork --server http://127.0.0.1:7733 my-thread <durable-entry-id> new-thread
+```
+
+`threads3 dev` never binds a non-loopback address; pass `--allow-write` to enable fork/resume. `THREADS3_DEV_SERVER` supplies the default server URL and `THREADS3_DEV_TOKEN` the default bearer token; the CLI refuses to send a token over plain HTTP to a non-loopback host. Because the main module intentionally does not link SQLite, the prototype CLI uses JSONL directories; deployments using SQL stores should expose the same `/v1/dev` API from their host service. Recorded model I/O comes from `agent.Config.RequestLog`; redaction is recursive key-based best effort rather than proof that arbitrary strings contain no secrets.

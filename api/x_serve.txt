@@ -5,6 +5,7 @@ const ScopeWrite
 const SurfaceA2A Surface
 const SurfaceACP Surface
 const SurfaceAGUI Surface
+const SurfaceDev Surface
 const SurfaceJSONRPC Surface
 const SurfaceREST Surface
 const SurfaceResponses Surface
@@ -17,6 +18,7 @@ field AgentInfo.Name string
 field AgentInfo.Version string
 field Config.Agents *Registry
 field Config.Auth Authenticator
+field Config.DevWrite bool
 field Config.MaxRuns int
 field Config.Queue Queue
 field Config.Quota QuotaPolicy

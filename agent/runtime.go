@@ -445,7 +445,8 @@ func (u *invocationUsage) add(usage *schema.Usage) {
 
 // ReportUsage adds provider-reported usage from an auxiliary model call made
 // inside this invocation. Memoized durable replay does not execute the caller,
-// so reported usage is not counted twice.
+// so reported usage is not counted twice. Callers that need durable usage
+// telemetry write a log usage entry with the operation that produced it.
 func ReportUsage(ctx context.Context, usage *schema.Usage) {
 	if u, ok := ctx.Value(invocationUsageKey{}).(*invocationUsage); ok {
 		u.add(usage)
@@ -689,9 +690,9 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		if resp == nil {
 			return nil, nil, errors.New("agent: model chain returned nil response")
 		}
-		ReportUsage(ctx, resp.Message.Usage)
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
+		ReportUsage(ctx, resp.Message.Usage)
 		if a.cfg.RequestLog {
 			x, err := modelExchangeEntry.New(ModelExchange{Request: *req, Response: &resp.Message})
 			if err != nil {

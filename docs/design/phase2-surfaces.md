@@ -132,9 +132,9 @@ extensions:
 
 ### 4.2 实现
 
-- 后端：`x/serve` 的 REST API 加 `/dev/*` 调试端点（只读默认，`--allow-write` 才允许 fork / resume）。
+- 后端：`x/serve` 的 REST API 加 `/v1/dev/*` 调试端点（只读默认，`--allow-write` 才允许 fork / resume）。
 - 前端：嵌入式静态资源（沿用 v0.4 `kernel/inspect` 的做法：无外部资源、严格 CSP、只用 `textContent` 渲染），用 Preact + 原生 SSE，构建产物 `go:embed`，体积目标 < 300 KB。
-- CLI：`threads3 dev [--store sqlite://...] [--profile dev.yaml]` 启动；`threads3 logs <thread>`、`threads3 tree <thread>`、`threads3 fork <thread> <entry>` 等命令走同一套 API。
+- CLI：`threads3 dev [--store DIR] [--profile dev.yaml]` 启动；`threads3 logs <thread>`、`threads3 tree <thread>`、`threads3 fork <thread> <entry>` 等命令走同一套 API。
 - 热重启：`threads3 dev --watch` 监听源码变化，重新编译并重启进程；线程因为是持久的，重启后从日志接着跑，正在暂停的审批不丢。
 
 ### 4.3 安全
@@ -193,7 +193,9 @@ extensions:
 | 3a（P2M3a） | OpenAI Responses、AG-UI 适配 |
 | 3b（P2M3b） | A2A 适配 |
 | 3c（P2M3c） | ACP 适配；预置 profile |
-| 4 | `dev` 后端端点 + 前端（线程、会话树、时间线、上下文检视器） |
+| 4a（P2M4a） | `dev` 调试端点 + CLI（线程、会话树、时间线、上下文、Model I/O、用量） |
+| 4b（P2M4b） | `dev` 嵌入式前端（线程、会话树、时间线、上下文检视器） |
+| 4c（P2M4c） | `dev --watch` 热重启、高级视图（审批、扩展、工作流图、分支对比） |
 | 5 | `code` TUI、工具、会话、审批模式 |
 | 6 | `code` 扩展与信任、无头模式；三者联调与文档 |
 
@@ -252,6 +254,16 @@ P2M3c（第 3 周后段，ACP / 预置 profile）实施时固定以下边界：
 - 文本/thinking delta 映射为 message/thought chunks；tool start/result 映射为 `tool_call` 和 `tool_call_update`。`agent.RequireApproval` 暂停映射为 agent-to-client `session/request_permission`；只有 allow 选项按布尔 true 恢复，拒绝/取消按 false 恢复，恢复仍走 `agent.Resume`，不绕过 durable 审批日志。
 - `session/cancel` 取消当前 prompt 调用并以 `cancelled` 结束该轮；文件系统、terminal、subagent、plan、模式、认证和 client-supplied MCP 生命周期不属于本原型。
 - 预置 profile 先作为 `ext.Layer` 组合输入而非动态热加载：`PresetProfile` 返回 `server`、`headless`、`sdk`、`acp`、`minimal`，`ApplyProfile` 把行组合结果写入 `serve.Config.Surfaces`。HTTP 适配器仍在构建 Handler 时静态挂载/隐藏，ACP 由宿主显式调用 `ServeACP` 启动；真正运行期可逆 surface 注册需要后续 service-host 生命周期设计，不在本里程碑伪造。
+
+P2M4a（第 4 周前半，调试 API / CLI）实施时固定以下边界：
+
+- 第 4 周按可审查边界拆成三段：P2M4a 只交付后端调试 API 与 CLI；嵌入式前端归 P2M4b；`--watch` 热重启、审批面板、扩展/工作流拓扑和分支对比等高级视图归 P2M4c。
+- 调试路由挂载在版本化的 `/v1/dev/*` 而不是设计初稿的 `/dev/*`，与 REST API 的版本策略一致。dev surface 永远显式 opt-in（`Config.Surfaces` 包含 `SurfaceDev`）；即使 `Surfaces == nil` 默认开放其他协议，也不会意外开放调试数据，现有预置 profile 也不启用它。
+- 首批只读端点为 `threads`、`tree`、`timeline`、`context`、`model-io`、`usage`；`fork`/`resume` 复用原生写端点语义，但只有 `Config.DevWrite`（CLI `--allow-write`）开启时才可用。授权、租户命名空间和 scope 检查与原生 REST 一致，调试端点不绕过认证。
+- tree 返回整份日志并标记 active branch；默认最多返回最近 5000 条。timeline 是从分支条目推导的操作视图：effect/await 可配成区间，step 目前只有完成条目时间，不能伪造开始时间或并行泳道。context token 数来自主仓内置粗略估算，不代表 provider tokenizer；缓存命中与精确费用依赖阶段 3 模型目录，当前 `usage` 只汇总 provider 汇报的 token，`cost` 保持不可用。
+- Model I/O 读取 `Config.RequestLog` 写入线程的 `agent.model_exchange` 条目（模型请求/响应），不是 provider HTTP 抓包。脱敏是递归 key-based（如 `authorization`、`api_key`、`token`、`password`、`secret`），不能识别任意字符串中嵌入的密钥；`ext` 尚无统一 secret 字段标记，精确 secret 脱敏留到扩展 metadata 设计补齐。
+- `threads3 dev` 当前是开源框架仓库里的本地原型 CLI，只监听 loopback，默认使用 `internal/configdir` 解析出的每用户配置目录下的 JSONL store。主模块按 layering 不能链接 SQLite，因此本里程碑不支持 `--store sqlite://...`；生产 SQL store 应由宿主服务直接暴露同一 `/v1/dev` API，CLI 通过 `--server`/`THREADS3_DEV_SERVER` 连接，并可用 `--token`/`THREADS3_DEV_TOKEN` 携带 Bearer token（拒绝向非 loopback 的明文 HTTP 发送 token）。`--profile` 也留到有 service-host 生命周期后的 P2M4c/后续里程碑，当前 CLI 直接构造 dev-only `serve.Config`。
+- CLI 的 `logs`/`tree`/`fork` 都通过 HTTP API，不直接绕过服务端授权与写开关；没有注册 agent 的纯日志 dev server 仍可浏览历史，但不能执行新的运行。
 
 ## 8. 风险与待决问题
 
