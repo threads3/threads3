@@ -103,10 +103,19 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	promptSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "p" {
+			promptSet = true
+		}
+	})
+	if promptSet && strings.TrimSpace(*prompt) == "" {
+		return errors.New("-p requires a non-empty prompt")
+	}
 	if fs.NArg() != 0 {
 		return errors.New("code accepts no positional arguments")
 	}
-	if *prompt != "" && *resume {
+	if promptSet && *resume {
 		return errors.New("--resume is interactive and cannot be used with -p")
 	}
 	if *output != "text" && *output != "json" {
@@ -186,7 +195,7 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 		return err
 	}
 	defer current.Close()
-	if *prompt != "" {
+	if promptSet {
 		return runHeadlessCode(ctx, a, thread, env.Workdir, *prompt, *output, stdout)
 	}
 	if *output != "text" {
