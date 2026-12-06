@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/model/catalog"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -69,6 +70,7 @@ type HandlerConfig struct {
 
 type spanState struct {
 	trace, span, parent string
+	start               time.Time
 	sampled             bool
 }
 type spanKey struct{ h *Handler }
@@ -124,32 +126,42 @@ func (h *Handler) run() {
 		batch := append([]Event(nil), buf...)
 		buf = buf[:0]
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		_ = h.cfg.Exporter.Export(ctx, batch)
+		func() {
+			defer func() { _ = recover() }()
+			_ = h.cfg.Exporter.Export(ctx, batch)
+		}()
 		cancel()
 	}
 	for {
 		select {
-		case ev, ok := <-h.ch:
-			if !ok {
-				flush()
-				return
-			}
+		case ev := <-h.ch:
 			buf = append(buf, ev)
 			if len(buf) >= h.cfg.BatchSize {
 				flush()
 			}
 		case <-tick.C:
 			flush()
+		case <-h.done:
+			for drained := false; !drained; {
+				select {
+				case ev := <-h.ch:
+					buf = append(buf, ev)
+				default:
+					drained = true
+				}
+			}
+			flush()
+			return
 		}
 	}
 }
 
-// Close flushes and stops the asynchronous worker.
+// Close flushes queued events and stops the asynchronous worker. Events emitted
+// after Close are discarded rather than panicking the agent.
 func (h *Handler) Close() {
 	h.closeOnce.Do(func() {
-		close(h.ch)
-		h.wg.Wait()
 		close(h.done)
+		h.wg.Wait()
 	})
 }
 
@@ -208,10 +220,10 @@ func (h *Handler) OnStart(ctx context.Context, info agent.RunInfo, input any) co
 		trace = randomID(16)
 		sampled = sampleByte() <= h.cfg.SampleRate
 	}
-	sp := spanState{trace: trace, span: randomID(8), parent: parent.span, sampled: sampled}
+	sp := spanState{trace: trace, span: randomID(8), parent: parent.span, start: time.Now(), sampled: sampled}
 	if sampled {
 		ev := Event{Type: EventStart, Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
-			TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, Start: time.Now(), Attrs: baseAttrs(info)}
+			TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, Start: sp.start, Attrs: baseAttrs(info)}
 		if h.cfg.IncludeContent {
 			ev.Input = input
 		}
@@ -248,12 +260,17 @@ func usageOf(v any) *schema.Usage {
 
 func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, err error, stream bool, chunk any) {
 	sp, ok := ctx.Value(spanKey{h}).(spanState)
-	if !ok || !sp.sampled {
+	if !ok || !sp.sampled || stream && !h.cfg.IncludeContent {
 		return
 	}
 	now := time.Now()
 	ev := Event{Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
-		TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, End: now, Usage: usageOf(output), Attrs: baseAttrs(info)}
+		TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, Start: sp.start, End: now, Usage: usageOf(output), Attrs: baseAttrs(info)}
+	if info.Kind == agent.KindModel && ev.Usage != nil {
+		if cost, ok := catalog.Cost(catalog.DefaultCatalog(), info.Name, *ev.Usage); ok {
+			ev.Attrs["threads3.cost_usd"] = cost
+		}
+	}
 	switch {
 	case stream:
 		ev.Type = EventStream

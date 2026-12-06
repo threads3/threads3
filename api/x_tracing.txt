@@ -1,0 +1,42 @@
+const EventEnd EventType
+const EventError EventType
+const EventStart EventType
+const EventStream EventType
+field Event.Attrs map[string]any
+field Event.Chunk any
+field Event.End time.Time
+field Event.Error string
+field Event.Input any
+field Event.Kind agent.Kind
+field Event.Name string
+field Event.Output any
+field Event.ParentID string
+field Event.Path []string
+field Event.SpanID string
+field Event.Start time.Time
+field Event.StepKey string
+field Event.Thread string
+field Event.TraceID string
+field Event.Type EventType
+field Event.Usage *schema.Usage
+field HandlerConfig.BatchSize int
+field HandlerConfig.Exporter Exporter
+field HandlerConfig.FlushInterval time.Duration
+field HandlerConfig.IncludeContent bool
+field HandlerConfig.QueueSize int
+field HandlerConfig.SampleRate float64
+func NewHandler(HandlerConfig) *Handler
+method (*Handler) Close()
+method (*Handler) Dropped() int64
+method (*Handler) OnEnd(context.Context, agent.RunInfo, any)
+method (*Handler) OnError(context.Context, agent.RunInfo, error)
+method (*Handler) OnStart(context.Context, agent.RunInfo, any) context.Context
+method (*Handler) OnStream(context.Context, agent.RunInfo, any)
+method (ExporterFunc) Export(context.Context, []Event) error
+method Exporter.Export(context.Context, []Event) error
+type Event struct
+type EventType string
+type Exporter interface
+type ExporterFunc func(context.Context, []Event) error
+type Handler struct
+type HandlerConfig struct

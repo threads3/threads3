@@ -1,0 +1,145 @@
+// Package langsmith exports unified execution callbacks as a LangSmith run tree.
+package langsmith
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/x/tracing"
+)
+
+type Config struct {
+	Endpoint, APIKey, Project string
+	Client                    *http.Client
+}
+type Exporter struct{ cfg Config }
+
+func New(cfg Config) *Exporter {
+	if cfg.Endpoint == "" {
+		cfg.Endpoint = "https://api.smith.langchain.com"
+	}
+	cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
+	if cfg.Project == "" {
+		cfg.Project = "default"
+	}
+	if cfg.Client == nil {
+		cfg.Client = &http.Client{Timeout: 10 * time.Second}
+	}
+	return &Exporter{cfg: cfg}
+}
+
+func runType(k agent.Kind) string {
+	switch k {
+	case agent.KindModel:
+		return "llm"
+	case agent.KindTool:
+		return "tool"
+	case agent.KindRetriever:
+		return "retriever"
+	default:
+		return "chain"
+	}
+}
+
+// FromEnv reads LANGSMITH_ENDPOINT/LANGCHAIN_ENDPOINT, LANGSMITH_API_KEY or
+// LANGCHAIN_API_KEY and LANGSMITH_PROJECT/LANGCHAIN_PROJECT and returns nil
+// when no API key is configured.
+func FromEnv() *Exporter { return FromEnvFunc(os.Getenv) }
+
+// FromEnvFunc is FromEnv reading through getenv.
+func FromEnvFunc(getenv func(string) string) *Exporter {
+	key := getenv("LANGSMITH_API_KEY")
+	if key == "" {
+		key = getenv("LANGCHAIN_API_KEY")
+	}
+	if key == "" {
+		return nil
+	}
+	ep := getenv("LANGSMITH_ENDPOINT")
+	if ep == "" {
+		ep = getenv("LANGCHAIN_ENDPOINT")
+	}
+	project := getenv("LANGSMITH_PROJECT")
+	if project == "" {
+		project = getenv("LANGCHAIN_PROJECT")
+	}
+	return New(Config{Endpoint: ep, APIKey: key, Project: project})
+}
+
+func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
+	post := make([]any, 0)
+	patch := make([]any, 0)
+	for _, ev := range events {
+		if ev.Type == tracing.EventStream {
+			continue
+		}
+		base := map[string]any{"id": ev.SpanID, "name": ev.Name, "run_type": runType(ev.Kind), "trace_id": ev.TraceID, "session_name": e.cfg.Project, "extra": map[string]any{"metadata": ev.Attrs, "threads3": map[string]any{"thread": ev.Thread, "step_key": ev.StepKey}}}
+		if ev.ParentID != "" {
+			base["parent_run_id"] = ev.ParentID
+		}
+		switch ev.Type {
+		case tracing.EventStart:
+			base["start_time"] = ev.Start.Format(time.RFC3339Nano)
+			if ev.Input != nil {
+				base["inputs"] = ev.Input
+			}
+			post = append(post, base)
+		case tracing.EventEnd, tracing.EventError:
+			base["start_time"] = ev.Start.Format(time.RFC3339Nano)
+			base["end_time"] = ev.End.Format(time.RFC3339Nano)
+			if ev.Input != nil {
+				base["inputs"] = ev.Input
+			}
+			if ev.Output != nil {
+				base["outputs"] = ev.Output
+			}
+			if ev.Error != "" {
+				base["error"] = ev.Error
+			}
+			if ev.Usage != nil {
+				base["extra"].(map[string]any)["usage"] = ev.Usage
+				base["extra"].(map[string]any)["cost_usd"] = ev.Attrs["threads3.cost_usd"]
+			}
+			patch = append(patch, base)
+		}
+	}
+	if len(post) == 0 && len(patch) == 0 {
+		return nil
+	}
+	return e.post(ctx, map[string]any{"post": post, "patch": patch})
+}
+func (e *Exporter) post(ctx context.Context, payload any) error {
+	raw, _ := json.Marshal(payload)
+	req, err := http.NewRequestWithContext(ctx, "POST", e.cfg.Endpoint+"/runs/batch", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if e.cfg.APIKey != "" {
+		req.Header.Set("x-api-key", e.cfg.APIKey)
+	}
+	resp, err := e.cfg.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("langsmith export status %s", resp.Status)
+	}
+	return nil
+}
+
+// NewHandler builds a unified callback handler exporting to LangSmith.
+func NewHandler(cfg Config, hcfg tracing.HandlerConfig) *tracing.Handler {
+	hcfg.Exporter = New(cfg)
+	return tracing.NewHandler(hcfg)
+}

@@ -46,3 +46,15 @@ func TestHandlerCorrelatesAndRedacts(t *testing.T) {
 		}
 	}
 }
+
+type panicExporter struct{}
+
+func (panicExporter) Export(context.Context, []tracing.Event) error { panic("boom") }
+
+func TestExporterPanicAndLateEmitAreIsolated(t *testing.T) {
+	h := tracing.NewHandler(tracing.HandlerConfig{Exporter: panicExporter{}, BatchSize: 1})
+	ctx := h.OnStart(context.Background(), agent.RunInfo{Kind: agent.KindAgent, Name: "a"}, nil)
+	h.OnEnd(ctx, agent.RunInfo{Kind: agent.KindAgent, Name: "a"}, nil)
+	h.Close()
+	h.OnEnd(ctx, agent.RunInfo{Kind: agent.KindAgent, Name: "a"}, nil)
+}

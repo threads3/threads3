@@ -300,7 +300,12 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
 	usage := new(invocationUsage)
 	ctx = context.WithValue(ctx, invocationUsageKey{}, usage)
-	ctx, runInfo := a.callbackStart(ctx, KindAgent, a.cfg.Name, thread, "input", callbackCopy(in), nil)
+	replay := keyed.doneEntry != ""
+	attrs := map[string]any{}
+	if replay {
+		attrs["replay"] = true
+	}
+	ctx, runInfo := a.callbackStart(ctx, KindAgent, a.cfg.Name, thread, "input", callbackCopy(in), attrs)
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
@@ -448,6 +453,7 @@ func (a *Agent) runOptions() []durable.RunOption {
 		durable.WithMultitask(a.cfg.Multitask),
 		durable.WithMaxConcurrency(a.cfg.MaxParallelTools),
 		durable.WithSnapshotEvery(snap),
+		durable.WithCallbacks(a.cfg.Callbacks.Handlers...),
 	}
 }
 
@@ -964,8 +970,6 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 		}
 	}
 	a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
-	cbCtx, toolInfo := a.callbackStart(c, KindTool, call.Name, thread, "execute", callbackCopy(*call), nil)
-	c = c.WithContext(cbCtx)
 	started := time.Now()
 	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
 		return a.executeTool(c, thread, call)
@@ -979,9 +983,6 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 	out, err := h(c, &cp)
 	if err == nil {
 		a.publishTool(c, EventToolResult, call, out, time.Since(started))
-		a.callbackEnd(c, toolInfo, callbackCopy(out))
-	} else {
-		a.callbackError(c, toolInfo, err)
 	}
 	return out, err
 }
@@ -1037,6 +1038,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
+		ctx, callbackInfo := a.callbackStart(ctx, KindTool, call.Name, thread, "execute", callbackCopy(*call), nil)
 		caller := func(callCtx context.Context, inv ToolInvocation) (tool.Result, error) {
 			dc, ok := durable.FromContext(callCtx)
 			if !ok {
@@ -1065,12 +1067,15 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		ctx = context.WithValue(ctx, nestedToolCallerKey{}, caller)
 		res, err := t.Execute(ctx, tc)
 		if err != nil {
+			a.callbackError(ctx, callbackInfo, err)
 			return ToolOutcome{}, err
 		}
 		writes.mu.Lock()
 		entries := append([]log.Entry(nil), writes.entries...)
 		writes.mu.Unlock()
-		return ToolOutcome{Result: res, Entries: entries}, nil
+		out := ToolOutcome{Result: res, Entries: entries}
+		a.callbackEnd(ctx, callbackInfo, callbackCopy(out))
+		return out, nil
 	}
 	info := map[string]any{"tool": call.Name, "call_id": call.ID}
 	if spec.Idempotent {

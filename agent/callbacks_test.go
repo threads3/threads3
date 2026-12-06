@@ -78,4 +78,36 @@ func TestCallbacksObserveAgentModelToolOnceAcrossMemoizedRetry(t *testing.T) {
 	if got := h.count("start:model:fake:fake"); got != 2 {
 		t.Fatalf("memoized retry duplicated model callbacks: %d %v", got, h.events)
 	}
+	if got := h.count("start:agent:"); got != 1 {
+		t.Fatalf("memoized retry replay agent callback not suppressed: %d %v", got, h.events)
+	}
+	if _, err := a.Continue(context.Background(), res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.count("start:tool:lookup"); got != 1 {
+		t.Fatalf("durable replay duplicated tool callback: %d %v", got, h.events)
+	}
+	if got := h.count("start:model:fake:fake"); got != 2 {
+		t.Fatalf("durable replay duplicated model callback: %d %v", got, h.events)
+	}
+}
+
+type panicHandler struct{}
+
+func (panicHandler) OnStart(ctx context.Context, info agent.RunInfo, input any) context.Context {
+	panic("boom")
+}
+func (panicHandler) OnEnd(context.Context, agent.RunInfo, any)     { panic("boom") }
+func (panicHandler) OnError(context.Context, agent.RunInfo, error) { panic("boom") }
+func (panicHandler) OnStream(context.Context, agent.RunInfo, any)  { panic("boom") }
+
+func TestCallbackPanicDoesNotAffectExecution(t *testing.T) {
+	a, err := agent.New(agent.Config{Model: fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}}), Middleware: []agent.Middleware{agent.WithCallbacks(panicHandler{})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(context.Background(), "panic-callback", agent.Prompt("hi"))
+	if err != nil || messageText(res.Message) != "ok" {
+		t.Fatalf("res %+v err %v", res, err)
+	}
 }

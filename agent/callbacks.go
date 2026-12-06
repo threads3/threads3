@@ -3,42 +3,28 @@ package agent
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/threads3/threads3/durable"
 )
 
 // Kind identifies the kind of durable work a callback describes.
-type Kind string
+type Kind = durable.Kind
 
 const (
-	KindAgent     Kind = "agent"
-	KindModel     Kind = "model"
-	KindTool      Kind = "tool"
-	KindRetriever Kind = "retriever"
-	KindStep      Kind = "step"
-	KindFlowNode  Kind = "flow_node"
+	KindAgent     = durable.KindAgent
+	KindModel     = durable.KindModel
+	KindTool      = durable.KindTool
+	KindRetriever = durable.KindRetriever
+	KindStep      = durable.KindStep
+	KindFlowNode  = durable.KindFlowNode
 )
 
-// RunInfo identifies one observed unit of work. Path is the delegation path
-// for nested agents/workflows when known; StepKey is the durable operation
-// key when the work is backed by one.
-type RunInfo struct {
-	Kind    Kind
-	Name    string
-	Thread  string
-	Path    []string
-	StepKey string
-	Attrs   map[string]any
-	Replay  bool
-}
+// RunInfo identifies one observed unit of work.
+type RunInfo = durable.RunInfo
 
-// Handler observes agent execution. OnStart may return a derived context for
-// exporter state; callbacks are read-only observers and errors/results are
-// copies. Handlers must be fast and must not affect execution.
-type Handler interface {
-	OnStart(ctx context.Context, info RunInfo, input any) context.Context
-	OnEnd(ctx context.Context, info RunInfo, output any)
-	OnError(ctx context.Context, info RunInfo, err error)
-	OnStream(ctx context.Context, info RunInfo, chunk any)
-}
+// Handler observes agent execution. Handlers are read-only observers and
+// errors/results are copies.
+type Handler = durable.Handler
 
 // CallbacksConfig controls execution observers.
 type CallbacksConfig struct {
@@ -61,13 +47,24 @@ type callbackRegistration struct{ handlers []Handler }
 
 func (callbackRegistration) Name() string { return "callbacks" }
 
+func callbackSafely(fn func()) {
+	defer func() { _ = recover() }()
+	fn()
+}
+
 func (a *Agent) callbackStart(ctx context.Context, kind Kind, name, thread, step string, input any, attrs map[string]any) (context.Context, RunInfo) {
-	info := RunInfo{Kind: kind, Name: name, Thread: thread, StepKey: step, Attrs: attrs}
+	replay, _ := attrs["replay"].(bool)
+	if replay && !a.cfg.Callbacks.ReplayEvents {
+		return ctx, RunInfo{}
+	}
+	info := RunInfo{Kind: kind, Name: name, Thread: thread, StepKey: step, Attrs: attrs, Replay: replay}
 	for _, h := range a.cfg.Callbacks.Handlers {
 		if h == nil {
 			continue
 		}
-		if next := h.OnStart(ctx, info, input); next != nil {
+		var next context.Context
+		callbackSafely(func() { next = h.OnStart(ctx, info, input) })
+		if next != nil {
 			ctx = next
 		}
 	}
@@ -75,17 +72,23 @@ func (a *Agent) callbackStart(ctx context.Context, kind Kind, name, thread, step
 }
 
 func (a *Agent) callbackEnd(ctx context.Context, info RunInfo, output any) {
+	if info.Kind == "" {
+		return
+	}
 	for _, h := range a.cfg.Callbacks.Handlers {
 		if h != nil {
-			h.OnEnd(ctx, info, output)
+			callbackSafely(func() { h.OnEnd(ctx, info, output) })
 		}
 	}
 }
 
 func (a *Agent) callbackError(ctx context.Context, info RunInfo, err error) {
+	if info.Kind == "" {
+		return
+	}
 	for _, h := range a.cfg.Callbacks.Handlers {
 		if h != nil {
-			h.OnError(ctx, info, err)
+			callbackSafely(func() { h.OnError(ctx, info, err) })
 		}
 	}
 }
@@ -96,7 +99,7 @@ func (a *Agent) callbackStream(ctx context.Context, info RunInfo, chunk any) {
 	}
 	for _, h := range a.cfg.Callbacks.Handlers {
 		if h != nil {
-			h.OnStream(ctx, info, chunk)
+			callbackSafely(func() { h.OnStream(ctx, info, chunk) })
 		}
 	}
 }
@@ -114,4 +117,3 @@ func callbackCopy[T any](v T) T {
 }
 
 type modelCallbackKey struct{}
-type toolCallbackKey struct{}

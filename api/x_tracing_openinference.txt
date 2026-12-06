@@ -1,0 +1,4 @@
+func FromEnv(string) *otel.Exporter
+func New(Config) *otel.Exporter
+func NewHandler(Config, tracing.HandlerConfig) *tracing.Handler
+type Config = otel.Config

@@ -142,9 +142,9 @@ type RunInfo struct {
 }
 ```
 
-- 回调**由日志派生**：durable 写 `step`、agent 写 `message`/`usage` 时同步产生回调，不是第二套埋点。重放时不重复触发（`RunInfo.Replay=true` 的事件默认不送达，可配置）。
-- 与 `ext` 的关系：回调是只读观察；需要拦截用 `ext` 的可拦截事件。
-- 注册方式：`agent.WithCallbacks(h...)`，或扩展用 `ext` 注册（`tracing/*` 扩展）。
+- 回调**由持久执行路径同步产生**：agent 在持久输入、durable model step 和 tool step/effect 的同一生命周期边界触发回调；这些边界正是写入 `input`/`message`/`usage` 或 tool result 的位置。memoized 重放不执行 model/tool body，因此不会重复产生回调；显式 keyed input 的已完成重放会标记 `RunInfo.Replay=true`，默认不送达，可用 `CallbacksConfig.ReplayEvents` 打开。实现上不是单独扫描日志投影的第二套事件源。
+- 与 `ext` 的关系：回调是只读观察，输入/输出按值复制；需要拦截用 `ext` 的可拦截事件。
+- 注册方式：`agent.WithCallbacks(h...)`；`Config.Callbacks.Handlers` 也可直接注入；扩展通过 `ext.Registry.Middleware(agent.WithCallbacks(h))` 注册。`durable` 在实际执行 step body 时发出 `step` 事件（memoized replay 不执行 body，因而不重复），`flow` 在实际执行节点时发出 `flow_node`；`KindRetriever` 是统一 `RunInfo` 的扩展枚举，retriever 适配器接入时复用同一接口，不另建事件体系。
 
 ### 3.2 tracing 出口
 
@@ -156,7 +156,7 @@ type RunInfo struct {
 | Phoenix / OpenInference | `x/tracing/openinference` | OpenInference 语义 |
 | 扣子罗盘（cozeloop） | `x/tracing/cozeloop` | 对齐 Eino 生态 |
 
-共同要求：采样、脱敏（prompt/输出可配置不上报）、批量异步发送、发送失败不影响 agent 运行。现有 `integrations/otel` 迁到 `x/tracing/otel` 并补齐 GenAI 语义（同时顺带把 otel 依赖升级到修复 GO-2026-6974 的版本）。
+共同要求：采样、默认脱敏（prompt/输出只有 `IncludeContent` 时上报）、批量异步发送、发送失败不影响 agent 运行。`x/tracing` 提供统一的异步批量 Handler；`x/tracing/otel` 是新的 OTLP/HTTP GenAI 出口。`integrations/otel` 的 middleware 作为兼容层保留以免破坏现有用户，新代码应迁到 `x/tracing/otel`；`integrations/otel/otelsdk` 已使用修复 GO-2026-6974 的 OpenTelemetry v1.47.0。OpenInference 与 cozeloop 出口实现为 OTLP 语义 profile，而不是引入厂商重型 SDK。
 
 ## 4. 多 agent 与 Task
 

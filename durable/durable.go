@@ -121,6 +121,7 @@ type runConfig struct {
 	multitask      Multitask
 	maxConcurrency int
 	snapshotEvery  int64
+	callbacks      []Handler
 }
 
 // RunOption configures one Run. Options are constructed by the With*
@@ -214,6 +215,8 @@ func Run[Out any](ctx context.Context, st log.Store, thread string, fn func(Ctx)
 		}
 	}()
 
+	ctx = withCallbackConfig(ctx, cfg, thread)
+	ex.ctx = ctx
 	out, pauses, runErr := execute(ctx, ex, fn)
 	if len(pauses) != 0 && runErr == nil {
 		res.Status = StatusPaused

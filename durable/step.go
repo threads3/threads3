@@ -212,7 +212,14 @@ func runStepAttempts[T any](c Ctx, key string, fn func(context.Context) (T, []lo
 		if cfg.timeout > 0 {
 			ctx, cancel = context.WithTimeout(ctx, cfg.timeout)
 		}
-		v, entries, err := fn(ctx)
+		stepCtx, stepInfo := CallbackStart(ctx, KindStep, key, nil, map[string]any{"attempt": attempt})
+		stepInfo.StepKey = key
+		v, entries, err := fn(stepCtx)
+		if err != nil {
+			CallbackError(stepCtx, stepInfo, err)
+		} else {
+			CallbackEnd(stepCtx, stepInfo, v)
+		}
 		if cancel != nil {
 			cancel()
 		}

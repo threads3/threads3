@@ -1,6 +1,12 @@
 const DurabilityAsync Durability
 const DurabilityExit Durability
 const DurabilitySync Durability
+const KindAgent Kind
+const KindFlowNode Kind
+const KindModel Kind
+const KindRetriever Kind
+const KindStep Kind
+const KindTool Kind
 const MultitaskEnqueue Multitask
 const MultitaskReject Multitask
 const StatusDone Status
@@ -25,11 +31,21 @@ field RetryPolicy.InitialInterval time.Duration
 field RetryPolicy.MaxAttempts int
 field RetryPolicy.MaxInterval time.Duration
 field RetryPolicy.RetryOn func(error) bool
+field RunInfo.Attrs map[string]any
+field RunInfo.Kind Kind
+field RunInfo.Name string
+field RunInfo.Path []string
+field RunInfo.Replay bool
+field RunInfo.StepKey string
+field RunInfo.Thread string
 field Verdict.Applied bool
 field Verdict.Note string
 field Verdict.Result any
 func Await[T any](Ctx, string, any) (T, error)
 func Cache(time.Duration, string) StepOption
+func CallbackEnd(context.Context, RunInfo, any)
+func CallbackError(context.Context, RunInfo, error)
+func CallbackStart(context.Context, Kind, string, any, map[string]any) (context.Context, RunInfo)
 func Child[T any](Ctx, string, string, func(Ctx) (T, error)) (T, error)
 func Effect[T any](Ctx, string, any, func(context.Context) (T, error)) (T, error)
 func FromContext(context.Context) (Ctx, bool)
@@ -47,6 +63,7 @@ func Step[T any](Ctx, string, func(context.Context) (T, error), ...StepOption) (
 func System(error) error
 func Timeout(time.Duration) StepOption
 func Version(Ctx, string, int, int) int
+func WithCallbacks(...Handler) RunOption
 func WithDurability(Durability) RunOption
 func WithMaxConcurrency(int) RunOption
 func WithMultitask(Multitask) RunOption
@@ -59,15 +76,22 @@ method (Ctx) Done() <-chan struct{}
 method (Ctx) Err() error
 method (Ctx) Value(any) any
 method (Ctx) WithValue(any, any) Ctx
+method Handler.OnEnd(context.Context, RunInfo, any)
+method Handler.OnError(context.Context, RunInfo, error)
+method Handler.OnStart(context.Context, RunInfo, any) context.Context
+method Handler.OnStream(context.Context, RunInfo, any)
 type Ctx struct
 type Durability string
 type Error struct
 type Future[T any] struct
+type Handler interface
+type Kind string
 type Multitask int
 type PanicError struct
 type Pending struct
 type Result[Out any] struct
 type RetryPolicy struct
+type RunInfo struct
 type RunOption struct
 type Status string
 type StepOption struct

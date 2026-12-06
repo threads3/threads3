@@ -1,0 +1,13 @@
+field Config.Client *http.Client
+field Config.Endpoint string
+field Config.Headers map[string]string
+field Config.MutateSpan SpanMutator
+field Config.Service string
+func FromEnv(string) *Exporter
+func FromEnvFunc(func(string) string, string) *Exporter
+func New(Config) *Exporter
+func NewHandler(Config, tracing.HandlerConfig) *tracing.Handler
+method (*Exporter) Export(context.Context, []tracing.Event) error
+type Config struct
+type Exporter struct
+type SpanMutator func(map[string]any, tracing.Event)
