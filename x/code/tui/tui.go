@@ -45,23 +45,24 @@ type approvalItem struct {
 }
 
 type uiModel struct {
-	cfg       Config
-	a         *code.Agent
-	thread    string
-	lines     []string
-	input     string
-	running   bool
-	cancel    context.CancelFunc
-	events    chan streamMsg
-	pending   map[string]deep.ApprovalRequest
-	order     []approvalItem
-	decisions map[string]deep.Decision
-	paused    *agent.Result
-	text      strings.Builder
-	queue     []code.QueuedMessage
-	width     int
-	height    int
-	quitting  bool
+	cfg        Config
+	a          *code.Agent
+	thread     string
+	lines      []string
+	input      string
+	running    bool
+	cancel     context.CancelFunc
+	events     chan streamMsg
+	pending    map[string]deep.ApprovalRequest
+	order      []approvalItem
+	decisions  map[string]deep.Decision
+	paused     *agent.Result
+	text       strings.Builder
+	queue      []code.QueuedMessage
+	checkpoint string
+	width      int
+	height     int
+	quitting   bool
 }
 
 var (
@@ -201,7 +202,10 @@ func (m *uiModel) start(text string) tea.Cmd {
 		return nil
 	}
 	if cp, err := code.CreateCheckpoint(context.Background(), m.cfg.Workdir, "before user input"); err == nil {
+		m.checkpoint = cp.ID
 		m.line(toolStyle.Render("checkpoint " + cp.ID))
+	} else {
+		m.checkpoint = ""
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
@@ -422,10 +426,19 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 			m.line("forked to " + id)
 		}
 	case "undo":
-		if err := code.UndoCheckpoint(context.Background(), m.cfg.Workdir, cmd.Args); err != nil {
+		id := cmd.Args
+		if id == "" {
+			id = m.checkpoint
+			if id == "" {
+				m.line(errStyle.Render("undo: no checkpoint was created for the latest turn"))
+				return m, nil
+			}
+		}
+		if err := code.UndoCheckpoint(context.Background(), m.cfg.Workdir, id); err != nil {
 			m.line(errStyle.Render("undo: " + err.Error()))
 		} else {
-			m.line("restored latest checkpoint")
+			m.checkpoint = ""
+			m.line("restored checkpoint " + id)
 		}
 	default:
 		if fn := m.cfg.Commands[cmd.Name]; fn != nil {
