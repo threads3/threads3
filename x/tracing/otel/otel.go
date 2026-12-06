@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/threads3/threads3/agent"
@@ -35,17 +34,8 @@ type Config struct {
 	MutateSpan     SpanMutator
 }
 
-type openSpan struct {
-	start time.Time
-	input any
-}
-
 // Exporter converts batches of tracing events into OTLP spans.
-type Exporter struct {
-	cfg  Config
-	mu   sync.Mutex
-	open map[string]openSpan
-}
+type Exporter struct{ cfg Config }
 
 func New(cfg Config) *Exporter {
 	if cfg.Service == "" {
@@ -62,7 +52,7 @@ func New(cfg Config) *Exporter {
 		}
 		cfg.Headers = headers
 	}
-	return &Exporter{cfg: cfg, open: map[string]openSpan{}}
+	return &Exporter{cfg: cfg}
 }
 
 // FromEnv reads OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or
@@ -97,25 +87,16 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 		return nil
 	}
 	spans := make([]span, 0, len(events))
-	e.mu.Lock()
 	for _, ev := range events {
 		switch ev.Type {
-		case tracing.EventStart:
-			e.open[ev.SpanID] = openSpan{start: ev.Start, input: ev.Input}
 		case tracing.EventEnd, tracing.EventError:
-			o := e.open[ev.SpanID]
-			delete(e.open, ev.SpanID)
-			start := o.start
+			start := ev.Start
 			if start.IsZero() {
 				start = ev.End
-			}
-			if ev.Input == nil {
-				ev.Input = o.input
 			}
 			spans = append(spans, makeSpan(ev, start, e.cfg.MutateSpan))
 		}
 	}
-	e.mu.Unlock()
 	if len(spans) == 0 {
 		return nil
 	}

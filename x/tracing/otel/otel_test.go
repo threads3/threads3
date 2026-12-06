@@ -102,7 +102,7 @@ func TestExporterCarriesInputFromStartEvent(t *testing.T) {
 	now := time.Now()
 	events := []tracing.Event{
 		{Type: tracing.EventStart, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), Start: now, Input: map[string]any{"prompt": "secret"}},
-		{Type: tracing.EventEnd, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), End: now.Add(time.Millisecond)},
+		{Type: tracing.EventEnd, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), End: now.Add(time.Millisecond), Input: map[string]any{"prompt": "secret"}},
 	}
 	if err := ex.Export(context.Background(), events); err != nil {
 		t.Fatal(err)
