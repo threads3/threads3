@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +148,40 @@ func TestClientRejectsPlainHTTPRemoteToken(t *testing.T) {
 	}
 	if _, err := newClient("http://127.0.0.1:7733", "secret"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWatchHelpers(t *testing.T) {
+	args := withoutWatchArgs([]string{"--watch", "--store", "x", "--watch=true"})
+	if len(args) != 2 || args[0] != "--store" || args[1] != "x" {
+		t.Fatalf("args %#v", args)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "cmd", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := moduleRoot(filepath.Join(dir, "cmd", "x")); got != dir {
+		t.Fatalf("root %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := watchFingerprint(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package x // change\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := watchFingerprint(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == b {
+		t.Fatal("fingerprint did not change")
 	}
 }
 
