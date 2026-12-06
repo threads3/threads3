@@ -312,6 +312,9 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		callbackInput = callbackCopy(in)
 	}
 	ctx, runInfo := a.callbackStart(ctx, KindAgent, a.cfg.Name, thread, "input", callbackInput, attrs)
+	if len(runInfo.Path) != 0 {
+		ctx = context.WithValue(ctx, callbackPathKey{}, append([]string(nil), runInfo.Path...))
+	}
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)

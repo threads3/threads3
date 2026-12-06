@@ -45,6 +45,8 @@ func WithCallbacks(handlers ...Handler) Middleware {
 
 type callbackRegistration struct{ handlers []Handler }
 
+type callbackPathKey struct{}
+
 func (callbackRegistration) Name() string { return "callbacks" }
 
 func callbackSafely(fn func()) {
@@ -68,7 +70,12 @@ func (a *Agent) callbackStart(ctx context.Context, kind Kind, name, thread, step
 	if replay && !a.cfg.Callbacks.ReplayEvents {
 		return ctx, RunInfo{}
 	}
-	info := RunInfo{Kind: kind, Name: name, Thread: thread, StepKey: step, Attrs: copyAttrs(attrs), Replay: replay}
+	path, _ := ctx.Value(callbackPathKey{}).([]string)
+	path = append([]string(nil), path...)
+	if kind == KindAgent && name != "" {
+		path = append(path, name)
+	}
+	info := RunInfo{Kind: kind, Name: name, Thread: thread, Path: path, StepKey: step, Attrs: copyAttrs(attrs), Replay: replay}
 	for _, h := range a.cfg.Callbacks.Handlers {
 		if h == nil {
 			continue

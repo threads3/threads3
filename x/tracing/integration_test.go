@@ -116,6 +116,9 @@ func TestSubAgentJoinsToolSpan(t *testing.T) {
 	if childStart.TraceID != toolStart.TraceID || childStart.ParentID != toolStart.SpanID {
 		t.Fatalf("child not nested under tool tool=%+v child=%+v", toolStart, childStart)
 	}
+	if len(childStart.Path) != 2 || childStart.Path[0] != "parent" || childStart.Path[1] != "child" {
+		t.Fatalf("child path %+v", childStart.Path)
+	}
 }
 
 func messageText(m *schema.Message) string {

@@ -26,7 +26,7 @@ defer handler.Close()
 
 ## 语义
 
-- 核心 agent 发出 `agent`、`model`、`tool`；`durable` 在实际执行 step body 时发出 `step`，`flow` 在实际执行节点时发出 `flow_node`。`retriever` 是同一 `RunInfo` 契约下的扩展类型。
+- 核心 agent 发出 `agent`、`model`、`tool`；`RunInfo.Path` 是 root-first 的 agent 委派路径（例如 `parent/child`）。`durable` 在实际执行 step body 时发出 `step`，`flow` 在实际执行节点时发出 `flow_node`。`retriever` 是同一 `RunInfo` 契约下的扩展类型。
 - 回调在持久输入、durable model step、tool step/effect 的生命周期边界产生。memoized durable 重放不会重新执行模型或工具 body，因此不会重复触发这些回调。
 - 已完成 keyed input 被重试时是显式重放，`RunInfo.Replay=true`；默认不送达。设置 `agent.CallbacksConfig{ReplayEvents: true}` 可观察这类重放。
 - 输入、输出和 chunk 交给 handler 前按 JSON 深拷贝。handler 不得修改 agent 状态，也不应做阻塞 IO。
