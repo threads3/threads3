@@ -720,15 +720,8 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
 		if usageCounter != nil {
-			var aux *schema.Usage
 			for _, call := range usageCounter.forModelStep(usageToken) {
-				if aux == nil {
-					aux = &schema.Usage{Known: true}
-				}
-				aux.Add(&call)
-			}
-			if aux != nil {
-				ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Usage: *aux})
+				ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Usage: call})
 				if err != nil {
 					return nil, nil, err
 				}
