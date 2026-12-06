@@ -503,3 +503,85 @@ func TestUndoBreaksHardLinksAndRestoresExecutableBit(t *testing.T) {
 		t.Fatalf("mode %v %v", st, err)
 	}
 }
+
+func TestUndoRestoresRecordedPrivatePermissions(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	path := filepath.Join(dir, "private")
+	if err := os.WriteFile(path, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("permissions %o", st.Mode().Perm())
+	}
+}
+
+func TestUndoConflictPreflightDoesNotPartiallyRestore(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("a-before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b"), []byte("b-before"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "preflight")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("a-after"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "b", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b", "nested", "x"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err == nil {
+		t.Fatal("undo unexpectedly succeeded")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a")); string(b) != "a-after" {
+		t.Fatalf("a changed before conflict error: %q", b)
+	}
+}
+
+func TestUndoSkipsUnchangedFileInProtectedDirectory(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	sub := filepath.Join(dir, "protected")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "a"), []byte("same"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "protected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(sub, 0o755)
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+}
