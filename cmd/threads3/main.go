@@ -269,7 +269,7 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 			return err
 		}
 		c := exec.CommandContext(ctx, bin, childArgs...)
-		c.Dir = root
+		c.Dir = cwd
 		c.Stdout = stdout
 		c.Stderr = stdout
 		if err := c.Start(); err != nil {
@@ -318,7 +318,7 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 			fmt.Fprintln(stdout, "threads3 dev watch: source changed, restarting")
 			stop()
 			c := exec.CommandContext(ctx, bin, childArgs...)
-			c.Dir = root
+			c.Dir = cwd
 			c.Stdout = stdout
 			c.Stderr = stdout
 			if err := c.Start(); err != nil {
