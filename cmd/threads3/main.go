@@ -311,6 +311,10 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 				fmt.Fprintf(stdout, "threads3 dev watch: rebuild failed: %v\n", err)
 				continue
 			}
+			fp, err = watchFingerprint(root)
+			if err != nil {
+				return err
+			}
 			fmt.Fprintln(stdout, "threads3 dev watch: source changed, restarting")
 			stop()
 			c := exec.CommandContext(ctx, bin, childArgs...)
