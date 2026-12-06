@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/tool"
@@ -109,5 +110,32 @@ func TestCallbackPanicDoesNotAffectExecution(t *testing.T) {
 	res, err := a.Invoke(context.Background(), "panic-callback", agent.Prompt("hi"))
 	if err != nil || messageText(res.Message) != "ok" {
 		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+func TestPausedToolClosesCallbackObservation(t *testing.T) {
+	pause := tool.Func(tool.Spec{Name: "pause", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(ctx context.Context, call tool.Call) (tool.Result, error) {
+		dc, ok := durable.FromContext(ctx)
+		if !ok {
+			return tool.Result{}, nil
+		}
+		_, err := durable.Await[string](dc, "approval", nil)
+		return tool.TextResult("approved", false), err
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "pause", `{}`), textStep("done")}})
+	h := &recordHandler{}
+	a, err := agent.New(agent.Config{Model: fm, Store: log.NewMemory(), Tools: []tool.Tool{pause}, Middleware: []agent.Middleware{agent.WithCallbacks(h)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(context.Background(), "cb-tool-pause", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pending) == 0 {
+		t.Fatalf("expected pending result %+v", res)
+	}
+	if got := h.count("error:tool:pause"); got != 1 {
+		t.Fatalf("tool error callbacks %d events %v", got, h.events)
 	}
 }

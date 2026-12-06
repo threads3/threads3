@@ -22,6 +22,8 @@ import (
 
 const inputPrefix = "agent/input/"
 
+var errToolPaused = errors.New("agent: tool paused")
+
 // Config configures a durable agent.
 type Config struct {
 	Name         string
@@ -1089,7 +1091,25 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 			return out.Result, nil
 		}
 		ctx = context.WithValue(ctx, nestedToolCallerKey{}, caller)
-		res, err := t.Execute(ctx, tc)
+		var res tool.Result
+		var err error
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					var perr error
+					if durable.IsPause(p) {
+						perr = errToolPaused
+					} else if err, ok := p.(error); ok {
+						perr = err
+					} else {
+						perr = &durable.PanicError{Value: p}
+					}
+					a.callbackError(ctx, callbackInfo, perr)
+					panic(p)
+				}
+			}()
+			res, err = t.Execute(ctx, tc)
+		}()
 		if err != nil {
 			a.callbackError(ctx, callbackInfo, err)
 			return ToolOutcome{}, err
