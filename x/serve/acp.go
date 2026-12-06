@@ -304,6 +304,7 @@ func (c *acpConn) resolveApprovals(ctx context.Context, session string, st *acpR
 			}
 			answers[ap.key] = approved
 			if err != nil && errors.Is(err, context.Canceled) {
+				_, _ = a.Resume(context.WithoutCancel(ctx), session, answers)
 				return result, err
 			}
 		}
