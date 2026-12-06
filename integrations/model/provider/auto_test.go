@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/threads3/threads3/model/catalog"
@@ -38,5 +39,12 @@ func TestCatalogConstrainsBuiltModel(t *testing.T) {
 	}
 	if got := m.Capabilities().MaxContext; got == 0 || got > entry.Context {
 		t.Fatalf("context %d not conservatively bounded by catalog %d", got, entry.Context)
+	}
+}
+
+func TestOpenWithAutoRejectsSharedAPIKey(t *testing.T) {
+	_, err := OpenWith("auto:cheap", Options{Getenv: func(string) string { return "" }, APIKey: "test"})
+	if err == nil || !strings.Contains(err.Error(), "auto routing") {
+		t.Fatalf("shared key accepted: %v", err)
 	}
 }

@@ -489,6 +489,9 @@ func OpenWith(s string, o Options) (model.Model, error) {
 		getenv = os.Getenv
 	}
 	if o.APIKey != "" {
+		if strings.EqualFold(name, "auto") {
+			return nil, schema.Errorf(schema.CodeInvalidInput, "provider: a single API key cannot be applied safely to auto routing; configure provider-specific keys in Getenv")
+		}
 		if name == "" {
 			return nil, schema.Errorf(schema.CodeInvalidInput, "provider: an API key needs a provider name (e.g. \"openai:gpt-5\")")
 		}
