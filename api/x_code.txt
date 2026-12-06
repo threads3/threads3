@@ -36,6 +36,7 @@ func ParseApprovalMode(string) (ApprovalMode, error)
 func Prepare(Config) (*Environment, error)
 func ProjectKey(string) string
 func ProjectRoot(string) string
+method (*Agent) Invoke(context.Context, string, agent.Input) (*agent.Result, error)
 method (*Environment) LatestSession(context.Context) (string, error)
 method (*Environment) Sessions(context.Context) ([]log.Info, error)
 type Agent struct
