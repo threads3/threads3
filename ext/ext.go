@@ -469,6 +469,26 @@ func (r *Registry) ModelCatalog(entries ...catalog.Model) error {
 		}
 		registered = append(registered, key)
 	}
+	// Aliases are host-wide lookup names too. catalog.New catches conflicts
+	// inside this batch; check already registered entries explicitly so a
+	// later extension cannot make the host catalog invalid.
+	for _, entry := range entries {
+		provider := strings.ToLower(entry.Provider)
+		key := strings.ToLower(entry.Provider + ":" + entry.ID)
+		for _, alias := range entry.Aliases {
+			aliasKey := strings.ToLower(entry.Provider + ":" + alias)
+			for existingKey, existing := range r.h.mcatalog {
+				if strings.ToLower(existing.v.Provider) != provider {
+					continue
+				}
+				for _, existingAlias := range existing.v.Aliases {
+					if strings.ToLower(existing.v.Provider+":"+existingAlias) == aliasKey && existingKey != key {
+						return fmt.Errorf("%w: model catalog alias %q (by %q)", ErrDuplicate, aliasKey, existing.owner)
+					}
+				}
+			}
+		}
+	}
 	// Validate the whole batch before mutating the host; a duplicate late in
 	// the batch must not leave earlier entries registered after Load rolls
 	// the extension back.

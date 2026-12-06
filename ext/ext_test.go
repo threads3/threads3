@@ -477,6 +477,29 @@ func TestModelCatalogFailureLeavesNoPartialEntries(t *testing.T) {
 	}
 }
 
+func TestModelCatalogRejectsDuplicateAliasAcrossExtensions(t *testing.T) {
+	h := ext.NewHost()
+	defer h.Close()
+	entry := func(id string, aliases ...string) catalog.Model {
+		return catalog.Model{Provider: "acme", ID: id, Display: id, Context: 100, Inputs: []catalog.Modality{catalog.ModalityText}, Features: catalog.Features{Tools: true}, Aliases: aliases}
+	}
+	first := ext.Func("firstcat", func(r *ext.Registry) error {
+		return r.ModelCatalog(entry("one", "shared"))
+	})
+	second := ext.Func("secondcat", func(r *ext.Registry) error {
+		return r.ModelCatalog(entry("two", "shared"))
+	})
+	if err := h.Load(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Load(second); err == nil {
+		t.Fatal("conflicting alias accepted")
+	}
+	if _, ok := h.Catalog().Lookup("acme:one"); !ok {
+		t.Fatal("first extension catalog metadata lost")
+	}
+}
+
 func TestModelCatalogConstrainsAndUnloads(t *testing.T) {
 	h := ext.NewHost()
 	defer h.Close()
