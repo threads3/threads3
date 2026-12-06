@@ -316,10 +316,7 @@ func TestResumeRejectsDifferentWorkspace(t *testing.T) {
 
 func TestConfigSymlinkInsideWorkspaceMayPointOutside(t *testing.T) {
 	workdir, _ := setupProject(t)
-	outside := t.TempDir()
-	if resolved, err := filepath.EvalSymlinks(outside); err == nil {
-		outside = resolved
-	}
+	outside := filepath.Join(canonicalPath(t, t.TempDir()), "missing-config")
 	link := filepath.Join(workdir, "cfg-link")
 	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
