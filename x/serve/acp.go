@@ -177,8 +177,9 @@ func acpTextUpdate(kind, messageID, text string) map[string]any {
 }
 
 type acpRunState struct {
-	message int
-	chunk   bool
+	message  int
+	chunk    bool
+	suppress bool
 }
 
 func (c *acpConn) emitEvent(session string, st *acpRunState, ev agent.Event) error {
@@ -187,6 +188,9 @@ func (c *acpConn) emitEvent(session string, st *acpRunState, ev agent.Event) err
 	}
 	switch ev.Kind {
 	case agent.EventTextDelta:
+		if st.suppress {
+			return nil
+		}
 		if ev.Delta == "" {
 			return nil
 		}
@@ -196,6 +200,9 @@ func (c *acpConn) emitEvent(session string, st *acpRunState, ev agent.Event) err
 		}
 		return c.notify(session, acpTextUpdate("agent_message_chunk", "acp-message-"+strconv.Itoa(st.message), ev.Delta))
 	case agent.EventThinkingDelta:
+		if st.suppress {
+			return nil
+		}
 		if ev.Delta == "" {
 			return nil
 		}
@@ -208,6 +215,7 @@ func (c *acpConn) emitEvent(session string, st *acpRunState, ev agent.Event) err
 		if ev.Message != nil && ev.Message.Role == schema.RoleAssistant && !st.chunk {
 			if text := schemaTranscriptText(*ev.Message); text != "" {
 				st.message++
+				st.suppress = true
 				if err := c.notify(session, acpTextUpdate("agent_message_chunk", "acp-message-"+strconv.Itoa(st.message), text)); err != nil {
 					return err
 				}
@@ -225,6 +233,7 @@ func (c *acpConn) emitEvent(session string, st *acpRunState, ev agent.Event) err
 			"status": "in_progress", "rawInput": input,
 		})
 	case agent.EventToolResult:
+		st.suppress = false
 		if ev.Tool == nil {
 			return nil
 		}
