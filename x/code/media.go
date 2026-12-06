@@ -17,10 +17,6 @@ const MaxImageRefBytes = 20 << 20
 // The returned text keeps every other token for ExpandFileRefs; image bytes
 // become schema image blocks. Paths are confined exactly like ExpandFileRefs.
 func ExpandMediaRefs(workdir, input string) (string, []schema.Block, error) {
-	base, err := filepath.EvalSymlinks(workdir)
-	if err != nil {
-		return "", nil, err
-	}
 	var kept []string
 	var blocks []schema.Block
 	for _, tok := range strings.Fields(input) {
@@ -28,20 +24,29 @@ func ExpandMediaRefs(workdir, input string) (string, []schema.Block, error) {
 			kept = append(kept, tok)
 			continue
 		}
-		rel := strings.TrimPrefix(tok, "@")
-		p := filepath.Join(base, filepath.FromSlash(rel))
-		resolved, err := filepath.EvalSymlinks(p)
-		if err != nil || resolved != p && !strings.HasPrefix(resolved, base+string(filepath.Separator)) {
+		rel := strings.TrimRight(strings.TrimPrefix(tok, "@"), ".,;:")
+		if rel == "" {
 			kept = append(kept, tok)
 			continue
 		}
-		if resolved != base && !strings.HasPrefix(resolved, base+string(filepath.Separator)) {
-			return "", nil, fmt.Errorf("file reference %q escapes workspace", rel)
+		resolved, err := resolveWorkspaceFile(workdir, rel)
+		if err != nil {
+			return "", nil, err
+		}
+		st, err := os.Stat(resolved)
+		if err != nil {
+			return "", nil, fmt.Errorf("@%s: %w", rel, err)
+		}
+		if st.IsDir() {
+			kept = append(kept, tok)
+			continue
+		}
+		if st.Size() > MaxImageRefBytes {
+			return "", nil, fmt.Errorf("@%s is %d bytes (image limit %d)", rel, st.Size(), MaxImageRefBytes)
 		}
 		data, err := os.ReadFile(resolved)
-		if err != nil || len(data) == 0 || len(data) > MaxImageRefBytes {
-			kept = append(kept, tok)
-			continue
+		if err != nil {
+			return "", nil, fmt.Errorf("@%s: %w", rel, err)
 		}
 		mt := http.DetectContentType(data)
 		if !strings.HasPrefix(mt, "image/") {

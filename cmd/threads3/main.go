@@ -136,6 +136,7 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 		thread = infos[n-1].Header.ID
 	}
 	var current modelCloser
+	currentSpec, currentMode := *modelSpec, mode
 	openAgent := func(spec string, mode code.ApprovalMode) (*code.Agent, error) {
 		m, err := provider.Open(spec)
 		if err != nil {
@@ -151,6 +152,7 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 			_ = current.Close()
 		}
 		current = a
+		currentSpec, currentMode = spec, mode
 		return a, nil
 	}
 	a, err := openAgent(*modelSpec, mode)
@@ -160,8 +162,8 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 	defer current.Close()
 	return tui.Run(ctx, tui.Config{
 		Agent: a, Workdir: env.Workdir, Thread: thread, ApprovalMode: mode, Model: *modelSpec,
-		SetApprovalMode: func(mode code.ApprovalMode) (*code.Agent, error) { return openAgent(*modelSpec, mode) },
-		SetModel:        func(spec string) (*code.Agent, error) { return openAgent(spec, mode) },
+		SetApprovalMode: func(mode code.ApprovalMode) (*code.Agent, error) { return openAgent(currentSpec, mode) },
+		SetModel:        func(spec string) (*code.Agent, error) { return openAgent(spec, currentMode) },
 	})
 }
 
