@@ -425,6 +425,19 @@ func (s summarizeTransform) Apply(ctx context.Context, p *Plan) error {
 	trigger := p.Budget.TriggerLimit(p.Model, &p.Request)
 	if s.cfg.Trigger > 0 {
 		trigger = int64(s.cfg.Trigger)
+	} else if s.cfg.Model != nil {
+		// The transcript must fit the summarizer, not merely the primary model.
+		// A smaller auxiliary model therefore lowers the compaction trigger.
+		if window := int64(s.cfg.Model.Capabilities().MaxContext); window > 0 {
+			reserve := int64(p.Budget.ReserveOutput)
+			if p.Request.MaxOutputTokens > 0 {
+				reserve += int64(p.Request.MaxOutputTokens)
+			}
+			st := int64(float64(window)*p.Budget.TriggerFraction) - reserve - window/20
+			if st < trigger {
+				trigger = st
+			}
+		}
 	}
 	if trigger <= 0 || before <= trigger || len(p.Request.Messages) == 0 {
 		return nil
