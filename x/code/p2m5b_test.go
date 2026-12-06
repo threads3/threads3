@@ -625,6 +625,9 @@ func TestUndoSkipsUnchangedFileInProtectedDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(filepath.Join(sub, "a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(sub, 0o555); err != nil {
 		t.Fatal(err)
 	}
