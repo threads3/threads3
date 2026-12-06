@@ -139,3 +139,24 @@ func TestPausedToolClosesCallbackObservation(t *testing.T) {
 		t.Fatalf("tool error callbacks %d events %v", got, h.events)
 	}
 }
+
+func TestPanickingModelClosesCallbackObservation(t *testing.T) {
+	panicMW := agent.MiddlewareFuncs("panic-model", agent.MiddlewareOptions{WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
+		return func(context.Context, *agent.ModelRequest) (*agent.ModelResponse, error) {
+			panic("model boom")
+		}
+	}})
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}})
+	h := &recordHandler{}
+	a, err := agent.New(agent.Config{Model: fm, Store: log.NewMemory(), Middleware: []agent.Middleware{panicMW, agent.WithCallbacks(h)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = a.Invoke(context.Background(), "cb-model-panic", agent.Prompt("hi"))
+	if err == nil {
+		t.Fatal("expected panic error")
+	}
+	if got := h.count("error:model:fake:fake"); got != 1 {
+		t.Fatalf("model error callbacks %d events %v", got, h.events)
+	}
+}

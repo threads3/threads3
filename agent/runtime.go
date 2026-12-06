@@ -23,6 +23,7 @@ import (
 const inputPrefix = "agent/input/"
 
 var errToolPaused = errors.New("agent: tool paused")
+var errModelPaused = errors.New("agent: model paused")
 
 // Config configures a durable agent.
 type Config struct {
@@ -737,7 +738,26 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		}
 		ctx, modelInfo := a.callbackStart(ctx, KindModel, modelName, thread, "model", modelInput, nil)
 		ctx = context.WithValue(ctx, modelCallbackKey{}, modelInfo)
-		resp, err := a.modelChain(ctx, req)
+		var resp *ModelResponse
+		var callErr error
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					var perr error
+					if durable.IsPause(p) {
+						perr = errModelPaused
+					} else if err, ok := p.(error); ok {
+						perr = err
+					} else {
+						perr = &durable.PanicError{Value: p}
+					}
+					a.callbackError(ctx, modelInfo, perr)
+					panic(p)
+				}
+			}()
+			resp, callErr = a.modelChain(ctx, req)
+		}()
+		err = callErr
 		if err != nil {
 			a.callbackError(ctx, modelInfo, err)
 			if schema.IsRetryable(err) {
