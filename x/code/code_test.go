@@ -159,6 +159,21 @@ func TestYoloAllowsClassifiedCalls(t *testing.T) {
 	}
 }
 
+func TestDiscoverContextSkipsEscapingSymlink(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if got := code.DiscoverContext(conf, root, workdir); len(got) != 0 {
+		t.Fatalf("context %v", got)
+	}
+}
+
 func TestExpandFileRefs(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o600); err != nil {

@@ -17,13 +17,21 @@ func DiscoverContext(configDir, projectRoot, workdir string) []string {
 	projectRoot = canonicalDir(projectRoot)
 	workdir = canonicalDir(workdir)
 	var out []string
-	add := func(path string) {
-		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() {
-			out = append(out, path)
+	add := func(path, boundary string) {
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return
+		}
+		rel, err := filepath.Rel(boundary, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return
+		}
+		if st, err := os.Stat(resolved); err == nil && st.Mode().IsRegular() {
+			out = append(out, resolved)
 		}
 	}
 	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		add(filepath.Join(configDir, name))
+		add(filepath.Join(configDir, name), configDir)
 	}
 	var dirs []string
 	root, work := filepath.Clean(projectRoot), filepath.Clean(workdir)
@@ -40,8 +48,12 @@ func DiscoverContext(configDir, projectRoot, workdir string) []string {
 		dirs = append(dirs, work)
 	}
 	for _, dir := range dirs {
-		add(filepath.Join(dir, "AGENTS.md"))
-		add(filepath.Join(dir, "CLAUDE.md"))
+		boundary := root
+		if rel, err := filepath.Rel(root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			boundary = dir
+		}
+		add(filepath.Join(dir, "AGENTS.md"), boundary)
+		add(filepath.Join(dir, "CLAUDE.md"), boundary)
 	}
 	return out
 }
