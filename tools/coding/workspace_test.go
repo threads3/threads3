@@ -80,3 +80,12 @@ func TestWorkspaceWithMounts(t *testing.T) {
 		t.Fatalf("recursive listings: %+v %+v", ws, mounted)
 	}
 }
+
+func TestWorkspaceHostPathWindowsDrive(t *testing.T) {
+	if got := workspaceHostPath("/C:/repo/a.txt", true); got != "C:\\repo\\a.txt" {
+		t.Fatalf("got %q", got)
+	}
+	if !insideWorkspace("C:\\repo\\a.txt", "c:\\repo", true) {
+		t.Fatal("windows containment")
+	}
+}
