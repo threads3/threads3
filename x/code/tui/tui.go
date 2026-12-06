@@ -13,7 +13,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
-	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/schema"
 	code "github.com/threads3/threads3/x/code"
 )
@@ -49,6 +48,8 @@ type uiModel struct {
 	cancel   context.CancelFunc
 	events   chan streamMsg
 	pending  map[string]deep.ApprovalRequest
+	paused   *agent.Result
+	text     strings.Builder
 	queue    []code.QueuedMessage
 	width    int
 	height   int
@@ -79,6 +80,14 @@ func (m *uiModel) line(s string) {
 	if len(m.lines) > 2000 {
 		m.lines = append([]string(nil), m.lines[len(m.lines)-2000:]...)
 	}
+}
+
+func (m *uiModel) flushText() {
+	if m.text.Len() == 0 {
+		return
+	}
+	m.line(m.text.String())
+	m.text.Reset()
 }
 
 func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -219,15 +228,19 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 		ev := msg.ev
 		switch ev.Kind {
 		case agent.EventTextDelta:
-			m.line(ev.Delta)
+			m.text.WriteString(ev.Delta)
 		case agent.EventToolStart:
-			m.line(toolStyle.Render("→ " + ev.ToolName + " " + clip(string(ev.Tool.Input), 140)))
-			if preview := diffPreview(ev.ToolName, ev.Tool.Input); preview != "" {
-				m.line(preview)
+			m.flushText()
+			if ev.Tool != nil {
+				m.line(toolStyle.Render("→ " + ev.Tool.Name + " " + clip(string(ev.Tool.Input), 140)))
+				if preview := diffPreview(ev.Tool.Name, ev.Tool.Input); preview != "" {
+					m.line(preview)
+				}
 			}
 		case agent.EventToolResult:
+			m.flushText()
 			if ev.Tool != nil {
-				line := fmt.Sprintf("✓ %s (%s) %s", ev.ToolName, ev.Tool.Duration.Round(1000000), clip(ev.Tool.Output, 180))
+				line := fmt.Sprintf("✓ %s (%s) %s", ev.Tool.Name, ev.Tool.Duration.Round(1000000), clip(ev.Tool.Output, 180))
 				if ev.Tool.IsError {
 					line = errStyle.Render("✗ " + line)
 				} else {
@@ -236,9 +249,11 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 				m.line(line)
 			}
 		case agent.EventResult:
+			m.flushText()
 			if ev.Result != nil {
 				m.thread = ev.Result.Thread
 				if ev.Result.Status == agent.StatusPaused {
+					m.paused = ev.Result
 					m.pending = deep.Requests(ev.Result)
 					for _, r := range m.pending {
 						m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, clip(string(r.Args), 140))))
@@ -248,6 +263,7 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, waitStream(m.events)
 	}
+	m.flushText()
 	m.running = false
 	m.cancel = nil
 	if len(m.pending) == 0 && len(m.queue) > 0 {
@@ -263,8 +279,9 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *uiModel) answer(d deep.Decision) tea.Cmd {
-	answers := deep.Decide(&agent.Result{Pending: pendingFor(m.pending)}, func(deep.ApprovalRequest) deep.Decision { return d })
+	answers := deep.Decide(m.paused, func(deep.ApprovalRequest) deep.Decision { return d })
 	m.pending = nil
+	m.paused = nil
 	m.running = true
 	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
@@ -284,20 +301,11 @@ func (m *uiModel) answer(d deep.Decision) tea.Cmd {
 	return waitStream(ch)
 }
 
-func pendingFor(reqs map[string]deep.ApprovalRequest) []durable.Pending {
-	out := make([]durable.Pending, 0, len(reqs))
-	for key, req := range reqs {
-		out = append(out, durable.Pending{Key: key, Prompt: mustJSON(req)})
-	}
-	return out
-}
-
-func mustJSON(v any) []byte {
-	b, _ := json.Marshal(v)
-	return b
-}
-
 func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
+	if m.running && (cmd.Name == "model" || cmd.Name == "approve-mode" || cmd.Name == "fork" || cmd.Name == "undo") && cmd.Args != "" {
+		m.line(errStyle.Render("/" + cmd.Name + " is unavailable while a turn is running"))
+		return m, nil
+	}
 	switch cmd.Name {
 	case "help":
 		m.line(helpStyle.Render("/model [spec] /compact /cost /approve-mode [plan|ask|auto|yolo] /undo /tree /fork [id] — extension commands: " + strings.Join(sortedKeys(m.cfg.Commands), ", ")))
@@ -339,7 +347,12 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 			m.line("model: " + cmd.Args)
 		}
 	case "compact":
-		return m, m.start("Call compact_conversation now with a complete summary of the work so far, then briefly confirm compaction.")
+		if m.running {
+			m.queue = append(m.queue, code.QueuedMessage{Text: "Call compact_conversation now with a complete summary of the work so far, then briefly confirm compaction.", Mode: code.QueueFollowUp})
+			m.line("compaction queued")
+		} else {
+			return m, m.start("Call compact_conversation now with a complete summary of the work so far, then briefly confirm compaction.")
+		}
 	case "tree":
 		tree, err := m.a.Env.SessionTree(context.Background())
 		if err != nil {
@@ -434,6 +447,9 @@ func (m *uiModel) View() tea.View {
 	var b strings.Builder
 	for _, l := range m.lines[start:] {
 		b.WriteString(l + "\n")
+	}
+	if m.text.Len() > 0 {
+		b.WriteString(m.text.String() + "\n")
 	}
 	status := "ready"
 	if m.running {
