@@ -452,3 +452,16 @@ func TestUndoKeepsPrivateFilePermissions(t *testing.T) {
 		t.Fatalf("permissions %o", st.Mode().Perm())
 	}
 }
+
+func TestCheckpointRejectsSkipWorktree(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a")
+	git(t, dir, "update-index", "--skip-worktree", "a")
+	if _, err := code.CreateCheckpoint(ctx, dir, "sparse"); err == nil {
+		t.Fatal("skip-worktree checkpoint accepted")
+	}
+}

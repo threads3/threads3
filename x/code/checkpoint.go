@@ -288,6 +288,15 @@ func requireGitWorktreeRoot(ctx context.Context, workdir string) error {
 	if err1 != nil || err2 != nil || a != b {
 		return fmt.Errorf("checkpoints require the workspace to be the git worktree root (%s)", top)
 	}
+	out, err := gitRaw(ctx, workdir, nil, "ls-files", "-t", "-z")
+	if err != nil {
+		return err
+	}
+	for _, rec := range zsplitRaw(out) {
+		if strings.HasPrefix(rec, "S ") {
+			return errors.New("checkpoints do not support sparse or skip-worktree entries")
+		}
+	}
 	return nil
 }
 
