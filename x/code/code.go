@@ -313,6 +313,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		deep.WithMiddleware(mws...),
 		deep.WithSubAgentMiddleware(pmw),
 		deep.WithMemory(env.ContextFiles...),
+		deep.WithSummarization(deep.SummarizationConfig{Archive: workspaceArchive(env.Workdir)}),
 		deep.WithSkills(env.SkillDirs...),
 	}
 	opts = append(opts, cfg.DeepOptions...)
