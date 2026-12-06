@@ -88,12 +88,12 @@ func callbackHandlers(ctx context.Context) (callbackConfig, bool) {
 // CallbackStart starts one read-only observation using handlers registered
 // with WithCallbacks. Framework layers use it for higher-level kinds such as
 // flow nodes; most users register handlers rather than emitting events.
-func CallbackStart(ctx context.Context, kind Kind, name string, input any, attrs map[string]any) (context.Context, RunInfo) {
+func CallbackStart(ctx context.Context, kind Kind, name, stepKey string, input any, attrs map[string]any) (context.Context, RunInfo) {
 	cfg, ok := callbackHandlers(ctx)
 	if !ok {
 		return ctx, RunInfo{}
 	}
-	info := RunInfo{Kind: kind, Name: name, Thread: cfg.thread, Attrs: attrs}
+	info := RunInfo{Kind: kind, Name: name, Thread: cfg.thread, StepKey: stepKey, Attrs: attrs}
 	input = callbackCopy(input)
 	for _, h := range cfg.handlers {
 		if h == nil {

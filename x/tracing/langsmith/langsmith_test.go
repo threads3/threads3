@@ -31,7 +31,7 @@ func TestExportMapsRunTree(t *testing.T) {
 		t.Fatalf("key %q", key)
 	}
 	patch := payload["patch"].([]any)[0].(map[string]any)
-	if patch["run_type"] != "tool" || patch["trace_id"] != "tr" || patch["parent_run_id"] != "root" || patch["session_name"] != "proj" {
+	if patch["run_type"] != "tool" || len(patch["trace_id"].(string)) != 36 || len(patch["parent_run_id"].(string)) != 36 || patch["session_name"] != "proj" {
 		t.Fatalf("run %+v", patch)
 	}
 }

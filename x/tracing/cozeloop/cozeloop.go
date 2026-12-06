@@ -4,6 +4,7 @@
 package cozeloop
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 
@@ -39,22 +40,36 @@ func FromEnv(service string) *otel.Exporter {
 func New(cfg Config) *otel.Exporter {
 	base := cfg.MutateSpan
 	cfg.MutateSpan = func(attrs map[string]any, ev tracing.Event) {
-		attrs["cozeloop.span.kind"] = strings.ToLower(string(ev.Kind))
-		attrs["eino.operation.name"] = string(ev.Kind)
-		if ev.Kind == agent.KindModel {
-			_, modelName, _ := strings.Cut(ev.Name, ":")
-			attrs["cozeloop.model"] = modelName
-			attrs["eino.model.name"] = modelName
+		if ev.Thread != "" {
+			attrs["session.id"] = ev.Thread
 		}
-		if ev.Usage != nil {
-			attrs["cozeloop.usage.input_tokens"] = ev.Usage.InputTokens + ev.Usage.CacheReadTokens + ev.Usage.CacheWriteTokens
-			attrs["cozeloop.usage.output_tokens"] = ev.Usage.OutputTokens
+		switch ev.Kind {
+		case agent.KindModel:
+			attrs["cozeloop.span_type"] = "model"
+		case agent.KindTool:
+			attrs["cozeloop.span_type"] = "tool"
+		case agent.KindRetriever:
+			attrs["cozeloop.span_type"] = "retriever"
+		}
+		if ev.Input != nil {
+			attrs["cozeloop.input"] = jsonString(ev.Input)
+		}
+		if ev.Output != nil {
+			attrs["cozeloop.output"] = jsonString(ev.Output)
 		}
 		if base != nil {
 			base(attrs, ev)
 		}
 	}
 	return otel.New(cfg)
+}
+
+func jsonString(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 // NewHandler builds a unified callback handler exporting cozeloop OTLP spans.

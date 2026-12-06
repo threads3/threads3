@@ -231,7 +231,7 @@ func (r *Runnable[S]) runTask(c durable.Ctx, task taskSpec, base map[string]json
 		if err != nil {
 			return taskOutcome{}, err
 		}
-		nodeCtx, nodeInfo := durable.CallbackStart(ctx, durable.KindFlowNode, task.Node, s, nil)
+		nodeCtx, nodeInfo := durable.CallbackStart(ctx, durable.KindFlowNode, task.Node, "", s, nil)
 		cmd, err := node.fn(nodeCtx, s)
 		if err != nil {
 			durable.CallbackError(nodeCtx, nodeInfo, err)

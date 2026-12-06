@@ -41,7 +41,17 @@ func New(cfg Config) *otel.Exporter {
 	cfg.MutateSpan = func(attrs map[string]any, ev tracing.Event) {
 		attrs["openinference.span.kind"] = kind(ev.Kind)
 		if ev.Kind == agent.KindModel {
-			attrs["llm.model_name"] = ev.Name
+			provider, modelName, _ := strings.Cut(ev.Name, ":")
+			if modelName == "" {
+				modelName = provider
+				provider = ""
+			}
+			attrs["llm.model_name"] = modelName
+			attrs["llm.request.model_name"] = modelName
+			if provider != "" {
+				attrs["llm.system"] = provider
+				attrs["llm.provider"] = provider
+			}
 		}
 		if ev.Usage != nil {
 			attrs["llm.token_count.prompt"] = ev.Usage.InputTokens + ev.Usage.CacheReadTokens + ev.Usage.CacheWriteTokens

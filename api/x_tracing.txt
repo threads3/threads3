@@ -6,6 +6,7 @@ field Event.Attrs map[string]any
 field Event.Chunk any
 field Event.End time.Time
 field Event.Error string
+field Event.ErrorType string
 field Event.Input any
 field Event.Kind agent.Kind
 field Event.Name string

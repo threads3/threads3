@@ -4,6 +4,7 @@ package langsmith
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -74,6 +75,16 @@ func FromEnvFunc(getenv func(string) string) *Exporter {
 	return New(Config{Endpoint: ep, APIKey: key, Project: project})
 }
 
+// runUUID converts the exporter-neutral hexadecimal ids into the UUID shape
+// required by the LangSmith Runs API, preserving one-to-one mapping.
+func runUUID(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	b := append([]byte(nil), sum[:16]...)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
 func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 	post := make([]any, 0)
 	patch := make([]any, 0)
@@ -81,9 +92,9 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 		if ev.Type == tracing.EventStream {
 			continue
 		}
-		base := map[string]any{"id": ev.SpanID, "name": ev.Name, "run_type": runType(ev.Kind), "trace_id": ev.TraceID, "session_name": e.cfg.Project, "extra": map[string]any{"metadata": ev.Attrs, "threads3": map[string]any{"thread": ev.Thread, "step_key": ev.StepKey}}}
+		base := map[string]any{"id": runUUID(ev.SpanID), "name": ev.Name, "run_type": runType(ev.Kind), "trace_id": runUUID(ev.TraceID), "session_name": e.cfg.Project, "extra": map[string]any{"metadata": ev.Attrs, "threads3": map[string]any{"thread": ev.Thread, "step_key": ev.StepKey}}}
 		if ev.ParentID != "" {
-			base["parent_run_id"] = ev.ParentID
+			base["parent_run_id"] = runUUID(ev.ParentID)
 		}
 		switch ev.Type {
 		case tracing.EventStart:
@@ -118,7 +129,7 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 }
 func (e *Exporter) post(ctx context.Context, payload any) error {
 	raw, _ := json.Marshal(payload)
-	req, err := http.NewRequestWithContext(ctx, "POST", e.cfg.Endpoint+"/runs/batch", bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, "POST", e.cfg.Endpoint+"/api/v1/runs/batch", bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}

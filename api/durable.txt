@@ -45,7 +45,7 @@ func Await[T any](Ctx, string, any) (T, error)
 func Cache(time.Duration, string) StepOption
 func CallbackEnd(context.Context, RunInfo, any)
 func CallbackError(context.Context, RunInfo, error)
-func CallbackStart(context.Context, Kind, string, any, map[string]any) (context.Context, RunInfo)
+func CallbackStart(context.Context, Kind, string, string, any, map[string]any) (context.Context, RunInfo)
 func Child[T any](Ctx, string, string, func(Ctx) (T, error)) (T, error)
 func Effect[T any](Ctx, string, any, func(context.Context) (T, error)) (T, error)
 func FromContext(context.Context) (Ctx, bool)

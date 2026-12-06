@@ -75,6 +75,13 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 			body["level"] = "ERROR"
 			body["statusMessage"] = ev.Error
 		}
+		if ev.Kind == agent.KindModel {
+			_, modelName, _ := strings.Cut(ev.Name, ":")
+			if modelName == "" {
+				modelName = ev.Name
+			}
+			body["model"] = modelName
+		}
 		if ev.Usage != nil {
 			usage := map[string]any{"input": ev.Usage.InputTokens + ev.Usage.CacheReadTokens + ev.Usage.CacheWriteTokens, "output": ev.Usage.OutputTokens, "total": ev.Usage.InputTokens + ev.Usage.CacheReadTokens + ev.Usage.CacheWriteTokens + ev.Usage.OutputTokens}
 			body["usage"] = usage

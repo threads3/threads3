@@ -28,23 +28,24 @@ const (
 // and Chunk are nil unless HandlerConfig.IncludeContent is true; metadata and
 // usage are always retained.
 type Event struct {
-	Type     EventType      `json:"type"`
-	Kind     agent.Kind     `json:"kind"`
-	Name     string         `json:"name"`
-	Thread   string         `json:"thread,omitempty"`
-	Path     []string       `json:"path,omitempty"`
-	StepKey  string         `json:"step_key,omitempty"`
-	TraceID  string         `json:"trace_id"`
-	SpanID   string         `json:"span_id"`
-	ParentID string         `json:"parent_span_id,omitempty"`
-	Start    time.Time      `json:"start"`
-	End      time.Time      `json:"end,omitempty"`
-	Error    string         `json:"error,omitempty"`
-	Input    any            `json:"input,omitempty"`
-	Output   any            `json:"output,omitempty"`
-	Chunk    any            `json:"chunk,omitempty"`
-	Usage    *schema.Usage  `json:"usage,omitempty"`
-	Attrs    map[string]any `json:"attrs,omitempty"`
+	Type      EventType      `json:"type"`
+	Kind      agent.Kind     `json:"kind"`
+	Name      string         `json:"name"`
+	Thread    string         `json:"thread,omitempty"`
+	Path      []string       `json:"path,omitempty"`
+	StepKey   string         `json:"step_key,omitempty"`
+	TraceID   string         `json:"trace_id"`
+	SpanID    string         `json:"span_id"`
+	ParentID  string         `json:"parent_span_id,omitempty"`
+	Start     time.Time      `json:"start"`
+	End       time.Time      `json:"end,omitempty"`
+	Error     string         `json:"error,omitempty"`
+	ErrorType string         `json:"error_type,omitempty"`
+	Input     any            `json:"input,omitempty"`
+	Output    any            `json:"output,omitempty"`
+	Chunk     any            `json:"chunk,omitempty"`
+	Usage     *schema.Usage  `json:"usage,omitempty"`
+	Attrs     map[string]any `json:"attrs,omitempty"`
 }
 
 // Exporter consumes one batch. Errors are logged nowhere and never affect
@@ -280,6 +281,7 @@ func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, er
 	case err != nil:
 		ev.Type = EventError
 		ev.Error = err.Error()
+		ev.ErrorType = string(schema.CodeOf(err))
 	default:
 		ev.Type = EventEnd
 		if h.cfg.IncludeContent {

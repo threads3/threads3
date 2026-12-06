@@ -47,6 +47,13 @@ func New(cfg Config) *Exporter {
 		cfg.Client = &http.Client{Timeout: 10 * time.Second}
 	}
 	cfg.Endpoint = strings.TrimSuffix(cfg.Endpoint, "/")
+	if cfg.Headers != nil {
+		headers := make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			headers[k] = v
+		}
+		cfg.Headers = headers
+	}
 	return &Exporter{cfg: cfg, open: map[string]openSpan{}}
 }
 
@@ -153,7 +160,7 @@ func makeSpan(ev tracing.Event, start time.Time, mutate SpanMutator) span {
 	status := "ok"
 	if ev.Error != "" {
 		status = "error"
-		attrs["error.type"] = ev.Error
+		attrs["error.type"] = ev.ErrorType
 	}
 	if mutate != nil {
 		mutate(attrs, ev)
