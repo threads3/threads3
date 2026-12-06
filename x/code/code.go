@@ -447,10 +447,12 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		}
 	}
 	var skillCats []*skills.Catalog
-	skillCats = append(skillCats, projectCats...)
-	configSkills := filepath.Join(env.ConfigDir, "skills")
-	if slices.Contains(env.SkillDirs, configSkills) {
-		skillCats = append(skillCats, skills.Load(configSkills))
+	for _, dir := range env.SkillDirs {
+		if dir == projectSkills {
+			skillCats = append(skillCats, projectCats...)
+			continue
+		}
+		skillCats = append(skillCats, skills.Load(dir))
 	}
 	opts := []deep.Option{
 		deep.WithSystemPrompt(system),

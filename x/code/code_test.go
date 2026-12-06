@@ -305,6 +305,34 @@ func TestProjectSkillResourceCannotLeaveSkillDirectory(t *testing.T) {
 	}
 }
 
+func TestCustomSkillDirectoriesLoad(t *testing.T) {
+	workdir, conf := setupProject(t)
+	custom := filepath.Join(t.TempDir(), "custom-skills")
+	if err := os.MkdirAll(filepath.Join(custom, "custom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(custom, "custom", "SKILL.md"), []byte("---\nname: custom\ndescription: custom-version\n---\nbody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.SkillDirs = append(env.SkillDirs, custom)
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("done")}})
+	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Invoke(ctx, "", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Requests()) != 1 || !strings.Contains(m.Requests()[0].System, "custom-version") {
+		t.Fatalf("custom skill missing: %+v", m.Requests())
+	}
+}
+
 func TestAutoModeWritesInWorkspaceAndPersistsSession(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{
