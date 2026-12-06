@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -12,6 +13,7 @@ import (
 )
 
 const (
+	maxProfileBytes    = 1 << 20
 	projectProfileFile = "profile.yaml"
 	userProfileFile    = "profile.yaml"
 	profileTrustStore  = "trusted-code-profile.json"
@@ -53,12 +55,27 @@ func IsUntrustedProfile(err error) bool {
 }
 
 func readProfileLayer(path string) (ext.Layer, []byte, bool, error) {
-	raw, err := os.ReadFile(path)
+	st, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return ext.Layer{}, nil, false, nil
 		}
 		return ext.Layer{}, nil, false, err
+	}
+	if !st.Mode().IsRegular() {
+		return ext.Layer{}, nil, false, fmt.Errorf("profile %s is not a regular file", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ext.Layer{}, nil, false, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
+	if err != nil {
+		return ext.Layer{}, nil, false, err
+	}
+	if len(raw) > maxProfileBytes {
+		return ext.Layer{}, nil, false, fmt.Errorf("profile %s exceeds %d bytes", path, maxProfileBytes)
 	}
 	layer, err := ext.ParseLayer(filepath.Base(path), raw)
 	if err != nil {
