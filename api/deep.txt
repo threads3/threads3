@@ -304,6 +304,7 @@ func WithProfiles(*Profiles) Option
 func WithRemoteSubAgents(...RemoteSubAgent) Option
 func WithRequestLog() Option
 func WithSessionStore(log.Store) Option
+func WithSkillCatalog(func(context.Context) *skills.Catalog) Option
 func WithSkillToolResolver(func(string, *agent.Runtime) []tool.Tool) Option
 func WithSkillTools(...tool.Tool) Option
 func WithSkills(...string) Option

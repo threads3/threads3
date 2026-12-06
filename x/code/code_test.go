@@ -215,6 +215,55 @@ func TestExpandFileRefs(t *testing.T) {
 	}
 }
 
+func TestProjectSkillsStayConfinedAfterWorkspaceChanges(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	skillsDir := filepath.Join(root, ".threads3", "skills")
+	if err := os.MkdirAll(filepath.Join(skillsDir, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillsDir, "x", "SKILL.md"), []byte("---\nname: x\ndescription: test\n---\ninside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("s", "skill", `{"name":"x"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "x", "SKILL.md"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(skillsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, skillsDir); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	res, err := a.Invoke(ctx, "", deep.Prompt("load"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || len(m.Requests()) != 2 {
+		t.Fatalf("res %+v requests %d", res, len(m.Requests()))
+	}
+	transcript, err := json.Marshal(m.Requests()[1].Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(transcript), "outside") || !strings.Contains(string(transcript), "escapes") {
+		t.Fatalf("skill read was not confined: %s", transcript)
+	}
+}
+
 func TestAutoModeWritesInWorkspaceAndPersistsSession(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{

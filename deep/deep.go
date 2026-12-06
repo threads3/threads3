@@ -181,6 +181,13 @@ func WithSkills(dirs ...string) Option {
 	return func(c *config) error { c.skills = append(c.skills, dirs...); return nil }
 }
 
+// WithSkillCatalog adds a host-provided skill catalog. The function is
+// called in the caller's context whenever the model or a skill tool needs
+// the current catalog.
+func WithSkillCatalog(cat func(context.Context) *skills.Catalog) Option {
+	return func(c *config) error { c.skillCat = cat; return nil }
+}
+
 // WithSkillTools adds skill tools: a tool a skill lists in include_tools
 // is offered only after the agent read that skill (SkillsConfig.Tools).
 func WithSkillTools(ts ...tool.Tool) Option {
