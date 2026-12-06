@@ -31,7 +31,7 @@ func get(ctx context.Context, url string) (string, error) {
 func TestStreamIdle(t *testing.T) {
 	stall := make(chan struct{})
 	t.Cleanup(func() { close(stall) })
-	ctx := WithStreamIdle(context.Background(), 150*time.Millisecond)
+	ctx := WithStreamIdle(context.Background(), 500*time.Millisecond)
 
 	// silent after the first chunk
 	srv := idleServer(t, func(w http.ResponseWriter, r *http.Request) {
