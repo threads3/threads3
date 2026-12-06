@@ -131,4 +131,10 @@ func TestAliasCannotShadowModelID(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "conflicts with a model id") {
 		t.Fatalf("shadowing alias accepted: %v", err)
 	}
+	for _, aliases := range [][]string{{"one"}, {"latest", "latest"}} {
+		_, err = New([]Model{{Provider: "a", ID: "one", Display: "One", Context: 1, Inputs: []Modality{ModalityText}, Aliases: aliases}})
+		if err == nil {
+			t.Fatalf("invalid aliases %v accepted", aliases)
+		}
+	}
 }

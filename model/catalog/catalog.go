@@ -150,10 +150,16 @@ func validate(m Model) error {
 	if m.Context < 0 || m.MaxOutput < 0 {
 		return fmt.Errorf("catalog entry %s:%s has negative limits", m.Provider, m.ID)
 	}
+	seenAliases := map[string]bool{}
 	for _, a := range m.Aliases {
-		if strings.TrimSpace(a) == "" || strings.Contains(a, ":") {
+		if strings.TrimSpace(a) == "" || strings.Contains(a, ":") || strings.EqualFold(a, m.ID) {
 			return fmt.Errorf("catalog entry %s:%s has invalid alias %q", m.Provider, m.ID, a)
 		}
+		lower := strings.ToLower(a)
+		if seenAliases[lower] {
+			return fmt.Errorf("catalog entry %s:%s has duplicate alias %q", m.Provider, m.ID, a)
+		}
+		seenAliases[lower] = true
 	}
 	return nil
 }
