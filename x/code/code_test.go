@@ -132,10 +132,6 @@ func TestSessionsHideSubAgentThreads(t *testing.T) {
 	}
 }
 
-func logHeader(id string) log.Header {
-	return log.Header{ID: id, Meta: map[string]string{"workdir": filepath.Join(filepath.Dir(id), "unused")}}
-}
-
 func TestApprovalModeParsingIsNormalized(t *testing.T) {
 	workdir, conf := setupProject(t)
 	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: "PLAN"})
