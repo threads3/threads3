@@ -207,6 +207,9 @@ func extensionCommands(prof *code.Profile) map[string]func(string) string {
 	}
 	for _, cmd := range prof.Host.Commands() {
 		cmd := cmd
+		if builtinCodeCommand(cmd.Name) {
+			continue
+		}
 		out[cmd.Name] = func(args string) string {
 			text, err := cmd.Run(context.Background(), args)
 			if err != nil {
@@ -216,6 +219,15 @@ func extensionCommands(prof *code.Profile) map[string]func(string) string {
 		}
 	}
 	return out
+}
+
+func builtinCodeCommand(name string) bool {
+	switch name {
+	case "help", "cost", "approve-mode", "model", "compact", "tree", "fork", "undo":
+		return true
+	default:
+		return false
+	}
 }
 
 type headlessResult struct {
