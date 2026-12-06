@@ -367,6 +367,11 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		return err
 	}
 	keep := map[string]bool{}
+	root, err := os.OpenRoot(workdir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, e := range entries {
 		if !safeTreePath(e.path) {
 			return fmt.Errorf("unsafe checkpoint path %q", e.path)
@@ -379,20 +384,20 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		if err != nil {
 			return err
 		}
-		full := filepath.Join(workdir, filepath.FromSlash(e.path))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		rel := filepath.FromSlash(e.path)
+		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 			return err
 		}
-		if st, err := os.Lstat(full); err == nil {
+		if st, err := root.Lstat(rel); err == nil {
 			if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
 				return fmt.Errorf("cannot replace non-empty directory with checkpoint file %s", e.path)
 			}
-			if err := os.Remove(full); err != nil {
+			if err := root.Remove(rel); err != nil {
 				return err
 			}
 		}
 		if e.mode == "120000" {
-			if err := os.Symlink(string(data), full); err != nil {
+			if err := root.Symlink(string(data), rel); err != nil {
 				return fmt.Errorf("restore symlink %s: %w", e.path, err)
 			}
 			continue
@@ -401,10 +406,10 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		if e.mode == "100755" {
 			perm = 0o755
 		}
-		if err := os.WriteFile(full, data, perm); err != nil {
+		if err := root.WriteFile(rel, data, perm); err != nil {
 			return err
 		}
-		_ = os.Chmod(full, perm)
+		_ = root.Chmod(rel, perm)
 	}
 	indexSource := commit
 	if indexCommit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", checkpointIndexRef(id)); err == nil {
@@ -423,12 +428,12 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		if keep[p] || p == "" {
 			continue
 		}
-		full := filepath.Join(workdir, filepath.FromSlash(p))
-		st, err := os.Lstat(full)
+		rel := filepath.FromSlash(p)
+		st, err := root.Lstat(rel)
 		if err != nil || st.IsDir() {
 			continue
 		}
-		if err := os.Remove(full); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := root.Remove(rel); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove post-checkpoint file %s: %w", p, err)
 		}
 	}
