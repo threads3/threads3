@@ -284,7 +284,7 @@ P2M4c（watch 与高级视图）实施时固定以下边界：
 P2M5a（第 5a 周，编码基础）实施时固定以下边界：
 
 - 本里程碑交付的是可嵌入的 `x/code` 组装层，不包含 Bubble Tea TUI；因 TUI 依赖尚未引入，主模块中的 `x/code` 暂不拆独立 Go module。P2M5b 引入 TUI 时再按“重型依赖独立 module”的原则重评。
-- 会话目录遵循仓库统一的 configdir 约定（`THREADS3_CONFIG_DIR` → XDG → `~/.config/threads3`）下的 `sessions/<project-key>/`，不是字面 `~/.threads3/sessions/`；这样与 web allowlist、测试隔离和 XDG 一致。
+- 会话目录遵循仓库统一的 configdir 约定（`THREADS3_CONFIG_DIR` → XDG → `~/.config/threads3`）下的 `sessions/<project-key>/`，不是字面 `~/.threads3/sessions/`；这样与 web allowlist、测试隔离和 XDG 一致。`sessions` 与其项目目录必须由 threads3 创建/管理，不能用 symlink 重定位到其它存储位置；真实会话目录也不得落在工作区内，否则文件工具可能读到其它项目 transcript。
 - 上下文发现覆盖用户/项目 `AGENTS.md`、`CLAUDE.md` 与 skills；文本 `@file` 已展开为显式不可信内容块。粘贴图片依赖 TUI 输入层，归 P2M5b；项目 profile 与信任机制仍归第 6 周。
 - Git 支持先提供固定 argv 的沙箱化 `git_status`/`git_diff`/`git_log`；因为仓库配置可能触发辅助进程，这些只读语义的操作仍按 `exec` 参与审批。提交、stash checkpoint、`/undo` 与后台 shell 进程管理由 P2M5b 的交互层实现；P2M5a 明确不对外广告 `run_in_background`。
 - 主 agent 与 sub-agent 共享同一 workdir 和审批策略，避免委派任务绕过工作区或审批边界。
