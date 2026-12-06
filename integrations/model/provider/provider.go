@@ -476,7 +476,8 @@ type Options struct {
 	Getenv func(string) string
 	// APIKey is the provider's key, taken instead of its environment
 	// variable (*_API_KEY; AWS_BEARER_TOKEN_BEDROCK for Bedrock). The spec
-	// must then name the provider ("openai:gpt-5").
+	// must then name one concrete provider ("openai:gpt-5"); auto virtual
+	// models reject it because candidates can belong to different vendors.
 	APIKey string
 	// BaseURL replaces the provider's endpoint (gateways, proxies, a test
 	// server).

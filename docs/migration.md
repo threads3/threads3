@@ -24,6 +24,8 @@ Use the new layers instead:
 
 Semantic guarantees are preserved: finished tool calls are memoized exactly once, outcome-unknown side effects pause for reconciliation, approvals and input waits are durable entries, and branches/forks remain in the append-only log.
 
+OpenAI usage accounting is normalized across providers in v0.5.0: `Usage.InputTokens` is uncached input, while cached input appears only in `Usage.CacheReadTokens` / `CacheWriteTokens`. Code that needs total prompt input should add those fields instead of treating `InputTokens` as the provider's total.
+
 ## Data migration
 
 Old kernel checkpoints and old agentkit in-flight scheduler records are not converted. Their logs remain readable as audit data with the last v0.4.x binaries, but v0.5.0 agents cannot continue those executions; start replacement durable threads instead. SQL long-term memory data does not need migration: the table name remains `kernel_store` for compatibility with deployed databases. The remaining SQL lease/KV contract is `store.KVStore`/`store.KVTx`; checkpoint methods and the old `KernelStore`/`KernelTx` names are removed. JSONL logs written as format v2 are not readable by older binaries.
