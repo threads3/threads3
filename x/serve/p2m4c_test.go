@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 )
@@ -15,8 +16,8 @@ type testDevInspector struct {
 	Agent
 }
 
-func (testDevInspector) DevExtensions() any {
-	return map[string]any{"loaded": []string{"kit"}, "events": []string{"kit/ping"}}
+func (testDevInspector) DevExtensions() (ext.Snapshot, bool) {
+	return ext.Snapshot{Loaded: []string{"kit"}, Events: []ext.EventSpec{{Name: "kit/ping"}}}, true
 }
 
 func devServerWithThread(t *testing.T) (*httptest.Server, string, []log.Entry) {

@@ -217,15 +217,18 @@ The default memory queue and run-state registry are volatile and bounded (`Confi
 
 The debugging surface is always explicit opt-in: include `serve.SurfaceDev` in `Config.Surfaces` (even the nil default does not enable it). It exposes log projections under `/v1/dev` for thread lists, branch trees, timelines, estimated model context, recorded model I/O and observed token usage (including persisted auxiliary model calls). Reads require the normal thread read authorization. `fork` and `resume` are available only when `Config.DevWrite` is true and the caller has the same write/approval scope as the native endpoints.
 
-The same surface embeds a browser UI at `/v1/dev/`. The static shell is served without thread data and uses a strict same-origin CSP; enter a Bearer token in the UI when the server has authentication enabled. It currently includes thread filtering, the branch tree, execution timeline, context inspector, model I/O and usage projections. Fork/resume forms, approvals, topology views and watch mode are intentionally deferred to the next debugging milestone.
+The same surface embeds a browser UI at `/v1/dev/`. The static shell is served without thread data and uses a strict same-origin CSP; enter a Bearer token in the UI when the server has authentication enabled. It includes thread filtering, the branch tree with fork forms at durable boundaries, execution timeline, context inspector, model I/O, usage, approvals, branch comparison, extension diagnostics and an inferred workflow operation chain. Automatic refresh is opt-in. Outcome-unknown effects are not approval prompts: reconcile them through the native reconcile endpoint after checking the external system.
+
+Extension diagnostics are available for agents that expose an extension-host snapshot (`deep.Agent` built with `deep.WithExtensions` does). The workflow view is explicitly inferred from durable execution entries; it is not the exact topology of a `flow.StateGraph` unless a future host supplies workflow metadata.
 
 The prototype CLI serves a JSONL log directory on loopback and consumes the same HTTP API:
 
 ```sh
 threads3 dev --store ~/.threads3/devlogs --addr 127.0.0.1:7733
+threads3 dev --watch --store ~/.threads3/devlogs --addr 127.0.0.1:7733
 threads3 logs --server http://127.0.0.1:7733 my-thread
 threads3 tree --server http://127.0.0.1:7733 my-thread
 threads3 fork --server http://127.0.0.1:7733 my-thread <durable-entry-id> new-thread
 ```
 
-`threads3 dev` never binds a non-loopback address; pass `--allow-write` to enable fork/resume. `THREADS3_DEV_SERVER` supplies the default server URL and `THREADS3_DEV_TOKEN` the default bearer token; the CLI refuses to send a token over plain HTTP to a non-loopback host. Because the main module intentionally does not link SQLite, the prototype CLI uses JSONL directories; deployments using SQL stores should expose the same `/v1/dev` API from their host service. Recorded model I/O comes from `agent.Config.RequestLog`; redaction is recursive key-based best effort rather than proof that arbitrary strings contain no secrets.
+`threads3 dev` never binds a non-loopback address; pass `--allow-write` to enable fork/resume. `--watch` is for framework source development: run it inside the threads3 module; it rebuilds the embedded UI and Go binary, then restarts the loopback server when watched source files change. Restarting kills in-flight HTTP work, while durable threads and pending approvals remain in the log. `THREADS3_DEV_SERVER` supplies the default server URL and `THREADS3_DEV_TOKEN` the default bearer token; the CLI refuses to send a token over plain HTTP to a non-loopback host. Because the main module intentionally does not link SQLite, the prototype CLI uses JSONL directories; deployments using SQL stores should expose the same `/v1/dev` API from their host service. Recorded model I/O comes from `agent.Config.RequestLog`; redaction is recursive key-based best effort rather than proof that arbitrary strings contain no secrets.

@@ -73,11 +73,11 @@ type Agent struct {
 // DevExtensions returns a diagnostic snapshot of the extension Host used
 // to build this agent, or nil when the agent has none. x/serve discovers
 // this method structurally for its dev UI without importing deep.
-func (a *Agent) DevExtensions() any {
+func (a *Agent) DevExtensions() (ext.Snapshot, bool) {
 	if a == nil || a.extensions == nil {
-		return nil
+		return ext.Snapshot{}, false
 	}
-	return a.extensions.Snapshot()
+	return a.extensions.Snapshot(), true
 }
 
 func (a *Agent) Close() error {

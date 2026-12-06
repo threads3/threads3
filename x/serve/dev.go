@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/tokens"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
@@ -607,8 +608,8 @@ func (s *Server) handleDevExtensions(w http.ResponseWriter, r *http.Request) {
 	agentName, agentErr := s.threadAgent(r.Context(), r.PathValue("id"), "")
 	if agentErr == nil {
 		if a, err := s.agent(r.Context(), agentName); err == nil {
-			if inspector, ok := a.(interface{ DevExtensions() any }); ok {
-				if snapshot := inspector.DevExtensions(); snapshot != nil {
+			if inspector, ok := a.(interface{ DevExtensions() (ext.Snapshot, bool) }); ok {
+				if snapshot, present := inspector.DevExtensions(); present {
 					writeJSON(w, 200, redacted(map[string]any{"observed_types": out, "registry_available": true, "snapshot": snapshot}))
 					return
 				}
