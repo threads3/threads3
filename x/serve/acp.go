@@ -391,11 +391,14 @@ func (c *acpConn) replaySession(ctx context.Context, session string) error {
 	if err != nil {
 		return err
 	}
-	view, err := log.BuildView(path)
-	if err != nil {
-		return err
-	}
-	for _, m := range view.Messages {
+	for _, e := range path {
+		if !log.Message.Is(e) {
+			continue
+		}
+		m, err := log.Message.Decode(e)
+		if err != nil {
+			continue
+		}
 		text := schemaTranscriptText(m)
 		if text == "" {
 			continue
