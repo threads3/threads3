@@ -238,20 +238,32 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 			return nil, fmt.Errorf("deep: summarization outside durable execution")
 		}
 		old := append([]schema.Message(nil), req.Messages[:cut]...)
-		summary, err := durable.Step(dc, "summarize", func(stepCtx context.Context) (summaryOutcome, error) {
+		summary, err := durable.StepEntries(dc, "summarize", func(stepCtx context.Context) (summaryOutcome, []log.Entry, error) {
 			if s.model == nil {
-				return summaryOutcome{}, fmt.Errorf("deep: summarization without a model")
+				return summaryOutcome{}, nil, fmt.Errorf("deep: summarization without a model")
 			}
-			return summarize(stepCtx, s.model, summaryRequest(s.cfg.Prompt, old))
+			outcome, err := summarize(stepCtx, s.model, summaryRequest(s.cfg.Prompt, old))
+			if err != nil {
+				return summaryOutcome{}, nil, err
+			}
+			agent.ReportUsage(stepCtx, outcome.Usage)
+			modelName := outcome.Model
+			if modelName == "" {
+				modelName = usageModelName(s.model)
+			}
+			usage := schema.Usage{Known: false}
+			if outcome.Usage != nil {
+				usage = *outcome.Usage
+			}
+			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Model: modelName, Usage: usage})
+			if err != nil {
+				return summaryOutcome{}, nil, err
+			}
+			return outcome, []log.Entry{ue}, nil
 		})
 		if err != nil {
 			return nil, fmt.Errorf("summarization: %w", err)
 		}
-		modelName := summary.Model
-		if modelName == "" {
-			modelName = usageModelName(s.model)
-		}
-		agent.ReportModelUsage(ctx, modelName, summary.Usage)
 		var archived []string
 		var archiveEntries []log.Entry
 		if s.cfg.Archive != nil {

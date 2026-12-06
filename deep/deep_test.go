@@ -252,10 +252,12 @@ func TestSummarizationUsageIsPersistedWithModel(t *testing.T) {
 func TestMemoizedSummarizationUsageIsReportedOnRetry(t *testing.T) {
 	summary := text("SUMMARY")
 	summary.Message.Usage = &schema.Usage{InputTokens: 21, OutputTokens: 4, Known: true}
+	answer := text("a2")
+	answer.Message.Usage = &schema.Usage{InputTokens: 5, OutputTokens: 1, Known: true}
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		text("a1"), summary,
 		{Err: schema.Errorf(schema.CodeProviderUnavailable, "main model crashed")},
-		text("a2"),
+		answer,
 	}})
 	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
 		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1}))
@@ -265,12 +267,19 @@ func TestMemoizedSummarizationUsageIsReportedOnRetry(t *testing.T) {
 	if _, err := a.Invoke(ctx, "usage-summary-retry", deep.Prompt("q1")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Invoke(ctx, "usage-summary-retry", deep.Prompt("q2")); err == nil {
+	failed, err := a.Invoke(ctx, "usage-summary-retry", deep.Prompt("q2"))
+	if err == nil {
 		t.Fatal("first main-model attempt unexpectedly succeeded")
+	}
+	if failed.Usage == nil || failed.Usage.InputTokens != 21 || failed.Usage.OutputTokens != 4 {
+		t.Fatalf("failed attempt usage %+v", failed.Usage)
 	}
 	res, err := a.Continue(ctx, "usage-summary-retry")
 	if err != nil || res.Text() != "a2" {
 		t.Fatalf("retry %q %v", res.Text(), err)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 5 || res.Usage.OutputTokens != 1 {
+		t.Fatalf("retry double-counted memoized summary: %+v", res.Usage)
 	}
 	if got := len(m.Requests()); got != 4 {
 		t.Fatalf("memoized summarize re-executed: %d model requests", got)
@@ -279,18 +288,18 @@ func TestMemoizedSummarizationUsageIsReportedOnRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	count := 0
 	for _, e := range entries {
 		if e.Type != log.Usage.Name() {
 			continue
 		}
 		d, err := log.Usage.Decode(e)
 		if err == nil && d.Kind == "auxiliary" && d.Model == "fake:fake" && d.Usage.InputTokens == 21 {
-			found = true
+			count++
 		}
 	}
-	if !found {
-		t.Fatal("memoized summarizer usage not persisted on retry")
+	if count != 1 {
+		t.Fatalf("memoized summarizer usage entries = %d, want 1", count)
 	}
 }
 
