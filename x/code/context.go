@@ -62,14 +62,18 @@ func canonicalDir(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
-	return filepath.Clean(resolvePath(p))
+	r, err := resolvePath(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	return filepath.Clean(r)
 }
 
 // resolvePath resolves symlink components without first cleaning away "..".
 // Cleaning too early is wrong when a symlink target contains "..": the parent
 // is then the parent of the symlink's target, not of its link name. Missing
 // trailing components are kept, so not-yet-created config paths still resolve.
-func resolvePath(p string) string {
+func resolvePath(p string) (string, error) {
 	if !filepath.IsAbs(p) {
 		if cwd, err := os.Getwd(); err == nil {
 			p = cwd + string(filepath.Separator) + p
@@ -79,12 +83,13 @@ func resolvePath(p string) string {
 	vol := filepath.VolumeName(p)
 	rest := strings.TrimPrefix(p, vol)
 	if !strings.HasPrefix(rest, sep) {
-		return filepath.Clean(p)
+		return filepath.Clean(p), nil
 	}
 	parts := strings.Split(strings.TrimPrefix(rest, sep), sep)
 	root := vol + sep
 	cur := root
-	for links := 0; len(parts) > 0 && links < 255; {
+	links := 0
+	for len(parts) > 0 && links < 255 {
 		part := parts[0]
 		parts = parts[1:]
 		switch part {
@@ -108,14 +113,17 @@ func resolvePath(p string) string {
 		tvol := filepath.VolumeName(target)
 		trest := strings.TrimPrefix(target, tvol)
 		tparts := strings.Split(strings.TrimPrefix(trest, sep), sep)
-		if strings.HasPrefix(trest, sep) {
+		if filepath.IsAbs(target) {
 			cur = tvol + sep
 		} else {
 			cur = filepath.Dir(next)
 		}
 		parts = append(tparts, parts...)
 	}
-	return filepath.Clean(cur)
+	if links >= 255 {
+		return "", fmt.Errorf("too many symbolic links in %q", p)
+	}
+	return filepath.Clean(cur), nil
 }
 
 func discoverSkillDirs(configDir, projectRoot string) []string {

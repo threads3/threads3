@@ -207,7 +207,10 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, err
 	}
 	mode = parsed
-	conf = resolvePath(conf)
+	conf, err = resolvePath(conf)
+	if err != nil {
+		return nil, err
+	}
 	root := ProjectRoot(abs)
 	key := ProjectKey(root)
 	sessionDir := filepath.Join(conf, "sessions", key)
