@@ -38,22 +38,30 @@ type streamMsg struct {
 	end bool
 }
 
+type approvalItem struct {
+	key    string
+	nested string
+	req    deep.ApprovalRequest
+}
+
 type uiModel struct {
-	cfg      Config
-	a        *code.Agent
-	thread   string
-	lines    []string
-	input    string
-	running  bool
-	cancel   context.CancelFunc
-	events   chan streamMsg
-	pending  map[string]deep.ApprovalRequest
-	paused   *agent.Result
-	text     strings.Builder
-	queue    []code.QueuedMessage
-	width    int
-	height   int
-	quitting bool
+	cfg       Config
+	a         *code.Agent
+	thread    string
+	lines     []string
+	input     string
+	running   bool
+	cancel    context.CancelFunc
+	events    chan streamMsg
+	pending   map[string]deep.ApprovalRequest
+	order     []approvalItem
+	decisions map[string]deep.Decision
+	paused    *agent.Result
+	text      strings.Builder
+	queue     []code.QueuedMessage
+	width     int
+	height    int
+	quitting  bool
 }
 
 var (
@@ -255,9 +263,9 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 				if ev.Result.Status == agent.StatusPaused {
 					m.paused = ev.Result
 					m.pending = deep.Requests(ev.Result)
-					for _, r := range m.pending {
-						m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, clip(string(r.Args), 140))))
-					}
+					m.decisions = map[string]deep.Decision{}
+					m.order = approvalOrder(m.pending)
+					m.showApproval()
 				}
 			}
 		}
@@ -278,8 +286,53 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func approvalOrder(reqs map[string]deep.ApprovalRequest) []approvalItem {
+	keys := sortedKeys(reqs)
+	var out []approvalItem
+	for _, key := range keys {
+		req := reqs[key]
+		if len(req.Nested) == 0 {
+			out = append(out, approvalItem{key: key, req: req})
+			continue
+		}
+		for _, nested := range sortedKeys(req.Nested) {
+			out = append(out, approvalItem{key: key, nested: nested, req: req.Nested[nested]})
+		}
+	}
+	return out
+}
+
+func (m *uiModel) showApproval() {
+	if len(m.order) == 0 {
+		return
+	}
+	r := m.order[0].req
+	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, clip(string(r.Args), 140))))
+}
+
 func (m *uiModel) answer(d deep.Decision) tea.Cmd {
-	answers := deep.Decide(m.paused, func(deep.ApprovalRequest) deep.Decision { return d })
+	if len(m.order) == 0 {
+		return nil
+	}
+	cur := m.order[0]
+	m.order = m.order[1:]
+	m.decisions[cur.key+"\x00"+cur.nested] = d
+	if len(m.order) > 0 {
+		m.showApproval()
+		return nil
+	}
+	answers := map[string]any{}
+	for key, req := range m.pending {
+		if len(req.Nested) == 0 {
+			answers[key] = m.decisions[key+"\x00"]
+			continue
+		}
+		nested := make(map[string]deep.Decision, len(req.Nested))
+		for id := range req.Nested {
+			nested[id] = m.decisions[key+"\x00"+id]
+		}
+		answers[key] = nested
+	}
 	m.pending = nil
 	m.paused = nil
 	m.running = true
