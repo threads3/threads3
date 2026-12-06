@@ -173,6 +173,10 @@ defer srv.Close()
 http.ListenAndServe("127.0.0.1:8080", srv.Handler())
 ```
 
+`ServeACP` exposes one registered agent as an ACP v1 stdio endpoint for editor hosts. ACP sessions are durable server threads, `session/load` replays persisted text history, tool approval pauses are surfaced as `session/request_permission`, and cancellation maps to `stopReason: "cancelled"`. The adapter intentionally rejects client-supplied MCP server configuration and non-text embedded resources in this prototype.
+
+Service surfaces can be selected with composable presets: `serve.PresetProfile("server" | "headless" | "sdk" | "acp" | "minimal")` returns an `ext.Layer`, and `serve.ApplyProfile(&cfg, layers...)` writes the selected `Config.Surfaces` before `serve.New`.
+
 Core endpoints:
 
 | Method | Path | Behavior |
