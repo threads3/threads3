@@ -297,6 +297,8 @@ func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-childDone:
+			return errors.New("dev server exited")
 		case <-t.C:
 			next, err := watchFingerprint(root)
 			if err != nil {
