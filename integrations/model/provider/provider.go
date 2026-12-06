@@ -139,7 +139,11 @@ func unionCapabilities(models []model.Model) model.Capabilities {
 		caps.Audio = caps.Audio || c.Audio
 		caps.Video = caps.Video || c.Video
 		caps.StructuredOutput = caps.StructuredOutput || c.StructuredOutput
-		if c.MaxContext > caps.MaxContext {
+		// Context is a static budget input for compaction. Advertise the
+		// conservative floor rather than the largest candidate's window: a
+		// request routed to a smaller configured model must compact before
+		// every selectable candidate stops fitting it.
+		if c.MaxContext > 0 && (caps.MaxContext == 0 || c.MaxContext < caps.MaxContext) {
 			caps.MaxContext = c.MaxContext
 		}
 		if c.MaxOutput > caps.MaxOutput {

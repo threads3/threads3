@@ -53,3 +53,20 @@ func TestOpenWithAutoRejectsSharedAPIKey(t *testing.T) {
 		t.Fatalf("shared key accepted: %v", err)
 	}
 }
+
+func TestAutoContextIsConfiguredCandidateFloor(t *testing.T) {
+	m, err := OpenWith("auto:cheap", Options{Getenv: func(k string) string {
+		switch k {
+		case "OPENAI_API_KEY", "GEMINI_API_KEY":
+			return "test"
+		default:
+			return ""
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Capabilities().MaxContext; got == 0 || got > 128000 {
+		t.Fatalf("auto context = %d, want configured floor at most 128000", got)
+	}
+}
