@@ -72,3 +72,32 @@ func TestDurableCallbacksPropagateToChildThread(t *testing.T) {
 		}
 	}
 }
+
+type wrappingCallback struct{}
+
+type callbackTestKey struct{}
+
+func (wrappingCallback) OnStart(ctx context.Context, info durable.RunInfo, input any) context.Context {
+	return context.WithValue(ctx, callbackTestKey{}, true)
+}
+func (wrappingCallback) OnEnd(context.Context, durable.RunInfo, any)     {}
+func (wrappingCallback) OnError(context.Context, durable.RunInfo, error) {}
+func (wrappingCallback) OnStream(context.Context, durable.RunInfo, any)  {}
+
+func TestCallbackWrappedStepContextRemainsDurable(t *testing.T) {
+	st := log.NewMemory()
+	_, err := durable.Run(context.Background(), st, "cb-wrap", func(c durable.Ctx) (string, error) {
+		return durable.Step(c, "work", func(ctx context.Context) (string, error) {
+			if _, ok := ctx.(durable.Ctx); !ok {
+				t.Fatalf("step context %T", ctx)
+			}
+			if ctx.Value(callbackTestKey{}) != true {
+				t.Fatal("callback context value missing")
+			}
+			return "done", nil
+		})
+	}, durable.WithCallbacks(wrappingCallback{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
