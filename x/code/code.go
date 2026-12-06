@@ -217,9 +217,26 @@ func Prepare(cfg Config) (*Environment, error) {
 	// lets EvalSymlinks apply the operating system's exact symlink semantics;
 	// a dangling config symlink is invalid rather than being resolved in Go.
 	sessionDir := filepath.Join(conf, "sessions", key)
-	if resolved, err := filepath.EvalSymlinks(conf); err == nil {
-		if insideWorkspace(filepath.Join(resolved, "sessions", key)) {
-			return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", resolved)
+	canonicalSessionDir := func() string {
+		if resolved, err := filepath.EvalSymlinks(sessionDir); err == nil {
+			return resolved
+		}
+		// The per-project directory commonly does not exist before Prepare.
+		// Canonicalize the config root and, when present, the sessions directory;
+		// symlinked components still use the operating system's exact semantics.
+		resolvedConf, err := filepath.EvalSymlinks(conf)
+		if err != nil {
+			return ""
+		}
+		sessions := filepath.Join(resolvedConf, "sessions")
+		if resolved, err := filepath.EvalSymlinks(sessions); err == nil {
+			sessions = resolved
+		}
+		return filepath.Join(sessions, key)
+	}
+	if resolved := canonicalSessionDir(); resolved != "" {
+		if insideWorkspace(resolved) {
+			return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
 		}
 	} else if insideWorkspace(sessionDir) {
 		// The path cannot be canonicalized yet (usually because it does not
@@ -230,14 +247,16 @@ func Prepare(cfg Config) (*Environment, error) {
 	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create session directory: %w", err)
 	}
-	resolved, err := filepath.EvalSymlinks(conf)
+	resolved, err := filepath.EvalSymlinks(sessionDir)
 	if err != nil {
-		return nil, fmt.Errorf("resolve config directory: %w", err)
+		return nil, fmt.Errorf("resolve session directory: %w", err)
 	}
-	conf = resolved
-	sessionDir = filepath.Join(conf, "sessions", key)
+	sessionDir = resolved
 	if insideWorkspace(sessionDir) {
 		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
+	}
+	if resolvedConf, err := filepath.EvalSymlinks(conf); err == nil {
+		conf = resolvedConf
 	}
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)

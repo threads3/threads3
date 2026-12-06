@@ -387,6 +387,27 @@ func TestConfigSymlinkTargetDotDotUsesResolvedParent(t *testing.T) {
 	}
 }
 
+func TestSessionsSymlinkIntoWorkspaceRejected(t *testing.T) {
+	workdir, conf := setupProject(t)
+	target := filepath.Join(workdir, "session-target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(conf, "sessions")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf}); err == nil {
+		t.Fatal("sessions symlink into workspace accepted")
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("rejected sessions symlink created entries in workspace: %v", entries)
+	}
+}
+
 func TestConfigSymlinkCycleRejected(t *testing.T) {
 	workdir, _ := setupProject(t)
 	link := filepath.Join(workdir, "cfg-cycle")
