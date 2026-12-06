@@ -603,6 +603,15 @@ func (s *Server) ServeACP(ctx context.Context, agentName string, r io.Reader, w 
 			_ = c.respond(msg.ID, res, err)
 		}(msg)
 	}
+	c.sessionsMu.Lock()
+	for _, sess := range c.sessions {
+		sess.mu.Lock()
+		if sess.cancel != nil {
+			sess.cancel()
+		}
+		sess.mu.Unlock()
+	}
+	c.sessionsMu.Unlock()
 	wg.Wait()
 	if err := sc.Err(); err != nil {
 		return err
