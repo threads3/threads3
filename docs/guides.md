@@ -232,3 +232,38 @@ threads3 fork --server http://127.0.0.1:7733 my-thread <durable-entry-id> new-th
 ```
 
 `threads3 dev` never binds a non-loopback address; pass `--allow-write` to enable fork/resume. `--watch` is for framework source development: run it inside the threads3 module; it rebuilds the embedded UI and Go binary, then restarts the loopback server when watched source files change. Restarting kills in-flight HTTP work, while durable threads and pending approvals remain in the log. `THREADS3_DEV_SERVER` supplies the default server URL and `THREADS3_DEV_TOKEN` the default bearer token; the CLI refuses to send a token over plain HTTP to a non-loopback host. Because the main module intentionally does not link SQLite, the prototype CLI uses JSONL directories; deployments using SQL stores should expose the same `/v1/dev` API from their host service. Recorded model I/O comes from `agent.Config.RequestLog`; redaction is recursive key-based best effort rather than proof that arbitrary strings contain no secrets.
+
+### Coding agent profiles, trust and headless runs
+
+`threads3 code` is both an interactive TUI and an embeddable coding-agent composition in `x/code`. Extension profiles are loaded once at startup. The project layer is `<project>/.threads3/profile.yaml`; the user layer is `<configdir>/profile.yaml` (the same `THREADS3_CONFIG_DIR` / XDG config location used by the rest of threads3). Rows are composed in that order, so a user row with the same `id` replaces the project row's `use`/`enabled` fields or its complete `config` object.
+
+A project profile is code and is fail-closed until trusted. Inspect it, then pin the exact current bytes:
+
+```sh
+threads3 trust --workdir /path/to/project
+```
+
+The digest is stored in `<configdir>/trusted-code-profile.json`. Editing `.threads3/profile.yaml` invalidates the pin and the next `threads3 code` invocation fails with instructions to review and trust the new contents. User profiles live in user-owned configuration and do not need a pin.
+
+The CLI ships two declarative factories:
+
+```yaml
+extensions:
+  - id: project-rules
+    use: code/prompt
+    config: {text: "Always run go test before committing."}
+  - id: tests
+    use: code/command
+    config: {name: test-reminder, text: "Run go test ./... before handoff."}
+```
+
+`code/prompt` contributes a prompt section; `code/command` contributes a TUI slash command (`/test-reminder` in this example). Applications embedding `x/code` can register richer factories with `ext.Define` and pass a booted host through `code.Config.Extensions`. Exec-class extension tools are wrapped in the same workspace sandbox injection as built-in exec tools and remain governed by the outer approval policy.
+
+For CI and other non-interactive hosts, run one durable input without the TUI:
+
+```sh
+threads3 code --workdir /path/to/project --model openai:gpt-5 -p "fix the failing test" --output json
+```
+
+The JSON result is a single line with `thread`, `status`, `text` and optional `usage`, `pending` and structured `output`. Text file and image references such as `@note.txt` are expanded before input is committed. With the default `ask` approval mode, writes can finish in `paused` status with pending approval details; CI jobs that intend to execute writes should explicitly choose `--approve-mode auto` (or `yolo` only in disposable workspaces). `--continue` continues the project's latest session; `--resume` is interactive and cannot be combined with `-p`.
+

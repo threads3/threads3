@@ -18,6 +18,7 @@ import (
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/configdir"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
@@ -96,6 +97,10 @@ type Config struct {
 	// main-agent middleware; the policy is always also installed on sub-agents.
 	ExtraTools []tool.Tool
 	Middleware []agent.Middleware
+	// Extensions is an already trusted and booted extension host. Its tools
+	// receive the same workspace-sandbox injection as built-in exec tools.
+	// The caller keeps ownership of the host and may share it across agents.
+	Extensions *ext.Host
 	// DeepOptions are advanced escape hatches applied after the package's
 	// own options.
 	DeepOptions  []deep.Option
@@ -464,6 +469,12 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		deep.WithMiddleware(mws...),
 		deep.WithSubAgentMiddleware(pmw),
 		deep.WithMemory(env.ContextFiles...),
+	}
+	if cfg.Extensions != nil {
+		transform := func(t tool.Tool) tool.Tool {
+			return sandboxedTools(env.Sandbox, t)[0]
+		}
+		opts = append(opts, deep.WithExtensions(cfg.Extensions, transform))
 	}
 	if len(skillCats) > 0 {
 		cat := skills.Merge(skillCats...)

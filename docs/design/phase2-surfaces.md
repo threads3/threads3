@@ -156,9 +156,9 @@ extensions:
 | 上下文 | 自动发现 `AGENTS.md`/`CLAUDE.md`、skills、项目 profile；`@file` 引用；粘贴图片 |
 | 会话 | JSONL 日志（`~/.threads3/sessions/<project>/`）；`--continue`、`--resume` 选择器、`/tree` 浏览、`/fork` |
 | 队列 | steer（当前步骤后插入）和 follow-up（本轮结束后执行）两种排队消息，中止时退回编辑器 |
-| 斜杠命令 | `/model`、`/compact`、`/cost`、`/approve-mode`、`/undo`（基于 git stash 的检查点）、扩展注册的命令 |
+| 斜杠命令 | `/model`、`/compact`、`/cost`、`/approve-mode`、`/undo`（git worktree checkpoint）、扩展注册的命令 |
 | 审批模式 | plan（只读）、ask（写操作逐个确认）、auto（只对危险命令确认）、yolo |
-| 扩展 | 项目 `.threads3/profile.yaml` + 用户 `~/.threads3/profile.yaml` 分层；项目级扩展需要先信任项目（`internal/trustpin`） |
+| 扩展 | 项目 `.threads3/profile.yaml` + 用户 `<configdir>/profile.yaml` 分层；项目级扩展需要先信任项目（`internal/trustpin`） |
 | 无头模式 | `threads3 code -p "..." --output json`，供 CI 使用 |
 
 ### 5.3 组装方式
@@ -306,3 +306,12 @@ P2M5b（TUI、队列、斜杠命令、checkpoint/undo）实施时固定以下边
 - `@image` 引用把工作区内 PNG/JPEG/GIF/WebP 作为图片块发送；终端剪贴板二进制图片协议差异较大，本里程碑先支持粘贴/输入图片文件引用，系统剪贴板图片留给后续平台适配。
 - git checkpoint 不用 `git stash push`：它会真实改写工作区/index，且 untracked 恢复语义不适合自动撤销。实现用临时 index 记录整棵工作树（尊重 ignore）到 per-worktree 的 `refs/worktree/threads3/checkpoints/`；`/undo` 恢复该 tree，并删除 checkpoint 后新增的非 ignored 文件。为避免子目录 workspace 与仓库根路径混淆导致错误恢复，checkpoint 只在 workspace 就是 git worktree 根目录时启用；含 sparse/skip-worktree index 或 submodule 的仓库暂不支持并会明确拒绝，而不是恢复出错误的 index 状态；file↔directory 类型冲突且替换目录非空时也明确拒绝，避免误删 ignored 文件。checkpoint 契约只恢复文件内容、权限位与 index，不保留 inode/硬链接拓扑。
 - `/compact` 先通过 compact_conversation 工具协议触发，而不是绕过模型直接改写投影；`/fork` 先支持当前叶子的整分支 fork，任意 entry fork 仍由 dev UI 的边界检查承担。
+
+P2M6（扩展、信任与无头模式）实施时固定以下边界：
+
+- profile 是启动期静态组合，不做热加载：项目层 `<project>/.threads3/profile.yaml` 先加载，用户层 `<configdir>/profile.yaml` 后加载并可按相同 id 覆盖；这与 `design-ext.md` 的 bundled → project → user 顺序一致，当前 `x/code` 尚无 bundled 层。嵌入 x/code 的应用可以在自己的进程里 `ext.Define` 额外 factory；CLI 内置 `code/prompt` 与 `code/command` 两个安全声明式 factory，不支持执行任意本地插件二进制。
+- 项目 profile 采用 fail-closed 信任：只有当前文件内容的 sha256 已写入 `<configdir>/trusted-code-profile.json` 才加载；文件变化后立即重新拒绝。`threads3 trust [--workdir DIR]` 是显式人工信任操作，会 pin 当前精确内容。与 hooks/MCP 的“跳过并警告”不同，编码 agent 启动直接报错，因为 profile 可注入系统提示、命令和工具，静默降级会造成项目间行为不一致。
+- 扩展工具不绕过编码 agent 的执行边界：`x/code` 在把 host 工具交给 `deep.WithExtensions` 前统一套用与内置 exec 工具相同的 sandbox wrapper；审批策略仍由 x/code 的最外层 policy 控制，扩展不能放宽它。
+- 无头模式复用交互模式同一条 durable input 路径：`@file`/图片展开在提交 input 前完成。`threads3 code -p "..."` 默认输出最终文本；`--output json` 输出一行 JSON（`thread`、`status`、`text`、可选 `usage`、`pending`、`output`）。在 `ask` 模式下写操作会按设计暂停，JSON 的 `pending` 供 CI/宿主检查；需要自动执行时调用方显式选择 `--approve-mode auto` 或 `yolo`。`--continue` 可继续项目最近会话，`--resume` 是交互选择器，因此禁止与 `-p` 组合。
+- 三者联调范围：TUI 的扩展 slash command 来自同一 profile host；headless 与 TUI 使用同一 agent 配置、会话存储、审批模式和 profile。扩展声明的 model/provider 不在本里程碑接入 CLI `--model`，因为 x/code 当前由调用方显式构造模型；该集成留到 phase 3 的模型配置统一设计。
+
