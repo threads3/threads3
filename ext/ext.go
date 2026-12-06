@@ -88,6 +88,7 @@ type Host struct {
 	commands map[string]owned[Command]
 	events   map[string]EventSpec
 	handlers map[string][]handlerEntry
+	profile  []Row
 	nextID   uint64
 }
 

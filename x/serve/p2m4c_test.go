@@ -11,6 +11,14 @@ import (
 	"github.com/threads3/threads3/log"
 )
 
+type testDevInspector struct {
+	Agent
+}
+
+func (testDevInspector) DevExtensions() any {
+	return map[string]any{"loaded": []string{"kit"}, "events": []string{"kit/ping"}}
+}
+
 func devServerWithThread(t *testing.T) (*httptest.Server, string, []log.Entry) {
 	t.Helper()
 	store := log.NewMemory()
@@ -22,7 +30,7 @@ func devServerWithThread(t *testing.T) (*httptest.Server, string, []log.Entry) {
 		t.Fatal(err)
 	}
 	reg := NewRegistry()
-	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	reg.Register("tester", func(context.Context) (Agent, error) { return testDevInspector{a}, nil })
 	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Surfaces: []Surface{SurfaceDev}, DevWrite: true})
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +60,21 @@ func TestDevAdvancedReadEndpoints(t *testing.T) {
 		}
 		_ = resp.Body.Close()
 	}
-	resp, err := ts.Client().Get(ts.URL + "/v1/dev/threads/" + thread + "/compare?a=" + entries[0].ID + "&b=" + entries[len(entries)-1].ID)
+	resp, err := ts.Client().Get(ts.URL + "/v1/dev/threads/" + thread + "/extensions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var extOut struct {
+		Registry bool `json:"registry_available"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&extOut); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if !extOut.Registry {
+		t.Fatal("extension inspector snapshot not used")
+	}
+	resp, err = ts.Client().Get(ts.URL + "/v1/dev/threads/" + thread + "/compare?a=" + entries[0].ID + "&b=" + entries[len(entries)-1].ID)
 	if err != nil {
 		t.Fatal(err)
 	}

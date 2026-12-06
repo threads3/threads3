@@ -203,6 +203,46 @@ func (h *Host) hasHandlers(name string) bool {
 	return len(h.handlers[name]) > 0
 }
 
+// Subscription is one live event handler registration in a Snapshot.
+type Subscription struct {
+	Event string `json:"event"`
+	Owner string `json:"owner"`
+	Order uint64 `json:"order"`
+}
+
+// Snapshot describes the Host's loaded extensions, event catalog and live
+// subscriptions for diagnostics. Handler functions are intentionally not
+// exposed.
+type Snapshot struct {
+	Loaded        []string       `json:"loaded"`
+	Events        []EventSpec    `json:"events"`
+	Subscriptions []Subscription `json:"subscriptions"`
+	Profile       []Row          `json:"profile,omitempty"`
+}
+
+// Snapshot returns a consistent point-in-time diagnostic view of the Host.
+func (h *Host) Snapshot() Snapshot {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := Snapshot{Loaded: slices.Clone(h.order), Events: make([]EventSpec, 0, len(h.events)), Profile: slices.Clone(h.profile)}
+	for _, s := range h.events {
+		out.Events = append(out.Events, s)
+	}
+	sort.Slice(out.Events, func(i, j int) bool { return out.Events[i].Name < out.Events[j].Name })
+	for name, hs := range h.handlers {
+		for _, e := range hs {
+			out.Subscriptions = append(out.Subscriptions, Subscription{Event: name, Owner: e.owner, Order: e.id})
+		}
+	}
+	sort.Slice(out.Subscriptions, func(i, j int) bool {
+		if out.Subscriptions[i].Event != out.Subscriptions[j].Event {
+			return out.Subscriptions[i].Event < out.Subscriptions[j].Event
+		}
+		return out.Subscriptions[i].Order < out.Subscriptions[j].Order
+	})
+	return out
+}
+
 // Events returns the Host's event catalog sorted by name.
 func (h *Host) Events() []EventSpec {
 	h.mu.RLock()

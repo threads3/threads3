@@ -604,6 +604,17 @@ func (s *Server) handleDevExtensions(w http.ResponseWriter, r *http.Request) {
 		out = append(out, *o)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Type < out[j].Type })
+	agentName, agentErr := s.threadAgent(r.Context(), r.PathValue("id"), "")
+	if agentErr == nil {
+		if a, err := s.agent(r.Context(), agentName); err == nil {
+			if inspector, ok := a.(interface{ DevExtensions() any }); ok {
+				if snapshot := inspector.DevExtensions(); snapshot != nil {
+					writeJSON(w, 200, redacted(map[string]any{"observed_types": out, "registry_available": true, "snapshot": snapshot}))
+					return
+				}
+			}
+		}
+	}
 	writeJSON(w, 200, map[string]any{"observed_types": out, "registry_available": false})
 }
 

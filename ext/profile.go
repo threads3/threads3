@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 
@@ -189,6 +190,9 @@ func Boot(layers ...Layer) (*Host, error) {
 	if err := h.Load(exts...); err != nil {
 		return nil, err
 	}
+	h.mu.Lock()
+	h.profile = slices.Clone(rows)
+	h.mu.Unlock()
 	return h, nil
 }
 

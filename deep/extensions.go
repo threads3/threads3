@@ -40,6 +40,7 @@ func WithExtensions(h *ext.Host) Option {
 				return fmt.Errorf("deep: WithExtensions: middleware %q is a deep built-in that extensions cannot replace", mw.Name())
 			}
 		}
+		c.extensions = h
 		c.tools = append(c.tools, h.Tools()...)
 		amws := make([]agent.Middleware, 0, len(mws))
 		amws = append(amws, mws...)

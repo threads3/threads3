@@ -96,6 +96,10 @@ func TestLoadUnloadUndoesEveryRegistration(t *testing.T) {
 	if !slices.ContainsFunc(h.Events(), func(s ext.EventSpec) bool { return s.Name == "kit/ping" && s.Owner == "kit" }) {
 		t.Fatal("event not in catalog")
 	}
+	snap := h.Snapshot()
+	if !slices.Contains(snap.Loaded, "kit") || !slices.ContainsFunc(snap.Events, func(s ext.EventSpec) bool { return s.Name == "kit/ping" }) {
+		t.Fatalf("snapshot %#v", snap)
+	}
 
 	if err := h.Unload("kit"); err != nil {
 		t.Fatal(err)

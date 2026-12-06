@@ -55,6 +55,11 @@ func TestWithExtensions(t *testing.T) {
 	if got := toolText(res, "w"); !strings.Contains(got, "denied") || len(denied) != 1 {
 		t.Fatalf("write_file = %q denied %v", got, denied)
 	}
+	snapAny := a.DevExtensions()
+	snap, ok := snapAny.(ext.Snapshot)
+	if !ok || !slices.Contains(snap.Loaded, "kb") || len(snap.Subscriptions) == 0 {
+		t.Fatalf("extension snapshot %#v", snapAny)
+	}
 	entries, err := a.Entries(ctx, "t1")
 	if err != nil {
 		t.Fatal(err)
