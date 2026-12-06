@@ -117,6 +117,7 @@ type Plan struct {
 	Request model.Request `json:"-"`
 	Entries []log.Entry   `json:"-"`
 
+	original  []schema.Message
 	estimator model.TokenEstimator
 }
 
@@ -260,7 +261,8 @@ func measureSections(req *model.Request) []Section {
 // NewPlan copies req and derives its initial measured sections.
 func NewPlan(req *model.Request, m catalog.Model, budget Budget, estimator ...model.TokenEstimator) *Plan {
 	cp := CloneRequest(req)
-	p := &Plan{Model: m, Budget: budget.normalized(), Request: cp}
+	original := CloneRequest(req).Messages
+	p := &Plan{Model: m, Budget: budget.normalized(), Request: cp, original: original}
 	if len(estimator) > 0 {
 		p.estimator = estimator[0]
 	}
