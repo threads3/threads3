@@ -196,8 +196,10 @@ extensions:
 | 4a（P2M4a） | `dev` 调试端点 + CLI（线程、会话树、时间线、上下文、Model I/O、用量） |
 | 4b（P2M4b） | `dev` 嵌入式前端（线程、会话树、时间线、上下文检视器） |
 | 4c（P2M4c） | `dev --watch` 热重启、高级视图（审批、扩展、工作流图、分支对比） |
-| 5 | `code` TUI、工具、会话、审批模式 |
+| 5a（P2M5a） | `code` 编码基础：文件/Shell/Git/Web/Todo 工具、上下文发现、会话、审批模式 |
+| 5b（P2M5b） | `code` TUI、steer/follow-up 队列、斜杠命令、git checkpoint/undo |
 | 6 | `code` 扩展与信任、无头模式；三者联调与文档 |
+
 
 
 P2M1（第 1 周，REST/SSE 原型）实施时固定以下边界：
@@ -278,6 +280,14 @@ P2M4c（watch 与高级视图）实施时固定以下边界：
 - 扩展端点读取注册时显式提供的 `serve.AgentDiagnostics.Extensions` 快照：已加载扩展、事件目录、订阅关系，以及 `ext.Boot` 记录的 profile rows；`serve.DiagnosticsFor` 可从已经构建好的 deep agent 提取 `deep.Agent.DevExtensions()`，但 dev endpoint 不会为了调试而调用 factory 构建 agent（构建可能打开外部资源）。没有注册诊断的 agent 明确返回 `registry_available:false`，只显示线程中观察到的条目类型统计。快照内容仍走与 Model I/O 相同的递归 key-based 脱敏，不能证明任意字符串无密钥。
 - 工作流图是从 `Step`/`Effect`/`Await`/`Child` 执行事实推导的操作链并标为 `inferred:true`；`x/serve.Agent` 会话接口本身不携带 `flow.StateGraph` 拓扑，因此本里程碑不伪造精确 flow 图。宿主未来可通过调试 metadata provider 暴露真实拓扑。
 - UI 的高级视图仍是同源静态调试工具；自动刷新默认关闭，开启后每 3 秒重拉线程列表和当前 projection。
+
+P2M5a（第 5a 周，编码基础）实施时固定以下边界：
+
+- 本里程碑交付的是可嵌入的 `x/code` 组装层，不包含 Bubble Tea TUI；因 TUI 依赖尚未引入，主模块中的 `x/code` 暂不拆独立 Go module。P2M5b 引入 TUI 时再按“重型依赖独立 module”的原则重评。
+- 会话目录遵循仓库统一的 configdir 约定（`THREADS3_CONFIG_DIR` → XDG → `~/.config/threads3`）下的 `sessions/<project-key>/`，不是字面 `~/.threads3/sessions/`；这样与 web allowlist、测试隔离和 XDG 一致。
+- 上下文发现覆盖用户/项目 `AGENTS.md`、`CLAUDE.md` 与 skills；文本 `@file` 已展开为显式不可信内容块。粘贴图片依赖 TUI 输入层，归 P2M5b；项目 profile 与信任机制仍归第 6 周。
+- Git 支持先提供固定 argv 的沙箱化 `git_status`/`git_diff`/`git_log`；因为仓库配置可能触发辅助进程，这些只读语义的操作仍按 `exec` 参与审批。提交、stash checkpoint 和 `/undo` 由 P2M5b 的交互层实现。
+- 主 agent 与 sub-agent 共享同一 workdir 和审批策略，避免委派任务绕过工作区或审批边界。
 
 ## 8. 风险与待决问题
 
