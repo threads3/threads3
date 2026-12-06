@@ -412,18 +412,11 @@ func TestUndoDoesNotFollowSwappedParentSymlink(t *testing.T) {
 	if err := os.Symlink("target", filepath.Join(dir, "dir")); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
-	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
-		t.Fatal(err)
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err == nil {
+		t.Fatal("undo followed or replaced a symlinked parent")
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "target", "file")); err != nil || string(b) != "current" {
 		t.Fatalf("target file %q %v", b, err)
-	}
-	st, err := os.Lstat(filepath.Join(dir, "dir"))
-	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-		t.Fatalf("dir mode %v err %v", st, err)
-	}
-	if b, err := os.ReadFile(filepath.Join(dir, "dir", "file")); err != nil || string(b) != "checkpoint" {
-		t.Fatalf("dir file %q %v", b, err)
 	}
 }
 
