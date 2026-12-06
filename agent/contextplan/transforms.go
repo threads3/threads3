@@ -91,11 +91,11 @@ func (o offloadResults) Apply(ctx context.Context, p *Plan) error {
 			sum := sha256.Sum256([]byte(block.ToolCallID + "\x00" + text))
 			key := hex.EncodeToString(sum[:8])
 			ref, entries, err := o.cfg.Store.Put(ctx, key, []byte(text))
-			if err != nil {
-				return fmt.Errorf("offload tool result %s: %w", block.ToolCallID, err)
-			}
-			if ref == "" {
-				return fmt.Errorf("offload tool result %s: empty reference", block.ToolCallID)
+			if err != nil || ref == "" {
+				// Offloading is an optimization. Some backends (notably a
+				// workspace scoped to a tool call) cannot write outside tool
+				// execution; keep the original result rather than blocking the turn.
+				continue
 			}
 			p.Entries = append(p.Entries, entries...)
 			block.Content = []schema.Block{{Type: schema.BlockText, Text: fmt.Sprintf(
@@ -548,13 +548,24 @@ func Fit() Transform { return fit{} }
 func (fit) Name() string { return "fit" }
 
 func leadingTurnCut(msgs []schema.Message) int {
+	// Drop only a whole user-initiated turn. Cutting at an assistant message
+	// can separate that assistant's tool_use blocks from their tool_result
+	// messages in the active turn, which providers reject as orphaned results.
 	for i := 1; i < len(msgs); i++ {
-		if turnBoundary(msgs[i]) {
+		m := msgs[i]
+		if m.Role != schema.RoleUser {
+			continue
+		}
+		toolOnly := len(m.Content) > 0
+		for _, b := range m.Content {
+			if b.Type != schema.BlockToolResult {
+				toolOnly = false
+				break
+			}
+		}
+		if !toolOnly {
 			return i
 		}
-	}
-	if len(msgs) > 1 {
-		return 1
 	}
 	return 0
 }
