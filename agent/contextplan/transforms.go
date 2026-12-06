@@ -261,6 +261,18 @@ func compactionCut(msgs []schema.Message, keepTokens int64, keepMessages int) in
 	return i
 }
 
+func transcriptResultText(bs []schema.Block) string {
+	var b strings.Builder
+	for _, block := range bs {
+		if block.Type == schema.BlockText {
+			b.WriteString(block.Text)
+		} else {
+			b.WriteString("[" + string(block.Type) + " content omitted]")
+		}
+	}
+	return b.String()
+}
+
 func transcript(msgs []schema.Message) string {
 	var b strings.Builder
 	for _, m := range msgs {
@@ -275,8 +287,7 @@ func transcript(msgs []schema.Message) string {
 			case schema.BlockToolUse:
 				b.WriteString("[tool use] " + block.ToolName + " " + string(block.Input))
 			case schema.BlockToolResult:
-				text, _ := resultText(block.Content)
-				b.WriteString("[tool result] " + text)
+				b.WriteString("[tool result] " + transcriptResultText(block.Content))
 			default:
 				b.WriteString("[" + string(block.Type) + "]")
 			}
