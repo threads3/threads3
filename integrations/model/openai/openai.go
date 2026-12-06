@@ -144,6 +144,7 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 		return nil, schema.Errorf(schema.CodeInvalidInput,
 			"unknown API %q (want chat|responses)", c.cfg.API)
 	}
+	req = model.ConvertRequest(req, model.WireOpenAIChat)
 	body, err := c.buildRequest(req)
 	if err != nil {
 		return nil, err
@@ -662,6 +663,7 @@ func (s *stream) finalize() bool {
 		})
 	}
 	s.msg.Content = blocks
+	model.TagMessageThinking(s.msg, model.WireOpenAIChat)
 	s.msg.StopReason = s.finish
 	if s.usage != nil {
 		s.msg.Usage = s.usage

@@ -116,6 +116,7 @@ field Message.Content []Block
 field Message.CreatedAt time.Time
 field Message.ID string
 field Message.Model string
+field Message.Provider string
 field Message.Role Role
 field Message.StopReason string
 field Message.Usage *Usage

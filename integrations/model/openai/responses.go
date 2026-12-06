@@ -27,6 +27,7 @@ const metaReasoning = "openai.reasoning"
 
 // streamResponses issues a streaming POST /responses call.
 func (c *Client) streamResponses(ctx context.Context, req *model.Request) (model.Stream, error) {
+	req = model.ConvertRequest(req, model.WireOpenAIResponse)
 	body, err := c.buildResponsesRequest(req)
 	if err != nil {
 		return nil, err
@@ -573,6 +574,7 @@ func (s *responsesStream) finalize() bool {
 		s.finish = schema.StopToolUse
 	}
 	s.msg.Content = blocks
+	model.TagMessageThinking(s.msg, model.WireOpenAIResponse)
 	s.msg.StopReason = s.finish
 	if s.usage != nil {
 		s.msg.Usage = s.usage

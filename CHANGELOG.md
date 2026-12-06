@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Model catalog, routing and cross-vendor conversion:** `model/catalog` embeds generated model capability/context/price data (including input-size price tiers) with lookup, filtering, merge and extension-registered entries; `model/router` adds capability/context/cost candidate routing, pre-output failure fallback and virtual models, with provider built-ins `auto:cheap` and `auto:capable`. Model adapters now use protocol-aware `model.ConvertRequest` so signed/encrypted reasoning does not leak across Anthropic, OpenAI Responses, OpenAI-compatible chat and Gemini; assistant messages record their provider. Dev usage and `x/code` `/cost` now report catalog-priced partial/complete USD totals.
+
 - **Coding-agent profiles and headless mode:** `x/code` composes trusted project and user extension profiles (`code/prompt`, `code/command`; sandboxed extension exec tools), adds `threads3 trust`, and supports non-interactive `threads3 code -p ... --output json` runs.
 - **ACP adapter and service profiles:** `x/serve` adds `ServeACP` for ACP v1 over stdio JSON-RPC (sessions, replayed history, streaming chunks/tool updates, cancellation and approval permission requests) plus composable preset service profiles (`server`, `headless`, `sdk`, `acp`, `minimal`) through `PresetProfile`/`ApplyProfile`.
 

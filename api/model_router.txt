@@ -1,0 +1,21 @@
+const PreferCost Preference
+const PreferFirst
+field Pool.Candidates []string
+field Pool.Catalog catalog.Catalog
+field Pool.Preference Preference
+field Pool.Resolve Resolver
+field Pool.SkipResolutionErrors bool
+func Failover(...model.Model) model.Model
+func NewVirtual(model.Info, model.Capabilities, Router) *Virtual
+method (*Virtual) Capabilities() model.Capabilities
+method (*Virtual) Info() model.Info
+method (*Virtual) Stream(context.Context, *model.Request) (model.Stream, error)
+method (Func) Pick(context.Context, *model.Request) (model.Model, error)
+method (Pool) Pick(context.Context, *model.Request) (model.Model, error)
+method Router.Pick(context.Context, *model.Request) (model.Model, error)
+type Func func(context.Context, *model.Request) (model.Model, error)
+type Pool struct
+type Preference int
+type Resolver func(context.Context, string) (model.Model, error)
+type Router interface
+type Virtual struct

@@ -86,6 +86,7 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 	if c.cfg.Model == "" || c.cfg.Region == "" && c.cfg.Endpoint == "" {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "bedrock: model and region are required")
 	}
+	req = model.ConvertRequest(req, model.WireAnthropic)
 	body, err := json.Marshal(c.buildRequest(req))
 	if err != nil {
 		return nil, schema.Wrap(err, schema.CodeInvalidInput, "encode request")
@@ -583,5 +584,6 @@ func (s *stream) complete() {
 			m.StopReason = schema.StopToolUse
 		}
 	}
+	model.TagMessageThinking(&m, model.WireAnthropic)
 	s.queue = append(s.queue, model.StreamEvent{Type: model.EventMessageDone, Message: &m})
 }

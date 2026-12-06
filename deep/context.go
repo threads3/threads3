@@ -270,7 +270,7 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 			if outcome.Usage != nil {
 				usage = *outcome.Usage
 			}
-			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Model: modelName, Usage: usage})
+			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Provider: s.model.Info().Provider, Model: modelName, Usage: usage})
 			if err != nil {
 				return summaryOutcome{}, nil, err
 			}

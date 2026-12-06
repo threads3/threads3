@@ -7,6 +7,7 @@ Practical guidance for the post-0.5 core:
 3. [Debugging Prompts, Middleware Order & Tool Calls](#3-debugging-prompts-middleware-order--tool-calls)
 4. [Writing Durable Middleware](#4-writing-durable-middleware)
 5. [Serving Agents over REST and SSE](#5-serving-agents-over-rest-and-sse)
+6. [Model Catalog, Routing and Cross-Provider Threads](#6-model-catalog-routing-and-cross-provider-threads)
 
 ---
 
@@ -267,3 +268,19 @@ threads3 code --workdir /path/to/project --model openai:gpt-5 -p "fix the failin
 
 The JSON result is a single line with `thread`, `status`, `text` and optional `usage`, `pending` and structured `output`. Text file and image references such as `@note.txt` are expanded before input is committed. With the default `ask` approval mode, writes can finish in `paused` status with pending approval details; CI jobs that intend to execute writes should explicitly choose `--approve-mode auto` (or `yolo` only in disposable workspaces). `--continue` continues the project's latest session; `--resume` is interactive and cannot be combined with `-p`.
 
+
+---
+
+## 6. Model Catalog, Routing and Cross-Provider Threads
+
+`model/catalog.DefaultCatalog()` is the embedded offline catalog generated from public model metadata. Use `Lookup` for one `provider:model`, `List` with `catalog.Filter` for capability search, and `catalog.Merge` to overlay private or corrected entries. Prices are per million tokens; `Pricing.Tiers` models long-context rate changes. The data is a snapshot, so cost output is an estimate and is marked partial when usage or a price card is missing.
+
+Provider strings support the virtual models `auto:cheap` and `auto:capable`:
+
+```go
+m, err := provider.Open("auto:cheap")
+```
+
+`auto:cheap` filters configured candidates by the request's media, tools, structured-output/thinking needs and estimated context size, then picks the cheapest suitable candidate. It falls back only when a candidate fails before producing any stream event. Applications that need their own policy construct `router.Pool` and wrap it with `router.NewVirtual`.
+
+When a thread continues on a different vendor, adapters call `model.ConvertRequest` on a copy of the request. Native signed or encrypted reasoning round-trips only within the same wire protocol. Foreign reasoning is dropped by default; set `req.Options[model.ForeignThinkingOption]` to `"text"` to retain it as clearly marked unsigned text. OpenAI-compatible chat targets receive textual references for tool-result media they cannot consume. Do not treat converted foreign reasoning as a cryptographically resumable provider state.

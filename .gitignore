@@ -5,3 +5,6 @@
 *.out
 /go.work
 /go.work.sum
+
+# Frontend build dependencies
+node_modules/

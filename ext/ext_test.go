@@ -13,6 +13,7 @@ import (
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/model/catalog"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -450,5 +451,38 @@ func TestObserversGetCopies(t *testing.T) {
 	}
 	if res.Text() != "final" {
 		t.Fatalf("reply edited by an observer: %q", res.Text())
+	}
+}
+
+func TestModelCatalogConstrainsAndUnloads(t *testing.T) {
+	h := ext.NewHost()
+	defer h.Close()
+	e := ext.Func("cat", func(r *ext.Registry) error {
+		if err := r.Model("acme", func(name string) (model.Model, error) {
+			return fake.New(fake.Config{Info: model.Info{Provider: "acme", Model: name}, Capabilities: model.Capabilities{Tools: true, Images: true, MaxContext: 9999}}), nil
+		}); err != nil {
+			return err
+		}
+		return r.ModelCatalog(catalog.Model{Provider: "acme", ID: "small", Display: "Small", Context: 100, Inputs: []catalog.Modality{catalog.ModalityText}, Features: catalog.Features{Tools: true}})
+	})
+	if err := h.Load(e); err != nil {
+		t.Fatal(err)
+	}
+	m, err := h.Model("acme:small")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := m.Capabilities()
+	if caps.MaxContext != 100 || caps.Images {
+		t.Fatalf("catalog constraints not applied: %#v", caps)
+	}
+	if _, ok := h.Catalog().Lookup("acme:small"); !ok {
+		t.Fatal("host catalog missing entry")
+	}
+	if err := h.Unload("cat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.Catalog().Lookup("acme:small"); ok {
+		t.Fatal("catalog entry survived unload")
 	}
 }

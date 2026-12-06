@@ -13,6 +13,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/internal/tokens"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model/catalog"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -644,10 +645,18 @@ func (s *Server) handleDevUsage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byModel := map[string]*schema.Usage{}
+	providers := map[string]string{}
+	providerConflict := map[string]bool{}
 	unknown := 0
-	add := func(model string, u *schema.Usage) {
+	add := func(provider, model string, u *schema.Usage) {
 		if model == "" {
 			model = "unknown"
+		}
+		if provider != "" {
+			if prev := providers[model]; prev != "" && prev != provider {
+				providerConflict[model] = true
+			}
+			providers[model] = provider
 		}
 		cur := byModel[model]
 		if cur == nil {
@@ -671,21 +680,57 @@ func (s *Server) handleDevUsage(w http.ResponseWriter, r *http.Request) {
 			if err != nil || m.Role != schema.RoleAssistant || !generatedAssistantMessage(path, i) {
 				continue
 			}
-			add(m.Model, m.Usage)
+			add(m.Provider, m.Model, m.Usage)
 		case log.Usage.Name():
 			d, err := log.Usage.Decode(e)
 			if err != nil {
 				continue
 			}
 			u := d.Usage
-			add(d.Model, &u)
+			add(d.Provider, d.Model, &u)
 		}
 	}
 	total := schema.Usage{Known: true}
 	models := map[string]schema.Usage{}
+	cat := catalog.DefaultCatalog()
+	var usd float64
+	priced := false
+	complete := true
+	var unpriced []string
 	for name, u := range byModel {
 		models[name] = *u
 		total.Add(u)
+		if !u.Known {
+			complete = false
+		}
+		spec := name
+		if p := providers[name]; p != "" {
+			spec = p + ":" + name
+		}
+		if providerConflict[name] {
+			unpriced = append(unpriced, name)
+			complete = false
+			continue
+		}
+		entry, ok := cat.Lookup(spec)
+		if !ok {
+			if name != "unknown" {
+				unpriced = append(unpriced, name)
+			}
+			complete = false
+			continue
+		}
+		if c, ok := entry.Cost(*u); ok {
+			usd += c
+			priced = true
+		} else {
+			complete = false
+		}
 	}
-	writeJSON(w, 200, map[string]any{"total": total, "models": models, "unknown_calls": unknown, "cost": nil})
+	sort.Strings(unpriced)
+	var cost any
+	if priced || len(byModel) > 0 {
+		cost = map[string]any{"usd": usd, "complete": complete, "unpriced_models": unpriced}
+	}
+	writeJSON(w, 200, map[string]any{"total": total, "models": models, "unknown_calls": unknown, "cost": cost})
 }

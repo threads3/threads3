@@ -377,7 +377,7 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.line(errStyle.Render(err.Error()))
 		} else {
-			m.line(fmt.Sprintf("usage: %d input, %d output tokens (%d unknown calls)", u.Total.InputTokens, u.Total.OutputTokens, u.UnknownCall))
+			m.line(fmt.Sprintf("usage: %d input, %d output tokens, $%.6f (%d unknown calls)", u.Total.InputTokens, u.Total.OutputTokens, u.CostUSD, u.UnknownCall))
 		}
 	case "approve-mode":
 		if cmd.Args == "" {

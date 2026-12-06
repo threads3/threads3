@@ -452,9 +452,10 @@ type ToolDispatchData struct {
 
 // UsageData is the data of a Usage entry.
 type UsageData struct {
-	Kind  string       `json:"kind"`
-	Model string       `json:"model,omitempty"`
-	Usage schema.Usage `json:"usage"`
+	Kind     string       `json:"kind"`
+	Provider string       `json:"provider,omitempty"`
+	Model    string       `json:"model,omitempty"`
+	Usage    schema.Usage `json:"usage"`
 }
 
 // ErrorData is the serializable form of a durable step or effect error.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/model/catalog"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -85,6 +86,7 @@ type Host struct {
 	mws      []owned[agent.Middleware]
 	prompts  []promptSection
 	models   map[string]owned[ModelFactory]
+	mcatalog map[string]owned[catalog.Model]
 	commands map[string]owned[Command]
 	events   map[string]EventSpec
 	handlers map[string][]handlerEntry
@@ -102,6 +104,7 @@ func NewHost() *Host {
 	h := &Host{
 		exts:     map[string]*loaded{},
 		models:   map[string]owned[ModelFactory]{},
+		mcatalog: map[string]owned[catalog.Model]{},
 		commands: map[string]owned[Command]{},
 		events:   map[string]EventSpec{},
 		handlers: map[string][]handlerEntry{},
@@ -300,7 +303,14 @@ func (h *Host) Model(spec string) (model.Model, error) {
 	if !found {
 		return nil, fmt.Errorf("%w provider %q", ErrUnknown, prov)
 	}
-	return f.v(name)
+	m, err := f.v(name)
+	if err != nil {
+		return nil, err
+	}
+	if entry, ok := h.Catalog().Lookup(prov + ":" + name); ok {
+		return catalog.Constrain(m, entry), nil
+	}
+	return m, nil
 }
 
 // Providers lists the registered model providers, sorted.
@@ -308,6 +318,22 @@ func (h *Host) Providers() []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return sortedKeys(h.models)
+}
+
+// Catalog returns the default model catalog overlaid with entries
+// registered by loaded extensions.
+func (h *Host) Catalog() catalog.Catalog {
+	h.mu.RLock()
+	entries := make([]catalog.Model, 0, len(h.mcatalog))
+	for _, owned := range h.mcatalog {
+		entries = append(entries, owned.v)
+	}
+	h.mu.RUnlock()
+	custom, err := catalog.New(entries)
+	if err != nil {
+		return catalog.DefaultCatalog()
+	}
+	return catalog.Merge(catalog.DefaultCatalog(), custom)
 }
 
 // Commands lists the registered commands sorted by name.
@@ -420,6 +446,36 @@ func (r *Registry) Model(provider string, f ModelFactory) error {
 		return fmt.Errorf("%w: model provider %q", errBadExtension, provider)
 	}
 	return register(r, r.h.models, "model provider", provider, f)
+}
+
+// ModelCatalog registers catalog metadata for private or overridden models.
+// Entries are removed when the extension unloads and constrain models opened
+// through Host.Model.
+func (r *Registry) ModelCatalog(entries ...catalog.Model) error {
+	if len(entries) == 0 {
+		return fmt.Errorf("%w: empty model catalog registration", errBadExtension)
+	}
+	if _, err := catalog.New(entries); err != nil {
+		return err
+	}
+	registered := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Provider == "" || entry.ID == "" {
+			return fmt.Errorf("%w: catalog entry requires provider and id", errBadExtension)
+		}
+		key := strings.ToLower(entry.Provider + ":" + entry.ID)
+		if have, ok := r.h.mcatalog[key]; ok {
+			return fmt.Errorf("%w: model catalog entry %q (by %q)", ErrDuplicate, key, have.owner)
+		}
+		r.h.mcatalog[key] = owned[catalog.Model]{owner: r.Name(), v: entry}
+		registered = append(registered, key)
+	}
+	r.OnDispose(func() {
+		for _, key := range registered {
+			delete(r.h.mcatalog, key)
+		}
+	})
+	return nil
 }
 
 // Command registers a host command.

@@ -120,6 +120,7 @@ type Message struct {
 	ID         string    `json:"id"`
 	Role       Role      `json:"role"`
 	Content    []Block   `json:"content"`
+	Provider   string    `json:"provider,omitempty"`
 	Model      string    `json:"model,omitempty"`
 	StopReason string    `json:"stop_reason,omitempty"` // end_turn | tool_use | max_tokens | stop_sequence | refusal
 	Usage      *Usage    `json:"usage,omitempty"`

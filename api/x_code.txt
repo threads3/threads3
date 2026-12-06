@@ -45,6 +45,8 @@ field QueuedMessage.Mode QueueMode
 field QueuedMessage.Text string
 field UntrustedProfileError.Path string
 field UntrustedProfileError.ProjectRoot string
+field UsageSummary.CostComplete bool
+field UsageSummary.CostUSD float64
 field UsageSummary.Models map[string]schema.Usage
 field UsageSummary.Total schema.Usage
 field UsageSummary.UnknownCall int
