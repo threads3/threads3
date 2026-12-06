@@ -44,7 +44,6 @@ func CreateCheckpoint(context.Context, string, string) (*Checkpoint, error)
 func DiscoverContext(string, string, string) []string
 func ExpandFileRefs(string, string) (string, error)
 func ExpandMediaRefs(string, string) (string, []schema.Block, error)
-func FormatCheckpoint(*Checkpoint) string
 func GitTools() []tool.Tool
 func LatestCheckpoint(context.Context, string) (*Checkpoint, error)
 func New(model.Model, Config) (*Agent, error)
