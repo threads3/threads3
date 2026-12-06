@@ -217,7 +217,8 @@ func Prepare(cfg Config) (*Environment, error) {
 	}
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
-	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork, WritableRoots: append([]string(nil), cfg.WritableRoots...)}
+	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork, WritableRoots: append([]string(nil), cfg.WritableRoots...),
+		DenyRead: []string{filepath.Join(conf, "sessions")}}
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
 	}

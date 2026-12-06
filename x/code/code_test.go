@@ -142,7 +142,7 @@ func TestApprovalModeParsingIsNormalized(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if env.Policy.Mode != "plan" || env.Sandbox.Mode != "read-only" {
+	if env.Policy.Mode != "plan" || env.Sandbox.Mode != "read-only" || len(env.Sandbox.DenyRead) != 1 {
 		t.Fatalf("policy %+v sandbox %+v", env.Policy, env.Sandbox)
 	}
 }
