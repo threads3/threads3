@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 // Checkpoint is a whole-worktree recovery commit. Ignored files are not
@@ -54,7 +53,15 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 	}
 	defer os.RemoveAll(tmp)
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
-	if _, err := gitOutput(ctx, workdir, env, "read-tree", "HEAD"); err != nil {
+	head := true
+	if _, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", "HEAD"); err != nil {
+		head = false
+	}
+	if head {
+		if _, err := gitOutput(ctx, workdir, env, "read-tree", "HEAD"); err != nil {
+			return nil, err
+		}
+	} else if _, err := gitOutput(ctx, workdir, env, "read-tree", "--empty"); err != nil {
 		return nil, err
 	}
 	if _, err := gitOutput(ctx, workdir, env, "add", "-A"); err != nil {
@@ -64,7 +71,12 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 	if err != nil {
 		return nil, err
 	}
-	commit, err := gitOutput(ctx, workdir, nil, "commit-tree", tree, "-p", "HEAD", "-m", "threads3 checkpoint: "+message)
+	args := []string{"commit-tree", tree}
+	if head {
+		args = append(args, "-p", "HEAD")
+	}
+	args = append(args, "-m", "threads3 checkpoint: "+message)
+	commit, err := gitOutput(ctx, workdir, nil, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -143,13 +155,4 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		}
 	}
 	return nil
-}
-
-// FormatCheckpoint describes a checkpoint for interactive display.
-func FormatCheckpoint(cp *Checkpoint) string {
-	if cp == nil {
-		return "no checkpoint"
-	}
-	when := time.Now().Format("15:04:05")
-	return fmt.Sprintf("%s %s (%s)", cp.ID, cp.Message, when)
 }

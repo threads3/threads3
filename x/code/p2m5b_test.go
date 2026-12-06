@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/threads3/threads3/deep"
@@ -101,5 +102,71 @@ func TestThreadUsage(t *testing.T) {
 	}
 	if u.Total.InputTokens != 3 || u.Total.OutputTokens != 4 {
 		t.Fatalf("usage %+v", u)
+	}
+}
+
+func TestCheckpointSupportsUnbornHead(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "initial worktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.txt")); string(b) != "one" {
+		t.Fatalf("a.txt %q", b)
+	}
+}
+
+func TestExpandMediaRefs(t *testing.T) {
+	workdir := canonicalPath(t, t.TempDir())
+	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 1, 2, 3}
+	if err := os.WriteFile(filepath.Join(workdir, "image.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	text, blocks, err := code.ExpandMediaRefs(workdir, "look @image.png please")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text != "look please" || len(blocks) != 1 || blocks[0].Type != schema.BlockImage || blocks[0].MediaType != "image/png" {
+		t.Fatalf("text %q blocks %+v", text, blocks)
+	}
+}
+
+func TestForkSessionAndTree(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("done")}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := a.ForkSession(ctx, res.Thread, "forked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fork != "forked" {
+		t.Fatalf("fork %q", fork)
+	}
+	tree, err := a.Env.SessionTree(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(tree, res.Thread) || !strings.Contains(tree, "  forked") {
+		t.Fatalf("tree %q", tree)
 	}
 }
