@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Explicit context pipeline:** `agent/contextplan` adds measured request sections, budgets, ordered transforms (`offload_results`, `truncate_args`, `clear_tool_results`, `summarize`, `fit`, `cache_layout`) and durable `agent.context_plan` entries. `deep` uses the pipeline by default, the dev context view exposes its trace, and the usage view reports prompt-cache hit rate. Extensions can replace compaction through the interceptable `compaction/summarize` event.
 - **Model catalog, routing and cross-vendor conversion:** `model/catalog` embeds generated model capability/context/price data (including input-size price tiers) with lookup, filtering, merge and extension-registered entries; `model/router` adds capability/context/cost candidate routing, pre-output failure fallback and virtual models, with provider built-ins `auto:cheap` and `auto:capable`. Model adapters now use protocol-aware `model.ConvertRequest` so signed/encrypted reasoning does not leak across Anthropic, OpenAI Responses, OpenAI-compatible chat and Gemini; assistant messages record their provider. Dev usage and `x/code` `/cost` now report catalog-priced partial/complete USD totals.
 
 - **Coding-agent profiles and headless mode:** `x/code` composes trusted project and user extension profiles (`code/prompt`, `code/command`; sandboxed extension exec tools), adds `threads3 trust`, and supports non-interactive `threads3 code -p ... --output json` runs.
@@ -26,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Server kernel prototype (`x/serve`):** agent catalog `Registry`, queue-backed Runner with bounded in-memory FIFO queue, cancellation and shutdown tracking, log-projected thread status/pending approvals, and REST/SSE endpoints for agent discovery, threads, runs, resume, reconcile, steering, forks and log entries. `agent.Event.Seq` identifies persistent message events by thread-log sequence so SSE clients can resume with `Last-Event-ID`.
 
 ### Changed
+- **deep context middleware consolidated:** the default `truncate_args` / `summarization` / `prompt_caching` stack is now one inner `context_pipeline` middleware. The standalone constructors remain available, but same-name replacement of those individual default entries is replaced by whole-pipeline replacement or the `compaction/summarize` extension event; see docs/migration.md.
 - **`x/serve` queue API (prototype):** `Queue.Dequeue` now returns a `Lease` that workers renew and acknowledge with `Done`; `Server.Run` and `Server.CancelRun` accept contexts so shared state and SQL-backed cancellation can be used; `agent.Input.Key` deduplicates retries of one logical input. Custom queue implementations and direct Go callers must be updated.
 
 ## [0.5.0] - 2026-12-04

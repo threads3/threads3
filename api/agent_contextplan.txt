@@ -1,0 +1,92 @@
+field Budget.MaxInputTokens int
+field Budget.ReserveOutput int
+field Budget.SectionLimits map[string]int
+field Budget.TriggerFraction float64
+field Budget.Window int
+field CacheLayoutConfig.TTL string
+field ClearToolResultsConfig.KeepRecent int
+field ClearToolResultsConfig.Placeholder string
+field ClearToolResultsConfig.TriggerFraction float64
+field Config.Budget Budget
+field Config.Catalog catalog.Catalog
+field Config.Estimator model.TokenEstimator
+field Config.Model catalog.Model
+field Config.Transforms []Transform
+field Decision.Action string
+field Decision.Detail string
+field Decision.Section string
+field Decision.TokensAfter int64
+field Decision.TokensBefore int64
+field Decision.Transform string
+field EntryData.Budget Budget
+field EntryData.InputLimit int64
+field EntryData.Model catalog.Model
+field EntryData.Sections []Section
+field EntryData.TotalTokens int64
+field EntryData.Trace []Decision
+field OffloadResultsConfig.KeepRecent int
+field OffloadResultsConfig.Store OffloadStore
+field OffloadResultsConfig.ThresholdTokens int64
+field Plan.Budget Budget
+field Plan.Entries []log.Entry
+field Plan.Model catalog.Model
+field Plan.Request model.Request
+field Plan.Sections []Section
+field Plan.Trace []Decision
+field Section.Content []schema.Block
+field Section.Name string
+field Section.Priority int
+field Section.Sticky bool
+field Section.Tokens int64
+field SummarizeConfig.Archive func(context.Context, string, []schema.Message) (string, []log.Entry, error)
+field SummarizeConfig.KeepFraction float64
+field SummarizeConfig.KeepMessages int
+field SummarizeConfig.Model model.Model
+field SummarizeConfig.Prompt string
+field SummarizeConfig.Summarizer SummarizeFunc
+field SummarizeConfig.Trigger int
+field TransformFunc.Fn func(context.Context, *Plan) error
+field TransformFunc.TransformName string
+field TruncateArgsConfig.MaxChars int
+field TruncateArgsConfig.Suffix string
+field TruncateArgsConfig.Tools []string
+field TruncateArgsConfig.TriggerFraction float64
+func CacheLayout(CacheLayoutConfig) Transform
+func ClearToolResults(ClearToolResultsConfig) Transform
+func CloneRequest(*model.Request) model.Request
+func Fit() Transform
+func Middleware(Config) agent.Middleware
+func ModelSummarizer(model.Model) SummarizeFunc
+func NewPlan(*model.Request, catalog.Model, Budget, ...model.TokenEstimator) *Plan
+func OffloadResults(OffloadResultsConfig) Transform
+func Summarize(SummarizeConfig) Transform
+func TruncateArgs(TruncateArgsConfig) Transform
+method (*Plan) Entry() (log.Entry, error)
+method (*Plan) FinalRequest() *model.Request
+method (*Plan) Measure()
+method (*Plan) Record(string, string, string, string, int64)
+method (*Plan) Tokens() int64
+method (Budget) InputLimit(catalog.Model, *model.Request) int64
+method (Budget) TriggerLimit(catalog.Model, *model.Request) int64
+method (Budget) WindowTokens(catalog.Model) int64
+method (TransformFunc) Apply(context.Context, *Plan) error
+method (TransformFunc) Name() string
+method OffloadStore.Put(context.Context, string, []byte) (string, []log.Entry, error)
+method Transform.Apply(context.Context, *Plan) error
+method Transform.Name() string
+type Budget struct
+type CacheLayoutConfig struct
+type ClearToolResultsConfig struct
+type Config struct
+type Decision struct
+type EntryData struct
+type OffloadResultsConfig struct
+type OffloadStore interface
+type Plan struct
+type Section struct
+type SummarizeConfig struct
+type SummarizeFunc func(context.Context, *model.Request) (string, string, string, *schema.Usage, error)
+type Transform interface
+type TransformFunc struct
+type TruncateArgsConfig struct
+var ContextPlan

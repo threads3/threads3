@@ -113,7 +113,7 @@ func TestAssembleWithEngineStrategies(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lib.Close()
-	for _, want := range []string{"summarization", "policy", "budget", "memory"} {
+	for _, want := range []string{"context_pipeline", "policy", "budget", "memory"} {
 		if !slices.Contains(names(lib.Middleware), want) {
 			t.Fatalf("library stack lacks %s: %v", want, names(lib.Middleware))
 		}

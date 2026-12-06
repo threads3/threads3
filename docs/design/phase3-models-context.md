@@ -114,6 +114,12 @@ type Plan struct {
 - 每次请求的 `Plan.Trace` 写成 `context_plan` 日志条目，`dev` 上下文检视器直接展示；也用于回归测试（第 5 节）。
 - 缓存命中率作为指标输出（`usage.cache_read / usage.input`），目标在长线程上 > 70%。
 
+P3M2 实现边界（2026-12-06）：上下文流水线实现为公开包 `agent/contextplan`。`NewPlan` 从已经由 `BuildView` 和 prompt/tool 投影组装出的 `model.Request` 复制一份工作副本，把 system markdown 段、工具和历史切成 `Section`；`Transform` 不原地修改请求，审计结果写入每个成功模型调用随回复原子提交的 `agent.context_plan` 日志条目。条目只记录段落名、优先级、sticky、token 数和 transform trace，不重复复制完整提示词/消息正文。
+
+内置 Transform 顺序固定为 `offload_results → truncate_args → clear_tool_results → summarize → fit → cache_layout`。deep 默认用它替换原先分散的 `truncate_args`/`summarization`/`prompt_caching` 中间件组合；`compact_tool` 仍保留为模型可主动调用的压缩入口。默认中间件名变为 `context_pipeline`，可用同名 middleware 整体替换；扩展不直接替换它，而使用 interceptable `compaction/summarize` 事件改写摘要输入或接管摘要生成。`WithoutSummarization` 的语义不变。`model.TokenEstimator` 存在时 pipeline 用它做总量预算判断，段落 token 仍用 deterministic estimate；provider 原生计数端点不在本里程碑默认开启，避免每次模型调用引入多次额外网络请求。
+
+`fit` 的硬上限优先裁剪最旧的完整轮次，保证 tool_use/tool_result 不成对拆开；显式 `Budget.SectionLimits` 先作用于 history、tools 和非 base system 段。`cache_layout` 保持 system/tools 稳定前缀并写入 Anthropic cache TTL 标记；Anthropic adapter 继续负责最多 4 个 breakpoint 的具体放置，OpenAI 兼容 provider 依赖稳定前缀自动缓存。dev `/v1/dev/threads/{id}/context` 返回最新 `context_plan` 并在 Context 视图展示 trace；Usage 视图输出 cache hit rate（cache read / total input）。
+
 ## 3. 统一回调与 tracing
 
 ### 3.1 回调

@@ -4,6 +4,14 @@ const DomainSession Domain
 field Command.Description string
 field Command.Name string
 field Command.Run func(context.Context, string) (string, error)
+field CompactionEvent.Handled bool
+field CompactionEvent.Messages []schema.Message
+field CompactionEvent.Model string
+field CompactionEvent.Prompt string
+field CompactionEvent.Provider string
+field CompactionEvent.Summary string
+field CompactionEvent.Thread string
+field CompactionEvent.Usage *schema.Usage
 field EventSpec.Doc string
 field EventSpec.Domain Domain
 field EventSpec.Interceptable bool
@@ -90,6 +98,7 @@ method Extension.Name() string
 method Extension.Register(*Registry) error
 method Requirer.Requires() []string
 type Command struct
+type CompactionEvent struct
 type Config map[string]any
 type Domain string
 type EventSpec struct
@@ -115,6 +124,7 @@ var ErrMissingDep
 var ErrNotLoaded
 var ErrRequired
 var ErrUnknown
+var EventCompactionSummarize
 var EventModelAfter
 var EventModelBefore
 var EventToolAfter

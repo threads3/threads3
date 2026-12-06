@@ -289,6 +289,22 @@ type ModelCallEvent struct {
 	Tools    []string `json:"tools"`
 }
 
+// CompactionEvent is the payload of EventCompactionSummarize. Handlers may
+// rewrite Messages or Prompt before the default summarizer sees them, or
+// replace compaction by setting Handled and Summary. Replacing compaction is
+// a durable model-step input: implementations must be deterministic and any
+// auxiliary model usage they report is recorded by deep.
+type CompactionEvent struct {
+	Thread   string           `json:"thread"`
+	Prompt   string           `json:"prompt"`
+	Messages []schema.Message `json:"messages"`
+	Summary  string           `json:"summary,omitempty"`
+	Handled  bool             `json:"handled,omitempty"`
+	Provider string           `json:"provider,omitempty"`
+	Model    string           `json:"model,omitempty"`
+	Usage    *schema.Usage    `json:"usage,omitempty"`
+}
+
 // ModelReplyEvent is the payload of EventModelAfter (observe-only).
 type ModelReplyEvent struct {
 	Thread   string          `json:"thread"`
@@ -299,10 +315,11 @@ type ModelReplyEvent struct {
 
 // Built-in events dispatched by every agent built from a Host.
 var (
-	EventToolBefore  = Event[ToolCallEvent]{name: "tool/before"}
-	EventToolAfter   = Event[ToolResultEvent]{name: "tool/after"}
-	EventModelBefore = Event[ModelCallEvent]{name: "model/before"}
-	EventModelAfter  = Event[ModelReplyEvent]{name: "model/after"}
+	EventToolBefore          = Event[ToolCallEvent]{name: "tool/before"}
+	EventToolAfter           = Event[ToolResultEvent]{name: "tool/after"}
+	EventModelBefore         = Event[ModelCallEvent]{name: "model/before"}
+	EventModelAfter          = Event[ModelReplyEvent]{name: "model/after"}
+	EventCompactionSummarize = Event[CompactionEvent]{name: "compaction/summarize"}
 )
 
 var builtinEvents = []EventSpec{
@@ -314,4 +331,6 @@ var builtinEvents = []EventSpec{
 		Doc: "before a model call: rewrite the system prompt, withhold tools, or fail the call", Schema: schemaOf[ModelCallEvent]()},
 	{Name: EventModelAfter.name, Domain: DomainAgent, Version: 1, Owner: "core",
 		Doc: "after a model call returned", Schema: schemaOf[ModelReplyEvent]()},
+	{Name: EventCompactionSummarize.name, Domain: DomainAgent, Version: 1, Interceptable: true, Owner: "core",
+		Doc: "before durable conversation compaction: rewrite the summarizer input or replace the summary", Schema: schemaOf[CompactionEvent]()},
 }

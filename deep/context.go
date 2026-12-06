@@ -437,27 +437,6 @@ func (compactTool) Tools() []tool.Tool {
 		})}
 }
 
-type promptCaching string
-
-func (promptCaching) Name() string { return "prompt_caching" }
-
-func (p promptCaching) WrapModel(next agent.ModelHandler) agent.ModelHandler {
-	return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
-		cp := *req
-		opts := make(map[string]json.RawMessage, len(req.Options)+1)
-		for k, v := range req.Options {
-			opts[k] = append(json.RawMessage(nil), v...)
-		}
-		raw, _ := json.Marshal(string(p))
-		opts["anthropic.cache"] = raw
-		cp.Options = opts
-		return next(ctx, &cp)
-	}
-}
-
-// promptCachingMW sets the provider prompt-cache mode of every call.
-func promptCachingMW(ttl string) agent.Middleware { return promptCaching(ttl) }
-
 type unsupportedContent struct{ m model.Model }
 
 func (unsupportedContent) Name() string { return "unsupported_content" }
