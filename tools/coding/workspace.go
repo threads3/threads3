@@ -88,17 +88,6 @@ func escapeError(c tool.Call, root, p string) error {
 // virtual is the backend path of a real one: the workdir-joined path
 // (symlinks in the workdir itself kept as configured), so listings name
 // files the way callers address them.
-func virtual(c tool.Call, real string) string {
-	root, err := evalDeep(c.Workdir)
-	if err != nil {
-		root = c.Workdir
-	}
-	rel, err := filepath.Rel(root, real)
-	if err != nil {
-		return filepath.ToSlash(real)
-	}
-	return backend.Clean(filepath.ToSlash(filepath.Join(c.Workdir, rel)))
-}
 
 func (w workspace) Read(ctx context.Context, p string) ([]byte, error) {
 	r, _, err := w.real(ctx, p, false)
