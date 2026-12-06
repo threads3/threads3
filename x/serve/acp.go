@@ -382,18 +382,19 @@ func (c *acpConn) replaySession(ctx context.Context, session string) error {
 		return err
 	}
 	defer h.Close()
-	entries, err := h.Read(ctx, 0, 0)
+	all, err := log.All(ctx, h)
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if !log.Message.Is(e) {
-			continue
-		}
-		m, err := log.Message.Decode(e)
-		if err != nil {
-			continue
-		}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return err
+	}
+	view, err := log.BuildView(path)
+	if err != nil {
+		return err
+	}
+	for _, m := range view.Messages {
 		text := schemaTranscriptText(m)
 		if text == "" {
 			continue
