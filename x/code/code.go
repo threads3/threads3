@@ -210,8 +210,23 @@ func Prepare(cfg Config) (*Environment, error) {
 	root := ProjectRoot(abs)
 	key := ProjectKey(root)
 	insideWorkspace := func(dir string) bool {
-		rel, err := filepath.Rel(abs, dir)
-		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		rootSt, err := os.Stat(abs)
+		if err != nil {
+			return false
+		}
+		// Compare existing ancestors by file identity rather than strings: this
+		// is case-insensitive where the platform filesystem is, and cannot be
+		// fooled by alternate spellings of the same directory.
+		for {
+			if st, err := os.Stat(dir); err == nil && os.SameFile(rootSt, st) {
+				return true
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				return false
+			}
+			dir = parent
+		}
 	}
 	// Existing paths are checked before creating anything. Creating first then
 	// lets EvalSymlinks apply the operating system's exact symlink semantics;
@@ -247,13 +262,15 @@ func Prepare(cfg Config) (*Environment, error) {
 	if insideWorkspace(sessionDir) {
 		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
 	}
-	if resolvedConf, err := filepath.EvalSymlinks(conf); err == nil {
-		conf = resolvedConf
+	resolvedConf, err := filepath.EvalSymlinks(conf)
+	if err != nil {
+		return nil, fmt.Errorf("resolve config directory: %w", err)
 	}
+	conf = resolvedConf
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
 	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork, WritableRoots: append([]string(nil), cfg.WritableRoots...),
-		DenyRead: []string{filepath.Join(conf, "sessions")}}
+		DenyRead: []string{filepath.Dir(sessionDir)}}
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
 	}
