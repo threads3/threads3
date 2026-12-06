@@ -592,7 +592,34 @@ func validateCheckpointConflicts(root *os.Root, entries []treeEntry) error {
 	return nil
 }
 
-func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) error {
+func linkedCheckpointPaths(root *os.Root, entries []treeEntry) map[string]bool {
+	linked := map[string]bool{}
+	type file struct {
+		path string
+		st   os.FileInfo
+	}
+	var files []file
+	for _, e := range entries {
+		if e.typ != "blob" || e.mode == "120000" || !safeTreePath(e.path) {
+			continue
+		}
+		st, err := root.Lstat(filepath.FromSlash(e.path))
+		if err == nil && st.Mode().IsRegular() {
+			files = append(files, file{e.path, st})
+		}
+	}
+	for i := range files {
+		for j := i + 1; j < len(files); j++ {
+			if os.SameFile(files[i].st, files[j].st) {
+				linked[files[i].path] = true
+				linked[files[j].path] = true
+			}
+		}
+	}
+	return linked
+}
+
+func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool, forceReplace bool) error {
 	var existing os.FileInfo
 	if st, err := root.Lstat(rel); err == nil {
 		existing = st
@@ -634,7 +661,7 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 	if existing != nil && existing.Mode().IsRegular() {
 		cur, err := root.ReadFile(rel)
 		if err == nil && bytes.Equal(cur, data) {
-			if existing.Mode().Perm() == perm {
+			if existing.Mode().Perm() == perm && !forceReplace {
 				return nil
 			}
 			if !multipleLinks(existing) {
@@ -692,6 +719,7 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if err := validateCheckpointConflicts(root, entries); err != nil {
 		return err
 	}
+	linked := linkedCheckpointPaths(root, entries)
 	for _, e := range entries {
 		if !safeTreePath(e.path) {
 			return fmt.Errorf("unsafe checkpoint path %q", e.path)
@@ -720,7 +748,7 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 			continue
 		}
 		mode, hasMode := modes[e.path]
-		if err := writeCheckpointFile(root, rel, data, e.mode == "100755", mode, hasMode); err != nil {
+		if err := writeCheckpointFile(root, rel, data, e.mode == "100755", mode, hasMode, linked[e.path]); err != nil {
 			return err
 		}
 	}

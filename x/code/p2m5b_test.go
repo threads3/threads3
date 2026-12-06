@@ -535,6 +535,34 @@ func TestUndoBreaksHardLinksBeforeRestoringDistinctPermissions(t *testing.T) {
 	}
 }
 
+func TestUndoBreaksHardLinksWithMatchingPermissions(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("same"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "hard links")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "a"), filepath.Join(dir, "b")); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	ai, _ := os.Stat(filepath.Join(dir, "a"))
+	bi, _ := os.Stat(filepath.Join(dir, "b"))
+	if os.SameFile(ai, bi) {
+		t.Fatal("undo left matching checkpoint files hard-linked")
+	}
+}
+
 func TestUndoRestoresRecordedPrivatePermissions(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")
