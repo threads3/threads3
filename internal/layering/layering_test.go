@@ -114,7 +114,7 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			why:    "serve is a protocol composition layer over agent/durable/log and stays independent of deep presets",
 		},
 		{
-			from:   []string{"x/code"},
+			from:   []string{"x/code", "x/code/tui"},
 			forbid: []string{"flow", "store", "integrations", "x/serve"},
 			why:    "code is a terminal composition layer over deep and stays independent of workflows, storage drivers and service adapters",
 		},

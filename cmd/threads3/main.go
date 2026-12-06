@@ -24,9 +24,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/internal/configdir"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
+	code "github.com/threads3/threads3/x/code"
+	"github.com/threads3/threads3/x/code/tui"
 	"github.com/threads3/threads3/x/serve"
 )
 
@@ -45,6 +48,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	var err error
 	switch args[0] {
+	case "code":
+		err = runCode(ctx, args[1:], os.Stdin, stdout)
 	case "dev":
 		err = runDev(ctx, args[1:], stdout)
 	case "logs":
@@ -70,6 +75,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
+  threads3 code [--workdir DIR] [--model SPEC] [--approve-mode plan|ask|auto|yolo] [--continue] [--resume]
   threads3 dev [--store DIR] [--addr 127.0.0.1:7733] [--allow-write] [--watch]
   threads3 logs [--server URL] [--token TOKEN] [--limit N] THREAD
   threads3 tree [--server URL] [--token TOKEN] THREAD
@@ -77,6 +83,95 @@ func usage(w io.Writer) {
 
 The dev server exposes the embedded UI at /v1/dev/ and the read-only /v1/dev API by default; it only binds loopback.`)
 }
+
+func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("code", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	workdir := fs.String("workdir", "", "workspace directory")
+	modelSpec := fs.String("model", "", "provider:model spec")
+	modeFlag := fs.String("approve-mode", string(code.ModeAsk), "approval mode")
+	cont := fs.Bool("continue", false, "continue the latest session of this project")
+	resume := fs.Bool("resume", false, "select a session of this project")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("code accepts no positional arguments")
+	}
+	if *workdir == "" {
+		wd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		*workdir = wd
+	}
+	mode := code.ApprovalMode(strings.ToLower(*modeFlag))
+	cfg := code.Config{Workdir: *workdir, ApprovalMode: mode}
+	env, err := code.Prepare(cfg)
+	if err != nil {
+		return err
+	}
+	thread := ""
+	if *cont {
+		thread, err = env.LatestSession(ctx)
+		if err != nil {
+			return err
+		}
+	} else if *resume {
+		infos, err := env.Sessions(ctx)
+		if err != nil {
+			return err
+		}
+		if len(infos) == 0 {
+			return errors.New("no sessions for this project")
+		}
+		for i, info := range infos {
+			fmt.Fprintf(stdout, "%d) %s\n", i+1, info.Header.ID)
+		}
+		fmt.Fprint(stdout, "session number: ")
+		var n int
+		if _, err := fmt.Fscan(stdin, &n); err != nil || n < 1 || n > len(infos) {
+			return errors.New("invalid session selection")
+		}
+		thread = infos[n-1].Header.ID
+	}
+	var current modelCloser
+	currentSpec, currentMode := *modelSpec, mode
+	openAgent := func(spec string, mode code.ApprovalMode) (*code.Agent, error) {
+		m, err := provider.Open(spec)
+		if err != nil {
+			return nil, err
+		}
+		cfg := cfg
+		cfg.ApprovalMode = mode
+		agentEnv, err := code.Prepare(cfg)
+		if err != nil {
+			return nil, err
+		}
+		a, err := code.NewWithEnvironment(m, agentEnv, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if current != nil {
+			_ = current.Close()
+		}
+		current = a
+		currentSpec, currentMode = spec, mode
+		return a, nil
+	}
+	a, err := openAgent(*modelSpec, mode)
+	if err != nil {
+		return err
+	}
+	defer current.Close()
+	return tui.Run(ctx, tui.Config{
+		Agent: a, Workdir: env.Workdir, Thread: thread, ApprovalMode: mode, Model: *modelSpec,
+		SetApprovalMode: func(mode code.ApprovalMode) (*code.Agent, error) { return openAgent(currentSpec, mode) },
+		SetModel:        func(spec string) (*code.Agent, error) { return openAgent(spec, currentMode) },
+	})
+}
+
+type modelCloser interface{ Close() error }
 
 func runDev(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
