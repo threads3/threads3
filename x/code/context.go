@@ -62,10 +62,29 @@ func canonicalDir(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
 	}
-	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		p = resolved
+	return filepath.Clean(resolvePath(p))
+}
+
+// resolvePath resolves symlinks in the deepest existing ancestor of p and
+// reattaches missing trailing elements. EvalSymlinks alone cannot canonicalize
+// a not-yet-created config directory beneath a symlinked parent.
+func resolvePath(p string) string {
+	cur := filepath.Clean(p)
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return p
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
 	}
-	return filepath.Clean(p)
 }
 
 func discoverSkillDirs(configDir, projectRoot string) []string {

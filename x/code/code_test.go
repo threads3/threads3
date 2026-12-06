@@ -314,6 +314,25 @@ func TestResumeRejectsDifferentWorkspace(t *testing.T) {
 	}
 }
 
+func TestConfigSymlinkInsideWorkspaceMayPointOutside(t *testing.T) {
+	workdir, _ := setupProject(t)
+	outside := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(outside); err == nil {
+		outside = resolved
+	}
+	link := filepath.Join(workdir, "cfg-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(env.SessionDir, filepath.Join(outside, "sessions")+string(filepath.Separator)) {
+		t.Fatalf("session dir %q outside %q", env.SessionDir, outside)
+	}
+}
+
 func TestPlanModeDeniesWrite(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{

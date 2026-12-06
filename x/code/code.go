@@ -198,6 +198,7 @@ func Prepare(cfg Config) (*Environment, error) {
 	if absConf, err := filepath.Abs(conf); err == nil {
 		conf = absConf
 	}
+	conf = resolvePath(conf)
 	mode := cfg.ApprovalMode
 	if mode == "" {
 		mode = ModeAsk
