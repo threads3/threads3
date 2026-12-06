@@ -47,14 +47,18 @@ type Price = model.Pricing
 // ("anthropic", "openai", "gemini", "deepseek", ...), ID the provider's
 // model identifier.
 type Model struct {
-	Provider   string     `json:"provider"`
-	ID         string     `json:"id"`
-	Display    string     `json:"display"`
-	Context    int        `json:"context"`
-	MaxOutput  int        `json:"max_output"`
-	Inputs     []Modality `json:"inputs"`
-	Features   Features   `json:"features"`
-	Price      Price      `json:"price"`
+	Provider  string     `json:"provider"`
+	ID        string     `json:"id"`
+	Display   string     `json:"display"`
+	Context   int        `json:"context"`
+	MaxOutput int        `json:"max_output"`
+	Inputs    []Modality `json:"inputs"`
+	Features  Features   `json:"features"`
+	Price     Price      `json:"price"`
+	// PriceKnown distinguishes an explicit zero price (a free model) from
+	// missing price data. Nonzero rates imply known prices for compatibility
+	// with hand-written catalogs that omit this field.
+	PriceKnown bool       `json:"price_known,omitempty"`
 	Deprecated *time.Time `json:"deprecated,omitempty"`
 	Aliases    []string   `json:"aliases,omitempty"`
 }
@@ -76,7 +80,17 @@ func (m Model) Capabilities() model.Capabilities {
 }
 
 // Cost computes the price of usage for this entry.
-func (m Model) Cost(u schema.Usage) (float64, bool) { return m.Price.Cost(u) }
+func (m Model) Cost(u schema.Usage) (float64, bool) {
+	if !m.priceKnown() {
+		return 0, false
+	}
+	return m.Price.Cost(u)
+}
+
+func (m Model) priceKnown() bool {
+	p := m.Price
+	return m.PriceKnown || p.InputPerMTok != 0 || p.OutputPerMTok != 0 || p.CacheReadPerMTok != 0 || p.CacheWritePerMTok != 0 || len(p.Tiers) > 0
+}
 
 // Filter selects catalog entries. Boolean fields are requirements when true.
 type Filter struct {

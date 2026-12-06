@@ -27,6 +27,7 @@ field Model.ID string
 field Model.Inputs []Modality
 field Model.MaxOutput int
 field Model.Price Price
+field Model.PriceKnown bool
 field Model.Provider string
 func Constrain(model.Model, Model) model.Model
 func Cost(Catalog, string, schema.Usage) (float64, bool)

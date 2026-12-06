@@ -110,3 +110,15 @@ func TestTieredPriceCost(t *testing.T) {
 		t.Fatalf("cost %v want %v", cost, want)
 	}
 }
+
+func TestCostDistinguishesFreeFromUnknownZeroPrice(t *testing.T) {
+	usage := schema.Usage{InputTokens: 100, OutputTokens: 10, Known: true}
+	free := Model{PriceKnown: true}
+	if cost, ok := free.Cost(usage); !ok || cost != 0 {
+		t.Fatalf("free cost %v %v", cost, ok)
+	}
+	unknown := Model{}
+	if _, ok := unknown.Cost(usage); ok {
+		t.Fatal("missing zero price treated as free")
+	}
+}

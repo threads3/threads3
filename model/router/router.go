@@ -87,8 +87,7 @@ func costScore(entry catalog.Model, input int64, req *model.Request) (float64, b
 	if req != nil && req.MaxOutputTokens > 0 {
 		output = int64(req.MaxOutputTokens)
 	}
-	cost, _ := entry.Price.Cost(schemaUsage(input, output))
-	return cost, true
+	return entry.Cost(schemaUsage(input, output))
 }
 
 func schemaUsage(input, output int64) schema.Usage {

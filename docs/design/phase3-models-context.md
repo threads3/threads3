@@ -57,7 +57,7 @@ type Router interface {
 
 内置策略：按成本优先、按能力（有图片就选 vision 模型）、按上下文长度（超过窗口切长上下文模型）、按失败回退（替代现在的 `ModelFallback`）。虚拟模型 = 名字 + Router，例如 `auto:cheap`。
 
-P3M1 实现边界（2026-12-06）：`model.Router` 使用 `*model.Request`（`agent.ModelRequest` 是它的别名，避免 model→agent 反向依赖）。`model/router.Pool` 先按媒体、工具、结构化输出、thinking 和估算上下文过滤，再按本次请求估算成本排序；`Failover` 只在流尚未产出任何事件前切换，避免把半截回复重复发给用户。provider 内置 `auto:cheap` 与 `auto:capable` 两个虚拟模型，未配置对应 vendor key 的候选会被跳过；应用可以用 `router.Pool` 定义自己的候选集。目录能力用于收紧 adapter 的能力声明，上下文/输出窗口取二者较小的非零值，避免 catalog 数据比部署实际限制更激进。`Catalog.Merge` 是应用覆盖入口。models.dev 只发布 deprecated 状态而不发布准确的弃用日期，因此生成数据的 `Deprecated` 时间目前为空；状态过期模型仍保留在目录中，避免破坏现有线程的可解释性。models.dev 没有单独的 parallel-tool 字段；生成器只对 Anthropic/OpenAI/Gemini 原生 wire 协议标记 true，OpenAI 兼容厂商保守标记 false。
+P3M1 实现边界（2026-12-06）：`model.Router` 使用 `*model.Request`（`agent.ModelRequest` 是它的别名，避免 model→agent 反向依赖）。`model/router.Pool` 先按媒体、工具、结构化输出、thinking 和估算上下文过滤，再按本次请求估算成本排序；`Failover` 只在流尚未产出任何事件前切换，避免把半截回复重复发给用户。provider 内置 `auto:cheap` 与 `auto:capable` 两个虚拟模型，未配置对应 vendor key 的候选会被跳过；应用可以用 `router.Pool` 定义自己的候选集。目录能力用于收紧 adapter 的能力声明，上下文/输出窗口取二者较小的非零值，避免 catalog 数据比部署实际限制更激进。`Catalog.Merge` 是应用覆盖入口。目录用 `price_known` 区分显式 0 价格（免费模型）和价格数据缺失，避免把未知价格当成免费。models.dev 只发布 deprecated 状态而不发布准确的弃用日期，因此生成数据的 `Deprecated` 时间目前为空；状态过期模型仍保留在目录中，避免破坏现有线程的可解释性。models.dev 没有单独的 parallel-tool 字段；生成器只对 Anthropic/OpenAI/Gemini 原生 wire 协议标记 true，OpenAI 兼容厂商保守标记 false。
 
 ### 1.4 实时与多模态输出（P2，接口先定）
 

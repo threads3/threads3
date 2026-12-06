@@ -14,7 +14,7 @@ import (
 func testCatalog(t *testing.T) catalog.Catalog {
 	t.Helper()
 	c, err := catalog.LoadCatalog(strings.NewReader(`{"version":1,"models":[
-{"provider":"test","id":"free","display":"Free","context":1000,"max_output":100,"inputs":["text"],"features":{"tools":true,"parallel_tools":true,"structured_output":true},"price":{"input_per_mtok":0,"output_per_mtok":0}},
+{"provider":"test","id":"free","display":"Free","context":1000,"max_output":100,"inputs":["text"],"features":{"tools":true,"parallel_tools":true,"structured_output":true},"price":{"input_per_mtok":0,"output_per_mtok":0},"price_known":true},
 {"provider":"test","id":"cheap","display":"Cheap","context":1000,"max_output":100,"inputs":["text"],"features":{"tools":true,"parallel_tools":true,"structured_output":true},"price":{"input_per_mtok":1,"output_per_mtok":1}},
 {"provider":"test","id":"expensive","display":"Expensive","context":100000,"max_output":100,"inputs":["text","image"],"features":{"tools":true,"parallel_tools":true,"thinking":true,"structured_output":true},"price":{"input_per_mtok":10,"output_per_mtok":10}}
 ]}`))

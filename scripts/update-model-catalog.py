@@ -72,7 +72,8 @@ def main():
             outputs = modalities.get("output") or []
             if "text" not in inputs or "text" not in outputs or not item.get("tool_call"):
                 continue
-            cost = item.get("cost") or {}
+            raw_cost = item.get("cost")
+            cost = raw_cost or {}
             features = {
                 "tools": True,
                 "parallel_tools": provider in {"anthropic", "openai", "gemini"},
@@ -81,7 +82,7 @@ def main():
                 "prompt_cache": "cache_read" in cost or "cache_write" in cost,
                 "vision": "image" in inputs,
             }
-            entries.append({
+            entry = {
                 "provider": provider,
                 "id": model_id,
                 "display": item.get("name") or model_id,
@@ -90,7 +91,10 @@ def main():
                 "inputs": inputs,
                 "features": features,
                 "price": price(cost),
-            })
+            }
+            if isinstance(raw_cost, dict):
+                entry["price_known"] = True
+            entries.append(entry)
     entries.sort(key=lambda x: (x["provider"], x["id"]))
     generated = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     if OUT.exists():
