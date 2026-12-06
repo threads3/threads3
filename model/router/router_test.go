@@ -14,6 +14,7 @@ import (
 func testCatalog(t *testing.T) catalog.Catalog {
 	t.Helper()
 	c, err := catalog.LoadCatalog(strings.NewReader(`{"version":1,"models":[
+{"provider":"test","id":"free","display":"Free","context":1000,"max_output":100,"inputs":["text"],"features":{"tools":true,"parallel_tools":true,"structured_output":true},"price":{"input_per_mtok":0,"output_per_mtok":0}},
 {"provider":"test","id":"cheap","display":"Cheap","context":1000,"max_output":100,"inputs":["text"],"features":{"tools":true,"parallel_tools":true,"structured_output":true},"price":{"input_per_mtok":1,"output_per_mtok":1}},
 {"provider":"test","id":"expensive","display":"Expensive","context":100000,"max_output":100,"inputs":["text","image"],"features":{"tools":true,"parallel_tools":true,"thinking":true,"structured_output":true},"price":{"input_per_mtok":10,"output_per_mtok":10}}
 ]}`))
@@ -59,13 +60,13 @@ func runPicked(t *testing.T, m model.Model, req *model.Request) string {
 
 func TestPoolCostCapabilityAndContextRouting(t *testing.T) {
 	res := &resolver{}
-	pool := Pool{Catalog: testCatalog(t), Candidates: []string{"test:expensive", "test:cheap"}, Resolve: res.resolve}
+	pool := Pool{Catalog: testCatalog(t), Candidates: []string{"test:expensive", "test:cheap", "test:free"}, Resolve: res.resolve}
 	picked, err := pool.Pick(context.Background(), &model.Request{Messages: []schema.Message{{Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := runPicked(t, picked, &model.Request{}); got != "cheap" {
-		t.Fatalf("cost pick %q want cheap", got)
+	if got := runPicked(t, picked, &model.Request{}); got != "free" {
+		t.Fatalf("cost pick %q want free", got)
 	}
 
 	imageReq := &model.Request{Messages: []schema.Message{{Content: []schema.Block{{Type: schema.BlockImage, Data: []byte("x")}}}}}

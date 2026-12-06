@@ -83,9 +83,6 @@ func estimateRequest(req *model.Request) int64 {
 }
 
 func costScore(entry catalog.Model, input int64, req *model.Request) (float64, bool) {
-	if entry.Price.InputPerMTok == 0 && entry.Price.OutputPerMTok == 0 {
-		return 0, false
-	}
 	output := int64(1024)
 	if req != nil && req.MaxOutputTokens > 0 {
 		output = int64(req.MaxOutputTokens)
