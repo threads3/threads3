@@ -425,18 +425,14 @@ func TestSessionsSymlinkIntoWorkspaceRejected(t *testing.T) {
 	}
 }
 
-func TestSandboxHidesResolvedSessionsSymlink(t *testing.T) {
+func TestSessionsSymlinkOutsideConfigRejected(t *testing.T) {
 	workdir, conf := setupProject(t)
 	realSessions := canonicalPath(t, t.TempDir())
 	if err := os.Symlink(realSessions, filepath.Join(conf, "sessions")); err != nil {
 		t.Skip("symlink unavailable:", err)
 	}
-	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(env.Sandbox.DenyRead) != 1 || env.Sandbox.DenyRead[0] != realSessions {
-		t.Fatalf("deny read %v want %q", env.Sandbox.DenyRead, realSessions)
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf}); err == nil {
+		t.Fatal("relocating sessions symlink accepted")
 	}
 }
 

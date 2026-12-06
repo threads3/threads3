@@ -76,8 +76,10 @@ func (m ApprovalMode) policy() policy.Config {
 // Config configures the coding-agent foundation. Zero values use the
 // current directory, the per-user threads3 config directory and ModeAsk.
 type Config struct {
-	Name         string
-	Workdir      string
+	Name    string
+	Workdir string
+	// ConfigDir holds threads3 configuration. Its sessions subtree must be
+	// real directories, not symlinks relocating session storage elsewhere.
 	ConfigDir    string
 	ApprovalMode ApprovalMode
 	// Rules are additional policy rules applied after the mode defaults.
@@ -232,6 +234,7 @@ func Prepare(cfg Config) (*Environment, error) {
 	// lets EvalSymlinks apply the operating system's exact symlink semantics;
 	// a dangling config symlink is invalid rather than being resolved in Go.
 	sessionDir := filepath.Join(conf, "sessions", key)
+	expectedSessionDir := filepath.Join(resolveExistingPath(conf), "sessions", key)
 	canonicalSessionDir := func() string {
 		if resolved, err := filepath.EvalSymlinks(sessionDir); err == nil {
 			return resolved
@@ -244,6 +247,9 @@ func Prepare(cfg Config) (*Environment, error) {
 	if resolved := canonicalSessionDir(); resolved != "" {
 		if insideWorkspace(resolved) {
 			return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
+		}
+		if resolved != expectedSessionDir {
+			return nil, fmt.Errorf("config directory %q must not relocate sessions through symlinks", conf)
 		}
 	} else if insideWorkspace(sessionDir) {
 		// The path cannot be canonicalized yet (usually because it does not
@@ -259,6 +265,9 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, fmt.Errorf("resolve session directory: %w", err)
 	}
 	sessionDir = resolved
+	if sessionDir != expectedSessionDir {
+		return nil, fmt.Errorf("config directory %q must not relocate sessions through symlinks", conf)
+	}
 	if insideWorkspace(sessionDir) {
 		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
 	}
