@@ -58,6 +58,23 @@ func DiscoverContext(configDir, projectRoot, workdir string) []string {
 	return out
 }
 
+func directoryWithin(root, dir string) bool {
+	rootSt, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	for {
+		if st, err := os.Stat(dir); err == nil && os.SameFile(rootSt, st) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
 func canonicalDir(p string) string {
 	if abs, err := filepath.Abs(p); err == nil {
 		p = abs
@@ -93,10 +110,15 @@ func resolveExistingPath(p string) string {
 
 func discoverSkillDirs(configDir, projectRoot string) []string {
 	var out []string
-	for _, dir := range []string{filepath.Join(projectRoot, ".threads3", "skills"), filepath.Join(configDir, "skills")} {
-		if st, err := os.Stat(dir); err == nil && st.IsDir() {
-			out = append(out, dir)
+	projectSkills := filepath.Join(projectRoot, ".threads3", "skills")
+	if resolved, err := filepath.EvalSymlinks(projectSkills); err == nil && directoryWithin(projectRoot, resolved) {
+		if st, err := os.Stat(resolved); err == nil && st.IsDir() {
+			out = append(out, resolved)
 		}
+	}
+	configSkills := filepath.Join(configDir, "skills")
+	if st, err := os.Stat(configSkills); err == nil && st.IsDir() {
+		out = append(out, configSkills)
 	}
 	return out
 }

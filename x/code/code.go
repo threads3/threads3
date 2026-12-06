@@ -212,23 +212,7 @@ func Prepare(cfg Config) (*Environment, error) {
 	root := ProjectRoot(abs)
 	key := ProjectKey(root)
 	insideWorkspace := func(dir string) bool {
-		rootSt, err := os.Stat(abs)
-		if err != nil {
-			return false
-		}
-		// Compare existing ancestors by file identity rather than strings: this
-		// is case-insensitive where the platform filesystem is, and cannot be
-		// fooled by alternate spellings of the same directory.
-		for {
-			if st, err := os.Stat(dir); err == nil && os.SameFile(rootSt, st) {
-				return true
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				return false
-			}
-			dir = parent
-		}
+		return directoryWithin(abs, dir)
 	}
 	// Existing paths are checked before creating anything. Creating first then
 	// lets EvalSymlinks apply the operating system's exact symlink semantics;

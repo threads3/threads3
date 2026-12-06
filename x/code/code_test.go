@@ -108,6 +108,25 @@ func TestPrepareCanonicalizesSymlinkedPaths(t *testing.T) {
 	}
 }
 
+func TestProjectSkillsSymlinkEscapeSkipped(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".threads3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, ".threads3", "skills")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env.SkillDirs) != 0 {
+		t.Fatalf("skills %v", env.SkillDirs)
+	}
+}
+
 func TestSessionsHideSubAgentThreads(t *testing.T) {
 	workdir, conf := setupProject(t)
 	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
