@@ -613,17 +613,20 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	// summary whose sources stay readable under /conversation_history/;
 	// the agent may also compact on its own between tasks
 	var ctxMW []agent.Middleware
+	var pipeline agent.Middleware
 	switch {
 	case cfg.compaction != nil:
 		ctxMW = []agent.Middleware{cfg.compaction}
+		pipeline = contextPipelineMW(&cfg, m, SummarizationConfig{}, false)
 	case !cfg.noSummary:
 		sc := summaryFor(cfg.summary, m)
 		if sc.Archive == nil {
 			sc.Archive = historyArchive(cfg.fsBackend())
 		}
-		ctxMW = []agent.Middleware{TruncateArgs(TruncateArgsConfig{TriggerFraction: 0.5, MaxChars: 2000,
-			Tools: []string{ToolWriteFile, ToolEditFile}, Suffix: "…(truncated: the file has the full content)"}),
-			Summarization(sc, m), CompactTool()}
+		ctxMW = []agent.Middleware{CompactTool()}
+		pipeline = contextPipelineMW(&cfg, m, sc, true)
+	default:
+		pipeline = contextPipelineMW(&cfg, m, SummarizationConfig{}, false)
 	}
 	if cfg.lean {
 		// only the capabilities the definition asked for, plus context
@@ -674,12 +677,23 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	if len(cfg.memTools) > 0 {
 		tail = append(tail, memoryTools(cfg.memTools))
 	}
-	tail = append(tail, promptCachingMW(cmp.Or(cfg.promptCaching, "5m")))
 	if len(cfg.memory) > 0 {
 		tail = append(tail, Memory(cfg.fsBackend(), cfg.memory...))
 	}
-	tail = append(tail, unsupportedContent{m}, modelRefusal(true))
+	tail = append(tail, unsupportedContent{m})
+	if pipeline != nil {
+		tail = append(tail, pipeline)
+	}
+	tail = append(tail, modelRefusal(true))
 	stack = mergeByName(stack, tail)
+	// The pipeline is a tail built-in for security/ordering reasons, but it is
+	// also the documented replacement point for context management. Let an
+	// explicit user middleware of that name win after the tail is assembled.
+	for _, mw := range cfg.middleware {
+		if mw != nil && mw.Name() == "context_pipeline" {
+			stack = mergeByName(stack, []agent.Middleware{mw})
+		}
+	}
 
 	out.Middleware = stack
 	return cfg, out, nil

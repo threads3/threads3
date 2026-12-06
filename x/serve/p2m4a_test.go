@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agent/contextplan"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
@@ -360,5 +361,34 @@ func TestDevTreeRedactsSensitiveFields(t *testing.T) {
 	w := devGet(t, s.Handler(), "/v1/dev/threads/secret-thread/tree")
 	if strings.Contains(w.Body.String(), "sk-test") || strings.Contains(w.Body.String(), "pw") || !strings.Contains(w.Body.String(), "[redacted]") {
 		t.Fatalf("redaction %s", w.Body)
+	}
+}
+
+func TestDevContextIncludesLatestPlanAndCacheHitRate(t *testing.T) {
+	store := log.NewMemory()
+	reply := fake.Reply("hello")
+	reply.Message.Usage = &schema.Usage{InputTokens: 70, CacheReadTokens: 20, CacheWriteTokens: 10, OutputTokens: 5, Known: true}
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(reply), Store: store,
+		Middleware: []agent.Middleware{contextplan.Middleware(contextplan.Config{})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Surfaces: []Surface{SurfaceDev}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := a.Invoke(t.Context(), "planned", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	w := devGet(t, s.Handler(), "/v1/dev/threads/planned/context")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"context_plan"`) || !strings.Contains(w.Body.String(), `"total_tokens"`) {
+		t.Fatalf("context plan %d %s", w.Code, w.Body)
+	}
+	w = devGet(t, s.Handler(), "/v1/dev/threads/planned/usage")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"cache_hit_rate":0.2`) || !strings.Contains(w.Body.String(), `"total_input_tokens":100`) {
+		t.Fatalf("cache usage %d %s", w.Code, w.Body)
 	}
 }

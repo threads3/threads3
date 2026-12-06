@@ -9,6 +9,8 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -123,5 +125,60 @@ func TestWithExtensionsRefusesDeepTailBuiltins(t *testing.T) {
 	_, err := deep.New(m, deep.WithExtensions(h), deep.WithInterruptOn("write_file"))
 	if err == nil || !strings.Contains(err.Error(), `"human_in_the_loop"`) {
 		t.Fatalf("an extension approval gate must not be silently replaced: %v", err)
+	}
+}
+
+func TestCompactionEventCanReplaceSummarizer(t *testing.T) {
+	h := ext.NewHost()
+	if err := h.Load(ext.Func("compactor", func(r *ext.Registry) error {
+		return ext.Subscribe(r, ext.EventCompactionSummarize, func(_ context.Context, ev *ext.CompactionEvent) error {
+			if ev.Thread == "" || len(ev.Messages) == 0 {
+				t.Fatalf("bad compaction event %+v", ev)
+			}
+			ev.Handled = true
+			ev.Summary = "EXTENSION SUMMARY"
+			ev.Provider = "testext"
+			ev.Model = "compactor"
+			ev.Usage = &schema.Usage{InputTokens: 7, OutputTokens: 2, Known: true}
+			return nil
+		})
+	})); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{text("a1"), text("a2")}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithExtensions(h),
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "ext-compaction", deep.Prompt("q1")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "ext-compaction", deep.Prompt("q2")); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(m.Requests()); got != 2 {
+		t.Fatalf("default summarizer was not replaced: %d model requests", got)
+	}
+	req := m.Requests()[1]
+	if !strings.Contains(schema.Text(req.Messages[0].Content), "EXTENSION SUMMARY") {
+		t.Fatalf("summary not replaced: %+v", req.Messages[0])
+	}
+	entries, err := a.Entries(ctx, "ext-compaction")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.Type != log.Usage.Name() {
+			continue
+		}
+		d, err := log.Usage.Decode(e)
+		if err == nil && d.Kind == "auxiliary" && d.Provider == "testext" && d.Model == "compactor" && d.Usage.InputTokens == 7 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("extension summarizer usage not persisted")
 	}
 }

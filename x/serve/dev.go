@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/agent/contextplan"
 	"github.com/threads3/threads3/internal/tokens"
 	"github.com/threads3/threads3/internal/usagecost"
 	"github.com/threads3/threads3/log"
@@ -360,8 +361,21 @@ func (s *Server) handleDevContext(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = append(msgs, map[string]any{"message": m, "source_entry": source, "tokens": n})
 	}
+	var plan any
+	for i := len(path) - 1; i >= 0; i-- {
+		if path[i].Type != contextplan.ContextPlan.Name() {
+			continue
+		}
+		data, err := contextplan.ContextPlan.Decode(path[i])
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		plan = data
+		break
+	}
 	writeJSON(w, 200, redacted(map[string]any{
-		"model": view.Model, "system_sections": sections, "tools": toolsOut, "messages": msgs,
+		"model": view.Model, "system_sections": sections, "tools": toolsOut, "messages": msgs, "context_plan": plan,
 		"tokens": map[string]int64{"system": sectionTokens, "tools": toolTokens, "messages": messageTokens, "total": sectionTokens + toolTokens + messageTokens},
 	}))
 }
@@ -671,5 +685,11 @@ func (s *Server) handleDevUsage(w http.ResponseWriter, r *http.Request) {
 	if len(models) > 0 {
 		cost = map[string]any{"usd": sum.CostUSD, "complete": sum.CostComplete, "unpriced_models": sum.UnpricedModels}
 	}
-	writeJSON(w, 200, map[string]any{"total": total, "models": models, "unknown_calls": unknown, "cost": cost})
+	totalInput := total.InputTokens + total.CacheReadTokens + total.CacheWriteTokens
+	cacheHitRate := float64(0)
+	if totalInput > 0 {
+		cacheHitRate = float64(total.CacheReadTokens) / float64(totalInput)
+	}
+	writeJSON(w, 200, map[string]any{"total": total, "models": models, "unknown_calls": unknown, "cost": cost,
+		"cache_hit_rate": cacheHitRate, "total_input_tokens": totalInput})
 }

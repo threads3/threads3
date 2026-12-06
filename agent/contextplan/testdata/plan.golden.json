@@ -1,0 +1,69 @@
+{
+  "budget": {
+    "trigger_fraction": 0.85
+  },
+  "input_limit": 950,
+  "model": {
+    "context": 1000,
+    "display": "",
+    "features": {
+      "parallel_tools": false,
+      "prompt_cache": false,
+      "structured_output": false,
+      "thinking": false,
+      "tools": false,
+      "vision": false
+    },
+    "id": "model",
+    "inputs": null,
+    "max_output": 0,
+    "price": {
+      "input_per_mtok": 0,
+      "output_per_mtok": 0
+    },
+    "provider": "test"
+  },
+  "sections": [
+    {
+      "name": "system.base",
+      "priority": 100,
+      "sticky": true,
+      "tokens": 5
+    },
+    {
+      "name": "system.skills",
+      "priority": 99,
+      "sticky": true,
+      "tokens": 8
+    },
+    {
+      "name": "system.memory",
+      "priority": 98,
+      "sticky": true,
+      "tokens": 6
+    },
+    {
+      "name": "tools",
+      "priority": 70,
+      "sticky": true,
+      "tokens": 15
+    },
+    {
+      "name": "history",
+      "priority": 10,
+      "sticky": false,
+      "tokens": 1
+    }
+  ],
+  "total_tokens": 35,
+  "trace": [
+    {
+      "action": "inspect",
+      "detail": "golden",
+      "section": "history",
+      "tokens_after": 35,
+      "tokens_before": 35,
+      "transform": "test"
+    }
+  ]
+}

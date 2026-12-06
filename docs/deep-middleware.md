@@ -12,12 +12,12 @@ Every Go identifier in this reference is verified against the source by `interna
 
 ```text
 1. Core stack
-   [human_in_the_loop] → todo_list → filesystem → [subagents] → [truncate_args → summarization → compact_tool] → [async_subagents] → [interpreter]
+   [human_in_the_loop] → todo_list → filesystem → [subagents] → [compact_tool] → [async_subagents] → [interpreter]
 2. User middleware (`deep.WithMiddleware`) & harness profile (`deep.RegisterProfile` / `deep.WithProfiles`)
    - Same `Name()` replaces an entry in place; new names append here.
    - `deep.WithoutMiddleware` and `Profile.ExcludedMiddleware` drop entries (never `filesystem`).
 3. Tail stack
-   [skills] → [memory_tools] → prompt_caching → [memory] → unsupported_content → model_refusal
+   [skills] → [memory_tools] → [memory] → unsupported_content → context_pipeline → model_refusal
 ```
 
 `human_in_the_loop` is placed first when configured so an edited call is rechecked by the inner filesystem permission gate. For `agent` middleware execution order, earlier entries are outer wrappers: their `WrapModel`/`WrapTool` code runs before later entries on the way in and after them on the way out. Durable operations performed by a wrapper (`durable.Await`, `durable.Step`, `durable.Effect`) are part of replay.
@@ -30,24 +30,22 @@ Every Go identifier in this reference is verified against the source by `interna
 | 2 | `deep.NameTodoList` (`"todo_list"`) | Always | `todo_write` | Keeps the plan in `deep.Todos` log state. The plan is not repeated in the system prompt while its successful `todo_write` call is still visible, preserving provider prompt-cache stability. | `deep.WithoutMiddleware(deep.NameTodoList)` or replace by name |
 | 3 | `deep.NameFilesystem` (`"filesystem"`) | Always; cannot be removed | `ls`, `read_file`, `write_file`, `edit_file`, `delete`, `glob`, `grep`, optional `execute` / `apply_patch` | Default backend is `deep.StateBackend`, whose ordered file deltas are log entries. Large results offload under `/large_tool_results/`; binary input media can offload under `/blobs/<sha256>` inside the memoized input step. File approvals are durable waits. | `deep.WithBackend`, `deep.WithPermissions`, `deep.WithFileTools`, `deep.WithFileToolDialect`, `deep.WithFilesystem`, `deep.WithBinaryOffload` |
 | 4 | `deep.NameSubAgents` (`"subagents"`) | Default (`general-purpose`) or `deep.WithSubAgents` | `task` | Runs each child on thread `<thread>/task/<call_id>`, continued on replay/resume rather than restarted. Independent calls in one turn run concurrently. Supports `fork` and `response_schema`; child approvals bubble up as nested approval requests. | `deep.WithSubAgents`, `deep.WithoutGeneralPurpose`, `deep.WithSubAgentRunner`, or replace by name |
-| 5 | `"truncate_args"` | Default unless `deep.WithoutSummarization` | — | At about 50% of the request window, clips large string arguments of old `write_file` / `edit_file` calls in the outgoing request. Stored history is unchanged because the backend holds the full file content. | `deep.TruncateArgs`, `deep.WithoutSummarization`, or replace by name |
-| 6 | `deep.NameSummarization` (`"summarization"`) | Default unless `deep.WithoutSummarization` | — | At about 85% of the context window, summarizes an older turn-aligned prefix. The summary is a durable `log.Compaction` entry committed atomically with the assistant reply; folded messages can be archived under `/conversation_history/`. `Result.Messages` is the compacted model-visible projection. | `deep.WithSummarization(deep.SummarizationConfig{...})`, `deep.WithoutSummarization`, or replace by name |
-| 7 | `"compact_tool"` | Default unless `deep.WithoutSummarization` | `compact_conversation` | Lets the agent deliberately compact completed work at a natural break by writing a durable compaction entry. | `deep.CompactTool`, `deep.WithoutSummarization`, or replace by name |
-| 8 | `deep.NameAsyncSubAgents` (`"async_subagents"`) | `deep.WithAsyncSubAgents` or `deep.WithRemoteSubAgents` | `start_async_task`, `check_async_task`, `update_async_task`, `cancel_async_task`, `list_async_tasks` | Runs background sub-agents (up to 16 concurrent by default). Completion notices are injected as `[background task update]` user messages. | `deep.WithAsyncSubAgents`, `deep.WithRemoteSubAgents`, `deep.WithWake`, `deep.WithMaxRunningTasks` |
-| 9 | `deep.NameInterpreter` (`"interpreter"`) | `deep.WithInterpreter` (sub-module `deep/interpreter`) | `eval` | Runs JavaScript in sandboxed QuickJS/WASM. `tools.<camel>(args)` re-enters the same agent middleware chain through `agent.CallTool`, including approvals; nested calls are durable child operations and completed calls are not repeated during replay. `state` persists in log entries. | `deep.WithInterpreter(interpreter.New(interpreter.Config{...}))` |
-| 10 | `"harness_profile"` | When a matching `deep.Profile` has request-side settings | — | Applies `PromptSuffix`, tool description overrides, excluded tools and default `ProfileSettings` to a copy of each model request. | `deep.RegisterProfile`, `deep.WithProfiles` |
-| 11 | `deep.NameSkills` (`"skills"`) | `deep.WithSkills` | `skill` (+ configured skill tools) | Lists `*/SKILL.md` skills and loads instructions on demand. Tools named by `include_tools` are withheld until the skill is read or pinned. | `deep.WithSkills`, `deep.WithSkillTools`, `deep.WithSkillToolResolver` |
-| 12 | `"prompt_caching"` | Always | — | Sets request option `"anthropic.cache": "5m"` (or the configured TTL). Providers without prompt caching ignore it. | `deep.Config.Context.PromptCaching`, replace by name |
-| 13 | `deep.NameMemory` (`"memory"`) | `deep.WithMemory` | — | Reads configured `AGENTS.md`-style memory files and appends them to the prompt. Missing files are skipped. | `deep.WithMemory("AGENTS.md", ...)`; structured memory uses `deep.LongTermMemory` |
-| 14 | `"unsupported_content"` | Always | — | Replaces media blocks the selected model cannot accept with omission notes in the outgoing request, recursively inside nested blocks. Stored history keeps the original blocks. | Replace by name |
-| 15 | `"model_refusal"` | Always | — | Treats `schema.StopRefusal` as the final answer rather than an error. | Replace by name |
+| 5 | `"compact_tool"` | Default unless `deep.WithoutSummarization` | `compact_conversation` | Lets the agent deliberately compact completed work at a natural break by writing a durable compaction entry. | `deep.CompactTool`, `deep.WithoutSummarization`, or replace by name |
+| 6 | `deep.NameAsyncSubAgents` (`"async_subagents"`) | `deep.WithAsyncSubAgents` or `deep.WithRemoteSubAgents` | `start_async_task`, `check_async_task`, `update_async_task`, `cancel_async_task`, `list_async_tasks` | Runs background sub-agents (up to 16 concurrent by default). Completion notices are injected as `[background task update]` user messages. | `deep.WithAsyncSubAgents`, `deep.WithRemoteSubAgents`, `deep.WithWake`, `deep.WithMaxRunningTasks` |
+| 7 | `deep.NameInterpreter` (`"interpreter"`) | `deep.WithInterpreter` (sub-module `deep/interpreter`) | `eval` | Runs JavaScript in sandboxed QuickJS/WASM. `tools.<camel>(args)` re-enters the same agent middleware chain through `agent.CallTool`, including approvals; nested calls are durable child operations and completed calls are not repeated during replay. `state` persists in log entries. | `deep.WithInterpreter(interpreter.New(interpreter.Config{...}))` |
+| 8 | `"harness_profile"` | When a matching `deep.Profile` has request-side settings | — | Applies `PromptSuffix`, tool description overrides, excluded tools and default `ProfileSettings` to a copy of each model request. | `deep.RegisterProfile`, `deep.WithProfiles` |
+| 9 | `deep.NameSkills` (`"skills"`) | `deep.WithSkills` | `skill` (+ configured skill tools) | Lists `*/SKILL.md` skills and loads instructions on demand. Tools named by `include_tools` are withheld until the skill is read or pinned. | `deep.WithSkills`, `deep.WithSkillTools`, `deep.WithSkillToolResolver` |
+| 10 | `deep.NameMemory` (`"memory"`) | `deep.WithMemory` | — | Reads configured `AGENTS.md`-style memory files and appends them to the prompt. Missing files are skipped. | `deep.WithMemory("AGENTS.md", ...)`; structured memory uses `deep.LongTermMemory` |
+| 11 | `"unsupported_content"` | Always | — | Replaces media blocks the selected model cannot accept with omission notes in the outgoing request, recursively inside nested blocks. Stored history keeps the original blocks. | Replace by name |
+| 12 | `"context_pipeline"` | Always | — | Runs the explicit `agent/contextplan` transforms in order: offload old large results, truncate write/edit arguments, clear very old tool results, summarize at about 85% of the window, fit the remaining budget, and lay out cache-stable prefixes. Compaction still writes durable `log.Compaction` entries atomically with the assistant reply; folded messages can be archived under `/conversation_history/`. Each successful model call writes an `agent.context_plan` entry with token accounting and transform decisions. | `deep.WithSummarization(deep.SummarizationConfig{...})`, `deep.WithoutSummarization`, `deep.Config.Context.PromptCaching`, or replace the whole pipeline by name |
+| 13 | `"model_refusal"` | Always | — | Treats `schema.StopRefusal` as the final answer rather than an error. | Replace by name |
 
 ## Sub-Agent Default Stack
 
 Declarative sub-agents configured with `deep.WithSubAgents` build a leaner stack sharing the parent's thread-log store and long-term `kv` store:
 
 ```text
-todo_list → filesystem (parent or SubAgent.Permissions) → summarization → [SubAgent.Middleware...] → [human_in_the_loop (parent or SubAgent.InterruptOn)] → [harness_profile (for the sub-agent's own model)]
+todo_list → filesystem (parent or SubAgent.Permissions) → context_pipeline → [SubAgent.Middleware...] → [human_in_the_loop (parent or SubAgent.InterruptOn)] → [harness_profile (for the sub-agent's own model)]
 ```
 
 Sub-agents do **not** recursively receive the `task` capability unless one is explicitly included in `SubAgent.Middleware`.
@@ -69,3 +67,8 @@ for i, entry := range a.Chain().Entries {
 ```
 
 Use `a.Entries(ctx, thread)` for the immutable branch history and `a.View(ctx, thread)` for the model-visible projection. `deep.ThreadUIState` projects the todo list, file paths, pending approvals, asynchronous tasks and message count for user interfaces.
+
+
+## Context Pipeline Notes
+
+The standalone middleware constructors `deep.TruncateArgs` and `deep.Summarization` remain available for custom stacks. In the default stack their behavior is consolidated into `context_pipeline`; pass a middleware named `context_pipeline` to replace the whole pipeline, or use the extension event `compaction/summarize` to replace only summary generation. `agent/contextplan` exposes the individual transforms for building a custom pipeline.

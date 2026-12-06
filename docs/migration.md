@@ -1,5 +1,19 @@
 # Migration guide
 
+
+## deep context pipeline (unreleased)
+
+The default deep context-management middleware are consolidated into one inner middleware named `context_pipeline` (`agent/contextplan`). Runtime compaction semantics are unchanged: summaries are durable `log.Compaction` entries committed atomically with the assistant reply, archives still use `/conversation_history/`, and `deep.WithoutSummarization` still disables automatic and model-invoked compaction.
+
+Configuration replacement is narrower and more explicit:
+
+- Replace the whole default pipeline with a middleware named `context_pipeline` (usually `contextplan.Middleware`).
+- Build custom pipelines with the exported `contextplan` transforms.
+- Replace only summary generation in an extension by subscribing to the interceptable `ext.EventCompactionSummarize` (`compaction/summarize`) event.
+- `deep.TruncateArgs` and `deep.Summarization` remain available for custom stacks, but passing middleware with the legacy names `truncate_args`, `summarization` or `prompt_caching` no longer replaces pieces of the default pipeline because those pieces are not separate default middleware anymore.
+
+Every successful deep model call now appends an `agent.context_plan` entry containing section/token accounting and transform decisions. The entry intentionally omits message and prompt bodies, so logs do not duplicate the conversation.
+
 ## Unreleased: `x/serve` queue lease API
 
 The prototype `x/serve.Queue` interface is lease-oriented: implement `Dequeue(context.Context) (serve.Lease, error)` and acknowledge terminal processing with `Lease.Done`. `Server.Run` and `Server.CancelRun` now take a context as their first argument. Hosts that reinvoke one logical input after an uncertain crash should set the new `agent.Input.Key` to a stable idempotency key. The in-memory queue keeps the previous single-process behavior; use `serve.NewSQLQueue` for crash recovery across workers.

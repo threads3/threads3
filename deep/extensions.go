@@ -16,7 +16,7 @@ import (
 // WithExtensions refuses it.
 func tailNames() []string {
 	return []string{NameSkills, memoryTools(nil).Name(), "prompt_caching", NameMemory,
-		"human_in_the_loop", "unsupported_content", "model_refusal"}
+		"human_in_the_loop", "unsupported_content", "context_pipeline", "model_refusal"}
 }
 
 // WithExtensions installs the tools and middleware of an extension Host
