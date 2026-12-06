@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Checkpoint is a whole-worktree recovery commit. Ignored files are not
@@ -201,7 +202,6 @@ func snapshotWorktree(ctx context.Context, workdir, tmp string) (string, error) 
 		kept = append(kept, it)
 		fmt.Fprintf(&indexInfo, "%s %s\t%s\x00", it.mode, it.oid, it.path)
 	}
-	items = kept
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(tmp, "index")}
 	cmd := gitCmd(ctx, workdir, env, "update-index", "-z", "--index-info")
 	cmd.Stdin = &indexInfo
@@ -220,9 +220,12 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 	if message == "" {
 		message = "threads3 checkpoint"
 	}
-	var raw [8]byte
+	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
+	}
+	for i := range 8 {
+		raw[i] = byte(uint64(time.Now().UnixNano()) >> (56 - 8*i))
 	}
 	id := hex.EncodeToString(raw[:])
 	tmp, err := os.MkdirTemp("", "threads3-git-index-")
@@ -276,7 +279,7 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 // LatestCheckpoint returns the most recently created checkpoint ref of this
 // linked worktree (refs/worktree is per-worktree, unlike ordinary refs).
 func LatestCheckpoint(ctx context.Context, workdir string) (*Checkpoint, error) {
-	out, err := gitOutput(ctx, workdir, nil, "for-each-ref", "--sort=-creatordate", "--format=%(refname) %(objectname) %(subject)", checkpointRefPrefix)
+	out, err := gitOutput(ctx, workdir, nil, "for-each-ref", "--sort=-refname", "--format=%(refname) %(objectname) %(subject)", checkpointRefPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +340,7 @@ func safeTreePath(p string) bool {
 }
 
 func validCheckpointID(id string) bool {
-	if len(id) != 16 {
+	if len(id) != 24 {
 		return false
 	}
 	_, err := hex.DecodeString(id)
