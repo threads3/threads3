@@ -234,7 +234,6 @@ func Prepare(cfg Config) (*Environment, error) {
 	// lets EvalSymlinks apply the operating system's exact symlink semantics;
 	// a dangling config symlink is invalid rather than being resolved in Go.
 	sessionDir := filepath.Join(conf, "sessions", key)
-	expectedSessionDir := filepath.Join(resolveExistingPath(conf), "sessions", key)
 	canonicalSessionDir := func() string {
 		if resolved, err := filepath.EvalSymlinks(sessionDir); err == nil {
 			return resolved
@@ -244,12 +243,21 @@ func Prepare(cfg Config) (*Environment, error) {
 		// symlinked components still use the operating system's exact semantics.
 		return resolveExistingPath(sessionDir)
 	}
+	rejectSymlink := func(path string) error {
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("config directory %q must not relocate sessions through symlinks", conf)
+		}
+		return nil
+	}
+	if err := rejectSymlink(filepath.Join(conf, "sessions")); err != nil {
+		return nil, err
+	}
+	if err := rejectSymlink(sessionDir); err != nil {
+		return nil, err
+	}
 	if resolved := canonicalSessionDir(); resolved != "" {
 		if insideWorkspace(resolved) {
 			return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
-		}
-		if resolved != expectedSessionDir {
-			return nil, fmt.Errorf("config directory %q must not relocate sessions through symlinks", conf)
 		}
 	} else if insideWorkspace(sessionDir) {
 		// The path cannot be canonicalized yet (usually because it does not
@@ -265,12 +273,14 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, fmt.Errorf("resolve session directory: %w", err)
 	}
 	sessionDir = resolved
-	if sessionDir != expectedSessionDir {
-		return nil, fmt.Errorf("config directory %q must not relocate sessions through symlinks", conf)
-	}
 	if insideWorkspace(sessionDir) {
 		return nil, fmt.Errorf("config directory %q must not put sessions inside the workspace", conf)
 	}
+	sessionsRoot, err := filepath.EvalSymlinks(filepath.Dir(sessionDir))
+	if err != nil {
+		return nil, fmt.Errorf("resolve sessions directory: %w", err)
+	}
+	sessionDir = filepath.Join(sessionsRoot, key)
 	resolvedConf, err := filepath.EvalSymlinks(conf)
 	if err != nil {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
@@ -279,7 +289,7 @@ func Prepare(cfg Config) (*Environment, error) {
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
 	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork, WritableRoots: append([]string(nil), cfg.WritableRoots...),
-		DenyRead: []string{filepath.Dir(sessionDir)}}
+		DenyRead: []string{sessionsRoot}}
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
 	}
