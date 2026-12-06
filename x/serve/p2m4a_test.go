@@ -198,6 +198,17 @@ func TestDevEndpointsEnforceTenantNamespace(t *testing.T) {
 	}
 }
 
+func TestRedactedPreservesLargeIntegers(t *testing.T) {
+	v := redacted(map[string]any{"id": int64(9007199254740993)})
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "9007199254740993") {
+		t.Fatalf("large integer rounded: %s", raw)
+	}
+}
+
 func TestDevTreeRedactsSensitiveFields(t *testing.T) {
 	s, _ := devServer(t)
 	h, err := s.cfg.Store.Create(t.Context(), log.Header{ID: "secret-thread", Meta: map[string]string{"agent": "tester"}})

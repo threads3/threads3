@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -12,6 +13,16 @@ import (
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 )
+
+func decodeJSONValue(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
 
 func redactValue(v any) any {
 	switch x := v.(type) {
@@ -40,8 +51,8 @@ func redacted(v any) any {
 	if err != nil {
 		return "[unrepresentable]"
 	}
-	var x any
-	if json.Unmarshal(raw, &x) != nil {
+	x, err := decodeJSONValue(raw)
+	if err != nil {
 		return "[unrepresentable]"
 	}
 	return redactValue(x)
@@ -49,8 +60,8 @@ func redacted(v any) any {
 
 func redactedEntry(e log.Entry) log.Entry {
 	e.Data = append(json.RawMessage(nil), e.Data...)
-	var v any
-	if json.Unmarshal(e.Data, &v) != nil {
+	v, err := decodeJSONValue(e.Data)
+	if err != nil {
 		e.Data = json.RawMessage(`{"redacted":true}`)
 		return e
 	}
