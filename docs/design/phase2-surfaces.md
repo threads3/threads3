@@ -181,7 +181,7 @@ extensions:
 
 - `x/serve`：协议契约测试（每个协议一套黄金用例：同一脚本化 fake model 跑出的事件序列必须一致）；worker 崩溃注入（杀 worker → 另一 worker 接手 → 副作用恰好一次）；多租户隔离测试（跨租户读写一律 404）。
 - `x/dev`：前端用 Playwright 跑关键路径（打开线程、fork、审批）；后端 API 用 httptest。
-- `x/code`：TUI 用 `teatest` 做快照测试；端到端用 fake model 脚本跑"改 bug → 跑测试 → 提交"全流程；无头模式进 CI。
+- `x/code`：TUI 先用 Bubble Tea v2 model 级测试与 fake model 端到端流式/审批测试（上游暂无稳定的 v2 `teatest`）；后续覆盖"改 bug → 跑测试 → 提交"全流程；无头模式进 CI。
 
 ## 7. 里程碑
 
@@ -295,13 +295,13 @@ P2M5a（第 5a 周，编码基础）实施时固定以下边界：
 |---|---|
 | 协议多、维护面大 | 每个协议是独立扩展，核心只维护 REST/SSE 和 JSON-RPC |
 | 前端技术栈引入 Node 构建 | 产物提交到仓库并 `go:embed`，Go 用户无需 Node |
-| TUI 依赖较重 | 放在独立 module `x/code`，主模块不引入 |
+| TUI 依赖较重 | 初稿倾向独立 module `x/code`；P2M5b 因根模块 `cmd/threads3` 直接嵌入 TUI，改为终端层直接依赖并固定版本，后续拆 SDK/CLI 时再重评 |
 | 待决：队列默认实现选 SQL 还是 Redis | 倾向 SQL（复用日志存储，部署少一个组件），Redis 作为扩展 |
 | 待决：`code` 是否内置 LSP | 倾向作为扩展提供（`code/lsp`），首版不做 |
 
 P2M5b（TUI、队列、斜杠命令、checkpoint/undo）实施时固定以下边界：
 
-- TUI 使用当前维护的 Bubble Tea v2 / Lip Gloss v2（`charm.land/...`）；它们属于终端交互层的直接依赖，不是核心 durable/agent 层的依赖。
+- TUI 使用当前维护的 Bubble Tea v2 / Lip Gloss v2（`charm.land/...`）。这是对初稿“独立 module x/code”的显式调整：根模块 `cmd/threads3` 直接嵌入交互 shell，若在嵌套 module 中实现 TUI 会造成主 CLI 对未发布本地模块的 replace/version 耦合；因此本里程碑将终端依赖固定在主模块，但它们只被 `x/code/tui` 与 CLI 链接，不进入 durable/agent/deep 核心层。后续拆出独立 headless/SDK/CLI 边界时再重评 module 拆分。
 - steer 通过 `Agent.Steer` 写入当前线程；follow-up 是 TUI 本地队列，在当前 invocation 到达终态后才作为下一次 durable input 提交。取消运行会把未提交的 follow-up 退回编辑器；已经进入 steer 或 durable input 的消息不撤回。
 - `@image` 引用把工作区内 PNG/JPEG/GIF/WebP 作为图片块发送；终端剪贴板二进制图片协议差异较大，本里程碑先支持粘贴/输入图片文件引用，系统剪贴板图片留给后续平台适配。
 - git checkpoint 不用 `git stash push`：它会真实改写工作区/index，且 untracked 恢复语义不适合自动撤销。实现用临时 index 记录整棵工作树（尊重 ignore）到 `refs/threads3/checkpoints/`；`/undo` 恢复该 tree，并删除 checkpoint 后新增的非 ignored 文件。

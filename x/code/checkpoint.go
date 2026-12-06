@@ -76,7 +76,13 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 		args = append(args, "-p", "HEAD")
 	}
 	args = append(args, "-m", "threads3 checkpoint: "+message)
-	commit, err := gitOutput(ctx, workdir, nil, args...)
+	commitEnv := []string{
+		"GIT_AUTHOR_NAME=threads3",
+		"GIT_AUTHOR_EMAIL=threads3@localhost",
+		"GIT_COMMITTER_NAME=threads3",
+		"GIT_COMMITTER_EMAIL=threads3@localhost",
+	}
+	commit, err := gitOutput(ctx, workdir, commitEnv, args...)
 	if err != nil {
 		return nil, err
 	}

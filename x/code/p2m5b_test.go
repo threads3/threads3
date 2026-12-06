@@ -108,8 +108,6 @@ func TestThreadUsage(t *testing.T) {
 func TestCheckpointSupportsUnbornHead(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")
-	git(t, dir, "config", "user.email", "test@example.com")
-	git(t, dir, "config", "user.name", "test")
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one"), 0o600); err != nil {
 		t.Fatal(err)
 	}
