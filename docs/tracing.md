@@ -37,9 +37,10 @@ defer handler.Close()
 `x/tracing` 提供所有出口共用的异步批量 Handler：
 
 - `SampleRate`：采样率，默认 1。
-- `IncludeContent`：默认 false，不上报 prompt、输出、工具参数或 chunk；metadata、usage 和成本仍会上报。
+- `IncludeContent`：默认 false，不上报 prompt、输出、工具参数、chunk 或原始错误文本；metadata、usage 和成本仍会上报。
 - `BatchSize`、`FlushInterval`、`QueueSize`：批量和队列控制。
 - exporter 错误只在后台丢弃，不影响 agent 执行。
+- 事件携带 root-first 的 `SpanPath`；出口可以在事件跨批或父子结束顺序交错时重建 span 树。
 
 模型 cost 在 `model/catalog` 能识别 `provider:model` 且有价格数据时写入 `threads3.cost_usd`；无法识别时不伪造成本。
 
