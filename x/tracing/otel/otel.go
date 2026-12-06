@@ -35,7 +35,10 @@ type Config struct {
 	MutateSpan     SpanMutator
 }
 
-type openSpan struct{ start time.Time }
+type openSpan struct {
+	start time.Time
+	input any
+}
 
 // Exporter converts batches of tracing events into OTLP spans.
 type Exporter struct {
@@ -98,13 +101,16 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 	for _, ev := range events {
 		switch ev.Type {
 		case tracing.EventStart:
-			e.open[ev.SpanID] = openSpan{start: ev.Start}
+			e.open[ev.SpanID] = openSpan{start: ev.Start, input: ev.Input}
 		case tracing.EventEnd, tracing.EventError:
 			o := e.open[ev.SpanID]
 			delete(e.open, ev.SpanID)
 			start := o.start
 			if start.IsZero() {
 				start = ev.End
+			}
+			if ev.Input == nil {
+				ev.Input = o.input
 			}
 			spans = append(spans, makeSpan(ev, start, e.cfg.MutateSpan))
 		}

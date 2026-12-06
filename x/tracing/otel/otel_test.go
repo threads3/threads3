@@ -91,3 +91,29 @@ func TestFromEnvUsesTraceSpecificEndpointUnchanged(t *testing.T) {
 		t.Fatalf("path %q", path)
 	}
 }
+
+func TestExporterCarriesInputFromStartEvent(t *testing.T) {
+	var payload map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+	}))
+	defer srv.Close()
+	ex := oteltrace.New(oteltrace.Config{Endpoint: srv.URL})
+	now := time.Now()
+	events := []tracing.Event{
+		{Type: tracing.EventStart, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), Start: now, Input: map[string]any{"prompt": "secret"}},
+		{Type: tracing.EventEnd, Kind: agent.KindModel, Name: "p:m", TraceID: strings32('1'), SpanID: strings16('2'), End: now.Add(time.Millisecond)},
+	}
+	if err := ex.Export(context.Background(), events); err != nil {
+		t.Fatal(err)
+	}
+	rs := payload["resourceSpans"].([]any)[0].(map[string]any)
+	sp := rs["scopeSpans"].([]any)[0].(map[string]any)["spans"].([]any)[0].(map[string]any)
+	for _, a := range sp["attributes"].([]any) {
+		m := a.(map[string]any)
+		if m["key"] == "gen_ai.input.messages" {
+			return
+		}
+	}
+	t.Fatalf("input attr missing %+v", sp)
+}
