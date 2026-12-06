@@ -23,11 +23,16 @@ type SpanMutator func(attrs map[string]any, ev tracing.Event)
 
 // Config configures an Exporter.
 type Config struct {
-	Endpoint   string
-	Headers    map[string]string
-	Service    string
-	Client     *http.Client
-	MutateSpan SpanMutator
+	// Endpoint is the OTLP collector base URL unless TracesEndpoint is true.
+	Endpoint string
+	// TracesEndpoint marks Endpoint as the complete traces URL. It is used for
+	// OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, which the OTLP specification defines
+	// as a full signal-specific URL.
+	TracesEndpoint bool
+	Headers        map[string]string
+	Service        string
+	Client         *http.Client
+	MutateSpan     SpanMutator
 }
 
 type openSpan struct{ start time.Time }
@@ -63,6 +68,7 @@ func FromEnv(service string) *Exporter { return FromEnvFunc(os.Getenv, service) 
 
 func FromEnvFunc(getenv func(string) string, service string) *Exporter {
 	ep := getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+	tracesEndpoint := ep != ""
 	if ep == "" {
 		ep = getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
 	}
@@ -78,7 +84,7 @@ func FromEnvFunc(getenv func(string) string, service string) *Exporter {
 			headers[strings.TrimSpace(kv[:i])] = kv[i+1:]
 		}
 	}
-	return New(Config{Endpoint: ep, Headers: headers, Service: service})
+	return New(Config{Endpoint: ep, TracesEndpoint: tracesEndpoint, Headers: headers, Service: service})
 }
 
 // Export implements tracing.Exporter. Stream chunks are represented by the
@@ -184,6 +190,13 @@ type span struct {
 	Kind                            int
 }
 
+func (e *Exporter) tracesURL() string {
+	if e.cfg.TracesEndpoint {
+		return e.cfg.Endpoint
+	}
+	return e.cfg.Endpoint + "/v1/traces"
+}
+
 func (e *Exporter) post(ctx context.Context, spans []span) error {
 	body, _ := json.Marshal(map[string]any{"resourceSpans": []any{map[string]any{
 		"resource":   map[string]any{"attributes": []any{map[string]any{"key": "service.name", "value": map[string]any{"stringValue": e.cfg.Service}}}},
@@ -191,7 +204,7 @@ func (e *Exporter) post(ctx context.Context, spans []span) error {
 	}}})
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, "POST", e.cfg.Endpoint+"/v1/traces", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, "POST", e.tracesURL(), bytes.NewReader(body))
 		if err != nil {
 			return err
 		}

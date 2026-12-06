@@ -65,3 +65,29 @@ func strings16(c rune) string {
 	}
 	return string(b)
 }
+
+func TestFromEnvUsesTraceSpecificEndpointUnchanged(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+	}))
+	defer srv.Close()
+	full := srv.URL + "/v1/traces"
+	ex := oteltrace.FromEnvFunc(func(key string) string {
+		if key == "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT" {
+			return full
+		}
+		return ""
+	}, "svc")
+	if ex == nil {
+		t.Fatal("nil exporter")
+	}
+	now := time.Now()
+	events := []tracing.Event{{Type: tracing.EventEnd, Kind: agent.KindTool, Name: "lookup", TraceID: strings32('1'), SpanID: strings16('2'), Start: now, End: now}}
+	if err := ex.Export(context.Background(), events); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/v1/traces" {
+		t.Fatalf("path %q", path)
+	}
+}
