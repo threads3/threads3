@@ -2,6 +2,7 @@ package tracing_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 
@@ -57,4 +58,20 @@ func TestExporterPanicAndLateEmitAreIsolated(t *testing.T) {
 	h.OnEnd(ctx, agent.RunInfo{Kind: agent.KindAgent, Name: "a"}, nil)
 	h.Close()
 	h.OnEnd(ctx, agent.RunInfo{Kind: agent.KindAgent, Name: "a"}, nil)
+}
+
+func TestErrorMessagesAreRedactedByDefault(t *testing.T) {
+	ex := &memExporter{}
+	h := tracing.NewHandler(tracing.HandlerConfig{Exporter: ex, BatchSize: 1})
+	info := agent.RunInfo{Kind: agent.KindModel, Name: "p:m"}
+	ctx := h.OnStart(context.Background(), info, nil)
+	h.OnError(ctx, info, errors.New("provider echoed prompt secret"))
+	h.Close()
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	for _, ev := range ex.events {
+		if ev.Type == tracing.EventError && ev.Error != "<redacted>" {
+			t.Fatalf("unredacted error %q", ev.Error)
+		}
+	}
 }

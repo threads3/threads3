@@ -280,7 +280,11 @@ func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, er
 		}
 	case err != nil:
 		ev.Type = EventError
-		ev.Error = err.Error()
+		if h.cfg.IncludeContent {
+			ev.Error = err.Error()
+		} else {
+			ev.Error = "<redacted>"
+		}
 		ev.ErrorType = string(schema.CodeOf(err))
 	default:
 		ev.Type = EventEnd
