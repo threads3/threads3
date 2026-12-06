@@ -466,11 +466,14 @@ func (s summarizeTransform) Apply(ctx context.Context, p *Plan) error {
 	if !ok {
 		return fmt.Errorf("summarize outside durable execution")
 	}
-	source := p.original
-	if len(source) != len(p.Request.Messages) {
-		source = p.Request.Messages
+	archiveSource := p.original
+	if len(archiveSource) != len(p.Request.Messages) {
+		archiveSource = p.Request.Messages
 	}
-	old := CloneRequest(&model.Request{Messages: source[:cut]}).Messages
+	archiveOld := CloneRequest(&model.Request{Messages: archiveSource[:cut]}).Messages
+	// The summarizer sees the same bounded/transformed prefix that caused
+	// compaction; archiveOld independently preserves the original payloads.
+	old := CloneRequest(&model.Request{Messages: p.Request.Messages[:cut]}).Messages
 	summary, err := durable.StepEntries(dc, "summarize", func(stepCtx context.Context) (summaryOutcome, []log.Entry, error) {
 		summarizer := s.cfg.Summarizer
 		if summarizer == nil {
@@ -510,7 +513,7 @@ func (s summarizeTransform) Apply(ctx context.Context, p *Plan) error {
 	var archiveEntries []log.Entry
 	if s.cfg.Archive != nil {
 		through := p.Request.Messages[cut-1].ID
-		ref, entries, aerr := s.cfg.Archive(ctx, through, old)
+		ref, entries, aerr := s.cfg.Archive(ctx, through, archiveOld)
 		if aerr == nil && ref != "" {
 			archived = append(archived, ref)
 			archiveEntries = append(archiveEntries, entries...)
