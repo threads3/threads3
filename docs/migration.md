@@ -1,6 +1,19 @@
 # Migration guide
 
 
+## Unified tracing callbacks (unreleased)
+
+New tracing should use the callback pipeline instead of adding another middleware exporter:
+
+```go
+h := oteltrace.NewHandler(cfg, tracing.HandlerConfig{})
+agent.New(agent.Config{Middleware: []agent.Middleware{agent.WithCallbacks(h)}})
+```
+
+`x/tracing/otel` reads the same standard OTLP environment variables through `FromEnv`; Langfuse and LangSmith have their own `FromEnv` helpers. Content is redacted unless `tracing.HandlerConfig.IncludeContent` is true. Model, prompt, tool input and output payloads therefore no longer depend on each vendor exporter implementing its own redaction policy.
+
+`integrations/otel.Exporter.Middleware()` is kept for compatibility and still uses the older middleware instrumentation. It is not a breaking removal in this milestone, but new code should migrate to `x/tracing/otel`; use `integrations/otel/otelsdk` only when the application needs spans in its own OpenTelemetry SDK `TracerProvider`.
+
 ## deep context pipeline (unreleased)
 
 The default deep context-management middleware are consolidated into one inner middleware named `context_pipeline` (`agent/contextplan`). Runtime compaction semantics are unchanged: summaries are durable `log.Compaction` entries committed atomically with the assistant reply, archives still use `/conversation_history/`, and `deep.WithoutSummarization` still disables automatic and model-invoked compaction.
@@ -52,4 +65,4 @@ Package `session` was renamed to `log`; rewrite `session.` qualifiers as `log.` 
 
 The new agent core is `agent.New`. Durable execution primitives are `durable.Run`, `durable.StepEntries`, `durable.Await`, `durable.Resume`, `durable.Effect`, `durable.Reconcile` and `durable.Child`. Declarative deep agents use `deep.NewConfig`, `deep.OpenConfig` and `deep.OpenWithConfig`; legacy `deep.New` and `deep.Open` remain compatibility constructors during the 0.5 series.
 
-Model adapters are opened with `provider.Open` or scripted offline with `fake.Script`; storage backends implement `store.Store`; OTel middleware is `otel.Exporter.Middleware`; MCP exposure uses `mcpserver.AgentTool`.
+Model adapters are opened with `provider.Open` or scripted offline with `fake.Script`; storage backends implement `store.Store`; unified tracing is `x/tracing/otel` (legacy middleware `otel.Exporter.Middleware` remains for compatibility); MCP exposure uses `mcpserver.AgentTool`.

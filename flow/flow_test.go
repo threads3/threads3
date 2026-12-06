@@ -424,3 +424,82 @@ func TestJSONLRestartRecoversFlow(t *testing.T) {
 		t.Fatalf("node starts = %d (first attempt plus post-resume replay)", runs.Load())
 	}
 }
+
+type flowCallbackRecorder struct{ events []string }
+
+func (h *flowCallbackRecorder) OnStart(ctx context.Context, info durable.RunInfo, input any) context.Context {
+	h.events = append(h.events, "start:"+string(info.Kind)+":"+info.Name)
+	return ctx
+}
+func (h *flowCallbackRecorder) OnEnd(ctx context.Context, info durable.RunInfo, output any) {
+	h.events = append(h.events, "end:"+string(info.Kind)+":"+info.Name)
+}
+func (h *flowCallbackRecorder) OnError(ctx context.Context, info durable.RunInfo, err error) {
+	h.events = append(h.events, "error:"+string(info.Kind)+":"+info.Name)
+}
+func (h *flowCallbackRecorder) OnStream(ctx context.Context, info durable.RunInfo, chunk any) {}
+
+func TestFlowNodeCallbacksAreDurableScoped(t *testing.T) {
+	type state struct {
+		Value string `json:"value"`
+	}
+	g := flow.NewStateGraph[state]().AddNode("work", func(context.Context, state) (state, error) { return state{Value: "done"}, nil }).AddEdge(flow.START, "work").AddEdge("work", flow.END)
+	r, err := g.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &flowCallbackRecorder{}
+	_, pending, err := r.Run(context.Background(), log.NewMemory(), "flow-cb", r.Input(state{}), durable.WithCallbacks(h))
+	if err != nil || len(pending) != 0 {
+		t.Fatal(err, pending)
+	}
+	var nodeStart, nodeEnd, stepStart bool
+	for _, e := range h.events {
+		if e == "start:flow_node:work" {
+			nodeStart = true
+		}
+		if e == "end:flow_node:work" {
+			nodeEnd = true
+		}
+		if strings.HasPrefix(e, "start:step:") {
+			stepStart = true
+		}
+	}
+	if !nodeStart || !nodeEnd || !stepStart {
+		t.Fatalf("events %v", h.events)
+	}
+}
+
+func TestInterruptedFlowNodeClosesCallbackObservation(t *testing.T) {
+	type state struct {
+		Value string `json:"value"`
+	}
+	g := flow.NewStateGraph[state]().AddNode("work", func(ctx context.Context, s state) (state, error) {
+		answer, err := flow.InterruptAs[bool](ctx, "approval", nil)
+		if err != nil || !answer {
+			return state{}, err
+		}
+		return s, nil
+	}).AddEdge(flow.START, "work").AddEdge("work", flow.END)
+	r, err := g.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &flowCallbackRecorder{}
+	_, pending, err := r.Run(context.Background(), log.NewMemory(), "flow-cb-pause", r.Input(state{}), durable.WithCallbacks(h))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 {
+		t.Fatalf("pending %+v", pending)
+	}
+	found := false
+	for _, e := range h.events {
+		if e == "error:flow_node:work" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("events %v", h.events)
+	}
+}
