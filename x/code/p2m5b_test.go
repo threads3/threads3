@@ -1,0 +1,105 @@
+package code_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/schema"
+	code "github.com/threads3/threads3/x/code"
+)
+
+func TestParseCommandAndQueueInput(t *testing.T) {
+	cmd, ok := code.ParseCommand("/approve-mode auto")
+	if !ok || cmd.Name != "approve-mode" || cmd.Args != "auto" {
+		t.Fatalf("cmd %+v %v", cmd, ok)
+	}
+	if _, ok := code.ParseCommand("hello"); ok {
+		t.Fatal("plain input parsed as command")
+	}
+	if got := code.ParseQueuedInput("!steer now"); got.Mode != code.QueueSteer || got.Text != "steer now" {
+		t.Fatalf("steer %+v", got)
+	}
+	if got := code.ParseQueuedInput("next"); got.Mode != code.QueueFollowUp || got.Text != "next" {
+		t.Fatalf("followup %+v", got)
+	}
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %s %v", args, out, err)
+	}
+}
+
+func TestCheckpointUndoRestoresWorktree(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	git(t, dir, "commit", "-m", "initial")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "before agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cp.ID == "" || cp.Commit == "" {
+		t.Fatalf("checkpoint %+v", cp)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("three"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "later.txt"), []byte("later"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{"a.txt": "two", "new.txt": "new"} {
+		b, err := os.ReadFile(filepath.Join(dir, path))
+		if err != nil || string(b) != want {
+			t.Fatalf("%s %q %v", path, b, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "later.txt")); !os.IsNotExist(err) {
+		t.Fatalf("later.txt still exists: %v", err)
+	}
+}
+
+func TestThreadUsage(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Usage: &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}}}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := a.ThreadUsage(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Total.InputTokens != 3 || u.Total.OutputTokens != 4 {
+		t.Fatalf("usage %+v", u)
+	}
+}
