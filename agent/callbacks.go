@@ -23,7 +23,7 @@ const (
 type RunInfo = durable.RunInfo
 
 // Handler observes agent execution. Handlers are read-only observers and
-// errors/results are copies.
+// errors/results are copies; implementations must be safe for concurrent use.
 type Handler = durable.Handler
 
 // CallbacksConfig controls execution observers.
@@ -52,12 +52,23 @@ func callbackSafely(fn func()) {
 	fn()
 }
 
+func copyAttrs(attrs map[string]any) map[string]any {
+	if attrs == nil {
+		return nil
+	}
+	out := make(map[string]any, len(attrs))
+	for k, v := range attrs {
+		out[k] = v
+	}
+	return out
+}
+
 func (a *Agent) callbackStart(ctx context.Context, kind Kind, name, thread, step string, input any, attrs map[string]any) (context.Context, RunInfo) {
 	replay, _ := attrs["replay"].(bool)
 	if replay && !a.cfg.Callbacks.ReplayEvents {
 		return ctx, RunInfo{}
 	}
-	info := RunInfo{Kind: kind, Name: name, Thread: thread, StepKey: step, Attrs: attrs, Replay: replay}
+	info := RunInfo{Kind: kind, Name: name, Thread: thread, StepKey: step, Attrs: copyAttrs(attrs), Replay: replay}
 	for _, h := range a.cfg.Callbacks.Handlers {
 		if h == nil {
 			continue

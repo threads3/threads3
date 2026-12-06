@@ -18,6 +18,9 @@ func TestExportMapsRunTree(t *testing.T) {
 	var key string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		key = r.Header.Get("x-api-key")
+		if r.URL.Path != "/api/v1/runs/batch" {
+			t.Errorf("path %s", r.URL.Path)
+		}
 		_ = json.NewDecoder(r.Body).Decode(&payload)
 	}))
 	defer srv.Close()

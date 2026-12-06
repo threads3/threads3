@@ -20,6 +20,9 @@ func TestExportMapsGenerationUsageAndCost(t *testing.T) {
 	var ok bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, pass, ok = r.BasicAuth()
+		if r.URL.Path != "/api/public/ingestion" {
+			t.Errorf("path %s", r.URL.Path)
+		}
 		_ = json.NewDecoder(r.Body).Decode(&payload)
 	}))
 	defer srv.Close()

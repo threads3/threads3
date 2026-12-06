@@ -32,7 +32,8 @@ type RunInfo struct {
 
 // Handler observes durable execution. OnStart may return a derived context
 // for exporter state; callbacks are read-only observers and errors/results
-// are copies. Handlers must be fast and must not affect execution.
+// are copies. Handlers must be fast, safe for concurrent use and must not
+// affect execution.
 type Handler interface {
 	OnStart(ctx context.Context, info RunInfo, input any) context.Context
 	OnEnd(ctx context.Context, info RunInfo, output any)
@@ -85,6 +86,17 @@ func callbackHandlers(ctx context.Context) (callbackConfig, bool) {
 	return cfg, ok && len(cfg.handlers) != 0
 }
 
+func copyAttrs(attrs map[string]any) map[string]any {
+	if attrs == nil {
+		return nil
+	}
+	out := make(map[string]any, len(attrs))
+	for k, v := range attrs {
+		out[k] = v
+	}
+	return out
+}
+
 // CallbackStart starts one read-only observation using handlers registered
 // with WithCallbacks. Framework layers use it for higher-level kinds such as
 // flow nodes; most users register handlers rather than emitting events.
@@ -93,7 +105,7 @@ func CallbackStart(ctx context.Context, kind Kind, name, stepKey string, input a
 	if !ok {
 		return ctx, RunInfo{}
 	}
-	info := RunInfo{Kind: kind, Name: name, Thread: cfg.thread, StepKey: stepKey, Attrs: attrs}
+	info := RunInfo{Kind: kind, Name: name, Thread: cfg.thread, StepKey: stepKey, Attrs: copyAttrs(attrs)}
 	input = callbackCopy(input)
 	for _, h := range cfg.handlers {
 		if h == nil {

@@ -282,7 +282,7 @@ func (a *Agent) publishModelDelta(ctx context.Context, ev model.StreamEvent) {
 		return
 	}
 	a.events.publish(thread, Event{Kind: EventKind(ev.Type), Agent: a.cfg.Name, Index: ev.Index, Delta: ev.Delta, Text: ev.Delta, ToolCallID: ev.ToolCallID, ToolName: ev.ToolName})
-	if info, ok := ctx.Value(modelCallbackKey{}).(RunInfo); ok {
+	if info, ok := ctx.Value(modelCallbackKey{}).(RunInfo); ok && len(a.cfg.Callbacks.Handlers) != 0 {
 		a.callbackStream(ctx, info, callbackCopy(ev))
 	}
 }

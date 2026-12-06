@@ -326,7 +326,11 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 		if err != nil {
 			a.callbackError(ctx, runInfo, err)
 		} else {
-			a.callbackEnd(ctx, runInfo, callbackCopy(res))
+			var out any
+			if len(a.cfg.Callbacks.Handlers) != 0 {
+				out = callbackCopy(res)
+			}
+			a.callbackEnd(ctx, runInfo, out)
 		}
 		return res, err
 	}
@@ -337,7 +341,11 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	if err != nil {
 		a.callbackError(ctx, runInfo, err)
 	} else {
-		a.callbackEnd(ctx, runInfo, callbackCopy(res))
+		var out any
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			out = callbackCopy(res)
+		}
+		a.callbackEnd(ctx, runInfo, out)
 	}
 	return res, err
 }
