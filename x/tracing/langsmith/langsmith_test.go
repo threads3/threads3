@@ -38,3 +38,40 @@ func TestExportMapsRunTree(t *testing.T) {
 		t.Fatalf("run %+v", patch)
 	}
 }
+
+func TestRunTreeUsesDottedOrderAndRootTraceID(t *testing.T) {
+	var payload map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+	}))
+	defer srv.Close()
+	ex := langsmith.New(langsmith.Config{Endpoint: srv.URL})
+	now := time.Now()
+	events := []tracing.Event{
+		{Type: tracing.EventStart, Kind: agent.KindAgent, Name: "agent", TraceID: "tr", SpanID: "rootspan", Start: now},
+		{Type: tracing.EventStart, Kind: agent.KindTool, Name: "lookup", TraceID: "tr", SpanID: "toolspan", ParentID: "rootspan", Start: now.Add(time.Millisecond)},
+		{Type: tracing.EventEnd, Kind: agent.KindTool, Name: "lookup", TraceID: "tr", SpanID: "toolspan", ParentID: "rootspan", Start: now.Add(time.Millisecond), End: now.Add(2 * time.Millisecond)},
+	}
+	if err := ex.Export(context.Background(), events); err != nil {
+		t.Fatal(err)
+	}
+	post := payload["post"].([]any)
+	root := post[0].(map[string]any)
+	child := post[1].(map[string]any)
+	if root["id"] != root["trace_id"] {
+		t.Fatalf("root id != trace id: %+v", root)
+	}
+	if root["dotted_order"] == "" || child["dotted_order"] == "" {
+		t.Fatalf("missing dotted order root=%+v child=%+v", root, child)
+	}
+	if child["parent_run_id"] != root["id"] {
+		t.Fatalf("child parent %+v root %+v", child, root)
+	}
+	if len(child["dotted_order"].(string)) <= len(root["dotted_order"].(string)) {
+		t.Fatalf("child dotted order not nested: %+v", child)
+	}
+	patch := payload["patch"].([]any)[0].(map[string]any)
+	if patch["dotted_order"] != child["dotted_order"] {
+		t.Fatalf("patch dotted order %+v child %+v", patch, child)
+	}
+}
