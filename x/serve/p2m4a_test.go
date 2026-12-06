@@ -198,6 +198,92 @@ func TestDevEndpointsEnforceTenantNamespace(t *testing.T) {
 	}
 }
 
+func TestDevUsageCountsGeneratedAndAuxiliaryCalls(t *testing.T) {
+	usage := func(in, out int64) *schema.Usage {
+		return &schema.Usage{InputTokens: in, OutputTokens: out, Known: true}
+	}
+	msg := func(text string, u *schema.Usage) *schema.Message {
+		return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: text}}, Usage: u}
+	}
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: msg("one", usage(5, 2))},
+		{Message: msg("two", usage(7, 3))},
+	}})
+	store := log.NewMemory()
+	mw := agent.MiddlewareFuncs("usage-reporter", agent.MiddlewareOptions{WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
+		return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+			agent.ReportUsage(ctx, usage(11, 1))
+			return next(ctx, req)
+		}
+	}})
+	a, err := agent.New(agent.Config{Name: "tester", Model: fm, Store: store, Middleware: []agent.Middleware{mw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(t.Context(), "usage-thread", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	imported := schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "imported"}}, Usage: usage(100, 100)}
+	if _, err := a.Invoke(t.Context(), "usage-thread", agent.Input{Messages: []schema.Message{imported, {Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "again"}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Surfaces: []Surface{SurfaceDev}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := devGet(t, s.Handler(), "/v1/dev/threads/usage-thread/usage")
+	if w.Code != 200 {
+		t.Fatalf("usage %d %s", w.Code, w.Body)
+	}
+	var out struct {
+		Total   schema.Usage `json:"total"`
+		Unknown int          `json:"unknown_calls"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	// Main calls contribute 5+7 input and 2+3 output. The two auxiliary
+	// entries contribute 2*11 input and 2*1 output. The imported assistant's
+	// 100/100 historical usage must not be counted as a model call here.
+	if out.Total.InputTokens != 34 || out.Total.OutputTokens != 7 || out.Unknown != 0 {
+		t.Fatalf("usage total %+v unknown %d", out.Total, out.Unknown)
+	}
+}
+
+func TestDevUsageCountsUnknownProviderUsage(t *testing.T) {
+	msg := &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "one"}}, Usage: &schema.Usage{Known: false}}
+	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: msg}}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fm, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(t.Context(), "unknown-usage-thread", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Surfaces: []Surface{SurfaceDev}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := devGet(t, s.Handler(), "/v1/dev/threads/unknown-usage-thread/usage")
+	var out struct {
+		Total   schema.Usage `json:"total"`
+		Unknown int          `json:"unknown_calls"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Unknown != 1 || out.Total.Known {
+		t.Fatalf("unknown usage total %+v count %d", out.Total, out.Unknown)
+	}
+}
+
 func TestRedactedPreservesLargeIntegers(t *testing.T) {
 	v := redacted(map[string]any{"id": int64(9007199254740993)})
 	raw, err := json.Marshal(v)

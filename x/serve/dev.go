@@ -411,6 +411,24 @@ func (s *Server) handleDevModelIO(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"exchanges": all, "total": total, "offset": offset, "limit": limit})
 }
 
+func generatedAssistantMessage(path []log.Entry, index int) bool {
+	for i := index + 1; i < len(path); i++ {
+		if path[i].Type != log.Step.Name() {
+			continue
+		}
+		d, err := log.Step.Decode(path[i])
+		if err != nil {
+			return false
+		}
+		key := d.Key
+		if slash := strings.LastIndexByte(key, '/'); slash >= 0 {
+			key = key[slash+1:]
+		}
+		return strings.HasPrefix(key, "model#")
+	}
+	return false
+}
+
 func (s *Server) handleDevUsage(w http.ResponseWriter, r *http.Request) {
 	path, h, err := s.devPath(r)
 	if h != nil {
@@ -437,12 +455,15 @@ func (s *Server) handleDevUsage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cur.Add(u)
+		if !u.Known {
+			unknown++
+		}
 	}
-	for _, e := range path {
+	for i, e := range path {
 		switch e.Type {
 		case log.Message.Name():
 			m, err := log.Message.Decode(e)
-			if err != nil || m.Role != schema.RoleAssistant {
+			if err != nil || m.Role != schema.RoleAssistant || !generatedAssistantMessage(path, i) {
 				continue
 			}
 			add(m.Model, m.Usage)
