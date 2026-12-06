@@ -270,6 +270,15 @@ P2M4b（嵌入式前端）实施时固定以下边界：
 - 前端挂载在同一 surface 的 `/v1/dev/`（API 仍位于其下的 `/v1/dev/threads...`），Go embed 静态文件；严格 CSP、无外部资源，动态数据全部经 DOM 文本渲染。静态 shell 本身不含线程数据，因此不重复要求 Authorization；所有 API 请求仍由浏览器端输入的 Bearer token 按 read scope 授权。
 - UI 使用 Preact（`x/serve/devui-src` JSX 源码，esbuild 产物提交在 `x/serve/devui`），Go 用户构建/运行不需要 Node；当前产物约 22 KB，低于 300 KB 预算。本里程碑覆盖线程列表、会话树、时间线、上下文检视器、Model I/O 与用量视图；fork/resume 交互、审批面板、扩展/工作流拓扑、分支对比和自动刷新仍归 P2M4c。
 
+P2M4c（watch 与高级视图）实施时固定以下边界：
+
+- `--watch` 是面向框架源码开发的原型：必须在 threads3 Go module 内启动；它按需用 npm 重建嵌入式前端，再执行 `go build ./cmd/threads3`，每一代写入独立临时二进制（避免覆盖仍在运行的 Windows 可执行文件），随后杀掉旧进程并启动新进程。监听每 500 ms 扫描 `.go`/`.jsx`/`.css`/`.html`/`package.json` 的 size+mtime 指纹，跳过 `.git` 和 `node_modules`；不引入平台特定 fsnotify 依赖。重启会中断当前 HTTP 连接和进程内 runner，但线程日志与审批状态是持久事实。
+- tree 视图现在在 durable 边界条目上提供 fork 表单，仍受 `Config.DevWrite` 与写 scope 约束。审批面板列出分支投影出的待办 `Await` 并支持批准/拒绝/自定义 JSON 答复；`outcome_unknown` 的非幂等副作用不能靠布尔审批解决，因此只提示用原生 reconcile API，不伪造批准按钮。
+- 分支对比接受同一 active branch 上两个 durable 边界条目，重建各自父链后求公共前缀和分叉后缀；输出默认每侧 200 条、上限 1000 条并带总数/truncated 标记。它不是任意日志拓扑的图形 diff。
+- 扩展端点读取注册时显式提供的 `serve.AgentDiagnostics.Extensions` 快照：已加载扩展、事件目录、订阅关系，以及 `ext.Boot` 记录的 profile rows；`serve.DiagnosticsFor` 可从已经构建好的 deep agent 提取 `deep.Agent.DevExtensions()`，但 dev endpoint 不会为了调试而调用 factory 构建 agent（构建可能打开外部资源）。没有注册诊断的 agent 明确返回 `registry_available:false`，只显示线程中观察到的条目类型统计。快照内容仍走与 Model I/O 相同的递归 key-based 脱敏，不能证明任意字符串无密钥。
+- 工作流图是从 `Step`/`Effect`/`Await`/`Child` 执行事实推导的操作链并标为 `inferred:true`；`x/serve.Agent` 会话接口本身不携带 `flow.StateGraph` 拓扑，因此本里程碑不伪造精确 flow 图。宿主未来可通过调试 metadata provider 暴露真实拓扑。
+- UI 的高级视图仍是同源静态调试工具；自动刷新默认关闭，开启后每 3 秒重拉线程列表和当前 projection。
+
 ## 8. 风险与待决问题
 
 | 风险 / 问题 | 应对 |

@@ -45,6 +45,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
@@ -62,12 +63,23 @@ import (
 // thread per conversation.
 type Agent struct {
 	*agent.Agent
-	closer io.Closer
-	chain  []ChainEntry
+	closer     io.Closer
+	chain      []ChainEntry
+	extensions *ext.Host
 }
 
 // Close releases resources owned by the agent (a registered default
 // file store or MCP connections; no-op otherwise).
+// DevExtensions returns a diagnostic snapshot of the extension Host used
+// to build this agent, or nil when the agent has none. x/serve discovers
+// this method structurally for its dev UI without importing deep.
+func (a *Agent) DevExtensions() (ext.Snapshot, bool) {
+	if a == nil || a.extensions == nil {
+		return ext.Snapshot{}, false
+	}
+	return a.extensions.Snapshot(), true
+}
+
 func (a *Agent) Close() error {
 	if a.closer != nil {
 		return a.closer.Close()
@@ -80,6 +92,7 @@ type Option func(*config) error
 
 type config struct {
 	profiles      *Profiles // nil = the process-wide registry
+	extensions    *ext.Host
 	name          string
 	system        string
 	tools         []tool.Tool
@@ -392,7 +405,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := &Agent{closer: h.closer}
+	out := &Agent{closer: h.closer, extensions: cfg.extensions}
 	for _, mw := range h.Middleware {
 		out.chain = append(out.chain, ChainEntry{Name: mw.Name()})
 	}

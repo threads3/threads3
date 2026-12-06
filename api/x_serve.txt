@@ -12,8 +12,10 @@ const SurfaceResponses Surface
 const SurfaceTriggers Surface
 embed CancelingQueue Queue
 embed RunRecordingQueue Queue
+field AgentDiagnostics.Extensions func() (ext.Snapshot, bool)
 field AgentInfo.Capabilities []string
 field AgentInfo.Description string
+field AgentInfo.Diagnostics *AgentDiagnostics
 field AgentInfo.Name string
 field AgentInfo.Version string
 field Config.Agents *Registry
@@ -66,6 +68,7 @@ field WebhookTrigger.Tenant string
 field WebhookTrigger.Thread string
 func ApplyProfile(*Config, ...ext.Layer) error
 func BearerAuth(map[string]Principal) Authenticator
+func DiagnosticsFor(Agent) *AgentDiagnostics
 func New(Config) (*Server, error)
 func NewMemoryQueue(int) *MemoryQueue
 func NewRegistry() *Registry
@@ -124,6 +127,7 @@ method QuotaPolicy.Admit(context.Context, string, QuotaRequest) (QuotaLease, err
 method RunRecordingQueue.Run(context.Context, string) (*Run, error)
 method Trigger.Start(context.Context, *Server) error
 type Agent interface
+type AgentDiagnostics struct
 type AgentFactory func(context.Context) (Agent, error)
 type AgentInfo struct
 type AuthFunc func(context.Context, *http.Request) (Principal, error)

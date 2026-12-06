@@ -321,6 +321,7 @@ method (*Agent) Chain() ChainInfo
 method (*Agent) Chat(context.Context, string, string) (*agent.Result, error)
 method (*Agent) ChatWith(context.Context, string, string, ...Part) (*agent.Result, error)
 method (*Agent) Close() error
+method (*Agent) DevExtensions() (ext.Snapshot, bool)
 method (*Agent) NewThread() *Thread
 method (*Agent) Reject(context.Context, string, *agent.Result, string) (*agent.Result, error)
 method (*Agent) StreamChat(context.Context, string, string) iter.Seq2[agent.Event, error]

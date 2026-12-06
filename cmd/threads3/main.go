@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -12,9 +14,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -65,7 +70,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func usage(w io.Writer) {
 	fmt.Fprintln(w, `Usage:
-  threads3 dev [--store DIR] [--addr 127.0.0.1:7733] [--allow-write]
+  threads3 dev [--store DIR] [--addr 127.0.0.1:7733] [--allow-write] [--watch]
   threads3 logs [--server URL] [--token TOKEN] [--limit N] THREAD
   threads3 tree [--server URL] [--token TOKEN] THREAD
   threads3 fork [--server URL] [--token TOKEN] THREAD ENTRY [NEW-ID]
@@ -79,11 +84,15 @@ func runDev(ctx context.Context, args []string, stdout io.Writer) error {
 	storeDir := fs.String("store", "", "JSONL thread store directory")
 	addr := fs.String("addr", defaultDevAddr, "loopback listen address")
 	allowWrite := fs.Bool("allow-write", false, "allow fork/resume writes through /v1/dev")
+	watch := fs.Bool("watch", false, "restart the dev server when Go/devui sources change")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 0 {
 		return errors.New("dev accepts no positional arguments")
+	}
+	if *watch {
+		return runDevWatch(ctx, args, stdout)
 	}
 	if *storeDir == "" {
 		base := configdir.Dir()
@@ -138,6 +147,193 @@ func runDev(ctx context.Context, args []string, stdout io.Writer) error {
 		return nil
 	}
 	return err
+}
+
+func withoutWatchArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--watch" || a == "-watch" || strings.HasPrefix(a, "--watch=") || strings.HasPrefix(a, "-watch=") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func moduleRoot(dir string) string {
+	for {
+		if st, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && !st.IsDir() {
+			return dir
+		}
+		up := filepath.Dir(dir)
+		if up == dir {
+			return ""
+		}
+		dir = up
+	}
+}
+
+func watchFingerprint(root string) (string, error) {
+	h := sha256.New()
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			switch d.Name() {
+			case ".git", "node_modules":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		name := d.Name()
+		watch := strings.HasSuffix(name, ".go") || strings.HasSuffix(name, ".jsx") || strings.HasSuffix(name, ".css") || strings.HasSuffix(name, ".html") || name == "package.json"
+		if !watch {
+			return nil
+		}
+		st, err := d.Info()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(h, "%s:%d:%d\n", path, st.Size(), st.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func runDevWatch(ctx context.Context, args []string, stdout io.Writer) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	root := moduleRoot(cwd)
+	if root == "" {
+		return errors.New("--watch requires running inside the threads3 source module")
+	}
+	prefix := fmt.Sprintf("threads3-dev-watch-%d-", os.Getpid())
+	var bins []string
+	defer func() {
+		for _, bin := range bins {
+			_ = os.Remove(bin)
+		}
+	}()
+	childArgs := append([]string{"dev"}, withoutWatchArgs(args)...)
+	fmt.Fprintln(stdout, "threads3 dev watch: restarting on source changes")
+	var child *exec.Cmd
+	var childDone chan struct{}
+	build := func() (string, error) {
+		bin := filepath.Join(os.TempDir(), prefix+strconv.Itoa(len(bins)))
+		if runtime.GOOS == "windows" {
+			bin += ".exe"
+		}
+		uiDir := filepath.Join(root, "x", "serve", "devui-src")
+		if st, err := os.Stat(filepath.Join(uiDir, "package.json")); err == nil && !st.IsDir() {
+			if st, err := os.Stat(filepath.Join(uiDir, "node_modules")); err != nil || !st.IsDir() {
+				npmCI := exec.CommandContext(ctx, "npm", "ci", "--ignore-scripts")
+				npmCI.Dir = uiDir
+				if out, err := npmCI.CombinedOutput(); err != nil {
+					return "", fmt.Errorf("npm ci: %w: %s", err, strings.TrimSpace(string(out)))
+				}
+			}
+			npmBuild := exec.CommandContext(ctx, "npm", "run", "build", "--silent")
+			npmBuild.Dir = uiDir
+			if out, err := npmBuild.CombinedOutput(); err != nil {
+				return "", fmt.Errorf("devui build: %w: %s", err, strings.TrimSpace(string(out)))
+			}
+		}
+		c := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/threads3")
+		c.Dir = root
+		if out, err := c.CombinedOutput(); err != nil {
+			return "", fmt.Errorf("go build: %w: %s", err, strings.TrimSpace(string(out)))
+		}
+		bins = append(bins, bin)
+		return bin, nil
+	}
+	stop := func() {
+		if child != nil && child.Process != nil {
+			_ = child.Process.Kill()
+			if childDone != nil {
+				select {
+				case <-childDone:
+				case <-time.After(2 * time.Second):
+				}
+			}
+		}
+	}
+	start := func() error {
+		bin, err := build()
+		if err != nil {
+			return err
+		}
+		c := exec.CommandContext(ctx, bin, childArgs...)
+		c.Dir = cwd
+		c.Stdout = stdout
+		c.Stderr = stdout
+		if err := c.Start(); err != nil {
+			return err
+		}
+		child = c
+		childDone = make(chan struct{})
+		go func(done chan struct{}) {
+			_ = c.Wait()
+			close(done)
+		}(childDone)
+		return nil
+	}
+	if err := start(); err != nil {
+		return err
+	}
+	defer stop()
+	fp, err := watchFingerprint(root)
+	if err != nil {
+		return err
+	}
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-childDone:
+			return errors.New("dev server exited")
+		case <-t.C:
+			next, err := watchFingerprint(root)
+			if err != nil {
+				return err
+			}
+			if next == fp {
+				continue
+			}
+			fp = next
+			bin, err := build()
+			if err != nil {
+				fmt.Fprintf(stdout, "threads3 dev watch: rebuild failed: %v\n", err)
+				continue
+			}
+			fp, err = watchFingerprint(root)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(stdout, "threads3 dev watch: source changed, restarting")
+			stop()
+			c := exec.CommandContext(ctx, bin, childArgs...)
+			c.Dir = cwd
+			c.Stdout = stdout
+			c.Stderr = stdout
+			if err := c.Start(); err != nil {
+				return err
+			}
+			child = c
+			childDone = make(chan struct{})
+			go func(done chan struct{}) {
+				_ = c.Wait()
+				close(done)
+			}(childDone)
+		}
+	}
 }
 
 func loopbackHostOnly(next http.Handler) http.Handler {

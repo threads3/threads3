@@ -25,6 +25,14 @@ field Row.Config Config
 field Row.Enabled *bool
 field Row.ID string
 field Row.Use string
+field Snapshot.Events []EventSpec
+field Snapshot.Loaded []string
+field Snapshot.Profile []Row
+field Snapshot.Subscriptions []Subscription
+field Snapshot.Version uint64
+field Subscription.Event string
+field Subscription.Order uint64
+field Subscription.Owner string
 field ToolCallEvent.ID string
 field ToolCallEvent.Input json.RawMessage
 field ToolCallEvent.Name string
@@ -61,6 +69,7 @@ method (*Host) Middleware() []agent.Middleware
 method (*Host) Model(string) (model.Model, error)
 method (*Host) Providers() []string
 method (*Host) RunCommand(context.Context, string, string) (string, error)
+method (*Host) Snapshot() Snapshot
 method (*Host) Tools() []tool.Tool
 method (*Host) Unload(string) error
 method (*Host) Version() uint64
@@ -94,6 +103,8 @@ type ModelReplyEvent struct
 type Registry struct
 type Requirer interface
 type Row struct
+type Snapshot struct
+type Subscription struct
 type ToolCallEvent struct
 type ToolResultEvent struct
 var ErrCycle

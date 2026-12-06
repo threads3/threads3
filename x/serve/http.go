@@ -135,6 +135,26 @@ func (s *Server) Handler() http.Handler {
 				s.handleDevUsage(w, r)
 			}
 		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/approvals", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevApprovals(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/compare", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevCompare(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/workflow", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevWorkflow(w, r)
+			}
+		})
+		m.HandleFunc("GET /v1/dev/threads/{id}/extensions", func(w http.ResponseWriter, r *http.Request) {
+			if s.authorize(w, r, ScopeRead) {
+				s.handleDevExtensions(w, r)
+			}
+		})
 		m.HandleFunc("POST /v1/dev/threads/{id}/fork", func(w http.ResponseWriter, r *http.Request) {
 			if s.authorize(w, r, ScopeWrite) {
 				if !s.cfg.DevWrite {
