@@ -215,7 +215,7 @@ The default memory queue and run-state registry are volatile and bounded (`Confi
 
 ### Local debugging API and CLI
 
-The debugging surface is always explicit opt-in: include `serve.SurfaceDev` in `Config.Surfaces` (even the nil default does not enable it). It exposes log projections under `/v1/dev` for thread lists, branch trees, timelines, estimated model context, recorded model I/O and token usage. Reads require the normal thread read authorization. `fork` and `resume` are available only when `Config.DevWrite` is true and the caller has the same write/approval scope as the native endpoints.
+The debugging surface is always explicit opt-in: include `serve.SurfaceDev` in `Config.Surfaces` (even the nil default does not enable it). It exposes log projections under `/v1/dev` for thread lists, branch trees, timelines, estimated model context, recorded model I/O and observed token usage (including persisted auxiliary model calls). Reads require the normal thread read authorization. `fork` and `resume` are available only when `Config.DevWrite` is true and the caller has the same write/approval scope as the native endpoints.
 
 The prototype CLI serves a JSONL log directory on loopback and consumes the same HTTP API:
 
