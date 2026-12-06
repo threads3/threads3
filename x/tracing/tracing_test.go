@@ -127,7 +127,7 @@ func TestModelMetadataSurvivesContentRedaction(t *testing.T) {
 	if start.Input != nil || start.Attrs["threads3.model.max_output_tokens"] != 64 || start.Attrs["threads3.model.temperature"] != temp {
 		t.Fatalf("start %+v", start)
 	}
-	if end.Output != nil || end.Attrs["threads3.model.response_id"] != "msg" {
+	if end.Output != nil || end.Attrs["threads3.model.response_id"] != "msg" || end.Attrs["threads3.model.max_output_tokens"] != 64 {
 		t.Fatalf("end %+v", end)
 	}
 }

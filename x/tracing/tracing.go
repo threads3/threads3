@@ -83,6 +83,7 @@ type spanState struct {
 	sampled             bool
 	input               any
 	lineage             []SpanRef
+	metadata            map[string]any
 }
 type spanKey struct{ h *Handler }
 
@@ -298,13 +299,17 @@ func (h *Handler) OnStart(ctx context.Context, info agent.RunInfo, input any) co
 	}
 	sp := spanState{trace: trace, span: randomID(8), parent: parent.span, start: time.Now(), sampled: sampled}
 	sp.lineage = append(append([]SpanRef(nil), parent.lineage...), SpanRef{SpanID: sp.span, Start: sp.start})
+	sp.metadata = map[string]any{}
+	inputMetadata(sp.metadata, input)
 	if h.cfg.IncludeContent {
 		sp.input = input
 	}
 	if sampled {
 		ev := Event{Type: EventStart, Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
 			TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, SpanPath: append([]SpanRef(nil), sp.lineage...), Start: sp.start, Attrs: baseAttrs(info)}
-		inputMetadata(ev.Attrs, input)
+		for k, v := range sp.metadata {
+			ev.Attrs[k] = v
+		}
 		if h.cfg.IncludeContent {
 			ev.Input = input
 		}
@@ -347,6 +352,9 @@ func (h *Handler) finish(ctx context.Context, info agent.RunInfo, output any, er
 	now := time.Now()
 	ev := Event{Kind: info.Kind, Name: info.Name, Thread: info.Thread, Path: append([]string(nil), info.Path...), StepKey: info.StepKey,
 		TraceID: sp.trace, SpanID: sp.span, ParentID: sp.parent, SpanPath: append([]SpanRef(nil), sp.lineage...), Start: sp.start, End: now, Usage: usageOf(output), Attrs: baseAttrs(info)}
+	for k, v := range sp.metadata {
+		ev.Attrs[k] = v
+	}
 	outputMetadata(ev.Attrs, output)
 	if info.Kind == agent.KindModel && ev.Usage != nil {
 		if cost, ok := catalog.Cost(catalog.DefaultCatalog(), info.Name, *ev.Usage); ok {
