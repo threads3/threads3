@@ -63,10 +63,11 @@ function ContextView({data}){
  <div class="card"><h3>Tools</h3>{(data.tools||[]).map(x=><details><summary>{x.name} <span class="muted">{num(x.tokens)} tokens</span></summary><p>{x.description}</p><Json value={x.input_schema}/></details>)}</div>
  <div class="card"><h3>Messages</h3>{(data.messages||[]).map((x,i)=><details><summary>#{i+1} {x.message?.role} <span class="muted">{num(x.tokens)} tokens</span></summary><div class="muted small">source {x.source_entry||'—'}</div><Json value={x.message}/></details>)}</div></div>
 }
-function ModelIO({data}){
+function ModelIO({data,onPage}){
  const [selected,setSelected]=useState(null);
  const xs=data?.exchanges||[];const sel=xs.find(x=>x.entry===selected);
- return <div class="split"><div class="card"><h3>Exchanges</h3><ul class="tree">{xs.map(x=><li class={selected===x.entry?'selected':''} onClick={()=>setSelected(x.entry)}><span class="key">{x.seq}</span> {fmtTime(x.time)}</li>)}</ul></div>
+ const offset=data?.offset||0,limit=data?.limit||50,total=data?.total||0;
+ return <div class="split"><div class="card"><h3>Exchanges</h3><div class="bar"><button disabled={offset===0} onClick={()=>onPage(Math.max(0,offset-limit))}>Older</button><button disabled={offset+limit>=total} onClick={()=>onPage(offset+limit)}>Newer</button><span class="muted small">{offset+1}–{Math.min(offset+limit,total)} of {total}</span></div><ul class="tree">{xs.map(x=><li class={selected===x.entry?'selected':''} onClick={()=>setSelected(x.entry)}><span class="key">{x.seq}</span> {fmtTime(x.time)}</li>)}</ul></div>
  <div class="card"><h3>Exchange</h3>{sel?<><h3>Request</h3><Json value={sel.request}/><h3>Response</h3><Json value={sel.response}/></>:<div class="empty">Select an exchange.</div>}</div></div>
 }
 function Usage({data}){
@@ -84,14 +85,23 @@ function App(){
  const [status,setStatus]=useState('');
  const [error,setError]=useState('');
  const [loading,setLoading]=useState(false);
+ const [ioOffset,setIoOffset]=useState(null);
  async function loadThreads(){try{setError('');const q=new URLSearchParams();if(status)q.set('status',status);const d=await api('/threads?'+q,token);setThreads(d.threads||[])}catch(e){setError(e.message)}}
- async function loadDetail(t=thread,v=view){if(!t)return;setLoading(true);try{setError('');setData(await api('/threads/'+esc(t)+'/'+v,token))}catch(e){setError(e.message);setData(null)}finally{setLoading(false)}}
+ async function loadDetail(t=thread,v=view,offset=ioOffset){
+  if(!t)return;setLoading(true);try{setError('');
+   const page=v==='model-io'?`?limit=50${offset==null?'':'&offset='+offset}`:'';
+   const d=await api('/threads/'+esc(t)+'/'+v+page,token);
+   if(v==='model-io'&&offset==null&&d.total>d.limit&&d.total-d.limit>0){setIoOffset(d.total-d.limit);return}
+   setData(d)
+  }catch(e){setError(e.message);setData(null)}finally{setLoading(false)}
+ }
  useEffect(()=>{loadThreads()},[token,status]);
- useEffect(()=>{setData(null);if(thread)loadDetail()},[thread,view,token]);
+ useEffect(()=>{setIoOffset(null)},[thread,view,token]);
+ useEffect(()=>{setData(null);if(thread)loadDetail()},[thread,view,token,ioOffset]);
  const shown=threads.filter(t=>!filter||t.id.includes(filter)||(t.agent||'').includes(filter));
  return <div class="app"><header><h1>threads3 dev</h1><div class="tabs">{views.map(v=><button class={view===v?'active':''} onClick={()=>setView(v)}>{labels[v]}</button>)}</div><button onClick={()=>{loadThreads();loadDetail()}}>Refresh</button><div class="token"><input type="password" placeholder="Bearer token" value={token} onInput={e=>setToken(e.currentTarget.value)}/></div></header>
  <Err error={error}/><div class="layout"><aside class="side"><div class="filters"><input placeholder="Filter threads" value={filter} onInput={e=>setFilter(e.currentTarget.value)}/><select value={status} onChange={e=>setStatus(e.currentTarget.value)}><option value="">all statuses</option>{['running','paused','failed','done','ready','unknown','outcome_unknown'].map(s=><option>{s}</option>)}</select></div>
  <ul class="threads">{shown.map(t=><li class={thread===t.id?'selected':''} onClick={()=>setThread(t.id)}><div class="tid">{t.id}</div><div class="meta"><span>{t.agent||'no agent'}</span><span class={t.status}>{t.status}</span><span>{t.entries} entries</span></div></li>)}</ul></aside>
- <main class="main">{!thread?<div class="empty">Select a thread.</div>:loading&&!data?<div class="empty">Loading…</div>:<><div class="bar"><strong class="tid">{thread}</strong><span class="muted small">{labels[view]}</span></div>{view==='tree'&&<Tree data={data}/>} {view==='timeline'&&<Timeline data={data}/>} {view==='context'&&<ContextView data={data}/>} {view==='model-io'&&<ModelIO data={data}/>} {view==='usage'&&<Usage data={data}/>}</>}</main></div></div>
+ <main class="main">{!thread?<div class="empty">Select a thread.</div>:loading&&!data?<div class="empty">Loading…</div>:<><div class="bar"><strong class="tid">{thread}</strong><span class="muted small">{labels[view]}</span></div>{view==='tree'&&<Tree data={data}/>} {view==='timeline'&&<Timeline data={data}/>} {view==='context'&&<ContextView data={data}/>} {view==='model-io'&&<ModelIO data={data} onPage={setIoOffset}/>} {view==='usage'&&<Usage data={data}/>}</>}</main></div></div>
 }
 render(<App/>,document.getElementById('app'));
