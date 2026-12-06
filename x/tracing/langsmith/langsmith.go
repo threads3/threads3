@@ -137,16 +137,39 @@ func (e *Exporter) post(ctx context.Context, payload any) error {
 	if e.cfg.APIKey != "" {
 		req.Header.Set("x-api-key", e.cfg.APIKey)
 	}
-	resp, err := e.cfg.Client.Do(req)
-	if err != nil {
-		return err
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt != 0 {
+			req, err = http.NewRequestWithContext(ctx, "POST", e.cfg.Endpoint+"/api/v1/runs/batch", bytes.NewReader(raw))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if e.cfg.APIKey != "" {
+				req.Header.Set("x-api-key", e.cfg.APIKey)
+			}
+		}
+		resp, err := e.cfg.Client.Do(req)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode < 400 {
+				return nil
+			}
+			last = fmt.Errorf("langsmith export status %s", resp.Status)
+			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
+				return last
+			}
+		} else {
+			last = err
+		}
+		select {
+		case <-time.After(time.Duration(100*(1<<attempt)) * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("langsmith export status %s", resp.Status)
-	}
-	return nil
+	return last
 }
 
 // NewHandler builds a unified callback handler exporting to LangSmith.

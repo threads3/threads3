@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/threads3/threads3/agent"
@@ -21,7 +22,11 @@ type Config struct {
 	Endpoint, PublicKey, SecretKey string
 	Client                         *http.Client
 }
-type Exporter struct{ cfg Config }
+type Exporter struct {
+	cfg  Config
+	mu   sync.Mutex
+	seen map[string]bool
+}
 
 func New(cfg Config) *Exporter {
 	if cfg.Endpoint == "" {
@@ -31,7 +36,7 @@ func New(cfg Config) *Exporter {
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 10 * time.Second}
 	}
-	return &Exporter{cfg: cfg}
+	return &Exporter{cfg: cfg, seen: map[string]bool{}}
 }
 
 // FromEnv reads LANGFUSE_HOST, LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY and
@@ -52,8 +57,14 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 		if ev.Type == tracing.EventStream {
 			continue
 		}
-		traceBody := map[string]any{"id": ev.TraceID, "name": "threads3", "metadata": map[string]any{"thread": ev.Thread}}
-		batch = append(batch, envelope("trace-create", ev.TraceID, ev.Start, traceBody))
+		e.mu.Lock()
+		newTrace := !e.seen[ev.TraceID]
+		e.seen[ev.TraceID] = true
+		e.mu.Unlock()
+		if newTrace {
+			traceBody := map[string]any{"id": ev.TraceID, "name": "threads3", "metadata": map[string]any{"thread": ev.Thread}}
+			batch = append(batch, envelope("trace-create", ev.TraceID, ev.Start, traceBody))
+		}
 		typ := "span-create"
 		if ev.Kind == agent.KindModel {
 			typ = "generation-create"
@@ -115,16 +126,37 @@ func (e *Exporter) post(ctx context.Context, payload any) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.SetBasicAuth(e.cfg.PublicKey, e.cfg.SecretKey)
-	resp, err := e.cfg.Client.Do(req)
-	if err != nil {
-		return err
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt != 0 {
+			req, err = http.NewRequestWithContext(ctx, "POST", e.cfg.Endpoint+"/api/public/ingestion", bytes.NewReader(raw))
+			if err != nil {
+				return err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.SetBasicAuth(e.cfg.PublicKey, e.cfg.SecretKey)
+		}
+		resp, err := e.cfg.Client.Do(req)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode < 400 {
+				return nil
+			}
+			last = fmt.Errorf("langfuse export status %s", resp.Status)
+			if resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < 500 {
+				return last
+			}
+		} else {
+			last = err
+		}
+		select {
+		case <-time.After(time.Duration(100*(1<<attempt)) * time.Millisecond):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	defer resp.Body.Close()
-	io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("langfuse export status %s", resp.Status)
-	}
-	return nil
+	return last
 }
 
 // NewHandler builds a unified callback handler exporting to Langfuse.
