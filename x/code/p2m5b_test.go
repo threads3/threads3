@@ -333,3 +333,122 @@ func TestCheckpointRefusesSubdirectoryWorkspace(t *testing.T) {
 		t.Fatal("subdirectory undo accepted")
 	}
 }
+
+func TestCheckpointAcceptsRootRelativeAndTrailingSpace(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "repo ")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chdir(wd)
+	if err := os.Chdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := code.CreateCheckpoint(ctx, ".", "relative"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestUndoHandlesFileDirectorySwap(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, "a"), []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "swap")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "a", "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", "nested", "x"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "a")); err != nil || string(b) != "file" {
+		t.Fatalf("a %q %v", b, err)
+	}
+}
+
+func TestUndoDoesNotFollowSwappedParentSymlink(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("target/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dir", "file"), []byte("checkpoint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "symlink parent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, "dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "target"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "target", "file"), []byte("current"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", filepath.Join(dir, "dir")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "target", "file")); err != nil || string(b) != "current" {
+		t.Fatalf("target file %q %v", b, err)
+	}
+	st, err := os.Lstat(filepath.Join(dir, "dir"))
+	if err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		t.Fatalf("dir mode %v err %v", st, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "dir", "file")); err != nil || string(b) != "checkpoint" {
+		t.Fatalf("dir file %q %v", b, err)
+	}
+}
+
+func TestUndoKeepsPrivateFilePermissions(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	path := filepath.Join(dir, "private")
+	if err := os.WriteFile(path, []byte("one"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("two"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("permissions %o", st.Mode().Perm())
+	}
+}

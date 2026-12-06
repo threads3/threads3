@@ -114,26 +114,80 @@ func hashObjectBytes(ctx context.Context, workdir string, data []byte) (string, 
 
 func hashFiles(ctx context.Context, workdir string, paths []string) (map[string]string, error) {
 	res := make(map[string]string, len(paths))
-	for start := 0; start < len(paths); start += 100 {
-		end := min(start+100, len(paths))
-		batch := paths[start:end]
-		args := append([]string{"hash-object", "-w", "--no-filters", "--"}, batch...)
-		out, err := gitRaw(ctx, workdir, nil, args...)
-		if err != nil {
-			return nil, err
+	if len(paths) == 0 {
+		return res, nil
+	}
+	root, err := os.OpenRoot(workdir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	type result struct {
+		path, oid string
+		err       error
+	}
+	jobs := make(chan string)
+	results := make(chan result)
+	workers := min(4, len(paths))
+	for range workers {
+		go func() {
+			for p := range jobs {
+				f, err := root.Open(filepath.FromSlash(p))
+				if err != nil {
+					results <- result{path: p, err: err}
+					continue
+				}
+				cmd := gitCmd(ctx, workdir, nil, "hash-object", "-w", "--no-filters", "--stdin")
+				var out, errb bytes.Buffer
+				cmd.Stdin = f
+				cmd.Stdout = &out
+				cmd.Stderr = &errb
+				runErr := cmd.Run()
+				_ = f.Close()
+				if runErr != nil {
+					results <- result{path: p, err: fmt.Errorf("git hash-object: %w: %s", runErr, strings.TrimSpace(errb.String()))}
+				} else {
+					results <- result{path: p, oid: strings.TrimSpace(out.String())}
+				}
+			}
+		}()
+	}
+	go func() {
+		for _, p := range paths {
+			jobs <- p
 		}
-		lines := strings.Split(strings.TrimSuffix(string(out), "\n"), "\n")
-		if len(batch) == 0 {
-			continue
+		close(jobs)
+	}()
+	for range paths {
+		r := <-results
+		if r.err != nil {
+			return nil, fmt.Errorf("hash %s: %w", r.path, r.err)
 		}
-		if len(lines) != len(batch) {
-			return nil, fmt.Errorf("git hash-object returned %d hashes for %d files", len(lines), len(batch))
-		}
-		for i, p := range batch {
-			res[p] = lines[i]
-		}
+		res[r.path] = r.oid
 	}
 	return res, nil
+}
+
+func hasSymlinkParent(workdir, p string) (bool, error) {
+	parent := filepath.Dir(filepath.FromSlash(p))
+	if parent == "." {
+		return false, nil
+	}
+	cur := workdir
+	for part := range strings.SplitSeq(parent, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		st, err := os.Lstat(cur)
+		if err != nil {
+			return false, err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func snapshotWorktree(ctx context.Context, workdir, tmp string) (string, error) {
@@ -155,6 +209,13 @@ func snapshotWorktree(ctx context.Context, workdir, tmp string) (string, error) 
 		st, err := os.Lstat(full)
 		if err != nil {
 			continue
+		}
+		if st.Mode().IsRegular() {
+			if symlink, err := hasSymlinkParent(workdir, p); err != nil {
+				continue
+			} else if symlink {
+				return "", fmt.Errorf("checkpoint path %q is below a symlinked directory", p)
+			}
 		}
 		if st.IsDir() {
 			if e := index[p]; e.mode == "160000" && e.stage == "0" {
@@ -212,11 +273,17 @@ func snapshotWorktree(ctx context.Context, workdir, tmp string) (string, error) 
 }
 
 func requireGitWorktreeRoot(ctx context.Context, workdir string) error {
-	top, err := gitOutput(ctx, workdir, nil, "rev-parse", "--show-toplevel")
+	raw, err := gitRaw(ctx, workdir, nil, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return err
 	}
-	a, err1 := filepath.EvalSymlinks(workdir)
+	top := strings.TrimSuffix(string(raw), "\n")
+	top = strings.TrimSuffix(top, "\r")
+	abs, err := filepath.Abs(workdir)
+	if err != nil {
+		return err
+	}
+	a, err1 := filepath.EvalSymlinks(abs)
 	b, err2 := filepath.EvalSymlinks(top)
 	if err1 != nil || err2 != nil || a != b {
 		return fmt.Errorf("checkpoints require the workspace to be the git worktree root (%s)", top)
@@ -363,6 +430,74 @@ func validCheckpointID(id string) bool {
 	return err == nil
 }
 
+func prepareCheckpointParent(root *os.Root, rel string) error {
+	parent := filepath.Dir(rel)
+	if parent == "." {
+		return nil
+	}
+	cur := ""
+	for part := range strings.SplitSeq(parent, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		st, err := root.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if err := root.Mkdir(cur, 0o755); err != nil {
+					return err
+				}
+				continue
+			}
+			return err
+		}
+		if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		if err := root.Remove(cur); err != nil {
+			return err
+		}
+		if err := root.Mkdir(cur, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool) error {
+	perm := os.FileMode(0o600)
+	if executable {
+		perm = 0o700
+	}
+	if st, err := root.Lstat(rel); err == nil && st.Mode().IsRegular() {
+		f, err := root.OpenFile(rel, os.O_WRONLY|os.O_TRUNC, 0)
+		if err == nil {
+			_, werr := f.Write(data)
+			cerr := f.Close()
+			if werr == nil && cerr == nil {
+				return nil
+			}
+		}
+	}
+	if st, err := root.Lstat(rel); err == nil {
+		if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
+			// A directory at a path that was a file in the checkpoint is
+			// necessarily post-checkpoint work: the two cannot coexist in the
+			// checkpointed tree. Remove the swap itself, never through a symlink.
+			if err := root.RemoveAll(rel); err != nil {
+				return err
+			}
+		} else if err := root.Remove(rel); err != nil {
+			return err
+		}
+	}
+	return root.WriteFile(rel, data, perm)
+}
+
 // UndoCheckpoint restores a checkpoint. Files that are neither tracked nor
 // ordinary untracked files (notably ignored build output) are left alone.
 func UndoCheckpoint(ctx context.Context, workdir, id string) error {
@@ -407,31 +542,23 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 			return err
 		}
 		rel := filepath.FromSlash(e.path)
-		if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
+		if err := prepareCheckpointParent(root, rel); err != nil {
 			return err
 		}
-		if st, err := root.Lstat(rel); err == nil {
-			if st.IsDir() && st.Mode()&os.ModeSymlink == 0 {
-				return fmt.Errorf("cannot replace non-empty directory with checkpoint file %s", e.path)
-			}
-			if err := root.Remove(rel); err != nil {
-				return err
-			}
-		}
 		if e.mode == "120000" {
+			if _, err := root.Lstat(rel); err == nil {
+				if err := root.Remove(rel); err != nil {
+					return err
+				}
+			}
 			if err := root.Symlink(string(data), rel); err != nil {
 				return fmt.Errorf("restore symlink %s: %w", e.path, err)
 			}
 			continue
 		}
-		perm := os.FileMode(0o644)
-		if e.mode == "100755" {
-			perm = 0o755
-		}
-		if err := root.WriteFile(rel, data, perm); err != nil {
+		if err := writeCheckpointFile(root, rel, data, e.mode == "100755"); err != nil {
 			return err
 		}
-		_ = root.Chmod(rel, perm)
 	}
 	indexSource := commit
 	if indexCommit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", checkpointIndexRef(id)); err == nil {
