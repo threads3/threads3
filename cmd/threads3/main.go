@@ -268,7 +268,12 @@ func runHeadlessCode(ctx context.Context, a *code.Agent, thread, workdir, prompt
 	}
 	if output == "text" {
 		if text := res.Text(); text != "" {
-			_, err := fmt.Fprintln(stdout, text)
+			if _, err := fmt.Fprintln(stdout, text); err != nil {
+				return err
+			}
+		}
+		if string(res.Status) != "ready" {
+			_, err := fmt.Fprintf(stdout, "status: %s (%d pending; use --output json for details)\n", res.Status, len(res.Pending))
 			return err
 		}
 		return nil
