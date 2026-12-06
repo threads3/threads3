@@ -28,7 +28,7 @@ var public = []string{
 	"agent", "agent/mwtest",
 	"deep", "deep/host", "deep/interpreter", "ext",
 	"rag", "mcp", "mcp/mcpserver",
-	"tool", "model", "model/modeltest", "schema", "store",
+	"tool", "model", "model/catalog", "model/modeltest", "model/router", "schema", "store",
 	"backend", "backend/backendtest",
 	"log", "log/logtest", "durable", "durable/durabletest", "flow", "session", "session/sessiontest",
 	"integrations/model/provider", "integrations/model/fake", "integrations/otel",

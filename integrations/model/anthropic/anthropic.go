@@ -106,6 +106,7 @@ func (c *Client) Capabilities() model.Capabilities {
 
 // Stream issues a streaming Messages API call and returns the event stream.
 func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
+	req = model.ConvertRequest(req, model.WireAnthropic)
 	body, err := c.buildRequest(req)
 	if err != nil {
 		return nil, err
@@ -652,6 +653,7 @@ func (s *stream) onMessageStop() {
 	s.finished = true
 	s.msg.Usage = s.usage
 	s.msg.Content = s.scratchBlocks()
+	model.TagMessageThinking(s.msg, model.WireAnthropic)
 	s.queue = append(s.queue, model.StreamEvent{
 		Type:    model.EventMessageDone,
 		Message: s.msg,

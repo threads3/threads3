@@ -60,6 +60,7 @@ func ParseLayer(string, []byte) (Layer, error)
 func ReadLayer(string) (Layer, error)
 func SessionEvent[T any](*Registry, string, int, func(T) error, string) (log.Type[T], error)
 func Subscribe[T any](*Registry, Event[T], Handler[T]) error
+method (*Host) Catalog() catalog.Catalog
 method (*Host) Close() error
 method (*Host) Commands() []Command
 method (*Host) Events() []EventSpec
@@ -77,6 +78,7 @@ method (*Registry) Command(Command) error
 method (*Registry) Host() *Host
 method (*Registry) Middleware(...agent.Middleware) error
 method (*Registry) Model(string, ModelFactory) error
+method (*Registry) ModelCatalog(...catalog.Model) error
 method (*Registry) Name() string
 method (*Registry) OnDispose(func())
 method (*Registry) Prompt(string, string) error

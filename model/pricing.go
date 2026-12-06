@@ -8,12 +8,47 @@ import (
 	"github.com/threads3/threads3/schema"
 )
 
-// Pricing holds per-million-token USD rates for a model.
+// Pricing holds per-million-token USD rates for a model. Tiers optionally
+// replace those base rates when the request input crosses AboveInputTokens
+// (for example long-context pricing).
 type Pricing struct {
-	InputPerMTok      float64 `json:"input_per_mtok"`
-	OutputPerMTok     float64 `json:"output_per_mtok"`
+	InputPerMTok      float64       `json:"input_per_mtok"`
+	OutputPerMTok     float64       `json:"output_per_mtok"`
+	CacheReadPerMTok  float64       `json:"cache_read_per_mtok,omitempty"`
+	CacheWritePerMTok float64       `json:"cache_write_per_mtok,omitempty"`
+	Tiers             []PricingTier `json:"tiers,omitempty"`
+}
+
+// PricingTier is the rate card above an input-token threshold. Fields left
+// zero inherit the base Pricing rate.
+type PricingTier struct {
+	AboveInputTokens  int64   `json:"above_input_tokens"`
+	InputPerMTok      float64 `json:"input_per_mtok,omitempty"`
+	OutputPerMTok     float64 `json:"output_per_mtok,omitempty"`
 	CacheReadPerMTok  float64 `json:"cache_read_per_mtok,omitempty"`
 	CacheWritePerMTok float64 `json:"cache_write_per_mtok,omitempty"`
+}
+
+func (p Pricing) rates(inputTokens int64) (in, out, cacheRead, cacheWrite float64) {
+	in, out, cacheRead, cacheWrite = p.InputPerMTok, p.OutputPerMTok, p.CacheReadPerMTok, p.CacheWritePerMTok
+	for _, t := range p.Tiers {
+		if inputTokens <= t.AboveInputTokens {
+			continue
+		}
+		if t.InputPerMTok != 0 {
+			in = t.InputPerMTok
+		}
+		if t.OutputPerMTok != 0 {
+			out = t.OutputPerMTok
+		}
+		if t.CacheReadPerMTok != 0 {
+			cacheRead = t.CacheReadPerMTok
+		}
+		if t.CacheWritePerMTok != 0 {
+			cacheWrite = t.CacheWritePerMTok
+		}
+	}
+	return in, out, cacheRead, cacheWrite
 }
 
 // Cost computes the USD cost of u under p. Returns (0, false) when u.Known
@@ -23,16 +58,15 @@ func (p Pricing) Cost(u schema.Usage) (float64, bool) {
 	if !u.Known {
 		return 0, false
 	}
-	cacheRead := p.CacheReadPerMTok
+	in, out, cacheRead, cacheWrite := p.rates(u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens)
 	if cacheRead == 0 {
-		cacheRead = p.InputPerMTok
+		cacheRead = in
 	}
-	cacheWrite := p.CacheWritePerMTok
 	if cacheWrite == 0 {
-		cacheWrite = p.InputPerMTok
+		cacheWrite = in
 	}
-	usd := (float64(u.InputTokens)*p.InputPerMTok +
-		float64(u.OutputTokens)*p.OutputPerMTok +
+	usd := (float64(u.InputTokens)*in +
+		float64(u.OutputTokens)*out +
 		float64(u.CacheReadTokens)*cacheRead +
 		float64(u.CacheWriteTokens)*cacheWrite) / 1_000_000
 	return usd, true

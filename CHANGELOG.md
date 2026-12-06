@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Model catalog, routing and cross-vendor conversion:** `model/catalog` embeds generated model capability/context/price data (including input-size price tiers) with lookup, filtering, merge and extension-registered entries; `model/router` adds capability/context/cost candidate routing, pre-output failure fallback and virtual models, with provider built-ins `auto:cheap` and `auto:capable`. Model adapters now use protocol-aware `model.ConvertRequest` so signed/encrypted reasoning does not leak across Anthropic, OpenAI Responses, OpenAI-compatible chat and Gemini; assistant messages record their provider. Dev usage and `x/code` `/cost` now report catalog-priced partial/complete USD totals.
+
 - **Coding-agent profiles and headless mode:** `x/code` composes trusted project and user extension profiles (`code/prompt`, `code/command`; sandboxed extension exec tools), adds `threads3 trust`, and supports non-interactive `threads3 code -p ... --output json` runs.
 - **ACP adapter and service profiles:** `x/serve` adds `ServeACP` for ACP v1 over stdio JSON-RPC (sessions, replayed history, streaming chunks/tool updates, cancellation and approval permission requests) plus composable preset service profiles (`server`, `headless`, `sdk`, `acp`, `minimal`) through `PresetProfile`/`ApplyProfile`.
 
@@ -52,6 +55,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Package `session` renamed to `log`.** `session` and `session/sessiontest` remain as type-alias forwarding facades, so existing source keeps compiling; new code should import `github.com/threads3/threads3/log` and `github.com/threads3/threads3/log/logtest`. SQL tables and entry payloads are unchanged. JSONL format v2 frames every append batch as one JSON-array line so a torn write cannot keep a prefix of an atomic batch; v1 files are migrated automatically when opened for writing, while older binaries cannot read v2 files. The execution entry types are available only from `log`.
 - **Package `kernel/kvstore` renamed to `kv`.** The import path, package qualifier and contract-suite path (`kv/kvtest`) changed without a compatibility facade; stored SQL tables (including `kernel_store`) and stored values are unchanged.
 - **Go 1.26 is now required** across the main module and every sub-module. `integrations/otel/otelsdk` also uses OpenTelemetry v1.47.0 to address GO-2026-6974.
+- **OpenAI cached-input usage is normalized:** chat and responses adapters now report `Usage.InputTokens` as uncached input and cached input only in `Usage.CacheReadTokens`, matching Gemini and Anthropic accounting. Totals that previously interpreted OpenAI `InputTokens` as all prompt input should add the cached fields.
 
 ## [0.4.0] - 2026-12-03
 

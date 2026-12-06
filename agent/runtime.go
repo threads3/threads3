@@ -912,6 +912,13 @@ func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelRespons
 	if err != nil {
 		return nil, err
 	}
+	info := a.cfg.Model.Info()
+	if msg.Provider == "" {
+		msg.Provider = info.Provider
+	}
+	if msg.Model == "" {
+		msg.Model = info.Model
+	}
 	if len((&ModelResponse{Message: *msg}).ToolCalls()) != 0 && msg.StopReason != schema.StopToolUse {
 		return nil, schema.Errorf(schema.CodeProviderUnavailable, "model returned tool calls with stop reason %q", msg.StopReason)
 	}

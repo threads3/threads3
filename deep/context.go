@@ -112,11 +112,12 @@ func contextLimit(m model.Model, maxOut int, cfg SummarizationConfig) int64 {
 	if window <= 0 {
 		window = 170000
 	}
-	max := int64(maxOut)
-	if max == 0 && m != nil {
-		max = int64(m.Capabilities().MaxOutput)
-	}
-	return int64(float64(window)*cfg.TriggerFraction) - max - window/20
+	// Reserve only the output limit of this request. Capabilities.MaxOutput
+	// is the provider's theoretical maximum (sometimes nearly the whole
+	// window), not the size of an ordinary reply; reserving it for every
+	// request would compact even short threads or make the limit negative.
+	// The window/20 margin remains the default reply headroom.
+	return int64(float64(window)*cfg.TriggerFraction) - int64(maxOut) - window/20
 }
 
 // compactionCut is the number of leading messages a summary replaces:
@@ -155,9 +156,10 @@ func summaryRequest(prompt string, msgs []schema.Message) *model.Request {
 }
 
 type summaryOutcome struct {
-	Text  string        `json:"text"`
-	Model string        `json:"model,omitempty"`
-	Usage *schema.Usage `json:"usage,omitempty"`
+	Text     string        `json:"text"`
+	Provider string        `json:"provider,omitempty"`
+	Model    string        `json:"model,omitempty"`
+	Usage    *schema.Usage `json:"usage,omitempty"`
 }
 
 func (o *summaryOutcome) UnmarshalJSON(raw []byte) error {
@@ -192,7 +194,7 @@ func summarize(ctx context.Context, m model.Model, req *model.Request) (summaryO
 		cp := *msg.Usage
 		usage = &cp
 	}
-	return summaryOutcome{Text: schema.Text(msg.Content), Model: msg.Model, Usage: usage}, nil
+	return summaryOutcome{Text: schema.Text(msg.Content), Provider: msg.Provider, Model: msg.Model, Usage: usage}, nil
 }
 
 func usageModelName(m model.Model) string {
@@ -270,7 +272,11 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 			if outcome.Usage != nil {
 				usage = *outcome.Usage
 			}
-			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Model: modelName, Usage: usage})
+			providerName := outcome.Provider
+			if providerName == "" {
+				providerName = s.model.Info().Provider
+			}
+			ue, err := log.Usage.New(log.UsageData{Kind: "auxiliary", Provider: providerName, Model: modelName, Usage: usage})
 			if err != nil {
 				return summaryOutcome{}, nil, err
 			}

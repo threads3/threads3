@@ -116,7 +116,8 @@ func responseUsage(u *schema.Usage) map[string]int64 {
 	if u == nil {
 		return nil
 	}
-	return map[string]int64{"input_tokens": u.InputTokens, "output_tokens": u.OutputTokens, "total_tokens": u.InputTokens + u.OutputTokens}
+	input := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+	return map[string]int64{"input_tokens": input, "output_tokens": u.OutputTokens, "total_tokens": input + u.OutputTokens}
 }
 
 func responseOutput(m *schema.Message) []map[string]any {

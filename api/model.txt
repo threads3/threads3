@@ -3,6 +3,12 @@ const EventMessageDone
 const EventTextDelta
 const EventThinkingDelta
 const EventToolCallDelta
+const ForeignThinkingOption
+const ThinkingProtocolKey
+const WireAnthropic WireProtocol
+const WireGemini WireProtocol
+const WireOpenAIChat WireProtocol
+const WireOpenAIResponse WireProtocol
 field Attempt.DurationMS int64
 field Attempt.Error string
 field Attempt.Method string
@@ -33,6 +39,12 @@ field Pricing.CacheReadPerMTok float64
 field Pricing.CacheWritePerMTok float64
 field Pricing.InputPerMTok float64
 field Pricing.OutputPerMTok float64
+field Pricing.Tiers []PricingTier
+field PricingTier.AboveInputTokens int64
+field PricingTier.CacheReadPerMTok float64
+field PricingTier.CacheWritePerMTok float64
+field PricingTier.InputPerMTok float64
+field PricingTier.OutputPerMTok float64
 field Request.MaxOutputTokens int
 field Request.Messages []schema.Message
 field Request.Options map[string]json.RawMessage
@@ -63,6 +75,7 @@ field ToolDef.InputSchema json.RawMessage
 field ToolDef.Name string
 func CaptureDo(context.Context, *http.Client, *http.Request, []byte) (*http.Response, error)
 func Collect(Stream, func(StreamEvent)) (*schema.Message, error)
+func ConvertRequest(*Request, WireProtocol) *Request
 func DefaultPricing() PriceTable
 func Fallbackable(error) bool
 func FromFunc(Info, Capabilities, func(context.Context, *Request) (*schema.Message, error)) Model
@@ -70,6 +83,8 @@ func NewStream(context.Context, func(context.Context, func(StreamEvent) error) (
 func Retry(context.Context, RetryConfig, func(context.Context) error) error
 func Same(Model, Model) bool
 func StreamIdle(context.Context) time.Duration
+func TagMessageThinking(*schema.Message, WireProtocol)
+func TagThinking(*schema.Block, WireProtocol)
 func Unusable(Model, *Request, int64) string
 func WithCapture(context.Context, *Capture) context.Context
 func WithStreamIdle(context.Context, time.Duration) context.Context
@@ -94,6 +109,7 @@ type Info struct
 type Model interface
 type PriceTable map[string]Pricing
 type Pricing struct
+type PricingTier struct
 type Request struct
 type ResponseFormat struct
 type RetryConfig struct
@@ -102,4 +118,5 @@ type StreamEvent struct
 type Thinking struct
 type TokenEstimator interface
 type ToolDef struct
+type WireProtocol string
 var DefaultStreamIdle

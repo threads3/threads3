@@ -106,6 +106,7 @@ field TurnEndData.Start string
 field TurnStartData.Input string
 field UsageData.Kind string
 field UsageData.Model string
+field UsageData.Provider string
 field UsageData.Usage schema.Usage
 field VersionData.ChangeID string
 field VersionData.Max int

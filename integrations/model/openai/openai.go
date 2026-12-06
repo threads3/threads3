@@ -144,6 +144,7 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 		return nil, schema.Errorf(schema.CodeInvalidInput,
 			"unknown API %q (want chat|responses)", c.cfg.API)
 	}
+	req = model.ConvertRequest(req, model.WireOpenAIChat)
 	body, err := c.buildRequest(req)
 	if err != nil {
 		return nil, err
@@ -662,6 +663,7 @@ func (s *stream) finalize() bool {
 		})
 	}
 	s.msg.Content = blocks
+	model.TagMessageThinking(s.msg, model.WireOpenAIChat)
 	s.msg.StopReason = s.finish
 	if s.usage != nil {
 		s.msg.Usage = s.usage
@@ -677,12 +679,18 @@ func (s *stream) finalize() bool {
 
 func usageFromChunk(u *chunkUsage) *schema.Usage {
 	out := &schema.Usage{
-		InputTokens:  u.PromptTokens,
 		OutputTokens: u.CompletionTokens,
 		Known:        true,
 	}
 	if u.PromptDetails != nil {
 		out.CacheReadTokens = u.PromptDetails.CachedTokens
+	}
+	// OpenAI's prompt_tokens includes cached input. Normalize to the same
+	// shape as the other adapters: InputTokens is uncached input, with
+	// cached input reported only in CacheReadTokens.
+	out.InputTokens = u.PromptTokens - out.CacheReadTokens
+	if out.InputTokens < 0 {
+		out.InputTokens = 0
 	}
 	if u.CompletionDetails != nil {
 		out.ReasoningTokens = u.CompletionDetails.ReasoningTokens

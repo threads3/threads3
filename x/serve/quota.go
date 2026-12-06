@@ -16,7 +16,7 @@ type QuotaRequest struct {
 }
 
 // QuotaLease is released when a run finishes. Tokens is the provider-reported
-// input+output usage when known.
+// total input+output usage when known.
 type QuotaLease interface {
 	Done(tokens int64)
 }
@@ -104,7 +104,7 @@ func resultTokens(r *agent.Result) int64 {
 	if r == nil || r.Usage == nil {
 		return 0
 	}
-	return r.Usage.InputTokens + r.Usage.OutputTokens
+	return r.Usage.InputTokens + r.Usage.CacheReadTokens + r.Usage.CacheWriteTokens + r.Usage.OutputTokens
 }
 
 func runTokens(r *Run) int64 {

@@ -1,0 +1,47 @@
+const ModalityAudio Modality
+const ModalityImage Modality
+const ModalityPDF Modality
+const ModalityText Modality
+const ModalityVideo Modality
+field Features.ParallelTools bool
+field Features.PromptCache bool
+field Features.StructuredOutput bool
+field Features.Thinking bool
+field Features.Tools bool
+field Features.Vision bool
+field Filter.IncludeDeprecated bool
+field Filter.Input Modality
+field Filter.ParallelTools bool
+field Filter.PromptCache bool
+field Filter.Provider string
+field Filter.StructuredOutput bool
+field Filter.Thinking bool
+field Filter.Tools bool
+field Filter.Vision bool
+field Model.Aliases []string
+field Model.Context int
+field Model.Deprecated *time.Time
+field Model.Display string
+field Model.Features Features
+field Model.ID string
+field Model.Inputs []Modality
+field Model.MaxOutput int
+field Model.Price Price
+field Model.PriceKnown bool
+field Model.Provider string
+func Constrain(model.Model, Model) model.Model
+func Cost(Catalog, string, schema.Usage) (float64, bool)
+func DefaultCatalog() Catalog
+func LoadCatalog(io.Reader) (Catalog, error)
+func Merge(...Catalog) Catalog
+func New([]Model) (Catalog, error)
+method (Model) Capabilities() model.Capabilities
+method (Model) Cost(schema.Usage) (float64, bool)
+method Catalog.List(Filter) []Model
+method Catalog.Lookup(string) (Model, bool)
+type Catalog interface
+type Features struct
+type Filter struct
+type Modality string
+type Model struct
+type Price = model.Pricing

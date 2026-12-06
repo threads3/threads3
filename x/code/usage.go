@@ -3,7 +3,9 @@ package code
 import (
 	"context"
 
+	"github.com/threads3/threads3/internal/usagecost"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model/catalog"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -14,6 +16,10 @@ type UsageSummary struct {
 	Total       schema.Usage
 	Models      map[string]schema.Usage
 	UnknownCall int
+	// CostUSD is the catalog-priced total. CostComplete is false when any
+	// call has unknown usage or no catalog price card.
+	CostUSD      float64
+	CostComplete bool
 }
 
 // ThreadUsage reads the thread log and aggregates model usage, including
@@ -24,9 +30,7 @@ func (a *Agent) ThreadUsage(ctx context.Context, thread string) (*UsageSummary, 
 	if err != nil {
 		return nil, err
 	}
-	out := &UsageSummary{Total: schema.Usage{Known: true}, Models: map[string]schema.Usage{}}
-	byModel := map[string]*schema.Usage{}
-	unknown := 0
+	usage := usagecost.New(catalog.DefaultCatalog())
 	for _, e := range entries {
 		switch e.Type {
 		case log.Message.Name():
@@ -34,49 +38,23 @@ func (a *Agent) ThreadUsage(ctx context.Context, thread string) (*UsageSummary, 
 			if err != nil || m.Role != schema.RoleAssistant {
 				continue
 			}
-			name := m.Model
-			if name == "" {
-				name = "unknown"
-			}
-			cur := byModel[name]
-			if cur == nil {
-				cur = &schema.Usage{Known: true}
-				byModel[name] = cur
-			}
-			if m.Usage == nil {
-				cur.Known = false
-				unknown++
-			} else {
-				cur.Add(m.Usage)
-				if !m.Usage.Known {
-					unknown++
-				}
-			}
+			usage.Add(m.Provider, m.Model, m.Usage)
 		case log.Usage.Name():
 			d, err := log.Usage.Decode(e)
 			if err != nil {
 				continue
 			}
-			name := d.Model
-			if name == "" {
-				name = "unknown"
-			}
-			cur := byModel[name]
-			if cur == nil {
-				cur = &schema.Usage{Known: true}
-				byModel[name] = cur
-			}
 			u := d.Usage
-			cur.Add(&u)
-			if !u.Known {
-				unknown++
-			}
+			usage.Add(d.Provider, d.Model, &u)
 		}
 	}
-	out.UnknownCall = unknown
-	for name, u := range byModel {
-		out.Models[name] = *u
-		out.Total.Add(u)
+	sum := usage.Summary()
+	out := &UsageSummary{
+		Total:        sum.Total,
+		Models:       sum.Models,
+		UnknownCall:  sum.UnknownCalls,
+		CostUSD:      sum.CostUSD,
+		CostComplete: sum.CostComplete,
 	}
 	return out, nil
 }

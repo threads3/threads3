@@ -80,7 +80,7 @@ func TestPlainText(t *testing.T) {
 	if msg.StopReason != schema.StopEndTurn {
 		t.Fatalf("stop = %q", msg.StopReason)
 	}
-	if !msg.Usage.Known || msg.Usage.InputTokens != 12 ||
+	if !msg.Usage.Known || msg.Usage.InputTokens != 7 ||
 		msg.Usage.OutputTokens != 4 || msg.Usage.CacheReadTokens != 5 ||
 		msg.Usage.ReasoningTokens != 2 {
 		t.Fatalf("usage = %+v", msg.Usage)

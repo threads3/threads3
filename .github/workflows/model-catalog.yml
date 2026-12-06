@@ -1,0 +1,36 @@
+name: model-catalog
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: refresh catalog
+        run: ./scripts/update-model-catalog.py
+      - name: publish update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet -- model/catalog/models.json; then
+            echo "model catalog already current"
+            exit 0
+          fi
+          branch="bot/model-catalog-$(date +%Y%m%d)"
+          git config user.name "threads3-bot"
+          git config user.email "threads3-bot@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add model/catalog/models.json
+          git commit -m "chore: refresh model catalog"
+          git push -u origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "chore: refresh model catalog" \
+            --body "Weekly generated refresh of \`model/catalog/models.json\` from models.dev. Review price and capability changes before merging."

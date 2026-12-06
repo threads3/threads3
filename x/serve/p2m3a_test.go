@@ -11,6 +11,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -189,5 +190,12 @@ func TestResponsesIncludesToolCallsInFinalOutput(t *testing.T) {
 	body := w.Body.String()
 	if !strings.Contains(body, `"type":"function_call"`) || !strings.Contains(body, `"call_id":"c1"`) || !strings.Contains(body, `"text":"done"`) {
 		t.Fatalf("output %s", body)
+	}
+}
+
+func TestResponseUsageUsesTotalInput(t *testing.T) {
+	got := responseUsage(&schema.Usage{InputTokens: 30, OutputTokens: 20, CacheReadTokens: 70, Known: true})
+	if got["input_tokens"] != 100 || got["total_tokens"] != 120 {
+		t.Fatalf("response usage %v", got)
 	}
 }

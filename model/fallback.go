@@ -23,6 +23,12 @@ func Unusable(m Model, req *Request, est int64) string {
 	if len(req.Tools) > 0 && !caps.Tools {
 		return "no tool use"
 	}
+	if req.ResponseFormat != nil && !caps.StructuredOutput {
+		return "no structured output"
+	}
+	if req.Thinking != nil && !caps.Thinking {
+		return "no thinking"
+	}
 	if caps.MaxContext > 0 {
 		if est < 0 {
 			est = tokens.Messages(req.Messages)

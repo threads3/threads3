@@ -5,6 +5,7 @@ package provider
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	"github.com/threads3/threads3/integrations/model/gemini"
 	"github.com/threads3/threads3/integrations/model/openai"
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/model/catalog"
+	"github.com/threads3/threads3/model/router"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -108,6 +111,85 @@ func factory(name string) FactoryWith {
 	return factories[strings.ToLower(name)]
 }
 
+var autoCandidates = map[string][]string{
+	"cheap": {
+		"deepseek:deepseek-flash",
+		"openai:gpt-5-nano",
+		"gemini:gemini-2.5-flash-lite",
+		"anthropic:claude-haiku-4-5",
+		"qwen:qwen-flash",
+		"glm:glm-4.5-flash",
+	},
+	"capable": {
+		"anthropic:claude-sonnet-5",
+		"openai:gpt-5",
+		"gemini:gemini-3.1-pro-preview",
+	},
+}
+
+func unionCapabilities(models []model.Model) model.Capabilities {
+	var caps model.Capabilities
+	for _, m := range models {
+		c := m.Capabilities()
+		caps.Tools = caps.Tools || c.Tools
+		caps.ParallelTools = caps.ParallelTools || c.ParallelTools
+		caps.Thinking = caps.Thinking || c.Thinking
+		caps.Images = caps.Images || c.Images
+		caps.Documents = caps.Documents || c.Documents
+		caps.Audio = caps.Audio || c.Audio
+		caps.Video = caps.Video || c.Video
+		caps.StructuredOutput = caps.StructuredOutput || c.StructuredOutput
+		// Context is a static budget input for compaction. Advertise the
+		// conservative floor rather than the largest candidate's window: a
+		// request routed to a smaller configured model must compact before
+		// every selectable candidate stops fitting it.
+		if c.MaxContext > 0 && (caps.MaxContext == 0 || c.MaxContext < caps.MaxContext) {
+			caps.MaxContext = c.MaxContext
+		}
+		if c.MaxOutput > caps.MaxOutput {
+			caps.MaxOutput = c.MaxOutput
+		}
+	}
+	return caps
+}
+
+func buildAuto(getenv func(string) string, client *http.Client, name string) (model.Model, error) {
+	candidates, ok := autoCandidates[strings.ToLower(name)]
+	if !ok {
+		return nil, schema.Errorf(schema.CodeInvalidInput, "unknown auto model %q", name)
+	}
+	resolveOne := func(_ context.Context, spec string) (model.Model, error) {
+		providerName, modelName, _ := strings.Cut(spec, ":")
+		resolved, err := resolve(getenv, client, providerName, modelName, "", "")
+		if err != nil {
+			return nil, err
+		}
+		return Build(resolved), nil
+	}
+	// The virtual model's advertised limits must describe candidates that
+	// are actually configured; otherwise context management can postpone
+	// compaction beyond every selectable adapter's real window. Resolution
+	// is local construction only — no network request is made here.
+	available := make([]string, 0, len(candidates))
+	models := make([]model.Model, 0, len(candidates))
+	for _, spec := range candidates {
+		m, err := resolveOne(context.Background(), spec)
+		if err == nil {
+			available = append(available, spec)
+			models = append(models, m)
+		}
+	}
+	pool := router.Pool{
+		Catalog:              catalog.DefaultCatalog(),
+		Candidates:           available,
+		Resolve:              resolveOne,
+		Preference:           router.PreferCost,
+		SkipResolutionErrors: true,
+	}
+	info := model.Info{Provider: "auto", Model: name}
+	return router.NewVirtual(info, unionCapabilities(models), pool), nil
+}
+
 // defaultModels per protocol / preset.
 var defaultModels = map[string]string{
 	"anthropic":  "claude-sonnet-4-5",
@@ -145,6 +227,13 @@ func resolve(getenv func(string) string, client *http.Client, provider, modelNam
 			"no provider: set ANTHROPIC_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY, or use --provider")
 	}
 
+	if strings.EqualFold(provider, "auto") {
+		m, err := buildAuto(getenv, client, cmp.Or(modelName, "cheap"))
+		if err != nil {
+			return spec, err
+		}
+		return Spec{Kind: "registered", ProviderName: "auto", Model: cmp.Or(modelName, "cheap"), HTTPClient: client, built: m}, nil
+	}
 	if f := factory(provider); f != nil {
 		if modelName == "" {
 			modelName = getenv("THREADS3_MODEL")
@@ -327,16 +416,16 @@ func envName(provider string) string {
 // Build constructs the streaming client for the resolved provider.
 func Build(spec Spec) model.Model {
 	if spec.built != nil {
-		return spec.built
+		return constrainCatalogModel(spec.built)
 	}
 	switch spec.Kind {
 	case "anthropic":
-		return anthropic.New(anthropic.Config{
-			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient})
+		return constrainCatalogModel(anthropic.New(anthropic.Config{
+			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient}))
 	case "gemini":
-		return gemini.New(gemini.Config{APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient})
+		return constrainCatalogModel(gemini.New(gemini.Config{APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient}))
 	default:
-		return openai.New(openai.Config{
+		return constrainCatalogModel(openai.New(openai.Config{
 			APIKey: spec.APIKey, BaseURL: spec.BaseURL, Model: spec.Model, HTTPClient: spec.HTTPClient,
 			ProviderName: spec.ProviderName, API: spec.OpenAIAPI,
 			Headers: spec.Headers, MaxContext: spec.MaxContext,
@@ -349,8 +438,20 @@ func Build(spec Spec) model.Model {
 			// PDFs for any model); other compatible endpoints get a note
 			Documents: (spec.Kind == "openai" && (spec.BaseURL == "" || strings.Contains(spec.BaseURL, "api.openai.com"))) ||
 				spec.Kind == "openrouter" || strings.Contains(spec.BaseURL, "openrouter.ai"),
-		})
+		}))
 	}
+}
+
+func constrainCatalogModel(m model.Model) model.Model {
+	info := m.Info()
+	if info.Provider == "" || info.Provider == "auto" || info.Model == "" {
+		return m
+	}
+	entry, ok := catalog.DefaultCatalog().Lookup(info.Provider + ":" + info.Model)
+	if !ok {
+		return m
+	}
+	return catalog.Constrain(m, entry)
 }
 
 // Parse resolves "provider:model" ("anthropic:claude-sonnet-4-5",
@@ -379,7 +480,8 @@ type Options struct {
 	Getenv func(string) string
 	// APIKey is the provider's key, taken instead of its environment
 	// variable (*_API_KEY; AWS_BEARER_TOKEN_BEDROCK for Bedrock). The spec
-	// must then name the provider ("openai:gpt-5").
+	// must then name one concrete provider ("openai:gpt-5"); auto virtual
+	// models reject it because candidates can belong to different vendors.
 	APIKey string
 	// BaseURL replaces the provider's endpoint (gateways, proxies, a test
 	// server).
@@ -401,6 +503,9 @@ func OpenWith(s string, o Options) (model.Model, error) {
 		getenv = os.Getenv
 	}
 	if o.APIKey != "" {
+		if strings.EqualFold(name, "auto") {
+			return nil, schema.Errorf(schema.CodeInvalidInput, "provider: a single API key cannot be applied safely to auto routing; configure provider-specific keys in Getenv")
+		}
 		if name == "" {
 			return nil, schema.Errorf(schema.CodeInvalidInput, "provider: an API key needs a provider name (e.g. \"openai:gpt-5\")")
 		}

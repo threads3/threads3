@@ -87,6 +87,7 @@ func (c *Client) Stream(ctx context.Context, req *model.Request) (model.Stream, 
 	if c.cfg.Model == "" {
 		return nil, schema.Errorf(schema.CodeInvalidInput, "model not set")
 	}
+	req = model.ConvertRequest(req, model.WireGemini)
 	body, err := json.Marshal(buildRequest(req))
 	if err != nil {
 		return nil, schema.Wrap(err, schema.CodeInvalidInput, "encode request")
@@ -499,6 +500,7 @@ func (s *stream) complete() {
 	if m.Model == "" {
 		m.Model = s.model
 	}
+	model.TagMessageThinking(&m, model.WireGemini)
 	m.Usage = s.usage
 	if m.Usage == nil {
 		m.Usage = &schema.Usage{}

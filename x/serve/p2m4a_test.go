@@ -13,6 +13,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -259,6 +260,39 @@ func TestDevUsageCountsGeneratedAndAuxiliaryCalls(t *testing.T) {
 	// 100/100 historical usage must not be counted as a model call here.
 	if out.Total.InputTokens != 34 || out.Total.OutputTokens != 7 || out.Unknown != 0 {
 		t.Fatalf("usage total %+v unknown %d", out.Total, out.Unknown)
+	}
+}
+
+func TestDevUsageReportsCatalogCost(t *testing.T) {
+	msg := &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "one"}}, Usage: &schema.Usage{InputTokens: 1000, OutputTokens: 1000, Known: true}}
+	fm := fake.New(fake.Config{Info: model.Info{Provider: "openai", Model: "gpt-5-nano"}, Steps: []fake.Step{{Message: msg}}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fm, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(t.Context(), "cost-thread", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, Surfaces: []Surface{SurfaceDev}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := devGet(t, s.Handler(), "/v1/dev/threads/cost-thread/usage")
+	var out struct {
+		Cost struct {
+			USD      float64 `json:"usd"`
+			Complete bool    `json:"complete"`
+		} `json:"cost"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Cost.USD <= 0 || !out.Cost.Complete {
+		t.Fatalf("cost %+v body %s", out.Cost, w.Body)
 	}
 }
 

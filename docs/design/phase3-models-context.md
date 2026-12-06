@@ -28,8 +28,8 @@ func LoadCatalog(r io.Reader) (Catalog, error)
 func Merge(cs ...Catalog) Catalog          // 用户覆盖内置
 ```
 
-- 内置目录是一个 JSON 文件（`model/catalog/models.json`），CI 每周跑脚本对比各家公开价格页和 models API，有变化自动提 PR。
-- `ext.Registry.Model` 注册的 provider 可以同时注册目录条目（私有部署、微调模型）。
+- 内置目录是一个 JSON 文件（`model/catalog/models.json`），由 `scripts/update-model-catalog.py` 从 models.dev 的公开模型/价格数据生成；`.github/workflows/model-catalog.yml` 每周刷新，有变化自动提 PR。选择 models.dev 作为聚合数据源而不是逐厂商抓取价格页，因为它是结构化公开数据且可避免脆弱 HTML 解析；私有或供应商修正数据用 `catalog.Merge` 覆盖。
+- `ext.Registry.Model` 注册的 provider 可以通过 `ext.Registry.ModelCatalog` 同时注册目录条目（私有部署、微调模型）；`ext.Host.Catalog` 返回内置目录加扩展覆盖，`Host.Model` 会用条目收紧返回模型的能力声明。
 - 用途：成本计算（`dev` 成本视图、`CostBudget`）、上下文预算（第 2 节）、能力检查（请求带图片但模型不支持时，`UnsupportedContent` 提前降级）。
 
 ### 1.2 统一消息与跨厂商切换
@@ -43,7 +43,9 @@ func Merge(cs ...Catalog) Catalog          // 用户覆盖内置
 | 并行工具调用 | 支持 | 支持 | 视模型 | 支持 |
 | 工具结果含图片 | 支持 | 支持 | 转成文字描述 + 附件引用 | 支持 |
 
-- **中途换模型**：同一线程前半段用 A、后半段用 B，日志里每条 assistant 消息记录产生它的 provider/model；`BuildView` 按目标模型做转换。`modeltest` 增加"跨厂商续聊"用例。
+- **中途换模型**：同一线程前半段用 A、后半段用 B，日志里每条 assistant 消息记录产生它的 provider/model；各 provider adapter 在构造 wire 请求前按目标协议做复制转换（实现时不让 `BuildView` 猜测目标模型）。`modeltest` 增加"跨厂商续聊"用例。
+
+P3M1 实现边界（2026-12-06）：`schema.Message.Provider` 记录产生消息的 provider；新 adapter 还会给 thinking/redacted thinking 写 `threads3.thinking_protocol` 元数据，以区分 Anthropic、OpenAI Responses、OpenAI Chat 和 Gemini。`model.ConvertRequest` 在 adapter 构造 wire 请求前复制请求并转换，绝不原地修改：原生协议的加密/签名状态原样保留，跨协议 thinking 默认丢弃；`Request.Options["threads3.foreign_thinking"]="text"` 时转换成明确标记的 `<foreign-thinking>` 文本。OpenAI Chat 目标会把工具结果里的图片/文档/音视频替换成文本附件引用。未带协议元数据的历史消息按保守规则处理：Gemini/Anthropic 可凭 provider/签名推断一部分，OpenAI chat 与 Responses 的旧加密状态无法恢复区分；这种历史 ambiguity 不冒充无损迁移。
 
 ### 1.3 路由与虚拟模型
 
@@ -54,6 +56,8 @@ type Router interface {
 ```
 
 内置策略：按成本优先、按能力（有图片就选 vision 模型）、按上下文长度（超过窗口切长上下文模型）、按失败回退（替代现在的 `ModelFallback`）。虚拟模型 = 名字 + Router，例如 `auto:cheap`。
+
+P3M1 实现边界（2026-12-06）：`model.Router` 使用 `*model.Request`（`agent.ModelRequest` 是它的别名，避免 model→agent 反向依赖）。`model/router.Pool` 先按媒体、工具、结构化输出、thinking 和估算上下文过滤，再按本次请求估算成本排序；`Failover` 只在流尚未产出任何事件前切换，避免把半截回复重复发给用户。provider 内置 `auto:cheap` 与 `auto:capable` 两个虚拟模型，未配置对应 vendor key 的候选会被跳过；应用可以用 `router.Pool` 定义自己的候选集。目录能力用于收紧 adapter 的能力声明，上下文/输出窗口取二者较小的非零值，避免 catalog 数据比部署实际限制更激进。`Catalog.Merge` 是应用覆盖入口。目录用 `price_known` 区分显式 0 价格（免费模型）和价格数据缺失，避免把未知价格当成免费。models.dev 只发布 deprecated 状态而不发布准确的弃用日期，因此生成数据的 `Deprecated` 时间目前为空；状态过期模型仍保留在目录中，避免破坏现有线程的可解释性。models.dev 没有单独的 parallel-tool 字段；生成器只对 Anthropic/OpenAI/Gemini 原生 wire 协议标记 true，OpenAI 兼容厂商保守标记 false。
 
 ### 1.4 实时与多模态输出（P2，接口先定）
 
