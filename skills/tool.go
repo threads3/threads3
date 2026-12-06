@@ -138,9 +138,13 @@ func body(sk Skill) (string, error) {
 	fmt.Fprintf(&b, "\nskill: %s\nsha256: %s\n\nfiles:\n", sk.Name, sk.Digest)
 	var files []string
 	if sk.FS != nil {
+		prefix := sk.Dir + "/"
+		if sk.Dir == "." {
+			prefix = ""
+		}
 		_ = fs.WalkDir(sk.FS, sk.Dir, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() && len(files) < listMax {
-				files = append(files, strings.TrimPrefix(p, sk.Dir+"/"))
+				files = append(files, strings.TrimPrefix(p, prefix))
 			}
 			return nil
 		})
@@ -167,8 +171,12 @@ func body(sk Skill) (string, error) {
 func resource(sk Skill, rel string) (string, error) {
 	var data []byte
 	if sk.FS != nil {
-		p := path.Join(sk.Dir, path.Clean("/" + filepath.ToSlash(rel))[1:])
-		if !fs.ValidPath(p) || (p != sk.Dir && !strings.HasPrefix(p, sk.Dir+"/")) {
+		clean := path.Clean("/" + filepath.ToSlash(rel))[1:]
+		p := clean
+		if sk.Dir != "." {
+			p = path.Join(sk.Dir, clean)
+		}
+		if !fs.ValidPath(p) || (sk.Dir != "." && p != sk.Dir && !strings.HasPrefix(p, sk.Dir+"/")) {
 			return "", fmt.Errorf("resource %q escapes skill directory", rel)
 		}
 		var err error

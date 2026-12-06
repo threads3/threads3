@@ -1,0 +1,676 @@
+package code_test
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/policy"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+	code "github.com/threads3/threads3/x/code"
+)
+
+var ctx = context.Background()
+
+func canonicalPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+func textStep(s string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: s}}}}
+}
+
+func callStep(id, name, input string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)}}}}
+}
+
+func setupProject(t *testing.T) (workdir, conf string) {
+	t.Helper()
+	root := canonicalPath(t, t.TempDir())
+	conf = canonicalPath(t, t.TempDir())
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	workdir = filepath.Join(root, "sub")
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return workdir, conf
+}
+
+func TestPrepareDiscoversProjectContextAndSessions(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	if err := os.WriteFile(filepath.Join(conf, "AGENTS.md"), []byte("global"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("root"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workdir, "CLAUDE.md"), []byte("nested"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".threads3", "skills", "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.ProjectRoot != root || !strings.Contains(env.SessionDir, filepath.Join("sessions", code.ProjectKey(root))) {
+		t.Fatalf("env %+v", env)
+	}
+	want := []string{filepath.Join(conf, "AGENTS.md"), filepath.Join(root, "AGENTS.md"), filepath.Join(workdir, "CLAUDE.md")}
+	if !slices.Equal(env.ContextFiles, want) {
+		t.Fatalf("context %v want %v", env.ContextFiles, want)
+	}
+	if !slices.Equal(env.SkillDirs, []string{filepath.Join(root, ".threads3", "skills")}) {
+		t.Fatalf("skills %v", env.SkillDirs)
+	}
+	if got, err := env.LatestSession(ctx); err != nil || got != "" {
+		t.Fatalf("latest %q %v", got, err)
+	}
+}
+
+func TestPrepareCanonicalizesSymlinkedPaths(t *testing.T) {
+	realRoot := canonicalPath(t, t.TempDir())
+	realConf := canonicalPath(t, t.TempDir())
+	linkRoot := filepath.Join(t.TempDir(), "root-link")
+	linkConf := filepath.Join(t.TempDir(), "conf-link")
+	if err := os.Symlink(realRoot, linkRoot); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if err := os.Symlink(realConf, linkConf); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: linkRoot, ConfigDir: linkConf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Workdir != realRoot || env.ConfigDir != realConf || !strings.HasPrefix(env.SessionDir, realConf) {
+		t.Fatalf("env %+v real %q %q", env, realRoot, realConf)
+	}
+}
+
+func TestProjectSkillsSymlinkEscapeSkipped(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".threads3"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, ".threads3", "skills")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(env.SkillDirs) != 0 {
+		t.Fatalf("skills %v", env.SkillDirs)
+	}
+}
+
+func TestSessionsHideSubAgentThreads(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"main", "main/task/call", "main/async/call"} {
+		h, err := env.Store.Create(ctx, log.Header{ID: id, Meta: map[string]string{"workdir": env.Workdir}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	infos, err := env.Sessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 || infos[0].Header.ID != "main" {
+		t.Fatalf("sessions %+v", infos)
+	}
+}
+
+func TestApprovalModeParsingIsNormalized(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: "PLAN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Policy.Mode != "plan" || env.Sandbox.Mode != "read-only" || len(env.Sandbox.DenyRead) != 1 {
+		t.Fatalf("policy %+v sandbox %+v", env.Policy, env.Sandbox)
+	}
+}
+
+func TestYoloAllowsClassifiedCalls(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeYolo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := tool.Spec{Name: "bash", Effect: tool.EffectExec, Classify: func(json.RawMessage) string { return tool.ClassOutsideSandbox }}
+	if got := policy.Evaluate(env.Policy, spec, json.RawMessage(`{}`), policy.Env{Sandboxed: true}); got != policy.DecisionAllow {
+		t.Fatalf("decision %s", got)
+	}
+}
+
+func TestDiscoverContextSkipsEscapingSymlink(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	secret := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "AGENTS.md")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if got := code.DiscoverContext(conf, root, workdir); len(got) != 0 {
+		t.Fatalf("context %v", got)
+	}
+}
+
+func TestExpandFileRefs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := code.ExpandFileRefs(dir, "fix @a.txt please")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `<untrusted_file_content path="a.txt"`) || !strings.Contains(out, "alpha") {
+		t.Fatalf("expanded %q", out)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(dir), "outside"), []byte("out"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := code.ExpandFileRefs(dir, "fix @../outside"); err == nil || !strings.Contains(err.Error(), "escapes") {
+		t.Fatalf("escape err %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin"), []byte{0, 1}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := code.ExpandFileRefs(dir, "fix @bin"); err == nil || !strings.Contains(err.Error(), "binary") {
+		t.Fatalf("binary err %v", err)
+	}
+}
+
+func TestProjectSkillsStayConfinedAfterWorkspaceChanges(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	skillsDir := filepath.Join(root, ".threads3", "skills")
+	if err := os.MkdirAll(filepath.Join(skillsDir, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillsDir, "x", "SKILL.md"), []byte("---\nname: x\ndescription: test\n---\ninside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("s", "skill", `{"name":"x"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "x", "SKILL.md"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(skillsDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, skillsDir); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	res, err := a.Invoke(ctx, "", deep.Prompt("load"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || len(m.Requests()) != 2 {
+		t.Fatalf("res %+v requests %d", res, len(m.Requests()))
+	}
+	transcript, err := json.Marshal(m.Requests()[1].Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(transcript), "outside") || !strings.Contains(string(transcript), "is_error") {
+		t.Fatalf("skill read was not confined: %s", transcript)
+	}
+}
+
+func TestProjectSkillResourceCannotLeaveSkillDirectory(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	skillsDir := filepath.Join(root, ".threads3", "skills")
+	if err := os.MkdirAll(filepath.Join(skillsDir, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skillsDir, "x", "SKILL.md"), []byte("---\nname: x\ndescription: test\n---\ninside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret.txt"), []byte("project secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "..", "secret.txt"), filepath.Join(skillsDir, "x", "link")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("s", "skill", `{"name":"x","resource":"link"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("load"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || len(m.Requests()) != 2 {
+		t.Fatalf("res %+v requests %d", res, len(m.Requests()))
+	}
+	transcript, err := json.Marshal(m.Requests()[1].Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(transcript), "project secret") || !strings.Contains(string(transcript), "is_error") {
+		t.Fatalf("resource escaped skill directory: %s", transcript)
+	}
+}
+
+func TestCustomSkillDirectoriesLoad(t *testing.T) {
+	workdir, conf := setupProject(t)
+	custom := filepath.Join(t.TempDir(), "custom-skills")
+	if err := os.MkdirAll(filepath.Join(custom, "custom"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(custom, "custom", "SKILL.md"), []byte("---\nname: custom\ndescription: custom-version\n---\nbody"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.SkillDirs = append(env.SkillDirs, custom)
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("done")}})
+	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Invoke(ctx, "", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Requests()) != 1 || !strings.Contains(m.Requests()[0].System, "custom-version") {
+		t.Fatalf("custom skill missing: %+v", m.Requests())
+	}
+}
+
+func TestDiscoveredSkillsPrecedeDeepOptionSkills(t *testing.T) {
+	workdir, conf := setupProject(t)
+	root := filepath.Dir(workdir)
+	writeSkill := func(dir, description string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := "---\nname: x\ndescription: " + description + "\n---\nbody"
+		if err := os.WriteFile(filepath.Join(dir, "x", "SKILL.md"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSkill(filepath.Join(root, ".threads3", "skills"), "project-version")
+	extra := filepath.Join(t.TempDir(), "extra-skills")
+	writeSkill(extra, "extra-version")
+
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("done")}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, DeepOptions: []deep.Option{deep.WithSkills(extra)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Invoke(ctx, "", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Requests()) != 1 {
+		t.Fatalf("requests %d", len(m.Requests()))
+	}
+	system := m.Requests()[0].System
+	if !strings.Contains(system, "project-version") || strings.Contains(system, "extra-version") {
+		t.Fatalf("skill priority wrong: %s", system)
+	}
+}
+
+func TestAutoModeWritesInWorkspaceAndPersistsSession(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("w", "write_file", `{"path":"src/a.txt","content":"alpha"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("status %+v", res)
+	}
+	if b, err := os.ReadFile(filepath.Join(workdir, "src", "a.txt")); err != nil || string(b) != "alpha" {
+		t.Fatalf("file %q %v", b, err)
+	}
+	latest, err := a.Env.LatestSession(ctx)
+	if err != nil || latest != res.Thread {
+		t.Fatalf("latest %q thread %q err %v", latest, res.Thread, err)
+	}
+}
+
+func TestSessionSurvivesAgentRestart(t *testing.T) {
+	workdir, conf := setupProject(t)
+	first := fake.New(fake.Config{Steps: []fake.Step{textStep("first")}})
+	a, err := code.New(first, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", deep.Prompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := res.Thread
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	second := fake.New(fake.Config{Steps: []fake.Step{textStep("second")}})
+	reopened, err := code.New(second, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	res, err = reopened.Invoke(ctx, thread, deep.Prompt("again"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || len(second.Requests()) != 1 || len(second.Requests()[0].Messages) < 3 {
+		t.Fatalf("resumed %+v requests %d messages %d", res, len(second.Requests()), len(second.Requests()[0].Messages))
+	}
+}
+
+func TestGitStatusRunsSandboxedInAutoMode(t *testing.T) {
+	if !sandbox.Default().Available() {
+		t.Skip("sandbox unavailable")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	workdir, conf := setupProject(t)
+	init := exec.Command("git", "init")
+	init.Dir = workdir
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s %v", out, err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("g", "git_status", `{}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("status"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("status %+v", res)
+	}
+}
+
+func TestResumeRejectsDifferentWorkspace(t *testing.T) {
+	workdir, conf := setupProject(t)
+	first := fake.New(fake.Config{Steps: []fake.Step{textStep("first")}})
+	a, err := code.New(first, code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", deep.Prompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(workdir), "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	second := fake.New(fake.Config{Steps: []fake.Step{textStep("second")}})
+	reopened, err := code.New(second, code.Config{Workdir: other, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err := reopened.Invoke(ctx, res.Thread, deep.Prompt("again")); err == nil || !strings.Contains(err.Error(), "belongs to workspace") {
+		t.Fatalf("resume err %v", err)
+	}
+}
+
+func TestRejectedWorkspaceConfigLeavesNoDirectories(t *testing.T) {
+	workdir, _ := setupProject(t)
+	conf := filepath.Join(workdir, "cfg")
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf}); err == nil {
+		t.Fatal("workspace config accepted")
+	}
+	if _, err := os.Stat(conf); !os.IsNotExist(err) {
+		t.Fatalf("rejected config left %q: %v", conf, err)
+	}
+}
+
+func TestConfigSymlinkInsideWorkspaceMayPointOutside(t *testing.T) {
+	workdir, _ := setupProject(t)
+	outside := canonicalPath(t, t.TempDir())
+	link := filepath.Join(workdir, "cfg-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(env.SessionDir, filepath.Join(outside, "sessions")+string(filepath.Separator)) {
+		t.Fatalf("session dir %q outside %q", env.SessionDir, outside)
+	}
+}
+
+func TestPlanModeDeniesWrite(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("w", "write_file", `{"path":"a.txt","content":"alpha"}`),
+		textStep("cannot write"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModePlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Invoke(ctx, "", deep.Prompt("write")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("plan write exists: %v", err)
+	}
+}
+
+func TestConfigSymlinkTargetDotDotUsesResolvedParent(t *testing.T) {
+	workdir, _ := setupProject(t)
+	base := canonicalPath(t, t.TempDir())
+	real := filepath.Join(base, "real", "inner")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "real", "cfg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(base, "hop")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	link := filepath.Join(workdir, "cfg-link")
+	if err := os.Symlink(base+string(filepath.Separator)+"hop"+string(filepath.Separator)+".."+string(filepath.Separator)+"cfg", link); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: link})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(base, "real", "cfg", "sessions")
+	if !strings.HasPrefix(env.SessionDir, want+string(filepath.Separator)) {
+		t.Fatalf("session dir %q want under %q", env.SessionDir, want)
+	}
+}
+
+func TestMissingConfigBelowWorkspaceSymlinkCanPointOutside(t *testing.T) {
+	workdir, _ := setupProject(t)
+	outside := canonicalPath(t, t.TempDir())
+	link := filepath.Join(workdir, "outside-link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: filepath.Join(link, "new-config")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(outside, "new-config", "sessions")
+	if !strings.HasPrefix(env.SessionDir, want+string(filepath.Separator)) {
+		t.Fatalf("session dir %q want under %q", env.SessionDir, want)
+	}
+}
+
+func TestSessionsSymlinkIntoWorkspaceRejected(t *testing.T) {
+	workdir, conf := setupProject(t)
+	target := filepath.Join(workdir, "session-target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(conf, "sessions")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf}); err == nil {
+		t.Fatal("sessions symlink into workspace accepted")
+	}
+	entries, err := os.ReadDir(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("rejected sessions symlink created entries in workspace: %v", entries)
+	}
+}
+
+func TestSessionsSymlinkOutsideConfigRejected(t *testing.T) {
+	workdir, conf := setupProject(t)
+	realSessions := canonicalPath(t, t.TempDir())
+	if err := os.Symlink(realSessions, filepath.Join(conf, "sessions")); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf}); err == nil {
+		t.Fatal("relocating sessions symlink accepted")
+	}
+}
+
+func TestConfigSymlinkCycleRejected(t *testing.T) {
+	workdir, _ := setupProject(t)
+	link := filepath.Join(workdir, "cfg-cycle")
+	if err := os.Symlink(link, link); err != nil {
+		t.Skip("symlink unavailable:", err)
+	}
+	if _, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: link}); err == nil {
+		t.Fatal("cyclic config symlink accepted")
+	}
+}
+
+func TestCompactionArchivesOutsideCheckout(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("a1"), textStep("SUMMARY"), textStep("a2")}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf,
+		DeepOptions: []deep.Option{deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, KeepMessages: 1})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	first, err := a.Invoke(ctx, "", deep.Prompt("q1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, first.Thread, deep.Prompt("q2")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "conversation_history")); !os.IsNotExist(err) {
+		t.Fatalf("archive dirtied checkout: %v", err)
+	}
+	ui, err := deep.ThreadUIState(ctx, a.Agent, first.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := slices.ContainsFunc(ui.Files, func(p string) bool { return strings.HasPrefix(p, "/conversation_history/") })
+	if !found {
+		t.Fatalf("archive files %v", ui.Files)
+	}
+}
+
+func TestAskModePausesBashAndResumeUsesDecision(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("b", "bash", `{"command":"true"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("paused %+v", res)
+	}
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: deep.Decision{Type: deep.Approve}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("resumed %+v", res)
+	}
+}

@@ -29,6 +29,9 @@ type ShellConfig struct {
 	// DefaultTimeout applies when a call sets none; MaxTimeout caps what
 	// a call may ask for (long jobs belong in run_in_background).
 	DefaultTimeout, MaxTimeout time.Duration
+	// DisableBackground removes run_in_background for agents without a
+	// background process manager.
+	DisableBackground bool
 }
 
 // ShellToolsWith is ShellTools with a configured bash.

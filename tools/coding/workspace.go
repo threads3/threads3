@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -35,13 +36,35 @@ func (workspace) real(ctx context.Context, p string, write bool) (string, tool.C
 	}
 	p = backend.Clean(p)
 	root := filepath.Clean(c.Workdir)
-	full := filepath.FromSlash(p)
-	if full != root && !strings.HasPrefix(full, root+string(filepath.Separator)) {
+	full := workspaceHostPath(p, runtime.GOOS == "windows")
+	if !insideWorkspace(full, root, runtime.GOOS == "windows") {
 		// like the coding tools: an absolute path must lie in the workspace
 		return "", c, escapeError(c, root, p)
 	}
 	r, err := resolveCall(c, full, write)
 	return r, c, err
+}
+
+func workspaceHostPath(p string, windows bool) string {
+	full := filepath.FromSlash(p)
+	if windows {
+		full = strings.ReplaceAll(p, "/", `\`)
+	}
+	if windows && len(full) >= 3 && full[0] == 92 && full[2] == ':' && ((full[1] >= 'a' && full[1] <= 'z') || (full[1] >= 'A' && full[1] <= 'Z')) {
+		return full[1:]
+	}
+	return full
+}
+
+func insideWorkspace(full, root string, windows bool) bool {
+	if windows {
+		full, root = strings.ToLower(full), strings.ToLower(root)
+	}
+	sep := string(filepath.Separator)
+	if windows {
+		sep = `\`
+	}
+	return full == root || strings.HasPrefix(full, root+sep)
 }
 
 // escapeError refuses a path outside the workspace. When the path read
@@ -65,17 +88,6 @@ func escapeError(c tool.Call, root, p string) error {
 // virtual is the backend path of a real one: the workdir-joined path
 // (symlinks in the workdir itself kept as configured), so listings name
 // files the way callers address them.
-func virtual(c tool.Call, real string) string {
-	root, err := evalDeep(c.Workdir)
-	if err != nil {
-		root = c.Workdir
-	}
-	rel, err := filepath.Rel(root, real)
-	if err != nil {
-		return filepath.ToSlash(real)
-	}
-	return backend.Clean(filepath.ToSlash(filepath.Join(c.Workdir, rel)))
-}
 
 func (w workspace) Read(ctx context.Context, p string) ([]byte, error) {
 	r, _, err := w.real(ctx, p, false)
@@ -129,6 +141,10 @@ func (w workspace) List(ctx context.Context, dir string, recursive bool) ([]back
 		return nil, err
 	}
 	hid := newHidden(c)
+	displayBase := workspaceHostPath(backend.Clean(dir), runtime.GOOS == "windows")
+	display := func(host string) string {
+		return backend.Clean(filepath.ToSlash(host))
+	}
 	var out []backend.FileInfo
 	if !recursive {
 		entries, err := os.ReadDir(r)
@@ -140,7 +156,7 @@ func (w workspace) List(ctx context.Context, dir string, recursive bool) ([]back
 			if hid.deniedEntry(p, d) {
 				continue
 			}
-			fi := backend.FileInfo{Path: virtual(c, p), IsDir: d.IsDir()}
+			fi := backend.FileInfo{Path: display(filepath.Join(displayBase, d.Name())), IsDir: d.IsDir()}
 			if info, err := d.Info(); err == nil {
 				fi.Size, fi.ModTime = info.Size(), info.ModTime()
 			}
@@ -167,7 +183,11 @@ func (w workspace) List(ctx context.Context, dir string, recursive bool) ([]back
 			}
 			return nil
 		}
-		fi := backend.FileInfo{Path: virtual(c, p)}
+		rel, relErr := filepath.Rel(r, p)
+		if relErr != nil {
+			return relErr
+		}
+		fi := backend.FileInfo{Path: display(filepath.Join(displayBase, rel))}
 		if info, err := d.Info(); err == nil {
 			fi.Size, fi.ModTime = info.Size(), info.ModTime()
 		}

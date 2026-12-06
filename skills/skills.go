@@ -145,6 +145,23 @@ func LoadFS(fsys fs.FS) *Catalog {
 	return c
 }
 
+// LoadSkillFS loads one skill whose SKILL.md is at the root of fsys.
+// The name is the catalog name used when the frontmatter does not override
+// it; unlike LoadFS, fsys is the skill directory itself, so a confined
+// filesystem also confines every resource the skill tool reads.
+func LoadSkillFS(name string, fsys fs.FS) *Catalog {
+	c := &Catalog{byName: map[string]Skill{}}
+	data, err := fs.ReadFile(fsys, "SKILL.md")
+	if err != nil {
+		return c
+	}
+	sk := parseSkill(name, ".", data)
+	sk.FS = fsys
+	c.byName[sk.Name] = sk
+	c.Skills = append(c.Skills, sk)
+	return c
+}
+
 // Merge combines catalogs; a name keeps its first catalog's skill.
 func Merge(cats ...*Catalog) *Catalog {
 	out := &Catalog{byName: map[string]Skill{}}

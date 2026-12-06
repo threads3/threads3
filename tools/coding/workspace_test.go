@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -46,6 +47,21 @@ func TestWorkspaceBackend(t *testing.T) {
 	if err != nil || len(files) != 1 || files[0].Path != filepath.ToSlash(filepath.Join(root, "src", "a.go")) {
 		t.Fatalf("list: %+v %v", files, err)
 	}
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "inside.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := backend.Composite(w, map[string]backend.Backend{}).List(ctx, link, false)
+	if err != nil || len(listed) != 1 || listed[0].Path != filepath.ToSlash(filepath.Join(link, "inside.txt")) {
+		t.Fatalf("symlink list: %+v %v", listed, err)
+	}
 	if err := w.Delete(ctx, root); err == nil {
 		t.Fatal("deleted the workspace root")
 	}
@@ -78,5 +94,14 @@ func TestWorkspaceWithMounts(t *testing.T) {
 	mounted, _ := w.List(ctx, "/task", true)
 	if len(ws) != 1 || len(mounted) != 1 {
 		t.Fatalf("recursive listings: %+v %+v", ws, mounted)
+	}
+}
+
+func TestWorkspaceHostPathWindowsDrive(t *testing.T) {
+	if got := workspaceHostPath("/C:/repo/a.txt", true); got != "C:\\repo\\a.txt" {
+		t.Fatalf("got %q", got)
+	}
+	if !insideWorkspace("C:\\repo\\a.txt", "c:\\repo", true) {
+		t.Fatal("windows containment")
 	}
 }

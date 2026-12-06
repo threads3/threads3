@@ -393,7 +393,11 @@ func (a *Agent) View(ctx context.Context, thread string) (log.View, error) {
 }
 
 func (a *Agent) ensureThread(ctx context.Context, thread string) (string, error) {
-	h, err := a.store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"thread": thread, "agent": a.cfg.Name}})
+	meta := map[string]string{"thread": thread, "agent": a.cfg.Name}
+	if a.cfg.Workdir != "" {
+		meta["workdir"] = a.cfg.Workdir
+	}
+	h, err := a.store.Create(ctx, log.Header{ID: thread, Meta: meta})
 	if errors.Is(err, log.ErrExists) {
 		return thread, nil
 	}

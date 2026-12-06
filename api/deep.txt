@@ -304,15 +304,18 @@ func WithProfiles(*Profiles) Option
 func WithRemoteSubAgents(...RemoteSubAgent) Option
 func WithRequestLog() Option
 func WithSessionStore(log.Store) Option
+func WithSkillCatalog(func(context.Context) *skills.Catalog) Option
 func WithSkillToolResolver(func(string, *agent.Runtime) []tool.Tool) Option
 func WithSkillTools(...tool.Tool) Option
 func WithSkills(...string) Option
+func WithSubAgentMiddleware(...agent.Middleware) Option
 func WithSubAgentRunner(SubAgentRunner) Option
 func WithSubAgents(...SubAgent) Option
 func WithSummarization(SummarizationConfig) Option
 func WithSystemPrompt(string) Option
 func WithTools(...tool.Tool) Option
 func WithWake(func(context.Context, string), time.Duration) Option
+func WithWorkdir(string) Option
 func WithoutGeneralPurpose() Option
 func WithoutMiddleware(...string) Option
 func WithoutSummarization() Option
