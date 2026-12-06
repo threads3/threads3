@@ -179,3 +179,38 @@ func TestEstimatorControlsBudgetAndFit(t *testing.T) {
 		t.Fatalf("context_plan entries %d", plans)
 	}
 }
+
+type errStore struct{}
+
+func (errStore) Put(context.Context, string, []byte) (string, []log.Entry, error) {
+	return "", nil, os.ErrPermission
+}
+
+func TestOffloadFailureKeepsOriginalResult(t *testing.T) {
+	old := strings.Repeat("large result ", 200)
+	req := &model.Request{Messages: []schema.Message{toolResult("old", old), msg("u", schema.RoleUser, "latest")}}
+	p := contextplan.NewPlan(req, catalog.Model{Context: 100}, contextplan.Budget{})
+	err := contextplan.OffloadResults(contextplan.OffloadResultsConfig{Store: errStore{}, ThresholdTokens: 10, KeepRecent: 1}).Apply(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := p.Request.Messages[0].Content[0].Content[0].Text; got != old {
+		t.Fatalf("offload failure changed result: %q", got)
+	}
+}
+
+func TestFitDoesNotOrphanActiveToolResult(t *testing.T) {
+	input, _ := json.Marshal(map[string]string{"x": "y"})
+	req := &model.Request{Messages: []schema.Message{
+		msg("u1", schema.RoleUser, strings.Repeat("big ", 100)),
+		{ID: "a1", Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "read_file", Input: input}}},
+		{ID: "r1", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, ToolCallID: "c1", Content: []schema.Block{{Type: schema.BlockText, Text: strings.Repeat("result ", 100)}}}}},
+	}}
+	p := contextplan.NewPlan(req, catalog.Model{Context: 20}, contextplan.Budget{})
+	if err := contextplan.Fit().Apply(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Request.Messages) != 3 {
+		t.Fatalf("fit split active tool turn: %+v", p.Request.Messages)
+	}
+}
