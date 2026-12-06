@@ -271,7 +271,10 @@ func (a *Agent) checkWorkspace(ctx context.Context, thread string) error {
 	}
 	info, err := a.Env.Store.Stat(ctx, thread)
 	if err != nil {
-		return nil // the underlying operation reports a missing thread
+		if errors.Is(err, log.ErrNotFound) {
+			return nil // the underlying operation reports a missing thread
+		}
+		return fmt.Errorf("code: inspect session %s: %w", thread, err)
 	}
 	if wd := info.Header.Meta["workdir"]; wd != "" && filepath.Clean(wd) != filepath.Clean(a.Env.Workdir) {
 		return fmt.Errorf("code: session %s belongs to workspace %q, not %q", thread, wd, a.Env.Workdir)
