@@ -204,6 +204,14 @@ func (c *acpConn) emitEvent(session string, st *acpRunState, ev agent.Event) err
 		}
 		return c.notify(session, acpTextUpdate("agent_thought_chunk", "acp-message-"+strconv.Itoa(st.message), ev.Delta))
 	case agent.EventMessage:
+		if ev.Message != nil && ev.Message.Role == schema.RoleAssistant && !st.chunk {
+			if text := schemaTranscriptText(*ev.Message); text != "" {
+				st.message++
+				if err := c.notify(session, acpTextUpdate("agent_message_chunk", "acp-message-"+strconv.Itoa(st.message), text)); err != nil {
+					return err
+				}
+			}
+		}
 		st.chunk = false
 	case agent.EventToolStart:
 		if ev.Tool == nil {
