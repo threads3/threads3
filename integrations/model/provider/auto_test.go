@@ -8,7 +8,12 @@ import (
 )
 
 func TestOpenWithAutoBuildsVirtualModel(t *testing.T) {
-	m, err := OpenWith("auto:cheap", Options{Getenv: func(string) string { return "" }})
+	m, err := OpenWith("auto:cheap", Options{Getenv: func(k string) string {
+		if k == "OPENAI_API_KEY" {
+			return "test"
+		}
+		return ""
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}

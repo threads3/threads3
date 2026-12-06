@@ -127,14 +127,10 @@ var autoCandidates = map[string][]string{
 	},
 }
 
-func autoCapabilities(specs []string) model.Capabilities {
+func unionCapabilities(models []model.Model) model.Capabilities {
 	var caps model.Capabilities
-	for _, spec := range specs {
-		entry, ok := catalog.DefaultCatalog().Lookup(spec)
-		if !ok {
-			continue
-		}
-		c := entry.Capabilities()
+	for _, m := range models {
+		c := m.Capabilities()
 		caps.Tools = caps.Tools || c.Tools
 		caps.ParallelTools = caps.ParallelTools || c.ParallelTools
 		caps.Thinking = caps.Thinking || c.Thinking
@@ -166,15 +162,28 @@ func buildAuto(getenv func(string) string, client *http.Client, name string) (mo
 		}
 		return Build(resolved), nil
 	}
+	// The virtual model's advertised limits must describe candidates that
+	// are actually configured; otherwise context management can postpone
+	// compaction beyond every selectable adapter's real window. Resolution
+	// is local construction only — no network request is made here.
+	available := make([]string, 0, len(candidates))
+	models := make([]model.Model, 0, len(candidates))
+	for _, spec := range candidates {
+		m, err := resolveOne(context.Background(), spec)
+		if err == nil {
+			available = append(available, spec)
+			models = append(models, m)
+		}
+	}
 	pool := router.Pool{
 		Catalog:              catalog.DefaultCatalog(),
-		Candidates:           candidates,
+		Candidates:           available,
 		Resolve:              resolveOne,
 		Preference:           router.PreferCost,
 		SkipResolutionErrors: true,
 	}
 	info := model.Info{Provider: "auto", Model: name}
-	return router.NewVirtual(info, autoCapabilities(candidates), pool), nil
+	return router.NewVirtual(info, unionCapabilities(models), pool), nil
 }
 
 // defaultModels per protocol / preset.
