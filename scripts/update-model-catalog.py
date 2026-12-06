@@ -92,7 +92,7 @@ def main():
                 "features": features,
                 "price": price(cost),
             }
-            if isinstance(raw_cost, dict):
+            if isinstance(raw_cost, dict) and "input" in raw_cost and "output" in raw_cost:
                 entry["price_known"] = True
             entries.append(entry)
     entries.sort(key=lambda x: (x["provider"], x["id"]))
