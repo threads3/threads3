@@ -109,7 +109,7 @@ func (s *Server) Handler() http.Handler {
 		return m
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/agents" || strings.HasPrefix(r.URL.Path, "/v1/threads/") {
+		if r.URL.Path == "/v1/agents" || r.URL.Path == "/v1/threads" || strings.HasPrefix(r.URL.Path, "/v1/threads/") {
 			http.NotFound(w, r)
 			return
 		}
