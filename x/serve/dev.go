@@ -3,7 +3,9 @@ package serve
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -409,6 +411,200 @@ func (s *Server) handleDevModelIO(w http.ResponseWriter, r *http.Request) {
 		all = all[offset:min(offset+limit, len(all))]
 	}
 	writeJSON(w, 200, map[string]any{"exchanges": all, "total": total, "offset": offset, "limit": limit})
+}
+
+func entryChain(all []log.Entry, id string) ([]log.Entry, error) {
+	byID := make(map[string]log.Entry, len(all))
+	for _, e := range all {
+		byID[e.ID] = e
+	}
+	var rev []log.Entry
+	seen := map[string]bool{}
+	for id != "" {
+		if seen[id] {
+			return nil, fmt.Errorf("log: compare: cycle at %q", id)
+		}
+		seen[id] = true
+		e, ok := byID[id]
+		if !ok {
+			return nil, errNotFound("compare entry not found")
+		}
+		rev = append(rev, e)
+		id = e.Parent
+	}
+	out := make([]log.Entry, len(rev))
+	for i := range rev {
+		out[len(rev)-1-i] = rev[i]
+	}
+	return out, nil
+}
+
+func commonPrefix(a, b []log.Entry) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[n].ID == b[n].ID {
+		n++
+	}
+	return n
+}
+
+func redactedEntries(in []log.Entry) []devTreeEntry {
+	out := make([]devTreeEntry, len(in))
+	for i, e := range in {
+		out[i] = devTreeEntry{Entry: redactedEntry(e)}
+	}
+	return out
+}
+
+func (s *Server) handleDevCompare(w http.ResponseWriter, r *http.Request) {
+	h, err := s.cfg.Store.Open(r.Context(), r.PathValue("id"), log.ReadOnly)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer h.Close()
+	all, err := log.All(r.Context(), h)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	aID, bID := r.URL.Query().Get("a"), r.URL.Query().Get("b")
+	if aID == "" || bID == "" {
+		writeErr(w, errBadRequest("compare needs a and b entry ids"))
+		return
+	}
+	a, err := entryChain(all, aID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	b, err := entryChain(all, bID)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	limit, ok := devLimit(r, 200, 1000)
+	if !ok {
+		writeErr(w, errBadRequest("invalid limit"))
+		return
+	}
+	n := commonPrefix(a, b)
+	aOnly, bOnly := a[n:], b[n:]
+	aTotal, bTotal := len(aOnly), len(bOnly)
+	truncated := false
+	if len(aOnly) > limit {
+		aOnly = aOnly[:limit]
+		truncated = true
+	}
+	if len(bOnly) > limit {
+		bOnly = bOnly[:limit]
+		truncated = true
+	}
+	writeJSON(w, 200, map[string]any{
+		"common": n, "a_only": redactedEntries(aOnly), "b_only": redactedEntries(bOnly),
+		"a_total": aTotal, "b_total": bTotal, "truncated": truncated,
+		"diverged": len(a) != n || len(b) != n,
+	})
+}
+
+func (s *Server) handleDevApprovals(w http.ResponseWriter, r *http.Request) {
+	status, pending, err := s.projectThread(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, redacted(map[string]any{"status": status, "pending": pending, "write": s.cfg.DevWrite}))
+}
+
+func (s *Server) handleDevWorkflow(w http.ResponseWriter, r *http.Request) {
+	path, h, err := s.devPath(r)
+	if h != nil {
+		defer h.Close()
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	type node struct {
+		ID    string    `json:"id"`
+		Key   string    `json:"key"`
+		Kind  string    `json:"kind"`
+		Entry string    `json:"entry"`
+		Time  time.Time `json:"time"`
+		Error string    `json:"error,omitempty"`
+	}
+	var nodes []node
+	var edges []map[string]string
+	last := ""
+	add := func(kind, key, entry string, at time.Time, errText string) {
+		id := kind + ":" + key
+		nodes = append(nodes, node{ID: id, Key: key, Kind: kind, Entry: entry, Time: at, Error: errText})
+		if last != "" {
+			edges = append(edges, map[string]string{"from": last, "to": id})
+		}
+		last = id
+	}
+	for _, e := range path {
+		switch e.Type {
+		case log.Step.Name():
+			if d, err := log.Step.Decode(e); err == nil {
+				errText := ""
+				if d.Error != nil {
+					errText = d.Error.Message
+				}
+				add("step", d.Key, e.ID, e.Time, errText)
+			}
+		case log.Effect.Name():
+			if d, err := log.Effect.Decode(e); err == nil && d.Phase == log.EffectPhaseFinished {
+				errText := ""
+				if d.Error != nil {
+					errText = d.Error.Message
+				}
+				add("effect", d.Key, e.ID, e.Time, errText)
+			}
+		case log.Await.Name():
+			if d, err := log.Await.Decode(e); err == nil {
+				add("await", d.Key, e.ID, e.Time, "")
+			}
+		case log.Child.Name():
+			if d, err := log.Child.Decode(e); err == nil {
+				add("child", d.Key, e.ID, e.Time, "")
+			}
+		}
+	}
+	writeJSON(w, 200, map[string]any{"nodes": nodes, "edges": edges, "inferred": true})
+}
+
+func (s *Server) handleDevExtensions(w http.ResponseWriter, r *http.Request) {
+	path, h, err := s.devPath(r)
+	if h != nil {
+		defer h.Close()
+	}
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	type observed struct {
+		Type  string    `json:"type"`
+		Count int       `json:"count"`
+		First time.Time `json:"first"`
+		Last  time.Time `json:"last"`
+	}
+	byType := map[string]*observed{}
+	for _, e := range path {
+		o := byType[e.Type]
+		if o == nil {
+			o = &observed{Type: e.Type, First: e.Time}
+			byType[e.Type] = o
+		}
+		o.Count++
+		o.Last = e.Time
+	}
+	out := make([]observed, 0, len(byType))
+	for _, o := range byType {
+		out = append(out, *o)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Type < out[j].Type })
+	writeJSON(w, 200, map[string]any{"observed_types": out, "registry_available": false})
 }
 
 func generatedAssistantMessage(path []log.Entry, index int) bool {
