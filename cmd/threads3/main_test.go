@@ -147,3 +147,16 @@ func TestClientRejectsPlainHTTPRemoteToken(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoopbackRequestHost(t *testing.T) {
+	for _, host := range []string{"127.0.0.1:7733", "localhost:7733", "localhost.", "[::1]:7733"} {
+		if !loopbackRequestHost(host) {
+			t.Fatalf("%s rejected", host)
+		}
+	}
+	for _, host := range []string{"evil.example:7733", "2130706433:7733", "", "127.0.0.1.evil.example"} {
+		if loopbackRequestHost(host) {
+			t.Fatalf("%s accepted", host)
+		}
+	}
+}
