@@ -152,6 +152,10 @@ func (w workspace) List(ctx context.Context, dir string, recursive bool) ([]back
 		return nil, err
 	}
 	hid := newHidden(c)
+	displayBase := workspaceHostPath(backend.Clean(dir), runtime.GOOS == "windows")
+	display := func(host string) string {
+		return backend.Clean(filepath.ToSlash(host))
+	}
 	var out []backend.FileInfo
 	if !recursive {
 		entries, err := os.ReadDir(r)
@@ -163,7 +167,7 @@ func (w workspace) List(ctx context.Context, dir string, recursive bool) ([]back
 			if hid.deniedEntry(p, d) {
 				continue
 			}
-			fi := backend.FileInfo{Path: virtual(c, p), IsDir: d.IsDir()}
+			fi := backend.FileInfo{Path: display(filepath.Join(displayBase, d.Name())), IsDir: d.IsDir()}
 			if info, err := d.Info(); err == nil {
 				fi.Size, fi.ModTime = info.Size(), info.ModTime()
 			}
@@ -190,7 +194,11 @@ func (w workspace) List(ctx context.Context, dir string, recursive bool) ([]back
 			}
 			return nil
 		}
-		fi := backend.FileInfo{Path: virtual(c, p)}
+		rel, relErr := filepath.Rel(r, p)
+		if relErr != nil {
+			return relErr
+		}
+		fi := backend.FileInfo{Path: display(filepath.Join(displayBase, rel))}
 		if info, err := d.Info(); err == nil {
 			fi.Size, fi.ModTime = info.Size(), info.ModTime()
 		}
