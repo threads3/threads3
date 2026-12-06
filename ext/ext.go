@@ -475,14 +475,29 @@ func (r *Registry) ModelCatalog(entries ...catalog.Model) error {
 	for _, entry := range entries {
 		provider := strings.ToLower(entry.Provider)
 		key := strings.ToLower(entry.Provider + ":" + entry.ID)
+		aliases := make([]string, 0, len(entry.Aliases))
 		for _, alias := range entry.Aliases {
-			aliasKey := strings.ToLower(entry.Provider + ":" + alias)
-			for existingKey, existing := range r.h.mcatalog {
-				if strings.ToLower(existing.v.Provider) != provider {
-					continue
+			aliases = append(aliases, strings.ToLower(entry.Provider+":"+alias))
+		}
+		for existingKey, existing := range r.h.mcatalog {
+			if strings.ToLower(existing.v.Provider) != provider {
+				continue
+			}
+			existingAliases := make([]string, 0, len(existing.v.Aliases))
+			for _, existingAlias := range existing.v.Aliases {
+				existingAliases = append(existingAliases, strings.ToLower(existing.v.Provider+":"+existingAlias))
+			}
+			for _, existingAlias := range existingAliases {
+				if existingAlias == key && existingKey != key {
+					return fmt.Errorf("%w: model catalog entry %q shadows an alias (by %q)", ErrDuplicate, key, existing.owner)
 				}
-				for _, existingAlias := range existing.v.Aliases {
-					if strings.ToLower(existing.v.Provider+":"+existingAlias) == aliasKey && existingKey != key {
+			}
+			for _, aliasKey := range aliases {
+				if aliasKey == existingKey && aliasKey != key {
+					return fmt.Errorf("%w: model catalog alias %q shadows a model id (by %q)", ErrDuplicate, aliasKey, existing.owner)
+				}
+				for _, existingAlias := range existingAliases {
+					if existingAlias == aliasKey && existingKey != key {
 						return fmt.Errorf("%w: model catalog alias %q (by %q)", ErrDuplicate, aliasKey, existing.owner)
 					}
 				}

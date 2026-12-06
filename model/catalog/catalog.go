@@ -160,6 +160,10 @@ func validate(m Model) error {
 
 func newMemory(entries []Model) (Catalog, error) {
 	c := &memory{models: map[string]Model{}, alias: map[string]string{}, ids: map[string][]string{}}
+	exact := map[string]bool{}
+	for _, m := range entries {
+		exact[key(m.Provider, m.ID)] = true
+	}
 	for _, m := range entries {
 		if err := validate(m); err != nil {
 			return nil, err
@@ -172,6 +176,9 @@ func newMemory(entries []Model) (Catalog, error) {
 		c.ids[strings.ToLower(m.ID)] = append(c.ids[strings.ToLower(m.ID)], k)
 		for _, a := range m.Aliases {
 			ak := key(m.Provider, a)
+			if exact[ak] && ak != k {
+				return nil, fmt.Errorf("catalog alias %s conflicts with a model id", ak)
+			}
 			if other, dup := c.alias[ak]; dup && other != k {
 				return nil, fmt.Errorf("duplicate catalog alias %s", ak)
 			}

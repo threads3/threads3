@@ -122,3 +122,13 @@ func TestCostDistinguishesFreeFromUnknownZeroPrice(t *testing.T) {
 		t.Fatal("missing zero price treated as free")
 	}
 }
+
+func TestAliasCannotShadowModelID(t *testing.T) {
+	_, err := New([]Model{
+		{Provider: "a", ID: "one", Display: "One", Context: 1, Inputs: []Modality{ModalityText}, Aliases: []string{"two"}},
+		{Provider: "a", ID: "two", Display: "Two", Context: 1, Inputs: []Modality{ModalityText}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "conflicts with a model id") {
+		t.Fatalf("shadowing alias accepted: %v", err)
+	}
+}
