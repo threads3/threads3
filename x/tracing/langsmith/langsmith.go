@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/threads3/threads3/agent"
@@ -22,13 +21,7 @@ type Config struct {
 	Endpoint, APIKey, Project string
 	Client                    *http.Client
 }
-type Exporter struct {
-	cfg Config
-
-	mu     sync.Mutex
-	orders map[string]string
-	runIDs map[string]string
-}
+type Exporter struct{ cfg Config }
 
 func New(cfg Config) *Exporter {
 	if cfg.Endpoint == "" {
@@ -41,7 +34,7 @@ func New(cfg Config) *Exporter {
 	if cfg.Client == nil {
 		cfg.Client = &http.Client{Timeout: 10 * time.Second}
 	}
-	return &Exporter{cfg: cfg, orders: map[string]string{}, runIDs: map[string]string{}}
+	return &Exporter{cfg: cfg}
 }
 
 func runType(k agent.Kind) string {
@@ -99,51 +92,38 @@ func dottedTime(t time.Time) string {
 
 func dottedSegment(t time.Time, id string) string { return dottedTime(t) + id }
 
-func (e *Exporter) runIdentity(ev tracing.Event) (id, parent, order string) {
+func runIdentity(ev tracing.Event) (id, parent, order string) {
 	traceID := runUUID(ev.TraceID)
-	spanID := runUUID(ev.SpanID)
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if ev.Type == tracing.EventEnd || ev.Type == tracing.EventError {
-		if stored := e.orders[ev.SpanID]; stored != "" {
-			order = stored
-		}
-		if stored := e.runIDs[ev.SpanID]; stored != "" {
-			id = stored
-		}
-	}
-	if id == "" {
+	if len(ev.SpanPath) == 0 {
 		if ev.ParentID == "" {
 			id = traceID
-		} else {
-			id = spanID
-		}
-	}
-	if ev.ParentID != "" {
-		parent = e.runIDs[ev.ParentID]
-		if parent == "" {
-			parent = runUUID(ev.ParentID)
-		}
-	}
-	if order == "" {
-		if ev.ParentID == "" {
 			order = dottedSegment(ev.Start, id)
 		} else {
-			parentOrder := e.orders[ev.ParentID]
-			if parentOrder == "" {
-				parentOrder = dottedSegment(ev.Start, parent)
-			}
-			order = parentOrder + "." + dottedSegment(ev.Start, id)
+			id = runUUID(ev.SpanID)
+			parent = runUUID(ev.ParentID)
+			order = dottedSegment(ev.Start, parent) + "." + dottedSegment(ev.Start, id)
+		}
+		return id, parent, order
+	}
+	segments := make([]string, 0, len(ev.SpanPath))
+	for i, ref := range ev.SpanPath {
+		segmentID := runUUID(ref.SpanID)
+		if i == 0 {
+			segmentID = traceID
+		}
+		segments = append(segments, dottedSegment(ref.Start, segmentID))
+	}
+	if len(ev.SpanPath) == 1 {
+		id = traceID
+	} else {
+		id = runUUID(ev.SpanID)
+		if len(ev.SpanPath) == 2 {
+			parent = traceID
+		} else {
+			parent = runUUID(ev.SpanPath[len(ev.SpanPath)-2].SpanID)
 		}
 	}
-	if ev.Type == tracing.EventStart {
-		e.orders[ev.SpanID] = order
-		e.runIDs[ev.SpanID] = id
-	} else if ev.Type == tracing.EventEnd || ev.Type == tracing.EventError {
-		delete(e.orders, ev.SpanID)
-		delete(e.runIDs, ev.SpanID)
-	}
-	return id, parent, order
+	return id, parent, strings.Join(segments, ".")
 }
 
 func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
@@ -153,7 +133,7 @@ func (e *Exporter) Export(ctx context.Context, events []tracing.Event) error {
 		if ev.Type == tracing.EventStream {
 			continue
 		}
-		id, parent, order := e.runIdentity(ev)
+		id, parent, order := runIdentity(ev)
 		base := map[string]any{"id": id, "name": ev.Name, "run_type": runType(ev.Kind), "trace_id": runUUID(ev.TraceID), "dotted_order": order, "session_name": e.cfg.Project, "extra": map[string]any{"metadata": ev.Attrs, "threads3": map[string]any{"thread": ev.Thread, "step_key": ev.StepKey}}}
 		if parent != "" {
 			base["parent_run_id"] = parent
