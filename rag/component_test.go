@@ -53,6 +53,9 @@ func TestComponentLoaderJSONLOpaqueURI(t *testing.T) {
 	if err != nil || len(docs) != 2 {
 		t.Fatalf("docs %+v err %v", docs, err)
 	}
+	if docs[1].ID != "opaque:items#2" || docs[1].Metadata["source"] != "opaque:items" {
+		t.Fatalf("opaque identity %+v", docs[1])
+	}
 }
 
 func TestIndexRetrieverMetadataJSONNumbersAndNull(t *testing.T) {
@@ -138,4 +141,18 @@ func TestComponentLoaderErrorContract(t *testing.T) {
 	want := errors.New("open failed")
 	src := xrag.Source{Name: "bad.txt", Open: func(context.Context) (io.ReadCloser, error) { return nil, want }}
 	loadertest.RunError(t, rag.ComponentLoader{}, src, want)
+}
+
+func TestComponentLoaderUppercaseJSONL(t *testing.T) {
+	src := xrag.BytesSource("records.JSONL", []byte("{\"text\":\"one\"}\n{\"text\":\"two\"}\n"))
+	var n int
+	for _, err := range (rag.ComponentLoader{}).Load(context.Background(), src) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	if n != 2 {
+		t.Fatalf("documents %d", n)
+	}
 }
