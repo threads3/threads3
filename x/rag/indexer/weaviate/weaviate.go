@@ -118,7 +118,9 @@ func metadataType(v any) (string, bool) {
 		return "text", true
 	case bool:
 		return "boolean", true
-	case float64, float32, int, int64, int32:
+	case int, int64, int32:
+		return "int", true
+	case float64, float32:
 		return "number", true
 	}
 	return "", false
@@ -164,7 +166,8 @@ func (s *Store) ensureMetadataProperties(ctx context.Context, docs []xrag.Docume
 	}
 	for name, dt := range needed {
 		if old, ok := existing[name]; ok {
-			if old.dataType != dt || dt == "text" && old.tokenization != "field" {
+			compatible := old.dataType == dt || dt == "int" && old.dataType == "number"
+			if !compatible || dt == "text" && old.tokenization != "field" {
 				return fmt.Errorf("weaviate: metadata property %s has incompatible schema type %s/%s", name, old.dataType, old.tokenization)
 			}
 			continue
@@ -270,9 +273,9 @@ func whereGraphQL(filter map[string]any) (string, error) {
 				value = "valueBoolean:false"
 			}
 		case int:
-			value = fmt.Sprintf("valueNumber:%d", x)
+			value = fmt.Sprintf("valueInt:%d", x)
 		case int64:
-			value = fmt.Sprintf("valueNumber:%d", x)
+			value = fmt.Sprintf("valueInt:%d", x)
 		case float64:
 			value = fmt.Sprintf("valueNumber:%g", x)
 		case float32:
