@@ -13,8 +13,10 @@ import (
 
 // AuditCheckpointData is the data of an audit checkpoint entry. Hash is the
 // hash of Entry at the time the checkpoint is signed. Algorithm is currently
-// always "ed25519"; Signature is base64 over Hash's lowercase hex text.
+// always "ed25519"; Signature is base64 over the domain-separated thread id
+// and hash text.
 type AuditCheckpointData struct {
+	Thread    string    `json:"thread"`
 	Entry     string    `json:"entry"`
 	Hash      string    `json:"hash"`
 	KeyID     string    `json:"key_id,omitempty"`
@@ -25,7 +27,7 @@ type AuditCheckpointData struct {
 
 // AuditCheckpoint is a signed anchor over one log entry hash.
 var AuditCheckpoint = register("audit_checkpoint", func(c AuditCheckpointData) error {
-	if c.Entry == "" || c.Hash == "" || c.Algorithm == "" || c.Signature == "" {
+	if c.Thread == "" || c.Entry == "" || c.Hash == "" || c.Algorithm == "" || c.Signature == "" {
 		return fmt.Errorf("incomplete checkpoint")
 	}
 	return nil
@@ -116,9 +118,12 @@ func VerifyChain(entries []Entry) error {
 
 // SignCheckpoint creates an unsigned checkpoint entry anchoring the last
 // entry of entries. The caller appends it through the log handle.
-func SignCheckpoint(private ed25519.PrivateKey, keyID string, entries []Entry) (Entry, error) {
+func SignCheckpoint(private ed25519.PrivateKey, keyID, thread string, entries []Entry) (Entry, error) {
 	if len(private) != ed25519.PrivateKeySize {
 		return Entry{}, fmt.Errorf("invalid ed25519 private key")
+	}
+	if thread == "" {
+		return Entry{}, fmt.Errorf("cannot checkpoint an empty thread id")
 	}
 	if len(entries) == 0 {
 		return Entry{}, fmt.Errorf("cannot checkpoint an empty log")
@@ -129,17 +134,21 @@ func SignCheckpoint(private ed25519.PrivateKey, keyID string, entries []Entry) (
 	filled := FillHashes(entries)
 	last := filled[len(filled)-1]
 	hash := HashEntry(last)
-	sig := ed25519.Sign(private, []byte(hash))
+	sig := ed25519.Sign(private, checkpointPayload(thread, hash))
 	return AuditCheckpoint.New(AuditCheckpointData{
-		Entry: last.ID, Hash: hash, KeyID: keyID, Algorithm: "ed25519",
+		Thread: thread, Entry: last.ID, Hash: hash, KeyID: keyID, Algorithm: "ed25519",
 		Signature: base64.StdEncoding.EncodeToString(sig), SignedAt: time.Now().UTC(),
 	})
+}
+
+func checkpointPayload(thread, hash string) []byte {
+	return []byte("threads3 audit checkpoint v1\x00" + thread + "\x00" + hash)
 }
 
 // VerifyCheckpoint verifies checkpoint against entries and public. The
 // checkpoint itself may or may not be included in entries; the anchor entry
 // must be present.
-func VerifyCheckpoint(public ed25519.PublicKey, checkpoint Entry, entries []Entry) error {
+func VerifyCheckpoint(public ed25519.PublicKey, checkpoint Entry, entries []Entry, thread string) error {
 	if len(public) != ed25519.PublicKeySize {
 		return fmt.Errorf("invalid ed25519 public key")
 	}
@@ -149,6 +158,9 @@ func VerifyCheckpoint(public ed25519.PublicKey, checkpoint Entry, entries []Entr
 	}
 	if data.Algorithm != "ed25519" {
 		return fmt.Errorf("unsupported checkpoint algorithm %q", data.Algorithm)
+	}
+	if data.Thread == "" || data.Thread != thread {
+		return fmt.Errorf("checkpoint thread mismatch")
 	}
 	byID := map[string]Entry{}
 	for _, e := range FillHashes(entries) {
@@ -165,7 +177,7 @@ func VerifyCheckpoint(public ed25519.PublicKey, checkpoint Entry, entries []Entr
 	if err != nil {
 		return fmt.Errorf("invalid checkpoint signature encoding")
 	}
-	if !ed25519.Verify(public, []byte(data.Hash), sig) {
+	if !ed25519.Verify(public, checkpointPayload(thread, data.Hash), sig) {
 		return fmt.Errorf("invalid checkpoint signature")
 	}
 	return nil

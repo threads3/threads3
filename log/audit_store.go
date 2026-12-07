@@ -34,7 +34,7 @@ func (s *checkpointStore) Create(ctx context.Context, h Header) (Handle, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &checkpointHandle{Handle: inner, cfg: s.cfg}, nil
+	return &checkpointHandle{Handle: inner, cfg: s.cfg, thread: h.ID}, nil
 }
 
 func (s *checkpointStore) Open(ctx context.Context, id string, access Access) (Handle, error) {
@@ -45,7 +45,7 @@ func (s *checkpointStore) Open(ctx context.Context, id string, access Access) (H
 	if access != ReadWrite {
 		return inner, nil
 	}
-	return &checkpointHandle{Handle: inner, cfg: s.cfg}, nil
+	return &checkpointHandle{Handle: inner, cfg: s.cfg, thread: id}, nil
 }
 
 func (s *checkpointStore) Stat(ctx context.Context, id string) (Info, error) {
@@ -58,7 +58,8 @@ func (s *checkpointStore) Delete(ctx context.Context, id string) error {
 
 type checkpointHandle struct {
 	Handle
-	cfg CheckpointConfig
+	cfg    CheckpointConfig
+	thread string
 }
 
 func (h *checkpointHandle) Append(ctx context.Context, es ...Entry) ([]Entry, error) {
@@ -79,7 +80,7 @@ func (h *checkpointHandle) Append(ctx context.Context, es ...Entry) ([]Entry, er
 	if err != nil {
 		return out, err
 	}
-	checkpoint, err := SignCheckpoint(h.cfg.Private, h.cfg.KeyID, entries)
+	checkpoint, err := SignCheckpoint(h.cfg.Private, h.cfg.KeyID, h.thread, entries)
 	if err != nil {
 		return out, err
 	}

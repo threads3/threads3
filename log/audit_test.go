@@ -73,16 +73,19 @@ func TestAuditCheckpointSignVerify(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkpoint, err := log.SignCheckpoint(priv, "test", entries)
+	checkpoint, err := log.SignCheckpoint(priv, "test", "signed", entries)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := log.VerifyCheckpoint(pub, checkpoint, entries); err != nil {
+	if err := log.VerifyCheckpoint(pub, checkpoint, entries, "signed"); err != nil {
 		t.Fatal(err)
+	}
+	if err := log.VerifyCheckpoint(pub, checkpoint, entries, "other-thread"); err == nil {
+		t.Fatal("checkpoint accepted for another thread")
 	}
 	entries[0].Data = append([]byte(nil), entries[0].Data...)
 	entries[0].Data = append(entries[0].Data[:len(entries[0].Data)-1], ' ')
-	if err := log.VerifyCheckpoint(pub, checkpoint, entries); err == nil {
+	if err := log.VerifyCheckpoint(pub, checkpoint, entries, "signed"); err == nil {
 		t.Fatal("modified anchor accepted")
 	}
 }

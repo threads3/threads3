@@ -152,7 +152,7 @@ func runAudit(ctx context.Context, args []string, stdout io.Writer) error {
 				if !log.AuditCheckpoint.Is(e) {
 					continue
 				}
-				if err := log.VerifyCheckpoint(pub, e, entries); err != nil {
+				if err := log.VerifyCheckpoint(pub, e, entries, fs.Arg(0)); err != nil {
 					return err
 				}
 				checkpoints++
@@ -207,7 +207,7 @@ func runAudit(ctx context.Context, args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		checkpoint, err := log.SignCheckpoint(private, *keyID, entries)
+		checkpoint, err := log.SignCheckpoint(private, *keyID, fs.Arg(0), entries)
 		if err != nil {
 			return err
 		}

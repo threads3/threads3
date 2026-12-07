@@ -36,7 +36,7 @@ func TestCheckpointingStoreAppendsPeriodicSignedCheckpoint(t *testing.T) {
 	if err := log.VerifyChain(entries); err != nil {
 		t.Fatal(err)
 	}
-	if err := log.VerifyCheckpoint(pub, entries[2], entries); err != nil {
+	if err := log.VerifyCheckpoint(pub, entries[2], entries, "cp"); err != nil {
 		t.Fatal(err)
 	}
 }
