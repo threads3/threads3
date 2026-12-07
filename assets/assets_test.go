@@ -447,6 +447,30 @@ func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
 	}
 }
 
+func TestGitStoreRefusesStagedModeEdit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset := testAsset("prompt", "staged-mode", "one")
+	if _, err := s.Put(ctx, asset, "first"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "update-index", "--chmod=+x", "assets/prompt/staged-mode/content")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-index chmod: %v\n%s", err, out)
+	}
+	if _, err := s.Put(ctx, asset, "unchanged"); err == nil {
+		t.Fatal("put accepted staged mode edit")
+	}
+}
+
 func TestGitStoreRefusesLineEndingEditWithIgnoreStat(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

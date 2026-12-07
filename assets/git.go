@@ -241,17 +241,9 @@ func (g *GitStore) assetModes(ctx context.Context, paths ...string) (map[string]
 		}
 		treeEntries = parseGitTreeEntries(string(out))
 	}
-	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-s", "-z", "--"}, literals...)...)
-	if err != nil {
-		return nil, err
-	}
-	indexEntries := parseGitIndexEntries(string(out))
 	for _, p := range paths {
 		slash := filepath.ToSlash(p)
 		if entry := treeEntries[slash]; entry.mode != "" {
-			modes[slash] = entry.mode
-		}
-		if entry := indexEntries[slash]; entry.mode != "" {
 			modes[slash] = entry.mode
 		}
 	}
