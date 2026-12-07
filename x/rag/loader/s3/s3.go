@@ -103,8 +103,8 @@ func validBucket(bucket string) bool {
 		return false
 	}
 	for i, c := range []byte(bucket) {
-		alnum := c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
-		if !alnum && c != '.' && c != '-' {
+		alnum := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+		if !alnum && c != '.' && c != '-' && c != '_' {
 			return false
 		}
 		if (i == 0 || i == len(bucket)-1) && !alnum {
