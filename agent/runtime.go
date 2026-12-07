@@ -147,6 +147,11 @@ func New(cfg Config) (*Agent, error) {
 	return a, nil
 }
 
+// Middleware returns the agent's middleware chain in onion order.
+func (a *Agent) Middleware() []Middleware {
+	return append([]Middleware(nil), a.mws...)
+}
+
 // WithMiddleware returns a copy of the agent with ms merged into its
 // middleware chain. A middleware named like an existing one replaces it in
 // place; the original agent is unchanged. Model, tools, thread store and KV

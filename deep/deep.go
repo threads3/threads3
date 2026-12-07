@@ -485,6 +485,26 @@ func (c closeAll) Close() error {
 	return errors.Join(errs...)
 }
 
+func inheritedSubAgentMiddleware(existing, inherited []agent.Middleware) []agent.Middleware {
+	out := slices.Clone(inherited)
+	for i, mw := range out {
+		refs := agentmw.Refs(mw)
+		if refs == nil {
+			continue
+		}
+		for _, current := range existing {
+			if current.Name() != mw.Name() {
+				continue
+			}
+			if currentRefs := agentmw.Refs(current); currentRefs != nil {
+				out[i] = agentmw.New(append(slices.Clone(currentRefs), refs...)...)
+			}
+			break
+		}
+	}
+	return out
+}
+
 func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	if m == nil {
 		return config{}, nil, errors.New("deep: nil model")
@@ -536,7 +556,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			if len(cfg.subMW) == 0 {
 				return s.Agent, nil
 			}
-			return s.Agent.WithMiddleware(cfg.subMW...)
+			return s.Agent.WithMiddleware(inheritedSubAgentMiddleware(s.Agent.Middleware(), cfg.subMW)...)
 		}
 		sm, tools := s.Model, s.Tools
 		if sm == nil {

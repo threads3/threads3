@@ -99,3 +99,59 @@ func TestAssetRefsRecordedForPrebuiltSubAgent(t *testing.T) {
 		t.Fatalf("prebuilt child asset entries = %d", n)
 	}
 }
+
+func TestAssetRefsMergeWithPrebuiltSubAgentRecorder(t *testing.T) {
+	mainModel := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "t1", ToolName: "task", Input: json.RawMessage(`{"description":"a","subagent_type":"specialist"}`)},
+		}}},
+		text("done"),
+	}})
+	childModel := fake.New(fake.Config{Steps: []fake.Step{text("child report")}})
+	store := log.NewMemory()
+	childRef := assets.Ref{Kind: "prompt", Name: "child", Version: "1", Digest: assets.Digest([]byte("child"))}
+	child, err := agent.New(agent.Config{Name: "specialist", Model: childModel, Store: store, Middleware: []agent.Middleware{agentmw.New(childRef)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentRef := assets.Ref{Kind: "prompt", Name: "parent", Version: "1", Digest: assets.Digest([]byte("parent"))}
+	a, err := deep.New(mainModel, deep.WithSessionStore(store), deep.WithAssetRefs(parentRef),
+		deep.WithSubAgents(deep.SubAgent{Name: "specialist", Description: "specialist", Agent: child}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "t", deep.Prompt("delegate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Open(ctx, res.Thread+"/task/t1", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	es, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []agentmw.Record
+	for _, e := range es {
+		if agentmw.RecordEntry.Is(e) {
+			rec, err := agentmw.RecordEntry.Decode(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			records = append(records, rec)
+		}
+	}
+	if len(records) != 1 || len(records[0].Refs) != 2 {
+		t.Fatalf("child asset records = %#v", records)
+	}
+	names := map[string]bool{}
+	for _, ref := range records[0].Refs {
+		names[ref.Name] = true
+	}
+	if !names["child"] || !names["parent"] {
+		t.Fatalf("merged refs = %#v", records[0].Refs)
+	}
+}

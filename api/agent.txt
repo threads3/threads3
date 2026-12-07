@@ -176,6 +176,7 @@ method (*Agent) Continue(context.Context, string) (*Result, error)
 method (*Agent) Entries(context.Context, string) ([]log.Entry, error)
 method (*Agent) InitialEntries() ([]log.Entry, error)
 method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
+method (*Agent) Middleware() []Middleware
 method (*Agent) ModelInfo() model.Info
 method (*Agent) Name() string
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
