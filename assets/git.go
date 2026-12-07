@@ -99,10 +99,21 @@ func validGitVersion(version string) bool {
 	return true
 }
 
-func (g *GitStore) hasHEAD(ctx context.Context) bool {
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
+func (g *GitStore) headCommit(ctx context.Context) (string, error) {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--quiet", "HEAD")
 	cmd.Dir = g.root
-	return cmd.Run() == nil
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return "", nil
+	}
+	return "", fmt.Errorf("assets: git rev-parse HEAD: %w: %s", err, strings.TrimSpace(string(out)))
 }
 
 func gitLiteralPaths(paths ...string) []string {
@@ -187,7 +198,11 @@ func (g *GitStore) diffDirty(ctx context.Context, cached bool, p string) (bool, 
 func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs map[string]string, paths ...string) (bool, error) {
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]string{}
-	if g.hasHEAD(ctx) {
+	head, err := g.headCommit(ctx)
+	if err != nil {
+		return false, err
+	}
+	if head != "" {
 		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", "HEAD", "--"}, literals...)...)
 		if err != nil {
 			return false, err
@@ -282,9 +297,9 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		return Ref{}, fmt.Errorf("assets: git worktree has uncommitted changes for %s/%s", a.Kind, a.Name)
 	}
 
-	head, err := g.git(ctx, "rev-parse", "--verify", "HEAD")
+	head, err := g.headCommit(ctx)
 	if err != nil {
-		head = ""
+		return Ref{}, err
 	}
 	indexFile, err := os.CreateTemp(filepath.Dir(g.lockPath), "index-*")
 	if err != nil {
@@ -426,10 +441,13 @@ func (g *GitStore) Get(ctx context.Context, ref Ref) (Asset, error) {
 	rel := assetPath(ref.Kind, ref.Name)
 	version := ref.Version
 	if !exactVersion(ref) {
-		if !g.hasHEAD(ctx) {
+		head, err := g.headCommit(ctx)
+		if err != nil {
+			return Asset{}, err
+		}
+		if head == "" {
 			return Asset{}, fmt.Errorf("%w: %s/%s", ErrNotFound, ref.Kind, ref.Name)
 		}
-		var err error
 		version, err = g.git(ctx, append([]string{"log", "-1", "--format=%H", "--"}, gitLiteralPaths(rel, metaPath(rel))...)...)
 		if err != nil {
 			return Asset{}, err
@@ -485,7 +503,11 @@ func (g *GitStore) History(ctx context.Context, kind, name string) ([]Version, e
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
-	if !g.hasHEAD(ctx) {
+	head, err := g.headCommit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if head == "" {
 		return nil, nil
 	}
 	rel := assetPath(kind, name)

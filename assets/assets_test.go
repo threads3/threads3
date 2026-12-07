@@ -385,6 +385,25 @@ func TestGitStoreIgnoresWorktreeTextConversion(t *testing.T) {
 	}
 }
 
+func TestGitStoreCanceledHeadCheckReturnsError(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	s, err := NewGitStore(initGitRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := s.History(ctx, "prompt", "missing"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled history err = %v", err)
+	}
+	_, err = s.Get(ctx, Ref{Kind: "prompt", Name: "missing", Version: "latest"})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled get err = %v", err)
+	}
+}
+
 func TestGitStoreBracketNamesAreLiteral(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
