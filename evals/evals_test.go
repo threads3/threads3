@@ -174,6 +174,17 @@ func TestRunTargetErrorScoresZero(t *testing.T) {
 	}
 }
 
+func TestCheckGateRejectsTargetErrors(t *testing.T) {
+	exp := Experiment{
+		Evaluators: []string{"latency"},
+		Cases:      []CaseRun{{Case: Case{ID: "c"}, Error: "boom", Scores: map[string]Score{"latency": {Value: 1}}}},
+		Summary:    ExperimentSummary{Errors: 1, ScoreMeans: map[string]float64{"latency": 1}, MeanScore: 1},
+	}
+	if err := CheckGate(exp, Gate{}, nil); err == nil {
+		t.Fatal("expected target errors to fail the gate")
+	}
+}
+
 func TestCommandTargetTimeoutDoesNotWaitForInheritedOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell process-group behavior differs on windows")

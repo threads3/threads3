@@ -152,6 +152,9 @@ func (t commandTarget) NewSession(context.Context) (Session, error) {
 // the suite; nil baseline means regression checking is skipped.
 func CheckGate(exp Experiment, gate Gate, baseline *Experiment) error {
 	var problems []string
+	if exp.Summary.Errors != 0 {
+		problems = append(problems, fmt.Sprintf("%d target errors", exp.Summary.Errors))
+	}
 	if gate.MinScore != 0 && exp.Summary.MeanScore < gate.MinScore {
 		problems = append(problems, fmt.Sprintf("mean score %.3f below %.3f", exp.Summary.MeanScore, gate.MinScore))
 	}
