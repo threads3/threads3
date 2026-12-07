@@ -288,6 +288,51 @@ func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	}
 }
 
+func TestGitStoreAcceptsConvertedCleanCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	src := initGitRepo(t)
+	srcStore, err := NewGitStore(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srcStore.Put(ctx, testAsset("prompt", "lines", "a\nb"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "clone")
+	cmd := exec.Command("git", "-c", "core.autocrlf=true", "clone", src, root)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git clone: %v\n%s", err, out)
+	}
+	for _, args := range [][]string{
+		{"config", "user.name", "Asset Test"},
+		{"config", "user.email", "assets@example.invalid"},
+		{"config", "core.autocrlf", "true"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	content, err := os.ReadFile(filepath.Join(root, "assets", "prompt", "lines", "content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(content, []byte("a\r\nb")) {
+		t.Fatalf("checkout content = %q", content)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "lines", "a\nc"), "second"); err != nil {
+		t.Fatalf("converted clean checkout blocked put: %v", err)
+	}
+}
+
 func TestGitStoreRetriesInterruptedWriteState(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

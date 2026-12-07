@@ -160,9 +160,30 @@ func parseGitTreeEntries(out string) map[string]string {
 	return entries
 }
 
-// worktreeDirty compares exact bytes and blob ids, never git's text
-// conversion view. expected/expectedBlobs are nil for a fresh write; Put uses
-// them to recognize files left behind by an interrupted earlier attempt.
+func (g *GitStore) diffDirty(ctx context.Context, cached bool, p string) (bool, error) {
+	args := []string{"diff"}
+	if cached {
+		args = append(args, "--cached")
+	}
+	args = append(args, "--quiet", "--")
+	args = append(args, gitLiteralPaths(p)...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = g.root
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return false, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return true, nil
+	}
+	return false, fmt.Errorf("assets: git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+}
+
+// worktreeDirty uses git's own conversion-aware diff to decide whether the
+// inspection checkout has user edits. Exact expected bytes/blob ids are the
+// one exception: they are the residue of an interrupted Put retry, whose raw
+// object bytes need not survive checkout text conversion.
 func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs map[string]string, paths ...string) (bool, error) {
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]string{}
@@ -180,41 +201,34 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 	indexEntries := parseGitIndexEntries(string(out))
 	for _, p := range paths {
 		slash := filepath.ToSlash(p)
-		if indexEntries[slash] != treeEntries[slash] {
-			expectedBlob := ""
-			if expectedBlobs != nil {
-				expectedBlob = expectedBlobs[slash]
-			}
-			if indexEntries[slash] != expectedBlob {
-				return true, nil
-			}
-		}
-
-		var headData []byte
-		headExists := treeEntries[slash] != ""
-		if headExists {
-			headData, err = g.gitBytes(ctx, "show", "HEAD:"+slash)
-			if err != nil {
-				return false, err
-			}
-		}
 		fileData, readErr := os.ReadFile(filepath.Join(g.root, p))
+		fileExists := true
 		if readErr != nil {
-			if errors.Is(readErr, os.ErrNotExist) {
-				if headExists {
-					return true, nil
-				}
+			if !errors.Is(readErr, os.ErrNotExist) {
+				return false, readErr
+			}
+			fileExists = false
+		}
+		if fileExists && expected != nil && bytes.Equal(fileData, expected[slash]) {
+			index := indexEntries[slash]
+			if index == treeEntries[slash] || index == expectedBlobs[slash] {
 				continue
 			}
-			return false, readErr
 		}
-		if headExists && bytes.Equal(fileData, headData) {
-			continue
+		staged, err := g.diffDirty(ctx, true, p)
+		if err != nil {
+			return false, err
 		}
-		if expected != nil && bytes.Equal(fileData, expected[slash]) {
-			continue
+		unstaged, err := g.diffDirty(ctx, false, p)
+		if err != nil {
+			return false, err
 		}
-		return true, nil
+		if staged || unstaged {
+			return true, nil
+		}
+		if fileExists && indexEntries[slash] == "" {
+			return true, nil // untracked files are outside both diffs
+		}
 	}
 	return false, nil
 }
