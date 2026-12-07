@@ -153,8 +153,13 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(name, path)
 }
 
-func parseGitTreeEntries(out string) map[string]string {
-	entries := map[string]string{}
+type gitEntry struct {
+	mode   string
+	object string
+}
+
+func parseGitTreeEntries(out string) map[string]gitEntry {
+	entries := map[string]gitEntry{}
 	for _, item := range strings.Split(out, "\x00") {
 		if item == "" {
 			continue
@@ -165,30 +170,10 @@ func parseGitTreeEntries(out string) map[string]string {
 		}
 		fields := strings.Fields(left)
 		if len(fields) >= 3 {
-			entries[path] = fields[2]
+			entries[path] = gitEntry{mode: fields[0], object: fields[2]}
 		}
 	}
 	return entries
-}
-
-func (g *GitStore) diffDirty(ctx context.Context, cached bool, p string) (bool, error) {
-	args := []string{"diff"}
-	if cached {
-		args = append(args, "--cached")
-	}
-	args = append(args, "--quiet", "--")
-	args = append(args, gitLiteralPaths(p)...)
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = g.root
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return false, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		return true, nil
-	}
-	return false, fmt.Errorf("assets: git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 }
 
 func (g *GitStore) filteredCheckoutBytes(ctx context.Context, slash string) ([]byte, error) {
@@ -217,7 +202,7 @@ func parseGitFileFlags(out string) map[string]byte {
 // interrupted Put retry.
 func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs map[string]string, paths ...string) (bool, error) {
 	literals := gitLiteralPaths(paths...)
-	treeEntries := map[string]string{}
+	treeEntries := map[string]gitEntry{}
 	head, err := g.headCommit(ctx)
 	if err != nil {
 		return false, err
@@ -262,20 +247,18 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 				return false, err
 			}
 		}
+		indexEntry := indexEntries[slash]
+		headEntry := treeEntries[slash]
 		if fileExists && expected != nil && bytes.Equal(fileData, expected[slash]) {
-			index := indexEntries[slash]
-			if index == treeEntries[slash] || index == expectedBlobs[slash] {
+			expectedEntry := gitEntry{mode: "100644", object: expectedBlobs[slash]}
+			if indexEntry == headEntry || indexEntry == expectedEntry {
 				continue
 			}
 		}
-		staged, err := g.diffDirty(ctx, true, p)
-		if err != nil {
-			return false, err
-		}
-		if staged {
+		if indexEntry != headEntry {
 			return true, nil
 		}
-		if treeEntries[slash] != "" {
+		if headEntry.object != "" {
 			if !fileExists {
 				return true, nil
 			}
@@ -288,7 +271,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 			}
 			continue
 		}
-		if fileExists && indexEntries[slash] == "" {
+		if fileExists && indexEntry.object == "" {
 			return true, nil // untracked files are outside the index diff
 		}
 	}
@@ -377,7 +360,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		return Ref{}, err
 	}
 	existing := parseGitIndexEntries(indexed)
-	unchanged := existing[paths[0]] == contentBlob && existing[paths[1]] == metaBlob && head != ""
+	unchanged := existing[paths[0]].object == contentBlob && existing[paths[1]].object == metaBlob && head != ""
 	version := ""
 	commit := ""
 	if unchanged {
@@ -433,8 +416,8 @@ func gitIndexInfo(path, blob string) string {
 	return "100644 " + blob + " 0\t" + path + "\x00"
 }
 
-func parseGitIndexEntries(out string) map[string]string {
-	entries := map[string]string{}
+func parseGitIndexEntries(out string) map[string]gitEntry {
+	entries := map[string]gitEntry{}
 	for _, item := range strings.Split(out, "\x00") {
 		if item == "" {
 			continue
@@ -445,7 +428,7 @@ func parseGitIndexEntries(out string) map[string]string {
 		}
 		fields := strings.Fields(left)
 		if len(fields) >= 2 {
-			entries[path] = fields[1]
+			entries[path] = gitEntry{mode: fields[0], object: fields[1]}
 		}
 	}
 	return entries
