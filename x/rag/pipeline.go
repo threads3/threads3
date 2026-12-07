@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/kv"
@@ -16,7 +17,8 @@ import (
 // Pipeline is a durable incremental indexing pipeline:
 // Loader → Transformer chain → Embedder → Indexer. Document content hashes
 // in State skip unchanged documents on later runs; completed document steps
-// are memoized when a crashed workflow is replayed.
+// are memoized when a crashed workflow is replayed. A generation fence keeps
+// replayed pruning from deleting chunks written by newer runs.
 type Pipeline struct {
 	Loader       Loader
 	Transformers []Transformer
@@ -34,10 +36,17 @@ type PipelineStats struct {
 }
 
 type pipelineState struct {
-	Hash   string `json:"hash"`
-	ID     string `json:"id"`
-	Parent string `json:"parent,omitempty"`
+	Hash       string `json:"hash"`
+	ID         string `json:"id"`
+	Parent     string `json:"parent,omitempty"`
+	Generation int64  `json:"generation"`
 }
+
+type pipelineGeneration struct {
+	N int64 `json:"n"`
+}
+
+const pipelineGenerationKey = "generation"
 
 // Run indexes src inside a durable workflow. Loader iteration itself is
 // deterministic streaming; every document mutation is a memoized durable step.
@@ -61,6 +70,12 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 			seq = t.Transform(c, seq)
 		}
 	}
+	generation, err := durable.Step(c, "pipeline-generation", func(ctx context.Context) (int64, error) {
+		return p.nextGeneration(ctx)
+	})
+	if err != nil {
+		return PipelineStats{}, err
+	}
 	var stats PipelineStats
 	seen := map[string]bool{}
 	parents := map[string]bool{}
@@ -76,7 +91,7 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 			parents[parent] = true
 		}
 		part, err := durable.Step(c, "index-document", func(ctx context.Context) (PipelineStats, error) {
-			return p.indexDocument(ctx, doc)
+			return p.indexDocument(ctx, doc, generation)
 		})
 		if err != nil {
 			return stats, err
@@ -92,14 +107,14 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 		parents[id] = true
 	}
 	if _, err := durable.Step(c, "prune-documents", func(ctx context.Context) (int, error) {
-		return p.prune(ctx, seen, parents)
+		return p.prune(ctx, seen, parents, generation)
 	}); err != nil {
 		return stats, err
 	}
 	return stats, nil
 }
 
-func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[string]bool) (int, error) {
+func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[string]bool, generation int64) (int, error) {
 	ns := p.Namespace
 	var stale []string
 	var keys []string
@@ -111,6 +126,9 @@ func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[s
 		for _, it := range items {
 			var st pipelineState
 			if json.Unmarshal(it.Value, &st) != nil || st.ID == "" || st.Parent == "" {
+				continue
+			}
+			if st.Generation > generation {
 				continue
 			}
 			if parents[st.Parent] && !seen[st.ID] {
@@ -136,7 +154,28 @@ func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[s
 	return len(stale), nil
 }
 
-func (p Pipeline) indexDocument(ctx context.Context, doc Document) (PipelineStats, error) {
+func (p Pipeline) nextGeneration(ctx context.Context) (int64, error) {
+	ns := p.Namespace
+	var gen pipelineGeneration
+	it, err := p.State.Get(ctx, ns, pipelineGenerationKey)
+	if err == nil {
+		if err := json.Unmarshal(it.Value, &gen); err != nil {
+			return 0, err
+		}
+	} else if !errors.Is(err, kv.ErrNotFound) {
+		return 0, err
+	}
+	if gen.N == math.MaxInt64 {
+		return 0, errors.New("rag: pipeline generation overflow")
+	}
+	gen.N++
+	if err := p.State.Put(ctx, ns, pipelineGenerationKey, gen); err != nil {
+		return 0, err
+	}
+	return gen.N, nil
+}
+
+func (p Pipeline) indexDocument(ctx context.Context, doc Document, generation int64) (PipelineStats, error) {
 	h := docHash(doc)
 	ns := p.Namespace
 	idSum := sha256.Sum256([]byte(doc.ID))
@@ -159,7 +198,7 @@ func (p Pipeline) indexDocument(ctx context.Context, doc Document) (PipelineStat
 	if err := p.Indexer.Upsert(ctx, []Document{doc}, vecs); err != nil {
 		return PipelineStats{}, err
 	}
-	if err := p.State.Put(ctx, ns, key, pipelineState{Hash: h, ID: doc.ID, Parent: parentOf(doc)}); err != nil {
+	if err := p.State.Put(ctx, ns, key, pipelineState{Hash: h, ID: doc.ID, Parent: parentOf(doc), Generation: generation}); err != nil {
 		return PipelineStats{}, err
 	}
 	return PipelineStats{Documents: 1, Indexed: 1}, nil

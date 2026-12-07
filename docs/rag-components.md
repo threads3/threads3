@@ -28,7 +28,7 @@ stats, err := durable.Run(ctx, store, thread, func(c durable.Ctx) (rag.PipelineS
 })
 ```
 
-Loader and transformer iteration must be deterministic across replay. Index adapters must make upsert and delete idempotent. A pipeline namespace is single-writer: do not run concurrent indexing workflows into the same destination namespace.
+Loader and transformer iteration must be deterministic across replay. Index adapters must make upsert and delete idempotent. Pipeline state carries a monotonically increasing generation so a replayed prune step does not delete chunks written by a newer completed run. A pipeline namespace is still single-writer: do not run concurrent indexing workflows into the same destination namespace.
 
 ## Existing rag migration
 

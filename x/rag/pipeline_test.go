@@ -2,6 +2,9 @@ package rag_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"iter"
 	"testing"
 
@@ -127,5 +130,52 @@ func TestPipelinePrunesChunksWhenParentProducesNone(t *testing.T) {
 		if h.Document.ID == "p#1" {
 			t.Fatalf("stale hit %+v", hits)
 		}
+	}
+}
+
+func TestPipelinePruneKeepsNewerGenerationChunks(t *testing.T) {
+	ctx := context.Background()
+	state := kv.NewMemory(nil)
+	ns := []string{"rag", "fence"}
+	putState := func(id string, generation int64) {
+		sum := sha256.Sum256([]byte(id))
+		key := "d" + hex.EncodeToString(sum[:12])
+		raw, err := json.Marshal(map[string]any{"hash": "x", "id": id, "parent": "p", "generation": generation})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.Put(ctx, ns, key, json.RawMessage(raw)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putState("p#old", 1)
+	putState("p#new", 2)
+	if err := state.Put(ctx, ns, "generation", map[string]any{"n": 0}); err != nil {
+		t.Fatal(err)
+	}
+	ix := xrag.NewMemoryIndexer()
+	if err := ix.Upsert(ctx, []xrag.Document{{ID: "p#old", Content: "old"}, {ID: "p#new", Content: "new"}}, [][]float32{{1, 0}, {1, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	pipe := xrag.Pipeline{Loader: staticLoader{docs: []xrag.Document{{ID: "p", Content: ""}}}, Transformers: []xrag.Transformer{dropTransformer{}}, Embedder: new(testEmbedder), Indexer: ix, State: state, Namespace: ns}
+	_, err := durable.Run(ctx, log.NewMemory(), "index", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := ix.Retrieve(ctx, xrag.Query{Vector: []float32{1, 0}, TopK: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var oldSeen, newSeen bool
+	for _, h := range hits {
+		if h.Document.ID == "p#old" {
+			oldSeen = true
+		}
+		if h.Document.ID == "p#new" {
+			newSeen = true
+		}
+	}
+	if oldSeen || !newSeen {
+		t.Fatalf("hits %+v", hits)
 	}
 }
