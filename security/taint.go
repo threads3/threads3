@@ -86,10 +86,7 @@ func (m taintMiddleware) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			if err != nil {
 				return agent.ToolOutcome{}, err
 			}
-			decision, edited, err := parseTaintAnswer(answer)
-			if err != nil {
-				return agent.ToolOutcome{}, err
-			}
+			decision, edited := parseTaintAnswer(answer)
 			switch decision.Type {
 			case "approve":
 			case "edit":
@@ -137,28 +134,28 @@ type taintAnswer struct {
 	Message string          `json:"message,omitempty"`
 }
 
-func parseTaintAnswer(raw json.RawMessage) (taintAnswer, json.RawMessage, error) {
+func parseTaintAnswer(raw json.RawMessage) (taintAnswer, json.RawMessage) {
 	var approved bool
 	if json.Unmarshal(raw, &approved) == nil {
 		if approved {
-			return taintAnswer{Type: "approve"}, nil, nil
+			return taintAnswer{Type: "approve"}, nil
 		}
-		return taintAnswer{Type: "reject"}, nil, nil
+		return taintAnswer{Type: "reject"}, nil
 	}
 	var answer taintAnswer
 	if err := json.Unmarshal(raw, &answer); err != nil {
-		return taintAnswer{}, nil, err
+		return taintAnswer{Type: "reject", Message: "invalid approval answer"}, nil
 	}
 	switch answer.Type {
 	case "approve", "reject":
-		return answer, nil, nil
+		return answer, nil
 	case "edit":
 		if len(answer.Args) == 0 {
-			return taintAnswer{}, nil, fmt.Errorf("security taint edit answer has no args")
+			return taintAnswer{Type: "reject", Message: "edit answer has no args"}, nil
 		}
-		return answer, answer.Args, nil
+		return answer, answer.Args
 	default:
-		return taintAnswer{Type: "reject", Message: answer.Message}, nil, nil
+		return taintAnswer{Type: "reject", Message: answer.Message}, nil
 	}
 }
 
