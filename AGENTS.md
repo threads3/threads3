@@ -1,6 +1,6 @@
 # threads3 — framework agent notes
 
-Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent framework library (`log` → `durable` → `agent` → `deep`, typed `flow`, cross-cutting `ext`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`) lives in `../runtime` (`github.com/threads3/runtime`); `cmd/threads3` here is only the framework debugging CLI prototype.
+Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent framework library (`log` → `durable` → `agent` → `deep`/`team`, typed `flow`, cross-cutting `ext`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`, `evals`) lives in `../runtime` (`github.com/threads3/runtime`); `cmd/threads3` here is only the framework debugging CLI prototype.
 
 ## Documentation Map
 
@@ -24,6 +24,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `deep/` — Deep Agents-style batteries-included agent on `agent` (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP); `deep/host/` bridges `agent.Definition` assembly for host engines: see `deep/AGENTS.md`.
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
 - `ext/` — extension system (`docs/design-ext.md`): `Host` / `Registry`, reversible registrations, three-domain events, YAML profiles; `deep.WithExtensions`: see `ext/AGENTS.md`.
+- `team/` — durable multi-agent composition (`AgentTool`, same-thread `Transfer`/`Router`, workflow helpers, typed `Task` guardrails): see `team/AGENTS.md`.
 - `flow/` — typed durable state graphs compiled onto `durable` (`StateGraph[S]`, reducers, static/conditional/Send routing, keyed interrupts, retry and concurrency/recursion limits): see `flow/AGENTS.md`.
 - `skills/` — skill catalog (`*/SKILL.md`, `LoadFS`/`Merge`/`Watch`, `skill_write`).
 - `memory/` — long-term memory stores + memory tools: see `memory/AGENTS.md`.

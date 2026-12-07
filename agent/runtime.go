@@ -701,10 +701,11 @@ func (a *Agent) turns(c durable.Ctx, thread string, toolSeq *int, maxTurns int) 
 		if outputIndex >= 0 && !results[outputIndex].Result.IsError {
 			out = append(json.RawMessage(nil), calls[outputIndex].Input...)
 		}
-		if err := a.appendToolResults(c, calls, results, out); err != nil {
+		handoff, err := a.appendToolResults(c, calls, results, out)
+		if err != nil {
 			return err
 		}
-		if len(out) != 0 {
+		if len(out) != 0 || handoff {
 			return nil
 		}
 	}
@@ -1068,6 +1069,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	tc := tool.Call{
 		Agent:          a.cfg.Name,
 		CallID:         call.ID,
+		Sequence:       call.Sequence,
 		TaskID:         thread,
 		RunID:          thread,
 		IdempotencyKey: thread + "/" + call.ID,
@@ -1168,8 +1170,8 @@ func toolContext(ctx context.Context, spec tool.Spec) (context.Context, context.
 	return context.WithTimeout(ctx, d)
 }
 
-func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []ToolOutcome, output json.RawMessage) error {
-	_, err := durable.StepEntries(c, "tool-results", func(context.Context) (int, []log.Entry, error) {
+func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []ToolOutcome, output json.RawMessage) (bool, error) {
+	v, err := durable.StepEntries(c, "tool-results", func(context.Context) (int, []log.Entry, error) {
 		blocks := make([]schema.Block, 0, len(calls))
 		for i, call := range calls {
 			blocks = append(blocks, schema.Block{
@@ -1196,9 +1198,18 @@ func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []Too
 			}
 			entries = append(entries, e)
 		}
-		return len(calls), entries, nil
+		end := 0
+		for _, res := range results {
+			if res.Result.EndTurn {
+				end = 1
+				break
+			}
+		}
+		// Bit 30 carries the control-transfer flag while keeping the numeric
+		// result shape compatible with threads recorded before EndTurn existed.
+		return len(calls) + end<<30, entries, nil
 	})
-	return err
+	return v&(1<<30) != 0, err
 }
 
 // Entries returns the active branch path (root first). Entries are immutable

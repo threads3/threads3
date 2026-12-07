@@ -32,6 +32,10 @@ Every successful deep model call now appends an `agent.context_plan` entry conta
 The prototype `x/serve.Queue` interface is lease-oriented: implement `Dequeue(context.Context) (serve.Lease, error)` and acknowledge terminal processing with `Lease.Done`. `Server.Run` and `Server.CancelRun` now take a context as their first argument. Hosts that reinvoke one logical input after an uncertain crash should set the new `agent.Input.Key` to a stable idempotency key. The in-memory queue keeps the previous single-process behavior; use `serve.NewSQLQueue` for crash recovery across workers.
 
 
+## Unreleased: team transfer control primitive
+
+`tool.Result` gains the additive `EndTurn` field. It is reserved for control-transfer tools such as `team.Transfer`: the agent commits all tool results and tool-owned entries first, then ends the current turn so a router can hand later input to another agent. Ordinary tools must not set it; existing tool implementations are source-compatible and require no migration.
+
 ## v0.5.0: durable core rewrite (breaking)
 
 v0.5.0 removes the legacy `kernel`, `kernel/checkpoint`, `agentkit`, `graph` and `internal/migrate` APIs. There is no compatibility facade at the old import paths.

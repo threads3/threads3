@@ -1,0 +1,43 @@
+field Result.Agent string
+field Result.Output string
+field Result.Thread string
+field Task.Agent *agent.Agent
+field Task.Context []AnyTask
+field Task.Description string
+field Task.ExpectedOutput string
+field Task.Guardrails []Guardrail[T]
+field Task.MaxRetries int
+func AgentTool(string, string, *agent.Agent) tool.Tool
+func CustomHistory(func([]log.Entry) []log.Entry) HistoryPolicy
+func FullHistory() HistoryPolicy
+func JSONSchema[T any](json.RawMessage) Guardrail[T]
+func LLMJudge[T any](model.Model, string) Guardrail[T]
+func LastNHistory(int) HistoryPolicy
+func Loop(string, Workflow, func(Result) bool, int) Workflow
+func MaxLength[T any](int) Guardrail[T]
+func NewRouter(string, map[string]*agent.Agent) (*Router, error)
+func OutputSchema[T any]() json.RawMessage
+func Parallel(string, Merge, ...*agent.Agent) Workflow
+func Persona(string, string, string) string
+func PlanExecute(string, *agent.Agent, *agent.Agent, *agent.Agent, int) Workflow
+func Regexp[T any](*regexp.Regexp) Guardrail[T]
+func Run[T any](durable.Ctx, Task[T], string) (T, error)
+func Sequential(string, ...*agent.Agent) Workflow
+func SummaryHistory(string) HistoryPolicy
+func Supervisor(string, *agent.Agent, map[string]*agent.Agent) Workflow
+func Transfer(string, HistoryPolicy) tool.Tool
+func WorkerTools(map[string]*agent.Agent) ([]tool.Tool, error)
+method (*Router) Agents() []string
+method (*Router) Invoke(context.Context, string, agent.Input) (*agent.Result, error)
+method (*Router) Run(context.Context, string) (*agent.Result, error)
+method (*Router) Target(context.Context, string) (string, error)
+method AnyTask.key() string
+method AnyTask.runAny(durable.Ctx, string) (any, error)
+type AnyTask interface
+type Guardrail[T any] func(context.Context, T) error
+type HistoryPolicy func([]log.Entry) []log.Entry
+type Merge func([]Result) (Result, error)
+type Result struct
+type Router struct
+type Task[T any] struct
+type Workflow func(durable.Ctx, string) (Result, error)

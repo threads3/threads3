@@ -18,6 +18,7 @@ go run ./cookbook/01-deep-agent -live    # real provider
 | [`10-production-agent`](10-production-agent) | `deep` + `agent` | End-to-end production template: multitask, fallback, cost budget, `a.Chain()`, HITL approval, and outcome-unknown crash reconciliation |
 | [`11-session-log`](11-session-log) | `deep` + `log` | The thread log difference: restart-proof continuity, branching a live conversation (`log.Fork`), and auditing exactly what the model saw |
 | [`12-extensions`](12-extensions) | `ext` + `deep` | An agent assembled from a YAML profile of extensions: layered patches by row id, a tool-seam guard, an audit trail with a host command, live reversible unload |
+| [`13-team`](13-team) | `team` + `durable` | Ensemble (`Parallel` + merge) and swarm-style same-thread `Transfer` routing |
 
 Runnable GoDoc examples also live in `deep/example_test.go`, `deep/interpreter/example_test.go`, `mcp/mcpserver/example_test.go`, `rag/example_test.go`, `model/stream_test.go`, `tool/simple_test.go`, and `integrations/model/fake/script_test.go`.
 

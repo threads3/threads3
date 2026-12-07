@@ -25,7 +25,7 @@ import (
 // rows of the README's stability table and the extension contracts).
 var public = []string{
 	"kv", "kv/kvtest", "kv/storekv",
-	"agent", "agent/contextplan", "agent/mwtest",
+	"agent", "agent/contextplan", "agent/mwtest", "team",
 	"deep", "deep/host", "deep/interpreter", "ext",
 	"rag", "mcp", "mcp/mcpserver",
 	"tool", "model", "model/catalog", "model/modeltest", "model/router", "schema", "store",

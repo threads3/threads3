@@ -20,12 +20,14 @@ field Call.Progress func(string)
 field Call.RunID string
 field Call.Sandbox *sandbox.Spec
 field Call.Scope string
+field Call.Sequence int
 field Call.TaskID string
 field Call.Workdir string
 field ProcessSpec.Command string
 field ProcessSpec.Sandbox *sandbox.Spec
 field ProcessSpec.Workdir string
 field Result.Content []schema.Block
+field Result.EndTurn bool
 field Result.IsError bool
 field Result.Usage *schema.Usage
 field Spec.Classify func(json.RawMessage) string

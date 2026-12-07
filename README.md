@@ -11,7 +11,7 @@ defer a.Close()
 answer, err := a.Run(ctx, "Research Go 1.26 and write a summary to /summary.md")
 ```
 
-- **Layers:** `log` (append-only thread log) → `durable` (deterministic replay) → `agent` (tool-calling loop and onion middleware) → `deep` (batteries-included agent). `flow` covers declarative state machines; `ext` is cross-cutting.
+- **Layers:** `log` (append-only thread log) → `durable` (deterministic replay) → `agent` (tool-calling loop and onion middleware) → `deep`; `team` composes agents (batteries-included agent). `flow` covers declarative state machines; `ext` is cross-cutting.
 - **Go all the way:** generics, `iter.Seq2` streaming, struct tags for tool schemas, goroutine pipelines with backpressure, context cancellation, and `os.Root`-confined file access.
 - **No SDK lock-in:** Anthropic, Gemini and OpenAI-compatible providers over `net/http`; keys come from environment variables or `provider.OpenWith`.
 
@@ -33,6 +33,10 @@ Optional heavy integrations and database drivers live in independent sub-modules
 
 `agent.New` accepts `agent.Config` with a model, tools and onion middleware. `agent.RequireApproval` pauses tool calls durably; `agent.RuntimeOf` exposes thread metadata to middleware; streaming uses `Agent.Stream`.
 
+## `team`: multi-agent workflows and typed tasks
+
+`team.AgentTool` delegates to isolated child threads; `team.Transfer` plus `team.Router` implements same-thread handoffs with deterministic history rewriting. Durable helpers cover sequential, parallel, loop, supervisor and plan/execute patterns, while `team.Task[T]` adds typed outputs and guardrail retries. See [Multi-agent teams and typed tasks](docs/team.md).
+
 ## `durable` and `flow`: custom workflows
 
 Use `durable.Run` with `durable.Step`, `durable.Await`, `durable.Effect` and `durable.Go` for deterministic replayed Go workflows. Use `flow` when a serializable declarative state machine is a better fit.
@@ -43,4 +47,5 @@ Try the offline cookbook examples:
 go run ./cookbook/01-deep-agent
 go run ./cookbook/07-mcp-server
 go run ./cookbook/12-extensions
+go run ./cookbook/13-team
 ```
