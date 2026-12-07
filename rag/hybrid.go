@@ -175,7 +175,7 @@ func filterHitMetadata(hits []Hit, filter map[string]any) []Hit {
 	}
 	out := hits[:0]
 	for _, h := range hits {
-		if metadataMatch(h.Chunk.Metadata, filter) {
+		if metadataMatch(chunkMetadata(h.Chunk), filter) {
 			out = append(out, h)
 		}
 	}
