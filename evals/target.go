@@ -177,6 +177,9 @@ func (s *agentSession) Send(ctx context.Context, input string) (Result, error) {
 	if len(s.pricing) != 0 {
 		if len(operations) != 0 {
 			out.CostUSD, out.CostKnown = operationCost(s.pricing, operations)
+			if out.CostKnown && !operationsCoverUsage(res.Usage, operations) {
+				out.CostKnown = false
+			}
 		} else if res.Usage != nil {
 			if p, ok := s.pricing.Lookup(s.agent.ModelInfo()); ok {
 				out.CostUSD, out.CostKnown = p.Cost(*res.Usage)
@@ -194,6 +197,25 @@ func operationModelInfo(fallback model.Info, provider, name string) model.Info {
 		fallback.Model = name
 	}
 	return fallback
+}
+
+func operationsCoverUsage(total *schema.Usage, operations []usageOperation) bool {
+	if total == nil || !total.Known {
+		return false
+	}
+	var sum = schema.Usage{Known: true}
+	for _, op := range operations {
+		if !op.usage.Known {
+			return false
+		}
+		usage := op.usage
+		sum.Add(&usage)
+	}
+	return sum.InputTokens == total.InputTokens &&
+		sum.OutputTokens == total.OutputTokens &&
+		sum.CacheReadTokens == total.CacheReadTokens &&
+		sum.CacheWriteTokens == total.CacheWriteTokens &&
+		sum.ReasoningTokens == total.ReasoningTokens
 }
 
 func operationCost(pricing model.PriceTable, operations []usageOperation) (float64, bool) {
