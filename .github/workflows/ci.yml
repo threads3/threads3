@@ -61,7 +61,7 @@ jobs:
           done
       - name: optional sub-modules
         run: |
-          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus; do
+          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus x/rag/indexer/chroma x/rag/indexer/elasticsearch x/rag/indexer/redis x/rag/indexer/weaviate x/rag/embedder/cohere x/rag/embedder/voyage x/rag/embedder/jina x/rag/reranker/cohere x/rag/reranker/voyage x/rag/reranker/jina x/rag/loader/webpage x/rag/loader/tabular x/rag/loader/notion x/rag/loader/confluence x/rag/loader/github x/rag/loader/gcs x/rag/loader/s3; do
             (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
           done
 
@@ -89,6 +89,26 @@ jobs:
       qdrant:
         image: qdrant/qdrant:v1.13.0
         ports: ["6333:6333"]
+      redis:
+        image: redis:8
+        ports: ["6379:6379"]
+      chroma:
+        image: chromadb/chroma:1.5.9
+        ports: ["8000:8000"]
+      weaviate:
+        image: cr.weaviate.io/semitechnologies/weaviate:1.41.0
+        env:
+          AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
+          PERSISTENCE_DATA_PATH: /var/lib/weaviate
+          CLUSTER_HOSTNAME: node1
+        ports: ["8080:8080"]
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:8.18.0
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ["9200:9200"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -104,17 +124,31 @@ jobs:
             sleep 2
           done
           curl -fsS http://127.0.0.1:9091/healthz >/dev/null
-      - name: wait for qdrant
-        run: curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:6333/collections >/dev/null
+      - name: wait for vector services
+        run: |
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:6333/collections >/dev/null
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8000/api/v2/heartbeat >/dev/null
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/v1/.well-known/ready >/dev/null
+          curl -fsS --retry 60 --retry-delay 1 --retry-connrefused http://127.0.0.1:9200/_cluster/health >/dev/null
+          redis-cli -h 127.0.0.1 ping 2>/dev/null || true
       - name: contracts
         env:
           THREADS3_PG_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=postgres sslmode=disable
           THREADS3_QDRANT_URL: http://127.0.0.1:6333
           THREADS3_MILVUS_URL: http://127.0.0.1:19530
+          THREADS3_REDIS_ADDR: 127.0.0.1:6379
+          THREADS3_CHROMA_URL: http://127.0.0.1:8000
+          THREADS3_WEAVIATE_URL: http://127.0.0.1:8080
+          THREADS3_ELASTICSEARCH_URL: http://127.0.0.1:9200
         run: |
           (cd x/rag/indexer/pgvector && go test -race -count=1 ./...)
           (cd x/rag/indexer/qdrant && go test -race -count=1 ./...)
           (cd x/rag/indexer/milvus && go test -race -count=1 ./...)
+          (cd x/rag/indexer/redis && go test -race -count=1 ./...)
+          (cd x/rag/indexer/chroma && go test -race -count=1 ./...)
+          (cd x/rag/indexer/weaviate && go test -race -count=1 ./...)
+          (cd x/rag/indexer/elasticsearch && go test -race -count=1 ./...)
+
       - name: stop milvus
         if: always()
         run: DOCKER_VOLUME_DIRECTORY=/tmp/milvus-volumes docker compose -f scripts/milvus-compose.yml down -v
@@ -131,7 +165,7 @@ jobs:
       - run: govulncheck ./...
       - name: sub-modules
         run: |
-          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus; do
+          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus x/rag/indexer/chroma x/rag/indexer/elasticsearch x/rag/indexer/redis x/rag/indexer/weaviate x/rag/embedder/cohere x/rag/embedder/voyage x/rag/embedder/jina x/rag/reranker/cohere x/rag/reranker/voyage x/rag/reranker/jina x/rag/loader/webpage x/rag/loader/tabular x/rag/loader/notion x/rag/loader/confluence x/rag/loader/github x/rag/loader/gcs x/rag/loader/s3; do
             (cd "$m" && govulncheck ./...) || exit 1
           done
 

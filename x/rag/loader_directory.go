@@ -19,9 +19,7 @@ type DirectoryLoader struct {
 func (l DirectoryLoader) Load(_ context.Context, src Source) iter.Seq2[Document, error] {
 	return func(yield func(Document, error) bool) {
 		root := src.URI
-		if strings.HasPrefix(root, "file://") {
-			root = strings.TrimPrefix(root, "file://")
-		}
+		root = strings.TrimPrefix(root, "file://")
 		exts := l.Extensions
 		if len(exts) == 0 {
 			exts = []string{".txt", ".md", ".markdown"}

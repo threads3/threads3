@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -166,21 +167,17 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 	} else if f != "" {
 		args = append(args, "FILTER", f)
 	}
-	vals, err := c.Do(ctx, args...).Slice()
+	raw, err := c.Do(ctx, args...).Result()
 	if err != nil {
 		return nil, err
 	}
 	hits := make([]xrag.Hit, 0)
-	for i := 0; i+2 < len(vals); i += 3 {
-		id, ok := vals[i].(string)
-		if !ok {
-			continue
-		}
-		score, _ := strconv.ParseFloat(fmt.Sprint(vals[i+1]), 64)
+	add := func(id string, scorev, attrv any) {
+		score, _ := strconv.ParseFloat(fmt.Sprint(scorev), 64)
 		var attrs struct {
 			Document xrag.Document `json:"_threads3_document"`
 		}
-		if raw, ok := vals[i+2].(string); ok {
+		if raw, ok := attrv.(string); ok {
 			_ = json.Unmarshal([]byte(raw), &attrs)
 		}
 		if attrs.Document.ID == "" {
@@ -188,6 +185,28 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 		}
 		hits = append(hits, xrag.Hit{Document: attrs.Document, Score: score})
 	}
+	switch vals := raw.(type) {
+	case []any:
+		for i := 0; i+2 < len(vals); i += 3 {
+			if id, ok := vals[i].(string); ok {
+				add(id, vals[i+1], vals[i+2])
+			}
+		}
+	case map[any]any:
+		for idv, pairv := range vals {
+			id, ok := idv.(string)
+			if !ok {
+				continue
+			}
+			pair, _ := pairv.([]any)
+			if len(pair) >= 2 {
+				add(id, pair[0], pair[1])
+			}
+		}
+	default:
+		return nil, fmt.Errorf("redis: unexpected VSIM reply %T", raw)
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
 	return hits, nil
 }
 

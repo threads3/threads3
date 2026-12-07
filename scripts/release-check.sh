@@ -28,6 +28,23 @@ submods=(
 	x/rag/indexer/pgvector
 	x/rag/indexer/qdrant
 	x/rag/indexer/milvus
+	x/rag/indexer/chroma
+	x/rag/indexer/elasticsearch
+	x/rag/indexer/redis
+	x/rag/indexer/weaviate
+	x/rag/embedder/cohere
+	x/rag/embedder/voyage
+	x/rag/embedder/jina
+	x/rag/reranker/cohere
+	x/rag/reranker/voyage
+	x/rag/reranker/jina
+	x/rag/loader/webpage
+	x/rag/loader/tabular
+	x/rag/loader/notion
+	x/rag/loader/confluence
+	x/rag/loader/github
+	x/rag/loader/gcs
+	x/rag/loader/s3
 )
 for m in "${submods[@]}"; do
 	if [[ ! -f "$m/go.mod" ]]; then

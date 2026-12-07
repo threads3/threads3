@@ -211,9 +211,8 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	terms := make([]string, len(ids))
-	copy(terms, ids)
-	return s.do(ctx, http.MethodPost, s.index()+"/_delete_by_query?refresh=true", map[string]any{"query": map[string]any{"terms": map[string]any{"_id": terms}}}, nil)
+	values := append([]string(nil), ids...)
+	return s.do(ctx, http.MethodPost, s.index()+"/_delete_by_query?refresh=true", map[string]any{"query": map[string]any{"ids": map[string]any{"values": values}}}, nil)
 }
 
 func filterQuery(filter map[string]any) map[string]any {

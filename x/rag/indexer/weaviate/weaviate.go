@@ -176,8 +176,6 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 	return nil
 }
 
-func gqlString(s string) string { raw, _ := json.Marshal(s); return string(raw) }
-
 // Retrieve implements rag.Retriever. Filter is applied client-side after an
 // over-fetch because arbitrary user metadata keys are schema-dependent.
 func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) {

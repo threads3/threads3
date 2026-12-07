@@ -59,6 +59,7 @@ type Reranker interface {
 - 现有 `rag` 包采用适配器迁移而不是重写：`ComponentLoader`、`SplitTransformer`、`IndexRetriever` 暴露同一套语义。原因是 kv 索引内部拥有 embedding/混合检索，不能接受调用方预先计算的向量；`x/rag.MemoryIndexer` 提供 vector-native 默认实现。
 - 向量库适配器只支持已计算向量的查询；`Query.Text` / `Hybrid` 由 kv 检索或后续 Reranker 层负责。这个边界避免在适配器内隐式选择 embedding 模型。
 - Milvus 使用 RESTful v2 quick setup（varchar 主键、动态字段保存完整 Document），搜索使用 strong consistency；CI 用官方 standalone Compose 跑契约。
+- 第 2 周实现边界：tree-sitter 与 BGE 本地 ONNX 在设计中本就可选，本里程碑不把它们变成主模块依赖；代码切分先用依赖为零的语法边界近似实现，BGE 可后续作为独立 ONNX 模块加入。Weaviate 任意元数据过滤首版按有界 over-fetch 后客户端过滤，原因是动态 metadata key 依赖 schema 推断；Redis 使用 Redis 8 vector sets，Elasticsearch/OpenSearch 使用同一模块的显式 flavor。增量索引流水线仍按第 1 周已交付实现复用，不重复建设。
 - 增量索引流水线提前在第 1 周交付：当前按文档粒度做 memoized durable step，优先保证崩溃语义与幂等性，不把多个文档合并成一个原子批；`Pipeline.Namespace` 必须显式标识目标索引（内容哈希缓存不能安全地跨索引共享），按 transformer 写入的 parent metadata 清理缩短文件留下的尾部 chunk，并用单调递增 generation 防止崩溃恢复重放 prune 时误删较新运行写入的 chunk。
 
 

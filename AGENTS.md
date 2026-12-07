@@ -52,7 +52,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 ```sh
 gofmt -l . && go vet ./... && go test -race -count=1 ./...
 for os in linux darwin windows; do GOOS=$os GOARCH=amd64 go vet ./...; done
-for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk integrations/sandbox/modal x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus; do
+for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk integrations/sandbox/modal x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus x/rag/indexer/chroma x/rag/indexer/elasticsearch x/rag/indexer/redis x/rag/indexer/weaviate x/rag/embedder/cohere x/rag/embedder/voyage x/rag/embedder/jina x/rag/reranker/cohere x/rag/reranker/voyage x/rag/reranker/jina x/rag/loader/webpage x/rag/loader/tabular x/rag/loader/notion x/rag/loader/confluence x/rag/loader/github x/rag/loader/gcs x/rag/loader/s3; do
   (cd "$m" && go vet ./... && go test -race -count=1 ./...)
 done
 ./scripts/release-check.sh
