@@ -172,7 +172,11 @@ func (s *Store) ensureMetadataProperties(ctx context.Context, docs []xrag.Docume
 			}
 			continue
 		}
-		body := map[string]any{"name": name, "dataType": []string{dt}}
+		schemaType := dt
+		if schemaType == "int" {
+			schemaType = "number"
+		}
+		body := map[string]any{"name": name, "dataType": []string{schemaType}}
 		if dt == "text" {
 			body["tokenization"] = "field"
 		}
@@ -273,9 +277,9 @@ func whereGraphQL(filter map[string]any) (string, error) {
 				value = "valueBoolean:false"
 			}
 		case int:
-			value = fmt.Sprintf("valueInt:%d", x)
+			value = fmt.Sprintf("valueNumber:%d", x)
 		case int64:
-			value = fmt.Sprintf("valueInt:%d", x)
+			value = fmt.Sprintf("valueNumber:%d", x)
 		case float64:
 			value = fmt.Sprintf("valueNumber:%g", x)
 		case float32:
