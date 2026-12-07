@@ -184,6 +184,24 @@ func (g *GitStore) filteredBlobBytes(ctx context.Context, slash, blob string) ([
 	return g.gitBytes(ctx, "cat-file", "--filters", "--path="+slash, blob)
 }
 
+func parseGitIndexEntries(out string) map[string]gitEntry {
+	entries := map[string]gitEntry{}
+	for _, item := range strings.Split(out, "\x00") {
+		if item == "" {
+			continue
+		}
+		left, path, ok := strings.Cut(item, "\t")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(left)
+		if len(fields) >= 2 {
+			entries[path] = gitEntry{mode: fields[0], object: fields[1]}
+		}
+	}
+	return entries
+}
+
 func parseGitFileFlags(out string) map[string]byte {
 	flags := map[string]byte{}
 	for _, item := range strings.Split(out, "\x00") {
@@ -219,7 +237,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 	if err != nil {
 		return false, err
 	}
-	indexEntries := parseGitIndexEntries(string(out))
+	indexEntries := parseGitIndexDebugEntries(string(out))
 	flagOut, err := g.gitBytes(ctx, append([]string{"ls-files", "-v", "-z", "--"}, literals...)...)
 	if err != nil {
 		return false, err
@@ -450,7 +468,7 @@ type gitIndexEntry struct {
 	statSize  int64
 }
 
-func parseGitIndexEntries(out string) map[string]gitIndexEntry {
+func parseGitIndexDebugEntries(out string) map[string]gitIndexEntry {
 	entries := map[string]gitIndexEntry{}
 	data := []byte(out)
 	for len(data) > 0 {

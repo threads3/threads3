@@ -172,6 +172,29 @@ func initGitRepo(t *testing.T) string {
 	return dir
 }
 
+func TestGitStoreUnchangedPutReturnsExistingVersion(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	s, err := NewGitStore(initGitRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset := testAsset("prompt", "unchanged", "same")
+	first, err := s.Put(ctx, asset, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Put(ctx, asset, "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second != first {
+		t.Fatalf("unchanged put = %v, first %v", second, first)
+	}
+}
+
 func TestGitStoreFreshRepositoryEmptyLookup(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
