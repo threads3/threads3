@@ -17,6 +17,8 @@ import (
 
 // Loader loads a file or directory. Source.URI is github://owner/repo[/path] or
 // https://github.com/owner/repo[/blob/ref/path].
+var errStop = errors.New("github: iteration stopped")
+
 type Loader struct {
 	Token, APIBase string
 	MaxFiles       int
@@ -89,7 +91,7 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 			count++
 			return l.file(ctx, path, ref, src, yield)
 		}
-		if err := walk(path); err != nil {
+		if err := walk(path); err != nil && !errors.Is(err, errStop) {
 			yield(xrag.Document{}, err)
 		}
 	}
@@ -147,7 +149,9 @@ func (l Loader) file(ctx context.Context, path, ref string, src xrag.Source, yie
 	for k, v := range src.Metadata {
 		meta[k] = v
 	}
-	yield(xrag.Document{ID: "github://" + owner + "/" + repo + "/" + path, Content: string(data), Metadata: meta}, nil)
+	if !yield(xrag.Document{ID: "github://" + owner + "/" + repo + "/" + path, Content: string(data), Metadata: meta}, nil) {
+		return errStop
+	}
 	return nil
 }
 func (l Loader) get(ctx context.Context, u string, out any) error {
