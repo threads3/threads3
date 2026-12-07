@@ -74,6 +74,9 @@ func (ComponentLoader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag
 				} else if strings.HasPrefix(docs[i].ID, parseName+"#") {
 					docs[i].ID = loadName + strings.TrimPrefix(docs[i].ID, parseName)
 				}
+				if docs[i].Source == parseName {
+					docs[i].Source = loadName
+				}
 			}
 		}
 		for _, d := range docs {
