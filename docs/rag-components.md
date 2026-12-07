@@ -49,3 +49,5 @@ go get github.com/threads3/threads3/x/rag/indexer/pgvector@latest
 go get github.com/threads3/threads3/x/rag/indexer/qdrant@latest
 go get github.com/threads3/threads3/x/rag/indexer/milvus@latest
 ```
+
+Additional independent adapters cover Chroma, Elasticsearch/OpenSearch, Redis vector sets, and Weaviate. Provider adapters cover Voyage/Cohere/Jina embeddings, Cohere/Jina/Voyage reranking, and loaders for readable webpages, CSV/XLSX, S3, GCS, Notion, Confluence, and GitHub. `x/rag.DirectoryLoader` covers local text/Markdown directories. `x/rag` also includes Markdown-heading, dependency-free code-boundary, embedder-based semantic, and MinHash-dedup transformers, plus `LLMReranker` for model-based relevance ordering. Tree-sitter parsing and local BGE ONNX models remain optional backend choices rather than required dependencies of the main module.
