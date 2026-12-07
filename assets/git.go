@@ -215,7 +215,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		}
 		treeEntries = parseGitTreeEntries(string(out))
 	}
-	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-s", "-z", "--"}, literals...)...)
+	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-s", "--debug", "-z", "--"}, literals...)...)
 	if err != nil {
 		return false, err
 	}
@@ -250,13 +250,16 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		}
 		indexEntry := indexEntries[slash]
 		headEntry := treeEntries[slash]
+		if fileExists && indexEntry.statValid && int64(len(fileData)) != indexEntry.statSize {
+			return true, nil
+		}
 		if fileExists && expected != nil && bytes.Equal(fileData, expected[slash]) {
 			expectedEntry := gitEntry{mode: "100644", object: expectedBlobs[slash]}
-			if indexEntry == headEntry || indexEntry == expectedEntry {
+			if indexEntry.gitEntry == headEntry || indexEntry.gitEntry == expectedEntry {
 				continue
 			}
 		}
-		if indexEntry != headEntry {
+		if indexEntry.gitEntry != headEntry {
 			return true, nil
 		}
 		if headEntry.object != "" {
@@ -332,6 +335,20 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	}
 	expected := map[string][]byte{paths[0]: contentCheckout, paths[1]: metaCheckout}
 	expectedBlobs := map[string]string{paths[0]: contentBlob, paths[1]: metaBlob}
+	// Refreshing stat information can rewrite the index blob when a raw text
+	// asset is inconsistent with the configured clean filter; only refresh
+	// exact round-trips and leave those rare checkouts without stat metadata.
+	refreshable := true
+	for path, blob := range expectedBlobs {
+		clean, err := g.gitInput(ctx, expected[path], nil, "hash-object", "--path="+path, "--stdin")
+		if err != nil {
+			return Ref{}, err
+		}
+		if clean != blob {
+			refreshable = false
+			break
+		}
+	}
 	dirty, err := g.worktreeDirty(ctx, expected, expectedBlobs, rel, metaRel)
 	if err != nil {
 		return Ref{}, err
@@ -408,6 +425,12 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	if _, err := g.gitInput(ctx, []byte(info), nil, "update-index", "-z", "--index-info"); err != nil {
 		return Ref{}, err
 	}
+	if refreshable {
+		refreshInput := []byte(paths[0] + "\x00" + paths[1] + "\x00")
+		if _, err := g.gitInput(ctx, refreshInput, nil, "update-index", "-q", "--refresh", "-z", "--stdin"); err != nil {
+			return Ref{}, err
+		}
+	}
 	if commit != "" {
 		if _, err := g.git(ctx, "update-ref", "HEAD", commit); err != nil {
 			return Ref{}, err
@@ -421,20 +444,49 @@ func gitIndexInfo(path, blob string) string {
 	return "100644 " + blob + " 0\t" + path + "\x00"
 }
 
-func parseGitIndexEntries(out string) map[string]gitEntry {
-	entries := map[string]gitEntry{}
-	for _, item := range strings.Split(out, "\x00") {
-		if item == "" {
-			continue
+type gitIndexEntry struct {
+	gitEntry
+	statValid bool
+	statSize  int64
+}
+
+func parseGitIndexEntries(out string) map[string]gitIndexEntry {
+	entries := map[string]gitIndexEntry{}
+	data := []byte(out)
+	for len(data) > 0 {
+		nul := bytes.IndexByte(data, 0)
+		if nul < 0 {
+			break
 		}
-		left, path, ok := strings.Cut(item, "\t")
+		header := string(data[:nul])
+		data = data[nul+1:]
+		left, path, ok := strings.Cut(header, "\t")
 		if !ok {
-			continue
+			break
 		}
 		fields := strings.Fields(left)
-		if len(fields) >= 2 {
-			entries[path] = gitEntry{mode: fields[0], object: fields[1]}
+		if len(fields) < 2 {
+			break
 		}
+		entry := gitIndexEntry{gitEntry: gitEntry{mode: fields[0], object: fields[1]}}
+		for range 5 {
+			nl := bytes.IndexByte(data, byte('\n'))
+			if nl < 0 {
+				break
+			}
+			line := string(data[:nl])
+			data = data[nl+1:]
+			if value, ok := strings.CutPrefix(line, "  mtime: "); ok && value != "0:0" {
+				entry.statValid = true
+			}
+			if value, ok := strings.CutPrefix(line, "  size: "); ok {
+				sizeText, _, _ := strings.Cut(value, "\t")
+				if size, err := strconv.ParseInt(sizeText, 10, 64); err == nil {
+					entry.statSize = size
+				}
+			}
+		}
+		entries[path] = entry
 	}
 	return entries
 }

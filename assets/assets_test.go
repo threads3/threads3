@@ -335,6 +335,43 @@ func TestGitStoreAcceptsPreconversionLFCheckout(t *testing.T) {
 	}
 }
 
+func TestGitStoreRefusesLineEndingEditAfterConvertedWrite(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("assets/** text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "config", "core.autocrlf", "true")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config core.autocrlf: %v\n%s", err, out)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "edited-eol", "a\nb"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	contentPath := filepath.Join(root, "assets", "prompt", "edited-eol", "content")
+	if err := os.WriteFile(contentPath, []byte("a\nb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "edited-eol", "a\nc"), "second"); err == nil {
+		t.Fatal("put overwrote line-ending edit")
+	}
+	content, err := os.ReadFile(contentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(content, []byte("a\nb")) {
+		t.Fatalf("line-ending edit overwritten: %q", content)
+	}
+}
+
 func TestGitStoreRefusesAssumeUnchangedEdits(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
