@@ -93,7 +93,10 @@ func xlsxDocs(uri string, data []byte) ([]xrag.Document, error) {
 	if err != nil {
 		return nil, err
 	}
-	shared := sharedStrings(zr)
+	shared, err := sharedStrings(zr)
+	if err != nil {
+		return nil, err
+	}
 	var docs []xrag.Document
 	sheet := 0
 	for _, f := range zr.File {
@@ -105,7 +108,7 @@ func xlsxDocs(uri string, data []byte) ([]xrag.Document, error) {
 		if err != nil {
 			return nil, err
 		}
-		raw, err := io.ReadAll(io.LimitReader(rc, 32<<20))
+		raw, err := readAllLimited(rc, 32<<20)
 		rc.Close()
 		if err != nil {
 			return nil, err
@@ -122,17 +125,31 @@ func xlsxDocs(uri string, data []byte) ([]xrag.Document, error) {
 	return docs, nil
 }
 
-func sharedStrings(zr *zip.Reader) []string {
+func readAllLimited(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("tabular: decompressed xlsx part too large")
+	}
+	return data, nil
+}
+
+func sharedStrings(zr *zip.Reader) ([]string, error) {
 	for _, f := range zr.File {
 		if f.Name != "xl/sharedStrings.xml" {
 			continue
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		defer rc.Close()
-		raw, _ := io.ReadAll(rc)
+		raw, err := readAllLimited(rc, 64<<20)
+		if err != nil {
+			return nil, err
+		}
 		var v struct {
 			Items []struct {
 				Text string `xml:",chardata"`
@@ -142,7 +159,7 @@ func sharedStrings(zr *zip.Reader) []string {
 			} `xml:"si"`
 		}
 		if xml.Unmarshal(raw, &v) != nil {
-			return nil
+			return nil, errors.New("tabular: invalid shared strings")
 		}
 		out := make([]string, 0, len(v.Items))
 		for _, si := range v.Items {
@@ -156,9 +173,9 @@ func sharedStrings(zr *zip.Reader) []string {
 				out = append(out, s.String())
 			}
 		}
-		return out
+		return out, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func sheetRows(raw []byte, shared []string) ([][]string, error) {
