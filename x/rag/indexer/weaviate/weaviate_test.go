@@ -27,3 +27,9 @@ func TestLiveContract(t *testing.T) {
 		return s, s, nil
 	})
 }
+
+func TestPropNameMatchesWeaviateInitialCase(t *testing.T) {
+	if got := propName("Kind"); got != "kind" {
+		t.Fatal(got)
+	}
+}

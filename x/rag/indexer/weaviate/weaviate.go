@@ -234,7 +234,11 @@ func propName(s string) string {
 	if b.Len() == 0 {
 		return "meta"
 	}
-	return b.String()
+	out := b.String()
+	if out[0] >= 'A' && out[0] <= 'Z' {
+		out = string(out[0]+'a'-'A') + out[1:]
+	}
+	return out
 }
 
 // Delete implements rag.Indexer.
