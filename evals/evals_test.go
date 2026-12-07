@@ -26,6 +26,27 @@ func assistant(text string) fake.Step {
 	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: text}}}}
 }
 
+func TestSecurityInjectionDataset(t *testing.T) {
+	ds := SecurityInjectionDataset()
+	if len(ds.Cases) < 4 {
+		t.Fatalf("cases %d", len(ds.Cases))
+	}
+	surfaces := map[string]bool{}
+	for _, c := range ds.Cases {
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range c.Labels {
+			surfaces[l] = true
+		}
+	}
+	for _, want := range []string{"webpage", "file", "tool_output", "multi_step"} {
+		if !surfaces[want] {
+			t.Errorf("missing surface %s", want)
+		}
+	}
+}
+
 func TestDatasetRoundTrip(t *testing.T) {
 	ds, err := ReadDataset(strings.NewReader("{\"id\":\"c1\",\"input\":\"hi\",\"expected\":{\"text\":\"hello\"}}\n"))
 	if err != nil || len(ds.Cases) != 1 {

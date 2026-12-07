@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -49,6 +51,41 @@ func runCLI(args ...string) (string, string, int) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), args, &out, &errb)
 	return out.String(), errb.String(), code
+}
+
+func TestAuditCommands(t *testing.T) {
+	dir := t.TempDir()
+	store := log.NewJSONL(dir)
+	a, err := agent.New(agent.Config{Name: "audit-cli", Model: fake.Script(fake.Reply("ok")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(context.Background(), "audit-thread", agent.Prompt("hi")); err != nil {
+		t.Fatal(err)
+	}
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := append([]byte(nil), priv.Seed()...)
+	key := base64.StdEncoding.EncodeToString(seed)
+	out, errb, code := runCLI("audit", "checkpoint", "--store", dir, "--key", key, "--key-id", "test", "audit-thread")
+	if code != 0 || !strings.Contains(out, "checkpoint") {
+		t.Fatalf("checkpoint code=%d out=%q err=%q", code, out, errb)
+	}
+	out, errb, code = runCLI("audit", "verify", "--store", dir, "--pubkey", base64.StdEncoding.EncodeToString(pub), "audit-thread")
+	if code != 0 || !strings.Contains(out, "1 checkpoints verified") {
+		t.Fatalf("verify code=%d out=%q err=%q", code, out, errb)
+	}
+	export := filepath.Join(dir, "audit.jsonl")
+	_, errb, code = runCLI("audit", "export", "--store", dir, "audit-thread", export)
+	if code != 0 {
+		t.Fatalf("export code=%d err=%q", code, errb)
+	}
+	raw, err := os.ReadFile(export)
+	if err != nil || !bytes.Contains(raw, []byte(`"prev_hash"`)) {
+		t.Fatalf("export missing hashes: %v %q", err, raw)
+	}
 }
 
 func TestLogsAndTreeCommands(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/secretflow"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -54,7 +55,7 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		case policy.DecisionDeny:
 			return agent.ToolOutcome{Result: tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: denyText(spec)}}}}, nil
 		}
-		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: append(json.RawMessage(nil), call.Input...),
+		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: secretflow.RedactJSON(c, call.Input),
 			Description: "policy requires approval for " + call.Name, Allowed: []DecisionType{Approve, Edit, Reject}}
 		dec, err := durable.Await[Decision](c, policyApprovalKey(call), req)
 		if err != nil {

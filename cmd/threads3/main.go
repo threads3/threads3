@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -66,6 +68,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runFork(ctx, args[1:], stdout)
 	case "evals":
 		err = runEvals(ctx, args[1:], stdout)
+	case "audit":
+		err = runAudit(ctx, args[1:], stdout)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -92,8 +96,164 @@ func usage(w io.Writer) {
   threads3 fork [--server URL] [--token TOKEN] THREAD ENTRY [NEW-ID]
   threads3 evals capture [--server URL] [--token TOKEN] [--entry ID] THREAD OUTPUT.jsonl
   threads3 evals ci [--config .threads3/evals.yaml] [--junit FILE] [--markdown FILE]
+  threads3 audit verify [--store DIR] [--pubkey BASE64|FILE] THREAD
+  threads3 audit export [--store DIR] THREAD OUTPUT.jsonl
+  threads3 audit checkpoint [--store DIR] --key BASE64|FILE [--key-id ID] THREAD
 
 The dev server exposes the embedded UI at /v1/dev/ and the read-only /v1/dev API by default; it only binds loopback.`)
+}
+
+func runAudit(ctx context.Context, args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("audit requires verify, export or checkpoint")
+	}
+	cmd, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("audit "+cmd, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	storeDir := fs.String("store", "", "JSONL thread store directory")
+	pubkeyFlag := fs.String("pubkey", "", "base64 ed25519 public key or key file")
+	keyFlag := fs.String("key", "", "base64 ed25519 seed/private key or key file")
+	keyID := fs.String("key-id", "", "checkpoint key identifier")
+	if err := fs.Parse(rest); err != nil {
+		return err
+	}
+	if *storeDir == "" {
+		base := configdir.Dir()
+		if base == "" {
+			return errors.New("cannot resolve config directory; pass --store")
+		}
+		*storeDir = filepath.Join(base, "devlogs")
+	}
+	store := log.NewJSONL(*storeDir)
+	switch cmd {
+	case "verify":
+		if fs.NArg() != 1 {
+			return errors.New("audit verify requires THREAD")
+		}
+		h, err := store.Open(ctx, fs.Arg(0), log.ReadOnly)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		entries, err := log.All(ctx, h)
+		if err != nil {
+			return err
+		}
+		if err := log.VerifyChain(entries); err != nil {
+			return err
+		}
+		checkpoints := 0
+		if *pubkeyFlag != "" {
+			pub, err := readEd25519Key(*pubkeyFlag, false)
+			if err != nil {
+				return err
+			}
+			for _, e := range entries {
+				if !log.AuditCheckpoint.Is(e) {
+					continue
+				}
+				if err := log.VerifyCheckpoint(pub, e, entries); err != nil {
+					return err
+				}
+				checkpoints++
+			}
+			if checkpoints == 0 {
+				return errors.New("no audit checkpoints found")
+			}
+		}
+		fmt.Fprintf(stdout, "audit chain ok: %d entries", len(entries))
+		if *pubkeyFlag != "" {
+			fmt.Fprintf(stdout, ", %d checkpoints verified", checkpoints)
+		} else {
+			fmt.Fprint(stdout, " (checkpoint signatures not verified: no --pubkey)")
+		}
+		fmt.Fprintln(stdout)
+		return nil
+	case "export":
+		if fs.NArg() != 2 {
+			return errors.New("audit export requires THREAD OUTPUT.jsonl")
+		}
+		h, err := store.Open(ctx, fs.Arg(0), log.ReadOnly)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		entries, err := log.All(ctx, h)
+		if err != nil {
+			return err
+		}
+		raw, err := log.ExportChain(entries)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(fs.Arg(1), raw, 0o600)
+	case "checkpoint":
+		if fs.NArg() != 1 {
+			return errors.New("audit checkpoint requires THREAD")
+		}
+		if *keyFlag == "" {
+			return errors.New("audit checkpoint requires --key")
+		}
+		private, err := readEd25519Key(*keyFlag, true)
+		if err != nil {
+			return err
+		}
+		h, err := store.Open(ctx, fs.Arg(0), log.ReadWrite)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		entries, err := log.All(ctx, h)
+		if err != nil {
+			return err
+		}
+		checkpoint, err := log.SignCheckpoint(private, *keyID, entries)
+		if err != nil {
+			return err
+		}
+		stored, err := h.Append(ctx, checkpoint)
+		if err != nil {
+			return err
+		}
+		if err := h.Flush(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "checkpoint %s appended\n", stored[0].ID)
+		return nil
+	default:
+		return fmt.Errorf("unknown audit command %q", cmd)
+	}
+}
+
+func readEd25519Key(value string, private bool) ([]byte, error) {
+	if value == "" {
+		return nil, errors.New("empty key")
+	}
+	if st, err := os.Stat(value); err == nil && !st.IsDir() {
+		data, err := os.ReadFile(value)
+		if err != nil {
+			return nil, err
+		}
+		value = strings.TrimSpace(string(data))
+	}
+	raw, err := base64.StdEncoding.DecodeString(value)
+	if err != nil {
+		return nil, fmt.Errorf("key is not base64: %w", err)
+	}
+	if private {
+		switch len(raw) {
+		case ed25519.SeedSize:
+			return ed25519.NewKeyFromSeed(raw), nil
+		case ed25519.PrivateKeySize:
+			return append([]byte(nil), raw...), nil
+		default:
+			return nil, fmt.Errorf("private key has %d bytes, want seed %d or key %d", len(raw), ed25519.SeedSize, ed25519.PrivateKeySize)
+		}
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("public key has %d bytes, want %d", len(raw), ed25519.PublicKeySize)
+	}
+	return append([]byte(nil), raw...), nil
 }
 
 func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {

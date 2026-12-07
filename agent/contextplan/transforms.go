@@ -520,8 +520,12 @@ func (s summarizeTransform) Apply(ctx context.Context, p *Plan) error {
 		}
 	}
 	text := summaryText(summary.Text, archived)
+	summaryTaint := schema.TaintTrusted
+	if schema.MessagesUntrusted(archiveOld) {
+		summaryTaint = schema.TaintUntrusted
+	}
 	folded := schema.Message{ID: "summary-" + p.Request.Messages[cut-1].ID, Role: schema.RoleUser,
-		Content: []schema.Block{{Type: schema.BlockText, Text: text, Source: "summary"}}}
+		Content: []schema.Block{{Type: schema.BlockText, Text: text, Source: "summary", Taint: summaryTaint}}}
 	original := append([]schema.Message(nil), p.Request.Messages...)
 	p.Request.Messages = append([]schema.Message{folded}, append([]schema.Message(nil), p.Request.Messages[cut:]...)...)
 	rt := agent.RuntimeOf(ctx)
@@ -529,7 +533,7 @@ func (s summarizeTransform) Apply(ctx context.Context, p *Plan) error {
 		firstKept := sourceForMessage(rt.View, original, cut)
 		comp, err := log.Compaction.New(log.CompactionData{Summary: text, FirstKept: firstKept,
 			System:       &log.SystemState{Sections: append([]log.Section(nil), rt.View.System.Sections...), Tools: append([]model.ToolDef(nil), rt.View.System.Tools...)},
-			TokensBefore: before})
+			TokensBefore: before, Taint: summaryTaint})
 		if err != nil {
 			return err
 		}

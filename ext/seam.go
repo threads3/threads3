@@ -8,6 +8,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/secretflow"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/tool"
 )
@@ -40,7 +41,7 @@ func (s *seam) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 	return func(ctx durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
 		ctx = ctx.WithValue(hostKey{}, s.h)
 		if s.h.hasHandlers(EventToolBefore.name) {
-			ev := ToolCallEvent{Thread: threadOf(ctx), ID: call.ID, Name: call.Name, Input: slices.Clone(call.Input)}
+			ev := ToolCallEvent{Thread: threadOf(ctx), ID: call.ID, Name: call.Name, Input: secretflow.RedactJSON(ctx, call.Input)}
 			if err := Dispatch(ctx, s.h, EventToolBefore, &ev); err != nil {
 				res := tool.TextResult("denied: "+err.Error(), true)
 				if s.h.hasHandlers(EventToolAfter.name) {
@@ -60,7 +61,7 @@ func (s *seam) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		}
 		start := time.Now()
 		out, err := next(ctx, call)
-		ev := ToolResultEvent{Thread: threadOf(ctx), ID: call.ID, Name: call.Name, Input: slices.Clone(call.Input), Result: deepCopy(out.Result), Duration: time.Since(start)}
+		ev := ToolResultEvent{Thread: threadOf(ctx), ID: call.ID, Name: call.Name, Input: secretflow.RedactJSON(ctx, call.Input), Result: deepCopy(out.Result), Duration: time.Since(start)}
 		if err != nil {
 			ev.Err = err.Error()
 		}

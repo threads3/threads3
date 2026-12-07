@@ -8,6 +8,7 @@ Practical guidance for the post-0.5 core:
 4. [Writing Durable Middleware](#4-writing-durable-middleware)
 5. [Serving Agents over REST and SSE](#5-serving-agents-over-rest-and-sse)
 6. [Model Catalog, Routing and Cross-Provider Threads](#6-model-catalog-routing-and-cross-provider-threads)
+7. [Security Guardrails: Taint, Egress, Secrets and Audit](#7-security-guardrails-taint-egress-secrets-and-audit)
 
 ---
 
@@ -284,3 +285,26 @@ m, err := provider.Open("auto:cheap")
 `auto:cheap` filters configured candidates by the request's media, tools, structured-output/thinking needs and estimated context size, then picks the cheapest suitable candidate. It falls back only when a candidate fails before producing any stream event. Applications that need their own policy construct `router.Pool` and wrap it with `router.NewVirtual`.
 
 When a thread continues on a different vendor, adapters call `model.ConvertRequest` on a copy of the request. Native signed or encrypted reasoning round-trips only within the same wire protocol. Foreign reasoning is dropped by default; set `req.Options[model.ForeignThinkingOption]` to `"text"` to retain it as clearly marked unsigned text. OpenAI-compatible chat targets receive textual references for tool-result media they cannot consume. Do not treat converted foreign reasoning as a cryptographically resumable provider state.
+
+---
+
+## 7. Security Guardrails: Taint, Egress, Secrets and Audit
+
+Security controls are explicit composable options; they do not change existing agents implicitly.
+
+```go
+a, err := deep.Open("openai:gpt-5",
+	deep.WithMiddleware(security.Taint(security.TaintOptions{
+		Decision: policy.DecisionAsk, // use policy.DecisionDeny for stricter hosts
+		WarnOnInjection: true,
+	}), security.Egress(security.EgressOptions{})),
+	deep.WithVault(vault.EnvVault("THREADS3_SECRET_")),
+)
+```
+
+- Tool results, fetched pages, files and sub-agent output are untrusted data. `security.Taint` pauses or rejects high-risk write/exec/external tools once a branch contains such data. The injection detector is heuristic; absence of a match is not a safety proof.
+- Declare outbound rules in `tool.Spec.Egress` and construct network clients with `netguard.Client(netguard.Options{Egress: policy})` so redirects are checked too. The durable execution boundary scans URL literals after secret substitution; `security.Egress` installs deployment overrides and enables the tainted-context sensitive-URL guard (including exact resolved secrets), but network tools still need the transport-level guard.
+- Keep credentials as `{{secret:name}}` in model-visible input. `agent.Config.Vault` / `deep.WithVault` resolve them inside the durable tool boundary and redact exact values before results are memoized. Environment and file backends are built in; cloud vaults implement `vault.Vault` externally.
+- Enable `log.CheckpointingStore` for periodic ed25519-signed audit anchors. Use `threads3 audit verify --store DIR --pubkey KEY THREAD` and `threads3 audit export` for JSONL stores; SQL deployments can call `log.VerifyChain` and `log.ExportChain` directly.
+- Sign extension profile rows with `ext.SignRow` and load them with `ext.BuildTrusted`/`BootTrusted`. In-process capabilities are admission and audit metadata, not a sandbox; use process isolation for hostile extensions.
+- Regression cases are available as `security.InjectionCases` or `evals.SecurityInjectionDataset`.

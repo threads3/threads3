@@ -1,5 +1,11 @@
 # Migration guide
 
+## Security audit metadata (unreleased)
+
+`schema.Block` gains additive `taint` metadata and `log.Entry` gains additive `prev_hash`; old logs remain readable and empty hashes are accepted as the migration baseline. `log.NewSQL` automatically adds `prev_hash` to existing `kernel_session_entries` tables when the database role permits `ALTER TABLE`; hosts provisioning schema themselves should refresh `log.SQLDDL` before opening the store.
+
+Credential substitution is opt-in through `agent.Config.Vault` / `deep.WithVault`. Model-visible input keeps `{{secret:name}}` references; plaintext is resolved only inside the durable tool boundary and exact values are redacted before memoization.
+
 ## Unified memory constructor (unreleased)
 
 The legacy per-kind memory tool constructor is renamed:

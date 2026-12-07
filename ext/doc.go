@@ -24,5 +24,7 @@
 // under a "use" name, a Layer (YAML) lists rows {id, use, enabled, config},
 // Compose applies layers in order (a row with a known id replaces that
 // row's use/enabled/config, a new id inserts a row) and Boot builds and
-// loads the result.
+// loads the result. Rows may additionally carry ed25519 signatures
+// and capability grants verified by BuildTrusted/BootTrusted; for in-process
+// extensions those grants are admission and audit metadata, not isolation.
 package ext

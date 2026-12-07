@@ -77,6 +77,8 @@ const StopMaxTokens
 const StopRefusal
 const StopSequence
 const StopToolUse
+const TaintTrusted Taint
+const TaintUntrusted Taint
 field Block.Content []Block
 field Block.Data []byte
 field Block.Input json.RawMessage
@@ -88,6 +90,7 @@ field Block.Redacted string
 field Block.Ref string
 field Block.Signature string
 field Block.Source string
+field Block.Taint Taint
 field Block.Text string
 field Block.Thinking string
 field Block.ToolCallID string
@@ -127,8 +130,12 @@ field Usage.Known bool
 field Usage.OutputTokens int64
 field Usage.ReasoningTokens int64
 func CodeOf(error) Code
+func DefaultTaint([]Block, Taint) []Block
 func Errorf(Code, string, ...any) *Error
+func HasUntrusted([]Block) bool
 func IsRetryable(error) bool
+func MessagesUntrusted([]Message) bool
+func TaintBlocks([]Block, Taint) []Block
 func Text([]Block) string
 func Wrap(error, Code, string, ...any) *Error
 method (*Error) Error() string
@@ -146,4 +153,5 @@ type Error struct
 type Event struct
 type Message struct
 type Role string
+type Taint string
 type Usage struct

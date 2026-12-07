@@ -8,7 +8,7 @@
 // covers declarative state machines and ext assembles extensions.
 //
 // Supporting packages include schema, model, tool, policy, sandbox, backend,
-// netguard, kv, rag, skills, memory, hooks, mcp, store, and integrations.
+// netguard, vault, security, kv, rag, skills, memory, hooks, mcp, store, assets, evals, and integrations.
 // Optional heavy integrations live in independent sub-modules under
 // integrations/store, deep/interpreter, rag/pdf, integrations/otel/otelsdk,
 // and integrations/sandbox/modal.

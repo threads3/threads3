@@ -1,6 +1,13 @@
+const CapabilityCommands Capability
+const CapabilityEvents Capability
+const CapabilityMiddleware Capability
+const CapabilityModels Capability
+const CapabilityPrompt Capability
+const CapabilityTools Capability
 const DomainAgent Domain
 const DomainCapability Domain
 const DomainSession Domain
+embed Row RowTrust
 field Command.Description string
 field Command.Name string
 field Command.Run func(context.Context, string) (string, error)
@@ -29,10 +36,13 @@ field ModelReplyEvent.Duration time.Duration
 field ModelReplyEvent.Err string
 field ModelReplyEvent.Message *schema.Message
 field ModelReplyEvent.Thread string
+field Row.Capabilities []Capability
 field Row.Config Config
 field Row.Enabled *bool
 field Row.ID string
 field Row.Use string
+field RowTrust.KeyID string
+field RowTrust.Signature string
 field Snapshot.Events []EventSpec
 field Snapshot.Loaded []string
 field Snapshot.Profile []Row
@@ -54,7 +64,10 @@ field ToolResultEvent.Name string
 field ToolResultEvent.Result tool.Result
 field ToolResultEvent.Thread string
 func Boot(...Layer) (*Host, error)
+func BootTrusted(map[string]ed25519.PublicKey, ...Layer) (*Host, error)
 func Build([]Row) ([]Extension, error)
+func BuildTrusted([]Row, map[string]ed25519.PublicKey) ([]Extension, error)
+func CheckCapabilities(Row, Extension) error
 func Compose(...Layer) ([]Row, error)
 func Define(string, Factory)
 func Defined() []string
@@ -67,7 +80,10 @@ func NewHost() *Host
 func ParseLayer(string, []byte) (Layer, error)
 func ReadLayer(string) (Layer, error)
 func SessionEvent[T any](*Registry, string, int, func(T) error, string) (log.Type[T], error)
+func SignRow(Row, ed25519.PrivateKey, string) (Row, error)
 func Subscribe[T any](*Registry, Event[T], Handler[T]) error
+func VerifyRow(Row, ed25519.PublicKey) error
+func VerifyRows([]Row, map[string]ed25519.PublicKey) error
 method (*Host) Catalog() catalog.Catalog
 method (*Host) Close() error
 method (*Host) Commands() []Command
@@ -94,9 +110,12 @@ method (*Registry) Tool(...tool.Tool) error
 method (Config) Decode(any) error
 method (Event[T]) Name() string
 method (Row) On() bool
+method Capabilitier.Capabilities() []Capability
 method Extension.Name() string
 method Extension.Register(*Registry) error
 method Requirer.Requires() []string
+type Capabilitier interface
+type Capability string
 type Command struct
 type CompactionEvent struct
 type Config map[string]any
@@ -114,6 +133,7 @@ type ModelReplyEvent struct
 type Registry struct
 type Requirer interface
 type Row struct
+type RowTrust struct
 type Snapshot struct
 type Subscription struct
 type ToolCallEvent struct

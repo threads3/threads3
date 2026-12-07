@@ -51,6 +51,17 @@ const (
 	SourceHandoff      = "handoff"
 )
 
+// Taint marks whether content came from a trusted operator/user channel or
+// from data the model does not control (tool results, files, web pages or
+// sub-agent output). The zero value is trusted for compatibility with logs
+// written before taint tracking existed.
+type Taint string
+
+const (
+	TaintTrusted   Taint = "trusted"
+	TaintUntrusted Taint = "untrusted"
+)
+
 // Block is a single unit of message content. Which fields are populated
 // depends on Type:
 //
@@ -69,6 +80,8 @@ type Block struct {
 	// ("instructions", "memory", "knowledge", "handoff"); empty for user
 	// and model content.
 	Source string `json:"source,omitempty"`
+	// Taint is trusted or untrusted; empty means trusted.
+	Taint Taint `json:"taint,omitempty"`
 
 	// thinking
 	Thinking  string `json:"thinking,omitempty"`
@@ -113,6 +126,55 @@ func (b Block) IsInjectedContext() bool {
 	default:
 		return false
 	}
+}
+
+// TaintBlocks returns a copy of blocks with t applied recursively to every
+// block and nested tool-result content.
+func TaintBlocks(blocks []Block, t Taint) []Block {
+	out := append([]Block(nil), blocks...)
+	for i := range out {
+		out[i].Taint = t
+		if len(out[i].Content) != 0 {
+			out[i].Content = TaintBlocks(out[i].Content, t)
+		}
+	}
+	return out
+}
+
+// DefaultTaint returns a copy of blocks where only untainted (zero-value)
+// blocks receive t; explicit trusted/untrusted metadata is preserved.
+func DefaultTaint(blocks []Block, t Taint) []Block {
+	out := append([]Block(nil), blocks...)
+	for i := range out {
+		if out[i].Taint == "" {
+			out[i].Taint = t
+		}
+		if len(out[i].Content) != 0 {
+			out[i].Content = DefaultTaint(out[i].Content, t)
+		}
+	}
+	return out
+}
+
+// HasUntrusted reports whether any block or nested tool-result content is
+// explicitly untrusted.
+func HasUntrusted(blocks []Block) bool {
+	for _, b := range blocks {
+		if b.Taint == TaintUntrusted || HasUntrusted(b.Content) {
+			return true
+		}
+	}
+	return false
+}
+
+// MessagesUntrusted reports whether any message contains untrusted content.
+func MessagesUntrusted(messages []Message) bool {
+	for _, m := range messages {
+		if HasUntrusted(m.Content) {
+			return true
+		}
+	}
+	return false
 }
 
 // Message is a single conversational turn.

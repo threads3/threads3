@@ -25,6 +25,102 @@ type Options struct {
 	MaxRedirects int
 	// SameOrigin additionally refuses redirects to a different host.
 	SameOrigin bool
+	// Egress additionally enforces a method/host/port allowlist for every
+	// request, including redirect hops.
+	Egress *EgressPolicy
+}
+
+// EgressRule allows outbound HTTP(S) to Host (exact lower-case host or
+// a subdomain of "*.suffix"; the wildcard does not include the apex) on the
+// listed ports using the listed methods. Empty ports mean 80 and 443;
+// empty methods mean any method.
+type EgressRule struct {
+	Host    string   `json:"host"`
+	Ports   []int    `json:"ports,omitempty"`
+	Methods []string `json:"methods,omitempty"`
+}
+
+// EgressPolicy is an outbound allowlist. A nil policy means no declaration
+// (backward-compatible unrestricted use); a non-nil policy with no rules
+// denies every URL.
+type EgressPolicy struct {
+	Rules []EgressRule `json:"rules,omitempty"`
+}
+
+// Allows reports whether method on u is allowed by the policy. Only http
+// and https URLs can be allowed.
+func (p *EgressPolicy) Allows(method string, u *url.URL) bool {
+	if p == nil {
+		return true
+	}
+	if u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return false
+	}
+	method = strings.ToUpper(method)
+	if method == "" {
+		method = http.MethodGet
+	}
+	port := 0
+	if raw := u.Port(); raw != "" {
+		fmt.Sscanf(raw, "%d", &port)
+	} else if u.Scheme == "https" {
+		port = 443
+	} else {
+		port = 80
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	for _, rule := range p.Rules {
+		if !hostMatches(rule.Host, host) || !methodAllowed(rule.Methods, method) || !portAllowed(rule.Ports, port) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func hostMatches(pattern, host string) bool {
+	pattern = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(pattern, ".")))
+	if strings.HasPrefix(pattern, "*.") {
+		suffix := strings.TrimPrefix(pattern, "*.")
+		return strings.HasSuffix(host, "."+suffix)
+	}
+	return pattern == host
+}
+
+func methodAllowed(methods []string, method string) bool {
+	if len(methods) == 0 {
+		return true
+	}
+	for _, m := range methods {
+		if strings.EqualFold(m, method) {
+			return true
+		}
+	}
+	return false
+}
+
+func portAllowed(ports []int, port int) bool {
+	if len(ports) == 0 {
+		return port == 80 || port == 443
+	}
+	for _, p := range ports {
+		if p == port {
+			return true
+		}
+	}
+	return false
+}
+
+type egressTransport struct {
+	base   http.RoundTripper
+	policy *EgressPolicy
+}
+
+func (t egressTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t.policy != nil && !t.policy.Allows(r.Method, r.URL) {
+		return nil, fmt.Errorf("egress policy denies %s %s request", r.Method, r.URL.Scheme)
+	}
+	return t.base.RoundTrip(r)
 }
 
 var (
@@ -107,15 +203,19 @@ func Client(opts Options) *http.Client {
 	if opts.MaxRedirects <= 0 {
 		opts.MaxRedirects = 3
 	}
+	var transport http.RoundTripper = &http.Transport{
+		Proxy:                 nil,
+		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, Control: GuardControl(opts.AllowPrivate)}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: opts.Timeout,
+		DisableKeepAlives:     true,
+	}
+	if opts.Egress != nil {
+		transport = egressTransport{base: transport, policy: opts.Egress}
+	}
 	return &http.Client{
-		Timeout: opts.Timeout,
-		Transport: &http.Transport{
-			Proxy:                 nil,
-			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, Control: GuardControl(opts.AllowPrivate)}).DialContext,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: opts.Timeout,
-			DisableKeepAlives:     true,
-		},
+		Timeout:   opts.Timeout,
+		Transport: transport,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) > opts.MaxRedirects {
 				return fmt.Errorf("stopped after %d redirects", opts.MaxRedirects)

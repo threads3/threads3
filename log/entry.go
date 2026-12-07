@@ -40,12 +40,16 @@ import (
 // from 0) and Time (when zero) on Append. Data is the JSON encoding of the
 // entry type's Go value; callers must not modify it.
 type Entry struct {
-	ID     string          `json:"id"`
-	Parent string          `json:"parent,omitempty"`
-	Seq    int64           `json:"seq"`
-	Time   time.Time       `json:"time"`
-	Type   string          `json:"type"`
-	Data   json.RawMessage `json:"data"`
+	ID     string `json:"id"`
+	Parent string `json:"parent,omitempty"`
+	// PrevHash is the hex SHA-256 hash of the parent entry, forming a
+	// tamper-evident branch chain. It is empty for roots and for entries
+	// written before audit chaining existed; stores fill it on Append.
+	PrevHash string          `json:"prev_hash,omitempty"`
+	Seq      int64           `json:"seq"`
+	Time     time.Time       `json:"time"`
+	Type     string          `json:"type"`
+	Data     json.RawMessage `json:"data"`
 }
 
 // Type is a registered entry type whose data is a T.
@@ -390,6 +394,9 @@ type CompactionData struct {
 	System       *SystemState  `json:"system,omitempty"`
 	TokensBefore int64         `json:"tokens_before,omitempty"`
 	Usage        *schema.Usage `json:"usage,omitempty"`
+	// Taint marks summaries derived from untrusted input. Empty means
+	// trusted for logs written before taint propagation existed.
+	Taint schema.Taint `json:"taint,omitempty"`
 }
 
 // ContextEditData is the data of a ContextEdit entry.

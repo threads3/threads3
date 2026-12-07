@@ -96,6 +96,7 @@ field Config.Skills SkillsConfig
 field Config.SubAgents SubAgentsConfig
 field Config.SystemPrompt string
 field Config.Tools []tool.Tool
+field Config.Vault vault.Vault
 field Config.WithoutMiddleware []string
 field ConsolidateConfig.Agent string
 field ConsolidateConfig.Context any
@@ -316,6 +317,7 @@ func WithSubAgents(...SubAgent) Option
 func WithSummarization(SummarizationConfig) Option
 func WithSystemPrompt(string) Option
 func WithTools(...tool.Tool) Option
+func WithVault(vault.Vault) Option
 func WithWake(func(context.Context, string), time.Duration) Option
 func WithWorkdir(string) Option
 func WithoutGeneralPurpose() Option

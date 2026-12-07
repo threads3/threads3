@@ -83,6 +83,41 @@ func TestSessionSQLContractPostgres(t *testing.T) {
 	})
 }
 
+func TestSessionSQLAuditMigrationPostgres(t *testing.T) {
+	dsn := os.Getenv("THREADS3_PG_DSN")
+	if dsn == "" {
+		t.Skip("THREADS3_PG_DSN not set")
+	}
+	ctx := context.Background()
+	schema := freshSchema(t, ctx, dsn)
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = schema
+	db := sql.OpenDB(stdlib.GetConnector(*cfg))
+	defer db.Close()
+	for _, ddl := range []string{
+		`CREATE TABLE kernel_sessions (scope TEXT NOT NULL, id TEXT NOT NULL, version BIGINT NOT NULL, created_ns BIGINT NOT NULL, updated_ns BIGINT NOT NULL, parent TEXT NOT NULL DEFAULT '', forked_at TEXT NOT NULL DEFAULT '', meta TEXT NOT NULL, PRIMARY KEY (scope, id))`,
+		`CREATE TABLE kernel_session_entries (scope TEXT NOT NULL, session_id TEXT NOT NULL, seq BIGINT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, type VARCHAR(64) NOT NULL, time_ns BIGINT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (scope, session_id, seq), UNIQUE (scope, session_id, id))`,
+		`CREATE TABLE kernel_leases (scope TEXT NOT NULL, thread_id TEXT NOT NULL, owner TEXT NOT NULL, expires_ms BIGINT NOT NULL, PRIMARY KEY (scope, thread_id))`,
+	} {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := log.NewSQL(db, log.Postgres, "audit"); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("prev_hash columns %d", n)
+	}
+}
+
 func TestSQLQueueSmokePostgres(t *testing.T) {
 	dsn := os.Getenv("THREADS3_PG_DSN")
 	if dsn == "" {

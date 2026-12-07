@@ -52,6 +52,7 @@ field Config.Temperature *float64
 field Config.Thinking *model.Thinking
 field Config.Tools []tool.Tool
 field Config.TopP *float64
+field Config.Vault vault.Vault
 field Config.Workdir string
 field Definition.Agent string
 field Definition.Budget Budget
@@ -135,6 +136,10 @@ field SubAgent.Description string
 field SubAgent.Model string
 field SubAgent.Name string
 field SubAgent.SystemPrompt string
+field ToolCall.BlockSensitiveURL bool
+field ToolCall.BlockSensitiveURLSet bool
+field ToolCall.Egress *tool.EgressPolicy
+field ToolCall.EgressSet bool
 field ToolCall.ID string
 field ToolCall.Input json.RawMessage
 field ToolCall.Name string

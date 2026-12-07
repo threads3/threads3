@@ -48,6 +48,89 @@ func TestSessionSQLContract(t *testing.T) {
 	})
 }
 
+func TestSessionSQLAuditHashesPersistAndMigrate(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	// Simulate a pre-audit schema, then let NewSQL add the column.
+	if _, err := db.Exec(`CREATE TABLE kernel_sessions (
+    scope TEXT NOT NULL, id TEXT NOT NULL, version BIGINT NOT NULL,
+    created_ns BIGINT NOT NULL, updated_ns BIGINT NOT NULL,
+    parent TEXT NOT NULL DEFAULT '', forked_at TEXT NOT NULL DEFAULT '',
+    meta TEXT NOT NULL, PRIMARY KEY (scope, id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE kernel_session_entries (
+    scope TEXT NOT NULL, session_id TEXT NOT NULL, seq BIGINT NOT NULL,
+    id TEXT NOT NULL, parent TEXT NOT NULL, type VARCHAR(64) NOT NULL,
+    time_ns BIGINT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (scope, session_id, seq), UNIQUE (scope, session_id, id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE kernel_leases (
+    scope TEXT NOT NULL, thread_id TEXT NOT NULL, owner TEXT NOT NULL,
+    expires_ms BIGINT NOT NULL, PRIMARY KEY (scope, thread_id))`); err != nil {
+		t.Fatal(err)
+	}
+	legacyData := `{"id":"legacy-msg","role":"user","content":[{"type":"text","text":"legacy"}],"created_at":"2026-01-01T00:00:00Z"}`
+	if _, err := db.Exec(`INSERT INTO kernel_sessions (scope,id,version,created_ns,updated_ns,parent,forked_at,meta) VALUES ('audit','legacy',1,1,1,'','','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO kernel_session_entries (scope,session_id,seq,id,parent,type,time_ns,data) VALUES ('audit','legacy',0,'legacy-entry','','message',1,?)`, legacyData); err != nil {
+		t.Fatal(err)
+	}
+	st, err := log.NewSQL(db, log.SQLite, "audit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.Create(ctx, log.Header{ID: "audit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Append(ctx, logtest.Msg(schema.RoleUser, "one")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Append(ctx, logtest.Msg(schema.RoleUser, "two")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h, err = st.Open(ctx, "audit", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[1].PrevHash == "" {
+		t.Fatalf("hash entries %#v", entries)
+	}
+	if err := log.VerifyChain(entries); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := st.Open(ctx, "legacy", log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacy.Append(ctx, logtest.Msg(schema.RoleUser, "new")); err != nil {
+		t.Fatal(err)
+	}
+	legacyEntries, err := log.All(ctx, legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(legacyEntries) != 2 || legacyEntries[0].PrevHash != "" || legacyEntries[1].PrevHash == "" {
+		t.Fatalf("legacy baseline entries %#v", legacyEntries)
+	}
+	if err := log.VerifyChain(legacyEntries); err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Two stores on one database are two processes: a second writer is
 // refused while the first holds the lease, the renewal keeps it held,
 // and a write handle whose lease was taken over never commits again.
