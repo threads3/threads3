@@ -2,13 +2,16 @@ package rag
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"iter"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
+	"github.com/threads3/threads3/kv"
 	xrag "github.com/threads3/threads3/x/rag"
 )
 
@@ -51,7 +54,11 @@ func (ComponentLoader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag
 			yield(xrag.Document{}, errTooLarge(name))
 			return
 		}
-		docs, err := ld(name, data)
+		loadName := src.URI
+		if loadName == "" {
+			loadName = name
+		}
+		docs, err := ld(loadName, data)
 		if err != nil {
 			yield(xrag.Document{}, err)
 			return
@@ -130,6 +137,11 @@ func (t SplitTransformer) Transform(ctx context.Context, docs iter.Seq2[xrag.Doc
 				out := d
 				out.ID = d.ID + "#" + strconv.Itoa(i+1)
 				out.Content = part
+				out.Metadata = map[string]any{}
+				for k, v := range d.Metadata {
+					out.Metadata[k] = v
+				}
+				out.Metadata[xrag.MetaParentID] = d.ID
 				if !yield(out, nil) {
 					return
 				}
@@ -160,21 +172,55 @@ func (r IndexRetriever) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit,
 	if len(q.Vector) != 0 {
 		return nil, fmt.Errorf("rag: vector queries are owned by the kv store embedder")
 	}
-	var hits []Hit
-	var err error
-	if q.Hybrid || r.Hybrid {
-		hits, err = r.Index.SearchHybrid(ctx, q.Text, q.TopK, q.Filter)
-	} else {
-		hits, err = r.Index.Search(ctx, q.Text, q.TopK, q.Filter)
+	k := q.TopK
+	if k <= 0 {
+		k = 5
 	}
-	if err != nil {
-		return nil, err
-	}
-	out := make([]xrag.Hit, 0, len(hits))
-	for _, h := range hits {
+	out := make([]xrag.Hit, 0, k)
+	appendHit := func(h Hit) bool {
 		d := ToComponent(Document{ID: h.DocID, Text: h.Text, Source: h.Source, Title: h.Title, Metadata: h.Metadata})
 		d.ID = chunkKey(h.Chunk)
+		if !metadataMatch(d.Metadata, q.Filter) {
+			return false
+		}
 		out = append(out, xrag.Hit{Document: d, Score: h.Score})
+		return true
+	}
+	if len(q.Filter) == 0 || q.Hybrid || r.Hybrid {
+		var hits []Hit
+		var err error
+		if q.Hybrid || r.Hybrid {
+			hits, err = r.Index.SearchHybrid(ctx, q.Text, max(k*4, 2000), nil)
+		} else {
+			hits, err = r.Index.Search(ctx, q.Text, k, nil)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range hits {
+			if appendHit(h) && len(out) >= k {
+				break
+			}
+		}
+		return out, nil
+	}
+	for offset := 0; len(out) < k; offset += 200 {
+		items, err := r.Index.Store.Search(ctx, kv.Query{Prefix: r.Index.ns(), Query: q.Text, Limit: 200, Offset: offset})
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			var c Chunk
+			if json.Unmarshal(it.Value, &c) != nil {
+				continue
+			}
+			if appendHit(Hit{Chunk: c, Score: it.Score}) && len(out) >= k {
+				break
+			}
+		}
+		if len(items) < 200 {
+			break
+		}
 	}
 	return out, nil
 }
@@ -184,3 +230,12 @@ var (
 	_ xrag.Transformer = SplitTransformer{}
 	_ xrag.Retriever   = IndexRetriever{}
 )
+
+func metadataMatch(meta, filter map[string]any) bool {
+	for k, v := range filter {
+		if !reflect.DeepEqual(meta[k], v) {
+			return false
+		}
+	}
+	return true
+}
