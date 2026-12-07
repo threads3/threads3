@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -219,7 +220,8 @@ func TestCommandTargetTimeoutDoesNotWaitForInheritedOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell process-group behavior differs on windows")
 	}
-	target := commandTargetWithTimeout("sleep 5 & wait", 50*time.Millisecond)
+	marker := filepath.Join(t.TempDir(), "alive")
+	target := commandTargetWithTimeout(fmt.Sprintf("{ sleep 1; echo alive > %q; } & wait", marker), 50*time.Millisecond)
 	sess, err := target.NewSession(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -231,6 +233,10 @@ func TestCommandTargetTimeoutDoesNotWaitForInheritedOutput(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("command output kept target blocked for %s", elapsed)
+	}
+	time.Sleep(1200 * time.Millisecond)
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatalf("timed-out command child survived and wrote %s", marker)
 	}
 }
 

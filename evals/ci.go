@@ -90,6 +90,7 @@ func commandTargetWithTimeout(command string, timeout time.Duration) Target {
 		} else {
 			cmd = exec.CommandContext(ctx, "sh", "-c", command)
 		}
+		configureCommandTree(cmd)
 		cmd.Stdin = strings.NewReader(input)
 		stdoutFile, cleanupOut, err := commandOutputFile()
 		if err != nil {
