@@ -83,7 +83,13 @@ func (ComponentLoader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag
 			if d.Source == "" {
 				d.Source = src.URI
 			}
-			if !yield(ToComponent(d), nil) {
+			out := ToComponent(d)
+			for k, v := range src.Metadata {
+				if _, ok := out.Metadata[k]; !ok {
+					out.Metadata[k] = v
+				}
+			}
+			if !yield(out, nil) {
 				return
 			}
 		}

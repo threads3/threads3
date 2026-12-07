@@ -110,3 +110,24 @@ func TestIndexRetrieverHybridFiltersSourceMetadata(t *testing.T) {
 		t.Fatalf("hits %+v err %v", hits, err)
 	}
 }
+
+func TestComponentLoaderMergesSourceMetadata(t *testing.T) {
+	src := xrag.BytesSource("note.txt", []byte("alpha"))
+	src.Metadata = map[string]any{"tenant": "a", "source": "outer"}
+	var docs []xrag.Document
+	for d, err := range (rag.ComponentLoader{}).Load(context.Background(), src) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs = append(docs, d)
+	}
+	if len(docs) != 1 {
+		t.Fatalf("docs %+v", docs)
+	}
+	if docs[0].Metadata["tenant"] != "a" {
+		t.Fatalf("metadata %+v", docs[0].Metadata)
+	}
+	if docs[0].Metadata["source"] != "note.txt" {
+		t.Fatalf("metadata %+v", docs[0].Metadata)
+	}
+}
