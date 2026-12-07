@@ -37,6 +37,10 @@ Optional heavy integrations and database drivers live in independent sub-modules
 
 `team.AgentTool` delegates to isolated child threads; `team.Transfer` plus `team.Router` implements same-thread handoffs with deterministic history rewriting. Durable helpers cover sequential, parallel, loop, supervisor and plan/execute patterns, while `team.Task[T]` adds typed outputs and guardrail retries. See [Multi-agent teams and typed tasks](docs/team.md).
 
+## Unified scoped memory
+
+`memory.Unified` stores facts, preferences, episodes and procedures in hierarchical `kv` scopes. Recall sees only the selected scope and its ancestors, combines semantic rank with recency, importance and use count, and can run durable maintenance that deduplicates entries, marks conflicts and distills reusable procedures for a host-controlled skill catalog. `memory.Tools` exposes the tools to agents; `memory.Inject` or `memory.InjectTransform` adds relevant memories to model context. Legacy per-kind memory tools remain available as `memory.AccessTools`.
+
 ## `durable` and `flow`: custom workflows
 
 Use `durable.Run` with `durable.Step`, `durable.Await`, `durable.Effect` and `durable.Go` for deterministic replayed Go workflows. Use `flow` when a serializable declarative state machine is a better fit.

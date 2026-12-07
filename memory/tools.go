@@ -49,7 +49,7 @@ func (a Access) deletable(kind string) bool {
 	return kind != KindOrg && (a.Visible == nil || a.Visible(kind))
 }
 
-// ToolsConfig configures Tools.
+// ToolsConfig configures AccessTools.
 type ToolsConfig struct {
 	Store Store
 	// Kinds are memory_write's kind values (the first is the default);
@@ -62,10 +62,10 @@ type ToolsConfig struct {
 	Access      func(ctx context.Context, c tool.Call) Access
 }
 
-// Tools returns memory_write, memory_search and memory_delete over one
+// AccessTools returns memory_write, memory_search and memory_delete over one
 // store, governed per call by cfg.Access: the engine and deep agents
 // share them.
-func Tools(cfg ToolsConfig) []tool.Tool {
+func AccessTools(cfg ToolsConfig) []tool.Tool {
 	if cfg.WriteEffect == "" {
 		cfg.WriteEffect = tool.EffectExternalWrite
 	}

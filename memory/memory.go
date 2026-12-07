@@ -1,8 +1,7 @@
-// Package memory provides durable long-term memory for agents: short
-// notes that survive across tasks and sessions. Project memory lives in
-// the runtime store; user memory lives in a per-user JSON file. Search
-// is keyword scoring today; Retriever is the seam for future vector
-// retrieval.
+// Package memory provides durable long-term memory for agents. Unified
+// stores scoped fact/preference/episode/procedure items in kv (Unified);
+// the legacy project/user/org note stores and AccessTools remain for
+// existing deep and engine integrations.
 package memory
 
 import (

@@ -103,7 +103,7 @@ func (m *longTerm) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 }
 
 func (m *longTerm) Tools() []tool.Tool {
-	return memory.Tools(memory.ToolsConfig{Store: m.cfg.Store, Kinds: []string{MemoryAgent, MemoryUser},
+	return memory.AccessTools(memory.ToolsConfig{Store: m.cfg.Store, Kinds: []string{MemoryAgent, MemoryUser},
 		Help: "kind=agent (default): for every user of this agent; kind=user: about the current user.", Access: m.access})
 }
 
