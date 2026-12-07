@@ -23,6 +23,18 @@ func (l staticLoader) Load(context.Context, xrag.Source) iter.Seq2[xrag.Document
 	}
 }
 
+type dropTransformer struct{}
+
+func (dropTransformer) Transform(_ context.Context, docs iter.Seq2[xrag.Document, error]) iter.Seq2[xrag.Document, error] {
+	return func(yield func(xrag.Document, error) bool) {
+		for _, err := range docs {
+			if err != nil && !yield(xrag.Document{}, err) {
+				return
+			}
+		}
+	}
+}
+
 type testEmbedder struct{ calls int }
 
 func (e *testEmbedder) Dim() int { return 2 }
@@ -87,6 +99,32 @@ func TestPipelinePrunesTrailingChunks(t *testing.T) {
 	}
 	for _, h := range hits {
 		if h.Document.ID == "p#2" {
+			t.Fatalf("stale hit %+v", hits)
+		}
+	}
+}
+
+func TestPipelinePrunesChunksWhenParentProducesNone(t *testing.T) {
+	ctx := context.Background()
+	ix := xrag.NewMemoryIndexer()
+	docs := []xrag.Document{{ID: "p#1", Content: "one", Metadata: map[string]any{xrag.MetaParentID: "p"}}}
+	pipe := xrag.Pipeline{Loader: staticLoader{docs: docs}, Embedder: new(testEmbedder), Indexer: ix, State: kv.NewMemory(nil), Namespace: []string{"rag", "empty"}}
+	_, err := durable.Run(ctx, log.NewMemory(), "index", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.Loader = staticLoader{docs: []xrag.Document{{ID: "p", Content: ""}}}
+	pipe.Transformers = []xrag.Transformer{dropTransformer{}}
+	_, err = durable.Run(ctx, log.NewMemory(), "index2", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := ix.Retrieve(ctx, xrag.Query{Vector: []float32{1, 0}, TopK: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hits {
+		if h.Document.ID == "p#1" {
 			t.Fatalf("stale hit %+v", hits)
 		}
 	}

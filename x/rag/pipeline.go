@@ -46,6 +46,16 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 		return PipelineStats{}, errors.New("rag: incomplete pipeline")
 	}
 	seq := p.Loader.Load(c, src)
+	loadedParents := map[string]bool{}
+	base := seq
+	seq = func(yield func(Document, error) bool) {
+		base(func(d Document, err error) bool {
+			if err == nil && d.ID != "" {
+				loadedParents[d.ID] = true
+			}
+			return yield(d, err)
+		})
+	}
 	for _, t := range p.Transformers {
 		if t != nil {
 			seq = t.Transform(c, seq)
@@ -77,6 +87,9 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 		if err := c.Err(); err != nil {
 			return stats, err
 		}
+	}
+	for id := range loadedParents {
+		parents[id] = true
 	}
 	if _, err := durable.Step(c, "prune-documents", func(ctx context.Context) (int, error) {
 		return p.prune(ctx, seen, parents)
