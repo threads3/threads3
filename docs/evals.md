@@ -26,7 +26,7 @@ Dataset lines contain `id`, `input`, optional `expected.text`, `expected.tools`,
 
 ## Capture and replay
 
-`threads3 evals capture [--entry ID] THREAD OUTPUT.jsonl` derives a candidate regression case from the active branch shown by the dev API: the latest user text becomes input, the following assistant text becomes the expected answer, and intervening tool uses become the expected trajectory. Review and edit the generated JSONL before committing it. The embedded dev UI tree view has a **加入数据集** button that downloads the same candidate JSONL for human review.
+`threads3 evals capture [--entry ID] THREAD OUTPUT.jsonl` derives a candidate regression case from the active branch shown by the dev API: the latest user text becomes input, the following assistant text becomes the expected answer, and intervening tool uses become the expected trajectory. Review and edit the generated JSONL before committing it; first-version capture is single-turn and does not encode earlier conversation context into the string input. The embedded dev UI tree view has a **加入数据集** button that downloads the same candidate JSONL for human review.
 
 `model.Record(model, dir)` starts a fresh local tape containing canonical threads3 requests and event streams plus credential-redacted provider HTTP attempts captured by `model.CaptureDo`. `model.Replay(dir)` replays the canonical responses offline, consuming entries in order and reporting a request diff on mismatch. Raw provider HTTP is audit evidence; portable replay uses the normalized threads3 stream so it works across providers.
 
