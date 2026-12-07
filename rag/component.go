@@ -204,6 +204,9 @@ func (r IndexRetriever) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit,
 		}
 		return out, nil
 	}
+	if err := r.Index.check(ctx); err != nil {
+		return nil, err
+	}
 	for offset := 0; len(out) < k; offset += 200 {
 		items, err := r.Index.Store.Search(ctx, kv.Query{Prefix: r.Index.ns(), Query: q.Text, Limit: 200, Offset: offset})
 		if err != nil {
@@ -232,8 +235,14 @@ var (
 )
 
 func metadataMatch(meta, filter map[string]any) bool {
-	for k, v := range filter {
-		if !reflect.DeepEqual(meta[k], v) {
+	for k, want := range filter {
+		got, ok := meta[k]
+		if !ok {
+			return false
+		}
+		graw, gerr := json.Marshal(got)
+		wraw, werr := json.Marshal(want)
+		if gerr != nil || werr != nil || !reflect.DeepEqual(graw, wraw) {
 			return false
 		}
 	}

@@ -28,7 +28,7 @@ stats, err := durable.Run(ctx, store, thread, func(c durable.Ctx) (rag.PipelineS
 })
 ```
 
-Loader and transformer iteration must be deterministic across replay. Index adapters must make upsert and delete idempotent.
+Loader and transformer iteration must be deterministic across replay. Index adapters must make upsert and delete idempotent. A pipeline namespace is single-writer: do not run concurrent indexing workflows into the same destination namespace.
 
 ## Existing rag migration
 
