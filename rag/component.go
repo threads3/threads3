@@ -58,10 +58,7 @@ func (ComponentLoader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag
 		if loadName == "" {
 			loadName = name
 		}
-		parseName := loadName
-		if strings.EqualFold(filepath.Ext(name), ".jsonl") && !strings.HasSuffix(strings.ToLower(parseName), ".jsonl") {
-			parseName = name
-		}
+		parseName := name
 		docs, err := ld(parseName, data)
 		if err != nil {
 			yield(xrag.Document{}, err)

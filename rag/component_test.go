@@ -156,3 +156,14 @@ func TestComponentLoaderUppercaseJSONL(t *testing.T) {
 		t.Fatalf("documents %d", n)
 	}
 }
+
+func TestComponentLoaderNameControlsJSONFormat(t *testing.T) {
+	src := xrag.Source{URI: "object.JSONL", Name: "item.json", Open: xrag.BytesSource("item.json", []byte("{\n  \"text\": \"pretty\"\n}\n")).Open}
+	docs, err := xrag.Seq(context.Background(), rag.ComponentLoader{}.Load(context.Background(), src))
+	if err != nil || len(docs) != 1 {
+		t.Fatalf("docs %+v err %v", docs, err)
+	}
+	if docs[0].ID != "object.JSONL" || docs[0].Metadata["source"] != "object.JSONL" {
+		t.Fatalf("doc %+v", docs[0])
+	}
+}
