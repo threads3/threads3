@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -116,6 +118,34 @@ func TestAppendCaseAfterMissingFinalNewline(t *testing.T) {
 	}
 	if len(ds.Cases) != 2 || ds.Cases[1].ID != "two" {
 		t.Fatalf("%+v", ds)
+	}
+}
+
+func TestAppendCaseConcurrent(t *testing.T) {
+	path := t.TempDir() + "/dataset.jsonl"
+	const n = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- AppendCase(path, Case{ID: fmt.Sprintf("case-%d", i), Input: "hi"})
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	ds, err := LoadDataset(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds.Cases) != n {
+		t.Fatalf("got %d cases, want %d", len(ds.Cases), n)
 	}
 }
 

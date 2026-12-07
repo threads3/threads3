@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 )
 
 // Dataset is a versionable set of evaluation cases.
@@ -139,6 +140,11 @@ func AppendCase(path string, c Case) error {
 	if err := c.Validate(); err != nil {
 		return err
 	}
+	unlock, err := lockDataset(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if existing, err := LoadDataset(path); err == nil {
 		for _, old := range existing.Cases {
 			if old.ID == c.ID {
@@ -162,6 +168,29 @@ func AppendCase(path string, c Case) error {
 		err = closeErr
 	}
 	return err
+}
+
+func lockDataset(path string) (func(), error) {
+	lockPath := path + ".lock"
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = f.Close()
+			return func() { _ = os.Remove(lockPath) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if st, statErr := os.Stat(lockPath); statErr == nil && time.Since(st.ModTime()) > time.Minute {
+			_ = os.Remove(lockPath)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("evals: dataset lock timeout")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func prepareDatasetAppend(f *os.File) error {
