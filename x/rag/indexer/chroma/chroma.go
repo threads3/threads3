@@ -158,6 +158,9 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 			}
 		}
 	}
+	if err := s.do(ctx, http.MethodPost, s.prefix()+"/"+url.PathEscape(id)+"/delete", map[string]any{"ids": ids}, nil); err != nil {
+		return err
+	}
 	return s.do(ctx, http.MethodPost, s.prefix()+"/"+url.PathEscape(id)+"/upsert", map[string]any{"ids": ids, "embeddings": vecs, "documents": texts, "metadatas": metas}, nil)
 }
 
