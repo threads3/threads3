@@ -39,7 +39,7 @@ func (l Loader) client() *http.Client {
 // Load implements xrag.Loader.
 func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Document, error] {
 	return func(yield func(xrag.Document, error) bool) {
-		owner, repo, path, err := parseURI(src.URI)
+		owner, repo, path, ref, err := parseURI(src.URI)
 		if err != nil {
 			yield(xrag.Document{}, err)
 			return
@@ -59,6 +59,9 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 				u += "/" + escapePath(p)
 			}
 			var raw json.RawMessage
+			if ref != "" {
+				u += "?ref=" + url.QueryEscape(ref)
+			}
 			if err := l.get(ctx, u, &raw); err != nil {
 				return err
 			}
@@ -76,7 +79,7 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 						}
 					} else if e.Type == "file" && count < max {
 						count++
-						if err := l.file(ctx, e.Path, src, yield); err != nil {
+						if err := l.file(ctx, e.Path, ref, src, yield); err != nil {
 							return err
 						}
 					}
@@ -84,7 +87,7 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 				return nil
 			}
 			count++
-			return l.file(ctx, path, src, yield)
+			return l.file(ctx, path, ref, src, yield)
 		}
 		if err := walk(path); err != nil {
 			yield(xrag.Document{}, err)
@@ -98,27 +101,31 @@ func escapePath(p string) string {
 	}
 	return strings.Join(parts, "/")
 }
-func parseURI(u string) (string, string, string, error) {
+func parseURI(u string) (string, string, string, string, error) {
 	u = strings.TrimPrefix(u, "github://")
 	u = strings.TrimPrefix(u, "https://github.com/")
 	parts := strings.Split(strings.Trim(u, "/"), "/")
 	if len(parts) < 2 {
-		return "", "", "", errors.New("github: URI must include owner/repo")
+		return "", "", "", "", errors.New("github: URI must include owner/repo")
 	}
 	owner, repo := parts[0], parts[1]
-	path := ""
+	path, ref := "", ""
 	if len(parts) > 2 {
 		if parts[2] == "blob" && len(parts) > 4 {
+			ref = parts[3]
 			path = strings.Join(parts[4:], "/")
 		} else {
 			path = strings.Join(parts[2:], "/")
 		}
 	}
-	return owner, repo, path, nil
+	return owner, repo, path, ref, nil
 }
-func (l Loader) file(ctx context.Context, path string, src xrag.Source, yield func(xrag.Document, error) bool) error {
-	owner, repo, _, _ := parseURI(src.URI)
+func (l Loader) file(ctx context.Context, path, ref string, src xrag.Source, yield func(xrag.Document, error) bool) error {
+	owner, repo, _, _, _ := parseURI(src.URI)
 	u := l.api() + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + "/contents/" + escapePath(path)
+	if ref != "" {
+		u += "?ref=" + url.QueryEscape(ref)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return err

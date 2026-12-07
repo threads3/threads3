@@ -48,6 +48,12 @@ func (t SemanticTransformer) Transform(ctx context.Context, docs iter.Seq2[Docum
 				}
 				continue
 			}
+			if len(vecs) != len(parts) {
+				if !yield(Document{}, errorString("rag: semantic embedder returned wrong vector count")) {
+					return
+				}
+				continue
+			}
 			threshold := t.Threshold
 			if threshold == 0 {
 				threshold = 0.55

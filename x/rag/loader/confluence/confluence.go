@@ -53,7 +53,7 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 	}
 }
 
-var tags = regexp.MustCompile(`<script[\s\S]*?</script>|<style[\s\S]*?</style>|<[^>]+>`)
+var tags = regexp.MustCompile(`(?i)<script[\s\S]*?</script>|<style[\s\S]*?</style>|<[^>]+>`)
 
 func stripHTML(s string) string {
 	return strings.Join(strings.Fields(html.UnescapeString(tags.ReplaceAllString(s, " "))), " ")

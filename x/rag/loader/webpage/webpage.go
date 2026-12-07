@@ -66,7 +66,7 @@ func Extract(input string) (string, string, error) {
 	walk = func(n *html.Node, drop bool) {
 		if n.Type == html.ElementNode {
 			switch strings.ToLower(n.Data) {
-			case "script", "style", "noscript", "svg", "nav", "footer", "aside":
+			case "head", "script", "style", "noscript", "svg", "nav", "footer", "aside":
 				drop = true
 			case "title":
 				if title == "" {
