@@ -148,31 +148,24 @@ func runAudit(ctx context.Context, args []string, stdout io.Writer) error {
 			if err != nil {
 				return err
 			}
-			lineage, err := auditLineage(ctx, store, fs.Arg(0))
-			if err != nil {
-				return err
-			}
 			for _, e := range entries {
 				if !log.AuditCheckpoint.Is(e) {
 					continue
 				}
-				verified := false
-				var verifyErr error
-				for _, thread := range lineage {
-					if err := log.VerifyCheckpoint(pub, e, entries, thread); err == nil {
-						verified = true
-						break
-					} else {
-						verifyErr = err
-					}
+				data, err := log.AuditCheckpoint.Decode(e)
+				if err != nil {
+					return err
 				}
-				if !verified {
-					return verifyErr
+				if data.Thread != fs.Arg(0) {
+					continue
+				}
+				if err := log.VerifyCheckpoint(pub, e, entries, fs.Arg(0)); err != nil {
+					return err
 				}
 				checkpoints++
 			}
 			if checkpoints == 0 {
-				return errors.New("no audit checkpoints found")
+				return errors.New("no audit checkpoints found for thread")
 			}
 		}
 		fmt.Fprintf(stdout, "audit chain ok: %d entries", len(entries))
@@ -237,24 +230,6 @@ func runAudit(ctx context.Context, args []string, stdout io.Writer) error {
 	default:
 		return fmt.Errorf("unknown audit command %q", cmd)
 	}
-}
-
-func auditLineage(ctx context.Context, store log.Store, thread string) ([]string, error) {
-	var out []string
-	seen := map[string]bool{}
-	for thread != "" {
-		if seen[thread] {
-			return nil, fmt.Errorf("audit thread lineage cycle at %q", thread)
-		}
-		seen[thread] = true
-		out = append(out, thread)
-		info, err := store.Stat(ctx, thread)
-		if err != nil {
-			return nil, err
-		}
-		thread = info.Header.Parent
-	}
-	return out, nil
 }
 
 func writePrivateFile(path string, data []byte) error {

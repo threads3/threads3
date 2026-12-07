@@ -87,6 +87,14 @@ func TestAuditCommands(t *testing.T) {
 	}
 	_ = fork.Close()
 	_ = src.Close()
+	_, errb, code = runCLI("audit", "verify", "--store", dir, "--pubkey", base64.StdEncoding.EncodeToString(pub), "audit-fork")
+	if code == 0 || !strings.Contains(errb, "no audit checkpoints") {
+		t.Fatalf("inherited-only fork verify code=%d err=%q", code, errb)
+	}
+	_, errb, code = runCLI("audit", "checkpoint", "--store", dir, "--key", key, "--key-id", "test", "audit-fork")
+	if code != 0 {
+		t.Fatalf("fork checkpoint code=%d err=%q", code, errb)
+	}
 	out, errb, code = runCLI("audit", "verify", "--store", dir, "--pubkey", base64.StdEncoding.EncodeToString(pub), "audit-fork")
 	if code != 0 || !strings.Contains(out, "1 checkpoints verified") {
 		t.Fatalf("fork verify code=%d out=%q err=%q", code, out, errb)
