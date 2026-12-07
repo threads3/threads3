@@ -1150,6 +1150,9 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		if err != nil {
 			return durable.System(err)
 		}
+		if err := resolveCtx.Err(); err != nil {
+			return durable.System(err)
+		}
 		input = substituted
 		secrets = append(append([]vault.Reference(nil), baseSecrets...), refs...)
 		return nil
