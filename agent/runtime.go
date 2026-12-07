@@ -631,6 +631,29 @@ type modelSettings struct {
 	Options         map[string]json.RawMessage `json:"options,omitempty"`
 }
 
+// InitialEntries returns the system and model entries this agent writes at
+// the start of a new thread. Control-plane routers use them when a durable
+// handoff switches an existing thread to another agent.
+func (a *Agent) InitialEntries() ([]log.Entry, error) {
+	var entries []log.Entry
+	if sys, err := a.initialSystemEntry(); err != nil {
+		return nil, err
+	} else if sys.Type != "" {
+		entries = append(entries, sys)
+	}
+	info := a.cfg.Model.Info()
+	modelID := info.Provider + ":" + info.Model
+	if modelID == ":" {
+		modelID = "unknown"
+	}
+	settings, _ := json.Marshal(modelSettings{MaxOutputTokens: a.cfg.MaxOutputTokens, Temperature: a.cfg.Temperature, TopP: a.cfg.TopP, Stop: a.cfg.Stop, Thinking: a.cfg.Thinking, Options: a.cfg.Options})
+	me, err := log.Model.New(log.ModelChange{Model: modelID, Settings: settings})
+	if err != nil {
+		return nil, err
+	}
+	return append(entries, me), nil
+}
+
 func (a *Agent) initialSystemEntry() (log.Entry, error) {
 	patch := log.SystemPatch{Reset: true}
 	if a.cfg.SystemPrompt != "" {

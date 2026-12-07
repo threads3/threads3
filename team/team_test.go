@@ -82,7 +82,8 @@ func TestTransferRouterSwitchesTargetAndRewritesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	targetModel := fake.New(fake.Config{Steps: []fake.Step{textStep("target answer")}})
-	target, err := agent.New(agent.Config{Model: targetModel, Store: store})
+	targetTool := tool.Func(tool.Spec{Name: "target_only", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil })
+	target, err := agent.New(agent.Config{Model: targetModel, Store: store, Tools: []tool.Tool{targetTool}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +111,9 @@ func TestTransferRouterSwitchesTargetAndRewritesHistory(t *testing.T) {
 	}
 	if len(targetModel.Requests()) != 1 {
 		t.Fatalf("target requests %d", len(targetModel.Requests()))
+	}
+	if len(targetModel.Requests()[0].Tools) != 1 || targetModel.Requests()[0].Tools[0].Name != "target_only" {
+		t.Fatalf("target tools %+v", targetModel.Requests()[0].Tools)
 	}
 	for _, m := range targetModel.Requests()[0].Messages {
 		for _, b := range m.Content {

@@ -214,6 +214,30 @@ func (r *Router) Invoke(ctx context.Context, thread string, in agent.Input) (*ag
 	if err != nil {
 		return nil, err
 	}
+	if target != r.initial {
+		entries, err := r.agents[r.initial].Entries(ctx, thread)
+		if err != nil {
+			return nil, err
+		}
+		latestHandoff := -1
+		systemAfter := false
+		for i, e := range entries {
+			if handoffEntry.Is(e) {
+				latestHandoff = i
+				systemAfter = false
+			}
+			if latestHandoff >= 0 && i > latestHandoff && log.System.Is(e) {
+				systemAfter = true
+			}
+		}
+		if latestHandoff >= 0 && !systemAfter {
+			initialEntries, err := r.agents[target].InitialEntries()
+			if err != nil {
+				return nil, err
+			}
+			in.Entries = append(append([]log.Entry(nil), initialEntries...), in.Entries...)
+		}
+	}
 	return r.agents[target].Invoke(ctx, thread, in)
 }
 
