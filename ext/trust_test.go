@@ -56,3 +56,37 @@ func TestCheckCapabilitiesFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTrustedComposeUsesOverrideSignatureAndRejectsUnsignedDisable(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	use := "test/trust-compose"
+	ext.Define(use, func(ext.Config) (ext.Extension, error) {
+		return ext.Func("inner-compose", func(*ext.Registry) error { return nil }), nil
+	})
+	base, err := ext.SignRow(ext.Row{ID: "row", Use: use, Config: ext.Config{"mode": "base"}}, priv, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	override, err := ext.SignRow(ext.Row{ID: "row", Use: use, Config: ext.Config{"mode": "override"}}, priv, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ext.Compose(ext.Layer{Extensions: []ext.Row{base}}, ext.Layer{Extensions: []ext.Row{override}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.VerifyRows(rows, map[string]ed25519.PublicKey{"test": pub}); err != nil {
+		t.Fatal(err)
+	}
+	off := false
+	rows, err = ext.Compose(ext.Layer{Extensions: []ext.Row{base}}, ext.Layer{Extensions: []ext.Row{{ID: "row", Enabled: &off}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.VerifyRows(rows, map[string]ed25519.PublicKey{"test": pub}); err == nil {
+		t.Fatal("unsigned disable override accepted")
+	}
+}

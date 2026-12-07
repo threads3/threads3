@@ -144,6 +144,12 @@ func Compose(layers ...Layer) ([]Row, error) {
 			if r.Config != nil {
 				rows[i].Config = r.Config
 			}
+			if r.Capabilities != nil {
+				rows[i].Capabilities = slices.Clone(r.Capabilities)
+			}
+			if r.KeyID != "" || r.Signature != "" {
+				rows[i].RowTrust = r.RowTrust
+			}
 		}
 	}
 	return rows, nil
