@@ -176,8 +176,45 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 	return nil
 }
 
-// Retrieve implements rag.Retriever. Filter is applied client-side after an
-// over-fetch because arbitrary user metadata keys are schema-dependent.
+func whereGraphQL(filter map[string]any) (string, error) {
+	if len(filter) == 0 {
+		return "", nil
+	}
+	parts := make([]string, 0, len(filter))
+	for k, v := range filter {
+		path, _ := json.Marshal([]string{propName(k)})
+		var value string
+		switch x := v.(type) {
+		case string:
+			raw, _ := json.Marshal(x)
+			value = "valueText:" + string(raw)
+		case bool:
+			if x {
+				value = "valueBoolean:true"
+			} else {
+				value = "valueBoolean:false"
+			}
+		case int:
+			value = fmt.Sprintf("valueNumber:%d", x)
+		case int64:
+			value = fmt.Sprintf("valueNumber:%d", x)
+		case float64:
+			value = fmt.Sprintf("valueNumber:%g", x)
+		case float32:
+			value = fmt.Sprintf("valueNumber:%g", x)
+		default:
+			return "", fmt.Errorf("weaviate: unsupported filter value for %q", k)
+		}
+		parts = append(parts, "{path:"+string(path)+",operator:Equal,"+value+"}")
+	}
+	if len(parts) == 1 {
+		return ",where:" + parts[0], nil
+	}
+	return ",where:{operator:And,operands:[" + strings.Join(parts, ",") + "]}", nil
+}
+
+// Retrieve implements rag.Retriever. Primitive metadata equality filters are pushed
+// into GraphQL where clauses.
 func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) {
 	if q.Text != "" || q.Hybrid {
 		return nil, errors.New("weaviate: text and hybrid queries are not supported")
@@ -189,12 +226,12 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 	if k <= 0 {
 		k = 10
 	}
-	fetch := k
-	if len(q.Filter) > 0 && fetch < 100 {
-		fetch = 100
+	where, err := whereGraphQL(q.Filter)
+	if err != nil {
+		return nil, err
 	}
 	vec, _ := json.Marshal(q.Vector)
-	query := fmt.Sprintf(`{Get{%s(nearVector:{vector:%s},limit:%d){document_json _additional{distance id}}}}`, s.class(), string(vec), fetch)
+	query := fmt.Sprintf(`{Get{%s(nearVector:{vector:%s},limit:%d%s){document_json _additional{distance id}}}}`, s.class(), string(vec), k, where)
 	body := map[string]any{"query": query}
 	var out struct {
 		Data map[string]map[string][]struct {
@@ -218,30 +255,12 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 		if err := json.Unmarshal([]byte(row.JSON), &d); err != nil {
 			return nil, err
 		}
-		if !matchFilter(d.Metadata, q.Filter) {
-			continue
-		}
 		hits = append(hits, xrag.Hit{Document: d, Score: 1 - row.Additional.Distance})
 		if len(hits) == k {
 			break
 		}
 	}
 	return hits, nil
-}
-
-func matchFilter(meta, filter map[string]any) bool {
-	for k, v := range filter {
-		a, ok := meta[k]
-		if !ok {
-			return false
-		}
-		aj, _ := json.Marshal(a)
-		vj, _ := json.Marshal(v)
-		if !bytes.Equal(aj, vj) {
-			return false
-		}
-	}
-	return true
 }
 
 var _ xrag.Indexer = (*Store)(nil)
