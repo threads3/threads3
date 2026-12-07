@@ -1,0 +1,61 @@
+const MetaParentID
+field Document.Blocks []schema.Block
+field Document.Content string
+field Document.ID string
+field Document.Metadata map[string]any
+field Hit.Document Document
+field Hit.Score float64
+field Pipeline.Embedder Embedder
+field Pipeline.Indexer Indexer
+field Pipeline.Loader Loader
+field Pipeline.Namespace []string
+field Pipeline.State kv.Store
+field Pipeline.Transformers []Transformer
+field PipelineStats.Documents int
+field PipelineStats.Indexed int
+field PipelineStats.Skipped int
+field Query.Filter map[string]any
+field Query.Hybrid bool
+field Query.Text string
+field Query.TopK int
+field Query.Vector []float32
+field Source.Metadata map[string]any
+field Source.Name string
+field Source.Open func(context.Context) (io.ReadCloser, error)
+field Source.URI string
+field ToolConfig.Description string
+field ToolConfig.Hybrid bool
+field ToolConfig.K int
+field ToolConfig.Name string
+func BytesSource(string, []byte) Source
+func FileSource(string) Source
+func FormatHits([]Hit) string
+func NewMemoryIndexer() *MemoryIndexer
+func SearchTool(Retriever, ToolConfig) tool.Tool
+func Seq(context.Context, iter.Seq2[Document, error]) ([]Document, error)
+method (*MemoryIndexer) Delete(context.Context, []string) error
+method (*MemoryIndexer) Retrieve(context.Context, Query) ([]Hit, error)
+method (*MemoryIndexer) Upsert(context.Context, []Document, [][]float32) error
+method (Pipeline) Run(durable.Ctx, Source) (PipelineStats, error)
+method Embedder.Dim() int
+method Embedder.Embed(context.Context, []string) ([][]float32, error)
+method Indexer.Delete(context.Context, []string) error
+method Indexer.Upsert(context.Context, []Document, [][]float32) error
+method Loader.Load(context.Context, Source) iter.Seq2[Document, error]
+method Reranker.Rerank(context.Context, string, []Hit) ([]Hit, error)
+method Retriever.Retrieve(context.Context, Query) ([]Hit, error)
+method Transformer.Transform(context.Context, iter.Seq2[Document, error]) iter.Seq2[Document, error]
+type Document struct
+type Embedder interface
+type Hit struct
+type Indexer interface
+type Loader interface
+type MemoryIndexer struct
+type Pipeline struct
+type PipelineStats struct
+type Query struct
+type Reranker interface
+type Retriever interface
+type Source struct
+type ToolConfig struct
+type Transformer interface

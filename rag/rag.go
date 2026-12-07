@@ -119,7 +119,7 @@ func LoadJSON(path string, data []byte) ([]Document, error) {
 		if err := json.Unmarshal(trimmed, &items); err != nil {
 			return nil, fmt.Errorf("rag: %s: %w", path, err)
 		}
-	case strings.HasSuffix(path, ".jsonl"):
+	case strings.HasSuffix(strings.ToLower(path), ".jsonl"):
 		for _, line := range bytes.Split(trimmed, []byte("\n")) {
 			if line = bytes.TrimSpace(line); len(line) > 0 {
 				items = append(items, json.RawMessage(line))

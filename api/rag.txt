@@ -23,6 +23,9 @@ field Hit.Score float64
 field Index.Namespace []string
 field Index.Splitter Splitter
 field Index.Store kv.Store
+field IndexRetriever.Hybrid bool
+field IndexRetriever.Index *Index
+field SplitTransformer.Splitter Splitter
 field Splitter.Overlap int
 field Splitter.Size int
 field ToolConfig.Description string
@@ -37,6 +40,7 @@ func BM25Term(float64, float64, float64, float64) float64
 func ChunkParagraphs(string, int, int) []string
 func ExtractDOCX([]byte) (string, error)
 func FormatHits([]Hit) string
+func FromComponent(xrag.Document) Document
 func HitAt(int, int) bool
 func IsCJK(rune) bool
 func LoadCSV(string, []byte) ([]Document, error)
@@ -51,6 +55,7 @@ func RRF(int) float64
 func ReciprocalRank(int) float64
 func RewritePrompt([]Turn, string, bool) string
 func SearchTool(*Index, ToolConfig) tool.Tool
+func ToComponent(Document) xrag.Document
 func Tokenize(string) []string
 func WeightedFusion(float64, float64, float64, float64) float64
 method (*HTTPReranker) Rerank(context.Context, string, []string) ([]float64, error)
@@ -58,15 +63,21 @@ method (*Index) Add(context.Context, ...Document) (int, error)
 method (*Index) Delete(context.Context, string) error
 method (*Index) Search(context.Context, string, int, map[string]any) ([]Hit, error)
 method (*Index) SearchHybrid(context.Context, string, int, map[string]any) ([]Hit, error)
+method (ComponentLoader) Load(context.Context, xrag.Source) iter.Seq2[xrag.Document, error]
+method (IndexRetriever) Retrieve(context.Context, xrag.Query) ([]xrag.Hit, error)
+method (SplitTransformer) Transform(context.Context, iter.Seq2[xrag.Document, error]) iter.Seq2[xrag.Document, error]
 method (Splitter) Split(string) []string
 method Reranker.Rerank(context.Context, string, []string) ([]float64, error)
 type Chunk struct
+type ComponentLoader struct
 type Document struct
 type HTTPReranker struct
 type Hit struct
 type Index struct
+type IndexRetriever struct
 type Loader func(string, []byte) ([]Document, error)
 type Reranker interface
+type SplitTransformer struct
 type Splitter struct
 type ToolConfig struct
 type Turn struct

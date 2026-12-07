@@ -34,7 +34,7 @@ jobs:
       - name: test framework and sub-modules
         run: |
           go test -count=1 ./...
-          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk; do
+          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus; do
             (cd "$m" && go vet ./... && go test -count=1 ./...) || exit 1
           done
       - name: release notes

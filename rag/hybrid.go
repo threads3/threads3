@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/threads3/threads3/kv"
 )
@@ -20,21 +21,23 @@ func (ix *Index) SearchHybrid(ctx context.Context, query string, k int, filter m
 		k = 5
 	}
 	// 1. Semantic / store-native ranked hits.
+	storeFilter, metaFilter := splitMetadataFilter(filter)
 	semK := max(k*4, 20)
-	semHits, err := ix.Search(ctx, query, semK, filter)
+	semHits, err := ix.Search(ctx, query, semK, storeFilter)
 	if err != nil {
 		return nil, err
 	}
 
 	// 2. Gather corpus chunks matching filter for BM25 ranking.
 	qTerms := Tokenize(query)
+	semHits = filterHitMetadata(semHits, metaFilter)
 	if len(qTerms) == 0 {
 		if len(semHits) > k {
 			semHits = semHits[:k]
 		}
 		return semHits, nil
 	}
-	allItems, err := ix.Store.Search(ctx, kv.Query{Prefix: ix.ns(), Filter: filter, Limit: 2000})
+	allItems, err := ix.Store.Search(ctx, kv.Query{Prefix: ix.ns(), Filter: storeFilter, Limit: 2000})
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +53,9 @@ func (ix *Index) SearchHybrid(ctx context.Context, query string, k int, filter m
 	for _, it := range allItems {
 		var c Chunk
 		if err := json.Unmarshal(it.Value, &c); err != nil {
+			continue
+		}
+		if !metadataMatch(chunkMetadata(c), metaFilter) {
 			continue
 		}
 		toks := Tokenize(c.Title + " " + c.Text)
@@ -130,4 +136,48 @@ func (ix *Index) SearchHybrid(ctx context.Context, query string, k int, filter m
 
 func chunkKey(c Chunk) string {
 	return fmt.Sprintf("%s#%d", c.DocID, c.N)
+}
+
+func chunkMetadata(c Chunk) map[string]any {
+	meta := map[string]any{}
+	for k, v := range c.Metadata {
+		meta[k] = v
+	}
+	if c.Source != "" {
+		meta["source"] = c.Source
+	}
+	if c.Title != "" {
+		meta["title"] = c.Title
+	}
+	return meta
+}
+
+func splitMetadataFilter(filter map[string]any) (storeFilter, metaFilter map[string]any) {
+	for k, v := range filter {
+		if rest, ok := strings.CutPrefix(k, "metadata."); ok {
+			if metaFilter == nil {
+				metaFilter = map[string]any{}
+			}
+			metaFilter[rest] = v
+		} else {
+			if storeFilter == nil {
+				storeFilter = map[string]any{}
+			}
+			storeFilter[k] = v
+		}
+	}
+	return storeFilter, metaFilter
+}
+
+func filterHitMetadata(hits []Hit, filter map[string]any) []Hit {
+	if len(filter) == 0 {
+		return hits
+	}
+	out := hits[:0]
+	for _, h := range hits {
+		if metadataMatch(chunkMetadata(h.Chunk), filter) {
+			out = append(out, h)
+		}
+	}
+	return out
 }

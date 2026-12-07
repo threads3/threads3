@@ -39,6 +39,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `store/` — backend-agnostic persistence contract used by the SQL store integrations (`Store`, `Tx`, KV/lease surface `KVStore`/`KVTx`), shared SQL implementation pieces (`store/sqlstore`, internal `internal/sqlkv`), and `store/storetest` contract suite. Runtime domain tables remain here until the runtime repository split.
 - `x/code/` — terminal coding-agent foundation (workspace tools/context/sessions/approval modes) on `deep`; `x/code/tui` is the Bubble Tea interactive shell.
 - `x/tracing/` — unified execution callbacks plus stdlib-only tracing exporters (`otel`, `langfuse`, `langsmith`, `openinference`, `cozeloop`): see `x/tracing/AGENTS.md`.
+- `x/rag/` — portable retrieval component contracts and durable indexing pipeline (`x/rag/AGENTS.md`); vector database adapters are separate modules under `x/rag/indexer`.
 - `x/serve/` — prototype service kernel and REST/SSE adapter (agent registry/catalog, bounded in-memory run queue, thread/run endpoints, approvals, reconcile, steering, forks, entries): see `x/serve/AGENTS.md`.
 - `cmd/threads3/` — loopback local debugging CLI prototype (`dev`, `logs`, `tree`, `fork`) over the opt-in `/v1/dev` API.
 - `integrations/` — model adapters, cloudauth, embeddings, browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes, stores (**separate sub-modules** `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`): see `integrations/AGENTS.md`.
@@ -51,7 +52,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 ```sh
 gofmt -l . && go vet ./... && go test -race -count=1 ./...
 for os in linux darwin windows; do GOOS=$os GOARCH=amd64 go vet ./...; done
-for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk integrations/sandbox/modal; do
+for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/otel/otelsdk integrations/sandbox/modal x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus; do
   (cd "$m" && go vet ./... && go test -race -count=1 ./...)
 done
 ./scripts/release-check.sh

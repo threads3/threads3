@@ -33,6 +33,7 @@ var public = []string{
 	"log", "log/logtest", "durable", "durable/durabletest", "flow", "session", "session/sessiontest",
 	"integrations/model/provider", "integrations/model/fake", "integrations/otel",
 	"x/serve",
+	"x/rag", "x/rag/loadertest", "x/rag/embeddertest", "x/rag/retrievertest",
 	"x/tracing", "x/tracing/otel", "x/tracing/langfuse", "x/tracing/langsmith", "x/tracing/openinference", "x/tracing/cozeloop",
 	"x/code", "x/code/tui",
 }

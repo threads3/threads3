@@ -1,0 +1,2 @@
+func Run(*testing.T, Factory)
+type Factory func(int) (xrag.Indexer, xrag.Retriever, error)

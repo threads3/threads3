@@ -25,6 +25,9 @@ submods=(
 	rag/pdf
 	integrations/otel/otelsdk
 	integrations/sandbox/modal
+	x/rag/indexer/pgvector
+	x/rag/indexer/qdrant
+	x/rag/indexer/milvus
 )
 for m in "${submods[@]}"; do
 	if [[ ! -f "$m/go.mod" ]]; then

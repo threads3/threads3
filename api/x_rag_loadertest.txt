@@ -1,0 +1,2 @@
+func Run(*testing.T, xrag.Loader, xrag.Source, string)
+func RunError(*testing.T, xrag.Loader, xrag.Source, error)

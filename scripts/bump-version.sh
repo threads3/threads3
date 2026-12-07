@@ -26,6 +26,9 @@ submods=(
 	rag/pdf
 	integrations/otel/otelsdk
 	integrations/sandbox/modal
+	x/rag/indexer/pgvector
+	x/rag/indexer/qdrant
+	x/rag/indexer/milvus
 )
 
 perl -pi -e "s/^const Version = \".*\"\$/const Version = \"$ver\"/" version/version.go
