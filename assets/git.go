@@ -99,6 +99,12 @@ func validGitVersion(version string) bool {
 	return true
 }
 
+func (g *GitStore) hasHEAD(ctx context.Context) bool {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD")
+	cmd.Dir = g.root
+	return cmd.Run() == nil
+}
+
 func assetPath(kind, name string) string {
 	return path.Join("assets", kind, name, "content")
 }
@@ -349,6 +355,9 @@ func (g *GitStore) Get(ctx context.Context, ref Ref) (Asset, error) {
 	rel := assetPath(ref.Kind, ref.Name)
 	version := ref.Version
 	if !exactVersion(ref) {
+		if !g.hasHEAD(ctx) {
+			return Asset{}, fmt.Errorf("%w: %s/%s", ErrNotFound, ref.Kind, ref.Name)
+		}
 		var err error
 		version, err = g.git(ctx, "log", "-1", "--format=%H", "--", rel, metaPath(rel))
 		if err != nil {
@@ -404,6 +413,9 @@ func (g *GitStore) History(ctx context.Context, kind, name string) ([]Version, e
 	}
 	if err := ValidateName(name); err != nil {
 		return nil, err
+	}
+	if !g.hasHEAD(ctx) {
+		return nil, nil
 	}
 	rel := assetPath(kind, name)
 	out, err := g.git(ctx, "log", "--format=%H%x00%ct", "--", rel, metaPath(rel))

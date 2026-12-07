@@ -171,6 +171,25 @@ func initGitRepo(t *testing.T) string {
 	return dir
 }
 
+func TestGitStoreFreshRepositoryEmptyLookup(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	s, err := NewGitStore(initGitRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := s.History(ctx, "prompt", "missing")
+	if err != nil || len(h) != 0 {
+		t.Fatalf("fresh history = %#v, %v", h, err)
+	}
+	_, err = s.Get(ctx, Ref{Kind: "prompt", Name: "missing", Version: "latest"})
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fresh latest err = %v", err)
+	}
+}
+
 func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
