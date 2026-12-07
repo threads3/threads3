@@ -25,3 +25,16 @@ func TestLoadUnsignedEndpoint(t *testing.T) {
 		t.Fatalf("%+v", docs)
 	}
 }
+
+func TestHostStyleBucket(t *testing.T) {
+	for _, bucket := range []string{"bkt", "a-b"} {
+		if !hostStyleBucket(bucket) {
+			t.Fatal(bucket)
+		}
+	}
+	for _, bucket := range []string{"Legacy_Bkt", "legacy_bkt", "a.b"} {
+		if hostStyleBucket(bucket) {
+			t.Fatal(bucket)
+		}
+	}
+}

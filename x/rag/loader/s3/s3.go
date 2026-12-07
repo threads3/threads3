@@ -55,7 +55,11 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 			if region == "" {
 				region = "us-east-1"
 			}
-			endpoint = "https://" + bucket + ".s3." + region + ".amazonaws.com"
+			if hostStyleBucket(bucket) {
+				endpoint = "https://" + bucket + ".s3." + region + ".amazonaws.com"
+			} else {
+				endpoint = "https://s3." + region + ".amazonaws.com/" + bucket
+			}
 		} else {
 			endpoint = strings.TrimSuffix(endpoint, "/") + "/" + bucket
 		}
@@ -108,6 +112,15 @@ func validBucket(bucket string) bool {
 			return false
 		}
 		if (i == 0 || i == len(bucket)-1) && !alnum {
+			return false
+		}
+	}
+	return true
+}
+
+func hostStyleBucket(bucket string) bool {
+	for _, c := range []byte(bucket) {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
 			return false
 		}
 	}
