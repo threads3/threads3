@@ -221,7 +221,11 @@ func filterQuery(filter map[string]any) map[string]any {
 	}
 	clauses := make([]any, 0, len(filter))
 	for k, v := range filter {
-		clauses = append(clauses, map[string]any{"term": map[string]any{"metadata." + k + ".keyword": v}})
+		field := "metadata." + k
+		if _, ok := v.(string); ok {
+			field += ".keyword"
+		}
+		clauses = append(clauses, map[string]any{"term": map[string]any{field: v}})
 	}
 	if len(clauses) == 1 {
 		return clauses[0].(map[string]any)
