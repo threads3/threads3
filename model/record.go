@@ -2,8 +2,6 @@ package model
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,17 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/threads3/threads3/schema"
 )
 
 const replayTapeDir = ".threads3-model-tapes"
-const replayTapePrefix = "tape-"
-const replayTapeSuffix = ".jsonl"
+const replayGenerationPrefix = "gen-"
+const replayTapeFile = "tape.jsonl"
 
 type tapeHeader struct {
 	Type         string       `json:"type"`
@@ -30,8 +28,6 @@ type tapeHeader struct {
 }
 
 const replayTapeHeaderType = "threads3-model-tape"
-
-var tapeSequence atomic.Uint64
 
 type tapeEvent struct {
 	Type       string          `json:"type"`
@@ -57,7 +53,8 @@ type tapeEntry struct {
 // tape contains the canonical threads3 model request and event stream for
 // portable replay, plus raw provider HTTP attempts captured through
 // CaptureDo with credentials stripped. A torn or failed stream is recorded
-// with its error. Record starts a fresh tape when dir already exists.
+// with its error. Record starts a fresh generation when dir already exists;
+// older generations are retained so an interrupted reset cannot destroy them.
 func Record(m Model, dir string) (Model, error) {
 	if m == nil {
 		return nil, errors.New("model: Record nil model")
@@ -65,38 +62,38 @@ func Record(m Model, dir string) (Model, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	tapeID, err := newTapeID()
-	if err != nil {
-		return nil, err
-	}
 	tapeDir := filepath.Join(dir, replayTapeDir)
 	if err := os.MkdirAll(tapeDir, 0o700); err != nil {
 		return nil, err
 	}
-	name := fmt.Sprintf("%s%020d-%012d-%s%s", replayTapePrefix, time.Now().UnixNano(), tapeSequence.Add(1), tapeID, replayTapeSuffix)
-	tapePath := filepath.Join(tapeDir, name)
-	tmpPath := tapePath + ".tmp"
 	header, err := json.Marshal(tapeHeader{Type: replayTapeHeaderType, Info: m.Info(), Capabilities: m.Capabilities()})
 	if err != nil {
 		return nil, err
 	}
-	if err := writeWholeFile(tmpPath, append(header, '\n')); err != nil {
+	generation, err := nextTapeGeneration(tapeDir)
+	if err != nil {
 		return nil, err
 	}
-	if err := os.Rename(tmpPath, tapePath); err != nil {
-		_ = os.Remove(tmpPath)
-		return nil, err
+	for {
+		generationDir := filepath.Join(tapeDir, fmt.Sprintf("%s%020d", replayGenerationPrefix, generation))
+		if err := os.Mkdir(generationDir, 0o700); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				generation++
+				continue
+			}
+			return nil, err
+		}
+		tapePath := filepath.Join(generationDir, replayTapeFile)
+		tmpPath := tapePath + ".tmp"
+		if err := writeWholeFile(tmpPath, append(header, '\n')); err != nil {
+			return nil, err
+		}
+		if err := os.Rename(tmpPath, tapePath); err != nil {
+			_ = os.Remove(tmpPath)
+			return nil, err
+		}
+		return &recordingModel{model: m, path: tapePath, tapeRoot: tapeDir}, nil
 	}
-	removeOlderTapes(tapeDir, name)
-	return &recordingModel{model: m, path: tapePath}, nil
-}
-
-func newTapeID() (string, error) {
-	var raw [16]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(raw[:]), nil
 }
 
 func writeWholeFile(path string, data []byte) error {
@@ -112,9 +109,10 @@ func writeWholeFile(path string, data []byte) error {
 }
 
 type recordingModel struct {
-	model Model
-	path  string
-	mu    sync.Mutex
+	model    Model
+	path     string
+	tapeRoot string
+	mu       sync.Mutex
 }
 
 func (m *recordingModel) Info() Info                 { return m.model.Info() }
@@ -253,7 +251,7 @@ func (m *recordingModel) append(entry tapeEntry) error {
 func (m *recordingModel) writeTapeLine(raw []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	latest, err := latestTapeFile(filepath.Dir(m.path))
+	latest, err := latestTapeFile(m.tapeRoot)
 	if err != nil {
 		return fmt.Errorf("model: find recording tape: %w", err)
 	}
@@ -316,61 +314,55 @@ func Replay(dir string) (Model, error) {
 	return &replayModel{meta: header, entries: entries}, nil
 }
 
-func generatedTapeName(name string) bool {
-	if !strings.HasPrefix(name, replayTapePrefix) || !strings.HasSuffix(name, replayTapeSuffix) {
-		return false
-	}
-	stem := strings.TrimSuffix(strings.TrimPrefix(name, replayTapePrefix), replayTapeSuffix)
-	parts := strings.Split(stem, "-")
-	if len(parts) != 3 || len(parts[0]) != 20 || len(parts[1]) != 12 || len(parts[2]) != 32 {
-		return false
-	}
-	for _, digits := range parts[:2] {
-		for _, r := range digits {
-			if r < '0' || r > '9' {
-				return false
-			}
-		}
-	}
-	_, err := hex.DecodeString(parts[2])
-	return err == nil
-}
-
 func latestTapeFile(dir string) (string, error) {
 	items, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
-	names := make([]string, 0)
+	generations := make([]string, 0)
 	for _, item := range items {
-		if item.IsDir() {
-			continue
-		}
-		if generatedTapeName(item.Name()) {
-			names = append(names, item.Name())
+		if item.IsDir() && tapeGenerationName(item.Name()) {
+			generations = append(generations, item.Name())
 		}
 	}
-	if len(names) == 0 {
-		return "", errors.New("model: replay tape not found")
+	slices.Sort(generations)
+	for i := len(generations) - 1; i >= 0; i-- {
+		path := filepath.Join(dir, generations[i], replayTapeFile)
+		if st, err := os.Stat(path); err == nil && !st.IsDir() {
+			return path, nil
+		}
 	}
-	slices.Sort(names)
-	return filepath.Join(dir, names[len(names)-1]), nil
+	return "", errors.New("model: replay tape not found")
 }
 
-func removeOlderTapes(dir, keep string) {
+func nextTapeGeneration(dir string) (int64, error) {
 	items, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return 0, err
 	}
+	var max int64
 	for _, item := range items {
-		if item.IsDir() {
+		if !item.IsDir() || !tapeGenerationName(item.Name()) {
 			continue
 		}
-		name := item.Name()
-		if name < keep && generatedTapeName(name) {
-			_ = os.Remove(filepath.Join(dir, name))
+		n, err := strconv.ParseInt(strings.TrimPrefix(item.Name(), replayGenerationPrefix), 10, 64)
+		if err == nil && n > max {
+			max = n
 		}
 	}
+	return max + 1, nil
+}
+
+func tapeGenerationName(name string) bool {
+	if !strings.HasPrefix(name, replayGenerationPrefix) || len(name) != len(replayGenerationPrefix)+20 {
+		return false
+	}
+	for _, r := range strings.TrimPrefix(name, replayGenerationPrefix) {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 type replayModel struct {

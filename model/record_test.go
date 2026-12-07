@@ -327,12 +327,13 @@ func TestSupersededRecorderDoesNotRecreateTape(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "superseded") {
 		t.Fatalf("expected superseded recording error: %v", err)
 	}
-	items, err := os.ReadDir(filepath.Join(dir, replayTapeDir))
-	if err != nil {
-		t.Fatal(err)
+	oldPath := oldRecorder.(*recordingModel).path
+	raw, readErr := os.ReadFile(oldPath)
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
-	if len(items) != 1 {
-		t.Fatalf("superseded tape was recreated; tape dir entries: %d", len(items))
+	if lines := strings.Count(strings.TrimSpace(string(raw)), "\n") + 1; lines != 1 {
+		t.Fatalf("superseded tape gained %d lines: %s", lines, raw)
 	}
 }
 
