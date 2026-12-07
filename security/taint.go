@@ -25,10 +25,12 @@ import (
 // TaintPrompt is the durable approval prompt written when untrusted context
 // asks for a high-risk tool.
 type TaintPrompt struct {
-	Tool   string          `json:"tool"`
-	CallID string          `json:"call_id"`
-	Input  json.RawMessage `json:"input"`
-	Reason string          `json:"reason"`
+	Tool        string          `json:"tool"`
+	CallID      string          `json:"call_id"`
+	Args        json.RawMessage `json:"args"`
+	Description string          `json:"description,omitempty"`
+	Allowed     []string        `json:"allowed"`
+	Reason      string          `json:"reason"`
 }
 
 // TaintOptions configures Taint.
@@ -71,19 +73,31 @@ func (m taintMiddleware) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 	return func(c durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
 		if taintedContext(c) && m.highRisk(call) {
 			if m.cfg.Decision == policy.DecisionDeny {
-				return taintRejected(call.Name), nil
+				return taintRejected(call.Name, ""), nil
 			}
 			sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%d", call.ID, call.Sequence)))
 			key := "agent/security-taint/" + hex.EncodeToString(sum[:16])
-			approved, err := durable.Await[bool](c, key, TaintPrompt{
-				Tool: call.Name, CallID: call.ID, Input: secretflow.RedactJSON(c, call.Input),
-				Reason: "untrusted context requests a high-risk tool",
+			answer, err := durable.Await[json.RawMessage](c, key, TaintPrompt{
+				Tool: call.Name, CallID: call.ID, Args: secretflow.RedactJSON(c, call.Input),
+				Description: "untrusted context requests a high-risk tool",
+				Allowed:     []string{"approve", "edit", "reject"},
+				Reason:      "untrusted context requests a high-risk tool",
 			})
 			if err != nil {
 				return agent.ToolOutcome{}, err
 			}
-			if !approved {
-				return taintRejected(call.Name), nil
+			decision, edited, err := parseTaintAnswer(answer)
+			if err != nil {
+				return agent.ToolOutcome{}, err
+			}
+			switch decision.Type {
+			case "approve":
+			case "edit":
+				cp := *call
+				cp.Input = append(json.RawMessage(nil), edited...)
+				call = &cp
+			default:
+				return taintRejected(call.Name, decision.Message), nil
 			}
 		}
 		out, err := next(c, call)
@@ -117,10 +131,45 @@ func (m taintMiddleware) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 	}
 }
 
-func taintRejected(name string) agent.ToolOutcome {
+type taintAnswer struct {
+	Type    string          `json:"type"`
+	Args    json.RawMessage `json:"args,omitempty"`
+	Message string          `json:"message,omitempty"`
+}
+
+func parseTaintAnswer(raw json.RawMessage) (taintAnswer, json.RawMessage, error) {
+	var approved bool
+	if json.Unmarshal(raw, &approved) == nil {
+		if approved {
+			return taintAnswer{Type: "approve"}, nil, nil
+		}
+		return taintAnswer{Type: "reject"}, nil, nil
+	}
+	var answer taintAnswer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		return taintAnswer{}, nil, err
+	}
+	switch answer.Type {
+	case "approve", "reject":
+		return answer, nil, nil
+	case "edit":
+		if len(answer.Args) == 0 {
+			return taintAnswer{}, nil, fmt.Errorf("security taint edit answer has no args")
+		}
+		return answer, answer.Args, nil
+	default:
+		return taintAnswer{Type: "reject", Message: answer.Message}, nil, nil
+	}
+}
+
+func taintRejected(name, message string) agent.ToolOutcome {
+	text := "tool call rejected: untrusted context may not invoke high-risk tool " + name
+	if message != "" {
+		text += ": " + message
+	}
 	return agent.ToolOutcome{Result: tool.Result{
 		IsError: true,
-		Content: []schema.Block{{Type: schema.BlockText, Text: "tool call rejected: untrusted context may not invoke high-risk tool " + name, Taint: schema.TaintUntrusted}},
+		Content: []schema.Block{{Type: schema.BlockText, Text: text, Taint: schema.TaintUntrusted}},
 	}}
 }
 

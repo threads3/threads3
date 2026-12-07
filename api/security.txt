@@ -8,8 +8,10 @@ field TaintOptions.Decision policy.Decision
 field TaintOptions.HighRisk []string
 field TaintOptions.Quarantine model.Model
 field TaintOptions.WarnOnInjection bool
+field TaintPrompt.Allowed []string
+field TaintPrompt.Args json.RawMessage
 field TaintPrompt.CallID string
-field TaintPrompt.Input json.RawMessage
+field TaintPrompt.Description string
 field TaintPrompt.Reason string
 field TaintPrompt.Tool string
 func DetectInjection(string) bool
