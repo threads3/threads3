@@ -1,0 +1,144 @@
+const Subset
+const TrajectoryExact TrajectoryMode
+field CIConfig.Suites []SuiteConfig
+field Case.Expected Expectation
+field Case.ID string
+field Case.Input string
+field Case.Labels []string
+field Case.Tags []string
+field CaseDelta.Baseline float64
+field CaseDelta.CaseID string
+field CaseDelta.Current float64
+field CaseDelta.Delta float64
+field CaseDelta.Evaluator string
+field CaseResult.Case Case
+field CaseResult.Err error
+field CaseResult.Latency time.Duration
+field CaseResult.Result Result
+field CaseRun.Case Case
+field CaseRun.Error string
+field CaseRun.LatencyMS int64
+field CaseRun.Repeat int
+field CaseRun.Result Result
+field CaseRun.Scores map[string]Score
+field Comparison.Added []string
+field Comparison.Improved []CaseDelta
+field Comparison.MeanDelta map[string]float64
+field Comparison.Missing []string
+field Comparison.Regressed []CaseDelta
+field Comparison.Unchanged int
+field Config.Concurrency int
+field Config.Dataset Dataset
+field Config.Evaluators []Evaluator
+field Config.Metadata map[string]string
+field Config.Repeats int
+field Config.Target Target
+field Dataset.Cases []Case
+field Expectation.JSONSchema json.RawMessage
+field Expectation.Text string
+field Expectation.Tools []string
+field Experiment.Cases []CaseRun
+field Experiment.Evaluators []string
+field Experiment.FinishedAt time.Time
+field Experiment.ID string
+field Experiment.Metadata map[string]string
+field Experiment.Repeats int
+field Experiment.StartedAt time.Time
+field Experiment.Summary ExperimentSummary
+field ExperimentSummary.CostKnown bool
+field ExperimentSummary.Errors int
+field ExperimentSummary.LatencyP50MS int64
+field ExperimentSummary.LatencyP95MS int64
+field ExperimentSummary.MeanScore float64
+field ExperimentSummary.Runs int
+field ExperimentSummary.ScoreMeans map[string]float64
+field ExperimentSummary.ScoreVariances map[string]float64
+field ExperimentSummary.TotalCostUSD float64
+field Gate.MaxCostUSD float64
+field Gate.MaxLatencyMS int64
+field Gate.MaxRegressions int
+field Gate.MinScore float64
+field Result.CostKnown bool
+field Result.CostUSD float64
+field Result.Output json.RawMessage
+field Result.Text string
+field Result.ToolCalls []ToolCall
+field Result.Turns int
+field Result.Usage *schema.Usage
+field Score.Reason string
+field Score.Value float64
+field SuiteConfig.Baseline string
+field SuiteConfig.Concurrency int
+field SuiteConfig.Dataset string
+field SuiteConfig.Evaluators []string
+field SuiteConfig.Gate Gate
+field SuiteConfig.JudgeModel string
+field SuiteConfig.JudgeRule string
+field SuiteConfig.Metadata map[string]string
+field SuiteConfig.Output string
+field SuiteConfig.Repeats int
+field SuiteConfig.Target string
+field ToolCall.Input json.RawMessage
+field ToolCall.Name string
+field UserSimulator.Goal string
+field UserSimulator.MaxTurns int
+field UserSimulator.Model model.Model
+field UserSimulator.Persona string
+func AgentPricing(model.PriceTable) AgentTargetOption
+func AgentTarget(*agent.Agent, ...AgentTargetOption) Target
+func AppendCase(string, Case) error
+func CaptureCase(string, []schema.Message) (Case, error)
+func CheckGate(Experiment, Gate, *Experiment) error
+func CommandTarget(string) Target
+func Compare(Experiment, Experiment) Comparison
+func Cost(float64) Evaluator
+func ExactMatch() Evaluator
+func ExpectedJSONSchema() Evaluator
+func JSONSchema(json.RawMessage) Evaluator
+func LLMJudge(model.Model, string) Evaluator
+func Latency(time.Duration) Evaluator
+func LoadCIConfig(string) (CIConfig, error)
+func LoadDataset(string) (Dataset, error)
+func LoadExperiment(string) (Experiment, error)
+func ReadDataset(io.Reader) (Dataset, error)
+func Run(context.Context, Config) (Experiment, error)
+func SaveDataset(string, Dataset) error
+func SaveExperiment(string, Experiment) error
+func SimulatedUser(model.Model, string, string, int) UserSimulator
+func StubTools(map[string]ToolStub) agent.Middleware
+func ToolAccuracy() Evaluator
+func Trajectory(TrajectoryMode) Evaluator
+func WriteDataset(io.Writer, Dataset) error
+method (Case) Validate() error
+method (OutputTargetFunc) NewSession(context.Context) (Session, error)
+method (TargetFunc) NewSession(context.Context) (Session, error)
+method (UserSimulator) Wrap(Target) Target
+method Evaluator.Evaluate(context.Context, CaseResult) (Score, error)
+method Evaluator.Name() string
+method Session.Send(context.Context, string) (Result, error)
+method Target.NewSession(context.Context) (Session, error)
+type AgentTargetOption func(*agentTarget)
+type CIConfig struct
+type Case struct
+type CaseDelta struct
+type CaseResult struct
+type CaseRun struct
+type Comparison struct
+type Config struct
+type Dataset struct
+type Evaluator interface
+type Expectation struct
+type Experiment struct
+type ExperimentSummary struct
+type Gate struct
+type OutputTargetFunc func(context.Context, string) (any, error)
+type Result struct
+type Score struct
+type Session interface
+type SuiteConfig struct
+type Target interface
+type TargetFunc func(context.Context, string) (string, error)
+type ToolCall struct
+type ToolStub func(context.Context, json.RawMessage) (any, error)
+type TrajectoryMode int
+type UserSimulator struct

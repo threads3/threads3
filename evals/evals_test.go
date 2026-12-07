@@ -1,0 +1,246 @@
+package evals
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
+)
+
+func assistant(text string) fake.Step {
+	return fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: text}}}}
+}
+
+func TestDatasetRoundTrip(t *testing.T) {
+	ds, err := ReadDataset(strings.NewReader("{\"id\":\"c1\",\"input\":\"hi\",\"expected\":{\"text\":\"hello\"}}\n"))
+	if err != nil || len(ds.Cases) != 1 {
+		t.Fatalf("%+v %v", ds, err)
+	}
+	var b strings.Builder
+	if err := WriteDataset(&b, ds); err != nil {
+		t.Fatal(err)
+	}
+	again, err := ReadDataset(strings.NewReader(b.String()))
+	if err != nil || again.Cases[0].ID != "c1" {
+		t.Fatalf("%+v %v", again, err)
+	}
+}
+
+func TestJSONSchemaAndDatasetDuplicate(t *testing.T) {
+	schemaJSON := json.RawMessage(`{"type":"object","required":["answer"],"properties":{"answer":{"type":"string"}}}`)
+	sc, err := ExpectedJSONSchema().Evaluate(context.Background(), CaseResult{Case: Case{Expected: Expectation{JSONSchema: schemaJSON}}, Result: Result{Output: json.RawMessage(`{"answer":"yes"}`)}})
+	if err != nil || sc.Value != 1 {
+		t.Fatalf("%+v %v", sc, err)
+	}
+	_, err = ReadDataset(strings.NewReader("{\"id\":\"x\",\"input\":\"a\"}\n{\"id\":\"x\",\"input\":\"b\"}\n"))
+	if err == nil || !strings.Contains(err.Error(), "duplicate") {
+		t.Fatalf("duplicate accepted: %v", err)
+	}
+}
+
+func TestEvaluators(t *testing.T) {
+	c := Case{ID: "c", Input: "q", Expected: Expectation{Text: "answer", Tools: []string{"lookup"}}}
+	base := CaseResult{Case: c, Result: Result{Text: "answer", ToolCalls: []ToolCall{{Name: "lookup"}, {Name: "write"}}, CostKnown: true}, Latency: time.Millisecond}
+	for _, ev := range []Evaluator{ExactMatch(), Trajectory(Subset), ToolAccuracy(), Cost(1), Latency(time.Second)} {
+		sc, err := ev.Evaluate(context.Background(), base)
+		if err != nil || sc.Value <= 0 {
+			t.Fatalf("%s %+v %v", ev.Name(), sc, err)
+		}
+	}
+	sc, _ := Trajectory(TrajectoryExact).Evaluate(context.Background(), base)
+	if sc.Value != 0 {
+		t.Fatalf("exact trajectory passed: %+v", sc)
+	}
+}
+
+func TestRunAndCompare(t *testing.T) {
+	cfg := Config{
+		Dataset:    Dataset{Cases: []Case{{ID: "c1", Input: "hi", Expected: Expectation{Text: "hello"}}}},
+		Target:     TargetFunc(func(context.Context, string) (string, error) { return "hello", nil }),
+		Evaluators: []Evaluator{ExactMatch()}, Concurrency: 2, Repeats: 2,
+	}
+	exp, err := Run(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.Summary.MeanScore != 1 || len(exp.Cases) != 2 || exp.StartedAt.IsZero() || exp.FinishedAt.Before(exp.StartedAt) {
+		t.Fatalf("%+v", exp.Summary)
+	}
+	cmp := Compare(exp, exp)
+	if len(cmp.Regressed) != 0 || cmp.Unchanged == 0 {
+		t.Fatalf("%+v", cmp)
+	}
+}
+
+func TestCheckGateRegressions(t *testing.T) {
+	mk := func(score float64) Experiment {
+		return Experiment{
+			Evaluators: []string{"exact_match"},
+			Cases:      []CaseRun{{Case: Case{ID: "c"}, Scores: map[string]Score{"exact_match": {Value: score}}}},
+			Summary:    ExperimentSummary{MeanScore: score, ScoreMeans: map[string]float64{"exact_match": score}, CostKnown: true},
+		}
+	}
+	base, cur := mk(1), mk(0)
+	if err := CheckGate(cur, Gate{MaxRegressions: 0}, &base); err == nil {
+		t.Fatal("regression accepted")
+	}
+	if err := CheckGate(cur, Gate{MaxRegressions: 1}, &base); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestExperimentSaveLoadRoundTrip(t *testing.T) {
+	exp, err := Run(context.Background(), Config{
+		Dataset:    Dataset{Cases: []Case{{ID: "c1", Input: "hi", Expected: Expectation{Text: "hello"}}}},
+		Target:     TargetFunc(func(context.Context, string) (string, error) { return "hello", nil }),
+		Evaluators: []Evaluator{ExactMatch()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/experiment.json"
+	if err := SaveExperiment(path, exp); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadExperiment(path)
+	if err != nil || loaded.ID != exp.ID || loaded.Summary.MeanScore != 1 {
+		t.Fatalf("%+v %v", loaded, err)
+	}
+}
+
+func TestRunTargetErrorScoresZero(t *testing.T) {
+	exp, err := Run(context.Background(), Config{
+		Dataset:    Dataset{Cases: []Case{{ID: "c1", Input: "hi", Expected: Expectation{Text: "hello"}}}},
+		Target:     TargetFunc(func(context.Context, string) (string, error) { return "", errors.New("boom") }),
+		Evaluators: []Evaluator{ExactMatch()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.Summary.Errors != 1 || exp.Cases[0].Scores["exact_match"].Value != 0 {
+		t.Fatalf("%+v", exp)
+	}
+}
+
+func TestCommandTargetJSONResult(t *testing.T) {
+	target := CommandTarget(`printf '{"text":"answer","cost_usd":0.1,"cost_known":true}'`)
+	sess, err := target.NewSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sess.Send(context.Background(), "input")
+	if err != nil || res.Text != "answer" || !res.CostKnown || res.CostUSD != 0.1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestAgentTarget(t *testing.T) {
+	fm := fake.New(fake.Config{Steps: []fake.Step{assistant("hello"), assistant("hello")}})
+	a, err := agent.New(agent.Config{Model: fm, Store: log.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := AgentTarget(a)
+	for range 2 {
+		sess, err := target.NewSession(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := sess.Send(context.Background(), "hi")
+		if err != nil || res.Text != "hello" {
+			t.Fatalf("%+v %v", res, err)
+		}
+	}
+}
+
+func TestAgentTargetToolTrajectory(t *testing.T) {
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("answer", false), nil
+	})
+	call := schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "lookup", Input: json.RawMessage(`{}`)}}}
+	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: &call}, assistant("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Store: log.NewMemory(), Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := AgentTarget(a).NewSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sess.Send(context.Background(), "look")
+	if err != nil || len(res.ToolCalls) != 1 || res.ToolCalls[0].Name != "lookup" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestLLMJudgeAndSimulatedUser(t *testing.T) {
+	judge := fake.New(fake.Config{Steps: []fake.Step{assistant(`{"score":1,"reason":"ok"}`)}})
+	sc, err := LLMJudge(judge, "correct").Evaluate(context.Background(), CaseResult{Case: Case{Input: "q"}, Result: Result{Text: "a"}})
+	if err != nil || sc.Value != 1 {
+		t.Fatalf("%+v %v", sc, err)
+	}
+
+	userModel := fake.New(fake.Config{Steps: []fake.Step{assistant(`{"done":true,"message":""}`)}})
+	base := TargetFunc(func(context.Context, string) (string, error) { return "done", nil })
+	target := SimulatedUser(userModel, "persona", "goal", 2).Wrap(base)
+	sess, err := target.NewSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sess.Send(context.Background(), "start")
+	if err != nil || res.Turns != 1 || res.Text != "done" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestSimulatedUserMultipleTurns(t *testing.T) {
+	userModel := fake.New(fake.Config{Steps: []fake.Step{
+		assistant(`{"done":false,"message":"follow up"}`),
+		assistant(`{"done":true,"message":""}`),
+	}})
+	var inputs []string
+	base := TargetFunc(func(_ context.Context, input string) (string, error) {
+		inputs = append(inputs, input)
+		return "answer " + input, nil
+	})
+	target := SimulatedUser(userModel, "persona", "goal", 3).Wrap(base)
+	sess, err := target.NewSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sess.Send(context.Background(), "start")
+	if err != nil || res.Turns != 2 || len(inputs) != 2 || inputs[1] != "follow up" || res.Text != "answer follow up" {
+		t.Fatalf("res=%+v inputs=%v err=%v", res, inputs, err)
+	}
+}
+
+func TestStubTools(t *testing.T) {
+	called := false
+	mw := StubTools(map[string]ToolStub{"lookup": func(context.Context, json.RawMessage) (any, error) { return "answer", nil }})
+	wrapper, ok := mw.(interface {
+		WrapTool(agent.ToolHandler) agent.ToolHandler
+	})
+	if !ok {
+		t.Fatal("not tool wrapper")
+	}
+	wrapped := wrapper.WrapTool(func(durable.Ctx, *agent.ToolCall) (agent.ToolOutcome, error) {
+		called = true
+		return agent.ToolOutcome{}, errors.New("must not execute real tool")
+	})
+	out, err := wrapped(durable.Ctx{}, &agent.ToolCall{Name: "lookup", Input: json.RawMessage(`{"q":"x"}`)})
+	if err != nil || called || len(out.Result.Content) == 0 {
+		t.Fatalf("%+v called=%v err=%v", out, called, err)
+	}
+}
+
+var _ model.Model = (*fake.Model)(nil)

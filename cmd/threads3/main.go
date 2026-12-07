@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/evals"
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/internal/configdir"
 	"github.com/threads3/threads3/log"
@@ -62,6 +64,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runTree(ctx, args[1:], stdout)
 	case "fork":
 		err = runFork(ctx, args[1:], stdout)
+	case "evals":
+		err = runEvals(ctx, args[1:], stdout)
 	case "help", "-h", "--help":
 		usage(stdout)
 		return 0
@@ -86,6 +90,8 @@ func usage(w io.Writer) {
   threads3 logs [--server URL] [--token TOKEN] [--limit N] THREAD
   threads3 tree [--server URL] [--token TOKEN] THREAD
   threads3 fork [--server URL] [--token TOKEN] THREAD ENTRY [NEW-ID]
+  threads3 evals capture [--server URL] [--token TOKEN] [--entry ID] THREAD OUTPUT.jsonl
+  threads3 evals ci [--config .threads3/evals.yaml] [--junit FILE] [--markdown FILE]
 
 The dev server exposes the embedded UI at /v1/dev/ and the read-only /v1/dev API by default; it only binds loopback.`)
 }
@@ -608,6 +614,245 @@ func loopbackHost(host string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func runEvals(ctx context.Context, args []string, stdout io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("evals needs capture or ci")
+	}
+	switch args[0] {
+	case "capture":
+		return runEvalsCapture(ctx, args[1:], stdout)
+	case "ci":
+		return runEvalsCI(ctx, args[1:], stdout)
+	default:
+		return fmt.Errorf("unknown evals command %q", args[0])
+	}
+}
+
+func runEvalsCapture(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("evals capture", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	server := serverFlag(fs)
+	token := tokenFlag(fs)
+	entryID := fs.String("entry", "", "capture through this entry id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 {
+		return errors.New("evals capture needs THREAD OUTPUT.jsonl")
+	}
+	client, err := newClient(*server, *token)
+	if err != nil {
+		return err
+	}
+	tree, err := getTree(ctx, client, fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	var msgs []schema.Message
+	entryFound := *entryID == ""
+	entryActive := *entryID == ""
+	for _, e := range tree.Entries {
+		if e.ID == *entryID {
+			entryFound = true
+			entryActive = e.Active
+		}
+		if !e.Active {
+			continue
+		}
+		if e.Type == log.Message.Name() {
+			var msg schema.Message
+			if json.Unmarshal(e.Data, &msg) == nil {
+				msgs = append(msgs, msg)
+			}
+		}
+		if *entryID != "" && e.ID == *entryID {
+			break
+		}
+	}
+	if !entryFound {
+		return fmt.Errorf("entry %q not found", *entryID)
+	}
+	if !entryActive {
+		return fmt.Errorf("entry %q is not on the active branch", *entryID)
+	}
+	id := fs.Arg(0)
+	if *entryID != "" {
+		id += "-" + *entryID
+	}
+	c, err := evals.CaptureCase(id, msgs)
+	if err != nil {
+		return err
+	}
+	if err := evals.AppendCase(fs.Arg(1), c); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "captured %s into %s\n", c.ID, fs.Arg(1))
+	return nil
+}
+
+type junitSuites struct {
+	XMLName  xml.Name     `xml:"testsuites"`
+	Tests    int          `xml:"tests,attr"`
+	Failures int          `xml:"failures,attr"`
+	Suites   []junitSuite `xml:"testsuite"`
+}
+
+type junitSuite struct {
+	Name     string      `xml:"name,attr"`
+	Tests    int         `xml:"tests,attr"`
+	Failures int         `xml:"failures,attr"`
+	TestCase []junitCase `xml:"testcase"`
+}
+
+type junitCase struct {
+	Name    string `xml:"name,attr"`
+	Failure *struct {
+		Message string `xml:"message,attr"`
+	} `xml:"failure,omitempty"`
+}
+
+func runEvalsCI(ctx context.Context, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("evals ci", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	configPath := fs.String("config", filepath.Join(".threads3", "evals.yaml"), "evals YAML config")
+	junitPath := fs.String("junit", "", "write JUnit XML")
+	markdownPath := fs.String("markdown", "", "write Markdown summary")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("evals ci accepts no positional arguments")
+	}
+	cfg, err := evals.LoadCIConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	var failures []string
+	var junit junitSuites
+	var md strings.Builder
+	md.WriteString("# threads3 evals\n\n")
+	for _, suite := range cfg.Suites {
+		ds, err := evals.LoadDataset(suite.Dataset)
+		if err != nil {
+			return fmt.Errorf("%s dataset: %w", suite.Dataset, err)
+		}
+		elist, err := ciEvaluators(suite)
+		if err != nil {
+			return err
+		}
+		exp, err := evals.Run(ctx, evals.Config{Dataset: ds, Target: evals.CommandTarget(suite.Target), Evaluators: elist, Concurrency: suite.Concurrency, Repeats: suite.Repeats, Metadata: suite.Metadata})
+		if err != nil {
+			return fmt.Errorf("%s: %w", suite.Dataset, err)
+		}
+		var baseline *evals.Experiment
+		if suite.Baseline != "" {
+			b, err := evals.LoadExperiment(suite.Baseline)
+			if err != nil {
+				return fmt.Errorf("%s baseline: %w", suite.Dataset, err)
+			}
+			baseline = &b
+		}
+		gateErr := evals.CheckGate(exp, suite.Gate, baseline)
+		if suite.Output != "" {
+			if err := evals.SaveExperiment(suite.Output, exp); err != nil {
+				return err
+			}
+		}
+		js := junitSuite{Name: suite.Dataset, Tests: len(exp.Cases)}
+		for _, cr := range exp.Cases {
+			jc := junitCase{Name: cr.Case.ID}
+			if cr.Error != "" {
+				jc.Failure = &struct {
+					Message string `xml:"message,attr"`
+				}{Message: cr.Error}
+				js.Failures++
+			}
+			js.TestCase = append(js.TestCase, jc)
+		}
+		if gateErr != nil {
+			jc := junitCase{Name: suite.Dataset + " gate"}
+			jc.Failure = &struct {
+				Message string `xml:"message,attr"`
+			}{Message: gateErr.Error()}
+			js.TestCase = append(js.TestCase, jc)
+			js.Tests++
+			js.Failures++
+			failures = append(failures, suite.Dataset+": "+gateErr.Error())
+		}
+		junit.Tests += js.Tests
+		junit.Failures += js.Failures
+		junit.Suites = append(junit.Suites, js)
+		fmt.Fprintf(stdout, "%s mean %.3f cost-known %v p95 %dms errors %d\n", suite.Dataset, exp.Summary.MeanScore, exp.Summary.CostKnown, exp.Summary.LatencyP95MS, exp.Summary.Errors)
+		fmt.Fprintf(&md, "- `%s`: mean %.3f, p95 %dms, errors %d", suite.Dataset, exp.Summary.MeanScore, exp.Summary.LatencyP95MS, exp.Summary.Errors)
+		if gateErr != nil {
+			fmt.Fprintf(&md, " — **failed**: %s", gateErr)
+		}
+		md.WriteString("\n")
+	}
+	if *junitPath != "" {
+		data, err := xml.MarshalIndent(junit, "", "  ")
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*junitPath, append([]byte(xml.Header), append(data, '\n')...), 0o600); err != nil {
+			return err
+		}
+	}
+	if *markdownPath != "" {
+		if err := os.WriteFile(*markdownPath, []byte(md.String()), 0o600); err != nil {
+			return err
+		}
+	}
+	if len(failures) != 0 {
+		return errors.New(strings.Join(failures, "; "))
+	}
+	return nil
+}
+
+func ciEvaluators(suite evals.SuiteConfig) ([]evals.Evaluator, error) {
+	var out []evals.Evaluator
+	for _, name := range suite.Evaluators {
+		switch strings.ToLower(name) {
+		case "exact_match":
+			out = append(out, evals.ExactMatch())
+		case "json_schema":
+			out = append(out, evals.ExpectedJSONSchema())
+		case "trajectory":
+			out = append(out, evals.Trajectory(evals.Subset))
+		case "trajectory_exact":
+			out = append(out, evals.Trajectory(evals.TrajectoryExact))
+		case "tool_accuracy":
+			out = append(out, evals.ToolAccuracy())
+		case "cost":
+			if suite.Gate.MaxCostUSD == 0 {
+				return nil, fmt.Errorf("%s: cost evaluator needs gate.max_cost_usd", suite.Dataset)
+			}
+			out = append(out, evals.Cost(suite.Gate.MaxCostUSD))
+		case "latency":
+			if suite.Gate.MaxLatencyMS == 0 {
+				return nil, fmt.Errorf("%s: latency evaluator needs gate.max_latency_ms", suite.Dataset)
+			}
+			out = append(out, evals.Latency(time.Duration(suite.Gate.MaxLatencyMS)*time.Millisecond))
+		case "llm_judge":
+			m, err := provider.Open(suite.JudgeModel)
+			if err != nil {
+				return nil, err
+			}
+			criteria := suite.JudgeRule
+			if criteria == "" {
+				criteria = "Score whether the answer correctly satisfies the input."
+			}
+			out = append(out, evals.LLMJudge(m, criteria))
+		default:
+			return nil, fmt.Errorf("%s: unknown evaluator %q", suite.Dataset, name)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s: no evaluators", suite.Dataset)
+	}
+	return out, nil
 }
 
 func serverFlag(fs *flag.FlagSet) *string {

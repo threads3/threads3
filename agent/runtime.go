@@ -1447,6 +1447,9 @@ func (a *Agent) resultAt(ctx context.Context, thread, entryID string) (*Result, 
 // Name returns the configured agent name.
 func (a *Agent) Name() string { return a.cfg.Name }
 
+// ModelInfo returns the configured model identity.
+func (a *Agent) ModelInfo() model.Info { return a.cfg.Model.Info() }
+
 // Text is the final assistant message's text.
 func (r *Result) Text() string {
 	if r == nil || r.Message == nil {
