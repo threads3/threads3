@@ -179,3 +179,11 @@ func Go[T any](c Ctx, name string, fn func(Ctx) (T, error)) Future[T] {
 	}()
 	return f
 }
+
+// Thread returns the durable execution thread id, or "" outside a run.
+func (c Ctx) Thread() string {
+	if !c.valid() {
+		return ""
+	}
+	return c.ex.h.Header().ID
+}

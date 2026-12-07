@@ -34,7 +34,7 @@ func workflowThread(parts ...string) string {
 
 func invokeAgent(c durable.Ctx, key, name string, a *agent.Agent, input string) (Result, error) {
 	return durable.Step(c, key, func(ctx context.Context) (Result, error) {
-		thread := workflowThread(fmt.Sprint(c.Value(iterationKey{})), key, input)
+		thread := workflowThread(c.Thread(), fmt.Sprint(c.Value(iterationKey{})), key, input)
 		in := agent.Prompt(input)
 		in.Key = "team:" + key
 		res, err := a.Invoke(ctx, thread, in)
