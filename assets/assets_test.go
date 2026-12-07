@@ -334,6 +334,38 @@ func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
 	}
 }
 
+func TestGitStoreIgnoresRequiredCleanFilterFailure(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("assets/** filter=reject\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"config", "filter.reject.required", "true"},
+		{"config", "filter.reject.clean", "exit 1"},
+		{"config", "filter.reject.smudge", "cat"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "filter", "one"), "first"); err != nil {
+		t.Fatalf("required clean filter blocked first put: %v", err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "filter", "two"), "second"); err != nil {
+		t.Fatalf("required clean filter blocked second put: %v", err)
+	}
+}
+
 func TestGitStoreAcceptsRawTextCheckoutBytes(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

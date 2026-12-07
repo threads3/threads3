@@ -364,7 +364,11 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	for path, blob := range expectedBlobs {
 		clean, err := g.gitInput(ctx, expected[path], nil, "hash-object", "--path="+path, "--stdin")
 		if err != nil {
-			return Ref{}, err
+			if ctx.Err() != nil {
+				return Ref{}, ctx.Err()
+			}
+			refreshable = false
+			break
 		}
 		if clean != blob {
 			refreshable = false
