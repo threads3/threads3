@@ -645,7 +645,6 @@ func (a *Agent) appendInput(c durable.Ctx, msgs []schema.Message, initial bool, 
 			if m.Role == "" {
 				m.Role = schema.RoleUser
 			}
-			m.Content = schema.DefaultTaint(m.Content, schema.TaintTrusted)
 			e, err := messageEntry(m)
 			if err != nil {
 				return 0, nil, err
