@@ -582,6 +582,30 @@ func (m *Unified) Find(ctx context.Context, id string) (Item, bool, error) {
 	return Item{}, false, nil
 }
 
+// RecordUse marks existing memories as used. It is separated from Recall so
+// permission-filtering callers can account only for items they may expose.
+func (m *Unified) RecordUse(ctx context.Context, ids ...string) error {
+	for _, id := range ids {
+		it, ok, err := m.Find(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		it.UseCount++
+		it.LastUsed = m.now()
+		ns, err := namespace(it.Scope)
+		if err != nil {
+			return err
+		}
+		if _, err := m.putExistingMemory(ctx, ns, it); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Forget implements Memory.
 func (m *Unified) Forget(ctx context.Context, ids ...string) error {
 	for _, id := range ids {
@@ -943,6 +967,23 @@ func resolveAccess(ctx context.Context, c tool.Call, resolve ScopeAccessResolver
 	return resolve(ctx, c)
 }
 
+func recordVisibleUse(ctx context.Context, m Memory, items []Item) {
+	if len(items) == 0 {
+		return
+	}
+	recorder, ok := m.(interface {
+		RecordUse(context.Context, ...string) error
+	})
+	if !ok {
+		return
+	}
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.ID
+	}
+	_ = recorder.RecordUse(ctx, ids...)
+}
+
 // Tools returns memory_remember, memory_recall and memory_forget.
 func Tools(m Memory, opts ...ToolOption) []tool.Tool {
 	cfg := unifiedToolOptions{defaultScope: "/"}
@@ -983,7 +1024,7 @@ func Tools(m Memory, opts ...ToolOption) []tool.Tool {
 		if access != nil && !access.CanRead(in.Scope) {
 			return tool.TextResult("memory scope is not readable", true), nil
 		}
-		items, err := m.Recall(ctx, in.Query, RecallScope(in.Scope), RecallLimit(in.Limit))
+		items, err := m.Recall(ctx, in.Query, RecallScope(in.Scope), RecallLimit(in.Limit), WithoutUseUpdate())
 		if err != nil {
 			return tool.TextResult("memory recall: "+err.Error(), true), nil
 		}
@@ -996,6 +1037,7 @@ func Tools(m Memory, opts ...ToolOption) []tool.Tool {
 			}
 			items = visible
 		}
+		recordVisibleUse(ctx, m, items)
 		if len(items) == 0 {
 			return tool.TextResult("no memories matched", false), nil
 		}
@@ -1115,7 +1157,7 @@ func recallInjection(ctx context.Context, m Memory, policy InjectPolicy, query s
 	if policy.Access != nil && !policy.Access.CanRead(policy.Scope) {
 		return "", false
 	}
-	items, err := m.Recall(ctx, query, RecallScope(policy.Scope), RecallLimit(policy.Limit))
+	items, err := m.Recall(ctx, query, RecallScope(policy.Scope), RecallLimit(policy.Limit), WithoutUseUpdate())
 	if err != nil || len(items) == 0 {
 		return "", false
 	}
@@ -1131,6 +1173,7 @@ func recallInjection(ctx context.Context, m Memory, policy InjectPolicy, query s
 			return "", false
 		}
 	}
+	recordVisibleUse(ctx, m, items)
 	var b strings.Builder
 	b.WriteString("Relevant memories:\n")
 	for _, it := range items {

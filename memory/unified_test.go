@@ -319,6 +319,30 @@ func TestMemoryToolsPermissionAndBehavior(t *testing.T) {
 	}
 }
 
+func TestMemoryRecallDoesNotTouchRestrictedAncestors(t *testing.T) {
+	ctx := context.Background()
+	m := &Unified{Store: kv.NewMemory(nil)}
+	root, err := m.Remember(ctx, "restricted root fact", RememberScope("/"), WithoutInference())
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := m.Remember(ctx, "child fact", RememberScope("/user/1"), WithoutInference())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := scopePolicy{"r:/user/1": true}
+	recall := Tools(m, ToolDefaultScope("/user/1"), ToolAccess(StaticScopeAccess(policy)))[1]
+	res, err := recall.Execute(ctx, tool.Call{Input: json.RawMessage(`{"query":"fact"}`)})
+	if err != nil || res.IsError {
+		t.Fatalf("%+v %v", res, err)
+	}
+	gotRoot, _, _ := m.Find(ctx, root.ID)
+	gotChild, _, _ := m.Find(ctx, child.ID)
+	if gotRoot.UseCount != 0 || gotChild.UseCount != 1 {
+		t.Fatalf("root=%+v child=%+v", gotRoot, gotChild)
+	}
+}
+
 func TestInjectAddsCopyWithoutMutatingRequest(t *testing.T) {
 	ctx := context.Background()
 	m := &Unified{Store: kv.NewMemory(nil)}
