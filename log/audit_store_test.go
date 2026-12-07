@@ -41,6 +41,33 @@ func TestCheckpointingStoreAppendsPeriodicSignedCheckpoint(t *testing.T) {
 	}
 }
 
+func TestCheckpointingStoreUsesGeneratedThreadID(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := log.CheckpointingStore(log.NewMemory(), log.CheckpointConfig{Private: priv, Every: 1})
+	h, err := store.Create(context.Background(), log.Header{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	msg := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "one"}}})
+	if _, err := h.Append(context.Background(), msg); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(context.Background(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || !log.AuditCheckpoint.Is(entries[1]) {
+		t.Fatalf("entries len=%d", len(entries))
+	}
+	if err := log.VerifyCheckpoint(pub, entries[1], entries, h.Header().ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckpointingStoreTriggersWhenBatchCrossesInterval(t *testing.T) {
 	_, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {

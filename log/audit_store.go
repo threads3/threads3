@@ -34,7 +34,7 @@ func (s *checkpointStore) Create(ctx context.Context, h Header) (Handle, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &checkpointHandle{Handle: inner, cfg: s.cfg, thread: h.ID}, nil
+	return &checkpointHandle{Handle: inner, cfg: s.cfg, thread: inner.Header().ID}, nil
 }
 
 func (s *checkpointStore) Open(ctx context.Context, id string, access Access) (Handle, error) {
