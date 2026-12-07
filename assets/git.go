@@ -206,10 +206,11 @@ func parseGitFileFlags(out string) map[string]byte {
 	return flags
 }
 
-// worktreeDirty uses git's own conversion-aware diff to decide whether the
-// inspection checkout has user edits. Exact expected bytes/blob ids are the
-// one exception: they are the residue of an interrupted Put retry, whose raw
-// object bytes need not survive checkout text conversion.
+// worktreeDirty compares the checkout with git's filtered worktree
+// representation of HEAD, so conversion artifacts are clean while byte edits
+// remain visible even when git's diff machinery would hide them. Exact
+// expected bytes/blob ids are the one exception: they are the residue of an
+// interrupted Put retry.
 func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs map[string]string, paths ...string) (bool, error) {
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]string{}
@@ -239,13 +240,23 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		if flag := fileFlags[slash]; flag != 0 && flag != 'H' {
 			return true, nil
 		}
-		fileData, readErr := os.ReadFile(filepath.Join(g.root, p))
+		info, statErr := os.Lstat(filepath.Join(g.root, p))
 		fileExists := true
-		if readErr != nil {
-			if !errors.Is(readErr, os.ErrNotExist) {
-				return false, readErr
+		if statErr != nil {
+			if !errors.Is(statErr, os.ErrNotExist) {
+				return false, statErr
 			}
 			fileExists = false
+		}
+		if fileExists && !info.Mode().IsRegular() {
+			return true, nil
+		}
+		var fileData []byte
+		if fileExists {
+			fileData, err = os.ReadFile(filepath.Join(g.root, p))
+			if err != nil {
+				return false, err
+			}
 		}
 		if fileExists && expected != nil && bytes.Equal(fileData, expected[slash]) {
 			index := indexEntries[slash]
@@ -257,28 +268,24 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		if err != nil {
 			return false, err
 		}
-		unstaged, err := g.diffDirty(ctx, false, p)
-		if err != nil {
-			return false, err
-		}
 		if staged {
 			return true, nil
 		}
-		if unstaged {
-			clean := false
-			if fileExists && treeEntries[slash] != "" {
-				filtered, err := g.filteredCheckoutBytes(ctx, slash)
-				if err != nil {
-					return false, err
-				}
-				clean = bytes.Equal(fileData, filtered)
-			}
-			if !clean {
+		if treeEntries[slash] != "" {
+			if !fileExists {
 				return true, nil
 			}
+			filtered, err := g.filteredCheckoutBytes(ctx, slash)
+			if err != nil {
+				return false, err
+			}
+			if !bytes.Equal(fileData, filtered) {
+				return true, nil
+			}
+			continue
 		}
 		if fileExists && indexEntries[slash] == "" {
-			return true, nil // untracked files are outside both diffs
+			return true, nil // untracked files are outside the index diff
 		}
 	}
 	return false, nil
