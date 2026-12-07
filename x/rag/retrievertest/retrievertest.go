@@ -14,9 +14,9 @@ import (
 // Factory returns a fresh empty index/retriever pair for dim-dimensional vectors.
 type Factory func(dim int) (xrag.Indexer, xrag.Retriever, error)
 
-func vec(dim int, hot int) []float32 {
-	v := make([]float32, dim)
-	v[hot%dim] = 1
+func vec(hot int) []float32 {
+	v := make([]float32, 4)
+	v[hot%4] = 1
 	return v
 }
 
@@ -34,11 +34,11 @@ func Run(t *testing.T, newStore Factory) {
 		{ID: "beta", Content: "green pear", Metadata: map[string]any{"kind": "fruit"}},
 		{ID: "gamma", Content: "blue car", Metadata: map[string]any{"kind": "vehicle"}},
 	}
-	vecs := [][]float32{vec(4, 0), vec(4, 1), vec(4, 2)}
+	vecs := [][]float32{vec(0), vec(1), vec(2)}
 	if err := ix.Upsert(ctx, docs, vecs); err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	hits, err := rt.Retrieve(ctx, xrag.Query{Vector: vec(4, 0), TopK: 2})
+	hits, err := rt.Retrieve(ctx, xrag.Query{Vector: vec(0), TopK: 2})
 	if err != nil {
 		t.Fatalf("retrieve: %v", err)
 	}
@@ -48,24 +48,24 @@ func Run(t *testing.T, newStore Factory) {
 	if len(hits) > 2 {
 		t.Fatalf("topk hits %+v", hits)
 	}
-	hits, err = rt.Retrieve(ctx, xrag.Query{Vector: vec(4, 0), Filter: map[string]any{"kind": "vehicle"}, TopK: 10})
+	hits, err = rt.Retrieve(ctx, xrag.Query{Vector: vec(0), Filter: map[string]any{"kind": "vehicle"}, TopK: 10})
 	if err != nil {
 		t.Fatalf("filter retrieve: %v", err)
 	}
 	if len(hits) != 1 || hits[0].Document.ID != "gamma" {
 		t.Fatalf("filter hits %+v", hits)
 	}
-	if err := ix.Upsert(ctx, docs[:1], [][]float32{vec(4, 3)}); err != nil {
+	if err := ix.Upsert(ctx, docs[:1], [][]float32{vec(3)}); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
-	hits, err = rt.Retrieve(ctx, xrag.Query{Vector: vec(4, 3), TopK: 1})
+	hits, err = rt.Retrieve(ctx, xrag.Query{Vector: vec(3), TopK: 1})
 	if err != nil || len(hits) != 1 || hits[0].Document.ID != "alpha" {
 		t.Fatalf("replace hits %+v err %v", hits, err)
 	}
 	if err := ix.Delete(ctx, []string{"alpha"}); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	hits, err = rt.Retrieve(ctx, xrag.Query{Vector: vec(4, 3), TopK: 10})
+	hits, err = rt.Retrieve(ctx, xrag.Query{Vector: vec(3), TopK: 10})
 	if err != nil {
 		t.Fatalf("post-delete retrieve: %v", err)
 	}
@@ -82,7 +82,7 @@ func Run(t *testing.T, newStore Factory) {
 		go func(w int) {
 			defer wg.Done()
 			id := fmt.Sprintf("w%d", w)
-			if err := ix.Upsert(ctx, []xrag.Document{{ID: id, Content: id}}, [][]float32{vec(4, w)}); err != nil {
+			if err := ix.Upsert(ctx, []xrag.Document{{ID: id, Content: id}}, [][]float32{vec(w)}); err != nil {
 				errs <- err
 			}
 		}(w)
