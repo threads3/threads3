@@ -1136,6 +1136,19 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	if call.BlockSensitiveURLSet {
 		spec.BlockSensitiveURL = call.BlockSensitiveURL
 	}
+	secrets := secretflow.References(c)
+	input := append(json.RawMessage(nil), call.Input...)
+	if a.cfg.Vault != nil {
+		substituted, refs, err := vault.Substitute(c, a.cfg.Vault, input)
+		if err != nil {
+			return ToolOutcome{}, durable.System(err)
+		}
+		input = substituted
+		secrets = append(secrets, refs...)
+	}
+	if len(secrets) != 0 {
+		c = c.WithValue(secretflow.Key(), append([]vault.Reference(nil), secrets...))
+	}
 	tc := tool.Call{
 		Agent:          a.cfg.Name,
 		CallID:         call.ID,
@@ -1143,7 +1156,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		TaskID:         thread,
 		RunID:          thread,
 		IdempotencyKey: thread + "/" + call.ID,
-		Input:          append(json.RawMessage(nil), call.Input...),
+		Input:          input,
 		Workdir:        a.cfg.Workdir,
 		Emit: func(eventType string, data any) {
 			Emit(c, map[string]any{"type": eventType, "data": data})
@@ -1155,21 +1168,6 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
-		var secrets []vault.Reference
-		if a.cfg.Vault != nil {
-			substituted, refs, err := vault.Substitute(ctx, a.cfg.Vault, call.Input)
-			if err != nil {
-				return ToolOutcome{}, durable.System(err)
-			}
-			secrets = refs
-			tc.Input = substituted
-		}
-		if inherited, ok := ctx.Value(secretflow.Key()).([]vault.Reference); ok && len(inherited) != 0 {
-			secrets = append(append([]vault.Reference(nil), inherited...), secrets...)
-		}
-		if len(secrets) != 0 {
-			ctx = context.WithValue(ctx, secretflow.Key(), append([]vault.Reference(nil), secrets...))
-		}
 		if err := tool.Validate(spec, tc.Input); err != nil {
 			msg := err.Error()
 			if len(secrets) != 0 {

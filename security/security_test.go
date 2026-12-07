@@ -210,6 +210,40 @@ func TestVaultRedactionFollowsNestedToolCalls(t *testing.T) {
 	}
 }
 
+func TestVaultResolutionFailureRetriesBeforeEffectStarts(t *testing.T) {
+	calls := 0
+	v := vault.VaultFunc(func(context.Context, string) (vault.Secret, error) {
+		calls++
+		if calls == 1 {
+			return vault.Secret{}, strconv.ErrSyntax
+		}
+		return vault.Secret{Value: "recovered-secret"}, nil
+	})
+	ran := 0
+	write := tool.Func(tool.Spec{Name: "write_secret", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		ran++
+		return tool.TextResult("written", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("w1", "write_secret", `{"token":"{{secret:github}}"}`)},
+		{Message: textMsg("done")},
+	}})
+	a, err := agent.New(agent.Config{Name: "vault-retry", Model: fm, Tools: []tool.Tool{write}, Vault: v})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(context.Background(), "vault-retry-thread", agent.Prompt("go")); err == nil {
+		t.Fatal("first run unexpectedly succeeded")
+	}
+	res, err := a.Continue(context.Background(), "vault-retry-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || ran != 1 {
+		t.Fatalf("status=%s ran=%d", res.Status, ran)
+	}
+}
+
 func TestEgressPolicyAndSensitiveURL(t *testing.T) {
 	p := &tool.EgressPolicy{Rules: []tool.EgressRule{{Host: "*.example.com", Ports: []int{443}, Methods: []string{"GET"}}}}
 	if !p.Allows("GET", mustURL(t, "https://api.example.com/x")) {
