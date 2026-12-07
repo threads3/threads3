@@ -261,6 +261,38 @@ func TestRecordSetupErrorKeepsExistingTape(t *testing.T) {
 	}
 }
 
+func TestReplayIgnoresIncompleteNewerGeneration(t *testing.T) {
+	dir := t.TempDir()
+	msg := &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}
+	m, err := Record(staticModel{msg: msg}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	stream, err := m.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Collect(stream, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, replayTapeDir, "gen-00000000000000000002"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Replay(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err = rep.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Collect(stream, nil)
+	if err != nil || schema.Text(got.Content) != "answer" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 func TestReplayIgnoresRuntimeMessageIdentity(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Record(staticModel{msg: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, dir)
@@ -316,8 +348,12 @@ func TestSupersededRecorderDoesNotRecreateTape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Record(staticModel{msg: msg}, dir); err != nil {
+	newRecorder, err := Record(staticModel{msg: msg}, dir)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if filepath.Dir(newRecorder.(*recordingModel).path) <= filepath.Dir(oldRecorder.(*recordingModel).path) {
+		t.Fatal("recording generations are not monotonic")
 	}
 	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
 	stream, err := oldRecorder.Stream(context.Background(), req)
