@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"reflect"
@@ -96,8 +97,14 @@ func (m *MemoryIndexer) Retrieve(_ context.Context, q Query) ([]Hit, error) {
 }
 
 func matchFilter(meta, filter map[string]any) bool {
-	for k, v := range filter {
-		if !reflect.DeepEqual(meta[k], v) {
+	for k, want := range filter {
+		got, ok := meta[k]
+		if !ok {
+			return false
+		}
+		graw, gerr := json.Marshal(got)
+		wraw, werr := json.Marshal(want)
+		if gerr != nil || werr != nil || !reflect.DeepEqual(graw, wraw) {
 			return false
 		}
 	}
