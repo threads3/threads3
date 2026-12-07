@@ -309,6 +309,33 @@ func TestRecordKeepsUnrelatedEvaluationFiles(t *testing.T) {
 	}
 }
 
+func TestSupersededRecorderDoesNotRecreateTape(t *testing.T) {
+	dir := t.TempDir()
+	msg := &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}
+	oldRecorder, err := Record(staticModel{msg: msg}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(staticModel{msg: msg}, dir); err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	stream, err := oldRecorder.Stream(context.Background(), req)
+	if err == nil {
+		_, err = Collect(stream, nil)
+	}
+	if err == nil || !strings.Contains(err.Error(), "superseded") {
+		t.Fatalf("expected superseded recording error: %v", err)
+	}
+	items, err := os.ReadDir(filepath.Join(dir, replayTapeDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("superseded tape was recreated; tape dir entries: %d", len(items))
+	}
+}
+
 func mustLatestTape(t *testing.T, dir string) string {
 	t.Helper()
 	path, err := latestTapeFile(filepath.Join(dir, replayTapeDir))

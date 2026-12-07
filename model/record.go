@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/threads3/threads3/schema"
@@ -29,6 +30,8 @@ type tapeHeader struct {
 }
 
 const replayTapeHeaderType = "threads3-model-tape"
+
+var tapeSequence atomic.Uint64
 
 type tapeEvent struct {
 	Type       string          `json:"type"`
@@ -70,7 +73,7 @@ func Record(m Model, dir string) (Model, error) {
 	if err := os.MkdirAll(tapeDir, 0o700); err != nil {
 		return nil, err
 	}
-	name := fmt.Sprintf("%s%d-%s%s", replayTapePrefix, time.Now().UnixNano(), tapeID, replayTapeSuffix)
+	name := fmt.Sprintf("%s%020d-%012d-%s%s", replayTapePrefix, time.Now().UnixNano(), tapeSequence.Add(1), tapeID, replayTapeSuffix)
 	tapePath := filepath.Join(tapeDir, name)
 	tmpPath := tapePath + ".tmp"
 	header, err := json.Marshal(tapeHeader{Type: replayTapeHeaderType, Info: m.Info(), Capabilities: m.Capabilities()})
@@ -250,7 +253,14 @@ func (m *recordingModel) append(entry tapeEntry) error {
 func (m *recordingModel) writeTapeLine(raw []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	f, err := os.OpenFile(m.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	latest, err := latestTapeFile(filepath.Dir(m.path))
+	if err != nil {
+		return fmt.Errorf("model: find recording tape: %w", err)
+	}
+	if latest != m.path {
+		return errors.New("model: recording tape superseded")
+	}
+	f, err := os.OpenFile(m.path, os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("model: open recording tape: %w", err)
 	}
@@ -306,6 +316,26 @@ func Replay(dir string) (Model, error) {
 	return &replayModel{meta: header, entries: entries}, nil
 }
 
+func generatedTapeName(name string) bool {
+	if !strings.HasPrefix(name, replayTapePrefix) || !strings.HasSuffix(name, replayTapeSuffix) {
+		return false
+	}
+	stem := strings.TrimSuffix(strings.TrimPrefix(name, replayTapePrefix), replayTapeSuffix)
+	parts := strings.Split(stem, "-")
+	if len(parts) != 3 || len(parts[0]) != 20 || len(parts[1]) != 12 || len(parts[2]) != 32 {
+		return false
+	}
+	for _, digits := range parts[:2] {
+		for _, r := range digits {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	_, err := hex.DecodeString(parts[2])
+	return err == nil
+}
+
 func latestTapeFile(dir string) (string, error) {
 	items, err := os.ReadDir(dir)
 	if err != nil {
@@ -316,9 +346,8 @@ func latestTapeFile(dir string) (string, error) {
 		if item.IsDir() {
 			continue
 		}
-		name := item.Name()
-		if strings.HasPrefix(name, replayTapePrefix) && strings.HasSuffix(name, replayTapeSuffix) {
-			names = append(names, name)
+		if generatedTapeName(item.Name()) {
+			names = append(names, item.Name())
 		}
 	}
 	if len(names) == 0 {
@@ -338,7 +367,7 @@ func removeOlderTapes(dir, keep string) {
 			continue
 		}
 		name := item.Name()
-		if name != keep && strings.HasPrefix(name, replayTapePrefix) && strings.HasSuffix(name, replayTapeSuffix) {
+		if name < keep && generatedTapeName(name) {
 			_ = os.Remove(filepath.Join(dir, name))
 		}
 	}
