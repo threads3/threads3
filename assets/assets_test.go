@@ -21,14 +21,16 @@ func TestMemoryStoreVersionsLabelsAndDigestPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r2, err := s.Put(ctx, testAsset("prompt", "support/system", "two"), "second")
+	second := testAsset("prompt", "support/system", "two")
+	second.Metadata = map[string]string{"m": ""}
+	r2, err := s.Put(ctx, second, "second")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r1.Version == r2.Version || r1.Digest == r2.Digest {
 		t.Fatalf("versions not distinct: %v %v", r1, r2)
 	}
-	again, err := s.Put(ctx, testAsset("prompt", "support/system", "two"), "same")
+	again, err := s.Put(ctx, second, "same")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +47,16 @@ func TestMemoryStoreVersionsLabelsAndDigestPin(t *testing.T) {
 	if err != nil || prod != r1 {
 		t.Fatalf("prod = %v, %v", prod, err)
 	}
+	renamed := testAsset("prompt", "support/system", "two")
+	renamed.Metadata = map[string]string{"new": ""}
+	r3, err := s.Put(ctx, renamed, "rename empty metadata key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r3.Version == r2.Version {
+		t.Fatalf("empty metadata key rename reused %v", r3)
+	}
+
 	if err := s.Label(ctx, Ref{Kind: "prompt", Name: "support/system", Version: r2.Version}, "unpinned"); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +72,7 @@ func TestMemoryStoreVersionsLabelsAndDigestPin(t *testing.T) {
 		t.Fatalf("mismatched digest err = %v", err)
 	}
 	h, err := s.History(ctx, "prompt", "support/system")
-	if err != nil || len(h) != 2 || h[0].Ref != r2 || h[1].Ref != r1 {
+	if err != nil || len(h) != 3 || h[0].Ref != r3 || h[1].Ref != r2 || h[2].Ref != r1 {
 		t.Fatalf("history = %#v, %v", h, err)
 	}
 }
