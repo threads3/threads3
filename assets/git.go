@@ -512,7 +512,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	}
 	if refreshable {
 		refreshInput := []byte(paths[0] + "\x00" + paths[1] + "\x00")
-		if _, err := g.gitInput(ctx, refreshInput, nil, "update-index", "-q", "--refresh", "-z", "--stdin"); err != nil {
+		if _, err := g.gitInput(ctx, refreshInput, nil, "update-index", "-q", "--really-refresh", "-z", "--stdin"); err != nil {
 			return Ref{}, err
 		}
 	}

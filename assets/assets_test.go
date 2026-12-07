@@ -379,6 +379,41 @@ func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
 	}
 }
 
+func TestGitStoreRefusesLineEndingEditWithIgnoreStat(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("assets/** text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"config", "core.ignoreStat", "true"},
+		{"config", "core.autocrlf", "true"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "ignorestat-eol", "a\nb"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	contentPath := filepath.Join(root, "assets", "prompt", "ignorestat-eol", "content")
+	if err := os.WriteFile(contentPath, []byte("a\nb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "ignorestat-eol", "a\nc"), "second"); err == nil {
+		t.Fatal("put overwrote line-ending edit with ignoreStat")
+	}
+}
+
 func TestGitStoreRefusesUnstagedModeEditWithIgnoreStat(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
