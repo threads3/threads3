@@ -158,6 +158,9 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 
 // Retrieve implements rag.Retriever.
 func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) {
+	if q.Text != "" || q.Hybrid {
+		return nil, errors.New("milvus: text and hybrid queries are not supported")
+	}
 	if len(q.Vector) == 0 {
 		return nil, errors.New("milvus: vector query required")
 	}

@@ -55,6 +55,14 @@ func (s *Store) Ensure(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, q); err != nil {
 		return err
 	}
+	var typ string
+	err := s.DB.QueryRowContext(ctx, `SELECT format_type(a.atttypid,a.atttypmod) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relname=$1 AND a.attname='embedding'`, s.table()).Scan(&typ)
+	if err != nil {
+		return err
+	}
+	if want := fmt.Sprintf("vector(%d)", s.Dim); typ != want {
+		return fmt.Errorf("pgvector: table %s embedding type %s, want %s", s.table(), typ, want)
+	}
 	return nil
 }
 
@@ -118,6 +126,9 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 
 // Retrieve implements rag.Retriever.
 func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) {
+	if q.Text != "" || q.Hybrid {
+		return nil, errors.New("pgvector: text and hybrid queries are not supported")
+	}
 	if len(q.Vector) == 0 {
 		return nil, errors.New("pgvector: vector query required")
 	}

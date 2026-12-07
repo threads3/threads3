@@ -136,9 +136,14 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 		if len(vecs[i]) != s.Dim {
 			return fmt.Errorf("qdrant: vector dim %d want %d", len(vecs[i]), s.Dim)
 		}
-		payload, _ := json.Marshal(storedPayload{Document: d})
+		payload, err := json.Marshal(storedPayload{Document: d})
+		if err != nil {
+			return fmt.Errorf("qdrant: document %s metadata: %w", d.ID, err)
+		}
 		var decoded map[string]any
-		_ = json.Unmarshal(payload, &decoded)
+		if err := json.Unmarshal(payload, &decoded); err != nil {
+			return err
+		}
 		decoded["metadata"] = d.Metadata
 		points = append(points, map[string]any{"id": pointID(d.ID), "vector": vecs[i], "payload": decoded})
 	}
@@ -164,6 +169,9 @@ type searchResponse struct {
 // Retrieve implements rag.Retriever. Text-only and hybrid lexical scoring are
 // not server-side in this first adapter; use a reranker for lexical evidence.
 func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) {
+	if q.Text != "" || q.Hybrid {
+		return nil, errors.New("qdrant: text and hybrid queries are not supported")
+	}
 	if len(q.Vector) == 0 {
 		return nil, errors.New("qdrant: vector query required")
 	}
