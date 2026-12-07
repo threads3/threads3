@@ -911,7 +911,7 @@ func Tools(m Memory, opts ...ToolOption) []tool.Tool {
 		if access != nil && !access.CanRead(in.Scope) {
 			return tool.TextResult("memory scope is not readable", true), nil
 		}
-		items, err := m.Recall(ctx, in.Query, RecallScope(in.Scope), RecallLimit(in.Limit), WithoutUseUpdate())
+		items, err := m.Recall(ctx, in.Query, RecallScope(in.Scope), RecallLimit(in.Limit))
 		if err != nil {
 			return tool.TextResult("memory recall: "+err.Error(), true), nil
 		}
@@ -1043,7 +1043,7 @@ func recallInjection(ctx context.Context, m Memory, policy InjectPolicy, query s
 	if policy.Access != nil && !policy.Access.CanRead(policy.Scope) {
 		return "", false
 	}
-	items, err := m.Recall(ctx, query, RecallScope(policy.Scope), RecallLimit(policy.Limit), WithoutUseUpdate())
+	items, err := m.Recall(ctx, query, RecallScope(policy.Scope), RecallLimit(policy.Limit))
 	if err != nil || len(items) == 0 {
 		return "", false
 	}

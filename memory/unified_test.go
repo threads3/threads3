@@ -234,6 +234,10 @@ func TestMemoryToolsPermissionAndBehavior(t *testing.T) {
 	if err != nil || res.IsError || !strings.Contains(schema.Text(res.Content), "user likes tea") {
 		t.Fatalf("%+v %v", res, err)
 	}
+	used, _ := m.Recall(ctx, "tea", RecallScope("/user/1"), WithoutUseUpdate())
+	if len(used) != 1 || used[0].UseCount != 1 {
+		t.Fatalf("recall tool did not record use: %+v", used)
+	}
 	res, err = byName["memory_remember"].Execute(ctx, tool.Call{Input: json.RawMessage(`{"content":"secret","scope":"/other"}`)})
 	if err != nil || !res.IsError {
 		t.Fatalf("unwritable scope accepted: %+v %v", res, err)
