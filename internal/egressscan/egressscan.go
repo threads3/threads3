@@ -34,7 +34,7 @@ func Scan(input json.RawMessage) ([]string, string) {
 		switch x := x.(type) {
 		case string:
 			for _, found := range urlInText.FindAllString(x, -1) {
-				urls = append(urls, strings.TrimRight(found, ".,;)]}"))
+				urls = append(urls, trimURLPunctuation(found))
 			}
 		case []any:
 			for _, v := range x {
@@ -49,6 +49,21 @@ func Scan(input json.RawMessage) ([]string, string) {
 	}
 	walk(v)
 	return urls, method
+}
+
+func trimURLPunctuation(s string) string {
+	for len(s) != 0 {
+		last := s[len(s)-1]
+		switch {
+		case strings.ContainsRune(".,;)}", rune(last)):
+			s = s[:len(s)-1]
+		case last == ']' && strings.Count(s, "]") > strings.Count(s, "["):
+			s = s[:len(s)-1]
+		default:
+			return s
+		}
+	}
+	return s
 }
 
 var sensitiveURLKey = regexp.MustCompile(`(?i)(^|[?&._-])(token|api[-_]?key|key|secret|password|passwd|credential|auth)(=|$)`)
