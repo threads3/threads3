@@ -123,6 +123,11 @@ type agentSession struct {
 	seenSeq int64
 }
 
+type usageOperation struct {
+	info  model.Info
+	usage schema.Usage
+}
+
 func (s *agentSession) Send(ctx context.Context, input string) (Result, error) {
 	res, err := s.agent.Invoke(ctx, s.thread, agent.Prompt(input))
 	if res == nil {
@@ -137,27 +142,75 @@ func (s *agentSession) Send(ctx context.Context, input string) (Result, error) {
 		}
 		return out, entriesErr
 	}
+	var operations []usageOperation
 	for _, entry := range entries {
-		if entry.Type != log.Message.Name() || entry.Seq <= s.seenSeq {
+		if entry.Seq <= s.seenSeq {
 			continue
-		}
-		var msg schema.Message
-		if json.Unmarshal(entry.Data, &msg) != nil {
-			continue
-		}
-		if msg.Role == schema.RoleAssistant {
-			for _, b := range msg.Content {
-				if b.Type == schema.BlockToolUse {
-					out.ToolCalls = append(out.ToolCalls, ToolCall{Name: b.ToolName, Input: append(json.RawMessage(nil), b.Input...)})
-				}
-			}
 		}
 		s.seenSeq = entry.Seq
+		switch entry.Type {
+		case log.Message.Name():
+			var msg schema.Message
+			if json.Unmarshal(entry.Data, &msg) != nil {
+				continue
+			}
+			if msg.Role == schema.RoleAssistant {
+				for _, b := range msg.Content {
+					if b.Type == schema.BlockToolUse {
+						out.ToolCalls = append(out.ToolCalls, ToolCall{Name: b.ToolName, Input: append(json.RawMessage(nil), b.Input...)})
+					}
+				}
+				usage := schema.Usage{Known: false}
+				if msg.Usage != nil {
+					usage = *msg.Usage
+				}
+				operations = append(operations, usageOperation{info: operationModelInfo(s.agent.ModelInfo(), msg.Provider, msg.Model), usage: usage})
+			}
+		case log.Usage.Name():
+			var data log.UsageData
+			if json.Unmarshal(entry.Data, &data) != nil {
+				continue
+			}
+			operations = append(operations, usageOperation{info: operationModelInfo(s.agent.ModelInfo(), data.Provider, data.Model), usage: data.Usage})
+		}
 	}
-	if res.Usage != nil && len(s.pricing) != 0 {
-		if p, ok := s.pricing.Lookup(s.agent.ModelInfo()); ok {
-			out.CostUSD, out.CostKnown = p.Cost(*res.Usage)
+	if len(s.pricing) != 0 {
+		if len(operations) != 0 {
+			out.CostUSD, out.CostKnown = operationCost(s.pricing, operations)
+		} else if res.Usage != nil {
+			if p, ok := s.pricing.Lookup(s.agent.ModelInfo()); ok {
+				out.CostUSD, out.CostKnown = p.Cost(*res.Usage)
+			}
 		}
 	}
 	return out, err
+}
+
+func operationModelInfo(fallback model.Info, provider, name string) model.Info {
+	if provider != "" {
+		fallback.Provider = provider
+	}
+	if name != "" {
+		fallback.Model = name
+	}
+	return fallback
+}
+
+func operationCost(pricing model.PriceTable, operations []usageOperation) (float64, bool) {
+	var total float64
+	known := true
+	for _, op := range operations {
+		p, ok := pricing.Lookup(op.info)
+		if !ok {
+			known = false
+			continue
+		}
+		cost, complete := p.Cost(op.usage)
+		if !complete {
+			known = false
+			continue
+		}
+		total += cost
+	}
+	return total, known
 }

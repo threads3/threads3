@@ -244,6 +244,35 @@ func TestAgentTargetToolTrajectory(t *testing.T) {
 	}
 }
 
+func TestAgentTargetCostsEachModelCallSeparately(t *testing.T) {
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("answer", false), nil
+	})
+	usage := func() *schema.Usage { return &schema.Usage{InputTokens: 900, OutputTokens: 10, Known: true} }
+	call := schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Usage: usage(), Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "lookup", Input: json.RawMessage(`{}`)}}}
+	final := schema.Message{Role: schema.RoleAssistant, Usage: usage(), Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}
+	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: &call}, {Message: &final}}})
+	a, err := agent.New(agent.Config{Model: fm, Store: log.NewMemory(), Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pricing := model.PriceTable{"fake:fake": {
+		InputPerMTok: 1, OutputPerMTok: 1,
+		Tiers: []model.PricingTier{{AboveInputTokens: 1000, InputPerMTok: 1000, OutputPerMTok: 1000}},
+	}}
+	sess, err := AgentTarget(a, AgentPricing(pricing)).NewSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sess.Send(context.Background(), "look")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.CostKnown || res.CostUSD > 0.01 || res.CostUSD < 0.0018 {
+		t.Fatalf("cost=%f result=%+v", res.CostUSD, res)
+	}
+}
+
 func TestLLMJudgeAndSimulatedUser(t *testing.T) {
 	judge := fake.New(fake.Config{Steps: []fake.Step{assistant(`{"score":1,"reason":"ok"}`)}})
 	sc, err := LLMJudge(judge, "correct").Evaluate(context.Background(), CaseResult{Case: Case{Input: "q"}, Result: Result{Text: "a"}})
