@@ -424,6 +424,55 @@ func TestGitStoreRetriesInterruptedExecutableWriteState(t *testing.T) {
 	}
 }
 
+func TestGitStoreStatRefreshLeavesUnrelatedFilesAlone(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	other := filepath.Join(root, "other.txt")
+	if err := os.WriteFile(other, []byte("other\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "other.txt"},
+		{"commit", "-m", "other"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	cmd := exec.Command("git", "hash-object", "other.txt")
+	cmd.Dir = root
+	blob, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git hash-object: %v\n%s", err, blob)
+	}
+	cmd = exec.Command("git", "update-index", "--cacheinfo", "100644,"+string(bytes.TrimSpace(blob))+",other.txt")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git update-index cacheinfo: %v\n%s", err, out)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "scoped-refresh", "one"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command("git", "ls-files", "--debug", "-s", "--", "other.txt")
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git ls-files: %v\n%s", err, out)
+	}
+	if !bytes.Contains(out, []byte("mtime: 0:0")) {
+		t.Fatalf("asset put refreshed unrelated index stat: %s", out)
+	}
+}
+
 func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

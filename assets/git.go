@@ -408,9 +408,9 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	if err != nil {
 		return Ref{}, err
 	}
-	// Refreshing stat information can rewrite the index blob when a raw text
-	// asset is inconsistent with the configured clean filter; only refresh
-	// exact round-trips and leave those rare checkouts without stat metadata.
+	// Staging exact round-trips refreshes checkout stat metadata without
+	// changing their blob ids. Skip that optimization when a raw text asset
+	// is inconsistent with the configured clean filter.
 	refreshable := true
 	for path, blob := range expectedBlobs {
 		clean, err := g.gitInput(ctx, expected[path], nil, "hash-object", "--path="+path, "--stdin")
@@ -503,8 +503,11 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		return Ref{}, err
 	}
 	if refreshable {
-		refreshInput := []byte(paths[0] + "\x00" + paths[1] + "\x00")
-		if _, err := g.gitInput(ctx, refreshInput, nil, "update-index", "-q", "--really-refresh", "-z", "--stdin"); err != nil {
+		clearInput := []byte(paths[0] + "\x00" + paths[1] + "\x00")
+		if _, err := g.gitInput(ctx, clearInput, nil, "update-index", "--no-assume-unchanged", "-z", "--stdin"); err != nil {
+			return Ref{}, err
+		}
+		if _, err := g.git(ctx, append([]string{"add", "--"}, gitLiteralPaths(rel, metaRel)...)...); err != nil {
 			return Ref{}, err
 		}
 	}
