@@ -136,8 +136,9 @@ type SubAgent struct {
 	InterruptOn map[string]InterruptConfig
 	// Agent is a ready-made sub-agent (an agentkit or deep agent with its
 	// own stack, Deep Agents' CompiledSubAgent); Model, Tools and
-	// Middleware are then ignored. It must use a durable checkpointer for
-	// its threads to survive restarts.
+	// Middleware are then ignored. Middleware inherited by the whole deep
+	// agent (WithSubAgentMiddleware) is merged into a derived copy. It must
+	// use a durable checkpointer for its threads to survive restarts.
 	Agent *agent.Agent
 	// Run is a sub-agent as a function — a kernel graph, a workflow, a
 	// remote call — given the task's thread id and prompt, returning the

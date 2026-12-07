@@ -147,6 +147,34 @@ func New(cfg Config) (*Agent, error) {
 	return a, nil
 }
 
+// WithMiddleware returns a copy of the agent with ms merged into its
+// middleware chain. A middleware named like an existing one replaces it in
+// place; the original agent is unchanged. Model, tools, thread store and KV
+// store are shared with the original.
+func (a *Agent) WithMiddleware(ms ...Middleware) (*Agent, error) {
+	cfg := a.cfg
+	cfg.Middleware = append([]Middleware(nil), a.cfg.Middleware...)
+	for _, mw := range ms {
+		if mw == nil {
+			cfg.Middleware = append(cfg.Middleware, mw)
+			continue
+		}
+		replaced := false
+		for i, existing := range cfg.Middleware {
+			if existing.Name() == mw.Name() {
+				cfg.Middleware[i] = mw
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			cfg.Middleware = append(cfg.Middleware, mw)
+		}
+	}
+	cfg.Callbacks.Handlers = append([]Handler(nil), a.cfg.Callbacks.Handlers...)
+	return New(cfg)
+}
+
 // Input is one user input batch. Entries are application-owned log entries
 // committed with the input step (for example pinned UI state); they must use
 // registered entry types and be derivable from this input.

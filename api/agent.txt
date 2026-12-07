@@ -187,6 +187,7 @@ method (*Agent) Steer(context.Context, string, ...schema.Message) error
 method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
 method (*Agent) StreamFrom(context.Context, string, Input, int64) iter.Seq2[Event, error]
 method (*Agent) View(context.Context, string) (log.View, error)
+method (*Agent) WithMiddleware(...Middleware) (*Agent, error)
 method (*Compaction) Validate() error
 method (*ModelResponse) ToolCalls() []ToolCall
 method (*Result) Interrupted() bool

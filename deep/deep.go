@@ -533,7 +533,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 	}
 	build := func(s SubAgent) (*agent.Agent, error) {
 		if s.Agent != nil {
-			return s.Agent, nil
+			if len(cfg.subMW) == 0 {
+				return s.Agent, nil
+			}
+			return s.Agent.WithMiddleware(cfg.subMW...)
 		}
 		sm, tools := s.Model, s.Tools
 		if sm == nil {
