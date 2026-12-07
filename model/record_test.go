@@ -126,6 +126,54 @@ func TestRecordReplayStreamConstructorError(t *testing.T) {
 	}
 }
 
+type failStream struct{ err error }
+
+func (s *failStream) Recv() (StreamEvent, error) { return StreamEvent{}, s.err }
+func (s *failStream) Close() error               { return nil }
+
+type midstreamErrorModel struct{ err error }
+
+func (m midstreamErrorModel) Info() Info                 { return Info{Provider: "static", Model: "err"} }
+func (m midstreamErrorModel) Capabilities() Capabilities { return Capabilities{} }
+func (m midstreamErrorModel) Stream(context.Context, *Request) (Stream, error) {
+	return &failStream{err: m.err}, nil
+}
+
+func TestReplayPreservesFallbackableErrors(t *testing.T) {
+	rateLimited := schema.Errorf(schema.CodeRateLimited, "slow down")
+	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	for name, inner := range map[string]Model{
+		"constructor": streamErrorModel{err: rateLimited},
+		"midstream":   midstreamErrorModel{err: rateLimited},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			rec, err := Record(inner, dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err := rec.Stream(context.Background(), req)
+			if err == nil {
+				_, err = Collect(stream, nil)
+			}
+			if err == nil {
+				t.Fatal("recorded error missing")
+			}
+			rep, err := Replay(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream, err = rep.Stream(context.Background(), req)
+			if err == nil {
+				_, err = Collect(stream, nil)
+			}
+			if err == nil || !Fallbackable(err) {
+				t.Fatalf("replayed error %v is not fallbackable", err)
+			}
+		})
+	}
+}
+
 type captureModel struct{ url string }
 
 func (m captureModel) Info() Info                 { return Info{Provider: "capture", Model: "one"} }

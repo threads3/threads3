@@ -33,12 +33,14 @@ type tapeEvent struct {
 }
 
 type tapeEntry struct {
-	Request    json.RawMessage `json:"request"`
-	Events     []tapeEvent     `json:"events,omitempty"`
-	Message    *schema.Message `json:"message,omitempty"`
-	Error      string          `json:"error,omitempty"`
-	StartError string          `json:"start_error,omitempty"`
-	HTTP       []Attempt       `json:"http,omitempty"`
+	Request        json.RawMessage `json:"request"`
+	Events         []tapeEvent     `json:"events,omitempty"`
+	Message        *schema.Message `json:"message,omitempty"`
+	Error          string          `json:"error,omitempty"`
+	ErrorCode      string          `json:"error_code,omitempty"`
+	StartError     string          `json:"start_error,omitempty"`
+	StartErrorCode string          `json:"start_error_code,omitempty"`
+	HTTP           []Attempt       `json:"http,omitempty"`
 }
 
 // Record wraps m and records every completed model invocation in dir. The
@@ -89,7 +91,7 @@ func (m *recordingModel) Stream(ctx context.Context, req *Request) (Stream, erro
 	}
 	stream, err := m.model.Stream(ctx, req)
 	if err != nil {
-		entry := tapeEntry{Request: canonical, StartError: err.Error(), HTTP: capture.Attempts()}
+		entry := tapeEntry{Request: canonical, StartError: err.Error(), StartErrorCode: string(schema.CodeOf(err)), HTTP: capture.Attempts()}
 		if writeErr := m.append(entry); writeErr != nil {
 			return nil, errors.Join(err, writeErr)
 		}
@@ -138,6 +140,7 @@ type recordingStream struct {
 	events  []StreamEvent
 	done    bool
 	err     string
+	errCode string
 }
 
 func (s *recordingStream) Recv() (StreamEvent, error) {
@@ -152,15 +155,15 @@ func (s *recordingStream) Recv() (StreamEvent, error) {
 		// The final model message is authoritative, so persist the tape entry
 		// before exposing it. A recording that cannot be written must fail the
 		// evaluation instead of silently losing the invocation.
-		if writeErr := s.finish(""); writeErr != nil {
+		if writeErr := s.finish("", ""); writeErr != nil {
 			return StreamEvent{}, writeErr
 		}
 	}
 	if err != nil {
 		if errors.Is(err, io.EOF) {
-			_ = s.finish("")
+			_ = s.finish("", "")
 		} else {
-			_ = s.finish(err.Error())
+			_ = s.finish(err.Error(), string(schema.CodeOf(err)))
 		}
 	}
 	return ev, err
@@ -169,22 +172,23 @@ func (s *recordingStream) Recv() (StreamEvent, error) {
 func (s *recordingStream) Close() error {
 	err := s.stream.Close()
 	if err != nil && s.err == "" {
-		_ = s.finish(err.Error())
+		_ = s.finish(err.Error(), string(schema.CodeOf(err)))
 	} else {
-		_ = s.finish("")
+		_ = s.finish("", "")
 	}
 	return err
 }
 
-func (s *recordingStream) finish(errText string) error {
+func (s *recordingStream) finish(errText, errCode string) error {
 	if s.done {
 		return nil
 	}
 	s.done = true
 	if errText != "" {
 		s.err = errText
+		s.errCode = errCode
 	}
-	entry := tapeEntry{Request: append(json.RawMessage(nil), s.request...), Events: tapeEvents(s.events), Message: s.message, Error: s.err, HTTP: s.capture.Attempts()}
+	entry := tapeEntry{Request: append(json.RawMessage(nil), s.request...), Events: tapeEvents(s.events), Message: s.message, Error: s.err, ErrorCode: s.errCode, HTTP: s.capture.Attempts()}
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("model: encode recording: %w", err)
@@ -291,13 +295,13 @@ func (m *replayModel) Stream(_ context.Context, req *Request) (Stream, error) {
 	entry := m.entries[idx]
 	m.mu.Unlock()
 	if entry.StartError != "" {
-		return nil, errors.New("model: recorded stream error: " + entry.StartError)
+		return nil, recordedError(entry.StartError, entry.StartErrorCode)
 	}
 	events := streamEvents(entry.Events)
 	if len(events) == 0 && entry.Message != nil {
 		events = append(events, StreamEvent{Type: EventMessageDone, Message: entry.Message})
 	}
-	return &replayStream{events: events, err: entry.Error}, nil
+	return &replayStream{events: events, err: entry.Error, errCode: entry.ErrorCode}, nil
 }
 
 func tapeEvents(in []StreamEvent) []tapeEvent {
@@ -324,8 +328,17 @@ func clipReplayDiff(s string) string {
 }
 
 type replayStream struct {
-	events []StreamEvent
-	err    string
+	events  []StreamEvent
+	err     string
+	errCode string
+}
+
+func recordedError(text, code string) error {
+	if code == "" {
+		return errors.New("model: recorded stream error: " + text)
+	}
+	msg := strings.TrimPrefix(text, code+": ")
+	return schema.Errorf(schema.Code(code), "model: recorded stream error: %s", msg)
 }
 
 func (s *replayStream) Recv() (StreamEvent, error) {
@@ -335,8 +348,9 @@ func (s *replayStream) Recv() (StreamEvent, error) {
 		return ev, nil
 	}
 	if s.err != "" {
-		err := errors.New("model: recorded stream error: " + s.err)
+		err := recordedError(s.err, s.errCode)
 		s.err = ""
+		s.errCode = ""
 		return StreamEvent{}, err
 	}
 	return StreamEvent{}, io.EOF
@@ -345,6 +359,7 @@ func (s *replayStream) Recv() (StreamEvent, error) {
 func (s *replayStream) Close() error {
 	s.events = nil
 	s.err = ""
+	s.errCode = ""
 	return nil
 }
 
