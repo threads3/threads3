@@ -178,6 +178,22 @@ func sharedStrings(zr *zip.Reader) ([]string, error) {
 	return nil, nil
 }
 
+func cellColumn(ref string) int {
+	col := 0
+	seen := false
+	for _, c := range []byte(ref) {
+		if c < 'A' || c > 'Z' {
+			break
+		}
+		seen = true
+		col = col*26 + int(c-'A'+1)
+	}
+	if !seen || col == 0 {
+		return -1
+	}
+	return col - 1
+}
+
 func sheetRows(raw []byte, shared []string) ([][]string, error) {
 	var sheet struct {
 		Rows []struct {
@@ -206,7 +222,14 @@ func sheetRows(raw []byte, shared []string) ([][]string, error) {
 			} else if c.Type == "inlineStr" {
 				v = c.Inline.Text
 			}
-			row = append(row, v)
+			col := len(row)
+			if n := cellColumn(c.Ref); n >= 0 {
+				col = n
+			}
+			for len(row) <= col {
+				row = append(row, "")
+			}
+			row[col] = v
 		}
 		rows = append(rows, row)
 	}
