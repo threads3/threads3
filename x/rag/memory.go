@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/threads3/threads3/schema"
 )
 
 // MemoryIndexer is the reference in-memory Indexer and Retriever. It is
@@ -17,6 +20,7 @@ type MemoryIndexer struct {
 	mu   sync.RWMutex
 	docs map[string]Document
 	vecs map[string][]float32
+	dim  int
 }
 
 // NewMemoryIndexer returns an empty in-memory index.
@@ -36,10 +40,22 @@ func (m *MemoryIndexer) Upsert(_ context.Context, docs []Document, vecs [][]floa
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	dim := m.dim
+	for _, v := range vecs {
+		if len(v) == 0 {
+			return errors.New("rag: empty vector")
+		}
+		if dim == 0 {
+			dim = len(v)
+		} else if len(v) != dim {
+			return fmt.Errorf("rag: vector dim %d want %d", len(v), dim)
+		}
+	}
 	for i, d := range docs {
-		m.docs[d.ID] = d
+		m.docs[d.ID] = cloneDocument(d)
 		m.vecs[d.ID] = append([]float32(nil), vecs[i]...)
 	}
+	m.dim = dim
 	return nil
 }
 
@@ -62,6 +78,9 @@ func (m *MemoryIndexer) Retrieve(_ context.Context, q Query) ([]Hit, error) {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if len(q.Vector) != 0 && m.dim != 0 && len(q.Vector) != m.dim {
+		return nil, fmt.Errorf("rag: query vector dim %d want %d", len(q.Vector), m.dim)
+	}
 	out := make([]Hit, 0, len(m.docs))
 	for id, d := range m.docs {
 		if !matchFilter(d.Metadata, q.Filter) {
@@ -82,7 +101,7 @@ func (m *MemoryIndexer) Retrieve(_ context.Context, q Query) ([]Hit, error) {
 				score = lex
 			}
 		}
-		out = append(out, Hit{Document: d, Score: score})
+		out = append(out, Hit{Document: cloneDocument(d), Score: score})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Score != out[j].Score {
@@ -94,6 +113,39 @@ func (m *MemoryIndexer) Retrieve(_ context.Context, q Query) ([]Hit, error) {
 		out = out[:k]
 	}
 	return out, nil
+}
+
+func cloneDocument(d Document) Document {
+	out := d
+	out.Blocks = append([]schema.Block(nil), d.Blocks...)
+	out.Metadata = cloneMetadata(d.Metadata)
+	return out
+}
+
+func cloneMetadata(meta map[string]any) map[string]any {
+	if meta == nil {
+		return nil
+	}
+	out := make(map[string]any, len(meta))
+	for k, v := range meta {
+		out[k] = cloneValue(v)
+	}
+	return out
+}
+
+func cloneValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		return cloneMetadata(x)
+	case []any:
+		out := append([]any(nil), x...)
+		for i := range out {
+			out[i] = cloneValue(out[i])
+		}
+		return out
+	default:
+		return v
+	}
 }
 
 func matchFilter(meta, filter map[string]any) bool {

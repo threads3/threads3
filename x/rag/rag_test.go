@@ -37,3 +37,17 @@ func TestMemoryIndexerFilterNullAndJSONNumbers(t *testing.T) {
 		t.Fatalf("nil hits %+v err %v", hits, err)
 	}
 }
+
+func TestMemoryIndexerRejectsInconsistentVectorDimensions(t *testing.T) {
+	m := xrag.NewMemoryIndexer()
+	ctx := context.Background()
+	if err := m.Upsert(ctx, []xrag.Document{{ID: "one", Content: "one"}}, [][]float32{{1, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Upsert(ctx, []xrag.Document{{ID: "two", Content: "two"}}, [][]float32{{1, 0, 0}}); err == nil {
+		t.Fatal("upsert accepted mismatched dimension")
+	}
+	if _, err := m.Retrieve(ctx, xrag.Query{Vector: []float32{1, 0, 0}}); err == nil {
+		t.Fatal("retrieve accepted mismatched dimension")
+	}
+}
