@@ -186,10 +186,6 @@ func parseGitTreeEntries(out string) map[string]gitEntry {
 	return entries
 }
 
-func (g *GitStore) filteredCheckoutBytes(ctx context.Context, slash string) ([]byte, error) {
-	return g.gitBytes(ctx, "cat-file", "--filters", "--path="+slash, "HEAD:"+slash)
-}
-
 func (g *GitStore) filteredBlobBytes(ctx context.Context, slash, blob string) ([]byte, error) {
 	return g.gitBytes(ctx, "cat-file", "--filters", "--path="+slash, blob)
 }
@@ -223,17 +219,13 @@ func parseGitFileFlags(out string) map[string]byte {
 	return flags
 }
 
-func (g *GitStore) assetModes(ctx context.Context, paths ...string) (map[string]string, error) {
+func (g *GitStore) assetModes(ctx context.Context, head string, paths ...string) (map[string]string, error) {
 	modes := map[string]string{}
 	for _, p := range paths {
 		modes[filepath.ToSlash(p)] = "100644"
 	}
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]gitEntry{}
-	head, err := g.headCommit(ctx)
-	if err != nil {
-		return nil, err
-	}
 	if head != "" {
 		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", "HEAD", "--"}, literals...)...)
 		if err != nil {
@@ -263,13 +255,9 @@ func gitCheckoutMode(mode string) os.FileMode {
 // when git's diff machinery would hide them. Exact
 // expected bytes/blob ids are the one exception: they are the residue of an
 // interrupted Put retry.
-func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs, expectedModes map[string]string, paths ...string) (bool, error) {
+func (g *GitStore) worktreeDirty(ctx context.Context, head string, expected map[string][]byte, expectedBlobs, expectedModes map[string]string, paths ...string) (bool, error) {
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]gitEntry{}
-	head, err := g.headCommit(ctx)
-	if err != nil {
-		return false, err
-	}
 	if head != "" {
 		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", "HEAD", "--"}, literals...)...)
 		if err != nil {
@@ -335,7 +323,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 			if !fileExists {
 				return true, nil
 			}
-			filtered, err := g.filteredCheckoutBytes(ctx, slash)
+			filtered, err := g.filteredBlobBytes(ctx, slash, headEntry.object)
 			if err != nil {
 				return false, err
 			}
@@ -404,7 +392,11 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	}
 	expected := map[string][]byte{paths[0]: contentCheckout, paths[1]: metaCheckout}
 	expectedBlobs := map[string]string{paths[0]: contentBlob, paths[1]: metaBlob}
-	targetModes, err := g.assetModes(ctx, rel, metaRel)
+	head, err := g.headCommit(ctx)
+	if err != nil {
+		return Ref{}, err
+	}
+	targetModes, err := g.assetModes(ctx, head, rel, metaRel)
 	if err != nil {
 		return Ref{}, err
 	}
@@ -426,7 +418,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 			break
 		}
 	}
-	dirty, err := g.worktreeDirty(ctx, expected, expectedBlobs, targetModes, rel, metaRel)
+	dirty, err := g.worktreeDirty(ctx, head, expected, expectedBlobs, targetModes, rel, metaRel)
 	if err != nil {
 		return Ref{}, err
 	}
@@ -434,10 +426,6 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		return Ref{}, fmt.Errorf("assets: git worktree has uncommitted changes for %s/%s", a.Kind, a.Name)
 	}
 
-	head, err := g.headCommit(ctx)
-	if err != nil {
-		return Ref{}, err
-	}
 	indexFile, err := os.CreateTemp(filepath.Dir(g.lockPath), "index-*")
 	if err != nil {
 		return Ref{}, err
@@ -463,7 +451,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	version := ""
 	commit := ""
 	if unchanged {
-		version, err = g.git(ctx, append([]string{"log", "-1", "--format=%H", "--"}, gitLiteralPaths(rel, metaRel)...)...)
+		version, err = g.git(ctx, append([]string{"log", "-1", "--format=%H", head, "--"}, gitLiteralPaths(rel, metaRel)...)...)
 		if err != nil {
 			return Ref{}, err
 		}
