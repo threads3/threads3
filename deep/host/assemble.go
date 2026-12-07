@@ -258,7 +258,7 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 	}
 	if h.Memory != nil {
 		var ts []tool.Tool
-		for _, t := range memory.Tools(*h.Memory) {
+		for _, t := range memory.AccessTools(*h.Memory) {
 			if slices.Contains(def.Tools, t.Spec().Name) {
 				ts = append(ts, t)
 			}

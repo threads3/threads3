@@ -1,5 +1,18 @@
 # Migration guide
 
+## Unified memory constructor (unreleased)
+
+The legacy per-kind memory tool constructor is renamed:
+
+```go
+// before
+memory.Tools(memory.ToolsConfig{Store: store, Kinds: kinds, Access: access})
+
+// after
+memory.AccessTools(memory.ToolsConfig{Store: store, Kinds: kinds, Access: access})
+```
+
+`memory.Tools` now belongs to the unified scoped memory API and is called as `memory.Tools(unified, memory.ToolDefaultScope(...), memory.ToolAccess(...))`. The legacy `memory_write`/`memory_search`/`memory_delete` tools remain available through `AccessTools`; there is no automatic migration of legacy memory entries into `memory.Unified` in this milestone.
 
 ## Unified tracing callbacks (unreleased)
 
