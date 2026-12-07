@@ -148,15 +148,38 @@ func AppendCase(path string, c Case) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	enc := json.NewEncoder(f)
-	enc.SetEscapeHTML(false)
-	err = enc.Encode(c)
+	err = prepareDatasetAppend(f)
+	if err == nil {
+		enc := json.NewEncoder(f)
+		enc.SetEscapeHTML(false)
+		err = enc.Encode(c)
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
+	return err
+}
+
+func prepareDatasetAppend(f *os.File) error {
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Size() != 0 {
+		last := []byte{0}
+		if _, err := f.ReadAt(last, st.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			if _, err := f.WriteAt([]byte{'\n'}, st.Size()); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = f.Seek(0, io.SeekEnd)
 	return err
 }

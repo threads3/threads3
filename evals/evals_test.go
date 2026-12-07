@@ -100,6 +100,24 @@ func TestCheckGateRegressions(t *testing.T) {
 	}
 }
 
+func TestAppendCaseAfterMissingFinalNewline(t *testing.T) {
+	path := t.TempDir() + "/dataset.jsonl"
+	first := `{"id":"one","input":"hi","expected":{}}`
+	if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendCase(path, Case{ID: "two", Input: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := LoadDataset(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ds.Cases) != 2 || ds.Cases[1].ID != "two" {
+		t.Fatalf("%+v", ds)
+	}
+}
+
 func TestSaveDatasetRejectsInvalidBeforeReplacing(t *testing.T) {
 	path := t.TempDir() + "/dataset.jsonl"
 	valid := Dataset{Cases: []Case{{ID: "ok", Input: "hi"}}}
