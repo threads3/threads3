@@ -96,9 +96,6 @@ func VerifyRow(row Row, public ed25519.PublicKey) error {
 // grants. Keys are required for every signed row; an empty KeyID uses keys[""].
 func VerifyRows(rows []Row, keys map[string]ed25519.PublicKey) error {
 	for _, row := range rows {
-		if !row.On() {
-			continue
-		}
 		key, ok := keys[row.KeyID]
 		if !ok {
 			return fmt.Errorf("ext: no trusted key for row %q key %q", row.ID, row.KeyID)
