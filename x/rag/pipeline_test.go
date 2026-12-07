@@ -41,7 +41,7 @@ func TestPipelineIndexesAndSkipsUnchangedDocuments(t *testing.T) {
 	ix := xrag.NewMemoryIndexer()
 	pipe := xrag.Pipeline{
 		Loader:   staticLoader{docs: []xrag.Document{{ID: "one", Content: "alpha"}, {ID: "one", Content: "alpha"}}},
-		Embedder: emb, Indexer: ix, State: kv.NewMemory(nil),
+		Embedder: emb, Indexer: ix, State: kv.NewMemory(nil), Namespace: []string{"rag", "test"},
 	}
 	store := log.NewMemory()
 	run, err := durable.Run(ctx, store, "index", func(c durable.Ctx) (xrag.PipelineStats, error) {
@@ -60,4 +60,35 @@ func TestPipelineIndexesAndSkipsUnchangedDocuments(t *testing.T) {
 	if err != nil || len(hits) != 1 {
 		t.Fatalf("hits %+v err %v", hits, err)
 	}
+}
+
+func TestPipelinePrunesTrailingChunks(t *testing.T) {
+	ctx := context.Background()
+	emb := new(testEmbedder)
+	ix := xrag.NewMemoryIndexer()
+	docs := []xrag.Document{
+		{ID: "p#1", Content: "one", Metadata: map[string]any{xrag.MetaParentID: "p"}},
+		{ID: "p#2", Content: "two", Metadata: map[string]any{xrag.MetaParentID: "p"}},
+	}
+	loader := staticLoader{docs: docs}
+	pipe := xrag.Pipeline{Loader: loader, Embedder: emb, Indexer: ix, State: kv.NewMemory(nil), Namespace: []string{"rag", "prune"}}
+	run, err := durable.Run(ctx, log.NewMemory(), "index", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipe.Loader = staticLoader{docs: docs[:1]}
+	run, err = durable.Run(ctx, log.NewMemory(), "index2", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := ix.Retrieve(ctx, xrag.Query{Vector: []float32{1, 0}, TopK: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hits {
+		if h.Document.ID == "p#2" {
+			t.Fatalf("stale hit %+v", hits)
+		}
+	}
+	_ = run
 }

@@ -22,6 +22,9 @@ type Document struct {
 	Metadata map[string]any `json:"metadata,omitempty"`
 }
 
+// MetaParentID marks the unsplit parent document ID of chunks produced by a Transformer.
+const MetaParentID = "rag.parent_id"
+
 // Source identifies input for a Loader. Open streams the bytes for local or
 // in-memory sources; scheme-aware loaders may use URI instead.
 type Source struct {

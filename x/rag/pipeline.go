@@ -34,13 +34,15 @@ type PipelineStats struct {
 }
 
 type pipelineState struct {
-	Hash string `json:"hash"`
+	Hash   string `json:"hash"`
+	ID     string `json:"id"`
+	Parent string `json:"parent,omitempty"`
 }
 
 // Run indexes src inside a durable workflow. Loader iteration itself is
 // deterministic streaming; every document mutation is a memoized durable step.
 func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
-	if p.Loader == nil || p.Embedder == nil || p.Indexer == nil || p.State == nil {
+	if p.Loader == nil || p.Embedder == nil || p.Indexer == nil || p.State == nil || len(p.Namespace) == 0 {
 		return PipelineStats{}, errors.New("rag: incomplete pipeline")
 	}
 	seq := p.Loader.Load(c, src)
@@ -50,12 +52,18 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 		}
 	}
 	var stats PipelineStats
+	seen := map[string]bool{}
+	parents := map[string]bool{}
 	for doc, err := range seq {
 		if err != nil {
 			return stats, err
 		}
 		if doc.ID == "" {
 			return stats, errors.New("rag: pipeline document without id")
+		}
+		seen[doc.ID] = true
+		if parent, _ := doc.Metadata[MetaParentID].(string); parent != "" {
+			parents[parent] = true
 		}
 		part, err := durable.Step(c, "index-document", func(ctx context.Context) (PipelineStats, error) {
 			return p.indexDocument(ctx, doc)
@@ -70,15 +78,54 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 			return stats, err
 		}
 	}
+	if _, err := durable.Step(c, "prune-documents", func(ctx context.Context) (int, error) {
+		return p.prune(ctx, seen, parents)
+	}); err != nil {
+		return stats, err
+	}
 	return stats, nil
+}
+
+func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[string]bool) (int, error) {
+	ns := p.Namespace
+	var stale []string
+	var keys []string
+	for offset := 0; ; offset += 500 {
+		items, err := p.State.Search(ctx, kv.Query{Prefix: ns, Limit: 500, Offset: offset})
+		if err != nil {
+			return 0, err
+		}
+		for _, it := range items {
+			var st pipelineState
+			if json.Unmarshal(it.Value, &st) != nil || st.ID == "" || st.Parent == "" {
+				continue
+			}
+			if parents[st.Parent] && !seen[st.ID] {
+				stale = append(stale, st.ID)
+				keys = append(keys, it.Key)
+			}
+		}
+		if len(items) < 500 {
+			break
+		}
+	}
+	if len(stale) == 0 {
+		return 0, nil
+	}
+	if err := p.Indexer.Delete(ctx, stale); err != nil {
+		return 0, err
+	}
+	for _, key := range keys {
+		if err := p.State.Delete(ctx, ns, key); err != nil {
+			return 0, err
+		}
+	}
+	return len(stale), nil
 }
 
 func (p Pipeline) indexDocument(ctx context.Context, doc Document) (PipelineStats, error) {
 	h := docHash(doc)
 	ns := p.Namespace
-	if len(ns) == 0 {
-		ns = []string{"rag", "pipeline"}
-	}
 	idSum := sha256.Sum256([]byte(doc.ID))
 	key := "d" + hex.EncodeToString(idSum[:12])
 	if it, err := p.State.Get(ctx, ns, key); err == nil {
@@ -99,10 +146,15 @@ func (p Pipeline) indexDocument(ctx context.Context, doc Document) (PipelineStat
 	if err := p.Indexer.Upsert(ctx, []Document{doc}, vecs); err != nil {
 		return PipelineStats{}, err
 	}
-	if err := p.State.Put(ctx, ns, key, pipelineState{Hash: h}); err != nil {
+	if err := p.State.Put(ctx, ns, key, pipelineState{Hash: h, ID: doc.ID, Parent: parentOf(doc)}); err != nil {
 		return PipelineStats{}, err
 	}
 	return PipelineStats{Documents: 1, Indexed: 1}, nil
+}
+
+func parentOf(d Document) string {
+	p, _ := d.Metadata[MetaParentID].(string)
+	return p
 }
 
 func docHash(d Document) string {

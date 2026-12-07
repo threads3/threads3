@@ -13,7 +13,7 @@ The package includes `MemoryIndexer` (an in-memory reference indexer/retriever),
 
 ## Durable incremental indexing
 
-`x/rag.Pipeline` runs `Loader → Transformer* → Embedder → Indexer` inside `durable`. Each document mutation is a memoized durable step, so a crashed run can resume without repeating completed mutations. A `kv` store tracks document content hashes and unchanged documents are skipped:
+`x/rag.Pipeline` runs `Loader → Transformer* → Embedder → Indexer` inside `durable`. Each document mutation is a memoized durable step, so a crashed run can resume without repeating completed mutations. A `kv` store tracks document content hashes and unchanged documents are skipped. `Namespace` is required and must identify the destination index, because hash state is not safe to share across different indexes:
 
 ```go
 pipe := rag.Pipeline{
@@ -21,6 +21,7 @@ pipe := rag.Pipeline{
     Embedder:  embedder,
     Indexer:   index,
     State:     kvStore,
+    Namespace: []string{"rag", "my-index"},
 }
 stats, err := durable.Run(ctx, store, thread, func(c durable.Ctx) (rag.PipelineStats, error) {
     return pipe.Run(c, source)
