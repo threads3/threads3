@@ -584,13 +584,26 @@ func (m *Unified) Find(ctx context.Context, id string) (Item, bool, error) {
 
 func (m *Unified) recordUse(ctx context.Context, items []Item) error {
 	for _, it := range items {
-		it.UseCount++
-		it.LastUsed = m.now()
 		ns, err := namespace(it.Scope)
 		if err != nil {
 			return err
 		}
-		if _, err := m.putExistingMemory(ctx, ns, it); err != nil {
+		m.mu.Lock()
+		cur, err := m.Store.Get(ctx, ns, it.ID)
+		if errors.Is(err, kv.ErrNotFound) {
+			m.mu.Unlock()
+			continue
+		}
+		if err == nil {
+			var stored Item
+			if cur.Decode(&stored) == nil {
+				stored.UseCount++
+				stored.LastUsed = m.now()
+				err = putMemory(ctx, m.Store, ns, stored)
+			}
+		}
+		m.mu.Unlock()
+		if err != nil {
 			return err
 		}
 	}
