@@ -612,10 +612,14 @@ func (m *Unified) Organize(ctx context.Context, scope string) (OrganizeReport, e
 	var r OrganizeReport
 	for _, key := range keys {
 		group := groups[key]
-		best := group[0]
-		for _, it := range group[1:] {
-			if betterMemory(it, best) {
-				best = it
+		best := mergeMemoryGroup(group)
+		if len(group) > 1 {
+			ns, err := namespace(best.Scope)
+			if err != nil {
+				return r, err
+			}
+			if err := putMemory(ctx, m.Store, ns, best); err != nil {
+				return r, err
 			}
 		}
 		for _, it := range group {
@@ -733,6 +737,43 @@ func (m *Unified) Organize(ctx context.Context, scope string) (OrganizeReport, e
 		}
 	}
 	return r, nil
+}
+
+func mergeMemoryGroup(group []Item) Item {
+	best := group[0]
+	for _, it := range group[1:] {
+		if betterMemory(it, best) {
+			best = it
+		}
+	}
+	merged := best
+	cats := map[string]bool{}
+	for _, it := range group {
+		if it.Created.Before(merged.Created) {
+			merged.Created = it.Created
+		}
+		if it.LastUsed.After(merged.LastUsed) {
+			merged.LastUsed = it.LastUsed
+		}
+		if it.Importance > merged.Importance {
+			merged.Importance = it.Importance
+		}
+		if it.UseCount > merged.UseCount {
+			merged.UseCount = it.UseCount
+		}
+		merged.Conflict = merged.Conflict || it.Conflict
+		for _, c := range it.Categories {
+			cats[c] = true
+		}
+	}
+	if len(cats) > 0 {
+		merged.Categories = make([]string, 0, len(cats))
+		for c := range cats {
+			merged.Categories = append(merged.Categories, c)
+		}
+		sort.Strings(merged.Categories)
+	}
+	return merged
 }
 
 func betterMemory(a, b Item) bool {

@@ -88,6 +88,40 @@ func TestUnifiedOrganize(t *testing.T) {
 	}
 }
 
+func TestOrganizeMergeKeepsRecentUse(t *testing.T) {
+	now := time.Now()
+	m := &Unified{Store: kv.NewMemory(nil), Now: func() time.Time { return now }, ForgetAfter: time.Hour, MinImportance: .2, MinUseCount: 100}
+	ctx := context.Background()
+	oldItem, err := m.Remember(ctx, "same fact", RememberScope("/s"), RememberImportance(.1), WithoutInference())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := m.Remember(ctx, "same fact", RememberScope("/s"), RememberImportance(.1), WithoutInference())
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldItem.LastUsed = now.Add(-2 * time.Hour)
+	oldItem.UseCount = 50
+	ns, _ := namespace(oldItem.Scope)
+	if err := putMemory(ctx, m.Store, ns, oldItem); err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.Organize(ctx, "/s")
+	if err != nil || r.Merged != 1 || r.Forgotten != 0 {
+		t.Fatalf("%+v %v", r, err)
+	}
+	kept, ok, err := m.Find(ctx, oldItem.ID)
+	if err != nil || !ok {
+		t.Fatalf("merged memory missing: %+v %v", kept, err)
+	}
+	if kept.UseCount != 50 || kept.LastUsed.Before(now.Add(-time.Minute)) {
+		t.Fatalf("merge lost freshness/use: %+v", kept)
+	}
+	if _, ok, _ := m.Find(ctx, fresh.ID); ok {
+		t.Fatal("duplicate survived")
+	}
+}
+
 func TestMemoryToolsAndInject(t *testing.T) {
 	m := &Unified{Store: kv.NewMemory(nil)}
 	tools := Tools(m, ToolDefaultScope("/user/1"))
