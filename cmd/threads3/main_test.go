@@ -77,6 +77,20 @@ func TestAuditCommands(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "1 checkpoints verified") {
 		t.Fatalf("verify code=%d out=%q err=%q", code, out, errb)
 	}
+	src, err := store.Open(context.Background(), "audit-thread", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := log.Fork(context.Background(), store, src, "", log.Header{ID: "audit-fork"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fork.Close()
+	_ = src.Close()
+	out, errb, code = runCLI("audit", "verify", "--store", dir, "--pubkey", base64.StdEncoding.EncodeToString(pub), "audit-fork")
+	if code != 0 || !strings.Contains(out, "1 checkpoints verified") {
+		t.Fatalf("fork verify code=%d out=%q err=%q", code, out, errb)
+	}
 	export := filepath.Join(dir, "audit.jsonl")
 	_, errb, code = runCLI("audit", "export", "--store", dir, "audit-thread", export)
 	if code != 0 {
