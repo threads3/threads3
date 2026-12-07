@@ -54,7 +54,11 @@ type PendingAgent struct {
 }
 
 func invokeAgent(c durable.Ctx, key, name string, a *agent.Agent, input string) (Result, error) {
-	thread := workflowThread(c.Thread(), fmt.Sprint(c.Value(iterationKey{})), key, input)
+	iteration := "root"
+	if v, ok := c.Value(iterationKey{}).(int); ok {
+		iteration = fmt.Sprint(v)
+	}
+	thread := workflowThread(c.Thread(), iteration, key, input)
 	res, err := durable.Step(c, key, func(ctx context.Context) (Result, error) {
 		in := agent.Prompt(input)
 		in.Key = "team:" + key
@@ -70,7 +74,7 @@ func invokeAgent(c durable.Ctx, key, name string, a *agent.Agent, input string) 
 	for pause := 0; len(res.Pending) != 0; pause++ {
 		keys := make([]string, 0, len(res.Pending))
 		keys = append(keys, res.Pending...)
-		proceed, err := durable.Await[bool](c, fmt.Sprintf("%s.pending.%d", key, pause), PendingAgent{Thread: thread, Pending: keys})
+		proceed, err := durable.Await[bool](c, fmt.Sprintf("%s.%s.pending.%d", key, iteration, pause), PendingAgent{Thread: thread, Pending: keys})
 		if err != nil {
 			return Result{}, err
 		}
