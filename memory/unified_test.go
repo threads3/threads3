@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -306,6 +307,23 @@ func TestInjectTransformRecordsDecision(t *testing.T) {
 	}
 	if req.System != "" {
 		t.Fatal("transform input mutated")
+	}
+}
+
+type failingPutStore struct{ kv.Store }
+
+func (s failingPutStore) Put(context.Context, []string, string, any, ...kv.PutOption) error {
+	return errFailingPut
+}
+
+var errFailingPut = errors.New("put failed")
+
+func TestExtractReturnsRememberErrors(t *testing.T) {
+	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: `[{"content":"user likes tea","kind":"preference","importance":0.8}]`}}}}}})
+	m := &Unified{Store: failingPutStore{Store: kv.NewMemory(nil)}, Infer: fm}
+	items, err := m.Extract(context.Background(), []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "I like tea"}}}})
+	if err == nil || len(items) != 0 {
+		t.Fatalf("items=%+v err=%v", items, err)
 	}
 }
 

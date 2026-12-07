@@ -482,18 +482,35 @@ func (m *Unified) Extract(ctx context.Context, msgs []schema.Message) ([]Item, e
 		base = append(base, RememberScope(m.Scope))
 	}
 	for _, r := range raw {
-		opts := append([]RememberOption(nil), base...)
-		importance := .5
-		if r.Importance != nil {
-			importance = *r.Importance
+		if strings.TrimSpace(r.Content) == "" || !validMemoryKind(r.Kind) || math.IsNaN(importanceValue(r.Importance)) || math.IsInf(importanceValue(r.Importance), 0) {
+			continue
 		}
+		opts := append([]RememberOption(nil), base...)
+		importance := importanceValue(r.Importance)
 		opts = append(opts, RememberKind(r.Kind), RememberCategories(r.Categories...), RememberImportance(importance))
 		it, err := m.Remember(ctx, r.Content, opts...)
-		if err == nil {
-			items = append(items, it)
+		if err != nil {
+			return items, fmt.Errorf("memory: remember extracted item: %w", err)
 		}
+		items = append(items, it)
 	}
 	return items, nil
+}
+
+func validMemoryKind(kind MemoryKind) bool {
+	switch kind {
+	case MemoryFact, MemoryPreference, MemoryEpisode, MemoryProcedure:
+		return true
+	default:
+		return false
+	}
+}
+
+func importanceValue(v *float64) float64 {
+	if v == nil {
+		return .5
+	}
+	return *v
 }
 
 func jsonArray(s string) string {
