@@ -91,7 +91,7 @@ func (m *recordingModel) Stream(ctx context.Context, req *Request) (Stream, erro
 	}
 	stream, err := m.model.Stream(ctx, req)
 	if err != nil {
-		entry := tapeEntry{Request: canonical, StartError: err.Error(), StartErrorCode: string(schema.CodeOf(err)), HTTP: capture.Attempts()}
+		entry := tapeEntry{Request: canonical, StartError: err.Error(), StartErrorCode: recordedSchemaCode(err), HTTP: capture.Attempts()}
 		if writeErr := m.append(entry); writeErr != nil {
 			return nil, errors.Join(err, writeErr)
 		}
@@ -131,6 +131,14 @@ func canonicalModelRequest(req *Request) (json.RawMessage, error) {
 	return canonical, nil
 }
 
+func recordedSchemaCode(err error) string {
+	var se *schema.Error
+	if errors.As(err, &se) {
+		return string(se.Code)
+	}
+	return ""
+}
+
 type recordingStream struct {
 	stream  Stream
 	owner   *recordingModel
@@ -163,7 +171,7 @@ func (s *recordingStream) Recv() (StreamEvent, error) {
 		if errors.Is(err, io.EOF) {
 			_ = s.finish("", "")
 		} else {
-			_ = s.finish(err.Error(), string(schema.CodeOf(err)))
+			_ = s.finish(err.Error(), recordedSchemaCode(err))
 		}
 	}
 	return ev, err
@@ -172,7 +180,7 @@ func (s *recordingStream) Recv() (StreamEvent, error) {
 func (s *recordingStream) Close() error {
 	err := s.stream.Close()
 	if err != nil && s.err == "" {
-		_ = s.finish(err.Error(), string(schema.CodeOf(err)))
+		_ = s.finish(err.Error(), recordedSchemaCode(err))
 	} else {
 		_ = s.finish("", "")
 	}
