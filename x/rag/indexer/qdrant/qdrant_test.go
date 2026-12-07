@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -122,6 +123,18 @@ func TestStoreContract(t *testing.T) {
 		if err := s.Ensure(context.Background()); err != nil {
 			return nil, nil, err
 		}
+		return s, s, nil
+	})
+}
+
+func TestStoreContractLive(t *testing.T) {
+	base := os.Getenv("THREADS3_QDRANT_URL")
+	if base == "" {
+		t.Skip("THREADS3_QDRANT_URL not set")
+	}
+	retrievertest.Run(t, func(dim int) (xrag.Indexer, xrag.Retriever, error) {
+		s := &Store{BaseURL: base, Collection: "contract", Dim: dim}
+		_ = s.Ensure(context.Background())
 		return s, s, nil
 	})
 }

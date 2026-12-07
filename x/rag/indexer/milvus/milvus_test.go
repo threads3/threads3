@@ -32,6 +32,10 @@ func (f *fakeMilvus) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/v2/vectordb/collections/create":
 		write(map[string]any{})
+	case "/v2/vectordb/collections/has":
+		write(map[string]any{"has": false})
+	case "/v2/vectordb/collections/get_load_state":
+		write(map[string]any{"loadState": "LoadStateLoaded"})
 	case "/v2/vectordb/entities/upsert":
 		for _, row := range body["data"].([]any) {
 			m := row.(map[string]any)

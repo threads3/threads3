@@ -1,11 +1,11 @@
 package rag
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // FileSource returns a Source streaming path.
@@ -24,7 +24,7 @@ func BytesSource(name string, data []byte) Source {
 		URI:  name,
 		Name: name,
 		Open: func(context.Context) (io.ReadCloser, error) {
-			return io.NopCloser(strings.NewReader(string(data))), nil
+			return io.NopCloser(bytes.NewReader(data)), nil
 		},
 	}
 }

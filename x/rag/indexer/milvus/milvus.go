@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	xrag "github.com/threads3/threads3/x/rag"
 )
@@ -86,10 +87,40 @@ func (s *Store) Ensure(ctx context.Context) error {
 	if s.Dim <= 0 {
 		return errors.New("milvus: non-positive vector dimension")
 	}
-	return s.do(ctx, "/v2/vectordb/collections/create", map[string]any{
-		"dbName": s.db(), "collectionName": s.Collection, "dimension": s.Dim,
-		"metricType": "COSINE", "idType": "VarChar", "primaryFieldName": "id", "vectorFieldName": "vector",
-	}, nil)
+	var has struct {
+		Has bool `json:"has"`
+	}
+	if err := s.do(ctx, "/v2/vectordb/collections/has", map[string]any{"dbName": s.db(), "collectionName": s.Collection}, &has); err != nil {
+		return err
+	}
+	if !has.Has {
+		if err := s.do(ctx, "/v2/vectordb/collections/create", map[string]any{
+			"dbName": s.db(), "collectionName": s.Collection, "dimension": s.Dim,
+			"metricType": "COSINE", "idType": "VarChar", "primaryFieldName": "id", "vectorFieldName": "vector",
+		}, nil); err != nil {
+			return err
+		}
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var state struct {
+			LoadState string `json:"loadState"`
+		}
+		if err := s.do(ctx, "/v2/vectordb/collections/get_load_state", map[string]any{"dbName": s.db(), "collectionName": s.Collection}, &state); err != nil {
+			return err
+		}
+		if state.LoadState == "" || state.LoadState == "LoadStateLoaded" {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("milvus: collection load state %s", state.LoadState)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // Upsert implements rag.Indexer.
