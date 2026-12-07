@@ -328,8 +328,15 @@ func latestTapeFile(dir string) (string, error) {
 	slices.Sort(generations)
 	for i := len(generations) - 1; i >= 0; i-- {
 		path := filepath.Join(dir, generations[i], replayTapeFile)
-		if st, err := os.Stat(path); err == nil && !st.IsDir() {
+		st, err := os.Stat(path)
+		if err == nil {
+			if st.IsDir() {
+				return "", fmt.Errorf("model: replay tape %s is a directory", path)
+			}
 			return path, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 	}
 	return "", errors.New("model: replay tape not found")

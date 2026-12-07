@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -290,6 +291,40 @@ func TestReplayIgnoresIncompleteNewerGeneration(t *testing.T) {
 	got, err := Collect(stream, nil)
 	if err != nil || schema.Text(got.Content) != "answer" {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestReplayDoesNotFallBackAfterTapeAccessError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not portable")
+	}
+	dir := t.TempDir()
+	msg := &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}
+	m, err := Record(staticModel{msg: msg}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	stream, err := m.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Collect(stream, nil); err != nil {
+		t.Fatal(err)
+	}
+	blocked := filepath.Join(dir, replayTapeDir, "gen-00000000000000000002")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, replayTapeFile), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(blocked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(blocked, 0o700) }()
+	if _, err := Replay(dir); err == nil {
+		t.Fatal("replay fell back to a stale tape after an access error")
 	}
 }
 
