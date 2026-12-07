@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
+	"regexp"
 	"sync"
 	"time"
 )
@@ -110,7 +112,7 @@ func captureDo(ctx context.Context, client *http.Client, req *http.Request, body
 	defer c.mu.Unlock()
 	a.DurationMS = time.Since(a.StartedAt).Milliseconds()
 	if err != nil {
-		a.Error = err.Error()
+		a.Error = redactErrorURLs(err.Error())
 		return nil, err
 	}
 	a.Status = resp.StatusCode
@@ -118,6 +120,19 @@ func captureDo(ctx context.Context, client *http.Client, req *http.Request, body
 	c.open = append(c.open, t)
 	resp.Body = t
 	return resp, nil
+}
+
+var errorURLPattern = regexp.MustCompile(`https?://[^\s"'<>]+`)
+
+func redactErrorURLs(msg string) string {
+	return errorURLPattern.ReplaceAllStringFunc(msg, func(raw string) string {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return raw
+		}
+		u.RawQuery, u.Fragment, u.User = "", "", nil
+		return u.String()
+	})
 }
 
 func clip(b []byte) (string, bool) {

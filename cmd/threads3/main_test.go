@@ -144,6 +144,63 @@ type errString string
 
 func (e errString) Error() string { return string(e) }
 
+func TestEvalsCaptureCommand(t *testing.T) {
+	ts, _, thread := testDevHTTP(t)
+	outPath := filepath.Join(t.TempDir(), "cases.jsonl")
+	out, errb, code := runCLI("evals", "capture", "--server", ts.URL, thread, outPath)
+	if code != 0 || !strings.Contains(out, "captured") {
+		t.Fatalf("capture code=%d out=%q err=%q", code, out, errb)
+	}
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"input":"hi"`) || !strings.Contains(string(data), `"text":"hello"`) {
+		t.Fatalf("case %s", data)
+	}
+}
+
+func TestEvalsCICommand(t *testing.T) {
+	dir := t.TempDir()
+	ds := filepath.Join(dir, "cases.jsonl")
+	if err := os.WriteFile(ds, []byte(`{"id":"c1","input":"q","expected":{"text":"answer"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "evals.yaml")
+	yaml := "suites:\n  - dataset: " + ds + "\n    target: printf answer\n    evaluators: [exact_match]\n    gate: {min_score: 1}\n"
+	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junit := filepath.Join(dir, "junit.xml")
+	md := filepath.Join(dir, "summary.md")
+	out, errb, code := runCLI("evals", "ci", "--config", cfg, "--junit", junit, "--markdown", md)
+	if code != 0 || !strings.Contains(out, "mean 1.000") {
+		t.Fatalf("ci code=%d out=%q err=%q", code, out, errb)
+	}
+	for _, path := range []string{junit, md} {
+		if st, err := os.Stat(path); err != nil || st.Size() == 0 {
+			t.Fatalf("%s missing: %v", path, err)
+		}
+	}
+}
+
+func TestEvalsCIGateFailure(t *testing.T) {
+	dir := t.TempDir()
+	ds := filepath.Join(dir, "cases.jsonl")
+	if err := os.WriteFile(ds, []byte(`{"id":"c1","input":"q","expected":{"text":"answer"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(dir, "evals.yaml")
+	yaml := "suites:\n  - dataset: " + ds + "\n    target: printf wrong\n    evaluators: [exact_match]\n    gate: {min_score: 1}\n"
+	if err := os.WriteFile(cfg, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, code := runCLI("evals", "ci", "--config", cfg)
+	if code == 0 {
+		t.Fatal("gate failure accepted")
+	}
+}
+
 func TestClientRejectsPlainHTTPRemoteToken(t *testing.T) {
 	if _, err := newClient("http://example.com", "secret"); err == nil {
 		t.Fatal("remote plain HTTP token accepted")

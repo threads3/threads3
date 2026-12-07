@@ -80,6 +80,8 @@ func DefaultPricing() PriceTable
 func Fallbackable(error) bool
 func FromFunc(Info, Capabilities, func(context.Context, *Request) (*schema.Message, error)) Model
 func NewStream(context.Context, func(context.Context, func(StreamEvent) error) (*schema.Message, error)) Stream
+func Record(Model, string) (Model, error)
+func Replay(string) (Model, error)
 func Retry(context.Context, RetryConfig, func(context.Context) error) error
 func Same(Model, Model) bool
 func StreamIdle(context.Context) time.Duration

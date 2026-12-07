@@ -34,6 +34,23 @@ function Field({name,value}){return <div class="row"><span class="muted small">{
 function Json({value}){return <pre class="json">{jsonText(value)}</pre>}
 function Err({error}){return error?<div class="errbox">{String(error)}</div>:null}
 
+function textContent(m){return (m.content||[]).filter(b=>b.type==='text').map(b=>b.text||'').join('\n').trim()}
+function captureCase(entries,throughID,thread){
+ if(!entries.find(e=>e.id===throughID&&e.active))throw new Error('select an entry on the active branch');
+ const upto=[];for(const e of entries){if(e.active)upto.push(e);if(e.id===throughID)break}
+ const msgs=upto.filter(e=>e.type==='message'&&e.data&&e.data.role).map(e=>({entry:e.id,...e.data}));
+ let user=-1;for(let i=msgs.length-1;i>=0;i--)if(msgs[i].role==='user'&&textContent(msgs[i])){user=i;break}
+ if(user<0)throw new Error('no user text message before this entry');
+ let answer=-1;for(let i=msgs.length-1;i>user;i--)if(msgs[i].role==='assistant'&&textContent(msgs[i])){answer=i;break}
+ if(answer<0)throw new Error('no assistant answer after that user input');
+ const tools=[];for(const m of msgs.slice(user+1,answer+1))if(m.role==='assistant')for(const b of m.content||[])if(b.type==='tool_use')tools.push(b.name||b.tool_name||'');
+ return {id:thread+'-'+throughID,input:textContent(msgs[user]),expected:{text:textContent(msgs[answer]),tools},tags:['captured']};
+}
+function downloadDatasetCase(entries,throughID,thread){
+ const c=captureCase(entries,throughID,thread);
+ const blob=new Blob([JSON.stringify(c)+'\n'],{type:'application/jsonl'});
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='threads3-case.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
 function Tree({data,token,thread,openThread}){
  const [selected,setSelected]=useState(null);
  const [forkID,setForkID]=useState('');
@@ -47,7 +64,7 @@ function Tree({data,token,thread,openThread}){
   <ul class="tree">{entries.map(e=><li key={e.id} class={(e.active?'active ':'')+(selected===e.id?'selected':'')} style={{paddingLeft:(depth(e)*14+4)+'px'}} onClick={()=>setSelected(e.id)}>
    <span class="key">{e.seq}</span> <strong>{e.type}</strong> <span class="muted small">{e.id.slice(0,8)}</span>{e.active&&<span class="pill active">active</span>}
   </li>)}</ul></div>
- <div class="card"><h3>Entry detail</h3>{sel?<><Field name="id" value={sel.id}/><Field name="type" value={sel.type}/><Field name="time" value={fmtTime(sel.time)}/><Json value={sel.data??sel}/>{['step','await','effect','reconcile'].includes(sel.type)&&<div class="bar"><input placeholder="new thread id (optional)" value={forkID} onInput={e=>setForkID(e.currentTarget.value)}/><button disabled={!data?.write} onClick={async()=>{try{const r=await api('/threads/'+esc(thread)+'/fork',token,{method:'POST',body:{at:sel.id,id:forkID}});setForkMsg('forked as '+r.id)}catch(e){setForkMsg(e.message)}}}>Fork here</button></div>}{forkMsg&&<div class="small muted">{forkMsg}{forkMsg.startsWith('forked as ')&&<button onClick={()=>openThread(forkMsg.slice(10))}>Open</button>}</div>}</>:<div class="empty">Select an entry.</div>}</div></div>
+ <div class="card"><h3>Entry detail</h3>{sel?<><Field name="id" value={sel.id}/><Field name="type" value={sel.type}/><Field name="time" value={fmtTime(sel.time)}/><Json value={sel.data??sel}/><div class="bar"><button onClick={()=>{try{downloadDatasetCase(entries,sel.id,thread);setForkMsg('dataset case downloaded; review it before committing')}catch(e){setForkMsg(e.message)}}}>加入数据集</button></div>{['step','await','effect','reconcile'].includes(sel.type)&&<div class="bar"><input placeholder="new thread id (optional)" value={forkID} onInput={e=>setForkID(e.currentTarget.value)}/><button disabled={!data?.write} onClick={async()=>{try{const r=await api('/threads/'+esc(thread)+'/fork',token,{method:'POST',body:{at:sel.id,id:forkID}});setForkMsg('forked as '+r.id)}catch(e){setForkMsg(e.message)}}}>Fork here</button></div>}{forkMsg&&<div class="small muted">{forkMsg}{forkMsg.startsWith('forked as ')&&<button onClick={()=>openThread(forkMsg.slice(10))}>Open</button>}</div>}</>:<div class="empty">Select an entry.</div>}</div></div>
 }
 function Timeline({data}){
  const items=data?.items||[];

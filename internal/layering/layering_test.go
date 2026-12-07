@@ -114,6 +114,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			why:    "team composes durable agents and stays independent of higher presets and integrations",
 		},
 		{
+			from:   []string{"evals"},
+			forbid: []string{"team", "deep", "store", "flow", "ext", "integrations", "x/serve", "x/code"},
+			why:    "evals composes model/agent primitives and stays independent of presets, storage drivers and adapters",
+		},
+		{
 			from:   []string{"x/rag"},
 			forbid: []string{"agent", "team", "deep", "store", "flow", "ext", "integrations", "x/serve", "x/code"},
 			why:    "rag components are portable capability contracts over tool/durable/kv and stay independent of agents, presets and integrations",

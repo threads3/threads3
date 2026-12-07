@@ -143,16 +143,22 @@ fmt.Println(exp.Summary())
 cmp := evals.Compare(baseline, exp)                  // 退化用例列表
 ```
 
+实现边界（P4M4）：`Subset` 直接定义在 `evals` 包；`evals.Latency` 是单用例时延阈值，聚合 p50/p95 在 Experiment 摘要中，CI 可用 `gate.max_latency_ms` 检查 p95。Experiment 的可持久化记录是 JSON 文件；被测 durable agent 自身的执行事实仍写在 thread log，首版不新增全局 experiment log entry 类型。
+
 ### 3.3 回归用例从线上来
 
 - `threads3 evals capture <thread> [--entry <id>]`：把一个真实线程（或其中一段）变成 Dataset 用例：输入取自日志，期望默认取当时的输出，可以人工改。
 - `dev` 工作台的线程视图加"加入数据集"按钮。
 - 失败线程（错误、用户差评、审批被拒）自动进入候选池，人工确认后入库。
 
+实现边界（P4M4）：dev UI 的“加入数据集”下载与 CLI 相同的候选 JSONL，要求人工审查后提交；首版没有服务端候选池或自动质量信号管道。首版 Dataset 输入是单字符串，因此 capture 只把选中位置前最近一轮用户文本作为输入，不把更早的多轮上下文编码进用例；需要完整上下文的用例应由人工编辑或后续 Dataset schema 支持。
+
 ### 3.4 离线回放
 
 - **模型录制回放**：`model.Record(m, dir)` 录制 provider HTTP（基于现有 `model.CaptureDo`，脱敏），`model.Replay(dir)` 离线回放；请求不匹配时报错并显示差异。适合把评测和 agent 测试放进 CI，不花钱、结果确定。
 - **工具桩**：`evals.StubTools(map[name]func)`，评测时替换有副作用的工具。
+
+实现边界（P4M4）：录制带同时保存规范化 threads3 请求/事件流和脱敏后的 provider HTTP 审计记录；回放使用规范化响应，因此可跨 provider 离线重放。首版不按 provider 私有 wire 格式重新解析原始 HTTP；请求不匹配时仍输出 canonical diff。
 
 ### 3.5 模拟用户
 
@@ -170,6 +176,8 @@ suites:
 ```
 
 `threads3 evals ci` 读取配置，跑完输出 JUnit XML 和 Markdown 摘要（可贴到 PR 评论），不达标返回非零退出码。
+
+实现边界（P4M4）：CLI 无法凭空构造应用内 Go agent，因此配置里的 `target` 是受信 shell 命令（输入进 stdin、答案出 stdout；需要成本/结构化输出时输出 JSON `evals.Result`）；`support-agent` 这类命名目标由宿主在命令里自行启动。Go API 仍可直接传 `AgentTarget`、Task/flow 包装或任意函数。
 
 ## 4. 测试策略
 

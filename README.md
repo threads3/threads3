@@ -41,6 +41,10 @@ Optional heavy integrations and database drivers live in independent sub-modules
 
 `memory.Unified` stores facts, preferences, episodes and procedures in hierarchical `kv` scopes. Recall sees only the selected scope and its ancestors, combines semantic rank with recency, importance and use count, and can run durable maintenance that deduplicates entries, marks conflicts and distills reusable procedures for a host-controlled skill catalog. `memory.Tools` exposes the tools to agents; `memory.Inject` or `memory.InjectTransform` adds relevant memories to model context. Legacy per-kind memory tools remain available as `memory.AccessTools`.
 
+## Evaluation and regression
+
+`evals` runs JSONL datasets against agents or arbitrary targets with deterministic scorers, repeated concurrent experiments, regression comparison, offline model replay, tool stubs, simulated users and CI gates. See [Evaluation and regression](docs/evals.md).
+
 ## `durable` and `flow`: custom workflows
 
 Use `durable.Run` with `durable.Step`, `durable.Await`, `durable.Effect` and `durable.Go` for deterministic replayed Go workflows. Use `flow` when a serializable declarative state machine is a better fit.
