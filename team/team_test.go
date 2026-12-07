@@ -74,7 +74,7 @@ func TestTransferRouterSwitchesTargetAndRewritesHistory(t *testing.T) {
 	ctx := context.Background()
 	store := log.NewMemory()
 	first, err := agent.New(agent.Config{
-		Model: fake.New(fake.Config{Steps: []fake.Step{callStep("h1", "transfer_to_target", `{"reason":"specialist"}`)}}),
+		Model: fake.New(fake.Config{Steps: []fake.Step{textStep("first answer"), callStep("h1", "transfer_to_target", `{"reason":"specialist"}`)}}),
 		Store: store,
 		Tools: []tool.Tool{team.Transfer("target", team.LastNHistory(0))},
 	})
@@ -92,6 +92,10 @@ func TestTransferRouterSwitchesTargetAndRewritesHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	res, err := r.Run(ctx, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = r.Invoke(ctx, res.Thread, agent.Prompt("need target"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +122,8 @@ func TestTransferRouterSwitchesTargetAndRewritesHistory(t *testing.T) {
 	seenCalls := map[string]bool{}
 	for _, m := range targetModel.Requests()[0].Messages {
 		for _, b := range m.Content {
-			if b.Text == "start" {
-				t.Fatalf("pre-transfer user input remained visible")
+			if b.Text == "start" || b.Text == "first answer" {
+				t.Fatalf("pre-transfer completed round remained visible")
 			}
 			if b.Type == schema.BlockToolUse {
 				seenCalls[b.ToolCallID] = true
@@ -460,5 +464,37 @@ func TestSeparateWorkflowThreadsGetSeparateDelegations(t *testing.T) {
 	}
 	if len(fm.Requests()) != 2 {
 		t.Fatalf("requests %d", len(fm.Requests()))
+	}
+}
+
+func TestLastNHistoryKeepsCompletedRoundBeforeTransfer(t *testing.T) {
+	message := func(role schema.Role, text string) log.Entry {
+		e, err := log.Message.New(schema.Message{Role: role, Content: []schema.Block{{Type: schema.BlockText, Text: text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	entries := []log.Entry{
+		message(schema.RoleUser, "u1"), message(schema.RoleAssistant, "a1"),
+		message(schema.RoleUser, "u2"), message(schema.RoleAssistant, "a2"),
+		message(schema.RoleUser, "u3"), message(schema.RoleAssistant, "transfer"),
+	}
+	for i := range entries {
+		entries[i].ID = string(rune('a' + i))
+	}
+	edits := team.LastNHistory(1)(entries)
+	omitted := map[string]bool{}
+	for _, e := range edits {
+		var edit log.ContextEditData
+		if err := json.Unmarshal(e.Data, &edit); err != nil {
+			t.Fatal(err)
+		}
+		omitted[edit.Target] = true
+	}
+	for i, want := range []bool{true, true, false, false, false, false} {
+		if omitted[entries[i].ID] != want {
+			t.Fatalf("entry %d omitted=%v want %v", i, omitted[entries[i].ID], want)
+		}
 	}
 }

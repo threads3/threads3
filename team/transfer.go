@@ -92,12 +92,15 @@ func lastNEntries(entries []log.Entry, n int) []log.Entry {
 		groups = append(groups, current)
 	}
 	if len(groups) != 0 {
-		// The final transfer assistant message belongs to the latest group; keep
-		// n rounds before that transfer round.
-		if len(groups) > n {
-			groups = groups[len(groups)-n:]
+		// The final group is the transfer round itself and is always kept so
+		// its tool exchange remains paired. The limit applies to completed
+		// rounds before that transfer round.
+		transferRound := groups[len(groups)-1]
+		completed := groups[:len(groups)-1]
+		if len(completed) > n {
+			completed = completed[len(completed)-n:]
 		}
-		for _, group := range groups {
+		for _, group := range append(completed, transferRound) {
 			for _, idx := range group {
 				keep[entries[idx].ID] = true
 			}
