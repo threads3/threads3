@@ -3,7 +3,7 @@ module github.com/threads3/threads3/x/rag/indexer/redis
 go 1.26.0
 
 require (
-	github.com/redis/go-redis/v9 v9.7.0
+	github.com/redis/go-redis/v9 v9.7.3
 	github.com/threads3/threads3 v0.4.0
 )
 
