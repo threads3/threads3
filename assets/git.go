@@ -227,7 +227,7 @@ func (g *GitStore) assetModes(ctx context.Context, head string, paths ...string)
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]gitEntry{}
 	if head != "" {
-		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", "HEAD", "--"}, literals...)...)
+		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", head, "--"}, literals...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -259,7 +259,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, head string, expected map[
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]gitEntry{}
 	if head != "" {
-		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", "HEAD", "--"}, literals...)...)
+		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", head, "--"}, literals...)...)
 		if err != nil {
 			return false, err
 		}
@@ -499,15 +499,21 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 			return Ref{}, err
 		}
 	}
-	if commit != "" {
-		expectedHead := strings.Repeat("0", len(commit))
+	publish := commit
+	if publish == "" {
+		publish = head
+	}
+	if publish != "" {
+		expectedHead := strings.Repeat("0", len(publish))
 		if head != "" {
 			expectedHead = head
 		}
-		if _, err := g.git(ctx, "update-ref", "HEAD", commit, expectedHead); err != nil {
+		if _, err := g.git(ctx, "update-ref", "HEAD", publish, expectedHead); err != nil {
 			return Ref{}, err
 		}
-		version = commit
+		if commit != "" {
+			version = commit
+		}
 	}
 	return Ref{Kind: a.Kind, Name: a.Name, Version: version, Digest: Digest(a.Data)}, nil
 }
