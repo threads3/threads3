@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
@@ -282,6 +283,29 @@ func TestVaultResolutionFailureRetriesBeforeEffectStarts(t *testing.T) {
 	}
 	if res.Status != agent.StatusReady || ran != 1 {
 		t.Fatalf("status=%s ran=%d", res.Status, ran)
+	}
+}
+
+func TestVaultLookupUsesToolDeadline(t *testing.T) {
+	v := vault.VaultFunc(func(ctx context.Context, _ string) (vault.Secret, error) {
+		<-ctx.Done()
+		return vault.Secret{}, ctx.Err()
+	})
+	write := tool.Func(tool.Spec{Name: "write_secret", Timeout: 10 * time.Millisecond, Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("written", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{{Message: toolMsg("w1", "write_secret", `{"token":"{{secret:github}}"}`)}}})
+	a, err := agent.New(agent.Config{Name: "vault-timeout", Model: fm, Tools: []tool.Tool{write}, Vault: v})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err = a.Invoke(context.Background(), "vault-timeout-thread", agent.Prompt("go"))
+	if err == nil {
+		t.Fatal("stalled vault lookup succeeded")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("vault lookup was not bounded by the tool deadline: %v", elapsed)
 	}
 }
 

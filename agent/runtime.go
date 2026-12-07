@@ -1144,7 +1144,9 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		if a.cfg.Vault == nil || spec.PreserveSecretTemplates {
 			return nil
 		}
-		substituted, refs, err := vault.Substitute(ctx, a.cfg.Vault, input)
+		resolveCtx, cancel := toolContext(ctx, spec)
+		defer cancel()
+		substituted, refs, err := vault.Substitute(resolveCtx, a.cfg.Vault, input)
 		if err != nil {
 			return durable.System(err)
 		}
