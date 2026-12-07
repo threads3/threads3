@@ -320,6 +320,38 @@ func TestAgentTargetCostsEachModelCallSeparately(t *testing.T) {
 	}
 }
 
+func TestAgentTargetCostFallsBackToConfiguredModelAlias(t *testing.T) {
+	usage := &schema.Usage{InputTokens: 100, OutputTokens: 10, Known: true}
+	msg := schema.Message{Role: schema.RoleAssistant, Model: "gpt-4o-2024-08-06", Usage: usage, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}
+	fm := fake.New(fake.Config{Info: model.Info{Provider: "openai", Model: "gpt-4o"}, Steps: []fake.Step{{Message: &msg}}})
+	a, err := agent.New(agent.Config{Model: fm, Store: log.NewMemory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pricing := model.PriceTable{"openai:gpt-4o": {InputPerMTok: 1, OutputPerMTok: 1}}
+	sess, err := AgentTarget(a, AgentPricing(pricing)).NewSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sess.Send(context.Background(), "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.CostKnown {
+		t.Fatalf("cost unknown: %+v", res)
+	}
+}
+
+func TestConfiguredModelSnapshot(t *testing.T) {
+	configured := model.Info{Provider: "openai", Model: "gpt-4o"}
+	if !configuredModelSnapshot(configured, model.Info{Provider: "openai", Model: "gpt-4o-2024-08-06"}) {
+		t.Fatal("snapshot suffix not recognized")
+	}
+	if configuredModelSnapshot(configured, model.Info{Provider: "openai", Model: "gpt-4o-mini"}) {
+		t.Fatal("different model treated as a snapshot")
+	}
+}
+
 func TestLLMJudgeAndSimulatedUser(t *testing.T) {
 	judge := fake.New(fake.Config{Steps: []fake.Step{assistant(`{"score":1,"reason":"ok"}`)}})
 	sc, err := LLMJudge(judge, "correct").Evaluate(context.Background(), CaseResult{Case: Case{Input: "q"}, Result: Result{Text: "a"}})

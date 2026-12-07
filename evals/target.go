@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/internal/id"
@@ -124,8 +125,9 @@ type agentSession struct {
 }
 
 type usageOperation struct {
-	info  model.Info
-	usage schema.Usage
+	info     model.Info
+	fallback model.Info
+	usage    schema.Usage
 }
 
 func (s *agentSession) Send(ctx context.Context, input string) (Result, error) {
@@ -164,14 +166,14 @@ func (s *agentSession) Send(ctx context.Context, input string) (Result, error) {
 				if msg.Usage != nil {
 					usage = *msg.Usage
 				}
-				operations = append(operations, usageOperation{info: operationModelInfo(s.agent.ModelInfo(), msg.Provider, msg.Model), usage: usage})
+				operations = append(operations, usageOperation{info: operationModelInfo(s.agent.ModelInfo(), msg.Provider, msg.Model), fallback: s.agent.ModelInfo(), usage: usage})
 			}
 		case log.Usage.Name():
 			var data log.UsageData
 			if json.Unmarshal(entry.Data, &data) != nil {
 				continue
 			}
-			operations = append(operations, usageOperation{info: operationModelInfo(s.agent.ModelInfo(), data.Provider, data.Model), usage: data.Usage})
+			operations = append(operations, usageOperation{info: operationModelInfo(s.agent.ModelInfo(), data.Provider, data.Model), fallback: s.agent.ModelInfo(), usage: data.Usage})
 		}
 	}
 	if len(s.pricing) != 0 {
@@ -218,11 +220,42 @@ func operationsCoverUsage(total *schema.Usage, operations []usageOperation) bool
 		sum.ReasoningTokens == total.ReasoningTokens
 }
 
+func configuredModelSnapshot(configured, actual model.Info) bool {
+	if configured.Provider != actual.Provider {
+		return false
+	}
+	if configured.Model == actual.Model {
+		return true
+	}
+	if !strings.HasPrefix(actual.Model, configured.Model+"-") {
+		return false
+	}
+	suffix := strings.TrimPrefix(actual.Model, configured.Model+"-")
+	parts := strings.Split(suffix, "-")
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	if len(parts) == 1 && len(parts[0]) >= 3 {
+		return true
+	}
+	return len(parts) == 3 && len(parts[0]) == 4 && len(parts[1]) == 2 && len(parts[2]) == 2
+}
+
 func operationCost(pricing model.PriceTable, operations []usageOperation) (float64, bool) {
 	var total float64
 	known := true
 	for _, op := range operations {
 		p, ok := pricing.Lookup(op.info)
+		if !ok && configuredModelSnapshot(op.fallback, op.info) {
+			p, ok = pricing.Lookup(op.fallback)
+		}
 		if !ok {
 			known = false
 			continue
