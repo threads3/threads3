@@ -152,7 +152,7 @@ func sharedStrings(zr *zip.Reader) ([]string, error) {
 		}
 		var v struct {
 			Items []struct {
-				Text string `xml:",chardata"`
+				Text string `xml:"t"`
 				Rich []struct {
 					Text string `xml:"t"`
 				} `xml:"r"`

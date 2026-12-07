@@ -29,7 +29,9 @@ func TestXLSX(t *testing.T) {
 	var b bytes.Buffer
 	zw := zip.NewWriter(&b)
 	f, _ := zw.Create("xl/worksheets/sheet1.xml")
-	_, _ = f.Write([]byte(`<worksheet><sheetData><row><c><v>a</v></c><c><v>b</v></c></row></sheetData></worksheet>`))
+	_, _ = f.Write([]byte(`<worksheet><sheetData><row><c t="s"><v>0</v></c><c><v>b</v></c></row></sheetData></worksheet>`))
+	f, _ = zw.Create("xl/sharedStrings.xml")
+	_, _ = f.Write([]byte(`<sst><si><t>a</t></si></sst>`))
 	_ = zw.Close()
 	docs, err := xrag.Seq(context.Background(), Loader{}.Load(context.Background(), xrag.Source{URI: "x.xlsx", Name: "x.xlsx", Open: openBytes(b.Bytes())}))
 	if err != nil {
