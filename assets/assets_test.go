@@ -309,6 +309,36 @@ func TestGitStoreAcceptsRawTextCheckoutBytes(t *testing.T) {
 	}
 }
 
+func TestGitStoreRefusesAssumeUnchangedEdits(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	s, err := NewGitStore(initGitRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "guarded", "one"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	contentPath := filepath.Join(s.root, "assets", "prompt", "guarded", "content")
+	if err := os.WriteFile(contentPath, []byte("local edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "update-index", "--assume-unchanged", "assets/prompt/guarded/content")
+	cmd.Dir = s.root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("assume unchanged: %v\n%s", err, out)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "guarded", "two"), "second"); err == nil {
+		t.Fatal("assume-unchanged local edit did not block put")
+	}
+	got, err := os.ReadFile(contentPath)
+	if err != nil || string(got) != "local edit" {
+		t.Fatalf("local edit = %q, %v", got, err)
+	}
+}
+
 func TestGitStoreAcceptsConvertedCleanCheckout(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

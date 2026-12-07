@@ -195,6 +195,17 @@ func (g *GitStore) filteredCheckoutBytes(ctx context.Context, slash string) ([]b
 	return g.gitBytes(ctx, "cat-file", "--filters", "--path="+slash, "HEAD:"+slash)
 }
 
+func parseGitFileFlags(out string) map[string]byte {
+	flags := map[string]byte{}
+	for _, item := range strings.Split(out, "\x00") {
+		if len(item) < 3 || item[1] != ' ' {
+			continue
+		}
+		flags[item[2:]] = item[0]
+	}
+	return flags
+}
+
 // worktreeDirty uses git's own conversion-aware diff to decide whether the
 // inspection checkout has user edits. Exact expected bytes/blob ids are the
 // one exception: they are the residue of an interrupted Put retry, whose raw
@@ -218,8 +229,16 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		return false, err
 	}
 	indexEntries := parseGitIndexEntries(string(out))
+	flagOut, err := g.gitBytes(ctx, append([]string{"ls-files", "-v", "-z", "--"}, literals...)...)
+	if err != nil {
+		return false, err
+	}
+	fileFlags := parseGitFileFlags(string(flagOut))
 	for _, p := range paths {
 		slash := filepath.ToSlash(p)
+		if flag := fileFlags[slash]; flag != 0 && flag != 'H' {
+			return true, nil
+		}
 		fileData, readErr := os.ReadFile(filepath.Join(g.root, p))
 		fileExists := true
 		if readErr != nil {
