@@ -23,9 +23,10 @@ import (
 // refs/threads3-assets/. It uses the git command-line tool. Cross-process
 // write locking uses OS file locks where available and is process-local elsewhere.
 type GitStore struct {
-	root     string
-	lockPath string
-	mu       sync.Mutex
+	root       string
+	lockPath   string
+	ignoreStat bool
+	mu         sync.Mutex
 }
 
 var _ LabelStore = (*GitStore)(nil)
@@ -74,6 +75,9 @@ func NewGitStore(root string) (*GitStore, error) {
 		lockPath = filepath.Join(abs, lockPath)
 	}
 	g.lockPath = lockPath
+	if ignoreStat, err := g.git(context.Background(), "config", "--type=bool", "--get", "core.ignoreStat"); err == nil {
+		g.ignoreStat = ignoreStat == "true"
+	}
 	return g, nil
 }
 
@@ -245,7 +249,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 	fileFlags := parseGitFileFlags(string(flagOut))
 	for _, p := range paths {
 		slash := filepath.ToSlash(p)
-		if flag := fileFlags[slash]; flag != 0 && flag != 'H' {
+		if flag := fileFlags[slash]; flag != 0 && flag != 'H' && !(g.ignoreStat && flag == 'h') {
 			return true, nil
 		}
 		info, statErr := os.Lstat(filepath.Join(g.root, p))

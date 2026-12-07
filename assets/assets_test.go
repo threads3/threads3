@@ -311,6 +311,29 @@ func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	}
 }
 
+func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	cmd := exec.Command("git", "config", "core.ignoreStat", "true")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config core.ignoreStat: %v\n%s", err, out)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "ignorestat", "a\nb"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "ignorestat", "a\nc"), "second"); err != nil {
+		t.Fatalf("ignoreStat blocked second put: %v", err)
+	}
+}
+
 func TestGitStoreAcceptsRawTextCheckoutBytes(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
