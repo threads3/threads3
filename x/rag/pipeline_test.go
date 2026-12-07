@@ -207,3 +207,41 @@ func TestPipelineRefreshesGenerationForUnchangedDocuments(t *testing.T) {
 		t.Fatalf("state %v", st)
 	}
 }
+
+func TestPipelineReindexesTombstonedHashMatch(t *testing.T) {
+	ctx := context.Background()
+	state := kv.NewMemory(nil)
+	ns := []string{"rag", "tombstone"}
+	ix := xrag.NewMemoryIndexer()
+	docs := []xrag.Document{{ID: "p#1", Content: "one", Metadata: map[string]any{xrag.MetaParentID: "p"}}}
+	pipe := xrag.Pipeline{Loader: staticLoader{docs: docs}, Embedder: new(testEmbedder), Indexer: ix, State: state, Namespace: ns}
+	run := func(thread string) {
+		_, err := durable.Run(ctx, log.NewMemory(), thread, func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("one")
+	sum := sha256.Sum256([]byte("p#1"))
+	key := "d" + hex.EncodeToString(sum[:12])
+	it, err := state.Get(ctx, ns, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st map[string]any
+	if err := json.Unmarshal(it.Value, &st); err != nil {
+		t.Fatal(err)
+	}
+	st["deleting"] = true
+	if err := state.Put(ctx, ns, key, st); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Delete(ctx, []string{"p#1"}); err != nil {
+		t.Fatal(err)
+	}
+	run("two")
+	hits, err := ix.Retrieve(ctx, xrag.Query{Vector: []float32{1, 0}, TopK: 1})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("hits %+v err %v", hits, err)
+	}
+}

@@ -40,6 +40,7 @@ type pipelineState struct {
 	ID         string `json:"id"`
 	Parent     string `json:"parent,omitempty"`
 	Generation int64  `json:"generation"`
+	Deleting   bool   `json:"deleting,omitempty"`
 }
 
 type pipelineGeneration struct {
@@ -116,8 +117,11 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 
 func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[string]bool, generation int64) (int, error) {
 	ns := p.Namespace
-	var stale []string
-	var keys []string
+	type staleEntry struct {
+		key   string
+		state pipelineState
+	}
+	var stale []staleEntry
 	for offset := 0; ; offset += 500 {
 		items, err := p.State.Search(ctx, kv.Query{Prefix: ns, Limit: 500, Offset: offset})
 		if err != nil {
@@ -132,8 +136,7 @@ func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[s
 				continue
 			}
 			if parents[st.Parent] && !seen[st.ID] {
-				stale = append(stale, st.ID)
-				keys = append(keys, it.Key)
+				stale = append(stale, staleEntry{key: it.Key, state: st})
 			}
 		}
 		if len(items) < 500 {
@@ -143,10 +146,21 @@ func (p Pipeline) prune(ctx context.Context, seen map[string]bool, parents map[s
 	if len(stale) == 0 {
 		return 0, nil
 	}
-	if err := p.Indexer.Delete(ctx, stale); err != nil {
+	ids := make([]string, 0, len(stale))
+	for _, entry := range stale {
+		ids = append(ids, entry.state.ID)
+		if !entry.state.Deleting {
+			entry.state.Deleting = true
+			if err := p.State.Put(ctx, ns, entry.key, entry.state); err != nil {
+				return 0, err
+			}
+		}
+	}
+	if err := p.Indexer.Delete(ctx, ids); err != nil {
 		return 0, err
 	}
-	for _, key := range keys {
+	for _, entry := range stale {
+		key := entry.key
 		if err := p.State.Delete(ctx, ns, key); err != nil {
 			return 0, err
 		}
@@ -180,18 +194,24 @@ func (p Pipeline) indexDocument(ctx context.Context, doc Document, generation in
 	ns := p.Namespace
 	idSum := sha256.Sum256([]byte(doc.ID))
 	key := "d" + hex.EncodeToString(idSum[:12])
+	writeGeneration := generation
 	if it, err := p.State.Get(ctx, ns, key); err == nil {
 		var st pipelineState
-		if json.Unmarshal(it.Value, &st) == nil && st.Hash == h {
-			if st.Generation != generation {
-				st.Generation = generation
-				st.ID = doc.ID
-				st.Parent = parentOf(doc)
-				if err := p.State.Put(ctx, ns, key, st); err != nil {
-					return PipelineStats{}, err
-				}
+		if json.Unmarshal(it.Value, &st) == nil {
+			if st.Generation > writeGeneration {
+				writeGeneration = st.Generation
 			}
-			return PipelineStats{Documents: 1, Skipped: 1}, nil
+			if st.Hash == h && !st.Deleting {
+				if st.Generation < generation {
+					st.Generation = generation
+					st.ID = doc.ID
+					st.Parent = parentOf(doc)
+					if err := p.State.Put(ctx, ns, key, st); err != nil {
+						return PipelineStats{}, err
+					}
+				}
+				return PipelineStats{Documents: 1, Skipped: 1}, nil
+			}
 		}
 	} else if !errors.Is(err, kv.ErrNotFound) {
 		return PipelineStats{}, err
@@ -206,7 +226,7 @@ func (p Pipeline) indexDocument(ctx context.Context, doc Document, generation in
 	if err := p.Indexer.Upsert(ctx, []Document{doc}, vecs); err != nil {
 		return PipelineStats{}, err
 	}
-	if err := p.State.Put(ctx, ns, key, pipelineState{Hash: h, ID: doc.ID, Parent: parentOf(doc), Generation: generation}); err != nil {
+	if err := p.State.Put(ctx, ns, key, pipelineState{Hash: h, ID: doc.ID, Parent: parentOf(doc), Generation: writeGeneration}); err != nil {
 		return PipelineStats{}, err
 	}
 	return PipelineStats{Documents: 1, Indexed: 1}, nil
