@@ -18,6 +18,7 @@ import (
 	"github.com/threads3/threads3/schema"
 )
 
+const replayTapeDir = ".threads3-model-tapes"
 const replayTapePrefix = "tape-"
 const replayTapeSuffix = ".jsonl"
 
@@ -65,8 +66,12 @@ func Record(m Model, dir string) (Model, error) {
 	if err != nil {
 		return nil, err
 	}
+	tapeDir := filepath.Join(dir, replayTapeDir)
+	if err := os.MkdirAll(tapeDir, 0o700); err != nil {
+		return nil, err
+	}
 	name := fmt.Sprintf("%s%d-%s%s", replayTapePrefix, time.Now().UnixNano(), tapeID, replayTapeSuffix)
-	tapePath := filepath.Join(dir, name)
+	tapePath := filepath.Join(tapeDir, name)
 	tmpPath := tapePath + ".tmp"
 	header, err := json.Marshal(tapeHeader{Type: replayTapeHeaderType, Info: m.Info(), Capabilities: m.Capabilities()})
 	if err != nil {
@@ -79,7 +84,7 @@ func Record(m Model, dir string) (Model, error) {
 		_ = os.Remove(tmpPath)
 		return nil, err
 	}
-	removeOlderTapes(dir, name)
+	removeOlderTapes(tapeDir, name)
 	return &recordingModel{model: m, path: tapePath}, nil
 }
 
@@ -263,7 +268,7 @@ func (m *recordingModel) writeTapeLine(raw []byte) error {
 // canonical model requests; the first unused matching entry is replayed.
 // Replaying consumes entries so repeated identical requests replay in order.
 func Replay(dir string) (Model, error) {
-	tapePath, err := latestTapeFile(dir)
+	tapePath, err := latestTapeFile(filepath.Join(dir, replayTapeDir))
 	if err != nil {
 		return nil, err
 	}
@@ -329,6 +334,9 @@ func removeOlderTapes(dir, keep string) {
 		return
 	}
 	for _, item := range items {
+		if item.IsDir() {
+			continue
+		}
 		name := item.Name()
 		if name != keep && strings.HasPrefix(name, replayTapePrefix) && strings.HasSuffix(name, replayTapeSuffix) {
 			_ = os.Remove(filepath.Join(dir, name))

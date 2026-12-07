@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -235,11 +236,12 @@ func TestRecordSetupErrorKeepsExistingTape(t *testing.T) {
 	if _, err := Collect(stream, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o500); err != nil {
+	tapeDir := filepath.Join(dir, replayTapeDir)
+	if err := os.Chmod(tapeDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	_, recordErr := Record(staticModel{}, dir)
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := os.Chmod(tapeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if recordErr == nil {
@@ -292,9 +294,24 @@ func TestReplayIgnoresRuntimeMessageIdentity(t *testing.T) {
 	}
 }
 
+func TestRecordKeepsUnrelatedEvaluationFiles(t *testing.T) {
+	dir := t.TempDir()
+	baseline := filepath.Join(dir, "tape-baseline.jsonl")
+	if err := os.WriteFile(baseline, []byte("baseline\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(staticModel{}, dir); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(baseline)
+	if err != nil || string(got) != "baseline\n" {
+		t.Fatalf("unrelated file changed: %q %v", got, err)
+	}
+}
+
 func mustLatestTape(t *testing.T, dir string) string {
 	t.Helper()
-	path, err := latestTapeFile(dir)
+	path, err := latestTapeFile(filepath.Join(dir, replayTapeDir))
 	if err != nil {
 		t.Fatal(err)
 	}
