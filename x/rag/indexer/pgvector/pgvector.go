@@ -3,9 +3,7 @@ package pgvector
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,8 +39,7 @@ var safeTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
 
-// Ensure creates the table, validates its vector dimension and creates an HNSW index
-// for dimensions pgvector can index (up to 2000); larger dimensions use exact scans.
+// Ensure creates the table and validates its vector dimension.
 func (s *Store) Ensure(ctx context.Context) error {
 	if s.DB == nil {
 		return errors.New("pgvector: nil database")
@@ -67,14 +64,6 @@ func (s *Store) Ensure(ctx context.Context) error {
 	}
 	if want := fmt.Sprintf("vector(%d)", s.Dim); typ != want {
 		return fmt.Errorf("pgvector: table %s embedding type %s, want %s", s.table(), typ, want)
-	}
-	if s.Dim <= 2000 {
-		sum := sha256.Sum256([]byte(s.table()))
-		index := "threads3_rag_hnsw_" + hex.EncodeToString(sum[:8])
-		q = fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON %s USING hnsw (embedding vector_cosine_ops)`, quoteIdent(index), quoteIdent(s.table()))
-		if _, err := s.DB.ExecContext(ctx, q); err != nil {
-			return err
-		}
 	}
 	return nil
 }
