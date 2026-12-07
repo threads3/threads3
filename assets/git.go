@@ -268,14 +268,14 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		}
 		indexEntry := indexEntries[slash]
 		headEntry := treeEntries[slash]
-		if fileExists && indexEntry.statValid && int64(len(fileData)) != indexEntry.statSize {
-			return true, nil
-		}
 		if fileExists && expected != nil && bytes.Equal(fileData, expected[slash]) {
 			expectedEntry := gitEntry{mode: "100644", object: expectedBlobs[slash]}
 			if indexEntry.gitEntry == headEntry || indexEntry.gitEntry == expectedEntry {
 				continue
 			}
+		}
+		if fileExists && indexEntry.statValid && int64(len(fileData)) != indexEntry.statSize {
+			return true, nil
 		}
 		if indexEntry.gitEntry != headEntry {
 			return true, nil

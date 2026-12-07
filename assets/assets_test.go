@@ -482,7 +482,7 @@ func TestGitStoreRetriesInterruptedWriteState(t *testing.T) {
 	if _, err := s.Put(ctx, testAsset("prompt", "retry", "one"), "one"); err != nil {
 		t.Fatal(err)
 	}
-	next := testAsset("prompt", "retry", "two")
+	next := testAsset("prompt", "retry", "two-longer")
 	meta, err := json.Marshal(gitMeta{MediaType: next.MediaType, Metadata: next.Metadata})
 	if err != nil {
 		t.Fatal(err)
