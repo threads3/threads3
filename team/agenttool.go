@@ -25,8 +25,8 @@ type agentToolOutput struct {
 }
 
 // AgentTool exposes child as one ordinary tool. The child runs on an
-// isolated deterministic thread: the calling thread, tool call id and runtime call sequence. Pending child approvals
-// are reported in the result with the child thread instead of being hidden.
+// isolated deterministic thread: the calling thread, tool call id and runtime call sequence. Inside a durable run,
+// pending child approvals pause the caller with a stable memoized prompt; outside one they are reported in the result.
 func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 	if description == "" {
 		description = "Ask the " + name + " agent to perform a task."
@@ -45,7 +45,22 @@ func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 		thread := childThreadName(call.TaskID, fmt.Sprintf("%s/%d", call.CallID, call.Sequence))
 		ain := agent.Prompt(in.Input)
 		ain.Key = fmt.Sprintf("team-agenttool:%s/%d", call.CallID, call.Sequence)
-		res, err := child.Invoke(ctx, thread, ain)
+		dc, inDurable := durable.FromContext(ctx)
+		var res *agent.Result
+		var err error
+		if inDurable {
+			var resv agent.Result
+			resv, err = durable.Step(dc, "team-agenttool-invoke", func(ctx context.Context) (agent.Result, error) {
+				r, err := child.Invoke(ctx, thread, ain)
+				if r == nil {
+					return agent.Result{}, err
+				}
+				return *r, err
+			})
+			res = &resv
+		} else {
+			res, err = child.Invoke(ctx, thread, ain)
+		}
 		if err != nil {
 			return tool.Result{}, err
 		}
@@ -64,19 +79,23 @@ func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 		for _, p := range res.Pending {
 			out.Pending = append(out.Pending, p.Key)
 		}
-		for pause := 0; len(out.Pending) != 0; pause++ {
-			dc, ok := durable.FromContext(ctx)
-			if !ok {
-				break
-			}
-			proceed, err := durable.Await[bool](dc, fmt.Sprintf("team-agenttool-pending.%d", pause), PendingAgent{Thread: thread, Pending: out.Pending})
+		for pause := 0; inDurable && len(out.Pending) != 0; pause++ {
+			proceed, err := durable.Await[bool](dc, fmt.Sprintf("team-agenttool-pending.%d.%d", call.Sequence, pause), PendingAgent{Thread: thread, Pending: out.Pending})
 			if err != nil {
 				return tool.Result{}, err
 			}
 			if !proceed {
 				return tool.TextResult("delegated agent was not allowed to continue", true), nil
 			}
-			res, err = child.Continue(ctx, thread)
+			var resv agent.Result
+			resv, err = durable.Step(dc, fmt.Sprintf("team-agenttool-continue.%d", pause), func(ctx context.Context) (agent.Result, error) {
+				r, err := child.Continue(ctx, thread)
+				if r == nil {
+					return agent.Result{}, err
+				}
+				return *r, err
+			})
+			res = &resv
 			if err != nil {
 				return tool.Result{}, err
 			}
