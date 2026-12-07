@@ -251,6 +251,36 @@ func TestRecordSetupErrorKeepsExistingTape(t *testing.T) {
 	}
 }
 
+func TestReplayRejectsMismatchedTapeGeneration(t *testing.T) {
+	dir := t.TempDir()
+	msg := &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}
+	m, err := Record(staticModel{msg: msg}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	stream, err := m.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Collect(stream, nil); err != nil {
+		t.Fatal(err)
+	}
+	oldMeta, err := os.ReadFile(filepath.Join(dir, replayModelFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(staticModel{msg: msg}, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, replayModelFile), oldMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Replay(dir); err == nil || !strings.Contains(err.Error(), "generation differ") {
+		t.Fatalf("expected generation mismatch: %v", err)
+	}
+}
+
 func TestReplayIgnoresRuntimeMessageIdentity(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Record(staticModel{msg: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, dir)

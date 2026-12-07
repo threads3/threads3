@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,7 +23,15 @@ const replayModelFile = "model.json"
 type tapeMetadata struct {
 	Info         Info         `json:"info"`
 	Capabilities Capabilities `json:"capabilities"`
+	TapeID       string       `json:"tape_id"`
 }
+
+type tapeHeader struct {
+	Type   string `json:"type"`
+	TapeID string `json:"tape_id"`
+}
+
+const replayTapeHeaderType = "threads3-model-tape"
 
 type tapeEvent struct {
 	Type       string          `json:"type"`
@@ -63,21 +73,45 @@ func Record(m Model, dir string) (Model, error) {
 	if err := writableTapeFile(tapePath); err != nil {
 		return nil, err
 	}
-	meta, err := json.Marshal(tapeMetadata{Info: m.Info(), Capabilities: m.Capabilities()})
+	tapeID, err := newTapeID()
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(metaPath, append(meta, '\n'), 0o600); err != nil {
-		return nil, err
-	}
-	tape, err := os.OpenFile(tapePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	header, err := json.Marshal(tapeHeader{Type: replayTapeHeaderType, TapeID: tapeID})
 	if err != nil {
 		return nil, err
 	}
-	if err := tape.Close(); err != nil {
+	if err := writeWholeFile(tapePath, append(header, '\n')); err != nil {
+		return nil, err
+	}
+	meta, err := json.Marshal(tapeMetadata{Info: m.Info(), Capabilities: m.Capabilities(), TapeID: tapeID})
+	if err != nil {
+		return nil, err
+	}
+	if err := writeWholeFile(metaPath, append(meta, '\n')); err != nil {
 		return nil, err
 	}
 	return &recordingModel{model: m, path: tapePath}, nil
+}
+
+func newTapeID() (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
+
+func writeWholeFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	return err
 }
 
 func writableTapeFile(path string) error {
@@ -265,19 +299,35 @@ func Replay(dir string) (Model, error) {
 	if err != nil {
 		return nil, err
 	}
-	var entries []*tapeEntry
-	for lineNo, line := range strings.Split(string(tapeRaw), "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	lines := make([]string, 0)
+	for _, line := range strings.Split(string(tapeRaw), "\n") {
+		if strings.TrimSpace(line) != "" {
+			lines = append(lines, line)
 		}
+	}
+	if len(lines) == 0 {
+		return nil, errors.New("model: replay tape is empty")
+	}
+	var header tapeHeader
+	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil {
+		return nil, fmt.Errorf("model: replay tape header: %w", err)
+	}
+	if header.Type != replayTapeHeaderType || header.TapeID == "" {
+		return nil, errors.New("model: replay tape header is invalid")
+	}
+	if meta.TapeID != header.TapeID {
+		return nil, errors.New("model: replay metadata and tape generation differ")
+	}
+	var entries []*tapeEntry
+	for i, line := range lines[1:] {
 		var entry tapeEntry
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			return nil, fmt.Errorf("model: replay tape line %d: %w", lineNo+1, err)
+			return nil, fmt.Errorf("model: replay tape line %d: %w", i+2, err)
 		}
 		entries = append(entries, &entry)
 	}
 	if len(entries) == 0 {
-		return nil, errors.New("model: replay tape is empty")
+		return nil, errors.New("model: replay tape has no invocations")
 	}
 	return &replayModel{meta: meta, entries: entries}, nil
 }
