@@ -22,6 +22,9 @@ import (
 
 const inputPrefix = "agent/input/"
 
+var errToolPaused = errors.New("agent: tool paused")
+var errModelPaused = errors.New("agent: model paused")
+
 // Config configures a durable agent.
 type Config struct {
 	Name         string
@@ -51,6 +54,7 @@ type Config struct {
 	Multitask        durable.Multitask
 	SnapshotEvery    int64
 	RequestLog       bool
+	Callbacks        CallbacksConfig
 }
 
 // Agent is a durable conversational agent. A thread never ends after an
@@ -88,6 +92,15 @@ func New(cfg Config) (*Agent, error) {
 			return nil, err
 		}
 	}
+	mws := make([]Middleware, 0, len(cfg.Middleware))
+	for _, mw := range cfg.Middleware {
+		if reg, ok := mw.(callbackRegistration); ok {
+			cfg.Callbacks.Handlers = append(cfg.Callbacks.Handlers, reg.handlers...)
+			continue
+		}
+		mws = append(mws, mw)
+	}
+	cfg.Middleware = mws
 	seen := map[string]bool{}
 	for _, mw := range cfg.Middleware {
 		if mw == nil {
@@ -290,22 +303,55 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
 	usage := new(invocationUsage)
 	ctx = context.WithValue(ctx, invocationUsageKey{}, usage)
+	replay := keyed.doneEntry != ""
+	attrs := map[string]any{}
+	if replay {
+		attrs["replay"] = true
+	}
+	var callbackInput any
+	if len(a.cfg.Callbacks.Handlers) != 0 {
+		callbackInput = callbackCopy(in)
+	}
+	ctx, runInfo := a.callbackStart(ctx, KindAgent, a.cfg.Name, thread, "input", callbackInput, attrs)
+	if len(runInfo.Path) != 0 {
+		ctx = context.WithValue(ctx, callbackPathKey{}, append([]string(nil), runInfo.Path...))
+	}
 	run, err := durable.Run(ctx, a.store, thread, func(c durable.Ctx) (struct{}, error) {
 		return struct{}{}, a.loop(c, thread, in)
 	}, a.runOptions()...)
 	if err != nil {
-		return &Result{Thread: thread, Usage: usage.snapshot()}, err
+		out := &Result{Thread: thread, Usage: usage.snapshot()}
+		a.callbackError(ctx, runInfo, err)
+		return out, err
 	}
 	if keyed.doneEntry != "" {
 		res, err := a.resultAt(ctx, run.Thread, keyed.doneEntry)
 		if res != nil {
 			res.Usage = usage.snapshot()
 		}
+		if err != nil {
+			a.callbackError(ctx, runInfo, err)
+		} else {
+			var out any
+			if len(a.cfg.Callbacks.Handlers) != 0 {
+				out = callbackCopy(res)
+			}
+			a.callbackEnd(ctx, runInfo, out)
+		}
 		return res, err
 	}
 	res, err := a.result(ctx, run.Thread, run.Status, run.Pending)
 	if res != nil {
 		res.Usage = usage.snapshot()
+	}
+	if err != nil {
+		a.callbackError(ctx, runInfo, err)
+	} else {
+		var out any
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			out = callbackCopy(res)
+		}
+		a.callbackEnd(ctx, runInfo, out)
 	}
 	return res, err
 }
@@ -425,6 +471,7 @@ func (a *Agent) runOptions() []durable.RunOption {
 		durable.WithMultitask(a.cfg.Multitask),
 		durable.WithMaxConcurrency(a.cfg.MaxParallelTools),
 		durable.WithSnapshotEvery(snap),
+		durable.WithCallbacks(a.cfg.Callbacks.Handlers...),
 	}
 }
 
@@ -684,15 +731,49 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 			return nil, nil, err
 		}
 		ctx = context.WithValue(ctx, branchContextKey{}, branch)
-		resp, err := a.modelChain(ctx, req)
+		modelName := a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model
+		var modelInput any
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			modelInput = callbackCopy(*req)
+		}
+		ctx, modelInfo := a.callbackStart(ctx, KindModel, modelName, thread, "model", modelInput, nil)
+		ctx = context.WithValue(ctx, modelCallbackKey{}, modelInfo)
+		var resp *ModelResponse
+		var callErr error
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					var perr error
+					if durable.IsPause(p) {
+						perr = errModelPaused
+					} else if err, ok := p.(error); ok {
+						perr = err
+					} else {
+						perr = &durable.PanicError{Value: p}
+					}
+					a.callbackError(ctx, modelInfo, perr)
+					panic(p)
+				}
+			}()
+			resp, callErr = a.modelChain(ctx, req)
+		}()
+		err = callErr
 		if err != nil {
+			a.callbackError(ctx, modelInfo, err)
 			if schema.IsRetryable(err) {
 				return nil, nil, durable.System(err)
 			}
 			return nil, nil, err
 		}
 		if resp == nil {
-			return nil, nil, errors.New("agent: model chain returned nil response")
+			err := errors.New("agent: model chain returned nil response")
+			a.callbackError(ctx, modelInfo, err)
+			return nil, nil, err
+		}
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			a.callbackEnd(ctx, modelInfo, callbackCopy(*resp))
+		} else {
+			a.callbackEnd(ctx, modelInfo, nil)
 		}
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
@@ -1002,6 +1083,11 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
+		var toolInput any
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			toolInput = callbackCopy(*call)
+		}
+		ctx, callbackInfo := a.callbackStart(ctx, KindTool, call.Name, thread, "execute", toolInput, nil)
 		caller := func(callCtx context.Context, inv ToolInvocation) (tool.Result, error) {
 			dc, ok := durable.FromContext(callCtx)
 			if !ok {
@@ -1028,14 +1114,39 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 			return out.Result, nil
 		}
 		ctx = context.WithValue(ctx, nestedToolCallerKey{}, caller)
-		res, err := t.Execute(ctx, tc)
+		var res tool.Result
+		var err error
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					var perr error
+					if durable.IsPause(p) {
+						perr = errToolPaused
+					} else if err, ok := p.(error); ok {
+						perr = err
+					} else {
+						perr = &durable.PanicError{Value: p}
+					}
+					a.callbackError(ctx, callbackInfo, perr)
+					panic(p)
+				}
+			}()
+			res, err = t.Execute(ctx, tc)
+		}()
 		if err != nil {
+			a.callbackError(ctx, callbackInfo, err)
 			return ToolOutcome{}, err
 		}
 		writes.mu.Lock()
 		entries := append([]log.Entry(nil), writes.entries...)
 		writes.mu.Unlock()
-		return ToolOutcome{Result: res, Entries: entries}, nil
+		out := ToolOutcome{Result: res, Entries: entries}
+		if len(a.cfg.Callbacks.Handlers) != 0 {
+			a.callbackEnd(ctx, callbackInfo, callbackCopy(out))
+		} else {
+			a.callbackEnd(ctx, callbackInfo, nil)
+		}
+		return out, nil
 	}
 	info := map[string]any{"tool": call.Name, "call_id": call.ID}
 	if spec.Idempotent {

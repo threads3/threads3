@@ -7,6 +7,12 @@ const EventThinkingDelta EventKind
 const EventToolCallDelta EventKind
 const EventToolResult EventKind
 const EventToolStart EventKind
+const KindAgent
+const KindFlowNode
+const KindModel
+const KindRetriever
+const KindStep
+const KindTool
 const MaxCompactAt
 const MinCompactAt
 const MinCompactTokens
@@ -21,8 +27,11 @@ field Budget.MaxActiveTime time.Duration
 field Budget.MaxInputTokens int64
 field Budget.MaxOutputTokens int64
 field Budget.MaxTurns int
+field CallbacksConfig.Handlers []Handler
+field CallbacksConfig.ReplayEvents bool
 field Compaction.At float64
 field Compaction.MaxTokens int64
+field Config.Callbacks CallbacksConfig
 field Config.Durability durable.Durability
 field Config.KV kv.Store
 field Config.MaxOutputTokens int
@@ -160,6 +169,7 @@ func Prompt(string) Input
 func ReportUsage(context.Context, *schema.Usage)
 func RequireApproval(...string) Middleware
 func RuntimeOf(context.Context) *Runtime
+func WithCallbacks(...Handler) Middleware
 func WithContext(context.Context, any) context.Context
 func WriteEntries(context.Context, ...log.Entry) error
 method (*Agent) Continue(context.Context, string) (*Result, error)
@@ -195,13 +205,16 @@ method ToolWrapper.WrapTool(ToolHandler) ToolHandler
 type Agent struct
 type ApprovalPrompt struct
 type Budget struct
+type CallbacksConfig struct
 type Compaction struct
 type Config struct
 type Definition struct
 type Event struct
 type EventKind string
+type Handler = durable.Handler
 type Input struct
 type InputProcessor interface
+type Kind = durable.Kind
 type Middleware interface
 type MiddlewareOptions struct
 type ModelExchange struct
@@ -213,6 +226,7 @@ type OutputSpec struct
 type PromptContext struct
 type PromptProvider interface
 type Result struct
+type RunInfo = durable.RunInfo
 type Runtime struct
 type State[T any] struct
 type Status string

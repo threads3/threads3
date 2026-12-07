@@ -13,7 +13,10 @@ import (
 )
 
 // Middleware traces an agent (or deep) agent without the engine — the
-// library mode — on the OpenTelemetry GenAI semantic conventions: one
+// library mode — on the OpenTelemetry GenAI semantic conventions.
+// Deprecated for new code: use x/tracing/otel.NewHandler with
+// agent.WithCallbacks for the unified callback pipeline; this middleware is
+// retained for compatibility. one
 // trace per user input with an invoke_agent root span, a chat <model>
 // span per model call and an execute_tool <name> span per tool call. A
 // sub-agent called from a tool joins the trace under that tool's span.

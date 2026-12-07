@@ -1,0 +1,11 @@
+field Config.Client *http.Client
+field Config.Endpoint string
+field Config.PublicKey string
+field Config.SecretKey string
+func FromEnv() *Exporter
+func FromEnvFunc(func(string) string) *Exporter
+func New(Config) *Exporter
+func NewHandler(Config, tracing.HandlerConfig) *tracing.Handler
+method (*Exporter) Export(context.Context, []tracing.Event) error
+type Config struct
+type Exporter struct

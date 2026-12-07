@@ -80,6 +80,7 @@ func runOptions(cfg runConfig) []RunOption {
 	return []RunOption{
 		WithDurability(cfg.durability), WithMultitask(cfg.multitask),
 		WithMaxConcurrency(cfg.maxConcurrency), WithSnapshotEvery(cfg.snapshotEvery),
+		WithCallbacks(cfg.callbacks...),
 	}
 }
 
