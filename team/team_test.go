@@ -434,3 +434,31 @@ func TestWorkflowPausesForDelegatedApprovalAndContinues(t *testing.T) {
 		t.Fatalf("worker requests %d", len(workerModel.Requests()))
 	}
 }
+
+func TestSeparateWorkflowThreadsGetSeparateDelegations(t *testing.T) {
+	ctx := context.Background()
+	agentStore := log.NewMemory()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
+	worker, err := agent.New(agent.Config{Model: fm, Store: agentStore})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfStore := log.NewMemory()
+	workflow := func(c durable.Ctx) (team.Result, error) {
+		return team.Sequential("seq", worker)(c, "same input")
+	}
+	first, err := durable.Run(ctx, wfStore, "wf-one", workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := durable.Run(ctx, wfStore, "wf-two", workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Out.Thread == second.Out.Thread {
+		t.Fatalf("shared child thread %s", first.Out.Thread)
+	}
+	if len(fm.Requests()) != 2 {
+		t.Fatalf("requests %d", len(fm.Requests()))
+	}
+}
