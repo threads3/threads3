@@ -4,6 +4,8 @@ package elasticsearch
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,10 +65,10 @@ func (s *Store) Ensure(ctx context.Context) error {
 	vector := map[string]any{"type": "dense_vector", "dims": s.Dim, "index": true, "similarity": "cosine"}
 	body := map[string]any{
 		"mappings": map[string]any{"properties": map[string]any{
-			"vector":   vector,
-			"content":  map[string]any{"type": "text"},
-			"document": map[string]any{"type": "object", "enabled": false},
-			"metadata": map[string]any{"type": "object"},
+			"vector":         vector,
+			"content":        map[string]any{"type": "text"},
+			"document":       map[string]any{"type": "object", "enabled": false},
+			"metadata_exact": map[string]any{"type": "keyword"},
 		}},
 	}
 	if s.flavor() == OpenSearch {
@@ -145,35 +147,33 @@ func (s *Store) do(ctx context.Context, method, path string, body, out any) erro
 	return nil
 }
 
-func (s *Store) source(d xrag.Document, vec []float32) map[string]any {
-	return map[string]any{"vector": vec, "content": d.Content, "metadata": typedMetadata(d.Metadata), "document": d}
+func metaToken(key string, value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:12]) + "|" + string(raw), nil
 }
 
-func typedMetadata(md map[string]any) map[string]any {
-	out := map[string]any{}
-	stringsByKey := map[string]any{}
-	numbersByKey := map[string]any{}
-	boolsByKey := map[string]any{}
+func exactMetadata(md map[string]any) ([]string, error) {
+	out := make([]string, 0, len(md))
 	for k, v := range md {
-		switch x := v.(type) {
-		case string:
-			stringsByKey[k] = x
-		case bool:
-			boolsByKey[k] = x
-		case float64, float32, int, int64, int32:
-			numbersByKey[k] = x
+		token, err := metaToken(k, v)
+		if err != nil {
+			return nil, fmt.Errorf("elastic: metadata %q: %w", k, err)
 		}
+		out = append(out, token)
 	}
-	if len(stringsByKey) > 0 {
-		out["string"] = stringsByKey
+	return out, nil
+}
+
+func (s *Store) source(d xrag.Document, vec []float32) (map[string]any, error) {
+	metadata, err := exactMetadata(d.Metadata)
+	if err != nil {
+		return nil, err
 	}
-	if len(numbersByKey) > 0 {
-		out["number"] = numbersByKey
-	}
-	if len(boolsByKey) > 0 {
-		out["boolean"] = boolsByKey
-	}
-	return out
+	return map[string]any{"vector": vec, "content": d.Content, "metadata_exact": metadata, "document": d}, nil
 }
 
 // Upsert implements rag.Indexer.
@@ -195,7 +195,11 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 		meta, _ := json.Marshal(map[string]any{"index": map[string]any{"_index": s.Index, "_id": d.ID}})
 		b.Write(meta)
 		b.WriteByte('\n')
-		raw, err := json.Marshal(s.source(d, vecs[i]))
+		source, err := s.source(d, vecs[i])
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(source)
 		if err != nil {
 			return err
 		}
@@ -242,29 +246,22 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 	return s.do(ctx, http.MethodPost, s.index()+"/_delete_by_query?refresh=true", map[string]any{"query": map[string]any{"ids": map[string]any{"values": values}}}, nil)
 }
 
-func filterQuery(filter map[string]any) map[string]any {
+func filterQuery(filter map[string]any) (map[string]any, error) {
 	if len(filter) == 0 {
-		return nil
+		return nil, nil
 	}
 	clauses := make([]any, 0, len(filter))
 	for k, v := range filter {
-		var field string
-		switch v.(type) {
-		case string:
-			field = "metadata.string." + k + ".keyword"
-		case bool:
-			field = "metadata.boolean." + k
-		case float64, float32, int, int64, int32:
-			field = "metadata.number." + k
-		default:
-			continue
+		token, err := metaToken(k, v)
+		if err != nil {
+			return nil, fmt.Errorf("elastic: filter %q: %w", k, err)
 		}
-		clauses = append(clauses, map[string]any{"term": map[string]any{field: v}})
+		clauses = append(clauses, map[string]any{"term": map[string]any{"metadata_exact": token}})
 	}
 	if len(clauses) == 1 {
-		return clauses[0].(map[string]any)
+		return clauses[0].(map[string]any), nil
 	}
-	return map[string]any{"bool": map[string]any{"filter": clauses}}
+	return map[string]any{"bool": map[string]any{"filter": clauses}}, nil
 }
 
 // Retrieve implements rag.Retriever.
@@ -282,13 +279,21 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 	var body map[string]any
 	if s.flavor() == OpenSearch {
 		knn := map[string]any{"vector": q.Vector, "k": k}
-		if f := filterQuery(q.Filter); f != nil {
+		f, err := filterQuery(q.Filter)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil {
 			knn["filter"] = f
 		}
 		body = map[string]any{"size": k, "query": map[string]any{"knn": map[string]any{"vector": knn}}}
 	} else {
 		knn := map[string]any{"field": "vector", "query_vector": q.Vector, "k": k, "num_candidates": max(100, k)}
-		if f := filterQuery(q.Filter); f != nil {
+		f, err := filterQuery(q.Filter)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil {
 			knn["filter"] = f
 		}
 		body = map[string]any{"size": k, "knn": knn}
