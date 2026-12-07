@@ -72,12 +72,12 @@ func TestPipelinePrunesTrailingChunks(t *testing.T) {
 	}
 	loader := staticLoader{docs: docs}
 	pipe := xrag.Pipeline{Loader: loader, Embedder: emb, Indexer: ix, State: kv.NewMemory(nil), Namespace: []string{"rag", "prune"}}
-	run, err := durable.Run(ctx, log.NewMemory(), "index", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+	_, err := durable.Run(ctx, log.NewMemory(), "index", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	pipe.Loader = staticLoader{docs: docs[:1]}
-	run, err = durable.Run(ctx, log.NewMemory(), "index2", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
+	_, err = durable.Run(ctx, log.NewMemory(), "index2", func(c durable.Ctx) (xrag.PipelineStats, error) { return pipe.Run(c, xrag.BytesSource("p.txt", nil)) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,5 +90,4 @@ func TestPipelinePrunesTrailingChunks(t *testing.T) {
 			t.Fatalf("stale hit %+v", hits)
 		}
 	}
-	_ = run
 }
