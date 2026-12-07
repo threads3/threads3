@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ type GitStore struct {
 	root       string
 	lockPath   string
 	ignoreStat bool
+	fileMode   bool
 	mu         sync.Mutex
 }
 
@@ -77,6 +79,10 @@ func NewGitStore(root string) (*GitStore, error) {
 	g.lockPath = lockPath
 	if ignoreStat, err := g.git(context.Background(), "config", "--type=bool", "--get", "core.ignoreStat"); err == nil {
 		g.ignoreStat = ignoreStat == "true"
+	}
+	g.fileMode = runtime.GOOS != "windows"
+	if fileMode, err := g.git(context.Background(), "config", "--type=bool", "--get", "core.filemode"); err == nil {
+		g.fileMode = fileMode == "true"
 	}
 	return g, nil
 }
@@ -314,6 +320,13 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		}
 		indexEntry := indexEntries[slash]
 		headEntry := treeEntries[slash]
+		if fileExists && g.fileMode && headEntry.object != "" {
+			wantExec := headEntry.mode == "100755"
+			gotExec := info.Mode().Perm()&0o111 != 0
+			if wantExec != gotExec {
+				return true, nil
+			}
+		}
 		if fileExists && expected != nil && bytes.Equal(fileData, expected[slash]) {
 			expectedEntry := gitEntry{mode: "100644", object: expectedBlobs[slash]}
 			if indexEntry.gitEntry == headEntry || indexEntry.gitEntry == expectedEntry {

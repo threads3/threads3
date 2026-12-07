@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -375,6 +376,43 @@ func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
 	}
 	if _, err := s.Put(ctx, testAsset("prompt", "ignorestat", "a\nc"), "second"); err != nil {
 		t.Fatalf("ignoreStat blocked second put: %v", err)
+	}
+}
+
+func TestGitStoreRefusesUnstagedModeEditWithIgnoreStat(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("executable bits unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	cmd := exec.Command("git", "config", "core.ignoreStat", "true")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config core.ignoreStat: %v\n%s", err, out)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "mode-edit", "one"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	contentPath := filepath.Join(root, "assets", "prompt", "mode-edit", "content")
+	if err := os.Chmod(contentPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "mode-edit", "two"), "second"); err == nil {
+		t.Fatal("put overwrote unstaged mode edit")
+	}
+	info, err := os.Stat(contentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		t.Fatal("unstaged executable bit was cleared")
 	}
 }
 
