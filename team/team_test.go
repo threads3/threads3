@@ -251,7 +251,7 @@ func TestLoopAndPlanExecute(t *testing.T) {
 	}
 }
 
-func TestSupervisorUsesWorkerAgentTool(t *testing.T) {
+func TestSupervisorNestedApprovalPropagatesAndRecovers(t *testing.T) {
 	ctx := context.Background()
 	store := log.NewMemory()
 	lookup := tool.Func(tool.Spec{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
@@ -266,21 +266,73 @@ func TestSupervisorUsesWorkerAgentTool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	supervisorModel := fake.New(fake.Config{Steps: []fake.Step{callStep("s1", "ask_worker", `{"input":"work"}`), textStep("supervisor saw pending")}})
+	supervisorModel := fake.New(fake.Config{Steps: []fake.Step{callStep("s1", "ask_worker", `{"input":"work"}`), textStep("supervisor done")}})
 	supervisor, err := agent.New(agent.Config{Model: supervisorModel, Store: store, Tools: tools})
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := durable.Run(ctx, log.NewMemory(), "supervisor-workflow", func(c durable.Ctx) (team.Result, error) {
+	wfStore := log.NewMemory()
+	workflow := func(c durable.Ctx) (team.Result, error) {
 		return team.Supervisor("sup", supervisor, map[string]*agent.Agent{"worker": worker})(c, "delegate")
-	})
+	}
+	run, err := durable.Run(ctx, wfStore, "supervisor-workflow", workflow)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Out.Output != "supervisor saw pending" {
-		t.Fatalf("out %+v", run.Out)
+	if run.Status != durable.StatusPaused || len(run.Pending) != 1 {
+		t.Fatalf("run %+v", run)
 	}
-	if len(workerModel.Requests()) != 1 || len(supervisorModel.Requests()) != 2 {
+	var wfPrompt team.PendingAgent
+	if err := json.Unmarshal(run.Pending[0].Prompt, &wfPrompt); err != nil {
+		t.Fatal(err)
+	}
+	if wfPrompt.Thread == "" || len(wfPrompt.Pending) != 1 {
+		t.Fatalf("workflow prompt %+v", wfPrompt)
+	}
+
+	// The supervisor's tool wait carries the worker thread and approval key.
+	entries, err := supervisor.Entries(ctx, wfPrompt.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nested team.PendingAgent
+	found := false
+	for _, e := range entries {
+		if !log.Await.Is(e) {
+			continue
+		}
+		aw, err := log.Await.Decode(e)
+		if err != nil || aw.Key != wfPrompt.Pending[0] {
+			continue
+		}
+		if err := json.Unmarshal(aw.Prompt, &nested); err != nil {
+			t.Fatal(err)
+		}
+		found = true
+	}
+	if !found || nested.Thread == "" || len(nested.Pending) != 1 {
+		t.Fatalf("nested prompt %+v found=%v", nested, found)
+	}
+	if _, err := worker.Resume(ctx, nested.Thread, map[string]any{nested.Pending[0]: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, store, wfPrompt.Thread, map[string]any{wfPrompt.Pending[0]: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := supervisor.Continue(ctx, wfPrompt.Thread); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, wfStore, "supervisor-workflow", map[string]any{run.Pending[0].Key: true}); err != nil {
+		t.Fatal(err)
+	}
+	run, err = durable.Run(ctx, wfStore, "supervisor-workflow", workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != durable.StatusDone || run.Out.Output != "supervisor done" {
+		t.Fatalf("run %+v", run)
+	}
+	if len(workerModel.Requests()) != 2 || len(supervisorModel.Requests()) != 2 {
 		t.Fatalf("requests worker=%d supervisor=%d", len(workerModel.Requests()), len(supervisorModel.Requests()))
 	}
 }

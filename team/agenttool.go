@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -51,6 +52,28 @@ func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 		out := agentToolOutput{Output: resultText(res), Thread: thread}
 		for _, p := range res.Pending {
 			out.Pending = append(out.Pending, p.Key)
+		}
+		for pause := 0; len(out.Pending) != 0; pause++ {
+			dc, ok := durable.FromContext(ctx)
+			if !ok {
+				break
+			}
+			proceed, err := durable.Await[bool](dc, fmt.Sprintf("team-agenttool-pending.%d", pause), PendingAgent{Thread: thread, Pending: out.Pending})
+			if err != nil {
+				return tool.Result{}, err
+			}
+			if !proceed {
+				return tool.TextResult("delegated agent was not allowed to continue", true), nil
+			}
+			res, err = child.Continue(ctx, thread)
+			if err != nil {
+				return tool.Result{}, err
+			}
+			out.Output = resultText(res)
+			out.Pending = out.Pending[:0]
+			for _, p := range res.Pending {
+				out.Pending = append(out.Pending, p.Key)
+			}
 		}
 		raw, _ := json.Marshal(out)
 		res2 := tool.TextResult(string(raw), false)
