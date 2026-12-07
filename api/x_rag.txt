@@ -1,10 +1,17 @@
 const MetaParentID
+field CodeTransformer.Size int
+field DirectoryLoader.Extensions []string
 field Document.Blocks []schema.Block
 field Document.Content string
 field Document.ID string
 field Document.Metadata map[string]any
 field Hit.Document Document
 field Hit.Score float64
+field LLMReranker.Instruction string
+field LLMReranker.Model model.Model
+field MinHashDedup.Permutations int
+field MinHashDedup.Shingle int
+field MinHashDedup.Threshold float64
 field Pipeline.Embedder Embedder
 field Pipeline.Indexer Indexer
 field Pipeline.Loader Loader
@@ -19,6 +26,9 @@ field Query.Hybrid bool
 field Query.Text string
 field Query.TopK int
 field Query.Vector []float32
+field SemanticTransformer.Embedder Embedder
+field SemanticTransformer.Size int
+field SemanticTransformer.Threshold float64
 field Source.Metadata map[string]any
 field Source.Name string
 field Source.Open func(context.Context) (io.ReadCloser, error)
@@ -36,7 +46,13 @@ func Seq(context.Context, iter.Seq2[Document, error]) ([]Document, error)
 method (*MemoryIndexer) Delete(context.Context, []string) error
 method (*MemoryIndexer) Retrieve(context.Context, Query) ([]Hit, error)
 method (*MemoryIndexer) Upsert(context.Context, []Document, [][]float32) error
+method (CodeTransformer) Transform(context.Context, iter.Seq2[Document, error]) iter.Seq2[Document, error]
+method (DirectoryLoader) Load(context.Context, Source) iter.Seq2[Document, error]
+method (LLMReranker) Rerank(context.Context, string, []Hit) ([]Hit, error)
+method (MarkdownTransformer) Transform(context.Context, iter.Seq2[Document, error]) iter.Seq2[Document, error]
+method (MinHashDedup) Transform(context.Context, iter.Seq2[Document, error]) iter.Seq2[Document, error]
 method (Pipeline) Run(durable.Ctx, Source) (PipelineStats, error)
+method (SemanticTransformer) Transform(context.Context, iter.Seq2[Document, error]) iter.Seq2[Document, error]
 method Embedder.Dim() int
 method Embedder.Embed(context.Context, []string) ([][]float32, error)
 method Indexer.Delete(context.Context, []string) error
@@ -45,17 +61,23 @@ method Loader.Load(context.Context, Source) iter.Seq2[Document, error]
 method Reranker.Rerank(context.Context, string, []Hit) ([]Hit, error)
 method Retriever.Retrieve(context.Context, Query) ([]Hit, error)
 method Transformer.Transform(context.Context, iter.Seq2[Document, error]) iter.Seq2[Document, error]
+type CodeTransformer struct
+type DirectoryLoader struct
 type Document struct
 type Embedder interface
 type Hit struct
 type Indexer interface
+type LLMReranker struct
 type Loader interface
+type MarkdownTransformer struct
 type MemoryIndexer struct
+type MinHashDedup struct
 type Pipeline struct
 type PipelineStats struct
 type Query struct
 type Reranker interface
 type Retriever interface
+type SemanticTransformer struct
 type Source struct
 type ToolConfig struct
 type Transformer interface
