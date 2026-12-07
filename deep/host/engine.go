@@ -92,9 +92,10 @@ type Harnesses struct {
 func NewHarnesses(h Host) *Harnesses { return &Harnesses{host: h} }
 
 type hostEntry struct {
-	key    string
-	models []model.Model
-	hs     *deep.Harness
+	key     string
+	models  []model.Model
+	hs      *deep.Harness
+	retired []*deep.Harness
 }
 
 // Middleware is def's assembled stack (its tools offered by a
@@ -114,7 +115,7 @@ func (h *Harnesses) Middleware(def agent.Definition) []agent.Middleware {
 // Check reports why def's harness cannot be assembled here.
 func (h *Harnesses) Check(def agent.Definition) error { return h.host.CheckDefinition(def) }
 
-// Close releases every cached harness.
+// Close releases every cached and replaced harness.
 func (h *Harnesses) Close() error {
 	h.mu.Lock()
 	cache := h.cache
@@ -123,6 +124,9 @@ func (h *Harnesses) Close() error {
 	var errs []error
 	for _, e := range cache {
 		errs = append(errs, e.hs.Close())
+		for _, retired := range e.retired {
+			errs = append(errs, retired.Close())
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -158,7 +162,14 @@ func (h *Harnesses) Get(def agent.Definition) (*deep.Harness, error) {
 			hs.Close()
 			return cur.hs, nil
 		}
-		cur.hs.Close()
+		// A replaced harness can still belong to an in-flight run. The cache
+		// owns it until Close rather than disconnecting that run's tools.
+		cur.retired = append(cur.retired, cur.hs)
+		cur.hs = hs
+		cur.key = key
+		cur.models = models
+		h.cache[def.Name] = cur
+		return hs, nil
 	}
 	if h.cache == nil {
 		h.cache = map[string]hostEntry{}
