@@ -49,6 +49,17 @@ func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 		if err != nil {
 			return tool.Result{}, err
 		}
+		var usage *schema.Usage
+		mergeUsage := func(u *schema.Usage) {
+			if u == nil {
+				return
+			}
+			if usage == nil {
+				usage = &schema.Usage{Known: true}
+			}
+			usage.Add(u)
+		}
+		mergeUsage(res.Usage)
 		out := agentToolOutput{Output: resultText(res), Thread: thread}
 		for _, p := range res.Pending {
 			out.Pending = append(out.Pending, p.Key)
@@ -69,6 +80,7 @@ func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 			if err != nil {
 				return tool.Result{}, err
 			}
+			mergeUsage(res.Usage)
 			out.Output = resultText(res)
 			out.Pending = out.Pending[:0]
 			for _, p := range res.Pending {
@@ -77,7 +89,7 @@ func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 		}
 		raw, _ := json.Marshal(out)
 		res2 := tool.TextResult(string(raw), false)
-		res2.Usage = res.Usage
+		res2.Usage = usage
 		return res2, nil
 	})
 }
