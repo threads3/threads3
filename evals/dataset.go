@@ -183,7 +183,9 @@ func lockDataset(path string) (func(), error) {
 			return nil, err
 		}
 		if st, statErr := os.Stat(lockPath); statErr == nil && time.Since(st.ModTime()) > time.Minute {
-			_ = os.Remove(lockPath)
+			if removeErr := os.Remove(lockPath); removeErr != nil {
+				return nil, fmt.Errorf("evals: remove stale dataset lock: %w", removeErr)
+			}
 			continue
 		}
 		if time.Now().After(deadline) {

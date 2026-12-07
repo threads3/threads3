@@ -122,6 +122,34 @@ func TestAppendCaseAfterMissingFinalNewline(t *testing.T) {
 	}
 }
 
+func TestDatasetUnremovableStaleLockReturnsError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permission bits are not portable")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cases.jsonl")
+	lockPath := path + ".lock"
+	if err := os.WriteFile(lockPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Minute)
+	if err := os.Chtimes(lockPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(dir, 0o700) }()
+	started := time.Now()
+	_, err := lockDataset(path)
+	if err == nil {
+		t.Fatal("expected stale lock removal error")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("unremovable stale lock blocked for %s", elapsed)
+	}
+}
+
 func TestAppendCaseConcurrent(t *testing.T) {
 	path := t.TempDir() + "/dataset.jsonl"
 	const n = 20
