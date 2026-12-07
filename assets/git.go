@@ -509,7 +509,11 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		}
 	}
 	if commit != "" {
-		if _, err := g.git(ctx, "update-ref", "HEAD", commit); err != nil {
+		expectedHead := strings.Repeat("0", len(commit))
+		if head != "" {
+			expectedHead = head
+		}
+		if _, err := g.git(ctx, "update-ref", "HEAD", commit, expectedHead); err != nil {
 			return Ref{}, err
 		}
 		version = commit
