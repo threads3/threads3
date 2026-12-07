@@ -45,6 +45,10 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 			yield(xrag.Document{}, errors.New("s3: URI must be s3://bucket/key"))
 			return
 		}
+		if !validBucket(bucket) {
+			yield(xrag.Document{}, errors.New("s3: invalid bucket name"))
+			return
+		}
 		endpoint := l.Endpoint
 		if endpoint == "" {
 			region := l.Region
@@ -94,6 +98,22 @@ func (l Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Docume
 		yield(xrag.Document{ID: src.URI, Content: string(data), Metadata: meta}, nil)
 	}
 }
+func validBucket(bucket string) bool {
+	if len(bucket) < 3 || len(bucket) > 63 {
+		return false
+	}
+	for i, c := range []byte(bucket) {
+		alnum := c >= 'a' && c <= 'z' || c >= '0' && c <= '9'
+		if !alnum && c != '.' && c != '-' {
+			return false
+		}
+		if (i == 0 || i == len(bucket)-1) && !alnum {
+			return false
+		}
+	}
+	return true
+}
+
 func escapeKey(key string) string {
 	parts := strings.Split(key, "/")
 	for i := range parts {
