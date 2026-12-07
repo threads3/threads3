@@ -55,7 +55,7 @@ func (ix *Index) SearchHybrid(ctx context.Context, query string, k int, filter m
 		if err := json.Unmarshal(it.Value, &c); err != nil {
 			continue
 		}
-		if !metadataMatch(c.Metadata, metaFilter) {
+		if !metadataMatch(chunkMetadata(c), metaFilter) {
 			continue
 		}
 		toks := Tokenize(c.Title + " " + c.Text)
@@ -136,6 +136,20 @@ func (ix *Index) SearchHybrid(ctx context.Context, query string, k int, filter m
 
 func chunkKey(c Chunk) string {
 	return fmt.Sprintf("%s#%d", c.DocID, c.N)
+}
+
+func chunkMetadata(c Chunk) map[string]any {
+	meta := map[string]any{}
+	for k, v := range c.Metadata {
+		meta[k] = v
+	}
+	if c.Source != "" {
+		meta["source"] = c.Source
+	}
+	if c.Title != "" {
+		meta["title"] = c.Title
+	}
+	return meta
 }
 
 func splitMetadataFilter(filter map[string]any) (storeFilter, metaFilter map[string]any) {

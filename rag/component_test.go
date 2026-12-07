@@ -90,3 +90,23 @@ func TestIndexRetrieverHybridFiltersBeforeTruncation(t *testing.T) {
 		t.Fatalf("hits %+v err %v", hits, err)
 	}
 }
+
+func TestLoadJSONRejectsBlankAndJSONLInJSONFile(t *testing.T) {
+	if docs, err := rag.LoadJSON("bad.json", []byte(" \n")); err == nil || docs != nil {
+		t.Fatalf("blank docs %+v err %v", docs, err)
+	}
+	if docs, err := rag.LoadJSON("bad.json", []byte("{\"text\":\"a\"}\n{\"text\":\"b\"}\n")); err == nil || docs != nil {
+		t.Fatalf("jsonl docs %+v err %v", docs, err)
+	}
+}
+
+func TestIndexRetrieverHybridFiltersSourceMetadata(t *testing.T) {
+	ix := &rag.Index{Store: kv.NewMemory(nil)}
+	if _, err := ix.Add(context.Background(), rag.Document{ID: "one", Source: "a.md", Text: "apple", Metadata: map[string]any{"kind": "fruit"}}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := rag.IndexRetriever{Index: ix, Hybrid: true}.Retrieve(context.Background(), xrag.Query{Text: "apple", Filter: map[string]any{"source": "a.md"}, TopK: 1, Hybrid: true})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("hits %+v err %v", hits, err)
+	}
+}
