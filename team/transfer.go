@@ -248,9 +248,9 @@ func (r *Router) Invoke(ctx context.Context, thread string, in agent.Input) (*ag
 	if err != nil {
 		return nil, err
 	}
-	if target != r.initial {
+	{
 		entries, err := r.agents[r.initial].Entries(ctx, thread)
-		if err != nil {
+		if err != nil && !errors.Is(err, log.ErrNotFound) {
 			return nil, err
 		}
 		latestHandoff := -1
