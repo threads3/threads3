@@ -1,7 +1,6 @@
 package evals
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -74,12 +73,16 @@ func LoadCIConfig(path string) (CIConfig, error) {
 // for repository-local CI adapters; commands are part of the trusted CI
 // configuration.
 func CommandTarget(command string) Target {
+	return commandTargetWithTimeout(command, 2*time.Minute)
+}
+
+func commandTargetWithTimeout(command string, timeout time.Duration) Target {
 	command = strings.TrimSpace(strings.TrimPrefix(command, "cmd:"))
 	if command == "" {
 		return TargetFunc(func(context.Context, string) (string, error) { return "", errors.New("empty command target") })
 	}
 	send := func(ctx context.Context, input string) (Result, error) {
-		ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		var cmd *exec.Cmd
 		if runtime.GOOS == "windows" {
@@ -88,17 +91,32 @@ func CommandTarget(command string) Target {
 			cmd = exec.CommandContext(ctx, "sh", "-c", command)
 		}
 		cmd.Stdin = strings.NewReader(input)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout = &stdout
-		cmd.Stderr = &stderr
-		if err := cmd.Run(); err != nil {
-			msg := strings.TrimSpace(stderr.String())
-			if msg == "" {
-				msg = err.Error()
+		stdoutFile, cleanupOut, err := commandOutputFile()
+		if err != nil {
+			return Result{}, err
+		}
+		defer cleanupOut()
+		stderrFile, cleanupErr, err := commandOutputFile()
+		if err != nil {
+			return Result{}, err
+		}
+		defer cleanupErr()
+		cmd.Stdout = stdoutFile
+		cmd.Stderr = stderrFile
+		runErr := cmd.Run()
+		stdout, outErr := os.ReadFile(stdoutFile.Name())
+		stderr, errErr := os.ReadFile(stderrFile.Name())
+		if runErr != nil {
+			msg := strings.TrimSpace(string(stderr))
+			if errErr != nil || msg == "" {
+				msg = runErr.Error()
 			}
 			return Result{}, errors.New(msg)
 		}
-		text := strings.TrimSpace(stdout.String())
+		if outErr != nil {
+			return Result{}, outErr
+		}
+		text := strings.TrimSpace(string(stdout))
 		var out Result
 		if strings.HasPrefix(text, "{") && json.Unmarshal([]byte(text), &out) == nil && (out.Text != "" || len(out.Output) != 0 || len(out.ToolCalls) != 0 || out.CostKnown) {
 			return out, nil
@@ -106,6 +124,19 @@ func CommandTarget(command string) Target {
 		return Result{Text: text}, nil
 	}
 	return commandTarget{send: send}
+}
+
+func commandOutputFile() (*os.File, func(), error) {
+	f, err := os.CreateTemp("", "threads3-eval-command-*")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() {
+		name := f.Name()
+		_ = f.Close()
+		_ = os.Remove(name)
+	}
+	return f, cleanup, nil
 }
 
 type commandTarget struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,25 @@ func TestRunTargetErrorScoresZero(t *testing.T) {
 	}
 	if exp.Summary.Errors != 1 || exp.Cases[0].Scores["exact_match"].Value != 0 {
 		t.Fatalf("%+v", exp)
+	}
+}
+
+func TestCommandTargetTimeoutDoesNotWaitForInheritedOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell process-group behavior differs on windows")
+	}
+	target := commandTargetWithTimeout("sleep 5 & wait", 50*time.Millisecond)
+	sess, err := target.NewSession(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	_, err = sess.Send(context.Background(), "input")
+	if err == nil {
+		t.Fatal("expected timeout")
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("command output kept target blocked for %s", elapsed)
 	}
 }
 
