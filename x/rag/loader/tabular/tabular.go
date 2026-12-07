@@ -20,6 +20,8 @@ import (
 // Loader emits one document per CSV file or XLSX sheet.
 type Loader struct{}
 
+const maxTableSlots = 1 << 20
+
 // Load implements xrag.Loader.
 func (Loader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Document, error] {
 	return func(yield func(xrag.Document, error) bool) {
@@ -211,6 +213,7 @@ func sheetRows(raw []byte, shared []string) ([][]string, error) {
 		return nil, err
 	}
 	rows := make([][]string, 0, len(sheet.Rows))
+	slots := 0
 	for _, r := range sheet.Rows {
 		row := make([]string, 0, len(r.Cells))
 		for _, c := range r.Cells {
@@ -226,8 +229,14 @@ func sheetRows(raw []byte, shared []string) ([][]string, error) {
 			if n := cellColumn(c.Ref); n >= 0 {
 				col = n
 			}
-			for len(row) <= col {
-				row = append(row, "")
+			if col >= len(row) {
+				slots += col + 1 - len(row)
+				if slots > maxTableSlots {
+					return nil, errors.New("tabular: xlsx table too wide")
+				}
+				for len(row) <= col {
+					row = append(row, "")
+				}
 			}
 			row[col] = v
 		}
