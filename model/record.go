@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/threads3/threads3/schema"
 )
@@ -93,7 +94,14 @@ func canonicalModelRequest(req *Request) (json.RawMessage, error) {
 	if req == nil {
 		return nil, errors.New("model: nil request")
 	}
-	raw, err := json.Marshal(req)
+	normalized := *req
+	normalized.Messages = make([]schema.Message, len(req.Messages))
+	for i, msg := range req.Messages {
+		msg.ID = ""
+		msg.CreatedAt = time.Time{}
+		normalized.Messages[i] = msg
+	}
+	raw, err := json.Marshal(&normalized)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/threads3/threads3/schema"
 )
@@ -141,6 +142,39 @@ func (m captureModel) Stream(ctx context.Context, _ *Request) (Stream, error) {
 	_, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	return &doneStream{message: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, nil
+}
+
+func TestReplayIgnoresRuntimeMessageIdentity(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Record(staticModel{msg: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{Messages: []schema.Message{{ID: "recorded", Role: schema.RoleUser, CreatedAt: time.Now(), Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	stream, err := m.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Collect(stream, nil); err != nil {
+		t.Fatal(err)
+	}
+	r, err := Replay(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Messages[0].ID = "replayed"
+	req.Messages[0].CreatedAt = time.Now().Add(time.Hour)
+	stream, err = r.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Collect(stream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if schema.Text(got.Content) != "answer" {
+		t.Fatalf("%+v", got)
+	}
 }
 
 func TestRecordIncludesRedactedHTTPAttempts(t *testing.T) {
