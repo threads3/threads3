@@ -288,6 +288,27 @@ func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	}
 }
 
+func TestGitStoreAcceptsRawTextCheckoutBytes(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("assets/** text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "raw", "a\r\nb"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "raw", "a\r\nc"), "second"); err != nil {
+		t.Fatalf("raw text checkout blocked second put: %v", err)
+	}
+}
+
 func TestGitStoreAcceptsConvertedCleanCheckout(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

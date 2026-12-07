@@ -191,6 +191,10 @@ func (g *GitStore) diffDirty(ctx context.Context, cached bool, p string) (bool, 
 	return false, fmt.Errorf("assets: git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 }
 
+func (g *GitStore) filteredCheckoutBytes(ctx context.Context, slash string) ([]byte, error) {
+	return g.gitBytes(ctx, "cat-file", "--filters", "--path="+slash, "HEAD:"+slash)
+}
+
 // worktreeDirty uses git's own conversion-aware diff to decide whether the
 // inspection checkout has user edits. Exact expected bytes/blob ids are the
 // one exception: they are the residue of an interrupted Put retry, whose raw
@@ -238,8 +242,21 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 		if err != nil {
 			return false, err
 		}
-		if staged || unstaged {
+		if staged {
 			return true, nil
+		}
+		if unstaged {
+			clean := false
+			if fileExists && treeEntries[slash] != "" {
+				filtered, err := g.filteredCheckoutBytes(ctx, slash)
+				if err != nil {
+					return false, err
+				}
+				clean = bytes.Equal(fileData, filtered)
+			}
+			if !clean {
+				return true, nil
+			}
 		}
 		if fileExists && indexEntries[slash] == "" {
 			return true, nil // untracked files are outside both diffs
