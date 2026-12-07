@@ -328,3 +328,50 @@ func TestAgentToolSurfacesNestedApprovalForRecovery(t *testing.T) {
 		t.Fatalf("worker model requests %d", len(childModel.Requests()))
 	}
 }
+
+func TestWorkflowPausesForDelegatedApprovalAndContinues(t *testing.T) {
+	ctx := context.Background()
+	store := log.NewMemory()
+	lookup := tool.Func(tool.Spec{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("approved data", false), nil
+	})
+	workerModel := fake.New(fake.Config{Steps: []fake.Step{callStep("w1", "lookup", `{}`), textStep("approved answer")}})
+	worker, err := agent.New(agent.Config{Model: workerModel, Store: store, Tools: []tool.Tool{lookup}, Middleware: []agent.Middleware{agent.RequireApproval("lookup")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wfStore := log.NewMemory()
+	workflow := func(c durable.Ctx) (team.Result, error) {
+		return team.Sequential("seq", worker)(c, "start")
+	}
+	run, err := durable.Run(ctx, wfStore, "approval-workflow", workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != durable.StatusPaused || len(run.Pending) != 1 {
+		t.Fatalf("run %+v", run)
+	}
+	var prompt team.PendingAgent
+	if err := json.Unmarshal(run.Pending[0].Prompt, &prompt); err != nil {
+		t.Fatal(err)
+	}
+	if prompt.Thread == "" || len(prompt.Pending) != 1 {
+		t.Fatalf("prompt %+v", prompt)
+	}
+	if _, err := worker.Resume(ctx, prompt.Thread, map[string]any{prompt.Pending[0]: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, wfStore, "approval-workflow", map[string]any{run.Pending[0].Key: true}); err != nil {
+		t.Fatal(err)
+	}
+	run, err = durable.Run(ctx, wfStore, "approval-workflow", workflow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != durable.StatusDone || run.Out.Output != "approved answer" {
+		t.Fatalf("run %+v", run)
+	}
+	if len(workerModel.Requests()) != 2 {
+		t.Fatalf("worker requests %d", len(workerModel.Requests()))
+	}
+}

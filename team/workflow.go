@@ -18,6 +18,9 @@ type Result struct {
 	Agent  string `json:"agent"`
 	Output string `json:"output"`
 	Thread string `json:"thread"`
+	// Pending lists delegated-agent waits before the workflow pauses for
+	// external resolution. It is empty in a completed delegation.
+	Pending []string `json:"pending,omitempty"`
 }
 
 type iterationKey struct{}
@@ -32,17 +35,62 @@ func workflowThread(parts ...string) string {
 	return "team/" + hex.EncodeToString(h[:8])
 }
 
+func workflowResult(name, thread string, res *agent.Result) Result {
+	out := Result{Agent: name, Output: resultText(res), Thread: thread}
+	if res != nil {
+		for _, p := range res.Pending {
+			out.Pending = append(out.Pending, p.Key)
+		}
+	}
+	return out
+}
+
+// PendingAgent is the prompt of a workflow wait caused by a delegated agent
+// pause. Resolve the child thread (approval or reconciliation), then answer
+// the workflow wait with true to continue or false to fail the delegation.
+type PendingAgent struct {
+	Thread  string   `json:"thread"`
+	Pending []string `json:"pending,omitempty"`
+}
+
 func invokeAgent(c durable.Ctx, key, name string, a *agent.Agent, input string) (Result, error) {
-	return durable.Step(c, key, func(ctx context.Context) (Result, error) {
-		thread := workflowThread(c.Thread(), fmt.Sprint(c.Value(iterationKey{})), key, input)
+	thread := workflowThread(c.Thread(), fmt.Sprint(c.Value(iterationKey{})), key, input)
+	res, err := durable.Step(c, key, func(ctx context.Context) (Result, error) {
 		in := agent.Prompt(input)
 		in.Key = "team:" + key
 		res, err := a.Invoke(ctx, thread, in)
 		if err != nil {
 			return Result{}, err
 		}
-		return Result{Agent: name, Output: resultText(res), Thread: thread}, nil
+		return workflowResult(name, thread, res), nil
 	})
+	if err != nil {
+		return Result{}, err
+	}
+	for pause := 0; len(res.Pending) != 0; pause++ {
+		keys := make([]string, 0, len(res.Pending))
+		for _, p := range res.Pending {
+			keys = append(keys, p)
+		}
+		proceed, err := durable.Await[bool](c, fmt.Sprintf("%s.pending.%d", key, pause), PendingAgent{Thread: thread, Pending: keys})
+		if err != nil {
+			return Result{}, err
+		}
+		if !proceed {
+			return Result{}, fmt.Errorf("team: delegated agent %s was not allowed to continue", thread)
+		}
+		res, err = durable.Step(c, fmt.Sprintf("%s.continue.%d", key, pause), func(ctx context.Context) (Result, error) {
+			next, err := a.Continue(ctx, thread)
+			if err != nil {
+				return Result{}, err
+			}
+			return workflowResult(name, thread, next), nil
+		})
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	return res, nil
 }
 
 // Sequential runs agents in order; each agent receives the previous agent's
