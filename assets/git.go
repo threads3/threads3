@@ -271,7 +271,7 @@ func gitCheckoutMode(mode string) os.FileMode {
 // when git's diff machinery would hide them. Exact
 // expected bytes/blob ids are the one exception: they are the residue of an
 // interrupted Put retry.
-func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs map[string]string, paths ...string) (bool, error) {
+func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs, expectedModes map[string]string, paths ...string) (bool, error) {
 	literals := gitLiteralPaths(paths...)
 	treeEntries := map[string]gitEntry{}
 	head, err := g.headCommit(ctx)
@@ -328,7 +328,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 			}
 		}
 		if fileExists && expected != nil && bytes.Equal(fileData, expected[slash]) {
-			expectedEntry := gitEntry{mode: "100644", object: expectedBlobs[slash]}
+			expectedEntry := gitEntry{mode: expectedModes[slash], object: expectedBlobs[slash]}
 			if indexEntry.gitEntry == headEntry || indexEntry.gitEntry == expectedEntry {
 				continue
 			}
@@ -434,7 +434,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 			break
 		}
 	}
-	dirty, err := g.worktreeDirty(ctx, expected, expectedBlobs, rel, metaRel)
+	dirty, err := g.worktreeDirty(ctx, expected, expectedBlobs, targetModes, rel, metaRel)
 	if err != nil {
 		return Ref{}, err
 	}

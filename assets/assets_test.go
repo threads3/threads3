@@ -356,6 +356,74 @@ func TestGitStorePreservesExecutableMode(t *testing.T) {
 	}
 }
 
+func TestGitStoreRetriesInterruptedExecutableWriteState(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("executable bits unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "retry-executable", "one"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	contentPath := filepath.Join(root, "assets", "prompt", "retry-executable", "content")
+	metaPath := filepath.Join(root, "assets", "prompt", "retry-executable", "asset.json")
+	if err := os.Chmod(contentPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "assets/prompt/retry-executable/content"},
+		{"commit", "-m", "executable"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	next := testAsset("prompt", "retry-executable", "two")
+	meta, err := json.Marshal(gitMeta{MediaType: next.MediaType, Metadata: next.Metadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta = append(meta, '\n')
+	if err := os.WriteFile(contentPath, next.Data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metaPath, meta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	hash := func(data []byte) string {
+		cmd := exec.Command("git", "hash-object", "-w", "--stdin")
+		cmd.Dir = root
+		cmd.Stdin = bytes.NewReader(data)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git hash-object: %v\n%s", err, out)
+		}
+		return string(bytes.TrimSpace(out))
+	}
+	for _, args := range [][]string{
+		{"update-index", "--cacheinfo", "100755," + hash(next.Data) + ",assets/prompt/retry-executable/content"},
+		{"update-index", "--cacheinfo", "100644," + hash(meta) + ",assets/prompt/retry-executable/asset.json"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if _, err := s.Put(ctx, next, "two"); err != nil {
+		t.Fatalf("exact interrupted executable write state blocked retry: %v", err)
+	}
+}
+
 func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
