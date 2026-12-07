@@ -41,6 +41,9 @@ func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, erro
 		return nil, errors.New("jina: model required")
 	}
 	body := map[string]any{"model": e.Model, "input": texts}
+	if e.Dimensions > 0 {
+		body["dimensions"] = e.Dimensions
+	}
 	var out struct {
 		Data []struct {
 			Index     int       `json:"index"`

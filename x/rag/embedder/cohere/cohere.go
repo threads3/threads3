@@ -19,6 +19,7 @@ type Embedder struct {
 	APIKey     string
 	BaseURL    string // default https://api.cohere.com
 	Model      string
+	InputType  string // default search_document
 	Dimensions int
 	HTTPClient *http.Client
 }
@@ -47,7 +48,14 @@ func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, erro
 	if e.Model == "" {
 		return nil, errors.New("cohere: model required")
 	}
-	body := map[string]any{"model": e.Model, "texts": texts, "input_type": "search_document", "embedding_types": []string{"float"}}
+	inputType := e.InputType
+	if inputType == "" {
+		inputType = "search_document"
+	}
+	body := map[string]any{"model": e.Model, "texts": texts, "input_type": inputType, "embedding_types": []string{"float"}}
+	if e.Dimensions > 0 {
+		body["output_dimension"] = e.Dimensions
+	}
 	var out struct {
 		Embeddings struct {
 			Float [][]float32 `json:"float"`
