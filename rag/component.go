@@ -1,0 +1,174 @@
+package rag
+
+import (
+	"context"
+	"io"
+	"iter"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	xrag "github.com/threads3/threads3/x/rag"
+)
+
+// ComponentLoader adapts the package's file loaders to the x/rag Loader
+// component interface. It supports local and in-memory sources whose name or
+// URI carries a known extension.
+type ComponentLoader struct{}
+
+// Load implements x/rag.Loader.
+func (ComponentLoader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag.Document, error] {
+	return func(yield func(xrag.Document, error) bool) {
+		name := src.Name
+		if name == "" {
+			name = src.URI
+		}
+		ld, ok := Loaders[strings.ToLower(filepath.Ext(name))]
+		if !ok {
+			yield(xrag.Document{}, ErrUnsupported)
+			return
+		}
+		if src.Open == nil {
+			yield(xrag.Document{}, ErrUnsupported)
+			return
+		}
+		r, err := src.Open(ctx)
+		if err != nil {
+			yield(xrag.Document{}, err)
+			return
+		}
+		data, err := io.ReadAll(r)
+		cerr := r.Close()
+		if err == nil {
+			err = cerr
+		}
+		if err != nil {
+			yield(xrag.Document{}, err)
+			return
+		}
+		docs, err := ld(name, data)
+		if err != nil {
+			yield(xrag.Document{}, err)
+			return
+		}
+		for _, d := range docs {
+			if d.ID == "" {
+				d.ID = src.URI
+			}
+			if d.Source == "" {
+				d.Source = src.URI
+			}
+			if !yield(ToComponent(d), nil) {
+				return
+			}
+		}
+	}
+}
+
+// ToComponent converts this package's document shape to x/rag.Document.
+func ToComponent(d Document) xrag.Document {
+	meta := map[string]any{}
+	for k, v := range d.Metadata {
+		meta[k] = v
+	}
+	if d.Source != "" {
+		meta["source"] = d.Source
+	}
+	if d.Title != "" {
+		meta["title"] = d.Title
+	}
+	return xrag.Document{ID: d.ID, Content: d.Text, Metadata: meta}
+}
+
+// FromComponent converts an x/rag.Document to this package's document shape.
+func FromComponent(d xrag.Document) Document {
+	out := Document{ID: d.ID, Text: d.Content, Metadata: map[string]any{}}
+	for k, v := range d.Metadata {
+		switch k {
+		case "source":
+			if s, ok := v.(string); ok {
+				out.Source = s
+				continue
+			}
+		case "title":
+			if s, ok := v.(string); ok {
+				out.Title = s
+				continue
+			}
+		}
+		out.Metadata[k] = v
+	}
+	if len(out.Metadata) == 0 {
+		out.Metadata = nil
+	}
+	return out
+}
+
+// SplitTransformer is the recursive character splitter as an x/rag Transformer.
+type SplitTransformer struct{ Splitter Splitter }
+
+// Transform implements x/rag.Transformer.
+func (t SplitTransformer) Transform(ctx context.Context, docs iter.Seq2[xrag.Document, error]) iter.Seq2[xrag.Document, error] {
+	return func(yield func(xrag.Document, error) bool) {
+		for d, err := range docs {
+			if err != nil {
+				if !yield(xrag.Document{}, err) {
+					return
+				}
+				continue
+			}
+			for i, part := range t.Splitter.Split(d.Content) {
+				out := d
+				out.ID = d.ID + "#" + strconv.Itoa(i+1)
+				out.Content = part
+				if !yield(out, nil) {
+					return
+				}
+			}
+			select {
+			case <-ctx.Done():
+				yield(xrag.Document{}, ctx.Err())
+				return
+			default:
+			}
+		}
+	}
+}
+
+// IndexRetriever adapts Index to x/rag.Retriever. Vector-only queries are not
+// supported because kv stores own their embedding computation; text queries use
+// the store embedding when configured.
+type IndexRetriever struct {
+	Index  *Index
+	Hybrid bool
+}
+
+// Retrieve implements x/rag.Retriever.
+func (r IndexRetriever) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) {
+	if r.Index == nil {
+		return nil, ErrUnsupported
+	}
+	var hits []Hit
+	var err error
+	if q.Hybrid || r.Hybrid {
+		hits, err = r.Index.SearchHybrid(ctx, q.Text, q.TopK, q.Filter)
+	} else {
+		hits, err = r.Index.Search(ctx, q.Text, q.TopK, q.Filter)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]xrag.Hit, 0, len(hits))
+	for _, h := range hits {
+		d := ToComponent(Document{ID: h.DocID, Text: h.Text, Source: h.Source, Title: h.Title, Metadata: h.Metadata})
+		d.ID = chunkKey(h.Chunk)
+		out = append(out, xrag.Hit{Document: d, Score: h.Score})
+	}
+	return out, nil
+}
+
+var (
+	_ xrag.Loader      = ComponentLoader{}
+	_ xrag.Transformer = SplitTransformer{}
+	_ xrag.Retriever   = IndexRetriever{}
+)

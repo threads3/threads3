@@ -1,0 +1,63 @@
+package rag_test
+
+import (
+	"context"
+	"iter"
+	"testing"
+
+	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/kv"
+	"github.com/threads3/threads3/log"
+	xrag "github.com/threads3/threads3/x/rag"
+)
+
+type staticLoader struct{ docs []xrag.Document }
+
+func (l staticLoader) Load(context.Context, xrag.Source) iter.Seq2[xrag.Document, error] {
+	return func(yield func(xrag.Document, error) bool) {
+		for _, d := range l.docs {
+			if !yield(d, nil) {
+				return
+			}
+		}
+	}
+}
+
+type testEmbedder struct{ calls int }
+
+func (e *testEmbedder) Dim() int { return 2 }
+func (e *testEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	e.calls += len(texts)
+	out := make([][]float32, len(texts))
+	for i := range texts {
+		out[i] = []float32{1, 0}
+	}
+	return out, nil
+}
+
+func TestPipelineIndexesAndSkipsUnchangedDocuments(t *testing.T) {
+	ctx := context.Background()
+	emb := new(testEmbedder)
+	ix := xrag.NewMemoryIndexer()
+	pipe := xrag.Pipeline{
+		Loader:   staticLoader{docs: []xrag.Document{{ID: "one", Content: "alpha"}, {ID: "one", Content: "alpha"}}},
+		Embedder: emb, Indexer: ix, State: kv.NewMemory(nil),
+	}
+	store := log.NewMemory()
+	run, err := durable.Run(ctx, store, "index", func(c durable.Ctx) (xrag.PipelineStats, error) {
+		return pipe.Run(c, xrag.BytesSource("one.txt", []byte("alpha")))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Out.Documents != 2 || run.Out.Indexed != 1 || run.Out.Skipped != 1 {
+		t.Fatalf("stats %+v", run.Out)
+	}
+	if emb.calls != 1 {
+		t.Fatalf("embed calls %d", emb.calls)
+	}
+	hits, err := ix.Retrieve(ctx, xrag.Query{Vector: []float32{1, 0}, TopK: 10})
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("hits %+v err %v", hits, err)
+	}
+}
