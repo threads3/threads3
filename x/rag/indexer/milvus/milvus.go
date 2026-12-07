@@ -97,6 +97,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 		if err := s.do(ctx, "/v2/vectordb/collections/create", map[string]any{
 			"dbName": s.db(), "collectionName": s.Collection, "dimension": s.Dim,
 			"metricType": "COSINE", "idType": "VarChar", "primaryFieldName": "id", "vectorFieldName": "vector",
+			"params": map[string]any{"max_length": "512"},
 		}, nil); err != nil {
 			return err
 		}
@@ -173,7 +174,7 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 		}
 		filter = strings.Join(parts, " and ")
 	}
-	body := map[string]any{"dbName": s.db(), "collectionName": s.Collection, "data": [][]float32{q.Vector}, "annsField": "vector", "limit": k, "outputFields": []string{"id", "document"}}
+	body := map[string]any{"dbName": s.db(), "collectionName": s.Collection, "data": [][]float32{q.Vector}, "annsField": "vector", "limit": k, "consistencyLevel": "Strong", "outputFields": []string{"id", "document"}}
 	if filter != "" {
 		body["filter"] = filter
 	}

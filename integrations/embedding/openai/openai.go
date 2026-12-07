@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -55,7 +56,11 @@ type Image struct {
 }
 
 // Embedder embeds through the configured endpoint.
-type Embedder struct{ cfg Config }
+type Embedder struct {
+	cfg Config
+	mu  sync.RWMutex
+	dim int
+}
 
 // New returns an embedder; Model is required.
 func New(cfg Config) (*Embedder, error) {
@@ -85,6 +90,17 @@ func New(cfg Config) (*Embedder, error) {
 
 // Model is the embedding model id.
 func (e *Embedder) Model() string { return e.cfg.Model }
+
+// Dim returns the configured dimension, or the dimension observed in the
+// first embedding response. It is zero until either is known.
+func (e *Embedder) Dim() int {
+	if e.cfg.Dimensions > 0 {
+		return e.cfg.Dimensions
+	}
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.dim
+}
 
 // Embed returns one vector per text, in order (kv.Embedder).
 func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
@@ -183,6 +199,11 @@ func (e *Embedder) batch(ctx context.Context, input any, n int, kind string) ([]
 				return nil, fmt.Errorf("embedding response has an empty vector")
 			}
 			out[i] = d.Embedding
+			e.mu.Lock()
+			if e.dim == 0 {
+				e.dim = len(d.Embedding)
+			}
+			e.mu.Unlock()
 			if e.cfg.Normalize {
 				out[i] = normalize(d.Embedding)
 			}

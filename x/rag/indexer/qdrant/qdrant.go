@@ -46,9 +46,37 @@ func (s *Store) Ensure(ctx context.Context) error {
 	if s.Dim <= 0 {
 		return errors.New("qdrant: non-positive vector dimension")
 	}
+	path := "/collections/" + url.PathEscape(s.Collection)
+	var existing struct {
+		Result struct {
+			Config struct {
+				Params struct {
+					Vectors struct {
+						Size     int    `json:"size"`
+						Distance string `json:"distance"`
+					} `json:"vectors"`
+				} `json:"params"`
+			} `json:"config"`
+		} `json:"result"`
+	}
+	err := s.do(ctx, http.MethodGet, path, nil, &existing)
+	if err == nil {
+		if existing.Result.Config.Params.Vectors.Size != s.Dim {
+			return fmt.Errorf("qdrant: collection %s dimension %d, want %d", s.Collection, existing.Result.Config.Params.Vectors.Size, s.Dim)
+		}
+		return nil
+	}
+	var status *httpStatusError
+	if !errors.As(err, &status) || status.status != http.StatusNotFound {
+		return err
+	}
 	body := map[string]any{"vectors": map[string]any{"size": s.Dim, "distance": "Cosine"}}
-	return s.do(ctx, http.MethodPut, "/collections/"+url.PathEscape(s.Collection), body, nil)
+	return s.do(ctx, http.MethodPut, path, body, nil)
 }
+
+type httpStatusError struct{ status int }
+
+func (e *httpStatusError) Error() string { return fmt.Sprintf("qdrant: HTTP %d", e.status) }
 
 func (s *Store) do(ctx context.Context, method, path string, body, out any) error {
 	base := strings.TrimSuffix(s.BaseURL, "/")
@@ -80,7 +108,7 @@ func (s *Store) do(ctx context.Context, method, path string, body, out any) erro
 	defer res.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return fmt.Errorf("qdrant: %s %s: status %d", method, path, res.StatusCode)
+		return &httpStatusError{status: res.StatusCode}
 	}
 	if out != nil && len(data) != 0 {
 		return json.Unmarshal(data, out)

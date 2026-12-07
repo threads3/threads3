@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"sort"
 	"sync"
@@ -106,6 +107,20 @@ func TestStoreContract(t *testing.T) {
 	defer server.Close()
 	retrievertest.Run(t, func(dim int) (xrag.Indexer, xrag.Retriever, error) {
 		s := &Store{BaseURL: server.URL, Collection: "c", Dim: dim}
+		if err := s.Ensure(context.Background()); err != nil {
+			return nil, nil, err
+		}
+		return s, s, nil
+	})
+}
+
+func TestStoreContractLive(t *testing.T) {
+	base := os.Getenv("THREADS3_MILVUS_URL")
+	if base == "" {
+		t.Skip("THREADS3_MILVUS_URL not set")
+	}
+	retrievertest.Run(t, func(dim int) (xrag.Indexer, xrag.Retriever, error) {
+		s := &Store{BaseURL: base, Token: "root:Milvus", Collection: "rag_contract", Dim: dim}
 		if err := s.Ensure(context.Background()); err != nil {
 			return nil, nil, err
 		}
