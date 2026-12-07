@@ -37,6 +37,8 @@ func (s *Store) collection() string {
 
 var safeTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+func quoteIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }
+
 // Ensure creates the table and vector index. Dim is part of the vector type.
 func (s *Store) Ensure(ctx context.Context) error {
 	if s.DB == nil {
@@ -51,7 +53,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 	if _, err := s.DB.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector`); err != nil {
 		return err
 	}
-	q := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (collection text NOT NULL, id text NOT NULL, document jsonb NOT NULL, embedding vector(%d) NOT NULL, PRIMARY KEY (collection, id))`, s.table(), s.Dim)
+	q := fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s (collection text NOT NULL, id text NOT NULL, document jsonb NOT NULL, embedding vector(%d) NOT NULL, PRIMARY KEY (collection, id))`, quoteIdent(s.table()), s.Dim)
 	if _, err := s.DB.ExecContext(ctx, q); err != nil {
 		return err
 	}
@@ -89,7 +91,7 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 		return err
 	}
 	defer tx.Rollback()
-	q := fmt.Sprintf(`INSERT INTO %s (collection,id,document,embedding) VALUES ($1,$2,$3,$4::vector) ON CONFLICT (collection,id) DO UPDATE SET document=excluded.document, embedding=excluded.embedding`, s.table())
+	q := fmt.Sprintf(`INSERT INTO %s (collection,id,document,embedding) VALUES ($1,$2,$3,$4::vector) ON CONFLICT (collection,id) DO UPDATE SET document=excluded.document, embedding=excluded.embedding`, quoteIdent(s.table()))
 	for i, d := range docs {
 		if d.ID == "" {
 			return errors.New("pgvector: document without id")
@@ -110,7 +112,7 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 
 // Delete implements rag.Indexer.
 func (s *Store) Delete(ctx context.Context, ids []string) error {
-	q := fmt.Sprintf(`DELETE FROM %s WHERE collection=$1 AND id=$2`, s.table())
+	q := fmt.Sprintf(`DELETE FROM %s WHERE collection=$1 AND id=$2`, quoteIdent(s.table()))
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -143,7 +145,7 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 		where += ` AND document->'metadata' @> $3::jsonb`
 		args = append(args, raw)
 	}
-	query := fmt.Sprintf(`SELECT document, embedding <=> $2::vector AS distance FROM %s WHERE %s ORDER BY embedding <=> $2::vector LIMIT %d`, s.table(), where, k)
+	query := fmt.Sprintf(`SELECT document, embedding <=> $2::vector AS distance FROM %s WHERE %s ORDER BY embedding <=> $2::vector LIMIT %d`, quoteIdent(s.table()), where, k)
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
