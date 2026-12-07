@@ -92,6 +92,22 @@ func TestJSONRewritesPreserveEmptyArrays(t *testing.T) {
 	}
 }
 
+func TestRedactStringDoesNotRewriteMarkers(t *testing.T) {
+	secrets := []vault.Reference{{Name: "long", Value: "topsecret"}, {Name: "short", Value: "secret"}}
+	got := vault.RedactString("use topsecret and secret", secrets)
+	if got != "use [secret:long] and [secret:short]" {
+		t.Fatalf("redacted %q", got)
+	}
+}
+
+func TestSubstituteRejectsCollidingObjectKeys(t *testing.T) {
+	v := vault.VaultFunc(func(context.Context, string) (vault.Secret, error) { return vault.Secret{Value: "x"}, nil })
+	_, _, err := vault.Substitute(context.Background(), v, json.RawMessage(`{"{{secret:github}}":1,"x":2}`))
+	if err == nil || !strings.Contains(err.Error(), "duplicate object keys") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestRedactErrorPreservesCancellationIdentity(t *testing.T) {
 	err := vault.RedactError(fmt.Errorf("operation failed with secret: %w", context.Canceled), nil)
 	if !errors.Is(err, context.Canceled) {

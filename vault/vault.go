@@ -183,7 +183,12 @@ func Substitute(ctx context.Context, v Vault, input json.RawMessage) (json.RawMe
 			return out, nil
 		case map[string]any:
 			out := make(map[string]any, len(x))
-			for k, v := range x {
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
 				nk, err := walk(k)
 				if err != nil {
 					return nil, err
@@ -192,7 +197,10 @@ func Substitute(ctx context.Context, v Vault, input json.RawMessage) (json.RawMe
 				if !ok {
 					return nil, errors.New("secret template produced a non-string object key")
 				}
-				nv, err := walk(v)
+				if _, dup := out[ks]; dup {
+					return nil, errors.New("secret template produced duplicate object keys")
+				}
+				nv, err := walk(x[k])
 				if err != nil {
 					return nil, err
 				}
@@ -246,8 +254,13 @@ func RedactJSON(raw json.RawMessage, secrets []Reference) json.RawMessage {
 			return out
 		case map[string]any:
 			out := make(map[string]any, len(x))
-			for k, v := range x {
-				out[RedactString(k, secrets)] = walk(v)
+			keys := make([]string, 0, len(x))
+			for k := range x {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				out[RedactString(k, secrets)] = walk(x[k])
 			}
 			return out
 		default:
@@ -306,23 +319,70 @@ func sortedReferences(secrets []Reference) []Reference {
 	return out
 }
 
-// RedactString replaces exact secret values in s.
-func RedactString(s string, secrets []Reference) string {
-	secrets = sortedReferences(secrets)
-	for _, sec := range secrets {
+type redactionPattern struct {
+	text   string
+	marker string
+}
+
+func redactionPatterns(secrets []Reference) []redactionPattern {
+	byText := map[string]string{}
+	ordered := append([]Reference(nil), secrets...)
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Name < ordered[j].Name })
+	for _, sec := range ordered {
 		if sec.Value == "" {
 			continue
 		}
 		marker := "[secret:" + sec.Name + "]"
-		s = strings.ReplaceAll(s, sec.Value, marker)
+		if _, ok := byText[sec.Value]; !ok {
+			byText[sec.Value] = marker
+		}
 		if raw, err := json.Marshal(sec.Value); err == nil && len(raw) >= 2 {
 			escaped := string(raw[1 : len(raw)-1])
 			if escaped != sec.Value {
-				s = strings.ReplaceAll(s, escaped, marker)
+				if _, ok := byText[escaped]; !ok {
+					byText[escaped] = marker
+				}
 			}
 		}
 	}
-	return s
+	patterns := make([]redactionPattern, 0, len(byText))
+	for text, marker := range byText {
+		patterns = append(patterns, redactionPattern{text: text, marker: marker})
+	}
+	sort.Slice(patterns, func(i, j int) bool {
+		if len(patterns[i].text) != len(patterns[j].text) {
+			return len(patterns[i].text) > len(patterns[j].text)
+		}
+		return patterns[i].text < patterns[j].text
+	})
+	return patterns
+}
+
+// RedactString replaces exact secret values in s. Matching is simultaneous,
+// so replacement markers are never rewritten by another secret pattern.
+func RedactString(s string, secrets []Reference) string {
+	patterns := redactionPatterns(secrets)
+	if len(patterns) == 0 || s == "" {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		matched := false
+		for _, pattern := range patterns {
+			if strings.HasPrefix(s[i:], pattern.text) {
+				b.WriteString(pattern.marker)
+				i += len(pattern.text)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String()
 }
 
 type redactedError struct {
