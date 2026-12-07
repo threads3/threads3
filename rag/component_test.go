@@ -74,3 +74,19 @@ func TestIndexRetrieverFilteredSearchWithoutStore(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestIndexRetrieverHybridFiltersBeforeTruncation(t *testing.T) {
+	ix := &rag.Index{Store: kv.NewMemory(nil)}
+	for i := 0; i < 30; i++ {
+		if _, err := ix.Add(context.Background(), rag.Document{ID: string(rune('a' + i)), Text: "apple common", Metadata: map[string]any{"kind": "other"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ix.Add(context.Background(), rag.Document{ID: "wanted", Text: "apple rare", Metadata: map[string]any{"kind": "fruit"}}); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := rag.IndexRetriever{Index: ix, Hybrid: true}.Retrieve(context.Background(), xrag.Query{Text: "apple rare", Filter: map[string]any{"kind": "fruit"}, TopK: 1, Hybrid: true})
+	if err != nil || len(hits) != 1 || hits[0].Document.ID != "wanted#1" {
+		t.Fatalf("hits %+v err %v", hits, err)
+	}
+}

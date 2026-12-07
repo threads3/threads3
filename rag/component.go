@@ -190,7 +190,7 @@ func (r IndexRetriever) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit,
 		var hits []Hit
 		var err error
 		if q.Hybrid || r.Hybrid {
-			hits, err = r.Index.SearchHybrid(ctx, q.Text, max(k*4, 2000), nil)
+			hits, err = r.Index.SearchHybrid(ctx, q.Text, max(k*4, 2000), prefixedMetadataFilter(q.Filter))
 		} else {
 			hits, err = r.Index.Search(ctx, q.Text, k, nil)
 		}
@@ -247,4 +247,15 @@ func metadataMatch(meta, filter map[string]any) bool {
 		}
 	}
 	return true
+}
+
+func prefixedMetadataFilter(filter map[string]any) map[string]any {
+	if len(filter) == 0 {
+		return nil
+	}
+	out := make(map[string]any, len(filter))
+	for k, v := range filter {
+		out["metadata."+k] = v
+	}
+	return out
 }
