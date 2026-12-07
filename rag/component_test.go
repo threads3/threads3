@@ -2,6 +2,8 @@ package rag_test
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -130,4 +132,10 @@ func TestComponentLoaderMergesSourceMetadata(t *testing.T) {
 	if docs[0].Metadata["source"] != "note.txt" {
 		t.Fatalf("metadata %+v", docs[0].Metadata)
 	}
+}
+
+func TestComponentLoaderErrorContract(t *testing.T) {
+	want := errors.New("open failed")
+	src := xrag.Source{Name: "bad.txt", Open: func(context.Context) (io.ReadCloser, error) { return nil, want }}
+	loadertest.RunError(t, rag.ComponentLoader{}, src, want)
 }

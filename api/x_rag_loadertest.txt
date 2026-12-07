@@ -1,2 +1,2 @@
 func Run(*testing.T, xrag.Loader, xrag.Source, string)
-func RunError(*testing.T, iter.Seq2[xrag.Document, error], error)
+func RunError(*testing.T, xrag.Loader, xrag.Source, error)

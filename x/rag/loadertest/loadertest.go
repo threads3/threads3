@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"iter"
 	"strings"
 	"testing"
 
@@ -63,11 +62,12 @@ func Run(t *testing.T, loader xrag.Loader, source xrag.Source, want string) {
 	}
 }
 
-// RunError checks that a loader propagates iterator errors rather than
-// converting them into documents.
-func RunError(t *testing.T, seq iter.Seq2[xrag.Document, error], want error) {
+// RunError checks that loader propagates an errored source rather than
+// converting it into documents or dropping the error. source must be invalid
+// in a way that makes the loader produce want.
+func RunError(t *testing.T, loader xrag.Loader, source xrag.Source, want error) {
 	t.Helper()
-	for _, err := range seq {
+	for _, err := range loader.Load(context.Background(), source) {
 		if errors.Is(err, want) {
 			return
 		}
