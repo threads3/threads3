@@ -311,6 +311,50 @@ func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	}
 }
 
+func TestGitStorePreservesExecutableMode(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "executable", "one"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	contentPath := filepath.Join(root, "assets", "prompt", "executable", "content")
+	if err := os.Chmod(contentPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "assets/prompt/executable/content"},
+		{"commit", "-m", "executable"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "executable", "one"), "unchanged"); err != nil {
+		t.Fatalf("unchanged executable put: %v", err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "executable", "two"), "second"); err != nil {
+		t.Fatalf("executable update: %v", err)
+	}
+	cmd := exec.Command("git", "ls-files", "-s", "--", "assets/prompt/executable/content")
+	cmd.Dir = root
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git ls-files: %v\n%s", err, out)
+	}
+	if !bytes.Contains(out, []byte("100755 ")) {
+		t.Fatalf("executable mode not preserved: %s", out)
+	}
+}
+
 func TestGitStoreIgnoreStatDoesNotBlockOwnWrites(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

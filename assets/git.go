@@ -217,6 +217,48 @@ func parseGitFileFlags(out string) map[string]byte {
 	return flags
 }
 
+func (g *GitStore) assetModes(ctx context.Context, paths ...string) (map[string]string, error) {
+	modes := map[string]string{}
+	for _, p := range paths {
+		modes[filepath.ToSlash(p)] = "100644"
+	}
+	literals := gitLiteralPaths(paths...)
+	treeEntries := map[string]gitEntry{}
+	head, err := g.headCommit(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if head != "" {
+		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", "HEAD", "--"}, literals...)...)
+		if err != nil {
+			return nil, err
+		}
+		treeEntries = parseGitTreeEntries(string(out))
+	}
+	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-s", "-z", "--"}, literals...)...)
+	if err != nil {
+		return nil, err
+	}
+	indexEntries := parseGitIndexEntries(string(out))
+	for _, p := range paths {
+		slash := filepath.ToSlash(p)
+		if entry := treeEntries[slash]; entry.mode != "" {
+			modes[slash] = entry.mode
+		}
+		if entry := indexEntries[slash]; entry.mode != "" {
+			modes[slash] = entry.mode
+		}
+	}
+	return modes, nil
+}
+
+func gitCheckoutMode(mode string) os.FileMode {
+	if mode == "100755" {
+		return 0o755
+	}
+	return 0o644
+}
+
 // worktreeDirty compares the checkout with either git's filtered worktree
 // representation of HEAD or the raw blob, so conversion artifacts and
 // pre-conversion checkouts are clean while byte edits remain visible even
@@ -357,6 +399,10 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	}
 	expected := map[string][]byte{paths[0]: contentCheckout, paths[1]: metaCheckout}
 	expectedBlobs := map[string]string{paths[0]: contentBlob, paths[1]: metaBlob}
+	targetModes, err := g.assetModes(ctx, rel, metaRel)
+	if err != nil {
+		return Ref{}, err
+	}
 	// Refreshing stat information can rewrite the index blob when a raw text
 	// asset is inconsistent with the configured clean filter; only refresh
 	// exact round-trips and leave those rare checkouts without stat metadata.
@@ -417,7 +463,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 			return Ref{}, err
 		}
 	} else {
-		info := gitIndexInfo(paths[0], contentBlob) + gitIndexInfo(paths[1], metaBlob)
+		info := gitIndexInfo(targetModes[paths[0]], paths[0], contentBlob) + gitIndexInfo(targetModes[paths[1]], paths[1], metaBlob)
 		if _, err := g.gitInput(ctx, []byte(info), indexEnv, "update-index", "-z", "--index-info"); err != nil {
 			return Ref{}, err
 		}
@@ -441,13 +487,13 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	// Updating HEAD is the publishing step. Keep it last so checkout or
 	// real-index failures leave no visible version behind; a retry recognizes
 	// the exact expected files above and completes the same write.
-	if err := writeFileAtomic(filepath.Join(g.root, rel), contentCheckout, 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(g.root, rel), contentCheckout, gitCheckoutMode(targetModes[paths[0]])); err != nil {
 		return Ref{}, err
 	}
-	if err := writeFileAtomic(filepath.Join(g.root, metaRel), metaCheckout, 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(g.root, metaRel), metaCheckout, gitCheckoutMode(targetModes[paths[1]])); err != nil {
 		return Ref{}, err
 	}
-	info := gitIndexInfo(paths[0], contentBlob) + gitIndexInfo(paths[1], metaBlob)
+	info := gitIndexInfo(targetModes[paths[0]], paths[0], contentBlob) + gitIndexInfo(targetModes[paths[1]], paths[1], metaBlob)
 	if _, err := g.gitInput(ctx, []byte(info), nil, "update-index", "-z", "--index-info"); err != nil {
 		return Ref{}, err
 	}
@@ -466,8 +512,8 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	return Ref{Kind: a.Kind, Name: a.Name, Version: version, Digest: Digest(a.Data)}, nil
 }
 
-func gitIndexInfo(path, blob string) string {
-	return "100644 " + blob + " 0\t" + path + "\x00"
+func gitIndexInfo(mode, path, blob string) string {
+	return mode + " " + blob + " 0\t" + path + "\x00"
 }
 
 type gitIndexEntry struct {
