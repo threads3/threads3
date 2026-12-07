@@ -582,17 +582,8 @@ func (m *Unified) Find(ctx context.Context, id string) (Item, bool, error) {
 	return Item{}, false, nil
 }
 
-// RecordUse marks existing memories as used. It is separated from Recall so
-// permission-filtering callers can account only for items they may expose.
-func (m *Unified) RecordUse(ctx context.Context, ids ...string) error {
-	for _, id := range ids {
-		it, ok, err := m.Find(ctx, id)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
+func (m *Unified) recordUse(ctx context.Context, items []Item) error {
+	for _, it := range items {
 		it.UseCount++
 		it.LastUsed = m.now()
 		ns, err := namespace(it.Scope)
@@ -971,17 +962,9 @@ func recordVisibleUse(ctx context.Context, m Memory, items []Item) {
 	if len(items) == 0 {
 		return
 	}
-	recorder, ok := m.(interface {
-		RecordUse(context.Context, ...string) error
-	})
-	if !ok {
-		return
+	if u, ok := m.(*Unified); ok {
+		_ = u.recordUse(ctx, items)
 	}
-	ids := make([]string, len(items))
-	for i, it := range items {
-		ids[i] = it.ID
-	}
-	_ = recorder.RecordUse(ctx, ids...)
 }
 
 // Tools returns memory_remember, memory_recall and memory_forget.
