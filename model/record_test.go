@@ -222,6 +222,35 @@ func TestRecordReplacesExistingTape(t *testing.T) {
 	}
 }
 
+func TestRecordSetupErrorKeepsExistingTape(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Record(staticModel{msg: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	stream, err := m.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Collect(stream, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "model.json"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Record(staticModel{}, dir); err == nil {
+		t.Fatal("expected metadata write error")
+	}
+	before, err := os.ReadFile(filepath.Join(dir, replayTapeFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.TrimSpace(string(before))) == 0 {
+		t.Fatal("failed recording setup erased the tape")
+	}
+}
+
 func TestReplayIgnoresRuntimeMessageIdentity(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Record(staticModel{msg: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, dir)

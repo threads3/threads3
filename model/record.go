@@ -56,6 +56,20 @@ func Record(m Model, dir string) (Model, error) {
 		return nil, err
 	}
 	tapePath := filepath.Join(dir, replayTapeFile)
+	metaPath := filepath.Join(dir, replayModelFile)
+	if err := writableTapeFile(metaPath); err != nil {
+		return nil, err
+	}
+	if err := writableTapeFile(tapePath); err != nil {
+		return nil, err
+	}
+	meta, err := json.Marshal(tapeMetadata{Info: m.Info(), Capabilities: m.Capabilities()})
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(metaPath, append(meta, '\n'), 0o600); err != nil {
+		return nil, err
+	}
 	tape, err := os.OpenFile(tapePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return nil, err
@@ -63,14 +77,20 @@ func Record(m Model, dir string) (Model, error) {
 	if err := tape.Close(); err != nil {
 		return nil, err
 	}
-	meta, err := json.Marshal(tapeMetadata{Info: m.Info(), Capabilities: m.Capabilities()})
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(dir, replayModelFile), append(meta, '\n'), 0o600); err != nil {
-		return nil, err
-	}
 	return &recordingModel{model: m, path: tapePath}, nil
+}
+
+func writableTapeFile(path string) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 type recordingModel struct {
