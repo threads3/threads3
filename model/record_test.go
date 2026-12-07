@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -236,48 +235,27 @@ func TestRecordSetupErrorKeepsExistingTape(t *testing.T) {
 	if _, err := Collect(stream, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Join(dir, "model.json"), 0o400); err != nil {
+	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Record(staticModel{}, dir); err == nil {
-		t.Fatal("expected metadata write error")
+	_, recordErr := Record(staticModel{}, dir)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	before, err := os.ReadFile(filepath.Join(dir, replayTapeFile))
+	if recordErr == nil {
+		t.Fatal("expected recording setup error")
+	}
+	rep, err := Replay(dir)
+	if err != nil {
+		t.Fatalf("failed recording setup broke replay: %v", err)
+	}
+	stream, err = rep.Stream(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(strings.TrimSpace(string(before))) == 0 {
-		t.Fatal("failed recording setup erased the tape")
-	}
-}
-
-func TestReplayRejectsMismatchedTapeGeneration(t *testing.T) {
-	dir := t.TempDir()
-	msg := &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}
-	m, err := Record(staticModel{msg: msg}, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
-	stream, err := m.Stream(context.Background(), req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Collect(stream, nil); err != nil {
-		t.Fatal(err)
-	}
-	oldMeta, err := os.ReadFile(filepath.Join(dir, replayModelFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Record(staticModel{msg: msg}, dir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, replayModelFile), oldMeta, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Replay(dir); err == nil || !strings.Contains(err.Error(), "generation differ") {
-		t.Fatalf("expected generation mismatch: %v", err)
+	got, err := Collect(stream, nil)
+	if err != nil || schema.Text(got.Content) != "answer" {
+		t.Fatalf("%+v %v", got, err)
 	}
 }
 
@@ -314,6 +292,15 @@ func TestReplayIgnoresRuntimeMessageIdentity(t *testing.T) {
 	}
 }
 
+func mustLatestTape(t *testing.T, dir string) string {
+	t.Helper()
+	path, err := latestTapeFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestRecordIncludesRedactedHTTPAttempts(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -332,7 +319,7 @@ func TestRecordIncludesRedactedHTTPAttempts(t *testing.T) {
 	if _, err := Collect(stream, nil); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "tape.jsonl"))
+	raw, err := os.ReadFile(mustLatestTape(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}

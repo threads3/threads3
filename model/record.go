@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,18 +18,13 @@ import (
 	"github.com/threads3/threads3/schema"
 )
 
-const replayTapeFile = "tape.jsonl"
-const replayModelFile = "model.json"
-
-type tapeMetadata struct {
-	Info         Info         `json:"info"`
-	Capabilities Capabilities `json:"capabilities"`
-	TapeID       string       `json:"tape_id"`
-}
+const replayTapePrefix = "tape-"
+const replayTapeSuffix = ".jsonl"
 
 type tapeHeader struct {
-	Type   string `json:"type"`
-	TapeID string `json:"tape_id"`
+	Type         string       `json:"type"`
+	Info         Info         `json:"info"`
+	Capabilities Capabilities `json:"capabilities"`
 }
 
 const replayTapeHeaderType = "threads3-model-tape"
@@ -65,32 +61,25 @@ func Record(m Model, dir string) (Model, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	tapePath := filepath.Join(dir, replayTapeFile)
-	metaPath := filepath.Join(dir, replayModelFile)
-	if err := writableTapeFile(metaPath); err != nil {
-		return nil, err
-	}
-	if err := writableTapeFile(tapePath); err != nil {
-		return nil, err
-	}
 	tapeID, err := newTapeID()
 	if err != nil {
 		return nil, err
 	}
-	header, err := json.Marshal(tapeHeader{Type: replayTapeHeaderType, TapeID: tapeID})
+	name := fmt.Sprintf("%s%d-%s%s", replayTapePrefix, time.Now().UnixNano(), tapeID, replayTapeSuffix)
+	tapePath := filepath.Join(dir, name)
+	tmpPath := tapePath + ".tmp"
+	header, err := json.Marshal(tapeHeader{Type: replayTapeHeaderType, Info: m.Info(), Capabilities: m.Capabilities()})
 	if err != nil {
 		return nil, err
 	}
-	if err := writeWholeFile(tapePath, append(header, '\n')); err != nil {
+	if err := writeWholeFile(tmpPath, append(header, '\n')); err != nil {
 		return nil, err
 	}
-	meta, err := json.Marshal(tapeMetadata{Info: m.Info(), Capabilities: m.Capabilities(), TapeID: tapeID})
-	if err != nil {
+	if err := os.Rename(tmpPath, tapePath); err != nil {
+		_ = os.Remove(tmpPath)
 		return nil, err
 	}
-	if err := writeWholeFile(metaPath, append(meta, '\n')); err != nil {
-		return nil, err
-	}
+	removeOlderTapes(dir, name)
 	return &recordingModel{model: m, path: tapePath}, nil
 }
 
@@ -112,19 +101,6 @@ func writeWholeFile(path string, data []byte) error {
 		err = closeErr
 	}
 	return err
-}
-
-func writableTapeFile(path string) error {
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		return err
-	}
-	return f.Close()
 }
 
 type recordingModel struct {
@@ -287,15 +263,11 @@ func (m *recordingModel) writeTapeLine(raw []byte) error {
 // canonical model requests; the first unused matching entry is replayed.
 // Replaying consumes entries so repeated identical requests replay in order.
 func Replay(dir string) (Model, error) {
-	metaRaw, err := os.ReadFile(filepath.Join(dir, replayModelFile))
+	tapePath, err := latestTapeFile(dir)
 	if err != nil {
 		return nil, err
 	}
-	var meta tapeMetadata
-	if err := json.Unmarshal(metaRaw, &meta); err != nil {
-		return nil, fmt.Errorf("model: replay metadata: %w", err)
-	}
-	tapeRaw, err := os.ReadFile(filepath.Join(dir, replayTapeFile))
+	tapeRaw, err := os.ReadFile(tapePath)
 	if err != nil {
 		return nil, err
 	}
@@ -312,11 +284,8 @@ func Replay(dir string) (Model, error) {
 	if err := json.Unmarshal([]byte(lines[0]), &header); err != nil {
 		return nil, fmt.Errorf("model: replay tape header: %w", err)
 	}
-	if header.Type != replayTapeHeaderType || header.TapeID == "" {
+	if header.Type != replayTapeHeaderType {
 		return nil, errors.New("model: replay tape header is invalid")
-	}
-	if meta.TapeID != header.TapeID {
-		return nil, errors.New("model: replay metadata and tape generation differ")
 	}
 	var entries []*tapeEntry
 	for i, line := range lines[1:] {
@@ -329,11 +298,46 @@ func Replay(dir string) (Model, error) {
 	if len(entries) == 0 {
 		return nil, errors.New("model: replay tape has no invocations")
 	}
-	return &replayModel{meta: meta, entries: entries}, nil
+	return &replayModel{meta: header, entries: entries}, nil
+}
+
+func latestTapeFile(dir string) (string, error) {
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	names := make([]string, 0)
+	for _, item := range items {
+		if item.IsDir() {
+			continue
+		}
+		name := item.Name()
+		if strings.HasPrefix(name, replayTapePrefix) && strings.HasSuffix(name, replayTapeSuffix) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return "", errors.New("model: replay tape not found")
+	}
+	slices.Sort(names)
+	return filepath.Join(dir, names[len(names)-1]), nil
+}
+
+func removeOlderTapes(dir, keep string) {
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, item := range items {
+		name := item.Name()
+		if name != keep && strings.HasPrefix(name, replayTapePrefix) && strings.HasSuffix(name, replayTapeSuffix) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
+	}
 }
 
 type replayModel struct {
-	meta    tapeMetadata
+	meta    tapeHeader
 	mu      sync.Mutex
 	entries []*tapeEntry
 	used    []bool
