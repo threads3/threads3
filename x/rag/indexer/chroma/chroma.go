@@ -4,6 +4,8 @@ package chroma
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -121,6 +123,19 @@ func (s *Store) do(ctx context.Context, method, path string, body, out any) erro
 	return nil
 }
 
+func metaField(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "m" + hex.EncodeToString(sum[:12])
+}
+
+func canonicalJSON(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
 // Upsert implements rag.Indexer.
 func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float32) error {
 	if len(docs) != len(vecs) {
@@ -147,15 +162,18 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 		texts[i] = d.Content
 		metas[i] = map[string]any{}
 		for k, v := range d.Metadata {
-			switch v.(type) {
-			case string, bool, float64, float32, int, int64, int32:
-				metas[i][k] = v
+			value, err := canonicalJSON(v)
+			if err != nil {
+				return fmt.Errorf("chroma: metadata %q: %w", k, err)
 			}
+			metas[i][metaField(k)] = value
 		}
 		if d.Metadata != nil {
-			if raw, err := json.Marshal(d.Metadata); err == nil {
-				metas[i]["threads3_metadata_json"] = string(raw)
+			raw, err := json.Marshal(d.Metadata)
+			if err != nil {
+				return fmt.Errorf("chroma: metadata: %w", err)
 			}
+			metas[i]["threads3_metadata_json"] = string(raw)
 		}
 	}
 	if err := s.do(ctx, http.MethodPost, s.prefix()+"/"+url.PathEscape(id)+"/delete", map[string]any{"ids": ids}, nil); err != nil {
@@ -176,20 +194,22 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 	return s.do(ctx, http.MethodPost, s.prefix()+"/"+url.PathEscape(id)+"/delete", map[string]any{"ids": ids}, nil)
 }
 
-func where(filter map[string]any) map[string]any {
+func where(filter map[string]any) (map[string]any, error) {
 	if len(filter) == 0 {
-		return nil
-	}
-	if len(filter) == 1 {
-		for k, v := range filter {
-			return map[string]any{k: map[string]any{"$eq": v}}
-		}
+		return nil, nil
 	}
 	clauses := make([]any, 0, len(filter))
 	for k, v := range filter {
-		clauses = append(clauses, map[string]any{k: map[string]any{"$eq": v}})
+		value, err := canonicalJSON(v)
+		if err != nil {
+			return nil, fmt.Errorf("chroma: filter %q: %w", k, err)
+		}
+		clauses = append(clauses, map[string]any{metaField(k): map[string]any{"$eq": value}})
 	}
-	return map[string]any{"$and": clauses}
+	if len(clauses) == 1 {
+		return clauses[0].(map[string]any), nil
+	}
+	return map[string]any{"$and": clauses}, nil
 }
 
 // Retrieve implements rag.Retriever. Chroma distances are cosine distances, so
@@ -213,7 +233,11 @@ func (s *Store) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) 
 		k = 10
 	}
 	body := map[string]any{"query_embeddings": [][]float32{q.Vector}, "n_results": k, "include": []string{"documents", "metadatas", "distances"}}
-	if w := where(q.Filter); w != nil {
+	w, err := where(q.Filter)
+	if err != nil {
+		return nil, err
+	}
+	if w != nil {
 		body["where"] = w
 	}
 	var out struct {
