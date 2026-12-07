@@ -42,3 +42,21 @@ func TestDirectoryLoader(t *testing.T) {
 		t.Fatalf("%+v", docs)
 	}
 }
+
+func TestDirectoryLoaderSkipsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := writeFile(outside, "secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "linked.md")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	docs, err := xrag.Seq(context.Background(), xrag.DirectoryLoader{}.Load(context.Background(), xrag.Source{URI: dir}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 0 {
+		t.Fatalf("%+v", docs)
+	}
+}

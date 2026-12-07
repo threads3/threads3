@@ -42,6 +42,9 @@ func (l DirectoryLoader) Load(_ context.Context, src Source) iter.Seq2[Document,
 			if d.IsDir() {
 				return nil
 			}
+			if d.Type()&os.ModeSymlink != 0 {
+				return nil
+			}
 			if !allowed[strings.ToLower(filepath.Ext(name))] {
 				return nil
 			}
