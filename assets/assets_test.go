@@ -434,6 +434,19 @@ func TestGitStoreIgnoresWorktreeTextConversion(t *testing.T) {
 	if _, err := s.Put(ctx, Asset{Kind: "prompt", Name: "crlf", Data: []byte("a\r\nc")}, "second"); err != nil {
 		t.Fatalf("converted checkout blocked second put: %v", err)
 	}
+	if _, err := s.Put(ctx, Asset{Kind: "prompt", Name: "lf", Data: []byte("a\nb")}, "lf first"); err != nil {
+		t.Fatal(err)
+	}
+	content, err := os.ReadFile(filepath.Join(s.root, "assets", "prompt", "lf", "content"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(content, []byte("a\r\nb")) {
+		t.Fatalf("filtered lf checkout = %q", content)
+	}
+	if _, err := s.Put(ctx, Asset{Kind: "prompt", Name: "lf", Data: []byte("a\nc")}, "lf second"); err != nil {
+		t.Fatalf("filtered checkout blocked second lf put: %v", err)
+	}
 }
 
 func TestGitStoreCanceledHeadCheckReturnsError(t *testing.T) {

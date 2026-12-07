@@ -195,6 +195,10 @@ func (g *GitStore) filteredCheckoutBytes(ctx context.Context, slash string) ([]b
 	return g.gitBytes(ctx, "cat-file", "--filters", "--path="+slash, "HEAD:"+slash)
 }
 
+func (g *GitStore) filteredBlobBytes(ctx context.Context, slash, blob string) ([]byte, error) {
+	return g.gitBytes(ctx, "cat-file", "--filters", "--path="+slash, blob)
+}
+
 func parseGitFileFlags(out string) map[string]byte {
 	flags := map[string]byte{}
 	for _, item := range strings.Split(out, "\x00") {
@@ -330,7 +334,15 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	if err != nil {
 		return Ref{}, err
 	}
-	expected := map[string][]byte{paths[0]: a.Data, paths[1]: meta}
+	contentCheckout, err := g.filteredBlobBytes(ctx, paths[0], contentBlob)
+	if err != nil {
+		return Ref{}, err
+	}
+	metaCheckout, err := g.filteredBlobBytes(ctx, paths[1], metaBlob)
+	if err != nil {
+		return Ref{}, err
+	}
+	expected := map[string][]byte{paths[0]: contentCheckout, paths[1]: metaCheckout}
 	expectedBlobs := map[string]string{paths[0]: contentBlob, paths[1]: metaBlob}
 	dirty, err := g.worktreeDirty(ctx, expected, expectedBlobs, rel, metaRel)
 	if err != nil {
@@ -398,10 +410,10 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	// Updating HEAD is the publishing step. Keep it last so checkout or
 	// real-index failures leave no visible version behind; a retry recognizes
 	// the exact expected files above and completes the same write.
-	if err := writeFileAtomic(filepath.Join(g.root, rel), a.Data, 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(g.root, rel), contentCheckout, 0o644); err != nil {
 		return Ref{}, err
 	}
-	if err := writeFileAtomic(filepath.Join(g.root, metaRel), meta, 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(g.root, metaRel), metaCheckout, 0o644); err != nil {
 		return Ref{}, err
 	}
 	info := gitIndexInfo(paths[0], contentBlob) + gitIndexInfo(paths[1], metaBlob)
