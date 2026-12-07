@@ -86,6 +86,20 @@ func TestAuditCommands(t *testing.T) {
 	if err != nil || !bytes.Contains(raw, []byte(`"prev_hash"`)) {
 		t.Fatalf("export missing hashes: %v %q", err, raw)
 	}
+	if err := os.Chmod(export, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, errb, code = runCLI("audit", "export", "--store", dir, "audit-thread", export)
+	if code != 0 {
+		t.Fatalf("export overwrite code=%d err=%q", code, errb)
+	}
+	info, err := os.Stat(export)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("export mode %o", info.Mode().Perm())
+	}
 }
 
 func TestLogsAndTreeCommands(t *testing.T) {

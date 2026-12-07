@@ -186,7 +186,7 @@ func runAudit(ctx context.Context, args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(fs.Arg(1), raw, 0o600)
+		return writePrivateFile(fs.Arg(1), raw)
 	case "checkpoint":
 		if fs.NArg() != 1 {
 			return errors.New("audit checkpoint requires THREAD")
@@ -223,6 +223,22 @@ func runAudit(ctx context.Context, args []string, stdout io.Writer) error {
 	default:
 		return fmt.Errorf("unknown audit command %q", cmd)
 	}
+}
+
+func writePrivateFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func readEd25519Key(value string, private bool) ([]byte, error) {
