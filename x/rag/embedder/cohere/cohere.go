@@ -16,12 +16,13 @@ import (
 
 // Embedder calls Cohere's /v2/embed endpoint.
 type Embedder struct {
-	APIKey     string
-	BaseURL    string // default https://api.cohere.com
-	Model      string
-	InputType  string // default search_document
-	Dimensions int
-	HTTPClient *http.Client
+	APIKey                 string
+	BaseURL                string // default https://api.cohere.com
+	Model                  string
+	InputType              string // default search_document
+	Dimensions             int
+	RequestOutputDimension bool // for models that support output_dimension
+	HTTPClient             *http.Client
 }
 
 func (e *Embedder) client() *http.Client {
@@ -53,7 +54,7 @@ func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, erro
 		inputType = "search_document"
 	}
 	body := map[string]any{"model": e.Model, "texts": texts, "input_type": inputType, "embedding_types": []string{"float"}}
-	if e.Dimensions > 0 {
+	if e.Dimensions > 0 && e.RequestOutputDimension {
 		body["output_dimension"] = e.Dimensions
 	}
 	var out struct {

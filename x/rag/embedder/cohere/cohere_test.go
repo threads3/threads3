@@ -15,6 +15,9 @@ func TestEmbed(t *testing.T) {
 		}
 		var in map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in["output_dimension"] != nil {
+			t.Errorf("unexpected output_dimension: %+v", in)
+		}
 		if in["input_type"] != "search_document" {
 			t.Errorf("%+v", in)
 		}
