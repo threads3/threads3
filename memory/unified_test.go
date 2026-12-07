@@ -310,6 +310,29 @@ func TestInjectTransformRecordsDecision(t *testing.T) {
 	}
 }
 
+func TestInjectUsesLatestUserTextAfterToolResult(t *testing.T) {
+	m := &Unified{Store: kv.NewMemory(nil)}
+	if _, err := m.Remember(context.Background(), "user likes tea", RememberScope("/user/1"), WithoutInference()); err != nil {
+		t.Fatal(err)
+	}
+	mw := Inject(m, InjectPolicy{Scope: "/user/1"}).(agent.ModelWrapper)
+	called := false
+	next := agent.ModelHandler(func(_ context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+		called = true
+		if !strings.Contains(req.System, "user likes tea") {
+			t.Fatalf("missing injection: %q", req.System)
+		}
+		return &agent.ModelResponse{}, nil
+	})
+	msgs := []schema.Message{
+		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "tea"}}},
+		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, ToolCallID: "c1", ToolName: "memory_recall"}}},
+	}
+	if _, err := mw.WrapModel(next)(context.Background(), &agent.ModelRequest{Messages: msgs}); err != nil || !called {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+}
+
 type failingPutStore struct{ kv.Store }
 
 func (s failingPutStore) Put(context.Context, []string, string, any, ...kv.PutOption) error {

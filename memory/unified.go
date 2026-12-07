@@ -991,13 +991,7 @@ func InjectTransform(m Memory, p InjectPolicy) contextplan.Transform { return in
 func (injectTransform) Name() string { return "memory_inject" }
 
 func (t injectTransform) Apply(ctx context.Context, p *contextplan.Plan) error {
-	query := ""
-	for n := len(p.Request.Messages) - 1; n >= 0; n-- {
-		if p.Request.Messages[n].Role == schema.RoleUser {
-			query = schema.Text(p.Request.Messages[n].Content)
-			break
-		}
-	}
+	query := latestUserQuery(p.Request.Messages)
 	if query == "" {
 		return nil
 	}
@@ -1016,13 +1010,7 @@ func (t injectTransform) Apply(ctx context.Context, p *contextplan.Plan) error {
 
 func (i injector) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 	return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
-		query := ""
-		for n := len(req.Messages) - 1; n >= 0; n-- {
-			if req.Messages[n].Role == schema.RoleUser {
-				query = schema.Text(req.Messages[n].Content)
-				break
-			}
-		}
+		query := latestUserQuery(req.Messages)
 		if query == "" {
 			return next(ctx, req)
 		}
@@ -1037,6 +1025,18 @@ func (i injector) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 		}
 		return next(ctx, req)
 	}
+}
+
+func latestUserQuery(msgs []schema.Message) string {
+	for n := len(msgs) - 1; n >= 0; n-- {
+		if msgs[n].Role != schema.RoleUser {
+			continue
+		}
+		if query := schema.Text(msgs[n].Content); query != "" {
+			return query
+		}
+	}
+	return ""
 }
 
 func recallInjection(ctx context.Context, m Memory, policy InjectPolicy, query string) (string, bool) {
