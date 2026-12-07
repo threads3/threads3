@@ -498,3 +498,85 @@ func TestLastNHistoryKeepsCompletedRoundBeforeTransfer(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentToolSequentialApprovalsReplayDeterministically(t *testing.T) {
+	ctx := context.Background()
+	store := log.NewMemory()
+	lookup := tool.Func(tool.Spec{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("data", false), nil
+	})
+	worker, err := agent.New(agent.Config{
+		Model: fake.New(fake.Config{Steps: []fake.Step{callStep("w1", "lookup", `{}`), callStep("w2", "lookup", `{}`), textStep("worker done")}}),
+		Store: store, Tools: []tool.Tool{lookup}, Middleware: []agent.Middleware{agent.RequireApproval("lookup")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := agent.New(agent.Config{
+		Model: fake.New(fake.Config{Steps: []fake.Step{callStep("p1", "ask_worker", `{"input":"work"}`), textStep("parent done")}}),
+		Store: store, Tools: []tool.Tool{team.AgentTool("ask_worker", "", worker)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := parent.Invoke(ctx, "", agent.Prompt("delegate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pending) != 1 {
+		t.Fatalf("pending %+v", res.Pending)
+	}
+	firstParent := res.Pending[0]
+	var first team.PendingAgent
+	if err := json.Unmarshal(firstParent.Prompt, &first); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Pending) != 1 {
+		t.Fatalf("first prompt %+v", first)
+	}
+	if _, err := worker.Resume(ctx, first.Thread, map[string]any{first.Pending[0]: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, store, res.Thread, map[string]any{firstParent.Key: true}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = parent.Continue(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Pending) != 1 || res.Pending[0].Key == firstParent.Key {
+		t.Fatalf("second pending %+v first %s", res.Pending, firstParent.Key)
+	}
+	secondParent := res.Pending[0]
+	var second team.PendingAgent
+	if err := json.Unmarshal(secondParent.Prompt, &second); err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Pending) != 1 || second.Pending[0] == first.Pending[0] {
+		t.Fatalf("second prompt %+v first %+v", second, first)
+	}
+	if _, err := worker.Resume(ctx, second.Thread, map[string]any{second.Pending[0]: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, store, res.Thread, map[string]any{secondParent.Key: true}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = parent.Continue(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || !strings.Contains(resultTextForTest(res), "parent done") {
+		t.Fatalf("result %+v", res)
+	}
+}
+
+func resultTextForTest(res *agent.Result) string {
+	if res == nil || res.Message == nil {
+		return ""
+	}
+	var out string
+	for _, b := range res.Message.Content {
+		out += b.Text
+	}
+	return out
+}
