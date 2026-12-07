@@ -55,10 +55,11 @@ type stepConfig struct {
 	cacheTTL time.Duration
 	cacheKey string
 	cache    bool
+	prepare  func(context.Context) error
 }
 
 // StepOption configures one Step. Options are constructed by Retry,
-// Timeout and Cache; the zero value is ignored.
+// Timeout, Cache and StepPrepare; the zero value is ignored.
 type StepOption struct{ apply func(*stepConfig) }
 
 // Retry sets a step's retry policy.
@@ -77,6 +78,13 @@ func Timeout(d time.Duration) StepOption {
 // recovery does not depend on the cache.
 func Cache(ttl time.Duration, key string) StepOption {
 	return StepOption{apply: func(c *stepConfig) { c.cache, c.cacheTTL, c.cacheKey = true, ttl, key }}
+}
+
+// StepPrepare runs preparation only when the step has no recorded or cached
+// outcome. Preparation errors are returned directly and are never memoized,
+// making it suitable for fresh-execution infrastructure setup.
+func StepPrepare(fn func(context.Context) error) StepOption {
+	return StepOption{apply: func(c *stepConfig) { c.prepare = fn }}
 }
 
 type cachedOutcome struct {
@@ -152,6 +160,11 @@ func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.E
 				return decodeOutcome[T](key, cp.Result, nil)
 			}
 			stepCache.Delete(cacheKey)
+		}
+	}
+	if cfg.prepare != nil {
+		if err := cfg.prepare(c); err != nil {
+			return zero, err
 		}
 	}
 	v, entries, err := runStepAttempts(c, key, fn, cfg)

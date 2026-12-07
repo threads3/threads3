@@ -285,6 +285,39 @@ func TestVaultResolutionFailureRetriesBeforeEffectStarts(t *testing.T) {
 	}
 }
 
+func TestMemoizedCredentialToolReplaysWithoutVault(t *testing.T) {
+	calls := 0
+	v := vault.VaultFunc(func(context.Context, string) (vault.Secret, error) {
+		calls++
+		if calls > 1 {
+			return vault.Secret{}, strconv.ErrSyntax
+		}
+		return vault.Secret{Value: "recorded-secret"}, nil
+	})
+	write := tool.Func(tool.Spec{Name: "write_secret", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("written", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: toolMsg("w1", "write_secret", `{"token":"{{secret:github}}"}`)},
+		{Message: textMsg("first")},
+		{Message: textMsg("second")},
+	}})
+	a, err := agent.New(agent.Config{Name: "vault-replay", Model: fm, Tools: []tool.Tool{write}, Vault: v})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(context.Background(), "vault-replay-thread", agent.Prompt("one")); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(context.Background(), "vault-replay-thread", agent.Prompt("two"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Text() != "second" || calls != 1 {
+		t.Fatalf("text=%q vault calls=%d", res.Text(), calls)
+	}
+}
+
 func TestEgressPolicyAndSensitiveURL(t *testing.T) {
 	p := &tool.EgressPolicy{Rules: []tool.EgressRule{{Host: "*.example.com", Ports: []int{443}, Methods: []string{"GET"}}}}
 	if !p.Allows("GET", mustURL(t, "https://api.example.com/x")) {

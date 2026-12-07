@@ -18,17 +18,36 @@ type Verdict struct {
 	Note    string `json:"note,omitempty"`
 }
 
+type effectConfig struct{ prepare func(context.Context) error }
+
+// EffectOption configures one Effect. Options are constructed by
+// EffectPrepare; the zero value is ignored.
+type EffectOption struct{ apply func(*effectConfig) }
+
+// EffectPrepare runs preparation only before a fresh effect start record.
+// Preparation errors are returned directly and leave no started effect, making
+// them retryable without outcome-unknown reconciliation.
+func EffectPrepare(fn func(context.Context) error) EffectOption {
+	return EffectOption{apply: func(c *effectConfig) { c.prepare = fn }}
+}
+
 // Effect runs a non-idempotent side effect exactly once. It writes and
 // flushes a started record before fn runs and a finished record when fn
 // returns. If recovery finds only the started record, execution pauses
 // with StatusOutcomeUnknown until Reconcile writes a verdict.
-func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, error)) (T, error) {
+func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, error), opts ...EffectOption) (T, error) {
 	var zero T
 	if !c.valid() {
 		return zero, systemf(errOutsideRun)
 	}
 	if fn == nil {
 		return zero, systemf(errors.New("durable: nil effect"))
+	}
+	cfg := effectConfig{}
+	for _, opt := range opts {
+		if opt.apply != nil {
+			opt.apply(&cfg)
+		}
 	}
 	if err := c.Err(); err != nil {
 		return zero, systemf(err)
@@ -58,6 +77,11 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 		// A rerun verdict permits one fresh started record; fall through.
 	case eh.Started:
 		panic(pauseSignal{pending: Pending{Key: key, Unknown: true, Effect: eh.Start.Info}})
+	}
+	if cfg.prepare != nil {
+		if err := cfg.prepare(c); err != nil {
+			return zero, err
+		}
 	}
 
 	rawInfo, err := json.Marshal(info)

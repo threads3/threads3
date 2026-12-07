@@ -11,7 +11,7 @@
 - `Resume` writes its answers in one all-or-nothing batch. `Reconcile` is likewise one validated entry. Neither decides workflow semantics beyond writing the log record.
 - User goroutines are tracked through `Future`; unwaited errors and pauses are surfaced at the end of the workflow. Do not let a goroutine write directly to the store.
 - `WithCallbacks` registers read-only observers for actual step-body executions. Memoized replay must not re-deliver them; callback panics/exporter failures are isolated and never change workflow semantics.
-- Framework, storage, cancellation and nondeterminism failures are tagged internally as system errors. Only errors produced by workflow code may be memoized as a child/step outcome; transient infrastructure failures must remain retryable.
+- Framework, storage, cancellation and nondeterminism failures are tagged internally as system errors. Only errors produced by workflow code may be memoized as a child/step outcome; transient infrastructure failures must remain retryable. Step/effect preparation runs only for fresh execution, is not memoized, and an effect preparation failure leaves no started record.
 
 ## Testing
 

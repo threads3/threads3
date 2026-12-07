@@ -47,7 +47,8 @@ func CallbackEnd(context.Context, RunInfo, any)
 func CallbackError(context.Context, RunInfo, error)
 func CallbackStart(context.Context, Kind, string, string, any, map[string]any) (context.Context, RunInfo)
 func Child[T any](Ctx, string, string, func(Ctx) (T, error)) (T, error)
-func Effect[T any](Ctx, string, any, func(context.Context) (T, error)) (T, error)
+func EffectPrepare(func(context.Context) error) EffectOption
+func Effect[T any](Ctx, string, any, func(context.Context) (T, error), ...EffectOption) (T, error)
 func FromContext(context.Context) (Ctx, bool)
 func Go[T any](Ctx, string, func(Ctx) (T, error)) Future[T]
 func IsPause(any) bool
@@ -59,6 +60,7 @@ func Resume(context.Context, log.Store, string, map[string]any) error
 func Retry(RetryPolicy) StepOption
 func Run[Out any](context.Context, log.Store, string, func(Ctx) (Out, error), ...RunOption) (Result[Out], error)
 func StepEntries[T any](Ctx, string, func(context.Context) (T, []log.Entry, error), ...StepOption) (T, error)
+func StepPrepare(func(context.Context) error) StepOption
 func Step[T any](Ctx, string, func(context.Context) (T, error), ...StepOption) (T, error)
 func System(error) error
 func Timeout(time.Duration) StepOption
@@ -83,6 +85,7 @@ method Handler.OnStart(context.Context, RunInfo, any) context.Context
 method Handler.OnStream(context.Context, RunInfo, any)
 type Ctx struct
 type Durability string
+type EffectOption struct
 type Error struct
 type Future[T any] struct
 type Handler interface

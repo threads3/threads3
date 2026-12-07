@@ -36,6 +36,31 @@ func TestStepReplaysRecordedResult(t *testing.T) {
 	}
 }
 
+func TestStepAndEffectPrepareOnlyForFreshExecution(t *testing.T) {
+	st := log.NewMemory()
+	var stepPrep, effectPrep atomic.Int32
+	fn := func(c durable.Ctx) (string, error) {
+		if _, err := durable.Step(c, "step", func(context.Context) (string, error) { return "s", nil },
+			durable.StepPrepare(func(context.Context) error { stepPrep.Add(1); return nil })); err != nil {
+			return "", err
+		}
+		if _, err := durable.Effect(c, "effect", nil, func(context.Context) (string, error) { return "e", nil },
+			durable.EffectPrepare(func(context.Context) error { effectPrep.Add(1); return nil })); err != nil {
+			return "", err
+		}
+		return "done", nil
+	}
+	for i := 0; i < 2; i++ {
+		res, err := durable.Run(context.Background(), st, "prepare-replay", fn)
+		if err != nil || res.Status != durable.StatusDone {
+			t.Fatalf("run %d: %+v %v", i, res, err)
+		}
+	}
+	if stepPrep.Load() != 1 || effectPrep.Load() != 1 {
+		t.Fatalf("prepare counts step=%d effect=%d", stepPrep.Load(), effectPrep.Load())
+	}
+}
+
 func TestAwaitResume(t *testing.T) {
 	st := log.NewMemory()
 	var steps atomic.Int32

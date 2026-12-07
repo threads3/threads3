@@ -1137,18 +1137,23 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	if call.BlockSensitiveURLSet {
 		spec.BlockSensitiveURL = call.BlockSensitiveURL
 	}
-	secrets := secretflow.References(c)
+	baseSecrets := secretflow.References(c)
+	secrets := append([]vault.Reference(nil), baseSecrets...)
 	input := append(json.RawMessage(nil), call.Input...)
-	if a.cfg.Vault != nil && !spec.PreserveSecretTemplates {
-		substituted, refs, err := vault.Substitute(c, a.cfg.Vault, input)
+	prepare := func(ctx context.Context) error {
+		if a.cfg.Vault == nil || spec.PreserveSecretTemplates {
+			return nil
+		}
+		substituted, refs, err := vault.Substitute(ctx, a.cfg.Vault, input)
 		if err != nil {
-			return ToolOutcome{}, durable.System(err)
+			return durable.System(err)
 		}
 		input = substituted
-		secrets = append(secrets, refs...)
+		secrets = append(append([]vault.Reference(nil), baseSecrets...), refs...)
+		return nil
 	}
-	if len(secrets) != 0 {
-		c = c.WithValue(secretflow.Key(), append([]vault.Reference(nil), secrets...))
+	if len(baseSecrets) != 0 {
+		c = c.WithValue(secretflow.Key(), append([]vault.Reference(nil), baseSecrets...))
 	}
 	tc := tool.Call{
 		Agent:          a.cfg.Name,
@@ -1169,6 +1174,10 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
+		tc.Input = input
+		if len(secrets) != 0 {
+			ctx = context.WithValue(ctx, secretflow.Key(), append([]vault.Reference(nil), secrets...))
+		}
 		if err := tool.Validate(spec, tc.Input); err != nil {
 			msg := err.Error()
 			if len(secrets) != 0 {
@@ -1264,9 +1273,9 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	}
 	info := map[string]any{"tool": call.Name, "call_id": call.ID}
 	if spec.Idempotent {
-		return durable.Step(c, "execute", run)
+		return durable.Step(c, "execute", run, durable.StepPrepare(prepare))
 	}
-	return durable.Effect(c, "execute", info, run)
+	return durable.Effect(c, "execute", info, run, durable.EffectPrepare(prepare))
 }
 
 func checkEgress(ctx context.Context, toolName string, spec tool.Spec, input json.RawMessage, secrets []vault.Reference) *tool.Result {
