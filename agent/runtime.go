@@ -39,9 +39,10 @@ type Config struct {
 	Store        log.Store
 	// KV is the agent's long-term store, shared across threads.
 	KV kv.Store
-	// Vault resolves {{secret:name}} templates inside the durable tool
-	// execution boundary and redacts exact values before outcomes are
-	// memoized. nil disables substitution.
+	// Vault resolves {{secret:name}} templates at the durable tool execution
+	// boundary and redacts exact values before outcomes are memoized.
+	// nil disables substitution; tools may preserve templates when their
+	// input is delegated prompt text rather than credentials.
 	Vault vault.Vault
 
 	// Workdir is the working directory relative-path tools run in.
@@ -1138,7 +1139,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	}
 	secrets := secretflow.References(c)
 	input := append(json.RawMessage(nil), call.Input...)
-	if a.cfg.Vault != nil {
+	if a.cfg.Vault != nil && !spec.PreserveSecretTemplates {
 		substituted, refs, err := vault.Substitute(c, a.cfg.Vault, input)
 		if err != nil {
 			return ToolOutcome{}, durable.System(err)

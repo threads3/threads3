@@ -39,6 +39,7 @@ field Spec.Egress *EgressPolicy
 field Spec.Idempotent bool
 field Spec.InputSchema json.RawMessage
 field Spec.Name string
+field Spec.PreserveSecretTemplates bool
 field Spec.Timeout time.Duration
 field Spec.Version string
 func CallFrom(context.Context) (Call, bool)

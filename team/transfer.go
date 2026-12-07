@@ -147,8 +147,8 @@ func Transfer(to string, policy HistoryPolicy) tool.Tool {
 	}
 	return tool.Func(tool.Spec{
 		Name: "transfer_to_" + strings.NewReplacer("-", "_", " ", "_").Replace(to), Version: "1", Description: "Transfer control of this conversation to the " + to + " agent.",
-		Effect:      tool.EffectExternalWrite,
-		Idempotent:  true,
+		Effect:     tool.EffectExternalWrite,
+		Idempotent: true, PreserveSecretTemplates: true,
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"reason":{"type":"string"}},"additionalProperties":false}`),
 	}, func(ctx context.Context, call tool.Call) (tool.Result, error) {
 		var in transferInput

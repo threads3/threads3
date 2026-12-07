@@ -338,7 +338,7 @@ func WithSessionStore(st log.Store) Option {
 // StoreBackend and memory.
 func WithKVStore(kv kv.Store) Option { return func(c *config) error { c.kv = kv; return nil } }
 
-// WithVault enables {{secret:name}} substitution and exact-value redaction
+// WithVault enables {{secret:name}} substitution at the tool boundary and exact-value redaction
 // at the durable tool execution boundary of the agent and its in-process
 // sub-agents.
 func WithVault(v vault.Vault) Option { return func(c *config) error { c.vault = v; return nil } }

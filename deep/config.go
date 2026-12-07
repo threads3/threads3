@@ -36,7 +36,7 @@ type Config struct {
 	Context     ContextConfig
 	Persistence PersistenceConfig
 
-	// Vault resolves {{secret:name}} templates inside tool execution and
+	// Vault resolves {{secret:name}} templates at the tool boundary and
 	// redacts exact plaintext before durable outcomes are memoized.
 	Vault vault.Vault
 

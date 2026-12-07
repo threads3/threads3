@@ -216,7 +216,7 @@ func (s *subAgents) Tools() []tool.Tool {
 	// independent tasks in one reply run together; no timeout: the
 	// sub-agent's budget bounds the wait
 	return []tool.Tool{tool.Typed(tool.Spec{Name: "task", Version: "1", Effect: tool.EffectReadOnly, Idempotent: true, // a re-run continues the same child thread
-		Timeout: tool.NoTimeout, Description: "Delegate a task to a sub-agent and get its final report."}, s.run)}
+		Timeout: tool.NoTimeout, PreserveSecretTemplates: true, Description: "Delegate a task to a sub-agent and get its final report."}, s.run)}
 }
 
 // run drives the child thread <thread>/task/<call>: a re-run (crash,

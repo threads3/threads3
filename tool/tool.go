@@ -61,6 +61,11 @@ type Spec struct {
 	// once the branch is tainted. Hosts normally enable it through
 	// security.Egress rather than setting individual tool specs.
 	BlockSensitiveURL bool `json:"block_sensitive_url,omitempty"`
+	// PreserveSecretTemplates leaves {{secret:name}} input unchanged at the
+	// execution boundary. Delegation and prompt-construction tools use it
+	// because their input is instructions for another agent, not credentials
+	// consumed by the tool itself.
+	PreserveSecretTemplates bool `json:"preserve_secret_templates,omitempty"`
 	// Idempotent marks tools safe to retry under the same IdempotencyKey.
 	Idempotent bool `json:"idempotent"`
 	// Timeout bounds a single execution. Zero means the runtime default

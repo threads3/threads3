@@ -410,7 +410,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 		return agentName, s.agents[agentName], nil
 	}
 	return []tool.Tool{
-		tool.Typed(tool.Spec{Name: "start_async_task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true,
+		tool.Typed(tool.Spec{Name: "start_async_task", Version: "1", Effect: tool.EffectExternalWrite, Idempotent: true, PreserveSecretTemplates: true,
 			Description: "Start a background task with a sub-agent; returns its task id at once."},
 			func(ctx context.Context, c tool.Call, in startIn) (tool.Result, error) {
 				ra := s.agents[in.SubagentType]
@@ -451,7 +451,7 @@ func (s *asyncSubAgents) Tools() []tool.Tool {
 				}
 				return tool.TextResult(taskLine(s.status(ctx, asyncEntries(ctx), in.TaskID, agentName)), false), nil
 			}),
-		tool.Typed(tool.Spec{Name: "update_async_task", Version: "1", Effect: tool.EffectExternalWrite,
+		tool.Typed(tool.Spec{Name: "update_async_task", Version: "1", Effect: tool.EffectExternalWrite, PreserveSecretTemplates: true,
 			Description: "Send new instructions to a background task; its current run stops and it continues with its history plus the message."},
 			func(ctx context.Context, c tool.Call, in updateIn) (tool.Result, error) {
 				_, ra, bad := lookup(ctx, in.TaskID)

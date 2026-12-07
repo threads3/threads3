@@ -14,8 +14,10 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/vault"
 )
 
 var ctx = context.Background()
@@ -186,6 +188,31 @@ func TestFilesystemBackendStaysInRoot(t *testing.T) {
 		if strings.Contains(toolText(res, id), "s3cret") {
 			t.Fatalf("%s escaped the root: %q", id, toolText(res, id))
 		}
+	}
+}
+
+func TestTaskPreservesSecretTemplatesInChildPrompt(t *testing.T) {
+	t.Setenv("THREADS3_SECRET_GITHUB", "ghp_child_prompt_secret")
+	var childPrompt string
+	childModel := model.FromFunc(model.Info{Provider: "test", Model: "child"}, model.Capabilities{}, func(_ context.Context, req *model.Request) (*schema.Message, error) {
+		childPrompt = schema.Text(req.Messages[len(req.Messages)-1].Content)
+		return &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn,
+			Content: []schema.Block{{Type: schema.BlockText, Text: "report"}}}, nil
+	})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"use {{secret:github}}","subagent_type":"worker"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithoutSummarization(), deep.WithVault(vault.EnvVault("THREADS3_SECRET_")),
+		deep.WithSubAgents(deep.SubAgent{Name: "worker", Description: "works", Model: childModel}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "task-secret-template", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(childPrompt, "{{secret:github}}") || strings.Contains(childPrompt, "ghp_child_prompt_secret") {
+		t.Fatalf("child prompt %q", childPrompt)
 	}
 }
 
