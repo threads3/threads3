@@ -146,7 +146,34 @@ func (s *Store) do(ctx context.Context, method, path string, body, out any) erro
 }
 
 func (s *Store) source(d xrag.Document, vec []float32) map[string]any {
-	return map[string]any{"vector": vec, "content": d.Content, "metadata": d.Metadata, "document": d}
+	return map[string]any{"vector": vec, "content": d.Content, "metadata": typedMetadata(d.Metadata), "document": d}
+}
+
+func typedMetadata(md map[string]any) map[string]any {
+	out := map[string]any{}
+	stringsByKey := map[string]any{}
+	numbersByKey := map[string]any{}
+	boolsByKey := map[string]any{}
+	for k, v := range md {
+		switch x := v.(type) {
+		case string:
+			stringsByKey[k] = x
+		case bool:
+			boolsByKey[k] = x
+		case float64, float32, int, int64, int32:
+			numbersByKey[k] = x
+		}
+	}
+	if len(stringsByKey) > 0 {
+		out["string"] = stringsByKey
+	}
+	if len(numbersByKey) > 0 {
+		out["number"] = numbersByKey
+	}
+	if len(boolsByKey) > 0 {
+		out["boolean"] = boolsByKey
+	}
+	return out
 }
 
 // Upsert implements rag.Indexer.
@@ -221,9 +248,16 @@ func filterQuery(filter map[string]any) map[string]any {
 	}
 	clauses := make([]any, 0, len(filter))
 	for k, v := range filter {
-		field := "metadata." + k
-		if _, ok := v.(string); ok {
-			field += ".keyword"
+		var field string
+		switch v.(type) {
+		case string:
+			field = "metadata.string." + k + ".keyword"
+		case bool:
+			field = "metadata.boolean." + k
+		case float64, float32, int, int64, int32:
+			field = "metadata.number." + k
+		default:
+			continue
 		}
 		clauses = append(clauses, map[string]any{"term": map[string]any{field: v}})
 	}
