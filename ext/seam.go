@@ -41,7 +41,8 @@ func (s *seam) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 	return func(ctx durable.Ctx, call *agent.ToolCall) (agent.ToolOutcome, error) {
 		ctx = ctx.WithValue(hostKey{}, s.h)
 		if s.h.hasHandlers(EventToolBefore.name) {
-			ev := ToolCallEvent{Thread: threadOf(ctx), ID: call.ID, Name: call.Name, Input: secretflow.RedactJSON(ctx, call.Input)}
+			redacted := secretflow.RedactJSON(ctx, call.Input)
+			ev := ToolCallEvent{Thread: threadOf(ctx), ID: call.ID, Name: call.Name, Input: redacted}
 			if err := Dispatch(ctx, s.h, EventToolBefore, &ev); err != nil {
 				res := tool.TextResult("denied: "+err.Error(), true)
 				if s.h.hasHandlers(EventToolAfter.name) {
@@ -50,7 +51,7 @@ func (s *seam) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 				}
 				return agent.ToolOutcome{Result: res}, nil
 			}
-			if string(ev.Input) != string(call.Input) {
+			if string(ev.Input) != string(redacted) {
 				c := *call
 				c.Input = ev.Input
 				call = &c
