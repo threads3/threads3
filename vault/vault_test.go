@@ -3,6 +3,8 @@ package vault_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,5 +89,15 @@ func TestJSONRewritesPreserveEmptyArrays(t *testing.T) {
 	redacted := vault.RedactJSON(json.RawMessage(`{"items":[],"token":"secret"}`), []vault.Reference{{Name: "token", Value: "secret"}})
 	if !strings.Contains(string(redacted), `"items":[]`) {
 		t.Fatalf("empty array corrupted: %s", redacted)
+	}
+}
+
+func TestRedactErrorPreservesCancellationIdentity(t *testing.T) {
+	err := vault.RedactError(fmt.Errorf("operation failed with secret: %w", context.Canceled), nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal("cancellation identity lost")
+	}
+	if errors.Unwrap(err) != nil {
+		t.Fatal("redacted error exposes its plaintext cause")
 	}
 }

@@ -325,10 +325,21 @@ func RedactString(s string, secrets []Reference) string {
 	return s
 }
 
-// RedactError replaces exact secret values in err.
+type redactedError struct {
+	err error
+	msg string
+}
+
+func (e *redactedError) Error() string { return e.msg }
+
+func (e *redactedError) Is(target error) bool { return errors.Is(e.err, target) }
+
+// RedactError replaces exact secret values in err while preserving errors.Is
+// identity (notably context cancellation) without exposing the original
+// plaintext error through Unwrap.
 func RedactError(err error, secrets []Reference) error {
 	if err == nil {
 		return nil
 	}
-	return errors.New(RedactString(err.Error(), secrets))
+	return &redactedError{err: err, msg: RedactString(err.Error(), secrets)}
 }
