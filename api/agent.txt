@@ -176,6 +176,7 @@ method (*Agent) Continue(context.Context, string) (*Result, error)
 method (*Agent) Entries(context.Context, string) ([]log.Entry, error)
 method (*Agent) InitialEntries() ([]log.Entry, error)
 method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
+method (*Agent) Middleware() []Middleware
 method (*Agent) ModelInfo() model.Info
 method (*Agent) Name() string
 method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*Result, error)
@@ -187,6 +188,7 @@ method (*Agent) Steer(context.Context, string, ...schema.Message) error
 method (*Agent) Stream(context.Context, string, Input) iter.Seq2[Event, error]
 method (*Agent) StreamFrom(context.Context, string, Input, int64) iter.Seq2[Event, error]
 method (*Agent) View(context.Context, string) (log.View, error)
+method (*Agent) WithMiddleware(...Middleware) (*Agent, error)
 method (*Compaction) Validate() error
 method (*ModelResponse) ToolCalls() []ToolCall
 method (*Result) Interrupted() bool
@@ -195,6 +197,7 @@ method (*State[T]) Entry(T) (log.Entry, error)
 method (*State[T]) Get([]log.Entry) (T, bool, error)
 method (*State[T]) Name() string
 method (*State[T]) Set(durable.Ctx, T) error
+method (Definition) CanonicalJSON() []byte
 method (Definition) Digest() string
 method (Definition) Normalize() Definition
 method (Definition) SubAgentNames() []string

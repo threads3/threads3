@@ -79,6 +79,7 @@ field ChainEntry.Name string
 field ChainInfo.Entries []ChainEntry
 field Config.AgentOptions []AgentOption
 field Config.Approval ApprovalConfig
+field Config.Assets []assets.Ref
 field Config.Context ContextConfig
 field Config.Debug io.Writer
 field Config.Extensions *ext.Host
@@ -279,6 +280,7 @@ func UserMessages(...schema.Message) Input
 func UserText(string) schema.Message
 func VideoFile(string) Part
 func WithAgentOptions(...AgentOption) Option
+func WithAssetRefs(...assets.Ref) Option
 func WithAsyncSubAgents(...AsyncSubAgent) Option
 func WithBackend(Backend) Option
 func WithBinaryOffload(string) Option

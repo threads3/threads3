@@ -231,10 +231,10 @@ func (d Definition) Normalize() Definition {
 	return d
 }
 
-// Digest returns the sha256 hex of the definition's canonical JSON
-// encoding: defaults applied and the tool list sorted. The receiver's
-// Tools slice is not mutated.
-func (d Definition) Digest() string {
+// CanonicalJSON returns the definition's canonical JSON encoding:
+// defaults applied and the tool list sorted. The receiver's Tools slice
+// is not mutated.
+func (d Definition) CanonicalJSON() []byte {
 	n := d.Normalize()
 	tools := append([]string(nil), n.Tools...)
 	sort.Strings(tools)
@@ -305,7 +305,12 @@ func (d Definition) Digest() string {
 	}
 	// json.Marshal on a struct is deterministic; map keys sort lexically.
 	b, _ := json.Marshal(canonical)
-	sum := sha256.Sum256(b)
+	return b
+}
+
+// Digest returns the sha256 hex of CanonicalJSON.
+func (d Definition) Digest() string {
+	sum := sha256.Sum256(d.CanonicalJSON())
 	return hex.EncodeToString(sum[:])
 }
 

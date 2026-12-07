@@ -3,6 +3,9 @@ package host
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/assets"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/model"
@@ -88,9 +92,10 @@ type Harnesses struct {
 func NewHarnesses(h Host) *Harnesses { return &Harnesses{host: h} }
 
 type hostEntry struct {
-	key    string
-	models []model.Model
-	hs     *deep.Harness
+	key     string
+	models  []model.Model
+	hs      *deep.Harness
+	retired []*deep.Harness
 }
 
 // Middleware is def's assembled stack (its tools offered by a
@@ -110,7 +115,7 @@ func (h *Harnesses) Middleware(def agent.Definition) []agent.Middleware {
 // Check reports why def's harness cannot be assembled here.
 func (h *Harnesses) Check(def agent.Definition) error { return h.host.CheckDefinition(def) }
 
-// Close releases every cached harness.
+// Close releases every cached and replaced harness.
 func (h *Harnesses) Close() error {
 	h.mu.Lock()
 	cache := h.cache
@@ -119,6 +124,9 @@ func (h *Harnesses) Close() error {
 	var errs []error
 	for _, e := range cache {
 		errs = append(errs, e.hs.Close())
+		for _, retired := range e.retired {
+			errs = append(errs, retired.Close())
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -130,14 +138,20 @@ func (h *Harnesses) Get(def agent.Definition) (*deep.Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := def.Digest()
+	refs, err := assetRefsOf(h.host, def)
+	if err != nil {
+		return nil, err
+	}
+	key := def.Digest() + "/" + assetRefsDigest(refs)
 	h.mu.Lock()
 	e, ok := h.cache[def.Name]
 	h.mu.Unlock()
 	if ok && e.key == key && slices.EqualFunc(e.models, models, model.Same) {
 		return e.hs, nil
 	}
-	hs, err := h.host.assemble(def, models)
+	host := h.host
+	host.AssetRefs = func(agent.Definition) ([]assets.Ref, error) { return slices.Clone(refs), nil }
+	hs, err := host.assemble(def, models)
 	if err != nil {
 		return nil, err
 	}
@@ -148,13 +162,50 @@ func (h *Harnesses) Get(def agent.Definition) (*deep.Harness, error) {
 			hs.Close()
 			return cur.hs, nil
 		}
-		cur.hs.Close()
+		// A replaced harness can still belong to an in-flight run. The cache
+		// owns it until Close rather than disconnecting that run's tools.
+		cur.retired = append(cur.retired, cur.hs)
+		cur.hs = hs
+		cur.key = key
+		cur.models = models
+		h.cache[def.Name] = cur
+		return hs, nil
 	}
 	if h.cache == nil {
 		h.cache = map[string]hostEntry{}
 	}
 	h.cache[def.Name] = hostEntry{key: key, models: models, hs: hs}
 	return hs, nil
+}
+
+func assetRefsOf(h Host, def agent.Definition) ([]assets.Ref, error) {
+	if h.AssetRefs == nil {
+		return nil, nil
+	}
+	refs, err := h.AssetRefs(def)
+	return slices.Clone(refs), err
+}
+
+func assetRefsDigest(refs []assets.Ref) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	refs = slices.Clone(refs)
+	slices.SortFunc(refs, func(a, b assets.Ref) int {
+		if a.Kind != b.Kind {
+			return cmp.Compare(a.Kind, b.Kind)
+		}
+		if a.Name != b.Name {
+			return cmp.Compare(a.Name, b.Name)
+		}
+		if a.Version != b.Version {
+			return cmp.Compare(a.Version, b.Version)
+		}
+		return cmp.Compare(a.Digest, b.Digest)
+	})
+	raw, _ := json.Marshal(refs)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 type toolsMW []tool.Tool

@@ -1,0 +1,6 @@
+field Record.Refs []assets.Ref
+func New(...assets.Ref) agent.Middleware
+func Refs(agent.Middleware) []assets.Ref
+func ValidateRefs([]assets.Ref) error
+type Record struct
+var RecordEntry

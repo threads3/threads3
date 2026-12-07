@@ -8,7 +8,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - **Governance & API pins:** `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `api/README.md` (`api/*.txt`).
 - **Internal package notes** (read before editing a package; keep each under 16 KB):
   - Core layers: `log/AGENTS.md`, `durable/AGENTS.md`, `agent/AGENTS.md`, `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
-  - Capabilities & integrations: `ext/AGENTS.md`, `flow/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
+  - Capabilities & integrations: `assets/AGENTS.md`, `ext/AGENTS.md`, `flow/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
 
 ## Package Layout
 
@@ -18,6 +18,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `tool/` — tool spec/call/result, registry, JSON-schema validation; `tool.Renamed`, `tool.Typed[In]`, `tool.ReadOnly`/`Write`/`External`/`New`/`UserError`.
 - `policy/` — mode + rules → allow/ask/deny (`Rule.Command`, `Spec.Classify`, `policy.Stricter` intersects allow rules so looser configs never bypass stricter modes).
 - `agent/` — serializable agent definitions plus the durable conversational agent (`New`, persistent input loop, onion `WrapModel`/`WrapTool` middleware, atomic `ToolOutcome.Entries`, approvals, streaming, request log); `agent/mwtest` checks middleware determinism and mutation rules.
+- `assets/` — versioned prompt/skill/agent/profile/dataset/tool-description assets (`Store`, git/SQL backends, labels, deterministic rollout routing); `assets/agentmw` records exact refs in model-step log entries.
 - `sandbox/` — fail-closed exec sandbox: Seatbelt (darwin) / bwrap (linux; symlink-resolved); unavailable elsewhere. Signals are sandbox-scoped.
 - `backend/` — virtual filesystem backend protocol (`Backend`, `Executor`, `Grepper`, `Filesystem` on `os.Root`, `LocalShell`, `Composite`); `backend/backendtest` contract suite.
 - `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin` checking scheme + lowercase host + effective port).

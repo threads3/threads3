@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/assets"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/integrations/model/provider"
@@ -24,6 +25,7 @@ type Config struct {
 	Model              model.Model
 	Tools              []tool.Tool
 	Middleware         []agent.Middleware
+	Assets             []assets.Ref
 
 	Files       FilesConfig
 	SubAgents   SubAgentsConfig
@@ -121,6 +123,9 @@ func (c Config) options() []Option {
 	}
 	if len(c.Middleware) != 0 {
 		opts = append(opts, WithMiddleware(c.Middleware...))
+	}
+	if len(c.Assets) != 0 {
+		opts = append(opts, WithAssetRefs(c.Assets...))
 	}
 	if filesConfigured(c.Files) {
 		opts = append(opts, WithFilesystem(c.Files))
