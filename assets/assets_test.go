@@ -287,6 +287,32 @@ func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	}
 }
 
+func TestGitStoreBracketNamesAreLiteral(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	s, err := NewGitStore(initGitRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	literalRef, err := s.Put(ctx, testAsset("prompt", "bracket[1]", "literal"), "literal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "bracket1", "sibling"), "sibling"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(ctx, Ref{Kind: "prompt", Name: "bracket[1]", Version: "latest"})
+	if err != nil || got.Version != literalRef.Version || string(got.Data) != "literal" {
+		t.Fatalf("literal latest = %#v, %v", got, err)
+	}
+	h, err := s.History(ctx, "prompt", "bracket[1]")
+	if err != nil || len(h) != 1 || h[0].Ref != literalRef {
+		t.Fatalf("literal history = %#v, %v", h, err)
+	}
+}
+
 func TestGitStoreConcurrentPuts(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

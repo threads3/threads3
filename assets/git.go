@@ -105,6 +105,14 @@ func (g *GitStore) hasHEAD(ctx context.Context) bool {
 	return cmd.Run() == nil
 }
 
+func gitLiteralPaths(paths ...string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = ":(literal)" + filepath.ToSlash(p)
+	}
+	return out
+}
+
 func assetPath(kind, name string) string {
 	return path.Join("assets", kind, name, "content")
 }
@@ -139,7 +147,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, paths ...string) (bool, er
 		{"diff", "--quiet", "--"},
 		{"diff", "--cached", "--quiet", "--"},
 	} {
-		cmd := exec.CommandContext(ctx, "git", append(args, paths...)...)
+		cmd := exec.CommandContext(ctx, "git", append(args, gitLiteralPaths(paths...)...)...)
 		cmd.Dir = g.root
 		if err := cmd.Run(); err != nil {
 			var ee *exec.ExitError
@@ -149,7 +157,7 @@ func (g *GitStore) worktreeDirty(ctx context.Context, paths ...string) (bool, er
 			return false, fmt.Errorf("assets: git %s: %w", strings.Join(args, " "), err)
 		}
 	}
-	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-z", "--"}, paths...)...)
+	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-z", "--"}, gitLiteralPaths(paths...)...)...)
 	if err != nil {
 		return false, err
 	}
@@ -237,7 +245,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 			return Ref{}, err
 		}
 	}
-	indexed, err := g.gitInput(ctx, nil, indexEnv, "ls-files", "-s", "-z", "--", rel, metaRel)
+	indexed, err := g.gitInput(ctx, nil, indexEnv, append([]string{"ls-files", "-s", "-z", "--"}, gitLiteralPaths(rel, metaRel)...)...)
 	if err != nil {
 		return Ref{}, err
 	}
@@ -246,7 +254,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	unchanged := existing[paths[0]] == contentBlob && existing[paths[1]] == metaBlob && head != ""
 	version := ""
 	if unchanged {
-		version, err = g.git(ctx, "log", "-1", "--format=%H", "--", rel, metaRel)
+		version, err = g.git(ctx, append([]string{"log", "-1", "--format=%H", "--"}, gitLiteralPaths(rel, metaRel)...)...)
 		if err != nil {
 			return Ref{}, err
 		}
@@ -359,7 +367,7 @@ func (g *GitStore) Get(ctx context.Context, ref Ref) (Asset, error) {
 			return Asset{}, fmt.Errorf("%w: %s/%s", ErrNotFound, ref.Kind, ref.Name)
 		}
 		var err error
-		version, err = g.git(ctx, "log", "-1", "--format=%H", "--", rel, metaPath(rel))
+		version, err = g.git(ctx, append([]string{"log", "-1", "--format=%H", "--"}, gitLiteralPaths(rel, metaPath(rel))...)...)
 		if err != nil {
 			return Asset{}, err
 		}
@@ -418,7 +426,7 @@ func (g *GitStore) History(ctx context.Context, kind, name string) ([]Version, e
 		return nil, nil
 	}
 	rel := assetPath(kind, name)
-	out, err := g.git(ctx, "log", "--format=%H%x00%ct", "--", rel, metaPath(rel))
+	out, err := g.git(ctx, append([]string{"log", "--format=%H%x00%ct", "--"}, gitLiteralPaths(rel, metaPath(rel))...)...)
 	if err != nil {
 		return nil, err
 	}
