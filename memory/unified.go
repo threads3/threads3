@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/threads3/threads3/agent"
@@ -81,6 +82,7 @@ type SkillWriter interface {
 
 // Unified stores Memory items in kv under hierarchical scope namespaces.
 type Unified struct {
+	mu    sync.Mutex
 	Store kv.Store
 	// Scope is the instance's default write scope (default /); hosts
 	// serving multiple users or agents normally use one Unified per scope.
@@ -142,6 +144,27 @@ func namespace(scope string) ([]string, error) {
 
 func putMemory(ctx context.Context, st kv.Store, ns []string, it Item) error {
 	return st.Put(ctx, ns, it.ID, it, kv.IndexFields("content", "kind", "categories"))
+}
+
+func (m *Unified) putExistingMemory(ctx context.Context, ns []string, it Item) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.Store.Get(ctx, ns, it.ID); err != nil {
+		if errors.Is(err, kv.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := putMemory(ctx, m.Store, ns, it); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *Unified) deleteMemory(ctx context.Context, ns []string, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.Store.Delete(ctx, ns, id)
 }
 
 type rememberOpts struct {
@@ -376,14 +399,19 @@ func (m *Unified) Recall(ctx context.Context, query string, opts ...RecallOption
 	for i, h := range hits {
 		it := h.item
 		if o.updateUse {
-			it.UseCount++
-			it.LastUsed = m.now()
+			updated := it
+			updated.UseCount++
+			updated.LastUsed = m.now()
 			ns, err := namespace(it.Scope)
 			if err != nil {
 				return out[:i], err
 			}
-			if err := putMemory(ctx, m.Store, ns, it); err != nil {
+			written, err := m.putExistingMemory(ctx, ns, updated)
+			if err != nil {
 				return out[:i], err
+			}
+			if written {
+				it = updated
 			}
 		}
 		out[i] = it
@@ -565,7 +593,7 @@ func (m *Unified) Forget(ctx context.Context, ids ...string) error {
 			return fmt.Errorf("memory: %s not found", id)
 		}
 		ns, _ := namespace(it.Scope)
-		if err := m.Store.Delete(ctx, ns, id); err != nil {
+		if err := m.deleteMemory(ctx, ns, id); err != nil {
 			return err
 		}
 	}
@@ -618,7 +646,7 @@ func (m *Unified) Organize(ctx context.Context, scope string) (OrganizeReport, e
 			if err != nil {
 				return r, err
 			}
-			if err := putMemory(ctx, m.Store, ns, best); err != nil {
+			if _, err := m.putExistingMemory(ctx, ns, best); err != nil {
 				return r, err
 			}
 		}
@@ -630,7 +658,7 @@ func (m *Unified) Organize(ctx context.Context, scope string) (OrganizeReport, e
 			if err != nil {
 				return r, err
 			}
-			if err := m.Store.Delete(ctx, ns, it.ID); err != nil {
+			if err := m.deleteMemory(ctx, ns, it.ID); err != nil {
 				return r, err
 			}
 			r.Merged++
@@ -652,7 +680,7 @@ func (m *Unified) Organize(ctx context.Context, scope string) (OrganizeReport, e
 			if err != nil {
 				return r, err
 			}
-			if err := m.Store.Delete(ctx, ns, best.ID); err != nil {
+			if err := m.deleteMemory(ctx, ns, best.ID); err != nil {
 				return r, err
 			}
 			r.Forgotten++
@@ -688,10 +716,13 @@ func (m *Unified) Organize(ctx context.Context, scope string) (OrganizeReport, e
 				if err != nil {
 					return r, err
 				}
-				if err := putMemory(ctx, m.Store, ns, it); err != nil {
+				written, err := m.putExistingMemory(ctx, ns, it)
+				if err != nil {
 					return r, err
 				}
-				r.Conflicts++
+				if written {
+					r.Conflicts++
+				}
 			}
 		}
 	}

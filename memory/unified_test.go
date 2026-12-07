@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,6 +120,38 @@ func TestOrganizeMergeKeepsRecentUse(t *testing.T) {
 	}
 	if _, ok, _ := m.Find(ctx, fresh.ID); ok {
 		t.Fatal("duplicate survived")
+	}
+}
+
+type deletingModel struct {
+	*fake.Model
+	memory *Unified
+	id     string
+	once   sync.Once
+}
+
+func (m *deletingModel) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
+	m.once.Do(func() { _ = m.memory.Forget(ctx, m.id) })
+	return m.Model.Stream(ctx, req)
+}
+
+func TestOrganizeDoesNotRestoreForgottenMemory(t *testing.T) {
+	ctx := context.Background()
+	m := &Unified{Store: kv.NewMemory(nil)}
+	target, err := m.Remember(ctx, "user likes tea", RememberScope("/s"), WithoutInference())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Remember(ctx, "project uses postgres", RememberScope("/s"), WithoutInference()); err != nil {
+		t.Fatal(err)
+	}
+	fm := fake.New(fake.Config{Steps: []fake.Step{assistantText(`["` + target.ID + `"]`)}})
+	m.Infer = &deletingModel{Model: fm, memory: m, id: target.ID}
+	if _, err := m.Organize(ctx, "/s"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := m.Find(ctx, target.ID); err != nil || ok {
+		t.Fatalf("forgotten memory restored: ok=%v err=%v", ok, err)
 	}
 }
 

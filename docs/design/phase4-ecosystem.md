@@ -104,7 +104,7 @@ type Item struct {
 ### 2.3 第 3 周实施边界（P4M3）
 
 - 统一记忆以 `memory.Unified` 落地，`memory.Tools(m)` 暴露 `memory_remember` / `memory_recall` / `memory_forget`。为了承载设计的统一工具名，旧的 kind/agent 工具构造器改名为 `memory.AccessTools`；旧 `memory_write` / `memory_search` / `memory_delete` 语义和 deep 现有集成保持不变。统一记忆与旧 store 在本里程碑并存，迁移旧数据不是第 3 周范围。
-- scope 权限按每次工具调用解析：`ScopeAccessResolver` 类似旧 `memory.Access`，宿主可以根据 `tool.Call` 的 principal/agent 决定读写范围。`memory.Inject` / `memory.InjectTransform` 分别是模型中间件和阶段 3 context pipeline transform；注入失败不阻塞模型调用。
+- scope 权限按每次工具调用解析：`ScopeAccessResolver` 类似旧 `memory.Access`，宿主可以根据 `tool.Call` 的 principal/agent 决定读写范围。`memory.Inject` / `memory.InjectTransform` 分别是模型中间件和阶段 3 context pipeline transform；注入失败不阻塞模型调用。agent 工具和自动注入也算真实使用，会更新 `UseCount`/`LastUsed`；`Unified` 在单实例内串行化记忆元数据更新与删除，避免维护任务把已通过同一实例删除的条目写回。跨进程共享同一 kv 时，宿主仍需要按 scope 串行化整理/删除，或等待未来 kv 条件更新 API。
 - `Unified.Scope` 是实例默认写入 scope。多用户或多 agent 宿主应按主体创建实例，避免 `Extract`（接口没有 scope 参数）把私密对话写入全局 `/`；`Extract` 只能记录消息 ID 到 `Source.Entry`，thread ID 需要调用方用 `RememberSource` 手工写入或后续扩展接口。
 - 冲突检测按待决问题的倾向方案执行：只用推断模型标记 `Conflict`，绝不自动合并或选择胜者。重复合并只限同 scope、规范化后完全相同的内容；整理阈值可配置。
 - skill 提炼通过 `SkillWriter` 交给宿主。框架只生成候选 `SkillDocument` 并用 kv marker 防止同一候选集反复提炼；是否写入 skills 目录、何时激活以及阶段 5 的评测门禁都由宿主决定，框架不会自动让生成 skill 生效。
