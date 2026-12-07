@@ -28,8 +28,8 @@ func TestLiveContract(t *testing.T) {
 	})
 }
 
-func TestPropNameMatchesWeaviateInitialCase(t *testing.T) {
-	if got := propName("Kind"); got != "kind" {
+func TestMetaPropNameIsStableAndValid(t *testing.T) {
+	if got := metaPropName("Kind"); got != metaPropName("Kind") || len(got) != 25 || got[0] != 'm' {
 		t.Fatal(got)
 	}
 }

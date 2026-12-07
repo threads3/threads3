@@ -112,18 +112,17 @@ func (s *Store) do(ctx context.Context, method, path string, body, out any) erro
 	return nil
 }
 
-func metadataType(v any) (string, bool) {
-	switch v.(type) {
-	case string:
-		return "text", true
-	case bool:
-		return "boolean", true
-	case int, int64, int32:
-		return "int", true
-	case float64, float32:
-		return "number", true
+func metaPropName(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "m" + hex.EncodeToString(sum[:12])
+}
+
+func canonicalJSON(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
 	}
-	return "", false
+	return string(raw), nil
 }
 
 func (s *Store) ensureMetadataProperties(ctx context.Context, docs []xrag.Document) error {
@@ -151,35 +150,20 @@ func (s *Store) ensureMetadataProperties(ctx context.Context, docs []xrag.Docume
 			tokenization string
 		}{dt, p.Tokenization}
 	}
-	needed := map[string]string{}
+	needed := map[string]bool{}
 	for _, d := range docs {
-		for k, v := range d.Metadata {
-			name := propName(k)
-			if name == "document_json" {
-				continue
-			}
-			dt, ok := metadataType(v)
-			if ok {
-				needed[name] = dt
-			}
+		for k := range d.Metadata {
+			needed[metaPropName(k)] = true
 		}
 	}
-	for name, dt := range needed {
+	for name := range needed {
 		if old, ok := existing[name]; ok {
-			compatible := old.dataType == dt || dt == "int" && old.dataType == "number"
-			if !compatible || dt == "text" && old.tokenization != "field" {
+			if old.dataType != "text" || old.tokenization != "field" {
 				return fmt.Errorf("weaviate: metadata property %s has incompatible schema type %s/%s", name, old.dataType, old.tokenization)
 			}
 			continue
 		}
-		schemaType := dt
-		if schemaType == "int" {
-			schemaType = "number"
-		}
-		body := map[string]any{"name": name, "dataType": []string{schemaType}}
-		if dt == "text" {
-			body["tokenization"] = "field"
-		}
+		body := map[string]any{"name": name, "dataType": []string{"text"}, "tokenization": "field"}
 		if err := s.do(ctx, http.MethodPost, "/v1/schema/"+url.PathEscape(s.class())+"/properties", body, nil); err != nil {
 			return err
 		}
@@ -208,13 +192,11 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 		}
 		props := map[string]any{"document_json": string(raw)}
 		for k, v := range d.Metadata {
-			key := propName(k)
-			if key != "document_json" {
-				switch v.(type) {
-				case string, bool, float64, float32, int, int64, int32:
-					props[key] = v
-				}
+			value, err := canonicalJSON(v)
+			if err != nil {
+				return fmt.Errorf("weaviate: metadata %q: %w", k, err)
 			}
+			props[metaPropName(k)] = value
 		}
 		body := map[string]any{"class": s.class(), "id": uuid(d.ID), "properties": props, "vector": vecs[i]}
 		path := "/v1/objects/" + url.PathEscape(s.class()) + "/" + uuid(d.ID)
@@ -227,25 +209,6 @@ func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float
 		}
 	}
 	return nil
-}
-
-func propName(s string) string {
-	var b strings.Builder
-	for i, r := range s {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (i > 0 && r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	if b.Len() == 0 {
-		return "meta"
-	}
-	out := b.String()
-	if out[0] >= 'A' && out[0] <= 'Z' {
-		out = string(out[0]+'a'-'A') + out[1:]
-	}
-	return out
 }
 
 // Delete implements rag.Indexer.
@@ -264,30 +227,13 @@ func whereGraphQL(filter map[string]any) (string, error) {
 	}
 	parts := make([]string, 0, len(filter))
 	for k, v := range filter {
-		path, _ := json.Marshal([]string{propName(k)})
-		var value string
-		switch x := v.(type) {
-		case string:
-			raw, _ := json.Marshal(x)
-			value = "valueText:" + string(raw)
-		case bool:
-			if x {
-				value = "valueBoolean:true"
-			} else {
-				value = "valueBoolean:false"
-			}
-		case int:
-			value = fmt.Sprintf("valueNumber:%d", x)
-		case int64:
-			value = fmt.Sprintf("valueNumber:%d", x)
-		case float64:
-			value = fmt.Sprintf("valueNumber:%g", x)
-		case float32:
-			value = fmt.Sprintf("valueNumber:%g", x)
-		default:
-			return "", fmt.Errorf("weaviate: unsupported filter value for %q", k)
+		path, _ := json.Marshal([]string{metaPropName(k)})
+		scalar, err := canonicalJSON(v)
+		if err != nil {
+			return "", fmt.Errorf("weaviate: unsupported filter value for %q: %w", k, err)
 		}
-		parts = append(parts, "{path:"+string(path)+",operator:Equal,"+value+"}")
+		raw, _ := json.Marshal(scalar)
+		parts = append(parts, "{path:"+string(path)+",operator:Equal,valueText:"+string(raw)+"}")
 	}
 	if len(parts) == 1 {
 		return ",where:" + parts[0], nil
