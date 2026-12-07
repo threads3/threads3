@@ -4,6 +4,7 @@ field EngineAgent.Model string
 field EngineAgent.Options []deep.Option
 field EngineAgent.Version string
 field Host.Agents map[string]EngineAgent
+field Host.AssetRefs func(agent.Definition) ([]assets.Ref, error)
 field Host.Background BackgroundRuns
 field Host.Children func(context.Context, tool.Call, agent.Definition, string, string, string) tool.Result
 field Host.Compaction agent.Middleware
@@ -20,6 +21,7 @@ field Host.SubAgents func(string, string) (agent.Definition, bool)
 field Host.Tools []tool.Tool
 field Host.Wake func(context.Context, agent.Definition, string)
 func Assemble(agent.Definition, Host) (*deep.Harness, error)
+func DefinitionAsset(agent.Definition) assets.Asset
 func EngineDefinition(string, EngineAgent, policy.Config) agent.Definition
 func FromDefinition(agent.Definition, Host) (*deep.Agent, error)
 func NewHarnesses(Host) *Harnesses

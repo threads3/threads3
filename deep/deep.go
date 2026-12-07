@@ -44,6 +44,8 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/assets"
+	"github.com/threads3/threads3/assets/agentmw"
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/ext"
@@ -157,6 +159,21 @@ func WithTools(ts ...tool.Tool) Option {
 // built-in core and before skills, memory and approvals.
 func WithMiddleware(ms ...agent.Middleware) Option {
 	return func(c *config) error { c.middleware = append(c.middleware, ms...); return nil }
+}
+
+// WithAssetRefs records digest-pinned asset refs on every successful model response of
+// the agent and its in-process sub-agents. Resolve labels to exact refs
+// before assembling the agent.
+func WithAssetRefs(refs ...assets.Ref) Option {
+	return func(c *config) error {
+		if err := agentmw.ValidateRefs(refs); err != nil {
+			return err
+		}
+		mw := agentmw.New(refs...)
+		c.middleware = mergeByName(c.middleware, []agent.Middleware{mw})
+		c.subMW = mergeByName(c.subMW, []agent.Middleware{mw})
+		return nil
+	}
 }
 
 // WithSubAgents adds specialists for the `task` tool.

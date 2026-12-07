@@ -195,6 +195,7 @@ method (*State[T]) Entry(T) (log.Entry, error)
 method (*State[T]) Get([]log.Entry) (T, bool, error)
 method (*State[T]) Name() string
 method (*State[T]) Set(durable.Ctx, T) error
+method (Definition) CanonicalJSON() []byte
 method (Definition) Digest() string
 method (Definition) Normalize() Definition
 method (Definition) SubAgentNames() []string

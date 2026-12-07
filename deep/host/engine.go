@@ -3,6 +3,9 @@ package host
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/assets"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/model"
@@ -130,14 +134,20 @@ func (h *Harnesses) Get(def agent.Definition) (*deep.Harness, error) {
 	if err != nil {
 		return nil, err
 	}
-	key := def.Digest()
+	refs, err := assetRefsOf(h.host, def)
+	if err != nil {
+		return nil, err
+	}
+	key := def.Digest() + "/" + assetRefsDigest(refs)
 	h.mu.Lock()
 	e, ok := h.cache[def.Name]
 	h.mu.Unlock()
 	if ok && e.key == key && slices.EqualFunc(e.models, models, model.Same) {
 		return e.hs, nil
 	}
-	hs, err := h.host.assemble(def, models)
+	host := h.host
+	host.AssetRefs = func(agent.Definition) ([]assets.Ref, error) { return slices.Clone(refs), nil }
+	hs, err := host.assemble(def, models)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +165,36 @@ func (h *Harnesses) Get(def agent.Definition) (*deep.Harness, error) {
 	}
 	h.cache[def.Name] = hostEntry{key: key, models: models, hs: hs}
 	return hs, nil
+}
+
+func assetRefsOf(h Host, def agent.Definition) ([]assets.Ref, error) {
+	if h.AssetRefs == nil {
+		return nil, nil
+	}
+	refs, err := h.AssetRefs(def)
+	return slices.Clone(refs), err
+}
+
+func assetRefsDigest(refs []assets.Ref) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	refs = slices.Clone(refs)
+	slices.SortFunc(refs, func(a, b assets.Ref) int {
+		if a.Kind != b.Kind {
+			return cmp.Compare(a.Kind, b.Kind)
+		}
+		if a.Name != b.Name {
+			return cmp.Compare(a.Name, b.Name)
+		}
+		if a.Version != b.Version {
+			return cmp.Compare(a.Version, b.Version)
+		}
+		return cmp.Compare(a.Digest, b.Digest)
+	})
+	raw, _ := json.Marshal(refs)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 type toolsMW []tool.Tool

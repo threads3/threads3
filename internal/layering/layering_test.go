@@ -109,6 +109,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			why:    "ext assembles agent capabilities; deep consumes it (deep.WithExtensions)",
 		},
 		{
+			from:   []string{"assets"},
+			forbid: []string{"team", "deep", "store", "flow", "ext", "integrations", "x/serve", "x/code"},
+			why:    "assets versions agent inputs over database/sql/git and may adapt the agent log, but stays below presets, storage drivers and service adapters",
+		},
+		{
 			from:   []string{"team"},
 			forbid: []string{"deep", "store", "flow", "ext", "integrations"},
 			why:    "team composes durable agents and stays independent of higher presets and integrations",

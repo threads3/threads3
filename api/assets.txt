@@ -1,0 +1,81 @@
+const KindAgent Kind
+const KindDataset Kind
+const KindProfile Kind
+const KindPrompt Kind
+const KindSkill Kind
+const KindToolDesc Kind
+const SQLMySQL
+const SQLPostgres
+const SQLSQLite SQLDialect
+embed LabelStore Store
+field Asset.CreatedAt time.Time
+field Asset.Data []byte
+field Asset.Digest string
+field Asset.Kind string
+field Asset.MediaType string
+field Asset.Metadata map[string]string
+field Asset.Name string
+field Asset.Version string
+field Principal.Tenant string
+field Principal.User string
+field Ref.Digest string
+field Ref.Kind string
+field Ref.Name string
+field Ref.Version string
+field RouteRule.Kind string
+field RouteRule.Label string
+field RouteRule.Name string
+field RouteRule.Percent int
+field RouteRule.Tenant string
+field RouteRule.User string
+field Version.CreatedAt time.Time
+field Version.Message string
+field Version.Ref Ref
+func Digest([]byte) string
+func NewGitStore(string) (*GitStore, error)
+func NewMemoryStore() *MemoryStore
+func NewRouter(Store, []RouteRule) (*Router, error)
+func NewSQLStore(context.Context, *sql.DB, SQLDialect) (*SQLStore, error)
+func ValidateKind(string) error
+func ValidateLabel(string) error
+func ValidateName(string) error
+func ValidateRef(Ref) error
+method (*GitStore) Get(context.Context, Ref) (Asset, error)
+method (*GitStore) History(context.Context, string, string) ([]Version, error)
+method (*GitStore) Label(context.Context, Ref, string) error
+method (*GitStore) Put(context.Context, Asset, string) (Ref, error)
+method (*GitStore) ResolveLabel(context.Context, string, string, string) (Ref, error)
+method (*MemoryStore) DeleteLabel(string, string, string)
+method (*MemoryStore) Get(context.Context, Ref) (Asset, error)
+method (*MemoryStore) History(context.Context, string, string) ([]Version, error)
+method (*MemoryStore) Label(context.Context, Ref, string) error
+method (*MemoryStore) Put(context.Context, Asset, string) (Ref, error)
+method (*MemoryStore) ResolveLabel(context.Context, string, string, string) (Ref, error)
+method (*Router) Resolve(context.Context, string, string, Principal) (Ref, error)
+method (*SQLStore) Get(context.Context, Ref) (Asset, error)
+method (*SQLStore) History(context.Context, string, string) ([]Version, error)
+method (*SQLStore) Label(context.Context, Ref, string) error
+method (*SQLStore) Put(context.Context, Asset, string) (Ref, error)
+method (*SQLStore) ResolveLabel(context.Context, string, string, string) (Ref, error)
+method (Asset) Ref() Ref
+method LabelStore.ResolveLabel(context.Context, string, string, string) (Ref, error)
+method Store.Get(context.Context, Ref) (Asset, error)
+method Store.History(context.Context, string, string) ([]Version, error)
+method Store.Label(context.Context, Ref, string) error
+method Store.Put(context.Context, Asset, string) (Ref, error)
+type Asset struct
+type GitStore struct
+type Kind string
+type LabelStore interface
+type MemoryStore struct
+type Principal struct
+type Ref struct
+type RouteRule struct
+type Router struct
+type SQLDialect int
+type SQLStore struct
+type Store interface
+type Version struct
+var ErrInvalid
+var ErrNoLabeler
+var ErrNotFound

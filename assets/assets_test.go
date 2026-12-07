@@ -1,0 +1,290 @@
+package assets
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func testAsset(kind, name, data string) Asset {
+	return Asset{Kind: kind, Name: name, MediaType: "text/plain", Data: []byte(data), Metadata: map[string]string{"m": "1"}}
+}
+
+func TestMemoryStoreVersionsLabelsAndDigestPin(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	r1, err := s.Put(ctx, testAsset("prompt", "support/system", "one"), "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.Put(ctx, testAsset("prompt", "support/system", "two"), "second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.Version == r2.Version || r1.Digest == r2.Digest {
+		t.Fatalf("versions not distinct: %v %v", r1, r2)
+	}
+	again, err := s.Put(ctx, testAsset("prompt", "support/system", "two"), "same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again != r2 {
+		t.Fatalf("unchanged put = %v, want %v", again, r2)
+	}
+	if err := s.Label(ctx, r1, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Label(ctx, r2, "canary"); err != nil {
+		t.Fatal(err)
+	}
+	prod, err := s.ResolveLabel(ctx, "prompt", "support/system", "prod")
+	if err != nil || prod != r1 {
+		t.Fatalf("prod = %v, %v", prod, err)
+	}
+	if err := s.Label(ctx, Ref{Kind: "prompt", Name: "support/system", Version: r2.Version}, "unpinned"); err != nil {
+		t.Fatal(err)
+	}
+	unpinned, err := s.ResolveLabel(ctx, "prompt", "support/system", "unpinned")
+	if err != nil || unpinned.Digest != r2.Digest {
+		t.Fatalf("unpinned = %v, %v", unpinned, err)
+	}
+	got, err := s.Get(ctx, Ref{Kind: "prompt", Name: "support/system", Digest: r1.Digest})
+	if err != nil || string(got.Data) != "one" {
+		t.Fatalf("digest get = %q, %v", got.Data, err)
+	}
+	if _, err := s.Get(ctx, Ref{Kind: "prompt", Name: "support/system", Version: r2.Version, Digest: r1.Digest}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("mismatched digest err = %v", err)
+	}
+	h, err := s.History(ctx, "prompt", "support/system")
+	if err != nil || len(h) != 2 || h[0].Ref != r2 || h[1].Ref != r1 {
+		t.Fatalf("history = %#v, %v", h, err)
+	}
+}
+
+func TestValidationRejectsUnsafeNames(t *testing.T) {
+	for _, name := range []string{"", "/x", "../x", "a//b", `a\\b`, "a/./b", "a:b", "a/content", "a/asset.json", "a/Content"} {
+		if err := ValidateName(name); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q err = %v", name, err)
+		}
+	}
+	if err := ValidateName("team/support/system"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRouterDeterministicLabelsAndFallback(t *testing.T) {
+	ctx := context.Background()
+	s := NewMemoryStore()
+	prodV, _ := s.Put(ctx, testAsset("prompt", "system", "prod"), "prod")
+	canaryV, _ := s.Put(ctx, testAsset("prompt", "system", "canary"), "canary")
+	_ = s.Label(ctx, prodV, "prod")
+	_ = s.Label(ctx, canaryV, "canary")
+	r, err := NewRouter(s, []RouteRule{{Kind: "prompt", Name: "system", Label: "canary", Percent: 100}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := Principal{Tenant: "acme", User: "u1"}
+	got1, err := r.Resolve(ctx, "prompt", "system", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got2, err := r.Resolve(ctx, "prompt", "system", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got1 != canaryV || got2 != canaryV {
+		t.Fatalf("canary refs = %v %v, want %v", got1, got2, canaryV)
+	}
+	r, err = NewRouter(s, []RouteRule{
+		{Kind: "prompt", Name: "system", Label: "canary", Percent: 10},
+		{Kind: "prompt", Name: "system", Label: "prod", Percent: 90},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := prodV
+	if rolloutBucket("prompt", "system", p) < 10 {
+		want = canaryV
+	}
+	bucketGot, err := r.Resolve(ctx, "prompt", "system", p)
+	if err != nil || bucketGot != want {
+		t.Fatalf("bucket ref = %v, want %v (err %v)", bucketGot, want, err)
+	}
+
+	r, err = NewRouter(s, []RouteRule{{Kind: "prompt", Name: "system", Label: "canary", Tenant: "other", Percent: 100}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Resolve(ctx, "prompt", "system", p)
+	if err != nil || got != prodV {
+		t.Fatalf("prod fallback = %v, %v", got, err)
+	}
+}
+
+func TestRouterRejectsOver100(t *testing.T) {
+	_, err := NewRouter(NewMemoryStore(), []RouteRule{
+		{Kind: "prompt", Name: "system", Label: "a", Percent: 60},
+		{Kind: "prompt", Name: "system", Label: "b", Percent: 50},
+	})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+	_, err = NewRouter(NewMemoryStore(), []RouteRule{
+		{Kind: "prompt", Name: "system", Label: "a", Percent: 60},
+		{Kind: "prompt", Name: "system", Tenant: "acme", Label: "b", Percent: 50},
+	})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("overlapping err = %v", err)
+	}
+}
+
+func initGitRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"init"},
+		{"config", "user.name", "Asset Test"},
+		{"config", "user.email", "assets@example.invalid"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return dir
+}
+
+func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	s, err := NewGitStore(initGitRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := s.Put(ctx, testAsset("skill", "review/SKILL.md", "v1"), "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r2, err := s.Put(ctx, testAsset("skill", "review/SKILL.md", "v2"), "v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.Version == r2.Version || !validGitVersion(r1.Version) {
+		t.Fatalf("versions = %q %q", r1.Version, r2.Version)
+	}
+	if string(r1.Digest) != Digest([]byte("v1")) {
+		t.Fatalf("digest = %s", r1.Digest)
+	}
+	got, err := s.Get(ctx, r1)
+	if err != nil || string(got.Data) != "v1" || got.MediaType != "text/plain" {
+		t.Fatalf("old get = %#v, %v", got, err)
+	}
+	latest, err := s.Get(ctx, Ref{Kind: "skill", Name: "review/SKILL.md", Version: "latest"})
+	if err != nil || string(latest.Data) != "v2" || latest.Version != r2.Version {
+		t.Fatalf("latest = %#v, %v", latest, err)
+	}
+	h, err := s.History(ctx, "skill", "review/SKILL.md")
+	if err != nil || len(h) != 2 || h[0].Ref.Version != r2.Version || h[1].Ref.Version != r1.Version {
+		t.Fatalf("history = %#v, %v", h, err)
+	}
+	if err := s.Label(ctx, r1, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	prod, err := s.ResolveLabel(ctx, "skill", "review/SKILL.md", "prod")
+	if err != nil || prod != r1 {
+		t.Fatalf("prod = %v, %v", prod, err)
+	}
+	metaOnly := testAsset("skill", "review/SKILL.md", "v2")
+	metaOnly.Metadata = map[string]string{"m": "2"}
+	rm, err := s.Put(ctx, metaOnly, "metadata\n\nbody")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rm.Version == r2.Version {
+		t.Fatalf("metadata-only put reused %v", rm)
+	}
+	metaGot, err := s.Get(ctx, rm)
+	if err != nil || metaGot.Metadata["m"] != "2" {
+		t.Fatalf("metadata-only get = %#v, %v", metaGot, err)
+	}
+	h, err = s.History(ctx, "skill", "review/SKILL.md")
+	if err != nil || len(h) != 3 || h[0].Ref != rm || h[0].Message != "metadata\n\nbody" {
+		t.Fatalf("metadata history = %#v, %v", h, err)
+	}
+
+	r3, err := s.Put(ctx, testAsset("skill", "review/SKILL.md", "v1"), "revert")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r3.Version == r1.Version || r3.Digest != r1.Digest {
+		t.Fatalf("revert = %v, first %v", r3, r1)
+	}
+	byDigest, err := s.Get(ctx, Ref{Kind: "skill", Name: "review/SKILL.md", Digest: r1.Digest})
+	if err != nil || byDigest.Version != r3.Version {
+		t.Fatalf("digest latest = %#v, %v", byDigest, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.root, "assets", "skill", "review", "SKILL.md", "content")); err != nil {
+		t.Fatal(err)
+	}
+
+	binaryRef, err := s.Put(ctx, Asset{Kind: "prompt", Name: "binary", MediaType: "application/octet-stream", Data: []byte("a\r\n\x00b")}, "binary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binaryGot, err := s.Get(ctx, binaryRef)
+	if err != nil || !bytes.Equal(binaryGot.Data, []byte("a\r\n\x00b")) {
+		t.Fatalf("binary get = %q, %v", binaryGot.Data, err)
+	}
+	status := exec.Command("git", "status", "--porcelain")
+	status.Dir = s.root
+	if out, err := status.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("git status = %q, %v", out, err)
+	}
+	contentPath := filepath.Join(s.root, "assets", "prompt", "binary", "content")
+	if err := os.WriteFile(contentPath, []byte("manual edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, Asset{Kind: "prompt", Name: "binary", Data: []byte("new")}, "new"); err == nil {
+		t.Fatal("put overwrote uncommitted worktree edit")
+	}
+}
+
+func TestGitStoreConcurrentPuts(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := []*GitStore{s, s2}
+	errs := make(chan error, 6)
+	for i := range 6 {
+		go func() {
+			_, err := stores[i%2].Put(ctx, Asset{Kind: "prompt", Name: "concurrent", Data: []byte{byte(i)}}, "put")
+			errs <- err
+		}()
+	}
+	for range 6 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := s.History(ctx, "prompt", "concurrent")
+	if err != nil || len(h) != 6 {
+		t.Fatalf("history len = %d, %v", len(h), err)
+	}
+}

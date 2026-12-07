@@ -120,7 +120,7 @@ type Vault interface {
 ```go
 type Ref struct {
     Kind, Name string
-    Version    string   // 语义版本或 "latest"
+    Version    string   // 后端分配的不透明版本；"latest" 或空表示最新
     Digest     string   // 内容哈希（sha256），引用时可钉死
 }
 
@@ -132,14 +132,17 @@ type Store interface {
 }
 ```
 
-- 后端：git 目录（默认，资产就是仓库里的文件，版本 = commit + 内容 digest）、SQL、对象存储。
-- 现有 `agent.Definition` 的 canonical digest 作为 agent 资产的 Digest。
-- 运行时每次模型调用把所用资产的 `Ref`（含 digest）记进日志，任何一次输出都能追溯到确切版本。
+- 后端：git 目录（默认，资产就是专用仓库里的文件，版本 = commit hash，内容 digest 仍是 sha256；需要 git 命令行工具）和 SQL（`database/sql`，版本是每个 `kind/name` 下单调递增的十进制整数；SQLite/PostgreSQL/MySQL 驱动仍在各自子模块）。对象存储作为后续后端，不在第 1 周范围内。
+- 资产内容是单份字节流加元数据；skill 附件在第 1 周不单独建模，调用方可以把归档或清单作为内容/元数据存放。
+- 为保证 git、SQL 与 Windows 文件系统之间的可移植性，`kind`/`name`/`label`/版本号采用受控 UTF-8 token；`name` 是 200 字节以内的正斜杠层级路径，不允许绝对路径、`.`/`..`、反斜杠、Windows 保留设备名，以及作为独立路径段的 `content`/`asset.json`（按大小写不敏感处理）。提交消息限制为 4 KiB 以内的 UTF-8 文本。
+- 现有 `agent.Definition` 新增 `CanonicalJSON()`；agent 资产内容就是这份 canonical JSON，因此任何后端算出的内容 digest 都等于现有 `Definition.Digest()`。
+- 运行时记录是显式装配的：`deep.WithAssetRefs(refs...)`（声明式配置 `deep.Config.Assets`）或宿主 `deep/host.Host.AssetRefs` 把已解析、含 digest 的 `Ref` 注入中间件；中间件把 `assets.refs` 条目与每次成功模型响应原子写入同一批日志，主 agent 与进程内 sub-agent 都记录。引用必须先通过 Store/Router 解析成具体版本，`latest` 不允许进日志。宿主托管为独立 engine run 的 child agent 需要宿主在创建 child 时同样注入；第 1 周不做自动跨宿主传播。
 
 ### 3.3 灰度与 A/B
 
-- `Label` 指向版本；路由规则按租户、用户、百分比把流量分到不同 label（`prod` 90%、`canary` 10%）。
-- 指标（评测分、用户反馈、成本、时延）按资产版本聚合，`dev` 工作台展示对比；达到阈值自动扩大或回滚（与 1.1 的发布环节共用）。
+- `Label` 指向版本；`assets.Router` 按租户、用户、百分比在 label 间做确定性分流（同一资产 + 租户 + 用户总是落在同一 0–99 桶，避免同一用户抖动）。未命中的流量先回退 `prod`，没有 `prod` 时回退最新版本。
+- 路由只返回 digest 钉死的 `Ref`；是否缓存/重建 agent 由宿主决定。第 1 周提供库级路由，不在 `x/serve` 内做自动策略加载或热更新。
+- 指标（评测分、用户反馈、成本、时延）按资产版本聚合、`dev` 工作台对比以及自动扩大/回滚属于后续自我改进发布环节，不在第 1 周范围内。
 
 ## 4. 多语言 SDK
 

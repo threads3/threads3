@@ -1,0 +1,56 @@
+package deep_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/threads3/threads3/assets"
+	"github.com/threads3/threads3/assets/agentmw"
+	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
+)
+
+func TestAssetRefsRecordedForMainAndSubAgents(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "t1", ToolName: "task", Input: json.RawMessage(`{"description":"a","subagent_type":"general-purpose"}`)},
+		}}},
+		text("child report"),
+		text("done"),
+	}})
+	store := log.NewMemory()
+	ref := assets.Ref{Kind: "prompt", Name: "system", Version: "1", Digest: assets.Digest([]byte("prompt"))}
+	a, err := deep.New(m, deep.WithSessionStore(store), deep.WithAssetRefs(ref))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "t", deep.Prompt("delegate"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(thread string) int {
+		h, err := store.Open(ctx, thread, log.ReadOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		es, err := log.All(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, e := range es {
+			if agentmw.RecordEntry.Is(e) {
+				n++
+			}
+		}
+		return n
+	}
+	parent, child := count(res.Thread), count(res.Thread+"/task/t1")
+	if parent != 2 || child != 1 {
+		t.Fatalf("parent/child asset entries = %d/%d", parent, child)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/assets"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/deep/internal/hostbridge"
 	"github.com/threads3/threads3/integrations/model/provider"
@@ -62,6 +63,10 @@ type Host struct {
 	// SkillTools are the tools a read skill's include_tools may disclose
 	// beyond those the definition lists.
 	SkillTools func() []tool.Tool
+	// AssetRefs resolves the digest-pinned asset versions used by a definition
+	// (for example after rollout routing). They are recorded on every successful model
+	// response of the assembled agent and its in-process sub-agents.
+	AssetRefs func(def agent.Definition) ([]assets.Ref, error)
 	// Memory is the host's long-term memory (store and per-call access):
 	// a definition listing memory_* tools gets those tools. nil = no host memory.
 	Memory *memory.ToolsConfig
@@ -187,6 +192,15 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 		return nil, errors.New("deep: models do not match the definition's sub-agents")
 	}
 	opts := append([]deep.Option{deep.WithName(def.Name), deep.WithTools(h.Tools...)}, h.Options...)
+	if h.AssetRefs != nil {
+		refs, err := h.AssetRefs(def)
+		if err != nil {
+			return nil, err
+		}
+		if len(refs) > 0 {
+			opts = append(opts, deep.WithAssetRefs(refs...))
+		}
+	}
 	if def.Agent != "" {
 		opts = append(opts, h.Agents[def.Agent].Options...)
 		opts = append(opts, deep.WithName(def.Name))
