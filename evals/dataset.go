@@ -2,6 +2,7 @@ package evals
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,17 +124,14 @@ func WriteDataset(w io.Writer, ds Dataset) error {
 	return nil
 }
 
-// SaveDataset writes ds to path.
+// SaveDataset writes ds to path. Invalid datasets are rejected before the
+// existing file is replaced.
 func SaveDataset(path string, ds Dataset) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
+	var buf bytes.Buffer
+	if err := WriteDataset(&buf, ds); err != nil {
 		return err
 	}
-	err = WriteDataset(f, ds)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	return err
+	return os.WriteFile(path, buf.Bytes(), 0o600)
 }
 
 // AppendCase appends one case to a JSONL dataset, creating the file.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -96,6 +97,28 @@ func TestCheckGateRegressions(t *testing.T) {
 	}
 	if err := CheckGate(cur, Gate{MaxRegressions: 1}, &base); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSaveDatasetRejectsInvalidBeforeReplacing(t *testing.T) {
+	path := t.TempDir() + "/dataset.jsonl"
+	valid := Dataset{Cases: []Case{{ID: "ok", Input: "hi"}}}
+	if err := SaveDataset(path, valid); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveDataset(path, Dataset{Cases: []Case{{ID: "bad", Input: ""}}}); err == nil {
+		t.Fatal("expected validation error")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("dataset changed: %q", after)
 	}
 }
 
