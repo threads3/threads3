@@ -113,7 +113,7 @@ func (t *agentTarget) NewSession(context.Context) (Session, error) {
 	if t == nil || t.agent == nil {
 		return nil, errors.New("evals: nil agent target")
 	}
-	return &agentSession{agent: t.agent, pricing: t.pricing, thread: id.New("eval")}, nil
+	return &agentSession{agent: t.agent, pricing: t.pricing, thread: id.New("eval"), seenSeq: -1}, nil
 }
 
 type agentSession struct {
