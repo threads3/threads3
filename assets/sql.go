@@ -199,7 +199,11 @@ func (s *SQLStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	if err != nil {
 		return Ref{}, err
 	}
-	digest := Digest(a.Data)
+	data := a.Data
+	if data == nil {
+		data = []byte{}
+	}
+	digest := Digest(data)
 	var lastErr error
 	for attempt := range 8 {
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -236,7 +240,7 @@ func (s *SQLStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		_, err = tx.ExecContext(ctx, s.bind(`INSERT INTO threads3_assets
 			(kind, name, version, digest, media_type, metadata_json, data, message, created_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-			a.Kind, a.Name, version, digest, a.MediaType, string(md), a.Data, msg, now)
+			a.Kind, a.Name, version, digest, a.MediaType, string(md), data, msg, now)
 		if err == nil {
 			if err = tx.Commit(); err == nil {
 				return Ref{Kind: a.Kind, Name: a.Name, Version: fmt.Sprint(version), Digest: digest}, nil

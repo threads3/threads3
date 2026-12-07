@@ -49,6 +49,14 @@ func TestAssetSQLStore(t *testing.T) {
 	if _, err := s.Get(ctx, assets.Ref{Kind: "prompt", Name: "system", Version: "2", Digest: r1.Digest}); !errors.Is(err, assets.ErrNotFound) {
 		t.Fatalf("digest mismatch err = %v", err)
 	}
+	emptyRef, err := s.Put(ctx, assets.Asset{Kind: "prompt", Name: "empty"}, "empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := s.Get(ctx, emptyRef)
+	if err != nil || len(empty.Data) != 0 {
+		t.Fatalf("empty get = %#v, %v", empty, err)
+	}
 }
 
 func TestAssetSQLStoreConcurrentPuts(t *testing.T) {
