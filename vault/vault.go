@@ -171,7 +171,8 @@ func Substitute(ctx context.Context, v Vault, input json.RawMessage) (json.RawMe
 			b.WriteString(x[pos:])
 			return b.String(), nil
 		case []any:
-			out := append([]any(nil), x...)
+			out := make([]any, len(x))
+			copy(out, x)
 			for i := range out {
 				v, err := walk(out[i])
 				if err != nil {
@@ -237,7 +238,8 @@ func RedactJSON(raw json.RawMessage, secrets []Reference) json.RawMessage {
 		case string:
 			return RedactString(x, secrets)
 		case []any:
-			out := append([]any(nil), x...)
+			out := make([]any, len(x))
+			copy(out, x)
 			for i := range out {
 				out[i] = walk(out[i])
 			}

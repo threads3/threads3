@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/threads3/threads3/schema"
@@ -69,5 +70,22 @@ func TestRedactStringPrefersLongestOverlappingSecret(t *testing.T) {
 	refs := []vault.Reference{{Name: "short", Value: "abc"}, {Name: "long", Value: "abcdef"}}
 	if got := vault.RedactString("abcdef", refs); got != "[secret:long]" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestJSONRewritesPreserveEmptyArrays(t *testing.T) {
+	v := vault.VaultFunc(func(context.Context, string) (vault.Secret, error) {
+		return vault.Secret{Value: "secret"}, nil
+	})
+	substituted, _, err := vault.Substitute(context.Background(), v, json.RawMessage(`{"items":[],"token":"{{secret:token}}"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(substituted), `"items":[]`) {
+		t.Fatalf("empty array corrupted: %s", substituted)
+	}
+	redacted := vault.RedactJSON(json.RawMessage(`{"items":[],"token":"secret"}`), []vault.Reference{{Name: "token", Value: "secret"}})
+	if !strings.Contains(string(redacted), `"items":[]`) {
+		t.Fatalf("empty array corrupted: %s", redacted)
 	}
 }
