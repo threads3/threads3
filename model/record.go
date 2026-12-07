@@ -45,12 +45,20 @@ type tapeEntry struct {
 // tape contains the canonical threads3 model request and event stream for
 // portable replay, plus raw provider HTTP attempts captured through
 // CaptureDo with credentials stripped. A torn or failed stream is recorded
-// with its error.
+// with its error. Record starts a fresh tape when dir already exists.
 func Record(m Model, dir string) (Model, error) {
 	if m == nil {
 		return nil, errors.New("model: Record nil model")
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	tapePath := filepath.Join(dir, replayTapeFile)
+	tape, err := os.OpenFile(tapePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := tape.Close(); err != nil {
 		return nil, err
 	}
 	meta, err := json.Marshal(tapeMetadata{Info: m.Info(), Capabilities: m.Capabilities()})
@@ -60,7 +68,7 @@ func Record(m Model, dir string) (Model, error) {
 	if err := os.WriteFile(filepath.Join(dir, replayModelFile), append(meta, '\n'), 0o600); err != nil {
 		return nil, err
 	}
-	return &recordingModel{model: m, path: filepath.Join(dir, replayTapeFile)}, nil
+	return &recordingModel{model: m, path: tapePath}, nil
 }
 
 type recordingModel struct {

@@ -144,6 +144,36 @@ func (m captureModel) Stream(ctx context.Context, _ *Request) (Stream, error) {
 	return &doneStream{message: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, nil
 }
 
+func TestRecordReplacesExistingTape(t *testing.T) {
+	dir := t.TempDir()
+	req := &Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "hi"}}}}}
+	for _, answer := range []string{"old", "new"} {
+		m, err := Record(staticModel{msg: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: answer}}}}, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stream, err := m.Stream(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Collect(stream, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := Replay(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := r.Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Collect(stream, nil)
+	if err != nil || schema.Text(got.Content) != "new" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
 func TestReplayIgnoresRuntimeMessageIdentity(t *testing.T) {
 	dir := t.TempDir()
 	m, err := Record(staticModel{msg: &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "answer"}}}}, dir)
