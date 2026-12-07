@@ -309,6 +309,32 @@ func TestGitStoreAcceptsRawTextCheckoutBytes(t *testing.T) {
 	}
 }
 
+func TestGitStoreAcceptsPreconversionLFCheckout(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("assets/** text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "preconvert", "a\nb"), "first"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "config", "core.autocrlf", "true")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config core.autocrlf: %v\n%s", err, out)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "preconvert", "a\nc"), "second"); err != nil {
+		t.Fatalf("pre-conversion lf checkout blocked second put: %v", err)
+	}
+}
+
 func TestGitStoreRefusesAssumeUnchangedEdits(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")

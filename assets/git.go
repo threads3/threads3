@@ -195,9 +195,10 @@ func parseGitFileFlags(out string) map[string]byte {
 	return flags
 }
 
-// worktreeDirty compares the checkout with git's filtered worktree
-// representation of HEAD, so conversion artifacts are clean while byte edits
-// remain visible even when git's diff machinery would hide them. Exact
+// worktreeDirty compares the checkout with either git's filtered worktree
+// representation of HEAD or the raw blob, so conversion artifacts and
+// pre-conversion checkouts are clean while byte edits remain visible even
+// when git's diff machinery would hide them. Exact
 // expected bytes/blob ids are the one exception: they are the residue of an
 // interrupted Put retry.
 func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs map[string]string, paths ...string) (bool, error) {
@@ -266,7 +267,11 @@ func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte
 			if err != nil {
 				return false, err
 			}
-			if !bytes.Equal(fileData, filtered) {
+			raw, err := g.gitBytes(ctx, "cat-file", "blob", headEntry.object)
+			if err != nil {
+				return false, err
+			}
+			if !bytes.Equal(fileData, filtered) && !bytes.Equal(fileData, raw) {
 				return true, nil
 			}
 			continue
