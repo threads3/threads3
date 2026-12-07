@@ -3,6 +3,7 @@ package assets
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -284,6 +285,35 @@ func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	}
 	if _, err := s.Put(ctx, Asset{Kind: "prompt", Name: "binary", Data: []byte("new")}, "new"); err == nil {
 		t.Fatal("put overwrote uncommitted worktree edit")
+	}
+}
+
+func TestGitStoreRetriesInterruptedWriteState(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	s, err := NewGitStore(initGitRepo(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, testAsset("prompt", "retry", "one"), "one"); err != nil {
+		t.Fatal(err)
+	}
+	next := testAsset("prompt", "retry", "two")
+	meta, err := json.Marshal(gitMeta{MediaType: next.MediaType, Metadata: next.Metadata})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta = append(meta, '\n')
+	if err := os.WriteFile(filepath.Join(s.root, "assets", "prompt", "retry", "content"), next.Data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.root, "assets", "prompt", "retry", "asset.json"), meta, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, next, "two"); err != nil {
+		t.Fatalf("exact interrupted write state blocked retry: %v", err)
 	}
 }
 

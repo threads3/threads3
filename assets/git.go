@@ -244,13 +244,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 
 	rel := assetPath(a.Kind, a.Name)
 	metaRel := metaPath(rel)
-	dirty, err := g.worktreeDirty(ctx, nil, nil, rel, metaRel)
-	if err != nil {
-		return Ref{}, err
-	}
-	if dirty {
-		return Ref{}, fmt.Errorf("assets: git worktree has uncommitted changes for %s/%s", a.Kind, a.Name)
-	}
+	paths := []string{filepath.ToSlash(rel), filepath.ToSlash(metaRel)}
 	meta, err := json.Marshal(gitMeta{MediaType: a.MediaType, Metadata: a.Metadata})
 	if err != nil {
 		return Ref{}, err
@@ -263,6 +257,15 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	metaBlob, err := g.hashObject(ctx, meta)
 	if err != nil {
 		return Ref{}, err
+	}
+	expected := map[string][]byte{paths[0]: a.Data, paths[1]: meta}
+	expectedBlobs := map[string]string{paths[0]: contentBlob, paths[1]: metaBlob}
+	dirty, err := g.worktreeDirty(ctx, expected, expectedBlobs, rel, metaRel)
+	if err != nil {
+		return Ref{}, err
+	}
+	if dirty {
+		return Ref{}, fmt.Errorf("assets: git worktree has uncommitted changes for %s/%s", a.Kind, a.Name)
 	}
 
 	head, err := g.git(ctx, "rev-parse", "--verify", "HEAD")
@@ -290,9 +293,9 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		return Ref{}, err
 	}
 	existing := parseGitIndexEntries(indexed)
-	paths := []string{filepath.ToSlash(rel), filepath.ToSlash(metaRel)}
 	unchanged := existing[paths[0]] == contentBlob && existing[paths[1]] == metaBlob && head != ""
 	version := ""
+	commit := ""
 	if unchanged {
 		version, err = g.git(ctx, append([]string{"log", "-1", "--format=%H", "--"}, gitLiteralPaths(rel, metaRel)...)...)
 		if err != nil {
@@ -311,18 +314,18 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 		if head != "" {
 			args = append(args, "-p", head)
 		}
-		commit, err := g.gitInput(ctx, []byte(msg), nil, args...)
+		commit, err = g.gitInput(ctx, []byte(msg), nil, args...)
 		if err != nil {
 			return Ref{}, err
 		}
-		if _, err := g.git(ctx, "update-ref", "HEAD", commit); err != nil {
-			return Ref{}, err
-		}
-		version = commit
 	}
-	if version == "" {
+	if unchanged && version == "" {
 		return Ref{}, fmt.Errorf("%w: %s/%s", ErrNotFound, a.Kind, a.Name)
 	}
+
+	// Updating HEAD is the publishing step. Keep it last so checkout or
+	// real-index failures leave no visible version behind; a retry recognizes
+	// the exact expected files above and completes the same write.
 	if err := writeFileAtomic(filepath.Join(g.root, rel), a.Data, 0o644); err != nil {
 		return Ref{}, err
 	}
@@ -332,6 +335,12 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	info := gitIndexInfo(paths[0], contentBlob) + gitIndexInfo(paths[1], metaBlob)
 	if _, err := g.gitInput(ctx, []byte(info), nil, "update-index", "-z", "--index-info"); err != nil {
 		return Ref{}, err
+	}
+	if commit != "" {
+		if _, err := g.git(ctx, "update-ref", "HEAD", commit); err != nil {
+			return Ref{}, err
+		}
+		version = commit
 	}
 	return Ref{Kind: a.Kind, Name: a.Name, Version: version, Digest: Digest(a.Data)}, nil
 }
