@@ -83,6 +83,9 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 			return zero, err
 		}
 	}
+	if err := c.Err(); err != nil {
+		return zero, systemf(err)
+	}
 
 	rawInfo, err := json.Marshal(info)
 	if err != nil {

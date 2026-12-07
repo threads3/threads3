@@ -167,6 +167,9 @@ func stepEntries[T any](c Ctx, name string, fn func(context.Context) (T, []log.E
 			return zero, err
 		}
 	}
+	if err := c.Err(); err != nil {
+		return zero, systemf(err)
+	}
 	v, entries, err := runStepAttempts(c, key, fn, cfg)
 	if err != nil && cancelledByParent(c, err) {
 		return zero, systemf(err)
