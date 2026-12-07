@@ -112,10 +112,81 @@ func (s *Store) do(ctx context.Context, method, path string, body, out any) erro
 	return nil
 }
 
+func metadataType(v any) (string, bool) {
+	switch v.(type) {
+	case string:
+		return "text", true
+	case bool:
+		return "boolean", true
+	case float64, float32, int, int64, int32:
+		return "number", true
+	}
+	return "", false
+}
+
+func (s *Store) ensureMetadataProperties(ctx context.Context, docs []xrag.Document) error {
+	var schema struct {
+		Properties []struct {
+			Name         string   `json:"name"`
+			DataType     []string `json:"dataType"`
+			Tokenization string   `json:"tokenization"`
+		} `json:"properties"`
+	}
+	if err := s.do(ctx, http.MethodGet, "/v1/schema/"+url.PathEscape(s.class()), nil, &schema); err != nil {
+		return err
+	}
+	existing := map[string]struct {
+		dataType     string
+		tokenization string
+	}{}
+	for _, p := range schema.Properties {
+		dt := ""
+		if len(p.DataType) > 0 {
+			dt = p.DataType[0]
+		}
+		existing[p.Name] = struct {
+			dataType     string
+			tokenization string
+		}{dt, p.Tokenization}
+	}
+	needed := map[string]string{}
+	for _, d := range docs {
+		for k, v := range d.Metadata {
+			name := propName(k)
+			if name == "document_json" {
+				continue
+			}
+			dt, ok := metadataType(v)
+			if ok {
+				needed[name] = dt
+			}
+		}
+	}
+	for name, dt := range needed {
+		if old, ok := existing[name]; ok {
+			if old.dataType != dt || dt == "text" && old.tokenization != "field" {
+				return fmt.Errorf("weaviate: metadata property %s has incompatible schema type %s/%s", name, old.dataType, old.tokenization)
+			}
+			continue
+		}
+		body := map[string]any{"name": name, "dataType": []string{dt}}
+		if dt == "text" {
+			body["tokenization"] = "field"
+		}
+		if err := s.do(ctx, http.MethodPost, "/v1/schema/"+url.PathEscape(s.class())+"/properties", body, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Upsert implements rag.Indexer.
 func (s *Store) Upsert(ctx context.Context, docs []xrag.Document, vecs [][]float32) error {
 	if len(docs) != len(vecs) {
 		return errors.New("weaviate: document/vector count mismatch")
+	}
+	if err := s.ensureMetadataProperties(ctx, docs); err != nil {
+		return err
 	}
 	for i, d := range docs {
 		if d.ID == "" {
