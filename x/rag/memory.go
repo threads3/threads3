@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -27,12 +28,14 @@ func (m *MemoryIndexer) Upsert(_ context.Context, docs []Document, vecs [][]floa
 	if len(docs) != len(vecs) {
 		return errors.New("rag: document/vector count mismatch")
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for i, d := range docs {
+	for _, d := range docs {
 		if d.ID == "" {
 			return errors.New("rag: document without id")
 		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, d := range docs {
 		m.docs[d.ID] = d
 		m.vecs[d.ID] = append([]float32(nil), vecs[i]...)
 	}
@@ -69,6 +72,9 @@ func (m *MemoryIndexer) Retrieve(_ context.Context, q Query) ([]Hit, error) {
 		}
 		if q.Text != "" {
 			lex := lexical(q.Text, d.Content)
+			if len(q.Vector) == 0 && lex == 0 {
+				continue
+			}
 			if q.Hybrid {
 				score += lex
 			} else if len(q.Vector) == 0 {
@@ -91,7 +97,7 @@ func (m *MemoryIndexer) Retrieve(_ context.Context, q Query) ([]Hit, error) {
 
 func matchFilter(meta, filter map[string]any) bool {
 	for k, v := range filter {
-		if meta[k] != v {
+		if !reflect.DeepEqual(meta[k], v) {
 			return false
 		}
 	}

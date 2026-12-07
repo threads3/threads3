@@ -53,6 +53,15 @@ type Reranker interface {
 
 适配器命名 `x/rag/<kind>/<name>`，版本独立；仓库根有一张兼容性表，CI 对有 Docker 镜像的向量库跑契约测试。
 
+### 1.3 第 1 周实施边界（P4M1）
+
+- `x/rag` 本体留在主模块：接口全部是 stdlib/schema/kv/durable/tool 上的轻量类型，主模块不引入向量库驱动；真正重的后端适配器按设计放到独立 module。
+- 现有 `rag` 包采用适配器迁移而不是重写：`ComponentLoader`、`SplitTransformer`、`IndexRetriever` 暴露同一套语义。原因是 kv 索引内部拥有 embedding/混合检索，不能接受调用方预先计算的向量；`x/rag.MemoryIndexer` 提供 vector-native 默认实现。
+- 向量库适配器只支持已计算向量的查询；`Query.Text` / `Hybrid` 由 kv 检索或后续 Reranker 层负责。这个边界避免在适配器内隐式选择 embedding 模型。
+- Milvus 使用 RESTful v2 quick setup（varchar 主键、动态字段保存完整 Document），搜索使用 strong consistency；CI 用官方 standalone Compose 跑契约。
+- 增量索引流水线提前在第 1 周交付：当前按文档粒度做 memoized durable step，优先保证崩溃语义与幂等性，不把多个文档合并成一个原子批。
+
+
 ## 2. 统一记忆（对标 CrewAI Memory、Deep Agents `/memories`）
 
 ### 2.1 现状

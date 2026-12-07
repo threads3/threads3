@@ -24,7 +24,6 @@ type Pipeline struct {
 	Indexer      Indexer
 	State        kv.Store
 	Namespace    []string
-	BatchSize    int
 }
 
 // PipelineStats summarizes one indexing run.
@@ -44,10 +43,6 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 	if p.Loader == nil || p.Embedder == nil || p.Indexer == nil || p.State == nil {
 		return PipelineStats{}, errors.New("rag: incomplete pipeline")
 	}
-	batch := p.BatchSize
-	if batch <= 0 {
-		batch = 32
-	}
 	seq := p.Loader.Load(c, src)
 	for _, t := range p.Transformers {
 		if t != nil {
@@ -55,7 +50,6 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 		}
 	}
 	var stats PipelineStats
-	n := 0
 	for doc, err := range seq {
 		if err != nil {
 			return stats, err
@@ -63,7 +57,6 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 		if doc.ID == "" {
 			return stats, errors.New("rag: pipeline document without id")
 		}
-		n++
 		part, err := durable.Step(c, "index-document", func(ctx context.Context) (PipelineStats, error) {
 			return p.indexDocument(ctx, doc)
 		})
@@ -73,8 +66,8 @@ func (p Pipeline) Run(c durable.Ctx, src Source) (PipelineStats, error) {
 		stats.Documents++
 		stats.Indexed += part.Indexed
 		stats.Skipped += part.Skipped
-		if n%batch == 0 && c.Err() != nil {
-			return stats, c.Err()
+		if err := c.Err(); err != nil {
+			return stats, err
 		}
 	}
 	return stats, nil

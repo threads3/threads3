@@ -61,7 +61,7 @@ jobs:
           done
       - name: optional sub-modules
         run: |
-          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
+          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus; do
             (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
           done
 
@@ -76,6 +76,49 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - run: go test -count=1 ./...
 
+  vectordb:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg17
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+      qdrant:
+        image: qdrant/qdrant:v1.13.0
+        ports: ["6333:6333"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - name: milvus
+        run: |
+          mkdir -p /tmp/milvus-volumes
+          DOCKER_VOLUME_DIRECTORY=/tmp/milvus-volumes docker compose -f scripts/milvus-compose.yml up -d
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:9091/healthz >/dev/null && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:9091/healthz >/dev/null
+      - name: wait for qdrant
+        run: curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:6333/collections >/dev/null
+      - name: contracts
+        env:
+          THREADS3_PG_DSN: host=127.0.0.1 port=5432 user=postgres password=ci dbname=postgres sslmode=disable
+          THREADS3_QDRANT_URL: http://127.0.0.1:6333
+          THREADS3_MILVUS_URL: http://127.0.0.1:19530
+        run: |
+          (cd x/rag/indexer/pgvector && go test -race -count=1 ./...)
+          (cd x/rag/indexer/qdrant && go test -race -count=1 ./...)
+          (cd x/rag/indexer/milvus && go test -race -count=1 ./...)
+      - name: stop milvus
+        if: always()
+        run: DOCKER_VOLUME_DIRECTORY=/tmp/milvus-volumes docker compose -f scripts/milvus-compose.yml down -v
+
   vulncheck:
     runs-on: ubuntu-latest
     steps:
@@ -88,7 +131,7 @@ jobs:
       - run: govulncheck ./...
       - name: sub-modules
         run: |
-          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk; do
+          for m in integrations/store/sqlite integrations/store/postgres integrations/store/mysql deep/interpreter rag/pdf integrations/sandbox/modal integrations/otel/otelsdk x/rag/indexer/pgvector x/rag/indexer/qdrant x/rag/indexer/milvus; do
             (cd "$m" && govulncheck ./...) || exit 1
           done
 

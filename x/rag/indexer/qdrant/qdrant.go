@@ -64,6 +64,9 @@ func (s *Store) Ensure(ctx context.Context) error {
 		if existing.Result.Config.Params.Vectors.Size != s.Dim {
 			return fmt.Errorf("qdrant: collection %s dimension %d, want %d", s.Collection, existing.Result.Config.Params.Vectors.Size, s.Dim)
 		}
+		if d := existing.Result.Config.Params.Vectors.Distance; d != "" && !strings.EqualFold(d, "cosine") {
+			return fmt.Errorf("qdrant: collection %s distance %s, want Cosine", s.Collection, d)
+		}
 		return nil
 	}
 	var status *httpStatusError

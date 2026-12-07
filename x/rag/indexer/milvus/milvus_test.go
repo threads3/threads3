@@ -3,6 +3,7 @@ package milvus
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"time"
 
 	xrag "github.com/threads3/threads3/x/rag"
 	"github.com/threads3/threads3/x/rag/retrievertest"
@@ -110,6 +112,9 @@ func TestStoreContract(t *testing.T) {
 		if err := s.Ensure(context.Background()); err != nil {
 			return nil, nil, err
 		}
+		if err := s.Ensure(context.Background()); err != nil {
+			return nil, nil, err
+		}
 		return s, s, nil
 	})
 }
@@ -120,7 +125,10 @@ func TestStoreContractLive(t *testing.T) {
 		t.Skip("THREADS3_MILVUS_URL not set")
 	}
 	retrievertest.Run(t, func(dim int) (xrag.Indexer, xrag.Retriever, error) {
-		s := &Store{BaseURL: base, Token: "root:Milvus", Collection: "rag_contract", Dim: dim}
+		s := &Store{BaseURL: base, Token: "root:Milvus", Collection: fmt.Sprintf("rag_contract_%d", time.Now().UnixNano()), Dim: dim}
+		if err := s.Ensure(context.Background()); err != nil {
+			return nil, nil, err
+		}
 		if err := s.Ensure(context.Background()); err != nil {
 			return nil, nil, err
 		}

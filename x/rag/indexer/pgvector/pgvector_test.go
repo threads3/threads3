@@ -3,8 +3,10 @@ package pgvector
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	xrag "github.com/threads3/threads3/x/rag"
@@ -22,8 +24,11 @@ func TestStoreContractPostgres(t *testing.T) {
 	}
 	defer db.Close()
 	retrievertest.Run(t, func(dim int) (xrag.Indexer, xrag.Retriever, error) {
-		s := &Store{DB: db, Table: "threads3_rag_contract", Collection: "contract", Dim: dim}
+		s := &Store{DB: db, Table: "threads3_rag_contract", Collection: fmt.Sprintf("contract_%d", time.Now().UnixNano()), Dim: dim}
 		_, _ = db.ExecContext(context.Background(), `DROP TABLE IF EXISTS threads3_rag_contract`)
+		if err := s.Ensure(context.Background()); err != nil {
+			return nil, nil, err
+		}
 		if err := s.Ensure(context.Background()); err != nil {
 			return nil, nil, err
 		}

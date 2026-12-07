@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	xrag "github.com/threads3/threads3/x/rag"
@@ -34,6 +35,8 @@ func (s *Store) collection() string {
 	return s.Collection
 }
 
+var safeTable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
 // Ensure creates the table and vector index. Dim is part of the vector type.
 func (s *Store) Ensure(ctx context.Context) error {
 	if s.DB == nil {
@@ -42,7 +45,7 @@ func (s *Store) Ensure(ctx context.Context) error {
 	if s.Dim <= 0 || s.Dim > 16000 {
 		return fmt.Errorf("pgvector: invalid dimension %d", s.Dim)
 	}
-	if strings.ContainsAny(s.table(), "'\";") {
+	if !safeTable.MatchString(s.table()) {
 		return errors.New("pgvector: unsafe table name")
 	}
 	if _, err := s.DB.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector`); err != nil {

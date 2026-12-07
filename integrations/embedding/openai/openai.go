@@ -92,7 +92,8 @@ func New(cfg Config) (*Embedder, error) {
 func (e *Embedder) Model() string { return e.cfg.Model }
 
 // Dim returns the configured dimension, or the dimension observed in the
-// first embedding response. It is zero until either is known.
+// first embedding response. Component pipelines should configure Dimensions
+// explicitly; it is zero until either is known.
 func (e *Embedder) Dim() int {
 	if e.cfg.Dimensions > 0 {
 		return e.cfg.Dimensions

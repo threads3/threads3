@@ -1,0 +1,50 @@
+# Retrieval components
+
+`x/rag` defines small, composable retrieval interfaces:
+
+- `Loader` streams `Document` values from a `Source`.
+- `Transformer` splits, cleans or enriches a document stream.
+- `Embedder` converts text batches to fixed-size vectors.
+- `Indexer` upserts and deletes document/vector pairs.
+- `Retriever` answers vector/filter/top-k queries.
+- `Reranker` reorders initial hits.
+
+The package includes `MemoryIndexer` (an in-memory reference indexer/retriever), contract suites (`loadertest`, `embeddertest`, `retrievertest`), and `SearchTool` for exposing any retriever as an agent tool.
+
+## Durable incremental indexing
+
+`x/rag.Pipeline` runs `Loader → Transformer* → Embedder → Indexer` inside `durable`. Each document mutation is a memoized durable step, so a crashed run can resume without repeating completed mutations. A `kv` store tracks document content hashes and unchanged documents are skipped:
+
+```go
+pipe := rag.Pipeline{
+    Loader:    myLoader,
+    Embedder:  embedder,
+    Indexer:   index,
+    State:     kvStore,
+}
+stats, err := durable.Run(ctx, store, thread, func(c durable.Ctx) (rag.PipelineStats, error) {
+    return pipe.Run(c, source)
+})
+```
+
+Loader and transformer iteration must be deterministic across replay. Index adapters must make upsert and delete idempotent.
+
+## Existing rag migration
+
+The existing kv-backed `rag` package remains supported and now adapts to the component interfaces:
+
+- `rag.ComponentLoader` loads `x/rag.Source` values with the registered file loaders.
+- `rag.SplitTransformer` applies the recursive splitter as a transformer.
+- `rag.IndexRetriever` exposes the kv-backed index as a retriever.
+
+The kv-backed index owns embedding internally, so it supports text and hybrid retrieval but does not use caller-supplied vectors. Vector-database adapters are the inverse: they use supplied vectors and reject text-only queries.
+
+## Vector databases
+
+See [COMPATIBILITY.md](../COMPATIBILITY.md) for supported versions and CI coverage. Each database adapter is an independent Go module:
+
+```sh
+go get github.com/threads3/threads3/x/rag/indexer/pgvector@latest
+go get github.com/threads3/threads3/x/rag/indexer/qdrant@latest
+go get github.com/threads3/threads3/x/rag/indexer/milvus@latest
+```

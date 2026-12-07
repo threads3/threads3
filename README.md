@@ -23,7 +23,7 @@ answer, err := a.Run(ctx, "Research Go 1.26 and write a summary to /summary.md")
 go get github.com/threads3/threads3@latest     # Go 1.26+
 ```
 
-Optional heavy integrations and database drivers live in independent sub-modules: `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`, `deep/interpreter`, `rag/pdf`, `integrations/otel/otelsdk`, and `integrations/sandbox/modal`.
+Optional heavy integrations and database drivers live in independent sub-modules: `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`, `deep/interpreter`, `rag/pdf`, `integrations/otel/otelsdk`, `integrations/sandbox/modal`, and the vector database adapters under `x/rag/indexer`. See [the component compatibility table](COMPATIBILITY.md).
 
 ## `deep`: a complete agent in one call
 

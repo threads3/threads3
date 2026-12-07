@@ -2,6 +2,7 @@ package rag
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"iter"
 	"path/filepath"
@@ -37,13 +38,17 @@ func (ComponentLoader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag
 			yield(xrag.Document{}, err)
 			return
 		}
-		data, err := io.ReadAll(r)
+		data, err := io.ReadAll(io.LimitReader(r, MaxFileSize+1))
 		cerr := r.Close()
 		if err == nil {
 			err = cerr
 		}
 		if err != nil {
 			yield(xrag.Document{}, err)
+			return
+		}
+		if int64(len(data)) > MaxFileSize {
+			yield(xrag.Document{}, errTooLarge(name))
 			return
 		}
 		docs, err := ld(name, data)
@@ -63,6 +68,10 @@ func (ComponentLoader) Load(ctx context.Context, src xrag.Source) iter.Seq2[xrag
 			}
 		}
 	}
+}
+
+func errTooLarge(name string) error {
+	return fmt.Errorf("rag: %s is larger than %d bytes", name, MaxFileSize)
 }
 
 // ToComponent converts this package's document shape to x/rag.Document.
@@ -147,6 +156,9 @@ type IndexRetriever struct {
 func (r IndexRetriever) Retrieve(ctx context.Context, q xrag.Query) ([]xrag.Hit, error) {
 	if r.Index == nil {
 		return nil, ErrUnsupported
+	}
+	if len(q.Vector) != 0 {
+		return nil, fmt.Errorf("rag: vector queries are owned by the kv store embedder")
 	}
 	var hits []Hit
 	var err error
