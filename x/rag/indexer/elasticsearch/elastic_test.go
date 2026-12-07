@@ -27,3 +27,18 @@ func TestLiveElasticsearchContract(t *testing.T) {
 		return s, s, nil
 	})
 }
+
+func TestLiveOpenSearchContract(t *testing.T) {
+	base := os.Getenv("THREADS3_OPENSEARCH_URL")
+	if base == "" {
+		t.Skip("THREADS3_OPENSEARCH_URL not set")
+	}
+	retrievertest.Run(t, func(dim int) (xrag.Indexer, xrag.Retriever, error) {
+		name := fmt.Sprintf("threads3-os-test-%d-%d", time.Now().UnixNano(), indexes.Add(1))
+		s := &Store{BaseURL: base, Index: name, Dim: dim, Flavor: OpenSearch}
+		if err := s.Ensure(t.Context()); err != nil {
+			return nil, nil, err
+		}
+		return s, s, nil
+	})
+}
