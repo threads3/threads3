@@ -142,39 +142,79 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return os.Rename(name, path)
 }
 
-func (g *GitStore) worktreeDirty(ctx context.Context, paths ...string) (bool, error) {
-	for _, args := range [][]string{
-		{"diff", "--quiet", "--"},
-		{"diff", "--cached", "--quiet", "--"},
-	} {
-		cmd := exec.CommandContext(ctx, "git", append(args, gitLiteralPaths(paths...)...)...)
-		cmd.Dir = g.root
-		if err := cmd.Run(); err != nil {
-			var ee *exec.ExitError
-			if errors.As(err, &ee) && ee.ExitCode() == 1 {
-				return true, nil
-			}
-			return false, fmt.Errorf("assets: git %s: %w", strings.Join(args, " "), err)
+func parseGitTreeEntries(out string) map[string]string {
+	entries := map[string]string{}
+	for _, item := range strings.Split(out, "\x00") {
+		if item == "" {
+			continue
+		}
+		left, path, ok := strings.Cut(item, "\t")
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(left)
+		if len(fields) >= 3 {
+			entries[path] = fields[2]
 		}
 	}
-	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-z", "--"}, gitLiteralPaths(paths...)...)...)
+	return entries
+}
+
+// worktreeDirty compares exact bytes and blob ids, never git's text
+// conversion view. expected/expectedBlobs are nil for a fresh write; Put uses
+// them to recognize files left behind by an interrupted earlier attempt.
+func (g *GitStore) worktreeDirty(ctx context.Context, expected map[string][]byte, expectedBlobs map[string]string, paths ...string) (bool, error) {
+	literals := gitLiteralPaths(paths...)
+	treeEntries := map[string]string{}
+	if g.hasHEAD(ctx) {
+		out, err := g.gitBytes(ctx, append([]string{"ls-tree", "-z", "HEAD", "--"}, literals...)...)
+		if err != nil {
+			return false, err
+		}
+		treeEntries = parseGitTreeEntries(string(out))
+	}
+	out, err := g.gitBytes(ctx, append([]string{"ls-files", "-s", "-z", "--"}, literals...)...)
 	if err != nil {
 		return false, err
 	}
-	tracked := map[string]bool{}
-	for _, p := range strings.Split(string(out), "\x00") {
-		if p != "" {
-			tracked[p] = true
-		}
-	}
+	indexEntries := parseGitIndexEntries(string(out))
 	for _, p := range paths {
-		if _, err := os.Lstat(filepath.Join(g.root, p)); err == nil {
-			if !tracked[p] {
+		slash := filepath.ToSlash(p)
+		if indexEntries[slash] != treeEntries[slash] {
+			expectedBlob := ""
+			if expectedBlobs != nil {
+				expectedBlob = expectedBlobs[slash]
+			}
+			if indexEntries[slash] != expectedBlob {
 				return true, nil
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return false, err
 		}
+
+		var headData []byte
+		headExists := treeEntries[slash] != ""
+		if headExists {
+			headData, err = g.gitBytes(ctx, "show", "HEAD:"+slash)
+			if err != nil {
+				return false, err
+			}
+		}
+		fileData, readErr := os.ReadFile(filepath.Join(g.root, p))
+		if readErr != nil {
+			if errors.Is(readErr, os.ErrNotExist) {
+				if headExists {
+					return true, nil
+				}
+				continue
+			}
+			return false, readErr
+		}
+		if headExists && bytes.Equal(fileData, headData) {
+			continue
+		}
+		if expected != nil && bytes.Equal(fileData, expected[slash]) {
+			continue
+		}
+		return true, nil
 	}
 	return false, nil
 }
@@ -204,7 +244,7 @@ func (g *GitStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 
 	rel := assetPath(a.Kind, a.Name)
 	metaRel := metaPath(rel)
-	dirty, err := g.worktreeDirty(ctx, rel, metaRel)
+	dirty, err := g.worktreeDirty(ctx, nil, nil, rel, metaRel)
 	if err != nil {
 		return Ref{}, err
 	}

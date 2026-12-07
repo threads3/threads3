@@ -287,6 +287,29 @@ func TestGitStoreVersionsHistoryAndLabels(t *testing.T) {
 	}
 }
 
+func TestGitStoreIgnoresWorktreeTextConversion(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	ctx := context.Background()
+	root := initGitRepo(t)
+	cmd := exec.Command("git", "config", "core.autocrlf", "true")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git config core.autocrlf: %v\n%s", err, out)
+	}
+	s, err := NewGitStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, Asset{Kind: "prompt", Name: "crlf", Data: []byte("a\r\nb")}, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(ctx, Asset{Kind: "prompt", Name: "crlf", Data: []byte("a\r\nc")}, "second"); err != nil {
+		t.Fatalf("converted checkout blocked second put: %v", err)
+	}
+}
+
 func TestGitStoreBracketNamesAreLiteral(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git unavailable")
