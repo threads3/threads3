@@ -95,11 +95,12 @@ func (s *Store) Delete(ctx context.Context, ids []string) error {
 	if err != nil {
 		return err
 	}
-	args := []any{"VREM", s.Key}
 	for _, id := range ids {
-		args = append(args, id)
+		if err := c.Do(ctx, "VREM", s.Key, id).Err(); err != nil {
+			return err
+		}
 	}
-	return c.Do(ctx, args...).Err()
+	return nil
 }
 
 func literal(v any) (string, bool) {
