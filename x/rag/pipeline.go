@@ -183,6 +183,14 @@ func (p Pipeline) indexDocument(ctx context.Context, doc Document, generation in
 	if it, err := p.State.Get(ctx, ns, key); err == nil {
 		var st pipelineState
 		if json.Unmarshal(it.Value, &st) == nil && st.Hash == h {
+			if st.Generation != generation {
+				st.Generation = generation
+				st.ID = doc.ID
+				st.Parent = parentOf(doc)
+				if err := p.State.Put(ctx, ns, key, st); err != nil {
+					return PipelineStats{}, err
+				}
+			}
 			return PipelineStats{Documents: 1, Skipped: 1}, nil
 		}
 	} else if !errors.Is(err, kv.ErrNotFound) {
