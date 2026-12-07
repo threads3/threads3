@@ -76,7 +76,7 @@ func TestTransferRouterSwitchesTargetAndRewritesHistory(t *testing.T) {
 	first, err := agent.New(agent.Config{
 		Model: fake.New(fake.Config{Steps: []fake.Step{callStep("h1", "transfer_to_target", `{"reason":"specialist"}`)}}),
 		Store: store,
-		Tools: []tool.Tool{team.Transfer("target", team.LastNHistory(1))},
+		Tools: []tool.Tool{team.Transfer("target", team.LastNHistory(0))},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -115,10 +115,17 @@ func TestTransferRouterSwitchesTargetAndRewritesHistory(t *testing.T) {
 	if len(targetModel.Requests()[0].Tools) != 1 || targetModel.Requests()[0].Tools[0].Name != "target_only" {
 		t.Fatalf("target tools %+v", targetModel.Requests()[0].Tools)
 	}
+	seenCalls := map[string]bool{}
 	for _, m := range targetModel.Requests()[0].Messages {
 		for _, b := range m.Content {
 			if b.Text == "start" {
 				t.Fatalf("pre-transfer user input remained visible")
+			}
+			if b.Type == schema.BlockToolUse {
+				seenCalls[b.ToolCallID] = true
+			}
+			if b.Type == schema.BlockToolResult && !seenCalls[b.ToolCallID] {
+				t.Fatalf("orphaned tool result %s in %+v", b.ToolCallID, targetModel.Requests()[0].Messages)
 			}
 		}
 	}

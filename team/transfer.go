@@ -10,6 +10,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -47,44 +48,77 @@ func SummaryHistory(summary string) HistoryPolicy {
 	}
 }
 
-// LastNHistory keeps only the latest n user/assistant messages. Earlier
-// conversation entries stay immutable in the log but are omitted from the
-// model-visible view. Non-message execution records are not conversation and
-// are left to the normal projections.
+// LastNHistory keeps the latest n complete user-initiated rounds plus the
+// transfer exchange itself. Earlier conversation entries stay immutable in
+// the log but are omitted from the model-visible view. Keeping whole rounds
+// and the transfer exchange prevents orphaned tool_use/tool_result pairs.
 func LastNHistory(n int) HistoryPolicy {
 	if n < 0 {
 		n = 0
 	}
 	return func(entries []log.Entry) []log.Entry {
-		if n == 0 {
-			return omitMessages(entries)
-		}
-		keep := map[string]bool{}
-		count := 0
-		for i := len(entries) - 1; i >= 0 && count < n; i-- {
-			if log.Message.Is(entries[i]) {
-				keep[entries[i].ID] = true
-				count++
-			}
-		}
-		var out []log.Entry
-		for _, e := range entries {
-			if log.Message.Is(e) && !keep[e.ID] {
-				out = append(out, log.ContextEdit.MustNew(log.ContextEditData{Target: e.ID, Omit: true}))
-			}
-		}
-		return out
+		return lastNEntries(entries, n)
 	}
 }
 
-func omitMessages(entries []log.Entry) []log.Entry {
-	var out []log.Entry
-	for _, e := range entries {
+func lastNEntries(entries []log.Entry, n int) []log.Entry {
+	var messages []int
+	for i, e := range entries {
 		if log.Message.Is(e) {
-			out = append(out, log.ContextEdit.MustNew(log.ContextEditData{Target: e.ID, Omit: true}))
+			messages = append(messages, i)
+		}
+	}
+	if len(messages) == 0 {
+		return nil
+	}
+	keep := map[string]bool{entries[messages[len(messages)-1]].ID: true}
+	groups := make([][]int, 0)
+	current := []int{}
+	for _, idx := range messages {
+		if idx == messages[len(messages)-1] {
+			break
+		}
+		m, err := log.Message.Decode(entries[idx])
+		if err != nil {
+			continue
+		}
+		if m.Role == schema.RoleUser && !hasToolResult(m) && len(current) != 0 {
+			groups = append(groups, current)
+			current = nil
+		}
+		current = append(current, idx)
+	}
+	if len(current) != 0 {
+		groups = append(groups, current)
+	}
+	if len(groups) != 0 {
+		// The final transfer assistant message belongs to the latest group; keep
+		// n rounds before that transfer round.
+		if len(groups) > n {
+			groups = groups[len(groups)-n:]
+		}
+		for _, group := range groups {
+			for _, idx := range group {
+				keep[entries[idx].ID] = true
+			}
+		}
+	}
+	var out []log.Entry
+	for _, idx := range messages {
+		if !keep[entries[idx].ID] {
+			out = append(out, log.ContextEdit.MustNew(log.ContextEditData{Target: entries[idx].ID, Omit: true}))
 		}
 	}
 	return out
+}
+
+func hasToolResult(m schema.Message) bool {
+	for _, b := range m.Content {
+		if b.Type == schema.BlockToolResult {
+			return true
+		}
+	}
+	return false
 }
 
 // CustomHistory installs fn as the transfer rewrite. fn must be deterministic
