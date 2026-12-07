@@ -65,22 +65,22 @@ func TestCoreLayerBoundaries(t *testing.T) {
 	}{
 		{
 			from:   []string{"schema"},
-			forbid: []string{"model", "tool", "log", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
+			forbid: []string{"model", "tool", "log", "durable", "agent", "team", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "schema is the dependency-free foundation",
 		},
 		{
 			from:   []string{"model"},
-			forbid: []string{"tool", "log", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
+			forbid: []string{"tool", "log", "durable", "agent", "team", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "model must stay below tool and execution layers",
 		},
 		{
 			from:   []string{"log"},
-			forbid: []string{"tool", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
+			forbid: []string{"tool", "durable", "agent", "team", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "log is the foundation event log (schema + model only) the execution layers build on",
 		},
 		{
 			from:   []string{"durable"},
-			forbid: []string{"tool", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
+			forbid: []string{"tool", "agent", "team", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "durable is the replay execution layer directly above log",
 		},
 		{
@@ -90,12 +90,12 @@ func TestCoreLayerBoundaries(t *testing.T) {
 		},
 		{
 			from:   []string{"session"},
-			forbid: []string{"tool", "durable", "agent", "deep", "store", "flow", "kv", "ext", "integrations"},
+			forbid: []string{"tool", "durable", "agent", "team", "deep", "store", "flow", "kv", "ext", "integrations"},
 			why:    "session is only the compatibility facade of log",
 		},
 		{
 			from:   []string{"agent"},
-			forbid: []string{"deep", "store", "ext", "integrations", "flow"},
+			forbid: []string{"team", "deep", "store", "ext", "integrations", "flow"},
 			why:    "agent is the durable conversational loop below deep and composition layers",
 		},
 		{
@@ -107,6 +107,11 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			from:   []string{"ext"},
 			forbid: []string{"deep", "flow", "store", "integrations"},
 			why:    "ext assembles agent capabilities; deep consumes it (deep.WithExtensions)",
+		},
+		{
+			from:   []string{"team"},
+			forbid: []string{"deep", "store", "flow", "ext", "integrations"},
+			why:    "team composes durable agents and stays independent of higher presets and integrations",
 		},
 		{
 			from:   []string{"x/serve"},

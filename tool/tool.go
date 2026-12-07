@@ -105,9 +105,12 @@ type Call struct {
 	Agent string `json:"agent,omitempty"`
 	// Principal is who the run acts for (namespacing per-user data; ""
 	// on single-user hosts).
-	Principal      string `json:"principal,omitempty"`
-	CallID         string
-	AttemptID      string
+	Principal string `json:"principal,omitempty"`
+	CallID    string
+	AttemptID string
+	// Sequence is the agent-runtime ordinal of this call within its input.
+	// It distinguishes reused provider call ids across turns.
+	Sequence       int `json:"-"`
 	IdempotencyKey string
 	Input          json.RawMessage
 	// Workdir is the normalized workspace root the call operates in.
@@ -146,6 +149,9 @@ type Result struct {
 	// usage), is accumulated into the run's usage counters by the
 	// runtime so budgets cover the whole run tree.
 	Usage *schema.Usage `json:"usage,omitempty"`
+	// EndTurn ends the current agent turn after this result commits. It is
+	// reserved for control-transfer tools; ordinary tools must not set it.
+	EndTurn bool `json:"end_turn,omitempty"`
 }
 
 // TextResult is a convenience for building a single text-block Result.
