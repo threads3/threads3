@@ -1,5 +1,8 @@
+field PendingAgent.Pending []string
+field PendingAgent.Thread string
 field Result.Agent string
 field Result.Output string
+field Result.Pending []string
 field Result.Thread string
 field Task.Agent *agent.Agent
 field Task.Context []AnyTask
@@ -37,6 +40,7 @@ type AnyTask interface
 type Guardrail[T any] func(context.Context, T) error
 type HistoryPolicy func([]log.Entry) []log.Entry
 type Merge func([]Result) (Result, error)
+type PendingAgent struct
 type Result struct
 type Router struct
 type Task[T any] struct

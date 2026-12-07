@@ -7,7 +7,7 @@
 - `team.AgentTool(name, description, child)` exposes an agent as a tool. The child runs on an isolated deterministic thread. Delegation inputs are keyed, so a crash-safe retry does not duplicate a logical child turn. If the child pauses for approval, the tool result contains the child thread and pending approval keys; the host resumes that child explicitly.
 - `team.Transfer(target, policy)` returns a control-transfer tool. It is same-thread only. The transfer and its history rewrite commit atomically with the tool result, and `team.Router` dispatches later input to the latest target. Cross-thread delegation belongs in `AgentTool`.
 
-History policies are `FullHistory`, `SummaryHistory`, `LastNHistory`, and `CustomHistory`. Custom policies must be deterministic because they execute inside a durable tool outcome.
+History policies are `FullHistory`, `SummaryHistory`, `LastNHistory`, and `CustomHistory`. `LastNHistory` counts complete user-initiated rounds and always preserves the transfer exchange so providers never see orphaned tool pairs. Custom policies must be deterministic because they execute inside a durable tool outcome.
 
 ```go
 router, err := team.NewRouter("triage", map[string]*agent.Agent{
@@ -28,7 +28,7 @@ run, err := durable.Run(ctx, store, "pipeline", func(c durable.Ctx) (team.Result
 })
 ```
 
-Available helpers are `Sequential`, `Parallel`, `Loop`, `Supervisor`, and `PlanExecute`. Go's type system cannot express the design sketch `Parallel(name, agents..., team.Merge(fn))` after a variadic argument, so the actual signature takes the merge function as the second argument. `WorkerTools` builds the `AgentTool` set a supervisor agent should be configured with.
+Available helpers are `Sequential`, `Parallel`, `Loop`, `Supervisor`, and `PlanExecute`. When a delegated agent itself pauses for approval or reconciliation, the workflow pauses on a `PendingAgent` wait instead of advancing with a partial answer; resolve the child thread, answer the workflow wait, and rerun the workflow thread. Go's type system cannot express the design sketch `Parallel(name, agents..., team.Merge(fn))` after a variadic argument, so the actual signature takes the merge function as the second argument. `WorkerTools` builds the `AgentTool` set a supervisor agent should be configured with.
 
 ## Typed tasks and guardrails
 

@@ -69,9 +69,7 @@ func invokeAgent(c durable.Ctx, key, name string, a *agent.Agent, input string) 
 	}
 	for pause := 0; len(res.Pending) != 0; pause++ {
 		keys := make([]string, 0, len(res.Pending))
-		for _, p := range res.Pending {
-			keys = append(keys, p)
-		}
+		keys = append(keys, res.Pending...)
 		proceed, err := durable.Await[bool](c, fmt.Sprintf("%s.pending.%d", key, pause), PendingAgent{Thread: thread, Pending: keys})
 		if err != nil {
 			return Result{}, err

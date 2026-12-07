@@ -74,6 +74,7 @@ method (*PanicError) Error() string
 method (Ctx) Deadline() (time.Time, bool)
 method (Ctx) Done() <-chan struct{}
 method (Ctx) Err() error
+method (Ctx) Thread() string
 method (Ctx) Value(any) any
 method (Ctx) WithValue(any, any) Ctx
 method Handler.OnEnd(context.Context, RunInfo, any)

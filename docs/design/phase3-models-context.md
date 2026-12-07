@@ -202,7 +202,7 @@ func Run[T any](c durable.Ctx, t Task[T], input string) (T, error)
 
 ### 4.4 P3M4 实施边界（已按实现修正）
 
-- Go 的工具必须有名称和 schema，所以 `AgentTool` 的实际签名是 `team.AgentTool(name, description, child)`；child input 带稳定幂等 key，编排层标记为 idempotent。child 若暂停审批，工具结果显式返回 child thread 与 pending key，由宿主恢复 child；不把 child 强行嵌入 `durable.Child`，因为 `agent.Agent` 自己是持续输入循环，`durable.Child` 的完成式 child workflow 语义不适合直接套用它。
+- Go 的工具必须有名称和 schema，所以 `AgentTool` 的实际签名是 `team.AgentTool(name, description, child)`；child input 带稳定幂等 key，编排层标记为 idempotent。child 若暂停审批，AgentTool 结果显式返回 child thread 与 pending key；workflow helper 不携带 partial answer 继续，而是在父 workflow 上写 `PendingAgent` await，宿主先恢复 child 再答复父 workflow。不把 child 强行嵌入 `durable.Child`，因为 `agent.Agent` 自己是持续输入循环，`durable.Child` 的完成式 child workflow 语义不适合直接套用它。
 - `Transfer` 同线程、跨线程禁止（跨线程用 `AgentTool`）。transfer tool 用 `agent.WriteEntries` 把 history rewrite 与 `team.handoff` 原子提交，并用新增的 `tool.Result.EndTurn` 让当前轮在工具结果提交后结束；`team.Router` 读取 handoff 并负责后续输入的目标切换。`EndTurn` 是保留给控制转移工具的低级原语，普通工具不应设置。
 - Go 不支持在 variadic agents 后再写 `team.Merge(fn)`，所以 `Parallel` 实际签名是 `team.Parallel(name, merge, agents...)`。`Supervisor` 实际签名接收 supervisor 与 workers map；`WorkerTools` 用来给 supervisor 装配 worker 工具。`PlanExecute` 增加 max 参数（默认 3）。
 - `Task[T]` 不隐式重建 agent：调用方必须用兼容 `T` 的 `agent.OutputSpec` 配置 agent；`team.OutputSchema[T]()` 提供与 `tool.Typed` 相同的结构体 schema 推导。`Context` 中的依赖 task 会先递归执行并把 JSON 输出注入 prompt。
