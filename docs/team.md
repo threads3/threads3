@@ -4,7 +4,7 @@
 
 ## Delegation primitives
 
-- `team.AgentTool(name, description, child)` exposes an agent as a tool. The child runs on an isolated deterministic thread. Delegation inputs are keyed, so a crash-safe retry does not duplicate a logical child turn. If the child pauses for approval, the tool result contains the child thread and pending approval keys; the host resumes that child explicitly.
+- `team.AgentTool(name, description, child)` exposes an agent as a tool. The child runs on an isolated deterministic thread. Delegation inputs are keyed, so a crash-safe retry does not duplicate a logical child turn. If the child pauses inside a durable agent run, the parent execution also pauses with `team.PendingAgent`; the host resumes the child and then answers the parent wait. Outside a durable run, the tool result contains the child thread and pending approval keys.
 - `team.Transfer(target, policy)` returns a control-transfer tool. It is same-thread only. The transfer and its history rewrite commit atomically with the tool result, and `team.Router` dispatches later input to the latest target. Cross-thread delegation belongs in `AgentTool`.
 
 History policies are `FullHistory`, `SummaryHistory`, `LastNHistory`, and `CustomHistory`. `LastNHistory` counts complete user-initiated rounds and always preserves the transfer exchange so providers never see orphaned tool pairs. Custom policies must be deterministic because they execute inside a durable tool outcome.
