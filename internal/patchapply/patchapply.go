@@ -197,7 +197,10 @@ func inspectDirectory(ctx context.Context, b Backend, p string) (bool, error) {
 		return true, nil
 	}
 	if checker, ok := b.(directoryChecker); ok {
-		return checker.IsDirectory(ctx, p)
+		isDir, err := checker.IsDirectory(ctx, p)
+		if !errors.Is(err, backend.ErrUnsupported) {
+			return isDir, err
+		}
 	}
 	lister, ok := b.(listBackend)
 	if !ok {
