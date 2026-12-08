@@ -289,14 +289,28 @@ func PlanPatch(ops []PatchOp, resolve func(string) string, read func(string) ([]
 func applyChunks(content string, chunks []patchChunk) (string, error) {
 	lines := splitPatchLines(content)
 	texts := make([]string, len(lines))
-	crlf := false
+	var lf, crlf int
+	firstEnding := "\n"
 	for i, line := range lines {
 		texts[i] = line.text
-		crlf = crlf || line.ending == "\r\n"
+		switch line.ending {
+		case "\n":
+			lf++
+		case "\r\n":
+			crlf++
+		}
+		if line.ending != "" && lf+crlf == 1 {
+			firstEnding = line.ending
+		}
 	}
-	preferred := "\n"
-	if crlf {
+	// Added lines cannot be derived from source bytes. Use the file's
+	// majority style (the first style on a tie) rather than letting one stray
+	// CRLF turn every inserted line into CRLF in a mostly-LF file.
+	preferred := firstEnding
+	if crlf > lf {
 		preferred = "\r\n"
+	} else if lf > crlf {
+		preferred = "\n"
 	}
 	type repl struct {
 		at, n int

@@ -133,6 +133,12 @@ func TestApplyPatchPreservesMixedLineEndings(t *testing.T) {
 			t.Fatalf("%v %q", err, got[0].Content)
 		}
 	})
+	t.Run("insertion uses majority line ending", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"m.txt": mixed}, "*** Begin Patch\n*** Update File: m.txt\n@@ one\n+inserted\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "one\ninserted\ntwo\r\nthree\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
 	t.Run("move without hunks", func(t *testing.T) {
 		got, err := plan(t, map[string]string{"m.txt": mixed}, "*** Begin Patch\n*** Update File: m.txt\n*** Move to: moved.txt\n*** End Patch\n")
 		if err != nil {
