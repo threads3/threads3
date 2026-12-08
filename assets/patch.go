@@ -110,7 +110,15 @@ type markdownFence struct {
 }
 
 func (f *markdownFence) boundary(line string) bool {
-	trimmed := strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
+	line = strings.TrimRight(line, "\r\n")
+	indent := 0
+	for indent < len(line) && line[indent] == ' ' {
+		indent++
+	}
+	if indent > 3 {
+		return false
+	}
+	trimmed := line[indent:]
 	if trimmed == "" || trimmed[0] != '`' && trimmed[0] != '~' {
 		return false
 	}
@@ -122,11 +130,15 @@ func (f *markdownFence) boundary(line string) bool {
 	if n < 3 {
 		return false
 	}
+	rest := trimmed[n:]
 	if f.open {
-		if ch == f.char && n >= f.length {
+		if ch == f.char && n >= f.length && strings.Trim(rest, " \t") == "" {
 			f.open = false
 			return true
 		}
+		return false
+	}
+	if ch == '`' && strings.Contains(rest, "`") {
 		return false
 	}
 	f.open = true

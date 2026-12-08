@@ -54,3 +54,25 @@ func TestPatchUpsertSectionIgnoresHeadingsInFences(t *testing.T) {
 		t.Fatalf("out %q", got)
 	}
 }
+
+func TestPatchUpsertSectionUsesMarkdownFenceRules(t *testing.T) {
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+
+	indented := "## Examples\n\nold\n\n    ```markdown\n    indented code\n\n## Next\n\nkeep\n"
+	out, err := patch.Apply([]byte(indented))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("indented code hid next section: %q", got)
+	}
+
+	unclosed := "## Examples\n\nold\n\n```markdown\n## Not a section\n``` trailing text\n\n## Still fenced\n```\n"
+	out, err = patch.Apply([]byte(unclosed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); strings.Contains(got, "Still fenced") || strings.Contains(got, "trailing text") {
+		t.Fatalf("invalid closing fence ended section early: %q", got)
+	}
+}
