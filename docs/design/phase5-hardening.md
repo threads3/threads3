@@ -27,9 +27,12 @@ type Optimizer interface {
 }
 
 type Candidate struct {
-    Asset   assets.Ref          // 要改的资产及其当前版本
-    Patch   assets.Patch        // 结构化修改（不是自由文本）
-    Reason  string              // 引用的信号和轨迹
+    Optimizer string            // 生成候选的 optimizer
+    Asset     assets.Ref        // 要改的 kind/name；评测时再 pin 当前 base
+    Patch     assets.Patch      // 结构化修改（不是自由文本）
+    Reason    string            // 候选原因
+    Signals   []string          // 引用的信号
+    Base      assets.Ref        // 评测/发布守护的精确 base
 }
 
 func Improve(ctx context.Context, cfg ImproveConfig) (*Report, error)   // 一次完整闭环（durable 运行，可中断续跑）
