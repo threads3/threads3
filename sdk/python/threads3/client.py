@@ -191,14 +191,19 @@ class Thread:
             yield ev
 
     async def _stream_with_approvals(self, events: AsyncIterator["Event"]) -> AsyncIterator["Event"]:
-        async for ev in events:
+        streams = [events]
+        while streams:
+            try:
+                ev = await anext(streams[-1])
+            except StopAsyncIteration:
+                streams.pop()
+                continue
             yield ev
             if ev.type == "approval" and self.client.approval_handler is not None and ev.result is not None:
                 answers = self.client.approval_handler(ev.result.pending)
                 if inspect.isawaitable(answers):
                     answers = await answers
-                async for resumed in self._stream_with_approvals(self.resume_stream(answers)):
-                    yield resumed
+                streams.append(self.resume_stream(answers))
 
     async def _stream_call(self, method: str, params: dict[str, Any], from_seq: Optional[int]) -> AsyncIterator[Event]:
         stream_id = "sdk-" + uuid.uuid4().hex

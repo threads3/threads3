@@ -161,11 +161,18 @@ export class Thread {
   }
 
   private async *streamWithApprovals(events: AsyncGenerator<Event>): AsyncGenerator<Event> {
-    for await (const ev of events) {
+    const streams = [events];
+    while (streams.length !== 0) {
+      const step = await streams[streams.length - 1].next();
+      if (step.done) {
+        streams.pop();
+        continue;
+      }
+      const ev = step.value;
       yield ev;
       if (ev.type === "approval" && this.client.approvalHandler && ev.result) {
         const answers = await this.client.approvalHandler(ev.result.pending);
-        yield* this.streamWithApprovals(this.resumeStream(answers));
+        streams.push(this.resumeStream(answers));
       }
     }
   }
