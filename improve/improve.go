@@ -240,7 +240,11 @@ func runImprovement(c durable.Ctx, cfg Config) (Report, error) {
 	var baseline *evalOutcome
 	if canEvaluate && cfg.BaselineTargetFor == nil && cfg.Baseline == nil {
 		b, err := durable.Step(c, "baseline", func(ctx context.Context) (evalOutcome, error) {
-			return runEval(ctx, cfg, cfg.BaselineTarget), nil
+			out, sysErr := runEval(ctx, cfg, cfg.BaselineTarget)
+			if sysErr != nil {
+				return evalOutcome{}, durable.System(sysErr)
+			}
+			return out, nil
 		})
 		if err != nil {
 			return Report{}, err
@@ -393,7 +397,11 @@ func evaluateCandidate(ctx context.Context, cfg Config, candidate Candidate, sna
 			out.Error = err.Error()
 			return out, nil
 		}
-		out.Baseline = runEval(ctx, cfg, baselineTarget)
+		baselineEval, sysErr := runEval(ctx, cfg, baselineTarget)
+		if sysErr != nil {
+			return out, sysErr
+		}
+		out.Baseline = baselineEval
 		out.HasBaseline = true
 	}
 	target, err := cfg.CandidateTarget(ctx, candidate, patched)
@@ -401,7 +409,11 @@ func evaluateCandidate(ctx context.Context, cfg Config, candidate Candidate, sna
 		out.Error = err.Error()
 		return out, nil
 	}
-	out.Eval = runEval(ctx, cfg, target)
+	evaluation, sysErr := runEval(ctx, cfg, target)
+	if sysErr != nil {
+		return out, sysErr
+	}
+	out.Eval = evaluation
 	return out, nil
 }
 
@@ -412,9 +424,9 @@ func storeFailure(err error) error {
 	return nil
 }
 
-func runEval(ctx context.Context, cfg Config, target evals.Target) evalOutcome {
+func runEval(ctx context.Context, cfg Config, target evals.Target) (evalOutcome, error) {
 	if target == nil {
-		return evalOutcome{Error: "nil evaluation target"}
+		return evalOutcome{Error: "nil evaluation target"}, nil
 	}
 	exp, err := evals.Run(ctx, evals.Config{
 		Dataset:     *cfg.Dataset,
@@ -425,9 +437,12 @@ func runEval(ctx context.Context, cfg Config, target evals.Target) evalOutcome {
 		Metadata:    map[string]string{"improve.agent": cfg.Agent},
 	})
 	if err != nil {
-		return evalOutcome{Error: err.Error()}
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return evalOutcome{}, err
+		}
+		return evalOutcome{Error: err.Error()}, nil
 	}
-	return evalOutcome{Experiment: exp}
+	return evalOutcome{Experiment: exp}, nil
 }
 
 func evaluationReady(cfg Config) bool {

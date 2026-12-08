@@ -360,6 +360,62 @@ func TestImproveRetriesTransientPublicationFailure(t *testing.T) {
 	}
 }
 
+func TestImproveRetriesInterruptedEvaluation(t *testing.T) {
+	ctx := context.Background()
+	threads := log.NewMemory()
+	h, err := threads.Create(ctx, log.Header{ID: "case", Meta: map[string]string{"agent": "support"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalNegative, Text: "bad"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	store := assets.NewMemoryStore()
+	base, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("base")}, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	ds := evals.Dataset{Cases: []evals.Case{{ID: "case", Input: "q", Expected: evals.Expectation{Text: "answer"}}}}
+	var interrupt atomic.Bool
+	interrupt.Store(true)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	baselineCalls := 0
+	baseline := evals.TargetFunc(func(context.Context, string) (string, error) {
+		baselineCalls++
+		if interrupt.CompareAndSwap(true, false) {
+			cancel()
+			return "", context.Canceled
+		}
+		return "answer", nil
+	})
+	target := evals.TargetFunc(func(context.Context, string) (string, error) { return "answer", nil })
+	cfg := improve.Config{
+		Agent: "support", Assets: store, Threads: threads, RunID: "improve/retry-evaluation",
+		Optimizers: []improve.Optimizer{improve.PromptRewriter{}}, Dataset: &ds,
+		Evaluators: []evals.Evaluator{evals.ExactMatch()}, BaselineTarget: baseline,
+		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) { return target, nil },
+		Publish:         true,
+	}
+	if _, err := improve.Improve(runCtx, cfg); err == nil {
+		t.Fatal("interrupted run unexpectedly succeeded")
+	}
+	report, err := improve.Improve(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Candidates) != 1 || report.Candidates[0].Status != "published" {
+		t.Fatalf("report %+v", report.Candidates)
+	}
+	if baselineCalls < 2 {
+		t.Fatalf("baseline calls %d", baselineCalls)
+	}
+}
+
 func TestImproveRejectsFailedBaseline(t *testing.T) {
 	ctx := context.Background()
 	threads := log.NewMemory()
