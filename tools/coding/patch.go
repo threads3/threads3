@@ -67,9 +67,12 @@ type patchChunk struct {
 	context  string // the @@ line: the hunk follows the first line equal to it
 	old, new []string
 	// ctx[i] is the index in old of new[i] when it is a context line, else -1:
-	// context keeps the file's own text when it matched only loosely
-	ctx []int
-	eof bool
+	// context keeps the file's own text when it matched only loosely. src[i]
+	// is the deleted line paired with an added replacement line, else -1. The
+	// pairing is recorded while parsing because old and new lose the relative
+	// order of '-' and '+' lines inside one edit block.
+	ctx, src []int
+	eof      bool
 }
 
 const (
@@ -169,6 +172,7 @@ func ParsePatch(text string) ([]PatchOp, error) {
 func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) {
 	var chunks []patchChunk
 	var cur *patchChunk
+	var pendingDeletes []int
 	for ; i < len(lines); i++ {
 		l := lines[i]
 		if l == patchEOF {
@@ -184,6 +188,7 @@ func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) 
 		if strings.HasPrefix(l, "@@") {
 			chunks = append(chunks, patchChunk{context: strings.TrimSpace(strings.TrimPrefix(l, "@@"))})
 			cur = &chunks[len(chunks)-1]
+			pendingDeletes = nil
 			continue
 		}
 		if cur == nil { // the first hunk may omit its @@ line
@@ -193,11 +198,20 @@ func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) 
 		switch {
 		case l == "" || l[0] == ' ': // "": an empty context line whose space was stripped
 			cur.ctx = append(cur.ctx, len(cur.old))
+			cur.src = append(cur.src, -1)
 			cur.old, cur.new = append(cur.old, strings.TrimPrefix(l, " ")), append(cur.new, strings.TrimPrefix(l, " "))
+			pendingDeletes = nil
 		case l[0] == '-':
+			pendingDeletes = append(pendingDeletes, len(cur.old))
 			cur.old = append(cur.old, l[1:])
 		case l[0] == '+':
+			source := -1
+			if len(pendingDeletes) > 0 {
+				source = pendingDeletes[0]
+				pendingDeletes = pendingDeletes[1:]
+			}
 			cur.ctx = append(cur.ctx, -1)
+			cur.src = append(cur.src, source)
 			cur.new = append(cur.new, l[1:])
 		default:
 			return nil, i, fmt.Errorf("update %s: hunk lines start with ' ', '-' or '+', got %q", path, l)
@@ -288,6 +302,7 @@ func PlanPatch(ops []PatchOp, resolve func(string) string, read func(string) ([]
 // so context lines keep their original ending instead of normalizing the file.
 func applyChunks(content string, chunks []patchChunk) (string, error) {
 	lines := splitPatchLines(content)
+	finalTerminated := content == "" || strings.HasSuffix(content, "\n")
 	texts := make([]string, len(lines))
 	var lf, crlf int
 	firstEnding := "\n"
@@ -359,15 +374,9 @@ func applyChunks(content string, chunks []patchChunk) (string, error) {
 				src := lines[at+ctx[i]]
 				l, ending = src.text, src.ending
 			} else {
-				if len(old) > 0 {
-					// Replacement lines normally inherit the line ending of the
-					// source line they replace. Extra replacement lines borrow the
-					// ending of the last replaced line; interior entries without an
-					// ending are repaired below because a non-final line cannot be
-					// unterminated in a byte stream.
-					src := lines[at+min(i, len(old)-1)]
-					if src.ending != "" {
-						ending = src.ending
+				if c.src[i] >= 0 {
+					if sourceEnding := lines[at+c.src[i]].ending; sourceEnding != "" {
+						ending = sourceEnding
 					}
 				}
 				if touchesEnd && finalOpen && i == len(nw)-1 {
@@ -386,6 +395,20 @@ func applyChunks(content string, chunks []patchChunk) (string, error) {
 	for i := 0; i+1 < len(lines); i++ {
 		if lines[i].ending == "" {
 			lines[i].ending = preferred
+		}
+	}
+	if len(lines) > 0 {
+		// Preserve the file-level final newline convention even when several
+		// hunks change which logical line is last. Interior mixed endings are
+		// still byte-exact; this only reconciles the artificially exposed or
+		// replaced final line.
+		last := len(lines) - 1
+		if finalTerminated {
+			if lines[last].ending == "" {
+				lines[last].ending = preferred
+			}
+		} else {
+			lines[last].ending = ""
 		}
 	}
 	var out strings.Builder

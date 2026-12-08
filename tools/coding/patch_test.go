@@ -152,6 +152,22 @@ func TestApplyPatchPreservesMixedLineEndings(t *testing.T) {
 	})
 }
 
+func TestApplyPatchMixedHunkLineEndings(t *testing.T) {
+	t.Run("replacement after earlier deletion", func(t *testing.T) {
+		src := "d\nctx\nr\r\ntail\n"
+		got, err := plan(t, map[string]string{"m.txt": src}, "*** Begin Patch\n*** Update File: m.txt\n-d\n ctx\n-r\n+x\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "ctx\nx\r\ntail\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+	t.Run("edit then delete unterminated final line", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"f.txt": "one\ntwo"}, "*** Begin Patch\n*** Update File: f.txt\n-one\n+1\n@@\n-two\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "1" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+}
+
 func TestApplyPatchErrors(t *testing.T) {
 	files := map[string]string{"a.txt": "a\n", "b.txt": "b\n"}
 	for _, c := range []struct{ patch, err string }{
