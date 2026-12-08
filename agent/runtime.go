@@ -16,6 +16,7 @@ import (
 	"github.com/threads3/threads3/internal/egressscan"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/internal/secretflow"
+	"github.com/threads3/threads3/internal/toolflow"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
@@ -563,6 +564,7 @@ func turnLimitKey(input, n int) string { return fmt.Sprintf("agent/turn-limit/%d
 var errMaxTurns = errors.New("agent: max turns exceeded")
 
 func (a *Agent) loop(c durable.Ctx, thread string, in Input) error {
+	c = c.WithValue(toolflow.Journaled{}, durable.Version(c, toolflow.ChangeID, 1, 2) == 2)
 	payload := inputPayload{Key: in.Key, Messages: append([]schema.Message(nil), in.Messages...), Entries: append([]log.Entry(nil), in.Entries...)}
 	toolSeq := 0
 	for inputNo := 0; ; inputNo++ {
@@ -1076,6 +1078,32 @@ func (a *Agent) callModel(ctx context.Context, req *ModelRequest) (*ModelRespons
 }
 
 func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOutcome, error) {
+	journaled, _ := c.Value(toolflow.Journaled{}).(bool)
+	if !journaled {
+		return a.runToolChain(c, thread, call, true, true)
+	}
+	start := false
+	if _, err := durable.Step(c, "tool-start", func(context.Context) (bool, error) {
+		start = true
+		return true, nil
+	}); err != nil {
+		return ToolOutcome{}, err
+	}
+	started := time.Now()
+	finish := false
+	out, err := durable.Step(c, "tool-outcome", func(ctx context.Context) (ToolOutcome, error) {
+		dc, _ := durable.FromContext(ctx)
+		out, err := a.runToolChain(dc, thread, call, start, false)
+		finish = err == nil
+		return out, err
+	})
+	if err == nil && finish {
+		a.publishTool(c, EventToolResult, call, out, time.Since(started))
+	}
+	return out, err
+}
+
+func (a *Agent) runToolChain(c durable.Ctx, thread string, call *ToolCall, start, finish bool) (ToolOutcome, error) {
 	if call.Tool == nil {
 		if t, ok := a.registry.Get(call.Name); ok {
 			cp := *call
@@ -1083,7 +1111,9 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 			call = &cp
 		}
 	}
-	a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
+	if start {
+		a.publishTool(c, EventToolStart, call, ToolOutcome{}, 0)
+	}
 	started := time.Now()
 	h := ToolHandler(func(c durable.Ctx, call *ToolCall) (ToolOutcome, error) {
 		return a.executeTool(c, thread, call)
@@ -1095,7 +1125,7 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 	}
 	cp := *call
 	out, err := h(c, &cp)
-	if err == nil {
+	if finish && err == nil {
 		a.publishTool(c, EventToolResult, call, out, time.Since(started))
 	}
 	return out, err

@@ -1,5 +1,9 @@
 # Migration guide
 
+## Tool replay and approval modes (unreleased)
+
+New threads record tool-chain outcomes and policy decisions. Tool start/result events are transient: approval resume may deliver a result without a new start, and completed calls are silent on replay. Use committed messages to reconstruct history. Threads with pre-upgrade execution records retain the legacy tool workflow and should be resumed with their original policy. The coding TUI requires a new session to change approval mode for those threads.
+
 ## Security audit metadata (unreleased)
 
 `schema.Block` gains additive `taint` metadata and `log.Entry` gains additive `prev_hash`; old logs remain readable and empty hashes are accepted as the migration baseline. `log.NewSQL` automatically adds `prev_hash` to existing `kernel_session_entries` tables when the database role permits `ALTER TABLE`; hosts provisioning schema themselves should refresh `log.SQLDDL` before opening the store.
