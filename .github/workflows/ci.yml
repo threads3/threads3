@@ -65,6 +65,42 @@ jobs:
             (cd "$m" && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...) || exit 1
           done
 
+  sdks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: sdk/typescript/package-lock.json
+      - name: build SDK server
+        run: go build -o /tmp/threads3-sdk ./cmd/threads3
+      - name: generated wire types
+        run: ./scripts/check-sdk-generated.sh
+      - name: Go contract
+        run: go test -race -count=1 ./sdk/contract
+      - name: Python contract
+        env:
+          THREADS3_BIN: /tmp/threads3-sdk
+        run: |
+          python -m pip install -e sdk/python
+          PYTHONPATH=sdk/python python -m unittest discover -s sdk/python/tests -v
+      - name: TypeScript contract
+        env:
+          THREADS3_BIN: /tmp/threads3-sdk
+        run: |
+          cd sdk/typescript
+          npm ci --ignore-scripts
+          npm test
+
   # Seatbelt (the macOS exec sandbox) only runs here
   macos:
     runs-on: macos-latest

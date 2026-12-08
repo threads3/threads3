@@ -30,9 +30,11 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/evals"
+	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/integrations/model/provider"
 	"github.com/threads3/threads3/internal/configdir"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	code "github.com/threads3/threads3/x/code"
 	"github.com/threads3/threads3/x/code/tui"
@@ -60,6 +62,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runTrust(ctx, args[1:], stdout)
 	case "dev":
 		err = runDev(ctx, args[1:], stdout)
+	case "sdk":
+		err = runSDK(ctx, args[1:])
 	case "logs":
 		err = runLogs(ctx, args[1:], stdout)
 	case "tree":
@@ -95,6 +99,7 @@ func usage(w io.Writer) {
   threads3 code -p PROMPT [--output text|json] [same options]
   threads3 trust [--workdir DIR]
   threads3 dev [--store DIR] [--addr 127.0.0.1:7733] [--allow-write] [--watch]
+  threads3 sdk [--store DIR] [--model SPEC] [--instructions TEXT] [--fake-script FILE]
   threads3 logs [--server URL] [--token TOKEN] [--limit N] THREAD
   threads3 tree [--server URL] [--token TOKEN] THREAD
   threads3 fork [--server URL] [--token TOKEN] THREAD ENTRY [NEW-ID]
@@ -521,6 +526,77 @@ func runTrust(_ context.Context, args []string, stdout io.Writer) error {
 }
 
 type modelCloser interface{ Close() error }
+
+type fakeScriptStep struct {
+	Message *schema.Message `json:"message"`
+}
+
+func openFakeScript(path string) (model.Model, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var steps []fakeScriptStep
+	if err := json.Unmarshal(raw, &steps); err != nil {
+		return nil, fmt.Errorf("fake script: %w", err)
+	}
+	out := make([]fake.Step, 0, len(steps))
+	for i, step := range steps {
+		if step.Message == nil {
+			return nil, fmt.Errorf("fake script step %d has no message", i)
+		}
+		out = append(out, fake.Step{Message: step.Message})
+	}
+	return fake.New(fake.Config{Capabilities: model.Capabilities{Tools: true}, Steps: out}), nil
+}
+
+func runSDK(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("sdk", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	storeDir := fs.String("store", "", "JSONL thread store directory")
+	modelSpec := fs.String("model", "", "default provider:model spec")
+	instructions := fs.String("instructions", "", "default SDK agent instructions")
+	fakeScript := fs.String("fake-script", "", "offline scripted model JSON for SDK contract tests")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("sdk accepts no positional arguments")
+	}
+	if *storeDir == "" {
+		base := configdir.Dir()
+		if base == "" {
+			return errors.New("cannot resolve config directory; pass --store")
+		}
+		*storeDir = filepath.Join(base, "sdklogs")
+	}
+	if err := os.MkdirAll(*storeDir, 0o700); err != nil {
+		return err
+	}
+	s, err := serve.New(serve.Config{
+		Agents:   serve.NewRegistry(),
+		Store:    log.NewJSONL(*storeDir),
+		Workers:  1,
+		Surfaces: []serve.Surface{serve.SurfaceJSONRPC},
+		SDK: serve.SDKConfig{
+			Instructions: *instructions,
+			OpenModel: func(ctx context.Context, spec string) (model.Model, error) {
+				if *fakeScript != "" {
+					return openFakeScript(*fakeScript)
+				}
+				if spec == "" {
+					spec = *modelSpec
+				}
+				return provider.Open(spec)
+			},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return s.ServeStdio(ctx, os.Stdin, os.Stdout)
+}
 
 func runDev(ctx context.Context, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("dev", flag.ContinueOnError)

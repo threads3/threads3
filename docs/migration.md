@@ -6,6 +6,10 @@
 
 Credential substitution is opt-in through `agent.Config.Vault` / `deep.WithVault`. Model-visible input keeps `{{secret:name}}` references; plaintext is resolved only inside the durable tool boundary and exact values are redacted before memoization.
 
+## SDK JSON-RPC event casing (unreleased)
+
+`agent.Event` and `agent.Result` now marshal with stable snake_case JSON names (`kind`, `tool_call_id`, `thread`, `status`, ...). This makes the `x/serve` JSON-RPC/SSE wire shape match the SDK protocol schema. Handwritten clients that consumed the earlier Go default capitalization (`Kind`, `ToolCallID`, `Thread`) should accept the snake_case protocol names instead; the official Python and TypeScript SDKs already normalize both forms.
+
 ## Unified memory constructor (unreleased)
 
 The legacy per-kind memory tool constructor is renamed:

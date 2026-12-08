@@ -26,8 +26,9 @@ func IsPause(v any) bool {
 func (p pauseSignal) DurablePause() {}
 
 // System marks err as an infrastructure failure rather than a workflow
-// outcome. A step returning it is not memoized, so a later Run retries the
-// step after the infrastructure failure is fixed.
+// outcome. A step or effect returning it is not memoized: a later Run retries
+// the step after repair, while a started effect remains outcome-unknown until
+// reconciliation.
 func System(err error) error { return systemf(err) }
 
 type systemError struct{ err error }
@@ -47,7 +48,7 @@ func systemf(err error) error {
 }
 
 // IsSystemError reports whether err is an infrastructure/replay failure rather
-// than a workflow outcome. Such errors are never memoized as step results.
+// than a workflow outcome. Such errors are never memoized as operation outcomes.
 func IsSystemError(err error) bool { return isSystemError(err) }
 
 func isSystemError(err error) bool {

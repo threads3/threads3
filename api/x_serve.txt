@@ -1,3 +1,4 @@
+const SDKProtocolVersion
 const ScopeAdmin
 const ScopeApprove
 const ScopeRead
@@ -24,6 +25,7 @@ field Config.DevWrite bool
 field Config.MaxRuns int
 field Config.Queue Queue
 field Config.Quota QuotaPolicy
+field Config.SDK SDKConfig
 field Config.Store log.Store
 field Config.Surfaces []Surface
 field Config.Triggers []Trigger
@@ -55,12 +57,19 @@ field Run.ID string
 field Run.Result *agent.Result
 field Run.Status string
 field Run.Thread string
+field SDKConfig.Instructions string
+field SDKConfig.OpenModel func(context.Context, string) (model.Model, error)
+field SDKToolSpec.Description string
+field SDKToolSpec.InputSchema json.RawMessage
+field SDKToolSpec.Name string
+field SDKToolSpec.RequireApproval bool
 field Task.Agent string
 field Task.ID string
 field Task.Input agent.Input
 field Task.QuotaAdmitted bool
 field Task.Tenant string
 field Task.Thread string
+field Task.User string
 field WebhookTrigger.Agent string
 field WebhookTrigger.ID string
 field WebhookTrigger.Template string
@@ -147,6 +156,8 @@ type QuotaRequest struct
 type Registry struct
 type Run struct
 type RunRecordingQueue interface
+type SDKConfig struct
+type SDKToolSpec struct
 type SQLQueue struct
 type SQLQueueOption func(*SQLQueue)
 type Server struct

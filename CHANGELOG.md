@@ -6,7 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+- **JSON-RPC/SSE event wire casing:** `agent.Event` and `agent.Result` now marshal as the documented snake_case SDK protocol rather than Go-default capitalized field names. See `docs/migration.md`.
+
+### Fixed
+- **Durable effect infrastructure errors:** an effect returning `durable.System` no longer writes a memoized failure outcome; the started effect remains outcome-unknown for reconciliation, matching the System/error contract.
+
 ### Added
+- **Python/TypeScript protocol SDKs:** newline-stdio and WebSocket JSON-RPC clients with version handshakes, dynamic SDK agents, reverse host-defined tools, streamed events, durable approval/reconcile helpers, zod/pydantic wire types generated from `sdk/schema/protocol.schema.json`, platform-binary packaging (`scripts/package-sdks.sh`) and a shared Go/Python/TypeScript contract trace. `threads3 sdk` serves local SDK mode; remote hosts opt in with `x/serve.Config.SDK`.
+- **1.0 freeze preparation:** `docs/stability.md` fixes the intended stable core (`log`, `durable`, `agent`, `deep`, `ext`, `tool`, `model`) and the release-readiness checklist while `x/*` and prototype composition packages continue independent evolution.
 - **Durable self-improvement (`improve`, prototype):** explicit `improve.signal` feedback entries, tool-error/rejection collection, deterministic attribution, structured `assets.Patch` operations, four optimizers (`PromptRewriter`, `ToolDescriber`, `SkillDistiller`, `FewShotSelector`), baseline/candidate regression gates, provenance-recording immutable publication and label rollback. `threads3 improve`, `threads3 improve rollback` and `threads3 train` expose the workflow; publication remains proposal-only without a regression target/dataset.
 - **Composable security guardrails:** `schema.Block.Taint` tracks trusted/untrusted content and the agent runtime conservatively propagates taint through tool results and later assistant outputs. Package `security` adds tainted high-risk tool approval/denial, injection warnings and an initial quarantine model, execution-boundary egress URL checks, and the built-in indirect-injection corpus; `evals.SecurityInjectionDataset` publishes that corpus in dataset form.
 - **Credential vault boundary:** package `vault` defines `Vault`/`Secret`, canonical `vault://` references, environment/file backends, `{{secret:name}}` substitution and exact-value redaction. `agent.Config.Vault` and `deep.WithVault` resolve secrets inside durable tool execution and redact before outcomes are memoized.

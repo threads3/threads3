@@ -5,6 +5,7 @@ package serve
 import (
 	"context"
 	"errors"
+	"io"
 	"iter"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -143,6 +145,7 @@ type Task struct {
 	Agent         string
 	Thread        string
 	Tenant        string
+	User          string
 	QuotaAdmitted bool
 	Input         agent.Input
 }
@@ -251,8 +254,19 @@ func (l memoryLease) RenewInterval() time.Duration { return 0 }
 func (l memoryLease) Done(context.Context) error   { return nil }
 
 // Config configures a Server.
+type SDKConfig struct {
+	// OpenModel builds the model selected by an SDK client. It is injected by
+	// the embedding host so x/serve stays independent of provider integrations.
+	OpenModel func(ctx context.Context, spec string) (model.Model, error)
+	// Instructions is the default system prompt of SDK-created agents.
+	Instructions string
+}
+
 type Config struct {
 	Agents *Registry
+	// SDK enables dynamically created JSON-RPC SDK agents and host-defined
+	// reverse tools. Nil OpenModel keeps the extension disabled.
+	SDK SDKConfig
 	// Surfaces restricts optional protocol surfaces. Nil keeps every non-debug surface enabled; the dev surface is always opt-in.
 	Surfaces []Surface
 	// DevWrite enables write operations on the /v1/dev debugging API.
@@ -273,6 +287,7 @@ type Server struct {
 	cfg        Config
 	wg         sync.WaitGroup
 	mu         sync.Mutex
+	sdkClosers []io.Closer
 	runs       map[string]*runState
 	order      []string
 	closing    bool
@@ -422,6 +437,7 @@ func (s *Server) admitQuota(ctx context.Context, tenant, agentName, thread strin
 func (s *Server) execute(lease Lease) {
 	t := lease.Task()
 	ctx, cancelCause := context.WithCancelCause(context.Background())
+	ctx = contextWithPrincipal(ctx, Principal{Tenant: t.Tenant, User: t.User})
 	cancel := func() { cancelCause(nil) }
 	s.mu.Lock()
 	r := s.runs[t.ID]
@@ -553,6 +569,12 @@ func (s *Server) EnqueueRun(ctx context.Context, agentName, thread string, in ag
 
 // EnqueueRunFor queues one invocation for tenant quota accounting.
 func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread string, in agent.Input) (string, error) {
+	return s.enqueueRunForIdentity(ctx, tenant, "", agentName, thread, in)
+}
+
+// enqueueRunForIdentity queues one invocation while preserving the caller
+// identity needed by connection-bound SDK agents.
+func (s *Server) enqueueRunForIdentity(ctx context.Context, tenant, user, agentName, thread string, in agent.Input) (string, error) {
 	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
 		return "", errNotFound("agent")
 	}
@@ -565,7 +587,7 @@ func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread st
 		}
 		quota = q
 	}
-	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, QuotaAdmitted: quota != nil, Input: in}
+	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, User: user, QuotaAdmitted: quota != nil, Input: in}
 	r := &runState{id: t.ID, task: t, quota: quota, status: "queued", done: make(chan struct{})}
 	s.mu.Lock()
 	s.runs[t.ID] = r
@@ -784,5 +806,14 @@ func (s *Server) Close() error {
 	}
 	err := s.cfg.Queue.Close()
 	s.wg.Wait()
+	s.mu.Lock()
+	closers := append([]io.Closer(nil), s.sdkClosers...)
+	s.sdkClosers = nil
+	s.mu.Unlock()
+	for _, closer := range closers {
+		if closeErr := closer.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}
 	return err
 }

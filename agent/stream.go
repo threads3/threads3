@@ -33,24 +33,24 @@ const (
 // Event is one streamed increment. Delta events are transient; Message and
 // Result events are derived from persistent log state.
 type Event struct {
-	Kind  EventKind
-	Agent string
+	Kind  EventKind `json:"kind"`
+	Agent string    `json:"agent,omitempty"`
 	// Task is the top-level delegated task id when a parent agent forwarded
 	// this event from a sub-agent.
-	Task  string
-	Index int
+	Task  string `json:"task,omitempty"`
+	Index int    `json:"index,omitempty"`
 	// Seq is the thread-log sequence for persistent message events.
-	Seq   int64
-	Delta string
+	Seq   int64  `json:"seq,omitempty"`
+	Delta string `json:"delta,omitempty"`
 	// Text is Delta for text increments; lifecycle adapters may use it for
 	// their human-readable summary.
-	Text       string
-	ToolCallID string
-	ToolName   string
-	Message    *schema.Message
-	Tool       *ToolEvent
-	Custom     json.RawMessage
-	Result     *Result
+	Text       string          `json:"text,omitempty"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	ToolName   string          `json:"tool_name,omitempty"`
+	Message    *schema.Message `json:"message,omitempty"`
+	Tool       *ToolEvent      `json:"tool,omitempty"`
+	Custom     json.RawMessage `json:"custom,omitempty"`
+	Result     *Result         `json:"result,omitempty"`
 }
 
 // ToolEvent describes a tool execution lifecycle event.
