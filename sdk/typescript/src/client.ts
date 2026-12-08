@@ -157,11 +157,15 @@ export class Thread {
   }
 
   async *stream(prompt: string, opts: { from?: number } = {}): AsyncGenerator<Event> {
-    for await (const ev of this.streamCall("runs.stream", { agent: this.agent, thread: this.id, prompt }, opts.from)) {
+    yield* this.streamWithApprovals(this.streamCall("runs.stream", { agent: this.agent, thread: this.id, prompt }, opts.from));
+  }
+
+  private async *streamWithApprovals(events: AsyncGenerator<Event>): AsyncGenerator<Event> {
+    for await (const ev of events) {
       yield ev;
       if (ev.type === "approval" && this.client.approvalHandler && ev.result) {
         const answers = await this.client.approvalHandler(ev.result.pending);
-        for await (const resumed of this.resumeStream(answers)) yield resumed;
+        yield* this.streamWithApprovals(this.resumeStream(answers));
       }
     }
   }

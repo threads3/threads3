@@ -148,6 +148,45 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1].result.status, "ready")
         self.assertEqual(events[-1].result.message.content[0].text, "done")
 
+
+    async def test_approval_handler_continues_across_multiple_pauses(self):
+        binary = os.environ.get("THREADS3_BIN")
+        if not binary:
+            self.skipTest("THREADS3_BIN is not set")
+
+        @tool(require_approval=True)
+        def lookup() -> str:
+            return "tool-answer"
+
+        approvals = []
+
+        def approve(pending):
+            approvals.extend(pending)
+            return {p.key: True for p in pending}
+
+        script = [
+            {"message": {"id": "first", "role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "tool_call_id": "call-1", "tool_name": "lookup", "input": {}}], "created_at": "2026-01-01T00:00:00Z"}},
+            {"message": {"id": "second", "role": "assistant", "stop_reason": "tool_use", "content": [{"type": "tool_use", "tool_call_id": "call-2", "tool_name": "lookup", "input": {}}], "created_at": "2026-01-01T00:00:01Z"}},
+            {"message": {"id": "final", "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}], "created_at": "2026-01-01T00:00:02Z"}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_script = Path(tmp) / "two-tools.fake.json"
+            fake_script.write_text(json.dumps(script))
+            old = os.environ.get("THREADS3_CONFIG_DIR")
+            os.environ["THREADS3_CONFIG_DIR"] = tmp
+            try:
+                async with Client(binary=binary, model="fake", fake_script=str(fake_script), approval_handler=approve) as client:
+                    thread = await client.threads.create(tools=[lookup], model="fake")
+                    events = [ev async for ev in thread.stream("hi")]
+            finally:
+                if old is None:
+                    os.environ.pop("THREADS3_CONFIG_DIR", None)
+                else:
+                    os.environ["THREADS3_CONFIG_DIR"] = old
+        self.assertEqual(len(approvals), 2)
+        self.assertEqual(events[-1].result.status, "ready")
+        self.assertEqual(events[-1].result.message.content[0].text, "done")
+
     async def test_tool_exception_is_business_error_result(self):
         binary = os.environ.get("THREADS3_BIN")
         if not binary:

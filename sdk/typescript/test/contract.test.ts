@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -135,6 +135,44 @@ async function main() {
     if (oldConfig == null) delete process.env.THREADS3_CONFIG_DIR; else process.env.THREADS3_CONFIG_DIR = oldConfig;
     rmSync(approvalTmp, { recursive: true, force: true });
   }
+
+  const multiTmp = mkdtempSync(path.join(tmpdir(), "threads3-ts-multi-approval-"));
+  process.env.THREADS3_CONFIG_DIR = multiTmp;
+  try {
+    const script = [
+      { message: { id: "first", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", tool_call_id: "call-1", tool_name: "lookup", input: {} }], created_at: "2026-01-01T00:00:00Z" } },
+      { message: { id: "second", role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", tool_call_id: "call-2", tool_name: "lookup", input: {} }], created_at: "2026-01-01T00:00:01Z" } },
+      { message: { id: "final", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done" }], created_at: "2026-01-01T00:00:02Z" } },
+    ];
+    const fakeScript = path.join(multiTmp, "two-tools.fake.json");
+    writeFileSync(fakeScript, JSON.stringify(script));
+    const approvals: any[] = [];
+    const client = await Client.connect({
+      binary,
+      model: "fake",
+      fakeScript,
+      approvalHandler: (pending) => {
+        approvals.push(...pending);
+        return Object.fromEntries(pending.map((p) => [p.key, true]));
+      },
+    });
+    try {
+      const lookup = defineTool({ name: "lookup", schema: z.object({}), requireApproval: true, execute: async () => "tool-answer" });
+      const thread = await client.threads.create({ tools: [lookup], model: "fake" });
+      const multiEvents: any[] = [];
+      for await (const ev of thread.stream("hi")) multiEvents.push(ev);
+      assert.equal(approvals.length, 2);
+      const final = multiEvents.at(-1);
+      assert.equal(final.result?.status, "ready");
+      assert.equal(final.result?.message?.content?.[0]?.text, "done");
+    } finally {
+      await client.close();
+    }
+  } finally {
+    if (oldConfig == null) delete process.env.THREADS3_CONFIG_DIR; else process.env.THREADS3_CONFIG_DIR = oldConfig;
+    rmSync(multiTmp, { recursive: true, force: true });
+  }
+
   const errorTmp = mkdtempSync(path.join(tmpdir(), "threads3-ts-error-"));
   process.env.THREADS3_CONFIG_DIR = errorTmp;
   try {

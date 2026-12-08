@@ -186,13 +186,18 @@ class Thread:
         return out
 
     async def stream(self, prompt: str, *, from_seq: Optional[int] = None) -> AsyncIterator[Event]:
-        async for ev in self._stream_call("runs.stream", {"agent": self.agent, "thread": self.id, "prompt": prompt}, from_seq):
+        events = self._stream_call("runs.stream", {"agent": self.agent, "thread": self.id, "prompt": prompt}, from_seq)
+        async for ev in self._stream_with_approvals(events):
+            yield ev
+
+    async def _stream_with_approvals(self, events: AsyncIterator["Event"]) -> AsyncIterator["Event"]:
+        async for ev in events:
             yield ev
             if ev.type == "approval" and self.client.approval_handler is not None and ev.result is not None:
                 answers = self.client.approval_handler(ev.result.pending)
                 if inspect.isawaitable(answers):
                     answers = await answers
-                async for resumed in self.resume_stream(answers):
+                async for resumed in self._stream_with_approvals(self.resume_stream(answers)):
                     yield resumed
 
     async def _stream_call(self, method: str, params: dict[str, Any], from_seq: Optional[int]) -> AsyncIterator[Event]:
