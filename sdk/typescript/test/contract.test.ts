@@ -173,6 +173,26 @@ async function main() {
     rmSync(multiTmp, { recursive: true, force: true });
   }
 
+
+  const emptyApprovalTmp = mkdtempSync(path.join(tmpdir(), "threads3-ts-empty-approval-"));
+  process.env.THREADS3_CONFIG_DIR = emptyApprovalTmp;
+  try {
+    const client = await Client.connect({ binary, model: "fake", fakeScript: path.join(contract, "basic.fake.json"), approvalHandler: () => ({}) });
+    try {
+      const lookup = defineTool({ name: "lookup", schema: z.object({}), requireApproval: true, execute: async () => "tool-answer" });
+      const thread = await client.threads.create({ tools: [lookup], model: "fake" });
+      const emptyApprovalEvents: any[] = [];
+      for await (const ev of thread.stream("hi")) emptyApprovalEvents.push(ev);
+      assert.equal(emptyApprovalEvents.filter((ev) => ev.kind === "approval").length, 1);
+      assert.notEqual(emptyApprovalEvents.at(-1)?.kind, "result");
+    } finally {
+      await client.close();
+    }
+  } finally {
+    if (oldConfig == null) delete process.env.THREADS3_CONFIG_DIR; else process.env.THREADS3_CONFIG_DIR = oldConfig;
+    rmSync(emptyApprovalTmp, { recursive: true, force: true });
+  }
+
   const errorTmp = mkdtempSync(path.join(tmpdir(), "threads3-ts-error-"));
   process.env.THREADS3_CONFIG_DIR = errorTmp;
   try {

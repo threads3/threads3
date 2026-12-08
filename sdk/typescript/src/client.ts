@@ -172,6 +172,7 @@ export class Thread {
       yield ev;
       if (ev.type === "approval" && this.client.approvalHandler && ev.result) {
         const answers = await this.client.approvalHandler(ev.result.pending);
+        if (!answers || Object.keys(answers).length === 0) return;
         streams.push(this.resumeStream(answers));
       }
     }

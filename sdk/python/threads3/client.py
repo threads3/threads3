@@ -203,6 +203,8 @@ class Thread:
                 answers = self.client.approval_handler(ev.result.pending)
                 if inspect.isawaitable(answers):
                     answers = await answers
+                if not answers:
+                    return
                 streams.append(self.resume_stream(answers))
 
     async def _stream_call(self, method: str, params: dict[str, Any], from_seq: Optional[int]) -> AsyncIterator[Event]:
