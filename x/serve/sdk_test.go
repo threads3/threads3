@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"strings"
@@ -350,6 +351,33 @@ func TestSDKAgentIsBoundToCreatingPrincipal(t *testing.T) {
 	run := request(attacker, "run", "runs.stream", map[string]any{"agent": agentName, "thread": thread, "prompt": "hi", "stream_id": "attack"})
 	if run.Error == nil || !strings.Contains(run.Error.Message, "forbidden") {
 		t.Fatalf("cross-user run error %+v", run.Error)
+	}
+}
+
+func TestSDKTransportCloseIsNotClientToolError(t *testing.T) {
+	clientState := newRPCClientState()
+	conn := rpcConn{client: clientState, write: func(rpcResponse) error { return nil }}
+	done := make(chan error, 1)
+	go func() {
+		var out sdkToolResult
+		done <- conn.invokeClient(context.Background(), "sdk.tool", map[string]any{}, &out)
+	}()
+	for range 1000 {
+		clientState.mu.Lock()
+		ready := len(clientState.pending) != 0
+		clientState.mu.Unlock()
+		if ready {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	clientState.close(io.ErrClosedPipe)
+	if err := <-done; !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("transport close error %v", err)
+	}
+	var clientErr *rpcClientError
+	if err := conn.invokeClient(context.Background(), "sdk.tool", map[string]any{}, nil); err == nil || errors.As(err, &clientErr) {
+		t.Fatalf("closed transport classified as client error: %v", err)
 	}
 }
 

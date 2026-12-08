@@ -28,6 +28,8 @@ type rpcRequest struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
 	Error   *rpcError       `json:"error,omitempty"`
+
+	transportErr error
 }
 
 type rpcResponse struct {
@@ -234,7 +236,7 @@ func (s *rpcClientState) close(err error) {
 	s.pending = map[string]chan rpcRequest{}
 	s.mu.Unlock()
 	for _, ch := range pending {
-		ch <- rpcRequest{Error: &rpcError{Code: -32000, Message: err.Error()}}
+		ch <- rpcRequest{transportErr: err}
 		close(ch)
 	}
 }
@@ -266,6 +268,9 @@ func (c rpcConn) invokeClient(ctx context.Context, method string, params any, ou
 	case <-ctx.Done():
 		return ctx.Err()
 	case resp := <-ch:
+		if resp.transportErr != nil {
+			return resp.transportErr
+		}
 		if resp.Error != nil {
 			return &rpcClientError{err: *resp.Error}
 		}
