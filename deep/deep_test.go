@@ -121,9 +121,35 @@ func TestSubAgentWithNestedApproval(t *testing.T) {
 			t.Fatalf("request = %+v", r)
 		}
 	}
-	res, err = a.Resume(ctx, "t", deep.ApproveAll(res))
-	if err != nil || res.Text() != "parent: all done" || sent.Load() != 1 {
-		t.Fatalf("%q %v sent=%d", res.Text(), err, sent.Load())
+	answers := deep.ApproveAll(res)
+	res = nil
+	var childResults, childReplies, replayedCalls int
+	for ev, err := range a.ResumeStream(ctx, "t", answers) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Kind == agent.EventResult {
+			res = ev.Result
+		}
+		if ev.Kind != agent.EventMessage || ev.Message == nil || ev.Task != "p1" || ev.Agent != deep.GeneralPurpose {
+			continue
+		}
+		for _, block := range ev.Message.Content {
+			switch {
+			case block.Type == schema.BlockToolResult && block.ToolCallID == "c1" && !block.IsError:
+				childResults++
+			case block.Type == schema.BlockText && block.Text == "child: email sent":
+				childReplies++
+			case block.Type == schema.BlockToolUse && block.ToolCallID == "c1":
+				replayedCalls++
+			}
+		}
+	}
+	if res == nil || res.Text() != "parent: all done" || sent.Load() != 1 {
+		t.Fatalf("resume result %+v, sent=%d", res, sent.Load())
+	}
+	if childResults != 1 || childReplies != 1 || replayedCalls != 0 {
+		t.Fatalf("child events: %d tool results, %d replies, %d replayed calls", childResults, childReplies, replayedCalls)
 	}
 	if got := toolText(res, "p1"); got != "child: email sent" {
 		t.Fatalf("task result = %q", got)

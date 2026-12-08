@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 - **Durable effect infrastructure errors:** an effect returning `durable.System` no longer writes a memoized failure outcome; the started effect remains outcome-unknown for reconciliation, matching the System/error contract.
 - **Checkpoint restore:** preserve untracked files ignored either before recovery or under the restored ignore rules.
+- **Delegated approval resume:** forward the child stream with task attribution when a parent resumes a nested approval, including newly committed child messages and tool results.
 
 ### Added
 - **Framework selection guide:** [docs/choosing.md](docs/choosing.md) maps common scenarios to an execution layer, store, and deployment, and explains the standalone framework's hosting and retrieval options.
