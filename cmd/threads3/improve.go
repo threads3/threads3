@@ -246,6 +246,9 @@ func resolveSymlinkPath(path string) string {
 
 func resolveMissingPath(path string) string {
 	dir, base := splitPathRaw(path)
+	if base == "" || base == "." {
+		return path
+	}
 	if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil {
 		return filepath.Join(resolvedDir, base)
 	}
@@ -279,7 +282,20 @@ func joinPathRaw(dir, elem string) string {
 	return dir + string(os.PathSeparator) + elem
 }
 
+func hasDirectorySuffix(path string) bool {
+	if path == "" {
+		return false
+	}
+	if os.IsPathSeparator(path[len(path)-1]) {
+		return true
+	}
+	return len(path) >= 2 && path[len(path)-1] == '.' && os.IsPathSeparator(path[len(path)-2])
+}
+
 func writePrivateFileAtomic(path string, data []byte) error {
+	if hasDirectorySuffix(path) {
+		return fmt.Errorf("output path %q is not a file", path)
+	}
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {

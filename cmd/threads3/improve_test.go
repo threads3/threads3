@@ -184,6 +184,27 @@ func TestImproveReportOutputPermissions(t *testing.T) {
 	}
 }
 
+func TestImproveReportOutputRejectsDirectorySuffix(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "report.json")
+	if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report := &improve.Report{Agent: "support"}
+	for _, suffix := range []string{string(os.PathSeparator), string(os.PathSeparator) + "."} {
+		if err := writeImproveReport(io.Discard, path+suffix, report); err == nil {
+			t.Fatalf("suffix %q succeeded", suffix)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != "old" {
+			t.Fatalf("suffix %q overwrote report: %q", suffix, data)
+		}
+	}
+}
+
 func TestImproveReportOutputFollowsSymlink(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "target.json")
