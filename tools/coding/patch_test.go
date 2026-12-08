@@ -168,6 +168,21 @@ func TestApplyPatchMixedHunkLineEndings(t *testing.T) {
 	})
 }
 
+func TestApplyPatchFinalLineEdgeCases(t *testing.T) {
+	t.Run("deleting final line does not drop exposed blank line", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"f.txt": "one\n\nlast"}, "*** Begin Patch\n*** Update File: f.txt\n-last\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "one\n\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+	t.Run("addition first replacement keeps replaced line ending", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"f.txt": "first\nsecond\r\nthird\n"}, "*** Begin Patch\n*** Update File: f.txt\n+x\n-second\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "first\nx\r\nthird\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+}
+
 func TestApplyPatchErrors(t *testing.T) {
 	files := map[string]string{"a.txt": "a\n", "b.txt": "b\n"}
 	for _, c := range []struct{ patch, err string }{

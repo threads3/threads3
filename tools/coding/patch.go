@@ -172,7 +172,7 @@ func ParsePatch(text string) ([]PatchOp, error) {
 func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) {
 	var chunks []patchChunk
 	var cur *patchChunk
-	var pendingDeletes []int
+	var pendingDeletes, pendingAdds []int
 	for ; i < len(lines); i++ {
 		l := lines[i]
 		if l == patchEOF {
@@ -188,7 +188,7 @@ func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) 
 		if strings.HasPrefix(l, "@@") {
 			chunks = append(chunks, patchChunk{context: strings.TrimSpace(strings.TrimPrefix(l, "@@"))})
 			cur = &chunks[len(chunks)-1]
-			pendingDeletes = nil
+			pendingDeletes, pendingAdds = nil, nil
 			continue
 		}
 		if cur == nil { // the first hunk may omit its @@ line
@@ -200,10 +200,20 @@ func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) 
 			cur.ctx = append(cur.ctx, len(cur.old))
 			cur.src = append(cur.src, -1)
 			cur.old, cur.new = append(cur.old, strings.TrimPrefix(l, " ")), append(cur.new, strings.TrimPrefix(l, " "))
-			pendingDeletes = nil
+			pendingDeletes, pendingAdds = nil, nil
 		case l[0] == '-':
-			pendingDeletes = append(pendingDeletes, len(cur.old))
+			oldIndex := len(cur.old)
 			cur.old = append(cur.old, l[1:])
+			if len(pendingAdds) > 0 {
+				// A change block may be written addition-first. Pair those
+				// additions with the following deletions in order; pairing is
+				// one-to-one, so this deletion is not also offered to a later
+				// addition.
+				cur.src[pendingAdds[0]] = oldIndex
+				pendingAdds = pendingAdds[1:]
+			} else {
+				pendingDeletes = append(pendingDeletes, oldIndex)
+			}
 		case l[0] == '+':
 			source := -1
 			if len(pendingDeletes) > 0 {
@@ -213,6 +223,9 @@ func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) 
 			cur.ctx = append(cur.ctx, -1)
 			cur.src = append(cur.src, source)
 			cur.new = append(cur.new, l[1:])
+			if source < 0 {
+				pendingAdds = append(pendingAdds, len(cur.new)-1)
+			}
 		default:
 			return nil, i, fmt.Errorf("update %s: hunk lines start with ' ', '-' or '+', got %q", path, l)
 		}
@@ -407,7 +420,7 @@ func applyChunks(content string, chunks []patchChunk) (string, error) {
 			if lines[last].ending == "" {
 				lines[last].ending = preferred
 			}
-		} else {
+		} else if lines[last].text != "" {
 			lines[last].ending = ""
 		}
 	}
