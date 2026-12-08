@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"time"
@@ -205,7 +206,7 @@ func (s *SQLStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	}
 	digest := Digest(data)
 	var lastErr error
-	for attempt := range 8 {
+	for attempt := range sqlWriteAttempts {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return Ref{}, err
@@ -251,7 +252,7 @@ func (s *SQLStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 			return Ref{}, err
 		}
 		lastErr = err
-		if attempt == 7 {
+		if attempt == sqlWriteAttempts-1 {
 			break
 		}
 		if err := sqlRetryWait(ctx, attempt); err != nil {
@@ -261,8 +262,11 @@ func (s *SQLStore) Put(ctx context.Context, a Asset, msg string) (Ref, error) {
 	return Ref{}, fmt.Errorf("assets: concurrent SQL version allocation: %w", lastErr)
 }
 
+const sqlWriteAttempts = 32
+
 func sqlRetryWait(ctx context.Context, attempt int) error {
-	delay := time.Duration(1<<min(attempt, 7)) * time.Millisecond
+	base := time.Duration(1<<min(attempt, 6)) * time.Millisecond
+	delay := base/2 + time.Duration(rand.Int64N(int64(base)+1))
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -336,7 +340,7 @@ func (s *SQLStore) Label(ctx context.Context, ref Ref, label string) error {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var lastErr error
-	for attempt := range 8 {
+	for attempt := range sqlWriteAttempts {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
@@ -358,7 +362,7 @@ func (s *SQLStore) Label(ctx context.Context, ref Ref, label string) error {
 			return execErr
 		}
 		lastErr = execErr
-		if attempt == 7 {
+		if attempt == sqlWriteAttempts-1 {
 			break
 		}
 		if err := sqlRetryWait(ctx, attempt); err != nil {
