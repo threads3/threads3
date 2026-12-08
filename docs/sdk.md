@@ -61,7 +61,7 @@ Pass `url` / `url:` for the WebSocket JSON-RPC endpoint and `token` when the ser
 
 Host-defined SDK tools are declared as external-write, non-idempotent tools. The server invokes the client with `sdk.tool` inside the normal durable tool execution boundary. If the connection drops after the effect starts but before a result is recorded, replay pauses as outcome-unknown and must be reconciled; the framework does not silently execute the side effect twice. Client exceptions are returned as error tool results; transport failures are infrastructure errors.
 
-Dynamic SDK agents are created per `threads.create` call. Their registration is process-local prototype state, so `x/serve` SDK mode is intended for dedicated local/stdin processes or small trusted deployments rather than a multi-tenant control plane. Process-internal extension loading and ext YAML patch composition are intentionally not exposed through the SDK in this milestone; the only accepted profile is `sdk`, and hosts that need process-internal extensions should embed the Go API.
+Dynamic SDK agents are created per `threads.create` call. Their registration is process-local prototype state and execution is bound to the exact tenant/user that created the agent, so cross-user registry access cannot invoke another client's host tools; `x/serve` SDK mode is still intended for dedicated local/stdin processes or small trusted deployments rather than a multi-tenant control plane. Process-internal extension loading and ext YAML patch composition are intentionally not exposed through the SDK in this milestone; the only accepted profile is `sdk`, and hosts that need process-internal extensions should embed the Go API.
 
 ## Packaging
 

@@ -312,7 +312,7 @@ func (c rpcConn) agentFor(ctx context.Context, thread, requested string) (Agent,
 	if err != nil {
 		return nil, "", err
 	}
-	a, err := c.s.agent(ctx, name)
+	a, err := c.s.agent(contextWithPrincipal(ctx, c.principal), name)
 	return a, name, err
 }
 
@@ -400,7 +400,14 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		if sdkAgent != nil {
 			agentName := p.Agent
-			s.cfg.Agents.Register(agentName, func(context.Context) (Agent, error) { return sdkAgent, nil })
+			owner := c.principal
+			s.cfg.Agents.Register(agentName, func(ctx context.Context) (Agent, error) {
+				caller, ok := principalFromContext(ctx)
+				if !ok || caller.Tenant != owner.Tenant || caller.User != owner.User {
+					return nil, ErrForbidden
+				}
+				return sdkAgent, nil
+			})
 		}
 		id := h.Header().ID
 		if err := h.Close(); err != nil {
@@ -468,7 +475,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if p.Prompt != "" {
 			in = agent.Prompt(p.Prompt)
 		}
-		id, err := s.EnqueueRunFor(ctx, c.principal.Tenant, agentName, p.Thread, in)
+		id, err := s.EnqueueRunForIdentity(ctx, c.principal.Tenant, c.principal.User, agentName, p.Thread, in)
 		if err != nil {
 			return nil, err
 		}

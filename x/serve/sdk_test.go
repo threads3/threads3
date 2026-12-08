@@ -294,6 +294,65 @@ func TestSDKClientExceptionIsBusinessToolError(t *testing.T) {
 	}
 }
 
+func TestSDKAgentIsBoundToCreatingPrincipal(t *testing.T) {
+	fakeModel := fake.New(fake.Config{Capabilities: model.Capabilities{Tools: true}, Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+	}})
+	s, err := New(Config{
+		Store: log.NewMemory(),
+		Auth: BearerAuth(map[string]Principal{
+			"one": {Tenant: "t", User: "u1", Scopes: []string{ScopeRead, ScopeWrite, ScopeApprove}},
+			"two": {Tenant: "t", User: "u2", Scopes: []string{ScopeRead, ScopeWrite, ScopeApprove}},
+		}),
+		SDK: SDKConfig{OpenModel: func(context.Context, string) (model.Model, error) { return fakeModel, nil }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	httpServer := httptest.NewServer(s.Handler())
+	defer httpServer.Close()
+	base := "ws" + strings.TrimPrefix(httpServer.URL, "http") + "/v1/rpc"
+	dial := func(token string) *websocket.Conn {
+		ws, _, err := websocket.Dial(context.Background(), base, &websocket.DialOptions{HTTPHeader: map[string][]string{"Authorization": {"Bearer " + token}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	request := func(ws *websocket.Conn, id, method string, params any) rpcResponse {
+		if err := wsjson.Write(context.Background(), ws, map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+			t.Fatal(err)
+		}
+		var resp rpcResponse
+		if err := wsjson.Read(context.Background(), ws, &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	owner := dial("one")
+	defer owner.Close(websocket.StatusNormalClosure, "")
+	created := request(owner, "create", "threads.create", map[string]any{"model": "fake", "tools": []map[string]any{{"name": "lookup", "input_schema": map[string]any{"type": "object"}}}})
+	if created.Error != nil {
+		t.Fatalf("create error %+v", created.Error)
+	}
+	agentName, _ := created.Result.(map[string]any)["agent"].(string)
+	if agentName == "" {
+		t.Fatalf("missing dynamic agent in %+v", created.Result)
+	}
+	attacker := dial("two")
+	defer attacker.Close(websocket.StatusNormalClosure, "")
+	attackerThread := request(attacker, "thread", "threads.create", map[string]any{"agent": agentName})
+	if attackerThread.Error != nil {
+		t.Fatalf("attacker thread create error %+v", attackerThread.Error)
+	}
+	thread, _ := attackerThread.Result.(map[string]any)["id"].(string)
+	run := request(attacker, "run", "runs.stream", map[string]any{"agent": agentName, "thread": thread, "prompt": "hi", "stream_id": "attack"})
+	if run.Error == nil || !strings.Contains(run.Error.Message, "forbidden") {
+		t.Fatalf("cross-user run error %+v", run.Error)
+	}
+}
+
 func mustMarshal(v any) []byte {
 	raw, _ := json.Marshal(v)
 	return raw

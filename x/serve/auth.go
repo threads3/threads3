@@ -16,6 +16,17 @@ type Principal struct {
 	Scopes []string `json:"scopes,omitempty"`
 }
 
+type principalContextKey struct{}
+
+func contextWithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, principalContextKey{}, p)
+}
+
+func principalFromContext(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(principalContextKey{}).(Principal)
+	return p, ok
+}
+
 // Authenticator identifies an HTTP caller.
 type Authenticator interface {
 	Authenticate(context.Context, *http.Request) (Principal, error)

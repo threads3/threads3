@@ -145,6 +145,7 @@ type Task struct {
 	Agent         string
 	Thread        string
 	Tenant        string
+	User          string
 	QuotaAdmitted bool
 	Input         agent.Input
 }
@@ -436,6 +437,7 @@ func (s *Server) admitQuota(ctx context.Context, tenant, agentName, thread strin
 func (s *Server) execute(lease Lease) {
 	t := lease.Task()
 	ctx, cancelCause := context.WithCancelCause(context.Background())
+	ctx = contextWithPrincipal(ctx, Principal{Tenant: t.Tenant, User: t.User})
 	cancel := func() { cancelCause(nil) }
 	s.mu.Lock()
 	r := s.runs[t.ID]
@@ -567,6 +569,12 @@ func (s *Server) EnqueueRun(ctx context.Context, agentName, thread string, in ag
 
 // EnqueueRunFor queues one invocation for tenant quota accounting.
 func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread string, in agent.Input) (string, error) {
+	return s.EnqueueRunForIdentity(ctx, tenant, "", agentName, thread, in)
+}
+
+// EnqueueRunForIdentity queues one invocation while preserving the caller
+// identity needed by connection-bound SDK agents.
+func (s *Server) EnqueueRunForIdentity(ctx context.Context, tenant, user, agentName, thread string, in agent.Input) (string, error) {
 	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
 		return "", errNotFound("agent")
 	}
@@ -579,7 +587,7 @@ func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread st
 		}
 		quota = q
 	}
-	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, QuotaAdmitted: quota != nil, Input: in}
+	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, User: user, QuotaAdmitted: quota != nil, Input: in}
 	r := &runState{id: t.ID, task: t, quota: quota, status: "queued", done: make(chan struct{})}
 	s.mu.Lock()
 	s.runs[t.ID] = r
