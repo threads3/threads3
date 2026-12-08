@@ -456,6 +456,43 @@ func TestImproveRejectsFailedBaseline(t *testing.T) {
 	}
 }
 
+func TestTargetAssetsKeepUnsupportedCandidateProposalOnly(t *testing.T) {
+	ctx := context.Background()
+	threads := log.NewMemory()
+	h, err := threads.Create(ctx, log.Header{ID: "case", Meta: map[string]string{"agent": "support"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalToolError, Tool: "write_file", Text: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	store := assets.NewMemoryStore()
+	ds := evals.Dataset{Cases: []evals.Case{{ID: "case", Input: "q", Expected: evals.Expectation{Text: "answer"}}}}
+	target := evals.TargetFunc(func(context.Context, string) (string, error) { return "answer", nil })
+	factoryCalls := 0
+	report, err := improve.Improve(ctx, improve.Config{
+		Agent: "support", Assets: store, Threads: threads, RunID: "improve/target-assets",
+		Optimizers: []improve.Optimizer{improve.ToolDescriber{}}, Dataset: &ds,
+		Evaluators: []evals.Evaluator{evals.ExactMatch()}, BaselineTarget: target,
+		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) {
+			factoryCalls++
+			return target, nil
+		},
+		TargetAssets: []assets.Ref{{Kind: "prompt", Name: "support/system"}},
+		Publish:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Candidates) != 1 || report.Candidates[0].Status != "proposed" {
+		t.Fatalf("report %+v", report.Candidates)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("unsupported asset evaluated %d times", factoryCalls)
+	}
+}
+
 func TestImprovePublishesNewDistilledSkill(t *testing.T) {
 	ctx := context.Background()
 	threads := log.NewMemory()

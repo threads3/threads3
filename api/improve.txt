@@ -45,6 +45,7 @@ field Config.Provenance map[string]string
 field Config.Publish bool
 field Config.RunID string
 field Config.RunStore log.Store
+field Config.TargetAssets []assets.Ref
 field Config.Threads log.Store
 field Config.ToolAssets map[string]string
 field Config.Window time.Duration

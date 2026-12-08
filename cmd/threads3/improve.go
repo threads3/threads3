@@ -47,6 +47,7 @@ func runImprove(ctx context.Context, args []string, stdout io.Writer) error {
 	runID := fs.String("run-id", "", "stable durable run id for resume")
 	datasetPath := fs.String("dataset", "", "regression dataset JSONL")
 	targetCommand := fs.String("target", "", "trusted target command; use {asset_file} for the candidate asset")
+	targetAssetsFlag := fs.String("target-assets", "", "comma-separated kind/name assets the target wires (default primary only; all disables filtering)")
 	evaluatorNames := fs.String("evaluators", "exact_match", "comma-separated evaluators")
 	publish := fs.Bool("publish", false, "label passing candidates as candidate")
 	promote := fs.Bool("promote", false, "label passing candidates as prod")
@@ -63,7 +64,7 @@ func runImprove(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	report, err := executeImprove(ctx, improveCLIConfig{
 		StoreDir: *storeDir, AssetsDir: *assetsDir, Agent: *agentName, AssetKind: *assetKind, AssetName: *assetName,
-		Since: *sinceFlag, RunID: *runID, DatasetPath: *datasetPath, TargetCommand: *targetCommand, EvaluatorNames: *evaluatorNames,
+		Since: *sinceFlag, RunID: *runID, DatasetPath: *datasetPath, TargetCommand: *targetCommand, TargetAssets: *targetAssetsFlag, EvaluatorNames: *evaluatorNames,
 		Publish: *publish, Promote: *promote, Label: *label, MinScore: *minScore, MaxCostUSD: *maxCost, MaxLatencyMS: *maxLatency,
 	})
 	if err != nil {
@@ -73,15 +74,15 @@ func runImprove(ctx context.Context, args []string, stdout io.Writer) error {
 }
 
 type improveCLIConfig struct {
-	StoreDir, AssetsDir, Agent, AssetKind, AssetName string
-	Since, RunID, DatasetPath, TargetCommand         string
-	EvaluatorNames                                   string
-	Publish, Promote                                 bool
-	Label                                            string
-	MinScore, MaxCostUSD                             float64
-	MaxLatencyMS                                     int64
-	Feedback                                         []string
-	Iterations                                       int
+	StoreDir, AssetsDir, Agent, AssetKind, AssetName       string
+	Since, RunID, DatasetPath, TargetCommand, TargetAssets string
+	EvaluatorNames                                         string
+	Publish, Promote                                       bool
+	Label                                                  string
+	MinScore, MaxCostUSD                                   float64
+	MaxLatencyMS                                           int64
+	Feedback                                               []string
+	Iterations                                             int
 }
 
 func executeImprove(ctx context.Context, cfg improveCLIConfig) (*improve.Report, error) {
@@ -152,8 +153,13 @@ func executeImprove(ctx context.Context, cfg improveCLIConfig) (*improve.Report,
 		defer os.RemoveAll(tmp)
 		icfg.Dataset = &ds
 		icfg.Evaluators = evaluators
-		targetFor := func(_ context.Context, _ improve.Candidate, content []byte) (evals.Target, error) {
-			return commandTargetWithAsset(cfg.TargetCommand, tmp, content)
+		targetAssets, err := parseTargetAssets(cfg.TargetAssets, assets.Ref{Kind: cfg.AssetKind, Name: cfg.AssetName})
+		if err != nil {
+			return nil, err
+		}
+		icfg.TargetAssets = targetAssets
+		targetFor := func(_ context.Context, c improve.Candidate, content []byte) (evals.Target, error) {
+			return commandTargetWithAsset(cfg.TargetCommand, tmp, c, content)
 		}
 		icfg.BaselineTargetFor = targetFor
 		icfg.CandidateTarget = targetFor
@@ -458,7 +464,26 @@ func parseSinceWindow(s string) (time.Duration, error) {
 	return d, nil
 }
 
-func commandTargetWithAsset(command, dir string, content []byte) (evals.Target, error) {
+func parseTargetAssets(value string, primary assets.Ref) ([]assets.Ref, error) {
+	if strings.TrimSpace(value) == "" {
+		return []assets.Ref{{Kind: primary.Kind, Name: primary.Name}}, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(value), "all") {
+		return nil, nil
+	}
+	var out []assets.Ref
+	for _, part := range strings.Split(value, ",") {
+		part = strings.TrimSpace(part)
+		pieces := strings.SplitN(part, "/", 2)
+		if len(pieces) != 2 || pieces[0] == "" || pieces[1] == "" {
+			return nil, fmt.Errorf("invalid --target-assets entry %q", part)
+		}
+		out = append(out, assets.Ref{Kind: pieces[0], Name: pieces[1]})
+	}
+	return out, nil
+}
+
+func commandTargetWithAsset(command, dir string, c improve.Candidate, content []byte) (evals.Target, error) {
 	f, err := os.CreateTemp(dir, "asset-*")
 	if err != nil {
 		return nil, err
@@ -470,7 +495,12 @@ func commandTargetWithAsset(command, dir string, content []byte) (evals.Target, 
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	return evals.CommandTarget(strings.ReplaceAll(command, "{asset_file}", quotePathForCommand(f.Name()))), nil
+	replacer := strings.NewReplacer(
+		"{asset_file}", quotePathForCommand(f.Name()),
+		"{asset_kind}", quotePathForCommand(c.Asset.Kind),
+		"{asset_name}", quotePathForCommand(c.Asset.Name),
+	)
+	return evals.CommandTarget(replacer.Replace(command)), nil
 }
 
 func quotePathForCommand(path string) string {

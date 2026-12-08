@@ -56,8 +56,12 @@ type Config struct {
 	// use it when one command wires whichever asset the candidate modifies.
 	BaselineTargetFor TargetFactory
 	CandidateTarget   TargetFactory
-	Baseline          *evals.Experiment
-	Gate              evals.Gate
+	// TargetAssets lists the kind/name pairs CandidateTarget can wire correctly.
+	// Empty means the factory accepts every candidate asset. Candidates outside
+	// the list remain proposals and are never published by this run.
+	TargetAssets []assets.Ref
+	Baseline     *evals.Experiment
+	Gate         evals.Gate
 
 	// Publish moves the candidate label after a passing gate. Promote instead
 	// moves prod directly; both are refused without a baseline regression comparison.
@@ -275,6 +279,11 @@ func runImprovement(c durable.Ctx, cfg Config) (Report, error) {
 			report.Candidates = append(report.Candidates, cr)
 			continue
 		}
+		if !targetAssetAllowed(cfg.TargetAssets, candidate.Asset) {
+			cr.Problems = append(cr.Problems, "evaluation target does not wire this asset; candidate remains proposal-only")
+			report.Candidates = append(report.Candidates, cr)
+			continue
+		}
 		outcome, evalErr := durable.Step(c, fmt.Sprintf("candidate-%d", i), func(ctx context.Context) (candidateEvalOutcome, error) {
 			outcome, err := evaluateCandidate(ctx, cfg, candidate, assetSnapshot)
 			if err != nil {
@@ -443,6 +452,18 @@ func runEval(ctx context.Context, cfg Config, target evals.Target) (evalOutcome,
 		return evalOutcome{Error: err.Error()}, nil
 	}
 	return evalOutcome{Experiment: exp}, nil
+}
+
+func targetAssetAllowed(allowed []assets.Ref, ref assets.Ref) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, candidate := range allowed {
+		if candidate.Kind == ref.Kind && candidate.Name == ref.Name {
+			return true
+		}
+	}
+	return false
 }
 
 func evaluationReady(cfg Config) bool {
