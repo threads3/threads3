@@ -103,6 +103,38 @@ func appendText(base, addition string, prepend bool) string {
 	return strings.TrimRight(base, "\r\n") + "\n\n" + addition + "\n"
 }
 
+type markdownFence struct {
+	open   bool
+	char   byte
+	length int
+}
+
+func (f *markdownFence) boundary(line string) bool {
+	trimmed := strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
+	if trimmed == "" || trimmed[0] != '`' && trimmed[0] != '~' {
+		return false
+	}
+	ch := trimmed[0]
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return false
+	}
+	if f.open {
+		if ch == f.char && n >= f.length {
+			f.open = false
+			return true
+		}
+		return false
+	}
+	f.open = true
+	f.char = ch
+	f.length = n
+	return true
+}
+
 func upsertSection(text, section, body string) string {
 	heading := "## " + section
 	body = strings.TrimSpace(body)
@@ -110,12 +142,25 @@ func upsertSection(text, section, body string) string {
 	lines := strings.SplitAfter(text, "\n")
 	start := -1
 	end := len(lines)
+	var fence markdownFence
 	for i, line := range lines {
 		trimmed := strings.TrimRight(line, "\r\n")
+		if fence.boundary(line) {
+			continue
+		}
+		if fence.open {
+			continue
+		}
 		if trimmed == heading {
 			start = i
 			end = len(lines)
 			for j := i + 1; j < len(lines); j++ {
+				if fence.boundary(lines[j]) {
+					continue
+				}
+				if fence.open {
+					continue
+				}
 				if strings.HasPrefix(strings.TrimRight(lines[j], "\r\n"), "## ") {
 					end = j
 					break

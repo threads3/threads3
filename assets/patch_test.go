@@ -38,3 +38,19 @@ func TestPatchUpsertSectionReplacesOnlyThatSection(t *testing.T) {
 		t.Fatalf("out %q", got)
 	}
 }
+
+func TestPatchUpsertSectionIgnoresHeadingsInFences(t *testing.T) {
+	in := "## Examples\n\nexample\n\n```markdown\n## Not a section\n\nstill example\n```\n\nold tail\n\n## Next\n\nkeep\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	if strings.Contains(got, "old tail") || strings.Contains(got, "still example") {
+		t.Fatalf("old fenced body remained: %q", got)
+	}
+	if !strings.Contains(got, "## Examples\n\nupdated") || !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("out %q", got)
+	}
+}
