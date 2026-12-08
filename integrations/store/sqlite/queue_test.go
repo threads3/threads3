@@ -127,7 +127,17 @@ func TestSQLLeaseDoneRecordsTerminalRun(t *testing.T) {
 
 func TestSQLQueueLeaseExpiryAndDone(t *testing.T) {
 	ctx := context.Background()
-	q := openQueue(t, "queue-test", 80*time.Millisecond)
+	// Keep the nominal lease long enough that scheduler pauses cannot expire
+	// it during the invisibility check, then expire it directly in SQL. The
+	// test exercises queue visibility semantics without depending on wall-clock
+	// timing margins or waiting for the nominal lease.
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-test",
+		serve.WithSQLQueueLeaseTTL(2*time.Second), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
 	if err := q.Enqueue(ctx, queueTask("run1", "thread1")); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +153,9 @@ func TestSQLQueueLeaseExpiryAndDone(t *testing.T) {
 	cancel()
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("leased task visible early: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE serve_queue SET lease_until_ms=0 WHERE scope='queue-test' AND id='run1'`); err != nil {
+		t.Fatal(err)
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	var second serve.Lease

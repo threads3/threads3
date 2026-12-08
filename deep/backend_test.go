@@ -3,7 +3,9 @@ package deep_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -93,6 +95,60 @@ func TestFileToolsAndPermissions(t *testing.T) {
 	}
 	if slices.Contains(offered, "execute") {
 		t.Error("execute offered without an executing backend")
+	}
+}
+
+type rollbackFailBackend struct{ err error }
+
+func (b rollbackFailBackend) Read(context.Context, string) ([]byte, error) {
+	return nil, fs.ErrNotExist
+}
+func (b rollbackFailBackend) Write(context.Context, string, []byte) error { return b.err }
+func (b rollbackFailBackend) Delete(context.Context, string) error        { return nil }
+func (b rollbackFailBackend) List(context.Context, string, bool) ([]backend.FileInfo, error) {
+	return nil, nil
+}
+
+// A rollback delete over StateBackend must commit even though the file did
+// not exist in the pre-call projection: state writes are append-only entries,
+// so the delete has to queue a tombstone after the addition it compensates.
+func TestApplyPatchStateBackendRollbackDeletesCommittedAddition(t *testing.T) {
+	injected := errors.New("injected remote write failure")
+	patch := `*** Begin Patch
+*** Add File: state/new.txt
++new
+*** Add File: fail/boom.txt
++boom
+*** End Patch`
+	input, err := json.Marshal(map[string]string{"patch": patch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("p1", "apply_patch", string(input)),
+		text("done"),
+	}})
+	be := deep.CompositeBackend(deep.StateBackend(), map[string]deep.Backend{
+		"/fail/": rollbackFailBackend{err: injected},
+	})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(be), deep.WithFileTools(deep.ToolApplyPatch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := toolText(res, "p1")
+	if !strings.Contains(text, "rolled back the whole patch") || !strings.Contains(text, injected.Error()) {
+		t.Fatalf("apply_patch result %q", text)
+	}
+	entries, err := a.Entries(ctx, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := deep.Files.Get(entries)["/state/new.txt"]; f != nil {
+		t.Fatalf("rolled-back addition committed: %#v", f)
 	}
 }
 

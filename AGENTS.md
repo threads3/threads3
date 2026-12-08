@@ -51,7 +51,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Standalone open-source Go agent
 - `integrations/` — model adapters, cloudauth, embeddings, browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes, stores (**separate sub-modules** `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`): see `integrations/AGENTS.md`.
 - `i18n/`, `version/` — localization primitives and semantic version contract.
 - `cookbook/` — runnable core-library examples.
-- `internal/` — shared internals (`apicheck`, `apierr`, `clip`, `configdir`, `doccheck`, `frontmatter`, `htmltext`, `id`, `layering`, `mcptest`, `sse`, `sqlkv`, `tokens`, `trustpin`).
+- `internal/` — shared internals (`apicheck`, `apierr`, `clip`, `configdir`, `doccheck`, `frontmatter`, `htmltext`, `id`, `layering`, `mcptest`, `patchapply`, `sse`, `sqlkv`, `tokens`, `trustpin`).
 
 ## Verify
 

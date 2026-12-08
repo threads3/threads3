@@ -97,6 +97,24 @@ func (w workspace) Read(ctx context.Context, p string) ([]byte, error) {
 	return os.ReadFile(r)
 }
 
+// IsDirectory is an exact type probe for atomic patch preparation. Unlike
+// List it does not read the containing directory: a writable POSIX directory
+// with execute but without read permission can still accept the file.
+func (w workspace) IsDirectory(ctx context.Context, p string) (bool, error) {
+	r, _, err := w.real(ctx, p, false)
+	if err != nil {
+		return false, err
+	}
+	st, err := os.Stat(r)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return st.IsDir(), nil
+}
+
 func (w workspace) Write(ctx context.Context, p string, data []byte) error {
 	r, _, err := w.real(ctx, p, true)
 	if err != nil {

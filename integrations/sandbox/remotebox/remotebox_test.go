@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -157,6 +158,71 @@ func TestExecutorRecreatesGoneSandboxAndReaps(t *testing.T) {
 	x.ReapIdle(time.Now().Add(2 * time.Minute))
 	if x.Live() != 0 {
 		t.Fatalf("reap: live %d", x.Live())
+	}
+}
+
+// failWriteDriver injects a provider write failure at one absolute sandbox
+// path. The executor shared layer must still roll back earlier patch writes.
+type failWriteDriver struct {
+	base     *localDriver
+	failPath string
+	err      error
+}
+
+func (d *failWriteDriver) Name() string { return "FailWrite" }
+
+func (d *failWriteDriver) Create(ctx context.Context, o remotebox.CreateOptions) (remotebox.Instance, error) {
+	sb, err := d.base.Create(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	return &failWriteInstance{Instance: sb, failPath: d.failPath, err: d.err}, nil
+}
+
+type failWriteInstance struct {
+	remotebox.Instance
+	failPath string
+	err      error
+}
+
+func (b *failWriteInstance) WriteFile(ctx context.Context, p string, data []byte) error {
+	if p == b.failPath {
+		return b.err
+	}
+	return b.Instance.WriteFile(ctx, p, data)
+}
+
+func TestExecutorApplyPatchRollsBackWriteFailure(t *testing.T) {
+	injected := errors.New("injected remote write failure")
+	workdir := "/home/user/workspace"
+	driver := &failWriteDriver{base: &localDriver{t: t}, failPath: workdir + "/fail.txt", err: injected}
+	x := remotebox.NewExecutor(remotebox.Config{Driver: driver, Workdir: workdir})
+	defer x.Close()
+	call := func(name, in string) (tool.Result, string) {
+		t.Helper()
+		res, err := x.Execute(context.Background(), "s", "box", tool.Spec{Name: name}, tool.Call{TaskID: "task", CallID: "c", Input: json.RawMessage(in)})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		text := ""
+		if len(res.Content) > 0 {
+			text = res.Content[0].Text
+		}
+		return res, text
+	}
+	if res, text := call("write_file", `{"path":"a.txt","content":"original\n"}`); res.IsError {
+		t.Fatalf("write_file: %s", text)
+	}
+	patch, _ := json.Marshal(map[string]string{"patch": "*** Begin Patch\n*** Update File: a.txt\n-original\n+changed\n*** Add File: fail.txt\n+fail\n*** End Patch"})
+	res, text := call("apply_patch", string(patch))
+	if !res.IsError || !strings.Contains(text, injected.Error()) || !strings.Contains(text, "rolled back the whole patch") {
+		t.Fatalf("apply_patch failure result: error=%v text=%q", res.IsError, text)
+	}
+	if _, text := call("read_file", `{"path":"a.txt"}`); !strings.Contains(text, "original") {
+		t.Fatalf("a.txt after rollback: %q", text)
+	}
+	if res, text := call("read_file", `{"path":"fail.txt"}`); !res.IsError || !strings.Contains(text, "no such file") {
+		t.Fatalf("fail.txt after rollback: error=%v text=%q", res.IsError, text)
 	}
 }
 

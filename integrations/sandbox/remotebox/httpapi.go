@@ -91,9 +91,28 @@ func (h *HTTP) Do(ctx context.Context, method, url string, body any, contentType
 	case nil:
 		return nil
 	case *[]byte:
-		*o, err = io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+		*o, err = readFileBytes(resp.Body, h.Provider)
 		return err
 	default:
 		return json.NewDecoder(resp.Body).Decode(out)
 	}
+}
+
+// readFileBytes enforces the sandbox file-read cap without turning it into
+// silent truncation. A backend Read contract must return the whole file or an
+// error: returning exactly the first 64 MiB of a larger file would make patch
+// rollback restore corrupt content.
+func readFileBytes(r io.Reader, provider string) ([]byte, error) {
+	return readFileBytesLimit(r, provider, 64<<20)
+}
+
+func readFileBytesLimit(r io.Reader, provider string, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("%s: file exceeds the %d MiB read limit", provider, max/(1<<20))
+	}
+	return data, nil
 }

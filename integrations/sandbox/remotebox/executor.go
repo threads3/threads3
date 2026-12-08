@@ -1,6 +1,7 @@
 package remotebox
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/threads3/threads3/internal/patchapply"
 	"github.com/threads3/threads3/tool"
 	"github.com/threads3/threads3/tools/coding"
 )
@@ -266,6 +268,62 @@ func (x *Executor) rel(p string) string {
 	return p
 }
 
+// instancePatchBackend adapts the deliberately small remote Instance file
+// API to patchapply.Backend. Instance has no Delete method, so deletion uses
+// rm inside the sandbox; unlike the historical apply_patch path, a non-zero
+// rm exit status is an error instead of being mistaken for a successful
+// delete.
+type instancePatchBackend struct{ sb Instance }
+
+func (b instancePatchBackend) Read(ctx context.Context, p string) ([]byte, error) {
+	return b.sb.ReadFile(ctx, p)
+}
+
+func (b instancePatchBackend) Write(ctx context.Context, p string, data []byte) error {
+	return b.sb.WriteFile(ctx, p, data)
+}
+
+// IsDirectory distinguishes a directory from a merely absent regular file.
+// Several provider ReadFile implementations use test -f and therefore report
+// both cases as fs.ErrNotExist; rollback must never guess that a directory is
+// a file it created.
+func (b instancePatchBackend) IsDirectory(ctx context.Context, p string) (bool, error) {
+	r, err := b.sb.Exec(ctx, "test -d "+ShQuote(p), "/", nil)
+	if err != nil {
+		return false, err
+	}
+	if r.TimedOut {
+		return false, errors.New("test -d timed out")
+	}
+	switch r.ExitCode {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	default:
+		return false, fmt.Errorf("test -d exited %d", r.ExitCode)
+	}
+}
+
+func (b instancePatchBackend) Delete(ctx context.Context, p string) error {
+	var out bytes.Buffer
+	r, err := b.sb.Exec(ctx, "rm -f -- "+ShQuote(p), "/", func(chunk []byte) { out.Write(chunk) })
+	if err != nil {
+		return err
+	}
+	if r.TimedOut {
+		return errors.New("rm timed out")
+	}
+	if r.ExitCode != 0 {
+		msg := strings.TrimSpace(out.String())
+		if msg == "" {
+			msg = "no output"
+		}
+		return fmt.Errorf("rm exited %d: %s", r.ExitCode, msg)
+	}
+	return nil
+}
+
 func errRes(format string, a ...any) tool.Result {
 	return tool.TextResult(fmt.Sprintf(format, a...), true)
 }
@@ -381,18 +439,14 @@ func (x *Executor) run(ctx context.Context, sb Instance, name string, c tool.Cal
 		if err != nil {
 			return errRes("apply_patch: %v", err), nil
 		}
-		changes, err := coding.PlanPatch(ops, x.abs, func(p string) ([]byte, error) { return sb.ReadFile(ctx, p) })
+		changes, err := patchapply.Apply(ctx, instancePatchBackend{sb: sb}, ops, x.abs, x.rel)
 		if err != nil {
-			return errRes("apply_patch: %v (nothing was changed)", err), nil
-		}
-		for _, ch := range changes {
-			if ch.Delete {
-				if _, err := sb.Exec(ctx, "rm -f -- "+ShQuote(ch.Path), "/", nil); err != nil {
-					return tool.Result{}, err
-				}
-			} else if err := sb.WriteFile(ctx, ch.Path, ch.Content); err != nil {
+			// ErrGone is a transport/lifecycle failure: preserve the executor's
+			// recreate-and-retry path instead of presenting it as patch text.
+			if errors.Is(err, ErrGone) {
 				return tool.Result{}, err
 			}
+			return errRes("apply_patch: %v", err), nil
 		}
 		return tool.TextResult(coding.PatchResult(changes), false), nil
 	case "list_dir":

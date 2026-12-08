@@ -195,7 +195,17 @@ func (c *Client) ReadFile(ctx context.Context, sb *Sandbox, path string) ([]byte
 	if resp.StatusCode != http.StatusOK {
 		return nil, apiErr(resp)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (64<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	// ReadFile must be exact. Silently truncating at the transfer cap would
+	// make callers — especially patch rollback snapshots — treat a prefix as
+	// the complete original file and later corrupt user data while restoring.
+	if len(data) > 64<<20 {
+		return nil, errors.New("e2b: file exceeds the 64 MiB read limit")
+	}
+	return data, nil
 }
 
 // WriteFile creates or replaces a file (parent directories included).

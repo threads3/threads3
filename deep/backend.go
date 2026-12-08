@@ -108,14 +108,17 @@ func (stateBackend) Write(ctx context.Context, p string, data []byte) error {
 }
 
 func (stateBackend) Delete(ctx context.Context, p string) error {
-	del := map[string]*FileData{}
+	// Always emit a tombstone for the exact path, even when the pre-call state
+	// has no such file. StateBackend mutations are append-only log entries, so
+	// a delete after a write in the same tool call must still queue a visible
+	// compensating tombstone; looking only at the pre-call projection would
+	// incorrectly turn that delete into a no-op. Recursive children are still
+	// tombstoned as before.
+	del := map[string]*FileData{p: nil}
 	for k := range stateFiles(ctx) {
-		if under(k, p) {
+		if k != p && under(k, p) {
 			del[k] = nil
 		}
-	}
-	if len(del) == 0 {
-		return nil
 	}
 	e, err := fileUpdateEntry(del)
 	if err != nil {

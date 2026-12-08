@@ -16,6 +16,7 @@ import (
 	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/clip"
+	"github.com/threads3/threads3/internal/patchapply"
 	"github.com/threads3/threads3/tool"
 	"github.com/threads3/threads3/tools/coding"
 )
@@ -349,20 +350,10 @@ func (f *filesystem) all() []tool.Tool {
 					return errResult("apply_patch: %v", err), nil
 				}
 				resolve := func(p string) string { return f.path(c, p) }
-				changes, err := coding.PlanPatch(ops, resolve, func(p string) ([]byte, error) { return b.Read(ctx, p) })
+				display := func(p string) string { return f.show(c, p) }
+				changes, err := patchapply.Apply(ctx, b, ops, resolve, display)
 				if err != nil {
-					return errResult("apply_patch: %v (nothing was changed)", err), nil
-				}
-				for i, ch := range changes {
-					op, err := "write", error(nil)
-					if ch.Delete {
-						op, err = "delete", b.Delete(ctx, ch.Path)
-					} else {
-						err = b.Write(ctx, ch.Path, ch.Content)
-					}
-					if err != nil {
-						return errResult("apply_patch: %s %s: %v; changed before the failure — %s", op, f.show(c, ch.Path), err, coding.PatchResult(changes[:i])), nil
-					}
+					return errResult("apply_patch: %v", err), nil
 				}
 				return tool.TextResult(coding.PatchResult(changes), false), nil
 			}),

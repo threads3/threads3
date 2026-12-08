@@ -176,6 +176,26 @@ func (b *dirBackend) Read(_ context.Context, p string) ([]byte, error) {
 	return r.ReadFile(rel(p))
 }
 
+// IsDirectory is an exact type probe for callers that cannot afford to
+// confuse a missing file with a directory (notably patch rollback). Stat
+// needs execute permission on the parents but not read permission on the
+// containing directory, so it is weaker than List.
+func (b *dirBackend) IsDirectory(_ context.Context, p string) (bool, error) {
+	r, err := b.open()
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	st, err := r.Stat(rel(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return st.IsDir(), nil
+}
+
 func (b *dirBackend) Write(_ context.Context, p string, data []byte) error {
 	r, err := b.open()
 	if err != nil {
@@ -453,6 +473,29 @@ func (c *composite) pick(p string) Backend {
 		}
 	}
 	return c.def
+}
+
+// IsDirectory forwards the optional exact type probe to the backend serving
+// p. ErrUnsupported means the routed backend has no probe; callers can then
+// fall back to a listing-based check.
+func (c *composite) IsDirectory(ctx context.Context, p string) (bool, error) {
+	// Routes are virtual directories even when the default backend has no
+	// corresponding physical directory. This includes both the mount point
+	// itself and its virtual parents (/task for /task/sub). Check them before
+	// forwarding: an exact probe of the default backend does not know about
+	// the composite namespace and its false answer must not hide a route.
+	for _, r := range c.routes {
+		if Under(r.prefix, p) {
+			return true, nil
+		}
+	}
+	probe, ok := c.pick(p).(interface {
+		IsDirectory(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return false, ErrUnsupported
+	}
+	return probe.IsDirectory(ctx, p)
 }
 
 func (c *composite) Read(ctx context.Context, p string) ([]byte, error) {
