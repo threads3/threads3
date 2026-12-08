@@ -95,6 +95,74 @@ func TestPatchUpsertSectionDoesNotTreatThematicBreakAsList(t *testing.T) {
 	}
 }
 
+func TestPatchUpsertSectionDoesNotTreatSetextUnderlineAsList(t *testing.T) {
+	in := "## Examples\n\nExample\n-\n    ```markdown\n    indented code, not a fence\n\nold tail\n\n## Next\n\nkeep\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	if !strings.Contains(got, "Example\n-\n") || !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("setext heading or next section missing: %q", got)
+	}
+}
+
+func TestPatchUpsertSectionKeepsEmptyListFence(t *testing.T) {
+	in := "## Examples\n\n-\n    ```markdown\n    sample\n  ```\n\nold tail\n\n## Next\n\nkeep\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("empty list fence hid next section: %q", got)
+	}
+}
+
+func TestPatchUpsertSectionDoesNotTreatOrderedContinuationAsList(t *testing.T) {
+	in := "## Examples\n\nExample text\n2. not a list interruption\n    ```markdown\n    indented code, not a fence\n\nold tail\n\n## Next\n\nkeep\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("ordered continuation hid next section: %q", got)
+	}
+}
+
+func TestPatchUpsertSectionUsesMarkdownHeadingSemantics(t *testing.T) {
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+
+	closing := "## Examples ##\n\nold\n\n## Next\n\nkeep\n"
+	out, err := patch.Apply([]byte(closing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "## Examples\n\nupdated") || strings.Contains(got, "old") {
+		t.Fatalf("closing-hash heading did not match: %q", got)
+	}
+
+	indented := "## Examples\n\nold\n\n  ## Next\n\nkeep\n"
+	out, err = patch.Apply([]byte(indented))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "  ## Next\n\nkeep") {
+		t.Fatalf("indented heading was deleted: %q", got)
+	}
+
+	html := "## Examples\n\n<div>\n## not a section\n</div>\n\nold tail\n\n## Next\n\nkeep\n"
+	out, err = patch.Apply([]byte(html))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("html content hid next section: %q", got)
+	}
+}
+
 func TestPatchUpsertSectionUsesMarkdownFenceRules(t *testing.T) {
 	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
 
