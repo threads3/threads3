@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -113,6 +114,25 @@ func TestTrainCLIRecordsHighWeightFeedback(t *testing.T) {
 	signals := improve.CollectThread("train/support", entries, time.Time{})
 	if len(signals) != 1 || signals[0].Weight != 5 || signals[0].Kind != improve.SignalTrainFeedback {
 		t.Fatalf("signals %+v", signals)
+	}
+}
+
+func TestImproveReportOutputPermissions(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "report.json")
+	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	report := &improve.Report{Agent: "support"}
+	if err := writeImproveReport(io.Discard, path, report); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %o", st.Mode().Perm())
 	}
 }
 

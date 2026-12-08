@@ -176,7 +176,19 @@ func writeImproveReport(stdout io.Writer, output string, report *improve.Report)
 		return err
 	}
 	if output != "" {
-		if err := os.WriteFile(output, append(data, '\n'), 0o600); err != nil {
+		f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if err := f.Chmod(0o600); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if _, err := f.Write(append(data, '\n')); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
 			return err
 		}
 	}
