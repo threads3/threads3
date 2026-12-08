@@ -605,6 +605,57 @@ func TestImproveMergesSharedToolDescriptionLessons(t *testing.T) {
 	}
 }
 
+func TestAssetRefPinWinsOverMappedToolDescription(t *testing.T) {
+	ctx := context.Background()
+	threads := log.NewMemory()
+	h, err := threads.Create(ctx, log.Header{ID: "tools", Meta: map[string]string{"agent": "support"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalToolError, Tool: "write_file", Text: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	store := assets.NewMemoryStore()
+	pinned, err := store.Put(ctx, assets.Asset{Kind: "tool_desc", Name: "shared/tools", Data: []byte("v1")}, "v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest, err := store.Put(ctx, assets.Asset{Kind: "tool_desc", Name: "shared/tools", Data: []byte("v2")}, "v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, latest, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	ds := evals.Dataset{Cases: []evals.Case{{ID: "case", Input: "q", Expected: evals.Expectation{Text: "answer"}}}}
+	target := evals.TargetFunc(func(context.Context, string) (string, error) { return "answer", nil })
+	factoryCalls := 0
+	report, err := improve.Improve(ctx, improve.Config{
+		Agent: "support", Assets: store, Threads: threads, RunID: "improve/pinned-tool-asset",
+		Optimizers: []improve.Optimizer{improve.ToolDescriber{Tools: map[string]string{"write_file": "shared/tools"}}},
+		AssetRefs:  []assets.Ref{pinned},
+		Dataset:    &ds, Evaluators: []evals.Evaluator{evals.ExactMatch()}, BaselineTarget: target,
+		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) {
+			factoryCalls++
+			return target, nil
+		},
+		Publish: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Candidates) != 1 || report.Candidates[0].Status != "failed" {
+		t.Fatalf("report %+v", report.Candidates)
+	}
+	if !strings.Contains(report.Candidates[0].Error, "asset changed") {
+		t.Fatalf("error %q", report.Candidates[0].Error)
+	}
+	if factoryCalls != 0 {
+		t.Fatalf("stale pinned asset evaluated %d times", factoryCalls)
+	}
+}
+
 func TestDefaultOptimizersFollowConfiguredAssetNames(t *testing.T) {
 	ctx := context.Background()
 	threads := log.NewMemory()

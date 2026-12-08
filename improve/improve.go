@@ -592,10 +592,16 @@ func snapshotAssets(ctx context.Context, store assets.Store, agent string, refs 
 	}
 	byKey := map[string]assets.Ref{}
 	for _, ref := range refs {
-		byKey[AssetKey(ref.Kind, ref.Name)] = ref
+		key := AssetKey(ref.Kind, ref.Name)
+		if _, ok := byKey[key]; !ok {
+			byKey[key] = ref
+		}
 	}
 	distilled := assets.Ref{Kind: "skill", Name: sanitizeName(agent) + "/skills/distilled"}
-	byKey[AssetKey(distilled.Kind, distilled.Name)] = distilled
+	key := AssetKey(distilled.Kind, distilled.Name)
+	if _, ok := byKey[key]; !ok {
+		byKey[key] = distilled
+	}
 	for _, cluster := range clusters {
 		key := AssetKey(cluster.Target.Kind, cluster.Target.Name)
 		if _, ok := byKey[key]; !ok {
