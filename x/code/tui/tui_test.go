@@ -398,6 +398,64 @@ func TestApprovalAnswerResumes(t *testing.T) {
 	assertRows(1)
 }
 
+func TestApprovalShortcutsOnlyOnEmptyDraft(t *testing.T) {
+	for _, tc := range []struct {
+		mode   code.ApprovalMode
+		answer rune
+	}{
+		{code.ModeYolo, 'y'},
+		{code.ModePlan, 'n'},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			dir := t.TempDir()
+			m := fake.New(fake.Config{Steps: []fake.Step{
+				{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "w", ToolName: "write_file", Input: json.RawMessage(`{"path":"a.txt","content":"alpha"}`)}}}},
+				{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+			}})
+			a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: t.TempDir(), ApprovalMode: code.ModeAsk})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			var mode code.ApprovalMode
+			model := tui.New(tui.Config{Agent: a, Workdir: dir, ApprovalMode: code.ModeAsk, SetApprovalMode: func(next code.ApprovalMode) (*code.Agent, error) {
+				mode = next
+				return a, nil
+			}})
+			model, _ = model.Update(key('w', "write"))
+			model, cmd := model.Update(key(tea.KeyEnter, ""))
+			model = drain(t, model, cmd)
+			if !strings.Contains(model.View().Content, "approval required: write_file") {
+				t.Fatalf("no approval in %q", model.View().Content)
+			}
+
+			draft := "/approve-mode " + string(tc.mode)
+			for _, r := range draft {
+				model, cmd = model.Update(key(r, string(r)))
+				if cmd != nil {
+					drain(t, model, cmd)
+					t.Fatalf("typing %q answered approval on %q before Enter", draft, r)
+				}
+			}
+			if view := model.View().Content; !strings.HasSuffix(view, "> "+draft) {
+				t.Fatalf("draft was altered: %q", view)
+			}
+			model, cmd = model.Update(key(tea.KeyEnter, ""))
+			if cmd != nil || mode != tc.mode {
+				t.Fatalf("submitting %q did not just change the mode: %q", draft, model.View().Content)
+			}
+			model, cmd = model.Update(key(tc.answer, string(tc.answer)))
+			if cmd == nil {
+				t.Fatalf("standalone %q did not answer the pending approval", tc.answer)
+			}
+			model = drain(t, model, cmd)
+			if !strings.Contains(model.View().Content, "done") {
+				t.Fatalf("approval did not resume: %q", model.View().Content)
+			}
+		})
+	}
+}
+
 func TestEachApprovalNeedsDecision(t *testing.T) {
 	dir := t.TempDir()
 	conf := t.TempDir()

@@ -129,7 +129,7 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := tea.Key(msg)
-	if len(m.pending) > 0 {
+	if len(m.pending) > 0 && m.input == "" {
 		switch strings.ToLower(key.Text) {
 		case "y":
 			return m, m.answer(deep.Decision{Type: deep.Approve})
