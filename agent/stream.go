@@ -22,6 +22,8 @@ const (
 	// EventMessage is a persistent message entry committed to the thread log.
 	EventMessage EventKind = "message"
 	// EventToolStart and EventToolResult are transient tool lifecycle events.
+	// For journaled tool calls, resume can emit a first result without a
+	// second start, and completed calls do not emit either event on replay.
 	EventToolStart  EventKind = "tool_start"
 	EventToolResult EventKind = "tool_result"
 	// EventCustom carries middleware and tool events emitted with Emit.

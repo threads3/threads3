@@ -14,6 +14,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/internal/toolflow"
+	"github.com/threads3/threads3/log"
 	code "github.com/threads3/threads3/x/code"
 )
 
@@ -413,6 +415,8 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 			m.line("approval mode: " + string(m.cfg.ApprovalMode))
 		} else if m.cfg.SetApprovalMode == nil {
 			m.line(errStyle.Render("approval mode cannot be changed by this host"))
+		} else if err := m.checkApprovalModeChange(); err != nil {
+			m.line(errStyle.Render(err.Error()))
 		} else if a, err := m.cfg.SetApprovalMode(code.ApprovalMode(strings.ToLower(cmd.Args))); err != nil {
 			m.line(errStyle.Render(err.Error()))
 		} else {
@@ -477,6 +481,29 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 		}
 	}
 	return m, nil
+}
+
+func (m *uiModel) checkApprovalModeChange() error {
+	if m.thread == "" {
+		return nil
+	}
+	entries, err := m.a.Entries(context.Background(), m.thread)
+	if err != nil || len(entries) == 0 {
+		return err
+	}
+	for _, entry := range entries {
+		if !log.VersionChange.Is(entry) {
+			continue
+		}
+		v, err := log.VersionChange.Decode(entry)
+		if err != nil {
+			return err
+		}
+		if v.ChangeID == toolflow.ChangeID && v.Version == 2 {
+			return nil
+		}
+	}
+	return fmt.Errorf("approval mode cannot be changed for sessions created before policy decisions were journaled")
 }
 
 func sortedKeys[V any](m map[string]V) []string {
