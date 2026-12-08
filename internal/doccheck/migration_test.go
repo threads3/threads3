@@ -166,7 +166,7 @@ func TestReadmeLinksDocs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, doc := range []string{"docs/README.md", "docs/migration.md", "docs/guides.md", "docs/deep-middleware.md", "cookbook/README.md"} {
+	for _, doc := range []string{"docs/README.md", "docs/choosing.md", "docs/migration.md", "docs/guides.md", "docs/deep-middleware.md", "cookbook/README.md"} {
 		if !strings.Contains(string(b), doc) {
 			t.Errorf("README.md does not link %s", doc)
 		}
@@ -181,7 +181,7 @@ var (
 // TestMarkdownRelativeLinksExist checks that relative Markdown links in
 // user-facing docs resolve to existing files or directories.
 func TestMarkdownRelativeLinksExist(t *testing.T) {
-	docs := []string{"README.md", "CONTRIBUTING.md", "cookbook/README.md", "docs/README.md", "docs/guides.md", "docs/deep-middleware.md", "docs/migration.md"}
+	docs := []string{"README.md", "CONTRIBUTING.md", "cookbook/README.md", "docs/README.md", "docs/choosing.md", "docs/guides.md", "docs/deep-middleware.md", "docs/migration.md"}
 	checked := 0
 	for _, doc := range docs {
 		fullDoc := filepath.Join("..", "..", filepath.FromSlash(doc))
@@ -230,7 +230,7 @@ func TestMarkdownRelativeLinksExist(t *testing.T) {
 }
 
 // TestDocsIdentifiersExist checks that every Go identifier mentioned in
-// the prose docs (README.md, docs/guides.md, docs/deep-middleware.md)
+// the prose docs (README.md, docs/choosing.md, docs/guides.md, docs/deep-middleware.md)
 // for known framework packages exists in the source.
 func TestDocsIdentifiersExist(t *testing.T) {
 	cache := map[string]map[string]bool{}
@@ -240,7 +240,7 @@ func TestDocsIdentifiersExist(t *testing.T) {
 		}
 		return cache[pkg]
 	}
-	for _, doc := range []string{"README.md", "docs/guides.md", "docs/deep-middleware.md"} {
+	for _, doc := range []string{"README.md", "docs/choosing.md", "docs/guides.md", "docs/deep-middleware.md"} {
 		b, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(doc)))
 		if err != nil {
 			t.Fatal(err)

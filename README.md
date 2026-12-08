@@ -15,7 +15,7 @@ answer, err := a.Run(ctx, "Research Go 1.26 and write a summary to /summary.md")
 - **Go all the way:** generics, `iter.Seq2` streaming, struct tags for tool schemas, goroutine pipelines with backpressure, context cancellation, and `os.Root`-confined file access.
 - **No SDK lock-in:** Anthropic, Gemini and OpenAI-compatible providers over `net/http`; keys come from environment variables or `provider.OpenWith`.
 
-> Status: pre-1.0. See the [Documentation Index](docs/README.md): [Developer guides](docs/guides.md), [Tracing](docs/tracing.md), [`deep` middleware reference](docs/deep-middleware.md), [Migration guide](docs/migration.md), [Cookbook](cookbook/README.md), [Benchmarks](tools/bench/README.md).
+> Status: pre-1.0. See the [Documentation Index](docs/README.md): [Choosing a layer, store and deployment](docs/choosing.md), [Developer guides](docs/guides.md), [Tracing](docs/tracing.md), [`deep` middleware reference](docs/deep-middleware.md), [Migration guide](docs/migration.md), [Cookbook](cookbook/README.md), [Benchmarks](tools/bench/README.md).
 
 ## Install
 
