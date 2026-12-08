@@ -26,7 +26,7 @@ import (
 var public = []string{
 	"kv", "kv/kvtest", "kv/storekv",
 	"assets", "assets/agentmw",
-	"agent", "agent/contextplan", "agent/mwtest", "team", "evals",
+	"agent", "agent/contextplan", "agent/mwtest", "team", "evals", "improve",
 	"deep", "deep/host", "deep/interpreter", "ext",
 	"rag", "mcp", "mcp/mcpserver",
 	"tool", "model", "model/catalog", "model/modeltest", "model/router", "schema", "store",

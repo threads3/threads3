@@ -27,9 +27,12 @@ type Optimizer interface {
 }
 
 type Candidate struct {
-    Asset   assets.Ref          // 要改的资产及其当前版本
-    Patch   assets.Patch        // 结构化修改（不是自由文本）
-    Reason  string              // 引用的信号和轨迹
+    Optimizer string            // 生成候选的 optimizer
+    Asset     assets.Ref        // 要改的 kind/name；评测时再 pin 当前 base
+    Patch     assets.Patch      // 结构化修改（不是自由文本）
+    Reason    string            // 候选原因
+    Signals   []string          // 引用的信号
+    Base      assets.Ref        // 评测/发布守护的精确 base
 }
 
 func Improve(ctx context.Context, cfg ImproveConfig) (*Report, error)   // 一次完整闭环（durable 运行，可中断续跑）
@@ -44,6 +47,19 @@ func Improve(ctx context.Context, cfg ImproveConfig) (*Report, error)   // 一�
 - 任何自动修改都必须过评测门禁；没有回归数据集的 agent 不允许自动发布，只能生成建议。
 - 修改范围受白名单限制（默认只允许 prompt 段、工具描述、skill；中间件和权限配置只能人工改）。
 - 每次发布记录完整来源：哪些信号 → 哪个候选 → 哪次评测 → 谁批准。
+
+### 1.4 第 3 周实现边界
+
+第 3 周落地为公共包 `improve` 与 CLI `threads3 improve/train`：
+
+- 信号：宿主用 `improve.AppendSignal` 写入 `improve.signal` 日志条目；库会从日志推导工具错误和审批拒绝。显式 positive feedback 同时表示宿主批准把对应轨迹用作可复用训练材料；无模型 fallback 不会把普通失败原文复制进 prompt，但会复制宿主显式提供的 train feedback；模型增强 optimizer 的隐私边界由宿主选择的模型决定。成本/时延超标、guardrail 失败、离线评测失败这类宿主或外部流水线产生的事实，由宿主转成显式 signal（包内提供标准 kind），不在库内再做一套阈值策略。
+- 归因：`improve.Attribute` 默认按 `<agent>/system` 与 `<agent>/tools/<tool>` 的资产命名约定归因；宿主可通过 signal 的 `asset` 或配置覆盖。
+- Optimizer：实现 `PromptRewriter`、`ToolDescriber`、`SkillDistiller`、`FewShotSelector`。它们可选注入模型；无模型时产生确定性的结构化补丁，便于离线评测与重放。内置 optimizer 的资产配置只选择 kind/name，版本/digest 会被忽略，评测始终守护当前 latest base；同一资产的多个候选先按 deterministic optimizer 顺序合并成组合补丁再评测，避免同一次运行先后发布互相覆盖。
+- 补丁与发布：`assets.Patch` 是结构化文本操作；发布总是创建新的不可变资产版本，绝不修改旧版本。默认只允许 `prompt`、`skill`、`tool_desc`；`agent`、`profile`、中间件和权限配置不能自动发布。元数据记录 optimizer、原因、信号、候选评测与 baseline 实验 ID；批准者身份由调用方通过 `Provenance` 注入。
+- 门禁与目标接线：候选必须在与 baseline 相同的回归数据集上通过 `evals` 门禁，且任何 case 退化或缺失都会拒绝。optimizer 的输入可能含生产环境 untrusted 文本，因此生产门禁应包含间接注入/数据泄漏用例；`Publish`/`Promote` 是宿主显式批准，不视为 optimizer 自动获得发布权。资产如何注入被测 agent 由宿主 `TargetFactory` 决定；当不同候选修改不同资产时，`BaselineTargetFor` 用同一资产的未修改 base bytes 构建对照。CLI 的 `--target` 是可信命令，必须包含 `{asset_file}` 占位符，框架把每个候选对应的 baseline/候选内容分别写成临时文件替换进去；默认只评测 primary prompt 资产，其他 kind/name 的候选保持 proposal-only，除非 `--target-assets` 显式声明目标命令能正确接线（可用 `{asset_kind}`/`{asset_name}` 区分角色）。
+- durable：`improve.Improve` 的收集、快照、候选生成、baseline/候选评测和发布都在 durable step 中记录；传入稳定 `RunID` 可中断续跑，成功步骤不会重复执行；资产存储 I/O 等 transient failure 按 durable system error 处理，修复后可重试，而并发 base 变化等业务性拒绝会写入报告。
+- 当前不直接创建 GitHub/GitLab PR：资产 git 仓库中的候选版本本身就是可审查提交，CLI 输出报告并用 `candidate` label 标记通过门禁的候选；托管平台 PR 由宿主流水线决定。自动扩大灰度比例和持续监控也未并入本包，路由仍由 P5M1 的 `assets.Router` 负责；本周提供显式 `prod` 发布与 `improve rollback` 回滚。由于无 `prod` 时 Router 会 fallback latest，候选 staging 要求该资产已有 `prod` label；否则先标记当前生产版本，或显式 promote。库防止在已变化的 immutable base 上发布，但 mutable label 的最后移动仍应由宿主发布流程串行化。
+- `threads3 train` 支持多轮 `--feedback` 高权重反馈；在终端 stdin 交互时逐轮提示输入反馈。它不是自动修代码 agent，也不生成代码修复 PR。
 
 ## 2. 安全加固
 

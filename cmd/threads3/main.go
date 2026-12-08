@@ -68,6 +68,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runFork(ctx, args[1:], stdout)
 	case "evals":
 		err = runEvals(ctx, args[1:], stdout)
+	case "improve":
+		err = runImprove(ctx, args[1:], stdout)
+	case "train":
+		err = runTrain(ctx, args[1:], stdout)
 	case "audit":
 		err = runAudit(ctx, args[1:], stdout)
 	case "help", "-h", "--help":
@@ -96,6 +100,9 @@ func usage(w io.Writer) {
   threads3 fork [--server URL] [--token TOKEN] THREAD ENTRY [NEW-ID]
   threads3 evals capture [--server URL] [--token TOKEN] [--entry ID] THREAD OUTPUT.jsonl
   threads3 evals ci [--config .threads3/evals.yaml] [--junit FILE] [--markdown FILE]
+  threads3 improve --agent NAME [--store DIR] [--assets DIR] [--dataset FILE --target CMD] [--publish]
+  threads3 improve rollback [--assets DIR] --kind KIND --name NAME [--label prod]
+  threads3 train --agent NAME [--iterations N] [--feedback TEXT] [same evaluation options]
   threads3 audit verify [--store DIR] [--pubkey BASE64|FILE] THREAD
   threads3 audit export [--store DIR] THREAD OUTPUT.jsonl
   threads3 audit checkpoint [--store DIR] --key BASE64|FILE [--key-id ID] THREAD

@@ -4,6 +4,10 @@ const KindProfile Kind
 const KindPrompt Kind
 const KindSkill Kind
 const KindToolDesc Kind
+const PatchAppend
+const PatchPrepend
+const PatchReplaceAll
+const PatchUpsertSection
 const SQLMySQL
 const SQLPostgres
 const SQLSQLite SQLDialect
@@ -16,6 +20,11 @@ field Asset.MediaType string
 field Asset.Metadata map[string]string
 field Asset.Name string
 field Asset.Version string
+field Patch.Operations []PatchOperation
+field PatchOperation.Find string
+field PatchOperation.Op string
+field PatchOperation.Section string
+field PatchOperation.Text string
 field Principal.Tenant string
 field Principal.User string
 field Ref.Digest string
@@ -58,6 +67,8 @@ method (*SQLStore) Label(context.Context, Ref, string) error
 method (*SQLStore) Put(context.Context, Asset, string) (Ref, error)
 method (*SQLStore) ResolveLabel(context.Context, string, string, string) (Ref, error)
 method (Asset) Ref() Ref
+method (Patch) Apply([]byte) ([]byte, error)
+method (Patch) Validate() error
 method LabelStore.ResolveLabel(context.Context, string, string, string) (Ref, error)
 method Store.Get(context.Context, Ref) (Asset, error)
 method Store.History(context.Context, string, string) ([]Version, error)
@@ -68,6 +79,8 @@ type GitStore struct
 type Kind string
 type LabelStore interface
 type MemoryStore struct
+type Patch struct
+type PatchOperation struct
 type Principal struct
 type Ref struct
 type RouteRule struct
