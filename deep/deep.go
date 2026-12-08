@@ -25,9 +25,8 @@
 // # Applications and hosts
 //
 // Applications need New / Open, the With… options, SubAgent, the file
-// backends and the event and approval helpers. Hosts that assemble
-// agent.Definition values inside their own engine (such as
-// github.com/threads3/runtime) use package deep/host.
+// backends and the event and approval helpers. Hosts can use package
+// deep/host to assemble serializable agent.Definition values into harnesses.
 package deep
 
 import (

@@ -48,7 +48,7 @@ For live tests against a real model, put a key in the environment (`ANTHROPIC_AP
 - `tool`, `model`, `schema`, `integrations/model/*` — the core types and the model providers.
 - `flow`, `store`, `integrations/store/*`, `rag`, `mcp` — typed state graphs, storage backends, retrieval, and MCP.
 
-The full multi-tenant engine, HTTP/A2A/ACP server, governance layer, and CLI live in the companion `github.com/threads3/runtime` module.
+The framework is standalone. Applications can embed it directly; hosts can use `deep/host` to assemble serializable `agent.Definition` values into harnesses. The optional `x/serve` layer exposes registered agents over HTTP, and `cmd/threads3` provides CLI entry points. See the [selection guide](docs/choosing.md) for deployment options.
 
 Each package with non-obvious internals keeps its notes in an `AGENTS.md` next to the code. Read it before editing the package, and keep it up to date (under 16 KB).
 

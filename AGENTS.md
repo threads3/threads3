@@ -1,10 +1,10 @@
 # threads3 — framework agent notes
 
-Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent framework library (`log` → `durable` → `agent` → `deep`/`team`, typed `flow`, cross-cutting `ext`, `store`, storage/model/sandbox/OTel integrations). The shared host/engine runtime (`engine`, `server`, `serveapp`, `local`, `govern`, `a2a`, `acp`, `remote`, `trigger`, `instructions`) lives in `../runtime` (`github.com/threads3/runtime`); `cmd/threads3` and `evals` here are framework debugging/evaluation prototypes.
+Module: `github.com/threads3/threads3`, Go 1.26. Standalone open-source Go agent framework (`log` → `durable` → `agent` → `deep`/`team`, typed `flow`, cross-cutting `ext`, `store`, storage/model/sandbox/OTel integrations). Embed the library directly or use `x/serve` as an optional service layer. `deep/host` is the generic seam for assembling serializable `agent.Definition` values into harnesses.
 
 ## Documentation Map
 
-- **User & developer docs** (checked by `internal/doccheck`): `README.md`, `docs/README.md` (index), `docs/guides.md`, `docs/deep-middleware.md`, `docs/migration.md`, `cookbook/README.md`, `tools/bench/README.md`.
+- **User & developer docs** (checked by `internal/doccheck`): `README.md`, `docs/README.md` (index), `docs/choosing.md`, `docs/guides.md`, `docs/deep-middleware.md`, `docs/migration.md`, `cookbook/README.md`, `tools/bench/README.md`.
 - **Governance & API pins:** `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `api/README.md` (`api/*.txt`).
 - **Internal package notes** (read before editing a package; keep each under 16 KB):
   - Core layers: `log/AGENTS.md`, `durable/AGENTS.md`, `agent/AGENTS.md`, `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
@@ -24,7 +24,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin`) plus method/host/port egress policies enforced per round trip.
 - `vault/` — secret reference contract, env/file backends, execution-boundary substitution and exact-value redaction.
 - `security/` — composable agent guardrails (taint policy, injection warnings/quarantine, egress input checks) and the indirect-injection corpus: see `security/AGENTS.md`.
-- `deep/` — Deep Agents-style batteries-included agent on `agent` (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP); `deep/host/` bridges `agent.Definition` assembly for host engines: see `deep/AGENTS.md`.
+- `deep/` — Deep Agents-style batteries-included agent on `agent` (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP); `deep/host/` assembles serializable `agent.Definition` values into harnesses: see `deep/AGENTS.md`.
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
 - `ext/` — extension system (`docs/design-ext.md`): `Host` / `Registry`, reversible registrations, three-domain events, YAML profiles; `deep.WithExtensions`: see `ext/AGENTS.md`.
 - `evals/` — evaluation composition layer (datasets, scorers, experiments, capture/replay helpers, simulated users, CI gates): see `evals/AGENTS.md`.
@@ -41,7 +41,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `log/` — append-only, tree-structured thread log (typed conversation and execution entries, single-writer `Handle` + `Flush` barrier, memory/JSONL/SQL stores, `BuildView`, `log/logtest` contract). Imports only `schema` and `model`. `session/` is the deprecated type-alias compatibility facade.
 - `durable/` — deterministic durable execution on `log` (`Run`, `Step`, `Await`, `Effect`, `Go`, `Child`, `Version`; replay snapshots, outcome-unknown reconciliation, `durabletest` contract): see `durable/AGENTS.md`.
 - `kv/` — long-term key-value store contract, memory implementation, TTL/indexing helpers; `kv/storekv` adapts SQL-backed framework stores; `kv/kvtest` is the contract suite.
-- `store/` — backend-agnostic persistence contract used by the SQL store integrations (`Store`, `Tx`, KV/lease surface `KVStore`/`KVTx`), shared SQL implementation pieces (`store/sqlstore`, internal `internal/sqlkv`), and `store/storetest` contract suite. Runtime domain tables remain here until the runtime repository split.
+- `store/` — backend-agnostic persistence contracts for task/run records and KV/leases (`Store`, `Tx`, `KVStore`/`KVTx`), shared SQL implementation pieces (`store/sqlstore`, internal `internal/sqlkv`), and the `store/storetest` contract suite. Core thread history is stored through `log.Store`.
 - `x/code/` — terminal coding-agent foundation (workspace tools/context/sessions/approval modes) on `deep`; `x/code/tui` is the Bubble Tea interactive shell.
 - `x/tracing/` — unified execution callbacks plus stdlib-only tracing exporters (`otel`, `langfuse`, `langsmith`, `openinference`, `cozeloop`): see `x/tracing/AGENTS.md`.
 - `x/rag/` — portable retrieval component contracts and durable indexing pipeline (`x/rag/AGENTS.md`); vector database adapters are separate modules under `x/rag/indexer`.
@@ -68,7 +68,15 @@ done
 
 ## Conventions
 
-- Minimal main-module deps (`go.mod`): `santhosh-tekuri/jsonschema/v6` and `go.yaml.in/yaml/v3` (ext profiles); add a well-maintained third-party dependency when it clearly beats hand-rolled code, and say why in the PR. Heavy optional drivers/runtimes live in independent sub-modules (`integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`, `deep/interpreter`, `rag/pdf`, `integrations/sandbox/modal`, `integrations/otel/otelsdk`).
+- The main module has seven direct dependencies (`go.mod`):
+  - `charm.land/bubbletea/v2` — event loop and input handling for `x/code/tui`.
+  - `charm.land/lipgloss/v2` — terminal styling for `x/code/tui`.
+  - `github.com/coder/websocket` — WebSocket transport for `x/serve` JSON-RPC.
+  - `github.com/robfig/cron/v3` — scheduling for `x/serve` triggers.
+  - `github.com/santhosh-tekuri/jsonschema/v6` — JSON Schema validation for tools and evaluators.
+  - `github.com/yuin/goldmark` — Markdown parsing for section-level asset patches.
+  - `go.yaml.in/yaml/v3` — YAML parsing for extension profiles and eval CI configuration.
+- Add a well-maintained third-party dependency when it clearly beats hand-rolled code, and say why in the PR. Heavy optional drivers/runtimes live in independent sub-modules (`integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`, `deep/interpreter`, `rag/pdf`, `integrations/sandbox/modal`, `integrations/otel/otelsdk`).
 - Tests never touch the real home: set `THREADS3_CONFIG_DIR` (see `internal/configdir`).
 - Public APIs of the core packages are pinned in `api/*.txt` (`go test ./internal/apicheck`).
 - Main module links no SQLite (`internal/layering` checks it).

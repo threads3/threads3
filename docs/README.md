@@ -8,7 +8,8 @@ Start here when building agents or services with `threads3`:
 
 | Document | Purpose |
 |---|---|
-| [`README.md`](../README.md) | Overview of the layers (`deep` → `agent` → `durable` → `log`), installation, optional sub-modules, models, and stability table. |
+| [`README.md`](../README.md) | Overview of the layers (`deep` → `agent` → `durable` → `log`), installation, optional sub-modules, and models. See [`docs/stability.md`](stability.md) for API stability. |
+| [`docs/choosing.md`](choosing.md) | Recommended layer, persistence, and deployment for common scenarios, plus the boundaries between workflow and retrieval packages. |
 | [`docs/guides.md`](guides.md) | Task-oriented guides: choosing a layer, production persistence & side-effect safety, debugging prompts/middleware, and customizing or restricting middleware. |
 | [`docs/tracing.md`](tracing.md) | Unified callbacks and tracing exporters (OTel GenAI, Langfuse, LangSmith, OpenInference, cozeloop). |
 | [`docs/evals.md`](evals.md) | Evaluation datasets, experiment comparison, capture/replay, simulated users, and CI gates. |

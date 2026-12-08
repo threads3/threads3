@@ -21,8 +21,8 @@ import (
 	"testing"
 )
 
-// public lists the packages whose API is pinned (the stable and beta
-// rows of the README's stability table and the extension contracts).
+// public lists the packages whose APIs are pinned, including packages
+// outside the planned 1.0 stability scope documented in docs/stability.md.
 var public = []string{
 	"kv", "kv/kvtest", "kv/storekv",
 	"assets", "assets/agentmw",

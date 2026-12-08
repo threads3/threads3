@@ -1,5 +1,5 @@
-// Package host bridges package deep to engine/server hosts that assemble
-// agent.Definition values (for example github.com/threads3/runtime).
+// Package host assembles serializable agent.Definition values into deep
+// harnesses using tools, models and other strategies supplied by the host.
 // Application code embedding deep directly does not need this package.
 package host
 

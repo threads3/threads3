@@ -22,4 +22,4 @@ go run ./cookbook/01-deep-agent -live    # real provider
 
 Runnable GoDoc examples also live in `deep/example_test.go`, `deep/interpreter/example_test.go`, `mcp/mcpserver/example_test.go`, `rag/example_test.go`, `model/stream_test.go`, `tool/simple_test.go`, and `integrations/model/fake/script_test.go`.
 
-Engine / host runtime examples (Track 2 & Track 3: `local`, `engine`, `server`, `serve`, `govern`, `graph`) live in the companion `github.com/threads3/runtime` module (`cookbook/`).
+These examples embed the framework directly. For an HTTP service, see the [REST/SSE example](../docs/guides.md#5-serving-agents-over-rest-and-sse) using the optional `x/serve` layer.
