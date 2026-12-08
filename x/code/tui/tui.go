@@ -28,6 +28,9 @@ type Config struct {
 	// store and return it. Nil means the corresponding /command is read-only.
 	SetApprovalMode func(code.ApprovalMode) (*code.Agent, error)
 	SetModel        func(string) (*code.Agent, error)
+	// OnThreadChange runs synchronously when the active thread changes,
+	// including when the first turn assigns an ID or /fork succeeds.
+	OnThreadChange func(string)
 	// Commands are extension slash commands (without the leading slash).
 	Commands map[string]func(string) string
 }
@@ -83,6 +86,16 @@ func New(cfg Config) tea.Model {
 }
 
 func (m *uiModel) Init() tea.Cmd { return nil }
+
+func (m *uiModel) setThread(id string) {
+	if id == "" || id == m.thread {
+		return
+	}
+	m.thread = id
+	if m.cfg.OnThreadChange != nil {
+		m.cfg.OnThreadChange(id)
+	}
+}
 
 func (m *uiModel) line(s string) {
 	m.lines = append(m.lines, strings.Split(strings.TrimRight(s, "\n"), "\n")...)
@@ -263,7 +276,7 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 		case agent.EventResult:
 			m.flushText()
 			if ev.Result != nil {
-				m.thread = ev.Result.Thread
+				m.setThread(ev.Result.Thread)
 				if ev.Result.Status == agent.StatusPaused {
 					m.paused = ev.Result
 					m.pending = deep.Requests(ev.Result)
@@ -422,7 +435,7 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.line(errStyle.Render("fork: " + err.Error()))
 		} else {
-			m.thread = id
+			m.setThread(id)
 			m.line("forked to " + id)
 		}
 	case "undo":

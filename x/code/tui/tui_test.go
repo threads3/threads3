@@ -38,6 +38,45 @@ func TestSlashCommandView(t *testing.T) {
 	}
 }
 
+func TestActiveThreadChange(t *testing.T) {
+	dir := t.TempDir()
+	reply := fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn}}
+	a, err := code.New(fake.New(fake.Config{Steps: []fake.Step{reply, reply}}), code.Config{Workdir: dir, ConfigDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	var changes []string
+	model := tui.New(tui.Config{Agent: a, Workdir: dir, OnThreadChange: func(id string) {
+		changes = append(changes, id)
+	}})
+	submit := func(text string) {
+		t.Helper()
+		for _, r := range text {
+			model, _ = model.Update(key(r, string(r)))
+		}
+		var cmd tea.Cmd
+		model, cmd = model.Update(key(tea.KeyEnter, ""))
+		model = drain(t, model, cmd)
+	}
+	submit("/fork missing")
+	if len(changes) != 0 {
+		t.Fatalf("failed fork notified the host: %v", changes)
+	}
+	submit("first turn")
+	if len(changes) != 1 || changes[0] == "" {
+		t.Fatalf("generated thread not reported: %v", changes)
+	}
+	submit("/fork new-branch")
+	if len(changes) != 2 || changes[1] != "new-branch" {
+		t.Fatalf("fork thread not reported: %v", changes)
+	}
+	submit("same thread")
+	if len(changes) != 2 {
+		t.Fatalf("unchanged thread reported again: %v", changes)
+	}
+}
+
 func drain(t *testing.T, model tea.Model, cmd tea.Cmd) tea.Model {
 	t.Helper()
 	for i := 0; cmd != nil && i < 100; i++ {
