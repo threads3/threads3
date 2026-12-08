@@ -299,7 +299,7 @@ class Client:
                 args += ["--instructions", self.instructions]
             if self.fake_script:
                 args += ["--fake-script", self.fake_script]
-            proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=64 * 1024 * 1024)
             self._transport = _StdioTransport(proc)
         self._reader = asyncio.create_task(self._read_loop())
         hello = await self._call("sdk.hello", {})
