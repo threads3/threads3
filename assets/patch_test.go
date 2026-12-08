@@ -163,6 +163,21 @@ func TestPatchUpsertSectionUsesMarkdownHeadingSemantics(t *testing.T) {
 	}
 }
 
+func TestPatchUpsertSectionStopsAtUntitledMarkdownHeading(t *testing.T) {
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	for _, marker := range []string{"##", "## ", "## ##"} {
+		in := "## Examples\n\nold\n\n" + marker + "\n\nuntitled instructions\n\n## Next\n\nkeep\n"
+		out, err := patch.Apply([]byte(in))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := string(out)
+		if !strings.Contains(got, marker+"\n\nuntitled instructions") || !strings.Contains(got, "## Next\n\nkeep") {
+			t.Fatalf("untitled heading %q was not a boundary: %q", marker, got)
+		}
+	}
+}
+
 func TestPatchUpsertSectionUsesMarkdownFenceRules(t *testing.T) {
 	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
 

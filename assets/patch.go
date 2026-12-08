@@ -20,7 +20,7 @@ const (
 )
 
 // PatchOperation is one deterministic text modification. Section names a
-// Markdown level-2 heading without the leading "## " for upsert_section.
+// Markdown level-2 heading for upsert_section, such as an ATX heading without its leading "## ".
 type PatchOperation struct {
 	Op      string `json:"op"`
 	Find    string `json:"find,omitempty"`
@@ -112,6 +112,11 @@ type markdownHeading struct {
 	title string
 }
 
+type markdownInsertion struct {
+	at     int
+	length int
+}
+
 func markdownLineStart(text string, pos int) int {
 	if pos > len(text) {
 		pos = len(text)
@@ -122,8 +127,78 @@ func markdownLineStart(text string, pos int) int {
 	return 0
 }
 
+func markdownEmptyATXInsertion(line string) (pos int, insertion string, ok bool) {
+	column := 0
+	for pos < len(line) {
+		if line[pos] == ' ' {
+			column++
+		} else if line[pos] == '\t' {
+			column += 4 - column%4
+		} else {
+			break
+		}
+		pos++
+	}
+	if column > 3 || pos+1 >= len(line) || line[pos] != '#' || line[pos+1] != '#' {
+		return 0, "", false
+	}
+	pos += 2
+	if pos < len(line) && line[pos] == '#' {
+		return 0, "", false
+	}
+	if pos == len(line) {
+		return pos, " x", true
+	}
+	if line[pos] != ' ' && line[pos] != '\t' {
+		return 0, "", false
+	}
+	rest := strings.Trim(line[pos:], " \t")
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '#' {
+			return 0, "", false
+		}
+	}
+	return pos + 1, "x", true
+}
+
+func prepareMarkdownHeadings(text string) (string, []markdownInsertion, map[int]bool) {
+	var out strings.Builder
+	out.Grow(len(text))
+	var inserts []markdownInsertion
+	emptyStarts := map[int]bool{}
+	offset := 0
+	for _, piece := range strings.SplitAfter(text, "\n") {
+		line := strings.TrimSuffix(piece, "\n")
+		line = strings.TrimSuffix(line, "\r")
+		if pos, insertion, ok := markdownEmptyATXInsertion(line); ok {
+			out.WriteString(piece[:pos])
+			out.WriteString(insertion)
+			out.WriteString(piece[pos:])
+			inserts = append(inserts, markdownInsertion{at: offset + pos, length: len(insertion)})
+			emptyStarts[offset] = true
+		} else {
+			out.WriteString(piece)
+		}
+		offset += len(piece)
+	}
+	return out.String(), inserts, emptyStarts
+}
+
+func markdownOriginalPosition(pos int, inserts []markdownInsertion) int {
+	shift := 0
+	for _, insert := range inserts {
+		transformedAt := insert.at + shift
+		if pos < transformedAt+insert.length {
+			break
+		}
+		shift += insert.length
+	}
+	return pos - shift
+}
+
 func markdownH2Headings(text string) []markdownHeading {
-	source := []byte(text)
+	prepared, inserts, emptyStarts := prepareMarkdownHeadings(text)
+	source := []byte(prepared)
 	doc := goldmark.New().Parser().Parse(mdtext.NewReader(source))
 	var headings []markdownHeading
 	for node := doc.FirstChild(); node != nil; node = node.NextSibling() {
@@ -132,10 +207,12 @@ func markdownH2Headings(text string) []markdownHeading {
 			continue
 		}
 		segment := heading.Lines().At(0)
-		headings = append(headings, markdownHeading{
-			start: markdownLineStart(text, segment.Start),
-			title: strings.TrimSpace(string(heading.Lines().Value(source))),
-		})
+		start := markdownOriginalPosition(markdownLineStart(prepared, segment.Start), inserts)
+		title := strings.TrimSpace(string(heading.Lines().Value(source)))
+		if emptyStarts[start] {
+			title = ""
+		}
+		headings = append(headings, markdownHeading{start: start, title: title})
 	}
 	return headings
 }
