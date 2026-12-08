@@ -593,7 +593,8 @@ func snapshotAssets(ctx context.Context, store assets.Store, agent string, refs 
 	byKey := map[string]assets.Ref{}
 	for _, ref := range refs {
 		key := AssetKey(ref.Kind, ref.Name)
-		if _, ok := byKey[key]; !ok {
+		current, ok := byKey[key]
+		if !ok || (!pinnedRef(current) && pinnedRef(ref)) {
 			byKey[key] = ref
 		}
 	}
@@ -620,6 +621,10 @@ func snapshotAssets(ctx context.Context, store assets.Store, agent string, refs 
 		out[key] = a
 	}
 	return out, nil
+}
+
+func pinnedRef(ref assets.Ref) bool {
+	return ref.Version != "" || ref.Digest != ""
 }
 
 func sortedRefKeys(m map[string]assets.Ref) []string {
