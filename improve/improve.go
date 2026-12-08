@@ -439,6 +439,9 @@ func gateProblems(exp evals.Experiment, gate evals.Gate, baseline *evals.Experim
 	if baseline == nil {
 		problems = append(problems, "missing baseline experiment")
 	} else {
+		if baseline.Summary.Errors != 0 {
+			problems = append(problems, fmt.Sprintf("%d baseline target errors", baseline.Summary.Errors))
+		}
 		if err := evals.CheckGate(exp, gate, baseline); err != nil {
 			problems = append(problems, err.Error())
 		}
