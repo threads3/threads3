@@ -667,8 +667,8 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 	return root.Chmod(rel, perm)
 }
 
-// UndoCheckpoint restores a checkpoint. Files that are neither tracked nor
-// ordinary untracked files (notably ignored build output) are left alone.
+// UndoCheckpoint restores a checkpoint without deleting files that are
+// ignored before or after recovery.
 func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if err := requireGitWorktreeRoot(ctx, workdir); err != nil {
 		return err
@@ -701,6 +701,13 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	defer root.Close()
 	if err := validateCheckpointConflicts(root, entries); err != nil {
 		return err
+	}
+	ignored, err := gitRaw(ctx, workdir, nil, "ls-files", "-z", "--others", "--ignored", "--exclude-standard")
+	if err != nil {
+		return err
+	}
+	for _, path := range zsplitRaw(ignored) {
+		keep[path] = true
 	}
 	for _, e := range entries {
 		if !safeTreePath(e.path) {
