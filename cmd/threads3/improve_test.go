@@ -121,6 +121,50 @@ func TestTrainCLIRecordsHighWeightFeedback(t *testing.T) {
 	}
 }
 
+func TestTrainCLIReacceptsExpiredFeedback(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	logs := filepath.Join(root, "logs")
+	assetDir := filepath.Join(root, "assets")
+	if err := os.MkdirAll(assetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init")
+	cmd.Dir = assetDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	threads := log.NewJSONL(logs)
+	h, err := threads.Create(ctx, log.Header{ID: "train/support", Meta: map[string]string{"agent": "support", "improve": "train"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalTrainFeedback, Text: "prefer concise answers", Weight: 5, Time: time.Now().Add(-48 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	out, errb, code := runCLI("train", "--store", logs, "--assets", assetDir, "--agent", "support", "--iterations", "1", "--since", "1h", "--feedback", "prefer concise answers")
+	if code != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errb)
+	}
+	h, err = threads.Open(ctx, "train/support", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	entries, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signals := improve.CollectThread("train/support", entries, time.Time{})
+	if len(signals) != 2 {
+		t.Fatalf("signals %+v", signals)
+	}
+}
+
 func TestImproveReportOutputPermissions(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "report.json")

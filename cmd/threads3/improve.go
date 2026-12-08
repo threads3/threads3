@@ -100,17 +100,17 @@ func executeImprove(ctx context.Context, cfg improveCLIConfig) (*improve.Report,
 	if err != nil {
 		return nil, err
 	}
+	window, err := parseSinceWindow(cfg.Since)
+	if err != nil {
+		return nil, err
+	}
 	for _, feedback := range cfg.Feedback {
 		if strings.TrimSpace(feedback) == "" {
 			continue
 		}
-		if err := appendTrainFeedback(ctx, threads, cfg.Agent, feedback); err != nil {
+		if err := appendTrainFeedback(ctx, threads, cfg.Agent, feedback, window); err != nil {
 			return nil, err
 		}
-	}
-	window, err := parseSinceWindow(cfg.Since)
-	if err != nil {
-		return nil, err
 	}
 	icfg := improve.Config{
 		Agent:       cfg.Agent,
@@ -397,7 +397,7 @@ func gitConfigValue(dir, key string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func appendTrainFeedback(ctx context.Context, store log.Store, agent, feedback string) error {
+func appendTrainFeedback(ctx context.Context, store log.Store, agent, feedback string, window time.Duration) error {
 	id := "train/" + trainIDSegment(agent)
 	h, err := store.Open(ctx, id, log.ReadWrite)
 	if errors.Is(err, log.ErrNotFound) {
@@ -411,12 +411,16 @@ func appendTrainFeedback(ctx context.Context, store log.Store, agent, feedback s
 	if err != nil {
 		return err
 	}
+	cutoff := time.Time{}
+	if window > 0 {
+		cutoff = time.Now().Add(-window)
+	}
 	for _, e := range entries {
 		if !improve.SignalEntry.Is(e) {
 			continue
 		}
 		signal, err := improve.SignalEntry.Decode(e)
-		if err == nil && signal.Kind == improve.SignalTrainFeedback && signal.Text == feedback {
+		if err == nil && signal.Kind == improve.SignalTrainFeedback && signal.Text == feedback && (cutoff.IsZero() || !signal.Time.Before(cutoff)) {
 			return nil
 		}
 	}
