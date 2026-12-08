@@ -283,6 +283,28 @@ func (b instancePatchBackend) Write(ctx context.Context, p string, data []byte) 
 	return b.sb.WriteFile(ctx, p, data)
 }
 
+// IsDirectory distinguishes a directory from a merely absent regular file.
+// Several provider ReadFile implementations use test -f and therefore report
+// both cases as fs.ErrNotExist; rollback must never guess that a directory is
+// a file it created.
+func (b instancePatchBackend) IsDirectory(ctx context.Context, p string) (bool, error) {
+	r, err := b.sb.Exec(ctx, "test -d "+ShQuote(p), "/", nil)
+	if err != nil {
+		return false, err
+	}
+	if r.TimedOut {
+		return false, errors.New("test -d timed out")
+	}
+	switch r.ExitCode {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	default:
+		return false, fmt.Errorf("test -d exited %d", r.ExitCode)
+	}
+}
+
 func (b instancePatchBackend) Delete(ctx context.Context, p string) error {
 	var out bytes.Buffer
 	r, err := b.sb.Exec(ctx, "rm -f -- "+ShQuote(p), "/", func(chunk []byte) { out.Write(chunk) })

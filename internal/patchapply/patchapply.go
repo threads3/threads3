@@ -8,17 +8,36 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"path"
+	"time"
 
+	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/tools/coding"
 )
 
-// Backend is the mutation surface needed by apply_patch. It intentionally
-// does not include listing or execution: rollback only has to know how to
-// inspect, replace and remove files.
+// Backend is the mutation surface needed by apply_patch. Listing and exact
+// directory probes stay optional capabilities: rollback only requires the
+// three operations below, but implementations that can expose type information
+// are consulted before a missing path is treated as a regular file.
 type Backend interface {
 	Read(ctx context.Context, path string) ([]byte, error)
 	Write(ctx context.Context, path string, data []byte) error
 	Delete(ctx context.Context, path string) error
+}
+
+// directoryChecker is an optional exact type probe for backends whose
+// primary interface cannot distinguish a missing file from a directory.
+type directoryChecker interface {
+	IsDirectory(ctx context.Context, path string) (bool, error)
+}
+
+// listBackend is the standard backend.Backend listing surface. Several
+// remote ReadFile implementations intentionally test "is a regular file"
+// and report directories as fs.ErrNotExist; without this check, rollback of
+// a failed add could mistake a pre-existing directory for a file it created
+// and recursively delete user data.
+type listBackend interface {
+	List(ctx context.Context, dir string, recursive bool) ([]backend.FileInfo, error)
 }
 
 // OperationFailure describes a backend write/delete failure after a patch
@@ -67,8 +86,9 @@ type fileState struct {
 //  4. an operational write/delete failure triggers reverse-order
 //     compensation for every operation attempted, including the failed one
 //     because a backend write may have partially replaced its destination;
-//  5. rollback uses a non-cancelled context so caller cancellation does not
-//     turn a partial patch into permanent corruption.
+//  5. rollback is detached from caller cancellation but bounded to two
+//     minutes, so neither cancellation nor a dead backend can silently turn a
+//     partial patch into permanent corruption or an endless tool call.
 //
 // This cannot serialize concurrent external writers or restore metadata that
 // Backend does not expose (for example file modes). Rollback removes created
@@ -149,6 +169,13 @@ func snapshot(ctx context.Context, b Backend, paths []string, display func(strin
 		data, err := b.Read(ctx, p)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			isDir, inspectErr := inspectDirectory(ctx, b, p)
+			switch {
+			case inspectErr != nil:
+				return nil, fmt.Errorf("inspect %s: %w", display(p), inspectErr)
+			case isDir:
+				return nil, fmt.Errorf("%s is a directory", display(p))
+			}
 			states[p] = fileState{}
 		case err != nil:
 			return nil, fmt.Errorf("read current %s: %w", display(p), err)
@@ -159,6 +186,36 @@ func snapshot(ctx context.Context, b Backend, paths []string, display func(strin
 		}
 	}
 	return states, nil
+}
+
+// inspectDirectory answers whether p is a directory when the backend can
+// prove it. Backends without either optional surface return false: their
+// delete implementations may still be recursive, but most local/store/state
+// backends do expose List, and remote executor adapters expose IsDirectory.
+func inspectDirectory(ctx context.Context, b Backend, p string) (bool, error) {
+	if p == "/" {
+		return true, nil
+	}
+	if checker, ok := b.(directoryChecker); ok {
+		return checker.IsDirectory(ctx, p)
+	}
+	lister, ok := b.(listBackend)
+	if !ok {
+		return false, nil
+	}
+	entries, err := lister.List(ctx, path.Dir(p), false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if entry.Path == p {
+			return entry.IsDir, nil
+		}
+	}
+	return false, nil
 }
 
 func stateReader(states map[string]fileState) func(string) ([]byte, error) {
@@ -173,11 +230,11 @@ func stateReader(states map[string]fileState) func(string) ([]byte, error) {
 
 // rollback restores the original state of every attempted change in reverse
 // order. Reverse order matters for renames, whose plan writes the destination
-// before deleting the source. Cleanup deliberately uses context.WithoutCancel:
-// abandoning rollback because the caller cancelled would leave the partial
-// patch behind, which is exactly what apply_patch must avoid.
+// before deleting the source. Cleanup is detached from caller cancellation but
+// bounded, so a dead backend fails compensation explicitly instead of hanging.
 func rollback(ctx context.Context, b Backend, states map[string]fileState, applied []coding.PatchChange, display func(string) string) error {
-	rollbackCtx := context.WithoutCancel(ctx)
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	defer cancel()
 	var errs []error
 	for i := len(applied) - 1; i >= 0; i-- {
 		p := applied[i].Path

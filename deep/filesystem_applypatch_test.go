@@ -7,7 +7,9 @@ import (
 	"io/fs"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -16,6 +18,7 @@ import (
 // without depending on the failure behavior of any one real backend.
 type patchTestBackend struct {
 	files      map[string][]byte
+	writeHook  func(ctx context.Context, path string, data []byte)
 	failWrite  func(path string, data []byte) error
 	failDelete func(path string) error
 }
@@ -29,6 +32,9 @@ func (b *patchTestBackend) Read(_ context.Context, p string) ([]byte, error) {
 }
 
 func (b *patchTestBackend) Write(ctx context.Context, p string, data []byte) error {
+	if b.writeHook != nil {
+		b.writeHook(ctx, p, data)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -55,8 +61,17 @@ func (b *patchTestBackend) Delete(_ context.Context, p string) error {
 	return nil
 }
 
-func (b *patchTestBackend) List(context.Context, string, bool) ([]FileInfo, error) {
-	return nil, nil
+func (b *patchTestBackend) List(_ context.Context, dir string, recursive bool) ([]FileInfo, error) {
+	var files []FileInfo
+	for p, data := range b.files {
+		if under(p, dir) {
+			files = append(files, FileInfo{Path: p, Size: int64(len(data))})
+		}
+	}
+	if recursive {
+		return files, nil
+	}
+	return backend.Children(files, dir), nil
 }
 
 func applyPatchTool(t *testing.T, b Backend) tool.Tool {
@@ -243,8 +258,15 @@ func TestApplyPatchRollsBackFailedDelete(t *testing.T) {
 func TestApplyPatchReportsIncompleteRollback(t *testing.T) {
 	injected := errors.New("injected write failure")
 	restoreFailure := errors.New("injected rollback failure")
+	var rollbackDeadline time.Time
+	var rollbackHasDeadline bool
 	backend := &patchTestBackend{
 		files: map[string][]byte{"/a.txt": []byte("original A\n")},
+		writeHook: func(ctx context.Context, p string, data []byte) {
+			if p == "/a.txt" && string(data) == "original A\n" {
+				rollbackDeadline, rollbackHasDeadline = ctx.Deadline()
+			}
+		},
 		failWrite: func(p string, data []byte) error {
 			switch {
 			case p == "/fail.txt":
@@ -274,5 +296,47 @@ func TestApplyPatchReportsIncompleteRollback(t *testing.T) {
 	}
 	if got := string(backend.files["/a.txt"]); got != "changed A\n" {
 		t.Fatalf("file after failed rollback = %q, want changed content", got)
+	}
+	if !rollbackHasDeadline {
+		t.Fatal("rollback write context has no deadline")
+	}
+	if until := time.Until(rollbackDeadline); until <= 0 || until > 2*time.Minute {
+		t.Fatalf("rollback deadline in %v, want within 2m", until)
+	}
+}
+
+func TestApplyPatchRejectsDirectoryTargetsBeforeWriting(t *testing.T) {
+	backend := &patchTestBackend{files: map[string][]byte{
+		"/a.txt":        []byte("original A\n"),
+		"/dir/keep.txt": []byte("keep\n"),
+	}}
+	tt := applyPatchTool(t, backend)
+	res := runPatch(t, tt, `*** Begin Patch
+*** Update File: a.txt
+-original A
++changed A
+*** Add File: dir
++must not replace a directory
+*** End Patch`)
+	text := resultText(res)
+	if !res.IsError || !strings.Contains(text, "is a directory") || !strings.Contains(text, "nothing was changed") {
+		t.Fatalf("apply_patch directory result: error=%v text=%q", res.IsError, text)
+	}
+	if got := string(backend.files["/a.txt"]); got != "original A\n" {
+		t.Fatalf("a.txt changed before directory validation: %q", got)
+	}
+	if got := string(backend.files["/dir/keep.txt"]); got != "keep\n" {
+		t.Fatalf("directory contents changed: %q", got)
+	}
+
+	res = runPatch(t, tt, `*** Begin Patch
+*** Add File: /
++must not replace the root
+*** End Patch`)
+	if text := resultText(res); !res.IsError || !strings.Contains(text, "is a directory") {
+		t.Fatalf("apply_patch root directory result: error=%v text=%q", res.IsError, text)
+	}
+	if len(backend.files) != 2 {
+		t.Fatalf("root patch changed files: %#v", backend.files)
 	}
 }
