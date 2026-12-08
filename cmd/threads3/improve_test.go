@@ -1,0 +1,154 @@
+package main
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/threads3/threads3/assets"
+	"github.com/threads3/threads3/evals"
+	"github.com/threads3/threads3/improve"
+	"github.com/threads3/threads3/log"
+)
+
+func TestImproveCLIEndToEnd(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	logs := filepath.Join(root, "logs")
+	assetDir := filepath.Join(root, "assets")
+	for _, args := range [][]string{{"init"}, {"config", "user.email", "test@example.com"}, {"config", "user.name", "Test"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = assetDir
+		if args[0] == "init" {
+			if err := os.MkdirAll(assetDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	store, err := assets.NewGitStore(assetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("Answer carefully.\n")}, "base"); err != nil {
+		t.Fatal(err)
+	}
+	threads := log.NewJSONL(logs)
+	h, err := threads.Create(ctx, log.Header{ID: "support-case", Meta: map[string]string{"agent": "support"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalNegative, Text: "missing grounding"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dataset := filepath.Join(root, "cases.jsonl")
+	if err := evals.SaveDataset(dataset, evals.Dataset{Cases: []evals.Case{{ID: "c1", Input: "q", Expected: evals.Expectation{Text: "answer"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	out, errb, code := runCLI("improve", "--store", logs, "--assets", assetDir, "--agent", "support", "--dataset", dataset, "--target", "cat {asset_file} >/dev/null; printf answer", "--publish")
+	if code != 0 {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errb)
+	}
+	if !strings.Contains(out, "published 1") {
+		t.Fatalf("out %q", out)
+	}
+	if _, err := store.ResolveLabel(ctx, "prompt", "support/system", "candidate"); err != nil {
+		t.Fatal(err)
+	}
+	reportPath := filepath.Join(root, "report.json")
+	out, errb, code = runCLI("improve", "--store", logs, "--assets", assetDir, "--agent", "support", "--output", reportPath)
+	if code != 0 || !strings.Contains(out, "proposed 1") {
+		t.Fatalf("proposal-only code=%d out=%q err=%q", code, out, errb)
+	}
+	if st, err := os.Stat(reportPath); err != nil || st.Size() == 0 {
+		t.Fatalf("report stat %v %v", st, err)
+	}
+}
+
+func TestTrainCLIRecordsHighWeightFeedback(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+	logs := filepath.Join(root, "logs")
+	assetDir := filepath.Join(root, "assets")
+	for _, args := range [][]string{{"init"}, {"config", "user.email", "test@example.com"}, {"config", "user.name", "Test"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = assetDir
+		if args[0] == "init" {
+			if err := os.MkdirAll(assetDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	out, errb, code := runCLI("train", "--store", logs, "--assets", assetDir, "--agent", "support", "--iterations", "1", "--feedback", "prefer concise answers")
+	if code != 0 || !strings.Contains(out, "proposed 1") {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errb)
+	}
+	h, err := log.NewJSONL(logs).Open(ctx, "train/support", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	entries, err := log.All(ctx, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signals := improve.CollectThread("train/support", entries, time.Time{})
+	if len(signals) != 1 || signals[0].Weight != 5 || signals[0].Kind != improve.SignalTrainFeedback {
+		t.Fatalf("signals %+v", signals)
+	}
+}
+
+func TestImproveRollbackCLI(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git binary not available")
+	}
+	ctx := context.Background()
+	assetDir := filepath.Join(t.TempDir(), "assets")
+	if err := os.MkdirAll(assetDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init"}, {"config", "user.email", "test@example.com"}, {"config", "user.name", "Test"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = assetDir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	store, err := assets.NewGitStore(assetDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "a/b", Data: []byte("one")}, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "a/b", Data: []byte("two")}, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, second, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	out, errb, code := runCLI("improve", "rollback", "--assets", assetDir, "--kind", "prompt", "--name", "a/b")
+	if code != 0 || !strings.Contains(out, first.Version) {
+		t.Fatalf("code=%d out=%q err=%q", code, out, errb)
+	}
+}

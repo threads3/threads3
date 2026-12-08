@@ -1,0 +1,122 @@
+const SignalApprovalRejected
+const SignalCostExceeded
+const SignalEvalFailed
+const SignalGuardrailFailed
+const SignalLatencyExceeded
+const SignalNegative
+const SignalPositive
+const SignalToolError
+const SignalTrainFeedback
+field Candidate.Asset assets.Ref
+field Candidate.Base assets.Ref
+field Candidate.BaseMissing bool
+field Candidate.Optimizer string
+field Candidate.Patch assets.Patch
+field Candidate.Reason string
+field Candidate.Signals []string
+field CandidateReport.Candidate Candidate
+field CandidateReport.Comparison *evals.Comparison
+field CandidateReport.Error string
+field CandidateReport.Experiment *evals.Experiment
+field CandidateReport.Problems []string
+field CandidateReport.Published assets.Ref
+field CandidateReport.Status string
+field Config.Agent string
+field Config.AllowedKinds []string
+field Config.AssetRefs []assets.Ref
+field Config.Assets assets.Store
+field Config.Baseline *evals.Experiment
+field Config.BaselineTarget evals.Target
+field Config.BaselineTargetFor TargetFactory
+field Config.CandidateTarget TargetFactory
+field Config.Dataset *evals.Dataset
+field Config.EvalConcurrency int
+field Config.EvalRepeats int
+field Config.Evaluators []evals.Evaluator
+field Config.Gate evals.Gate
+field Config.Label string
+field Config.MaxCandidates int
+field Config.MaxSignals int
+field Config.MaxTrajectoryEntries int
+field Config.Optimizers []Optimizer
+field Config.Promote bool
+field Config.PromptAsset string
+field Config.Provenance map[string]string
+field Config.Publish bool
+field Config.RunID string
+field Config.RunStore log.Store
+field Config.Threads log.Store
+field Config.ToolAssets map[string]string
+field Config.Window time.Duration
+field FewShotSelector.Asset assets.Ref
+field FewShotSelector.MaxExamples int
+field IssueCluster.ID string
+field IssueCluster.Signals []Signal
+field IssueCluster.Summary string
+field IssueCluster.Target assets.Ref
+field IssueCluster.Weight float64
+field PromptRewriter.Asset assets.Ref
+field PromptRewriter.Model model.Model
+field ProposeInput.Agent string
+field ProposeInput.Assets map[string]assets.Asset
+field ProposeInput.Clusters []IssueCluster
+field ProposeInput.Signals []Signal
+field ProposeInput.Trajectories map[string][]log.Entry
+field Report.Agent string
+field Report.Candidates []CandidateReport
+field Report.Clusters []IssueCluster
+field Report.FinishedAt time.Time
+field Report.Problems []string
+field Report.Signals []Signal
+field Report.StartedAt time.Time
+field Report.Thread string
+field Signal.Asset string
+field Signal.Entry string
+field Signal.Kind string
+field Signal.Text string
+field Signal.Thread string
+field Signal.Time time.Time
+field Signal.Tool string
+field Signal.Weight float64
+field SkillDistiller.Model model.Model
+field SkillDistiller.SkillName string
+field ToolDescriber.Model model.Model
+field ToolDescriber.Tools map[string]string
+func AppendSignal(context.Context, log.Handle, Signal) error
+func ApplyCandidate(context.Context, assets.Store, Candidate) (assets.Asset, []byte, error)
+func AssetKey(string, string) string
+func Attribute(string, []Signal, string, map[string]string) []IssueCluster
+func Collect(context.Context, log.Store, string, time.Time) ([]Signal, map[string][]log.Entry, error)
+func CollectSignals([]log.Entry, time.Time) []Signal
+func CollectThread(string, []log.Entry, time.Time) []Signal
+func DefaultPromptName(string) string
+func DefaultPublishableKinds() []string
+func DefaultToolName(string, string) string
+func Improve(context.Context, Config) (*Report, error)
+func PublishCandidate(context.Context, assets.Store, Candidate, string, []string, map[string]string) (assets.Ref, error)
+func ResolveCandidate(context.Context, assets.Store, Candidate) (Candidate, error)
+func Rollback(context.Context, assets.Store, string, string, string) (assets.Ref, error)
+method (FewShotSelector) Name() string
+method (FewShotSelector) Propose(context.Context, ProposeInput) ([]Candidate, error)
+method (PromptRewriter) Name() string
+method (PromptRewriter) Propose(context.Context, ProposeInput) ([]Candidate, error)
+method (SkillDistiller) Name() string
+method (SkillDistiller) Propose(context.Context, ProposeInput) ([]Candidate, error)
+method (ToolDescriber) Name() string
+method (ToolDescriber) Propose(context.Context, ProposeInput) ([]Candidate, error)
+method Optimizer.Name() string
+method Optimizer.Propose(context.Context, ProposeInput) ([]Candidate, error)
+type Candidate struct
+type CandidateReport struct
+type Config struct
+type FewShotSelector struct
+type IssueCluster struct
+type Optimizer interface
+type PromptRewriter struct
+type ProposeInput struct
+type Report struct
+type Signal struct
+type SkillDistiller struct
+type TargetFactory func(context.Context, Candidate, []byte) (evals.Target, error)
+type ToolDescriber struct
+var SignalEntry

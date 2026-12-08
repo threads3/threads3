@@ -49,6 +49,10 @@ Optional heavy integrations and database drivers live in independent sub-modules
 
 `evals` runs JSONL datasets against agents or arbitrary targets with deterministic scorers, repeated concurrent experiments, regression comparison, offline model replay, tool stubs, simulated users and CI gates. See [Evaluation and regression](docs/evals.md).
 
+## Self-improvement
+
+`improve` collects explicit feedback and failure signals, attributes them to versioned assets, proposes structured patches with four built-in optimizers, evaluates candidates against a baseline and publishes only gate-passing immutable asset versions. `threads3 improve`/`train` provide the CLI workflow and rollback. See [Self-improvement and asset rollout](docs/improve.md).
+
 ## `durable` and `flow`: custom workflows
 
 Use `durable.Run` with `durable.Step`, `durable.Await`, `durable.Effect` and `durable.Go` for deterministic replayed Go workflows. Use `flow` when a serializable declarative state machine is a better fit.

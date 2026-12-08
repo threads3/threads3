@@ -1,0 +1,40 @@
+package assets_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/threads3/threads3/assets"
+)
+
+func TestPatchApplyOperations(t *testing.T) {
+	patch := assets.Patch{Operations: []assets.PatchOperation{
+		{Op: assets.PatchReplaceAll, Find: "old", Text: "new"},
+		{Op: assets.PatchUpsertSection, Section: "Learned guidance", Text: "Do not guess."},
+	}}
+	out, err := patch.Apply([]byte("old instructions\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	if !strings.Contains(text, "new instructions") || !strings.Contains(text, "## Learned guidance\n\nDo not guess.") {
+		t.Fatalf("out %q", text)
+	}
+	_, err = patch.Apply(out)
+	if err == nil {
+		t.Fatal("missing replace_all text accepted")
+	}
+}
+
+func TestPatchUpsertSectionReplacesOnlyThatSection(t *testing.T) {
+	in := "## One\n\nfirst\n\n## Two\n\nsecond\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "One", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	if !strings.Contains(got, "## One\n\nupdated") || !strings.Contains(got, "## Two\n\nsecond") || strings.Contains(got, "first") {
+		t.Fatalf("out %q", got)
+	}
+}

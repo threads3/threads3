@@ -1,0 +1,145 @@
+package assets
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf8"
+)
+
+// Patch operation names for structured text asset updates.
+const (
+	PatchReplaceAll    = "replace_all"
+	PatchAppend        = "append"
+	PatchPrepend       = "prepend"
+	PatchUpsertSection = "upsert_section"
+)
+
+// PatchOperation is one deterministic text modification. Section names a
+// Markdown level-2 heading without the leading "## " for upsert_section.
+type PatchOperation struct {
+	Op      string `json:"op"`
+	Find    string `json:"find,omitempty"`
+	Text    string `json:"text,omitempty"`
+	Section string `json:"section,omitempty"`
+}
+
+// Patch is a structured modification to a text asset. It deliberately does
+// not carry free-form replacement bytes outside typed operations.
+type Patch struct {
+	Operations []PatchOperation `json:"operations"`
+}
+
+// Validate checks patch structure.
+func (p Patch) Validate() error {
+	if len(p.Operations) == 0 {
+		return errors.New("assets: patch has no operations")
+	}
+	for i, op := range p.Operations {
+		if !utf8.ValidString(op.Find) || !utf8.ValidString(op.Text) || !utf8.ValidString(op.Section) {
+			return fmt.Errorf("assets: patch operation %d is not valid utf-8", i)
+		}
+		switch op.Op {
+		case PatchReplaceAll:
+			if op.Find == "" {
+				return fmt.Errorf("assets: patch operation %d replace_all has empty find", i)
+			}
+		case PatchAppend, PatchPrepend:
+			if strings.TrimSpace(op.Text) == "" {
+				return fmt.Errorf("assets: patch operation %d %s has empty text", i, op.Op)
+			}
+		case PatchUpsertSection:
+			if strings.TrimSpace(op.Section) == "" || strings.ContainsAny(op.Section, "\r\n") {
+				return fmt.Errorf("assets: patch operation %d upsert_section has invalid section", i)
+			}
+			if strings.TrimSpace(op.Text) == "" {
+				return fmt.Errorf("assets: patch operation %d upsert_section has empty text", i)
+			}
+		default:
+			return fmt.Errorf("assets: patch operation %d has unknown op %q", i, op.Op)
+		}
+	}
+	return nil
+}
+
+// Apply applies p to UTF-8 text data. Operations run in order.
+func (p Patch) Apply(data []byte) ([]byte, error) {
+	if err := p.Validate(); err != nil {
+		return nil, err
+	}
+	if !utf8.Valid(data) {
+		return nil, errors.New("assets: patch target is not valid utf-8")
+	}
+	text := string(data)
+	for _, op := range p.Operations {
+		switch op.Op {
+		case PatchReplaceAll:
+			if !strings.Contains(text, op.Find) {
+				return nil, fmt.Errorf("assets: patch text %q not found", op.Find)
+			}
+			text = strings.ReplaceAll(text, op.Find, op.Text)
+		case PatchAppend:
+			text = appendText(text, op.Text, false)
+		case PatchPrepend:
+			text = appendText(op.Text, text, true)
+		case PatchUpsertSection:
+			text = upsertSection(text, op.Section, op.Text)
+		}
+	}
+	return []byte(text), nil
+}
+
+func appendText(base, addition string, prepend bool) string {
+	addition = strings.TrimSpace(addition)
+	if prepend {
+		if strings.TrimSpace(base) == "" {
+			return addition + "\n"
+		}
+		return addition + "\n\n" + strings.TrimLeft(base, "\r\n")
+	}
+	if strings.TrimSpace(base) == "" {
+		return addition + "\n"
+	}
+	return strings.TrimRight(base, "\r\n") + "\n\n" + addition + "\n"
+}
+
+func upsertSection(text, section, body string) string {
+	heading := "## " + section
+	body = strings.TrimSpace(body)
+	replacement := heading + "\n\n" + body + "\n"
+	lines := strings.SplitAfter(text, "\n")
+	start := -1
+	end := len(lines)
+	for i, line := range lines {
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed == heading {
+			start = i
+			end = len(lines)
+			for j := i + 1; j < len(lines); j++ {
+				if strings.HasPrefix(strings.TrimRight(lines[j], "\r\n"), "## ") {
+					end = j
+					break
+				}
+			}
+			break
+		}
+	}
+	if start < 0 {
+		return appendText(text, replacement, false)
+	}
+	var out strings.Builder
+	for _, line := range lines[:start] {
+		out.WriteString(line)
+	}
+	if start > 0 && !strings.HasSuffix(out.String(), "\n\n") {
+		out.WriteByte('\n')
+	}
+	out.WriteString(replacement)
+	if end < len(lines) {
+		out.WriteByte('\n')
+		for _, line := range lines[end:] {
+			out.WriteString(line)
+		}
+	}
+	return out.String()
+}

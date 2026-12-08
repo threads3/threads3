@@ -8,7 +8,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - **Governance & API pins:** `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `api/README.md` (`api/*.txt`).
 - **Internal package notes** (read before editing a package; keep each under 16 KB):
   - Core layers: `log/AGENTS.md`, `durable/AGENTS.md`, `agent/AGENTS.md`, `deep/AGENTS.md` (`deep/AGENTS-filesystem.md`, `deep/AGENTS-skills.md`, `deep/AGENTS-integrations.md`).
-  - Capabilities & integrations: `assets/AGENTS.md`, `ext/AGENTS.md`, `flow/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
+  - Capabilities & integrations: `assets/AGENTS.md`, `improve/AGENTS.md`, `ext/AGENTS.md`, `flow/AGENTS.md`, `hooks/AGENTS.md`, `memory/AGENTS.md`, `rag/AGENTS.md`, `tools/coding/AGENTS.md`, `integrations/AGENTS.md`.
 
 ## Package Layout
 
@@ -28,6 +28,7 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
 - `ext/` — extension system (`docs/design-ext.md`): `Host` / `Registry`, reversible registrations, three-domain events, YAML profiles; `deep.WithExtensions`: see `ext/AGENTS.md`.
 - `evals/` — evaluation composition layer (datasets, scorers, experiments, capture/replay helpers, simulated users, CI gates): see `evals/AGENTS.md`.
+- `improve/` — durable self-improvement composition (feedback signals, attribution, structured asset patches, optimizer proposals, regression gates, publication and rollback): see `improve/AGENTS.md`.
 - `team/` — durable multi-agent composition (`AgentTool`, same-thread `Transfer`/`Router`, workflow helpers, typed `Task` guardrails): see `team/AGENTS.md`.
 - `flow/` — typed durable state graphs compiled onto `durable` (`StateGraph[S]`, reducers, static/conditional/Send routing, keyed interrupts, retry and concurrency/recursion limits): see `flow/AGENTS.md`.
 - `skills/` — skill catalog (`*/SKILL.md`, `LoadFS`/`Merge`/`Watch`, `skill_write`).
