@@ -31,6 +31,13 @@ type directoryChecker interface {
 	IsDirectory(ctx context.Context, path string) (bool, error)
 }
 
+// symlinkChecker is an optional exact type probe. Symlinks cannot be
+// represented by the byte-oriented rollback snapshot, so deleting one cannot
+// be compensated faithfully.
+type symlinkChecker interface {
+	IsSymlink(ctx context.Context, path string) (bool, error)
+}
+
 // listBackend is the standard backend.Backend listing surface. Several
 // remote ReadFile implementations intentionally test "is a regular file"
 // and report directories as fs.ErrNotExist; without this check, rollback of
@@ -110,6 +117,14 @@ func Apply(ctx context.Context, b Backend, ops []coding.PatchOp, resolve, displa
 		paths = append(paths, resolved)
 		return nil
 	}
+	var destructive []string
+	destructiveSeen := map[string]bool{}
+	markDestructive := func(p string) {
+		if !destructiveSeen[p] {
+			destructiveSeen[p] = true
+			destructive = append(destructive, p)
+		}
+	}
 	for _, op := range ops {
 		source := resolve(op.Path)
 		if err := claim(op.Path, source); err != nil {
@@ -124,7 +139,20 @@ func Apply(ctx context.Context, b Backend, ops []coding.PatchOp, resolve, displa
 				if err := claim(op.MoveTo, destination); err != nil {
 					return nil, fmt.Errorf("%w (nothing was changed)", err)
 				}
+				markDestructive(source)
 			}
+		}
+		if op.Kind == coding.PatchDelete {
+			markDestructive(source)
+		}
+	}
+	for _, p := range destructive {
+		isLink, err := inspectSymlink(ctx, b, p)
+		if err != nil {
+			return nil, fmt.Errorf("inspect %s: %w (nothing was changed)", display(p), err)
+		}
+		if isLink {
+			return nil, fmt.Errorf("%s is a symbolic link; apply_patch cannot delete or move it atomically (nothing was changed)", display(p))
 		}
 	}
 	states, err := snapshot(ctx, b, paths, display)
@@ -186,6 +214,22 @@ func snapshot(ctx context.Context, b Backend, paths []string, display func(strin
 		}
 	}
 	return states, nil
+}
+
+// inspectSymlink answers whether p itself is a symlink when the backend can
+// prove it. Backends without the probe ordinarily have no symlink concept;
+// treating the answer as false keeps apply_patch available on those virtual
+// filesystems while POSIX-like backends fail closed for links.
+func inspectSymlink(ctx context.Context, b Backend, p string) (bool, error) {
+	checker, ok := b.(symlinkChecker)
+	if !ok {
+		return false, nil
+	}
+	isLink, err := checker.IsSymlink(ctx, p)
+	if errors.Is(err, backend.ErrUnsupported) {
+		return false, nil
+	}
+	return isLink, err
 }
 
 // inspectDirectory answers whether p is a directory when the backend can
