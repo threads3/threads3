@@ -251,8 +251,8 @@ class Thread:
     async def steer(self, text: str) -> None:
         await self.client._call("threads.steer", {"thread": self.id, "messages": [{"id": "steer-" + uuid.uuid4().hex, "role": "user", "content": [{"type": "text", "text": text}], "created_at": "0001-01-01T00:00:00Z"}]})
 
-    async def fork(self, entry: int, new_id: str = "") -> "Thread":
-        res = await self.client._call("threads.fork", {"thread": self.id, "entry": entry, "new_id": new_id})
+    async def fork(self, at: str = "", new_id: str = "") -> "Thread":
+        res = await self.client._call("threads.fork", {"thread": self.id, "at": at, "id": new_id})
         return Thread(self.client, res["id"], self.agent)
 
 

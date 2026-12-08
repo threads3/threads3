@@ -229,8 +229,8 @@ export class Thread {
     });
   }
 
-  async fork(entry: number, newId = ""): Promise<Thread> {
-    const res = await this.client.call("threads.fork", { thread: this.id, entry, new_id: newId });
+  async fork(at = "", newId = ""): Promise<Thread> {
+    const res = await this.client.call("threads.fork", { thread: this.id, at, id: newId });
     return new Thread(this.client, res.id, this.agent);
   }
 }
