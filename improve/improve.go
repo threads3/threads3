@@ -229,6 +229,7 @@ func runImprovement(c durable.Ctx, cfg Config) (Report, error) {
 		proposals = append(proposals, out.Candidates...)
 		proposalErrors = append(proposalErrors, out.Errors...)
 	}
+	proposals = mergeCandidatesByAsset(proposals)
 	sort.SliceStable(proposals, func(i, j int) bool {
 		if proposals[i].Optimizer != proposals[j].Optimizer {
 			return proposals[i].Optimizer < proposals[j].Optimizer
@@ -452,6 +453,50 @@ func runEval(ctx context.Context, cfg Config, target evals.Target) (evalOutcome,
 		return evalOutcome{Error: err.Error()}, nil
 	}
 	return evalOutcome{Experiment: exp}, nil
+}
+
+func mergeCandidatesByAsset(in []Candidate) []Candidate {
+	keys := map[string]bool{}
+	for _, c := range in {
+		keys[AssetKey(c.Asset.Kind, c.Asset.Name)] = true
+	}
+	orderedKeys := make([]string, 0, len(keys))
+	for key := range keys {
+		orderedKeys = append(orderedKeys, key)
+	}
+	sort.Strings(orderedKeys)
+	out := make([]Candidate, 0, len(orderedKeys))
+	for _, key := range orderedKeys {
+		var group []Candidate
+		for _, c := range in {
+			if AssetKey(c.Asset.Kind, c.Asset.Name) == key {
+				group = append(group, c)
+			}
+		}
+		sort.SliceStable(group, func(i, j int) bool {
+			if group[i].Optimizer != group[j].Optimizer {
+				return group[i].Optimizer < group[j].Optimizer
+			}
+			return group[i].Reason < group[j].Reason
+		})
+		merged := group[0]
+		merged.Asset.Version = ""
+		merged.Asset.Digest = ""
+		var optimizers, reasons, signals []string
+		var operations []assets.PatchOperation
+		for _, c := range group {
+			optimizers = uniqueStrings(append(optimizers, c.Optimizer))
+			reasons = uniqueStrings(append(reasons, c.Reason))
+			signals = uniqueStrings(append(signals, c.Signals...))
+			operations = append(operations, c.Patch.Operations...)
+		}
+		merged.Optimizer = strings.Join(optimizers, "+")
+		merged.Reason = strings.Join(reasons, "; ")
+		merged.Signals = signals
+		merged.Patch.Operations = operations
+		out = append(out, merged)
+	}
+	return out
 }
 
 func targetAssetAllowed(allowed []assets.Ref, ref assets.Ref) bool {

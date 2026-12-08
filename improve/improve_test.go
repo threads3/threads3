@@ -493,6 +493,67 @@ func TestTargetAssetsKeepUnsupportedCandidateProposalOnly(t *testing.T) {
 	}
 }
 
+func TestImproveMergesSameAssetCandidates(t *testing.T) {
+	ctx := context.Background()
+	threads := log.NewMemory()
+	h, err := threads.Create(ctx, log.Header{ID: "mixed", Meta: map[string]string{"agent": "support"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []schema.Message{
+		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "how?"}}},
+		{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "use export"}}},
+	} {
+		e, err := log.Message.New(msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Append(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalPositive, Text: "good"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalNegative, Text: "but unclear"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	store := assets.NewMemoryStore()
+	base, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("base")}, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	ds := evals.Dataset{Cases: []evals.Case{{ID: "case", Input: "q", Expected: evals.Expectation{Text: "answer"}}}}
+	target := evals.TargetFunc(func(context.Context, string) (string, error) { return "answer", nil })
+	report, err := improve.Improve(ctx, improve.Config{
+		Agent: "support", Assets: store, Threads: threads, RunID: "improve/merge-same-asset",
+		Optimizers: []improve.Optimizer{improve.PromptRewriter{}, improve.FewShotSelector{}}, Dataset: &ds,
+		Evaluators: []evals.Evaluator{evals.ExactMatch()}, BaselineTarget: target,
+		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) { return target, nil },
+		Publish:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Candidates) != 1 {
+		t.Fatalf("candidates %+v", report.Candidates)
+	}
+	if report.Candidates[0].Status != "published" {
+		t.Fatalf("candidate %+v", report.Candidates[0])
+	}
+	published, err := store.Get(ctx, report.Candidates[0].Published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(published.Data), "Learned failure guidance") || !strings.Contains(string(published.Data), "Validated examples") {
+		t.Fatalf("published data %q", published.Data)
+	}
+}
+
 func TestImprovePublishesNewDistilledSkill(t *testing.T) {
 	ctx := context.Background()
 	threads := log.NewMemory()
