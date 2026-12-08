@@ -49,7 +49,11 @@ submods=(
 )
 
 perl -pi -e "s/^const Version = \".*\"\$/const Version = \"$ver\"/" version/version.go
-echo "Updated version/version.go -> $ver"
+perl -pi -e "s/^version = \".*\"\$/version = \"$ver\"/" sdk/python/pyproject.toml
+perl -pi -e "s/^__version__ = \".*\"\$/__version__ = \"$ver\"/" sdk/python/threads3/__init__.py
+perl -pi -e "s/^  \"version\": \".*\",\$/  \"version\": \"$ver\",/" sdk/typescript/package.json sdk/typescript/package-lock.json
+perl -pi -e "s/^(      \"version\"): \".*\",\$/\1: \"$ver\",/" sdk/typescript/package-lock.json
+echo "Updated version/version.go and SDK package versions -> $ver"
 
 for m in "${submods[@]}"; do
 	modfile="$m/go.mod"

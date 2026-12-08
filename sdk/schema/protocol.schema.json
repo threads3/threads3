@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://threads3.dev/schemas/sdk-protocol-v1.json",
+  "title": "threads3 SDK protocol v1",
+  "type": "object",
+  "definitions": {
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "default": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "default": 0
+        },
+        "cache_read_tokens": {
+          "type": "integer",
+          "default": 0
+        },
+        "cache_write_tokens": {
+          "type": "integer",
+          "default": 0
+        },
+        "reasoning_tokens": {
+          "type": "integer",
+          "default": 0
+        },
+        "known": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "Block": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "source": {
+          "type": "string",
+          "default": ""
+        },
+        "taint": {
+          "type": "string",
+          "default": ""
+        },
+        "thinking": {
+          "type": "string",
+          "default": ""
+        },
+        "signature": {
+          "type": "string",
+          "default": ""
+        },
+        "redacted": {
+          "type": "string",
+          "default": ""
+        },
+        "media_type": {
+          "type": "string",
+          "default": ""
+        },
+        "url": {
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "data": {
+          "type": "string",
+          "default": "",
+          "description": "base64-encoded bytes in JSON"
+        },
+        "ref": {
+          "type": "string",
+          "default": ""
+        },
+        "tool_call_id": {
+          "type": "string",
+          "default": ""
+        },
+        "tool_name": {
+          "type": "string",
+          "default": ""
+        },
+        "input": {},
+        "is_error": {
+          "type": "boolean",
+          "default": false
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Block"
+          },
+          "default": []
+        },
+        "provider_meta": {
+          "type": "object",
+          "default": {}
+        }
+      }
+    },
+    "Message": {
+      "type": "object",
+      "required": [
+        "role"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "role": {
+          "type": "string"
+        },
+        "content": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Block"
+          },
+          "default": []
+        },
+        "provider": {
+          "type": "string",
+          "default": ""
+        },
+        "model": {
+          "type": "string",
+          "default": ""
+        },
+        "stop_reason": {
+          "type": "string",
+          "default": ""
+        },
+        "usage": {
+          "$ref": "#/definitions/Usage"
+        },
+        "created_at": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "Pending": {
+      "type": "object",
+      "required": [
+        "key"
+      ],
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "prompt": {},
+        "unknown": {
+          "type": "boolean",
+          "default": false
+        },
+        "effect": {},
+        "child": {
+          "type": "string",
+          "default": ""
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Pending"
+          },
+          "default": []
+        }
+      }
+    },
+    "RunResult": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string",
+          "default": ""
+        },
+        "status": {
+          "type": "string",
+          "default": ""
+        },
+        "message": {
+          "$ref": "#/definitions/Message"
+        },
+        "usage": {
+          "$ref": "#/definitions/Usage"
+        },
+        "messages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Message"
+          },
+          "default": []
+        },
+        "pending": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Pending"
+          },
+          "default": []
+        },
+        "output": {}
+      }
+    },
+    "Event": {
+      "type": "object",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string",
+          "default": ""
+        },
+        "task": {
+          "type": "string",
+          "default": ""
+        },
+        "index": {
+          "type": "integer",
+          "default": 0
+        },
+        "seq": {
+          "type": "integer",
+          "default": 0
+        },
+        "delta": {
+          "type": "string",
+          "default": ""
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "tool_call_id": {
+          "type": "string",
+          "default": ""
+        },
+        "tool_name": {
+          "type": "string",
+          "default": ""
+        },
+        "message": {
+          "$ref": "#/definitions/Message"
+        },
+        "tool": {
+          "$ref": "#/definitions/ToolEvent"
+        },
+        "custom": {},
+        "result": {
+          "$ref": "#/definitions/RunResult"
+        }
+      }
+    },
+    "ToolEvent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "default": ""
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "input": {},
+        "output": {
+          "type": "string",
+          "default": ""
+        },
+        "is_error": {
+          "type": "boolean",
+          "default": false
+        },
+        "duration": {
+          "type": "integer",
+          "default": 0,
+          "description": "nanoseconds"
+        }
+      }
+    }
+  }
+}

@@ -8,3 +8,15 @@
 
 # Frontend build dependencies
 node_modules/
+
+# SDK packaging artifacts
+sdk/python/*.egg-info/
+sdk/python/dist/
+sdk/python/build/
+__pycache__/
+*.py[cod]
+sdk/python/threads3/bin/
+sdk/typescript/dist/
+sdk/typescript/dist-test/
+sdk/typescript/bin/
+sdk/typescript/*.tgz

@@ -5,6 +5,7 @@ package serve
 import (
 	"context"
 	"errors"
+	"io"
 	"iter"
 	"slices"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -251,8 +253,19 @@ func (l memoryLease) RenewInterval() time.Duration { return 0 }
 func (l memoryLease) Done(context.Context) error   { return nil }
 
 // Config configures a Server.
+type SDKConfig struct {
+	// OpenModel builds the model selected by an SDK client. It is injected by
+	// the embedding host so x/serve stays independent of provider integrations.
+	OpenModel func(ctx context.Context, spec string) (model.Model, error)
+	// Instructions is the default system prompt of SDK-created agents.
+	Instructions string
+}
+
 type Config struct {
 	Agents *Registry
+	// SDK enables dynamically created JSON-RPC SDK agents and host-defined
+	// reverse tools. Nil OpenModel keeps the extension disabled.
+	SDK SDKConfig
 	// Surfaces restricts optional protocol surfaces. Nil keeps every non-debug surface enabled; the dev surface is always opt-in.
 	Surfaces []Surface
 	// DevWrite enables write operations on the /v1/dev debugging API.
@@ -273,6 +286,7 @@ type Server struct {
 	cfg        Config
 	wg         sync.WaitGroup
 	mu         sync.Mutex
+	sdkClosers []io.Closer
 	runs       map[string]*runState
 	order      []string
 	closing    bool
@@ -784,5 +798,14 @@ func (s *Server) Close() error {
 	}
 	err := s.cfg.Queue.Close()
 	s.wg.Wait()
+	s.mu.Lock()
+	closers := append([]io.Closer(nil), s.sdkClosers...)
+	s.sdkClosers = nil
+	s.mu.Unlock()
+	for _, closer := range closers {
+		if closeErr := closer.Close(); closeErr != nil && err == nil {
+			err = closeErr
+		}
+	}
 	return err
 }

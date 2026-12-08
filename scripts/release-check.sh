@@ -12,6 +12,12 @@ if [[ -z $ver ]]; then
 	exit 1
 fi
 echo "==> Checking framework version $ver"
+for f in sdk/python/pyproject.toml sdk/typescript/package.json; do
+	if ! grep -q "$ver" "$f"; then
+		echo "FAIL: $f is not aligned with framework version $ver" >&2
+		exit 1
+	fi
+done
 
 # 1. Version & CHANGELOG test
 go test -count=1 ./version/
@@ -73,8 +79,9 @@ for f in LICENSE NOTICE SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md CHANGELOG
 	fi
 done
 
-# 5. API pins, doc checks, and layering invariants
-echo "==> Running apicheck, doccheck, layering"
+# 5. API pins, doc checks, layering invariants and generated SDK wire types
+echo "==> Running apicheck, doccheck, layering and SDK generation checks"
 go test -count=1 ./internal/apicheck ./internal/doccheck ./internal/layering
+./scripts/check-sdk-generated.sh
 
 echo "OK: release-check passed for v$ver (${#submods[@]} sub-modules)"

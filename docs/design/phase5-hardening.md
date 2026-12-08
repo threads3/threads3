@@ -182,7 +182,7 @@ Python / TypeScript SDK ──JSON-RPC（stdio 或 WebSocket）──▶ threads
 ```
 
 - 本地模式：SDK 启动内置的 `threads3` 二进制（随 wheel / npm 包分发，按平台打包），通过 stdio 通信。
-- 远程模式：连接 `x/serve` 的 WebSocket 或 REST 端点。
+- 远程模式：连接 `x/serve` 的 WebSocket JSON-RPC 端点（REST 只承担兼容适配，不承载反向工具调用）。
 
 ### 4.2 能力
 
@@ -193,7 +193,7 @@ Python / TypeScript SDK ──JSON-RPC（stdio 或 WebSocket）──▶ threads
 | 事件 | 异步迭代器消费 `agent.Event` |
 | 审批 | 回调函数或异步队列处理 Await |
 | 扩展 | 选择 profile、追加 patch 文件；不支持在 SDK 里写进程内扩展（可以写进程外扩展） |
-| 类型 | 从 Go 类型生成 JSON Schema，再生成 Python（pydantic）/ TS（zod）类型，保证协议一致 |
+| 类型 | 以协议 JSON Schema 为 canonical source 生成 Python（pydantic）/ TS（zod）类型；schema 与 Go wire 类型保持一一对应并由生成物 pin 保证一致 |
 
 ### 4.3 示例
 
@@ -207,7 +207,7 @@ def lookup(order_id: str) -> str:
 async with Client(profile="sdk", model="anthropic:claude-sonnet-4-5") as c:
     t = await c.threads.create(tools=[lookup])
     async for ev in t.stream("订单 42 到哪了？"):
-        if ev.type == "text":
+        if ev.type == "text_delta":
             print(ev.text, end="")
         elif ev.type == "approval":
             await ev.approve()
@@ -215,8 +215,10 @@ async with Client(profile="sdk", model="anthropic:claude-sonnet-4-5") as c:
 
 ### 4.4 发布与兼容
 
-- 协议带版本号，SDK 与二进制版本对齐；协议变更走 `api/` 一样的 pin 与变更日志。
-- 契约测试：同一套 fake model 脚本分别用 Go API、Python SDK、TS SDK 运行，事件序列必须一致。
+- 协议带版本号，SDK 与二进制版本对齐；协议 schema 与生成的 pydantic/zod 类型走 pin，协议变更写变更日志。
+- 契约测试：同一套 fake model 脚本分别用 Go API、Python SDK、TS SDK 运行，比较同一份 canonical semantic event trace。短暂 model delta 与持久 message 的相对到达顺序属于调度竞态，不作为兼容性语义；输入、工具调用、工具执行、最终文本与结果的语义顺序必须一致。
+
+实现边界（P5M4）：SDK 动态 agent 由 `x/serve` 的 `Config.SDK` 显式启用，反向工具按 external-write/non-idempotent 进入 durable 边界；连接断开后未完成副作用仍走 outcome-unknown/reconcile。SDK 不加载进程内扩展；本里程碑只支持 sdk profile/指令与模型选择，ext YAML patch 叠加不在协议客户端内实现。打包先提供含全部支持平台二进制的 universal wheel/npm 包和无二进制的 `threads3-remote` 纯远程包；按平台 optional dependency 拆包是后续发布工程优化，不影响协议。
 
 ## 5. 测试策略
 
@@ -243,4 +245,4 @@ async with Client(profile="sdk", model="anthropic:claude-sonnet-4-5") as c:
 | 进程内扩展无法强制能力授权 | 文档明确；高风险场景要求进程外或 WASM 扩展 |
 | SDK 打包体积与平台覆盖 | 二进制按平台拆包；提供"仅远程模式"的纯 Python/TS 包 |
 | 待决：资产默认存储选 git 还是 SQL | 倾向 git（可审阅、可 PR），服务端部署用 SQL |
-| 待决：1.0 的 API 冻结范围 | 倾向冻结 `log`、`durable`、`agent`、`deep`、`ext`、`tool`、`model`；`x/*` 继续独立演进 |
+| 待决：1.0 的 API 冻结范围 | 已按倾向方案定稿：冻结 `log`、`durable`、`agent`、`deep`、`ext`、`tool`、`model`；`x/*` 继续独立演进（见 `docs/stability.md`） |

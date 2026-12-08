@@ -240,16 +240,16 @@ type TurnLimitPrompt struct {
 
 // Result reports the state after Invoke/Resume/Continue.
 type Result struct {
-	Thread  string
-	Status  Status
-	Message *schema.Message
+	Thread  string          `json:"thread"`
+	Status  Status          `json:"status"`
+	Message *schema.Message `json:"message,omitempty"`
 	// Usage is provider-reported model usage produced by this invocation.
 	// Memoized replay does not count again.
-	Usage *schema.Usage
+	Usage *schema.Usage `json:"usage,omitempty"`
 	// Messages is the model-visible conversation after this invocation.
-	Messages []schema.Message
-	Pending  []durable.Pending
-	Output   json.RawMessage
+	Messages []schema.Message  `json:"messages,omitempty"`
+	Pending  []durable.Pending `json:"pending,omitempty"`
+	Output   json.RawMessage   `json:"output,omitempty"`
 }
 
 // Invoke starts a thread or continues one waiting for input. On an existing
@@ -1251,8 +1251,12 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 			res, err = t.Execute(ctx, tc)
 		}()
 		if err != nil {
+			systemErr := durable.IsSystemError(err)
 			if len(secrets) != 0 {
 				err = vault.RedactError(err, secrets)
+				if systemErr {
+					err = durable.System(err)
+				}
 			}
 			a.callbackError(ctx, callbackInfo, err)
 			return ToolOutcome{}, err

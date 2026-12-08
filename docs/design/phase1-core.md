@@ -170,7 +170,7 @@ func Version(c Ctx, changeID string, min, max int) int
 func Resume(ctx context.Context, st log.Store, thread string, answers map[string]any) error
 func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) error
 
-// System 把错误标记为基础设施失败；这类错误不记忆化，之后 Run/Continue 会重试该步骤。
+// System 把错误标记为基础设施失败；这类错误不记忆化。Step 之后 Run/Continue 会重试；已开始 Effect 保持 outcome-unknown，等待对账。
 func System(err error) error
 // IsSystemError 区分基础设施/重放错误和工作流结果错误；兼容适配器必须把前者继续向上中止，不能转成业务工具错误。
 func IsSystemError(err error) bool

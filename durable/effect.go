@@ -105,6 +105,9 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 	if runErr != nil && cancelledByParent(c, runErr) {
 		return zero, systemf(runErr)
 	}
+	if isSystemError(runErr) {
+		return zero, runErr
+	}
 	var raw json.RawMessage
 	if runErr == nil {
 		raw, err = marshalResult(v)

@@ -46,7 +46,8 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `x/tracing/` — unified execution callbacks plus stdlib-only tracing exporters (`otel`, `langfuse`, `langsmith`, `openinference`, `cozeloop`): see `x/tracing/AGENTS.md`.
 - `x/rag/` — portable retrieval component contracts and durable indexing pipeline (`x/rag/AGENTS.md`); vector database adapters are separate modules under `x/rag/indexer`.
 - `x/serve/` — prototype service kernel and REST/SSE adapter (agent registry/catalog, bounded in-memory run queue, thread/run endpoints, approvals, reconcile, steering, forks, entries): see `x/serve/AGENTS.md`.
-- `cmd/threads3/` — loopback local debugging CLI prototype (`dev`, `logs`, `tree`, `fork`) over the opt-in `/v1/dev` API.
+- `cmd/threads3/` — loopback local debugging CLI prototype (`dev`, `logs`, `tree`, `fork`) over the opt-in `/v1/dev` API plus the stdio `sdk` server.
+- `sdk/` — Python/TypeScript JSON-RPC protocol clients, canonical wire schema/generated types, packaging script inputs and cross-language contract trace.
 - `integrations/` — model adapters, cloudauth, embeddings, browser, OTel (`integrations/otel` + sub-module `integrations/otel/otelsdk`), sandboxes, stores (**separate sub-modules** `integrations/store/sqlite`, `integrations/store/postgres`, `integrations/store/mysql`): see `integrations/AGENTS.md`.
 - `i18n/`, `version/` — localization primitives and semantic version contract.
 - `cookbook/` — runnable core-library examples.

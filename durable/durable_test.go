@@ -1013,6 +1013,37 @@ func TestSystemStepErrorIsNotMemoized(t *testing.T) {
 	}
 }
 
+func TestSystemEffectErrorLeavesOutcomeUnknown(t *testing.T) {
+	ctx := context.Background()
+	st := log.NewMemory()
+	boom := errors.New("boom")
+	var calls atomic.Int32
+	fn := func(c durable.Ctx) (string, error) {
+		return durable.Effect(c, "send", nil, func(context.Context) (string, error) {
+			calls.Add(1)
+			return "", durable.System(boom)
+		})
+	}
+	_, err := durable.Run(ctx, st, "system-effect", fn)
+	if !errors.Is(err, boom) {
+		t.Fatalf("first err %v", err)
+	}
+	res, err := durable.Run(ctx, st, "system-effect", fn)
+	if err != nil || res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 {
+		t.Fatalf("recovery res %+v err=%v", res, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("effect re-ran %d times", calls.Load())
+	}
+	if err := durable.Reconcile(ctx, st, "system-effect", res.Pending[0].Key, durable.Verdict{Applied: true, Result: "seen"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err = durable.Run(ctx, st, "system-effect", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != "seen" {
+		t.Fatalf("reconciled res %+v err=%v", res, err)
+	}
+}
+
 func TestNestedOperationsInsideStepReplay(t *testing.T) {
 	st := log.NewMemory()
 	ctx := context.Background()

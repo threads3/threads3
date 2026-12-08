@@ -13,6 +13,8 @@ Start here when building agents or services with `threads3`:
 | [`docs/tracing.md`](tracing.md) | Unified callbacks and tracing exporters (OTel GenAI, Langfuse, LangSmith, OpenInference, cozeloop). |
 | [`docs/evals.md`](evals.md) | Evaluation datasets, experiment comparison, capture/replay, simulated users, and CI gates. |
 | [`docs/improve.md`](improve.md) | Durable self-improvement signals, optimizers, evaluation gates, asset publication and rollback. |
+| [`docs/sdk.md`](sdk.md) | Python/TypeScript protocol SDKs, reverse host-defined tools, approvals, packaging and cross-language contracts. |
+| [`docs/stability.md`](stability.md) | 1.0 API freeze scope and release-readiness checklist. |
 | [`docs/team.md`](team.md) | Durable multi-agent delegation, transfer routing, workflow helpers, typed tasks, and guardrails. |
 | [`docs/deep-middleware.md`](deep-middleware.md) | Complete reference for `deep`'s built-in middleware stack: exact assembly order, default thresholds, tools, channels, and override/removal options. |
 | [`docs/design/README.md`](design/README.md) | Roadmap design documents (Chinese): phase 1 core rewrite (`log` / `durable` / `agent` / `deep`), phase 2 `serve` / `dev` / `threads3 code`, phase 3 models, context pipeline, tracing and teams, phase 4 components, memory and evals, phase 5 self-improvement, security, assets and SDKs. |
