@@ -50,6 +50,8 @@ type Optimizer interface {
 // without one (or when the model call fails) it emits deterministic corrective guidance.
 type PromptRewriter struct {
 	Model model.Model
+	// Asset selects the prompt kind/name. Version and Digest are ignored;
+	// evaluation always guards the current latest base.
 	Asset assets.Ref
 }
 
@@ -196,6 +198,8 @@ func (o SkillDistiller) Propose(ctx context.Context, in ProposeInput) ([]Candida
 // FewShotSelector selects successful question/answer examples and adds them
 // to the prompt as durable few-shot guidance.
 type FewShotSelector struct {
+	// Asset selects the prompt kind/name. Version and Digest are ignored;
+	// evaluation always guards the current latest base.
 	Asset       assets.Ref
 	MaxExamples int
 }

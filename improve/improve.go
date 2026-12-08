@@ -565,11 +565,11 @@ func optimizerAssetRefs(optimizers []Optimizer) []assets.Ref {
 		switch o := optimizer.(type) {
 		case PromptRewriter:
 			if o.Asset.Kind != "" && o.Asset.Name != "" {
-				out = append(out, o.Asset)
+				out = append(out, assets.Ref{Kind: o.Asset.Kind, Name: o.Asset.Name})
 			}
 		case FewShotSelector:
 			if o.Asset.Kind != "" && o.Asset.Name != "" {
-				out = append(out, o.Asset)
+				out = append(out, assets.Ref{Kind: o.Asset.Kind, Name: o.Asset.Name})
 			}
 		case ToolDescriber:
 			for _, name := range o.Tools {

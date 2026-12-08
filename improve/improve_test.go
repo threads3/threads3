@@ -656,7 +656,7 @@ func TestAssetRefPinWinsOverMappedToolDescription(t *testing.T) {
 	}
 }
 
-func TestOptimizerPinWinsOverUnpinnedAssetRef(t *testing.T) {
+func TestUnusedOptimizerPinDoesNotBlockPromptRewrite(t *testing.T) {
 	ctx := context.Background()
 	threads := log.NewMemory()
 	h, err := threads.Create(ctx, log.Header{ID: "case", Meta: map[string]string{"agent": "support"}})
@@ -668,7 +668,7 @@ func TestOptimizerPinWinsOverUnpinnedAssetRef(t *testing.T) {
 	}
 	_ = h.Close()
 	store := assets.NewMemoryStore()
-	pinned, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("v1")}, "v1")
+	old, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("v1")}, "v1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -681,29 +681,18 @@ func TestOptimizerPinWinsOverUnpinnedAssetRef(t *testing.T) {
 	}
 	ds := evals.Dataset{Cases: []evals.Case{{ID: "case", Input: "q", Expected: evals.Expectation{Text: "answer"}}}}
 	target := evals.TargetFunc(func(context.Context, string) (string, error) { return "answer", nil })
-	factoryCalls := 0
 	report, err := improve.Improve(ctx, improve.Config{
-		Agent: "support", Assets: store, Threads: threads, RunID: "improve/pinned-optimizer-asset",
-		Optimizers: []improve.Optimizer{improve.PromptRewriter{Asset: pinned}},
-		AssetRefs:  []assets.Ref{{Kind: "prompt", Name: "support/system"}},
+		Agent: "support", Assets: store, Threads: threads, RunID: "improve/unused-optimizer-pin",
+		Optimizers: []improve.Optimizer{improve.PromptRewriter{}, improve.FewShotSelector{Asset: old}},
 		Dataset:    &ds, Evaluators: []evals.Evaluator{evals.ExactMatch()}, BaselineTarget: target,
-		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) {
-			factoryCalls++
-			return target, nil
-		},
-		Publish: true,
+		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) { return target, nil },
+		Publish:         true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Candidates) != 1 || report.Candidates[0].Status != "failed" {
+	if len(report.Candidates) != 1 || report.Candidates[0].Status != "published" {
 		t.Fatalf("report %+v", report.Candidates)
-	}
-	if !strings.Contains(report.Candidates[0].Error, "asset changed") {
-		t.Fatalf("error %q", report.Candidates[0].Error)
-	}
-	if factoryCalls != 0 {
-		t.Fatalf("stale pinned asset evaluated %d times", factoryCalls)
 	}
 }
 

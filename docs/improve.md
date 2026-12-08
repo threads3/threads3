@@ -17,7 +17,7 @@ The built-in optimizers are:
 - `SkillDistiller`: a reusable skill from successful trajectories.
 - `FewShotSelector`: successful examples added to the prompt.
 
-Optimizers return structured `assets.Patch` operations. Custom optimizers must have every pre-existing asset they may patch listed in `Config.AssetRefs`; this lets the run reject stale writes when the asset changes concurrently. They never mutate an existing asset version. `PublishCandidate` stores a new content-addressed version and moves a label; by default only `prompt`, `skill` and `tool_desc` are publishable. Because rollout fallback may use the latest version when no `prod` label exists, staging under `candidate` requires an existing `prod` label for that asset; otherwise label the current production version first or explicitly promote with the `prod` label.
+Optimizers return structured `assets.Patch` operations. Built-in optimizer asset fields select only kind/name; their versions or digests are ignored, and evaluation always guards the current latest base. Custom optimizers must have every pre-existing asset they may patch listed in `Config.AssetRefs`; this lets the run reject stale writes when the asset changes concurrently. They never mutate an existing asset version. `PublishCandidate` stores a new content-addressed version and moves a label; by default only `prompt`, `skill` and `tool_desc` are publishable. Because rollout fallback may use the latest version when no `prod` label exists, staging under `candidate` requires an existing `prod` label for that asset; otherwise label the current production version first or explicitly promote with the `prod` label.
 
 ## Evaluation gate
 
