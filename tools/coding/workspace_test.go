@@ -92,6 +92,22 @@ func TestWorkspaceDeleteRemovesSymlinkNotTarget(t *testing.T) {
 	}
 }
 
+func TestWorkspaceDeleteRefusesSymlinkedWorkspaceRoot(t *testing.T) {
+	real := t.TempDir()
+	parent := t.TempDir()
+	link := filepath.Join(parent, "workspace")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ctx := tool.WithCall(context.Background(), tool.Call{Workdir: link})
+	if err := Workspace().Delete(ctx, link); err == nil {
+		t.Fatal("deleted a symlinked workspace root")
+	}
+	if target, err := os.Readlink(link); err != nil || target != real {
+		t.Fatalf("workspace root symlink changed: %q, %v", target, err)
+	}
+}
+
 func TestWorkspaceWithMounts(t *testing.T) {
 	root := t.TempDir()
 	ctx := tool.WithCall(context.Background(), tool.Call{Workdir: root, Scope: "s", TaskID: "t1"})

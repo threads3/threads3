@@ -157,6 +157,10 @@ func (w workspace) Delete(ctx context.Context, p string) error {
 	if err != nil {
 		return err
 	}
+	sameRoot := full == root || runtime.GOOS == "windows" && strings.EqualFold(full, root)
+	if sameRoot {
+		return errors.New("workspace backend: refusing to delete the workspace root")
+	}
 	if root, rerr := evalDeep(c.Workdir); rerr == nil && r == root {
 		return errors.New("workspace backend: refusing to delete the workspace root")
 	}
