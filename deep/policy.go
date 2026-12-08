@@ -1,6 +1,7 @@
 package deep
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/secretflow"
+	"github.com/threads3/threads3/internal/toolflow"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -46,10 +48,20 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			return next(c, call)
 		}
 		spec := call.Tool.Spec()
-		decide := func(input json.RawMessage) policy.Decision {
-			return policy.Evaluate(p.cfg.Policy, spec, input, p.cfg.Env)
+		decide := func(step string, input json.RawMessage) (policy.Decision, error) {
+			evaluate := func(context.Context) (policy.Decision, error) {
+				return policy.Evaluate(p.cfg.Policy, spec, input, p.cfg.Env), nil
+			}
+			if journaled, _ := c.Value(toolflow.Journaled{}).(bool); !journaled {
+				return evaluate(c)
+			}
+			return durable.Step(c, step, evaluate)
 		}
-		switch decide(call.Input) {
+		decision, err := decide("policy", call.Input)
+		if err != nil {
+			return agent.ToolOutcome{}, err
+		}
+		switch decision {
 		case policy.DecisionAllow:
 			return next(c, call)
 		case policy.DecisionDeny:
@@ -68,7 +80,11 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			if err := tool.Validate(spec, dec.Args); err != nil {
 				return agent.ToolOutcome{Result: tool.TextResult("edited arguments are invalid: "+err.Error(), true)}, nil
 			}
-			if decide(dec.Args) == policy.DecisionDeny {
+			edited, err := decide("policy-edit", dec.Args)
+			if err != nil {
+				return agent.ToolOutcome{}, err
+			}
+			if edited == policy.DecisionDeny {
 				return agent.ToolOutcome{Result: tool.TextResult("edited arguments are still denied by policy", true)}, nil
 			}
 			cp := *call

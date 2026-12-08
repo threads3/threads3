@@ -446,7 +446,7 @@ func (h *injectHandle) Close() error {
 func TestNonIdempotentToolOutcomeUnknownReconcilesWithoutRerun(t *testing.T) {
 	ctx := context.Background()
 	base := log.NewMemory()
-	injected := &injectStore{base: base, left: 5} // input, max-turns, model, go, effect(started); crash on effect(finished)
+	injected := &injectStore{base: base, left: 7} // version, input, max-turns, model, go, tool-start, effect(started); crash on effect(finished)
 	var calls atomic.Int32
 	charge := tool.Func(tool.Spec{Name: "charge", Effect: tool.EffectExternalWrite,
 		InputSchema: json.RawMessage(`{"type":"object"}`)},
@@ -1023,6 +1023,37 @@ func TestStreamToolAndCustomEvents(t *testing.T) {
 	}
 	if !custom || !toolStart || !toolResult {
 		t.Fatalf("events custom=%v start=%v result=%v kinds=%v", custom, toolStart, toolResult, kinds)
+	}
+}
+
+func TestStreamDoesNotReemitCompletedToolLifecycle(t *testing.T) {
+	ctx := context.Background()
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil })
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("c1", "lookup", `{}`), textStep("first"), textStep("second"),
+		callStep("c1", "lookup", `{}`), textStep("third"),
+	}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range [][2]int{{1, 1}, {0, 0}, {1, 1}} {
+		var got [2]int
+		for ev, err := range a.Stream(ctx, "test", agent.Prompt(fmt.Sprint(i))) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch ev.Kind {
+			case agent.EventToolStart:
+				got[0]++
+			case agent.EventToolResult:
+				got[1]++
+			}
+		}
+		if got != want {
+			t.Fatalf("turn %d lifecycle = %v, want %v", i, got, want)
+		}
 	}
 }
 

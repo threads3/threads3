@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **JSON-RPC/SSE event wire casing:** `agent.Event` and `agent.Result` now marshal as the documented snake_case SDK protocol rather than Go-default capitalized field names. See `docs/migration.md`.
 
 ### Fixed
+- **Tool replay and approvals:** new threads journal tool-chain outcomes and policy decisions, so replay does not repeat tool lifecycle events or apply a changed approval mode to previous decisions. Resuming an approval still emits the first tool result. Existing threads keep their original workflow layout and cannot change approval mode in the coding TUI.
 - **Durable effect infrastructure errors:** an effect returning `durable.System` no longer writes a memoized failure outcome; the started effect remains outcome-unknown for reconciliation, matching the System/error contract.
 
 ### Added

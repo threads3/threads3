@@ -674,3 +674,90 @@ func TestAskModePausesBashAndResumeUsesDecision(t *testing.T) {
 		t.Fatalf("resumed %+v", res)
 	}
 }
+
+func TestApprovalModeChangesAffectOnlyNewToolCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		before, after         code.ApprovalMode
+		answer                deep.Decision
+		oldPath               string
+		oldWritten, newPaused bool
+	}{
+		{"reject then auto", code.ModeAsk, code.ModeAuto, deep.Decision{Type: deep.Reject}, "old.txt", false, false},
+		{"plan then auto", code.ModePlan, code.ModeAuto, deep.Decision{}, "old.txt", false, false},
+		{"auto then ask", code.ModeAuto, code.ModeAsk, deep.Decision{}, "old.txt", true, true},
+		{"edit then plan", code.ModeAsk, code.ModePlan, deep.Decision{Type: deep.Edit, Args: json.RawMessage(`{"path":"edited.txt","content":"first"}`)}, "edited.txt", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, conf := setupProject(t)
+			first, err := code.New(fake.New(fake.Config{Steps: []fake.Step{
+				callStep("write", "write_file", `{"path":"old.txt","content":"first"}`), textStep("first turn"),
+			}}), code.Config{Workdir: dir, ConfigDir: conf, ApprovalMode: tc.before})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer first.Close()
+			res, err := first.Invoke(ctx, "", deep.Prompt("first"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.answer.Type != "" {
+				if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+					t.Fatalf("first result = %+v, want approval", res)
+				}
+				res, err = first.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: tc.answer})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if res.Status != agent.StatusReady {
+				t.Fatalf("first result = %+v, want ready", res)
+			}
+			oldPath := filepath.Join(dir, tc.oldPath)
+			if tc.oldWritten {
+				if b, err := os.ReadFile(oldPath); err != nil || string(b) != "first" {
+					t.Fatalf("first write = %q, %v", b, err)
+				}
+				if err := os.Remove(oldPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			next, err := code.New(fake.New(fake.Config{Steps: []fake.Step{
+				callStep("write", "write_file", `{"path":"new.txt","content":"second"}`), textStep("second turn"),
+			}}), code.Config{Workdir: dir, ConfigDir: conf, ApprovalMode: tc.after})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer next.Close()
+			res, err = next.Invoke(ctx, res.Thread, deep.Prompt("second"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+				t.Fatalf("old write executed on replay: %v", err)
+			}
+			if tc.newPaused {
+				reqs := deep.Requests(res)
+				if res.Status != agent.StatusPaused || len(reqs) != 1 {
+					t.Fatalf("second result = %+v, want only fresh approval", res)
+				}
+				for _, req := range reqs {
+					if !strings.Contains(string(req.Args), "new.txt") {
+						t.Fatalf("historical approval requested: %+v", req)
+					}
+				}
+			} else if res.Status != agent.StatusReady {
+				t.Fatalf("second result = %+v, want ready", res)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "new.txt"))
+			if tc.after == code.ModeAuto {
+				if err != nil || string(b) != "second" {
+					t.Fatalf("fresh auto write = %q, %v", b, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Fatalf("fresh write should not have executed: %v", err)
+			}
+		})
+	}
+}
