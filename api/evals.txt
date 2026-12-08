@@ -104,6 +104,7 @@ func ReadDataset(io.Reader) (Dataset, error)
 func Run(context.Context, Config) (Experiment, error)
 func SaveDataset(string, Dataset) error
 func SaveExperiment(string, Experiment) error
+func SecurityInjectionDataset() Dataset
 func SimulatedUser(model.Model, string, string, int) UserSimulator
 func StubTools(map[string]ToolStub) agent.Middleware
 func ToolAccuracy() Evaluator

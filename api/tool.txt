@@ -30,13 +30,16 @@ field Result.Content []schema.Block
 field Result.EndTurn bool
 field Result.IsError bool
 field Result.Usage *schema.Usage
+field Spec.BlockSensitiveURL bool
 field Spec.Classify func(json.RawMessage) string
 field Spec.DeferLoading bool
 field Spec.Description string
 field Spec.Effect Effect
+field Spec.Egress *EgressPolicy
 field Spec.Idempotent bool
 field Spec.InputSchema json.RawMessage
 field Spec.Name string
+field Spec.PreserveSecretTemplates bool
 field Spec.Timeout time.Duration
 field Spec.Version string
 func CallFrom(context.Context) (Call, bool)
@@ -75,6 +78,8 @@ method Tool.Execute(context.Context, Call) (Result, error)
 method Tool.Spec() Spec
 type Call struct
 type Effect string
+type EgressPolicy = netguard.EgressPolicy
+type EgressRule = netguard.EgressRule
 type LocalRouter interface
 type Option func(*Spec)
 type ProcessSpec struct

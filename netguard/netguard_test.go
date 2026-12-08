@@ -1,8 +1,10 @@
 package netguard
 
 import (
+	"net/http"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -65,5 +67,18 @@ func TestSameOrigin(t *testing.T) {
 		if got := sameOrigin(mustURL(tc.a), mustURL(tc.b)); got != tc.want {
 			t.Errorf("sameOrigin(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
 		}
+	}
+}
+
+func TestEgressTransportEnforcesRedirectHops(t *testing.T) {
+	policy := &EgressPolicy{Rules: []EgressRule{{Host: "example.com", Methods: []string{"GET"}}}}
+	c := Client(Options{AllowPrivate: true, Egress: policy})
+	rt := c.Transport
+	bad, err := http.NewRequest("POST", "https://example.com/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RoundTrip(bad); err == nil || !strings.Contains(err.Error(), "egress policy denies") {
+		t.Fatalf("POST was not denied locally: %v", err)
 	}
 }

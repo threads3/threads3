@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/threads3/threads3/model/catalog"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/vault"
 )
 
 var ctx = context.Background()
@@ -308,6 +310,53 @@ func TestToolSeamDeniesRewritesAndObserves(t *testing.T) {
 	}
 	if len(seen) != 2 || seen[0].ID != "c1" || !seen[0].Denied || seen[1].ID != "c2" || seen[1].Denied || seen[1].Thread != "t1" {
 		t.Fatalf("observed %+v", seen)
+	}
+}
+
+func TestNestedCredentialIsNotReplacedByRedactedEventInput(t *testing.T) {
+	t.Setenv("THREADS3_SECRET_GITHUB", "ghp_nested_secret")
+	var childGot string
+	child := tool.Func(tool.Spec{Name: "child", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(_ context.Context, c tool.Call) (tool.Result, error) {
+		var in echoIn
+		if err := json.Unmarshal(c.Input, &in); err != nil {
+			return tool.Result{}, err
+		}
+		childGot = in.Text
+		return tool.TextResult("ok", false), nil
+	})
+	parent := tool.Func(tool.Spec{Name: "parent", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(ctx context.Context, c tool.Call) (tool.Result, error) {
+		var in echoIn
+		if err := json.Unmarshal(c.Input, &in); err != nil {
+			return tool.Result{}, err
+		}
+		return agent.CallTool(ctx, agent.ToolInvocation{Name: "child", Input: json.RawMessage(`{"text":` + strconv.Quote(in.Text) + `}`)})
+	})
+	observer := ext.Func("observer", func(r *ext.Registry) error {
+		if err := r.Tool(parent); err != nil {
+			return err
+		}
+		if err := r.Tool(child); err != nil {
+			return err
+		}
+		return ext.Subscribe(r, ext.EventToolBefore, func(context.Context, *ext.ToolCallEvent) error { return nil })
+	})
+	h := ext.NewHost()
+	if err := h.Load(observer); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("c1", "parent", `{"text":"{{secret:github}}"}`),
+		text("done"),
+	}})
+	a, err := agent.New(agent.Config{Model: m, Middleware: h.Middleware(), Tools: h.Tools(), Vault: vault.EnvVault("THREADS3_SECRET_")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "nested-secret", agent.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if childGot != "ghp_nested_secret" {
+		t.Fatalf("child input %q", childGot)
 	}
 }
 

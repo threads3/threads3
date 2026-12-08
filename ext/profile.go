@@ -62,6 +62,11 @@ type Row struct {
 	Use     string `yaml:"use,omitempty" json:"use,omitempty"`
 	Enabled *bool  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Config  Config `yaml:"config,omitempty" json:"config,omitempty"`
+	// Capabilities are the signed grants admission checks compare with an
+	// extension's declared Capabilities. They are audit/admission metadata,
+	// not an in-process sandbox.
+	Capabilities []Capability `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
+	RowTrust     `yaml:",inline" json:",inline"`
 }
 
 // On reports whether the row is enabled (the default).
@@ -139,6 +144,12 @@ func Compose(layers ...Layer) ([]Row, error) {
 			if r.Config != nil {
 				rows[i].Config = r.Config
 			}
+			if r.Capabilities != nil {
+				rows[i].Capabilities = slices.Clone(r.Capabilities)
+			}
+			if r.KeyID != "" || r.Signature != "" {
+				rows[i].RowTrust = r.RowTrust
+			}
 		}
 	}
 	return rows, nil
@@ -204,3 +215,10 @@ type named struct {
 func (n named) Name() string { return n.id }
 
 func (n named) Requires() []string { return requiresOf(n.Extension) }
+
+func (n named) Capabilities() []Capability {
+	if c, ok := n.Extension.(Capabilitier); ok {
+		return c.Capabilities()
+	}
+	return nil
+}

@@ -15,6 +15,7 @@ import (
 	"github.com/threads3/threads3/mcp"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/vault"
 )
 
 // Config is the declarative form of a deep agent. NewConfig and
@@ -34,6 +35,10 @@ type Config struct {
 	Approval    ApprovalConfig
 	Context     ContextConfig
 	Persistence PersistenceConfig
+
+	// Vault resolves {{secret:name}} templates at the tool boundary and
+	// redacts exact plaintext before durable outcomes are memoized.
+	Vault vault.Vault
 
 	MCP        []mcp.ServerConfig
 	Extensions *ext.Host
@@ -200,6 +205,9 @@ func (c Config) options() []Option {
 	}
 	if c.Persistence.RequestLog {
 		opts = append(opts, WithRequestLog())
+	}
+	if c.Vault != nil {
+		opts = append(opts, WithVault(c.Vault))
 	}
 	if len(c.MCP) != 0 {
 		opts = append(opts, WithMCPServers(c.MCP...))

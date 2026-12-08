@@ -63,6 +63,7 @@ func SQLDDL(d SQLDialect) []string {
     seq BIGINT NOT NULL,
     id ` + key + ` NOT NULL,
     parent ` + key + ` NOT NULL,
+    prev_hash ` + key + ` NOT NULL DEFAULT '',
     type VARCHAR(64) NOT NULL,
     time_ns BIGINT NOT NULL,
     data ` + data + ` NOT NULL,
@@ -182,7 +183,76 @@ func NewSQL(db *sql.DB, d SQLDialect, scope string, opts ...SQLOption) (Store, e
 			return nil, fmt.Errorf("log: sql schema: %w", err)
 		}
 	}
+	if err := s.ensureAuditSchema(); err != nil {
+		return nil, err
+	}
 	return s, nil
+}
+
+func sqliteHasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull int
+		var dflt any
+		var pk int
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, rows.Err()
+		}
+	}
+	return false, rows.Err()
+}
+
+// ensureAuditSchema adds prev_hash for deployments created before audit
+// chaining. It checks the catalog first because duplicate-column errors are
+// driver-specific; a concurrent migration can still race and is accepted
+// when the database reports the column as already present.
+func (s *SQLStore) ensureAuditSchema() error {
+	exists := false
+	switch {
+	case s.pg:
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&n); err != nil {
+			return fmt.Errorf("log: sql audit schema probe: %w", err)
+		}
+		exists = n != 0
+	case s.mysql:
+		var n int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&n); err != nil {
+			return fmt.Errorf("log: sql audit schema probe: %w", err)
+		}
+		exists = n != 0
+	default:
+		var err error
+		exists, err = sqliteHasColumn(s.db, "kernel_session_entries", "prev_hash")
+		if err != nil {
+			return fmt.Errorf("log: sql audit schema probe: %w", err)
+		}
+	}
+	if exists {
+		return nil
+	}
+	columnType := "TEXT"
+	if s.mysql {
+		// MySQL forbids defaults on TEXT columns; the DDL key type fits hashes.
+		columnType = "VARCHAR(191)"
+	}
+	if _, err := s.db.Exec(`ALTER TABLE kernel_session_entries ADD COLUMN prev_hash ` + columnType + ` NOT NULL DEFAULT ''`); err != nil {
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "duplicate column") || strings.Contains(lower, "already exists") {
+			return nil
+		}
+		return fmt.Errorf("log: sql audit schema: %w", err)
+	}
+	return nil
 }
 
 // q rewrites ? placeholders for PostgreSQL.
@@ -524,7 +594,7 @@ func (h *sqlHandle) Len() int64 {
 
 // sync adds entries appended since the handle last looked.
 func (h *sqlHandle) sync(ctx context.Context) error {
-	rows, err := h.st.db.QueryContext(ctx, h.st.q(`SELECT seq, id, parent, type, time_ns, data FROM kernel_session_entries WHERE scope=? AND session_id=? AND seq>=? ORDER BY seq`),
+	rows, err := h.st.db.QueryContext(ctx, h.st.q(`SELECT seq, id, parent, prev_hash, type, time_ns, data FROM kernel_session_entries WHERE scope=? AND session_id=? AND seq>=? ORDER BY seq`),
 		h.st.scope, h.header.ID, len(h.lg.entries))
 	if err != nil {
 		return err
@@ -534,7 +604,7 @@ func (h *sqlHandle) sync(ctx context.Context) error {
 		var e Entry
 		var ns int64
 		var data string
-		if err := rows.Scan(&e.Seq, &e.ID, &e.Parent, &e.Type, &ns, &data); err != nil {
+		if err := rows.Scan(&e.Seq, &e.ID, &e.Parent, &e.PrevHash, &e.Type, &ns, &data); err != nil {
 			return err
 		}
 		e.Time = time.Unix(0, ns).UTC()
@@ -614,8 +684,8 @@ func (h *sqlHandle) Append(ctx context.Context, es ...Entry) ([]Entry, error) {
 			if derr != nil {
 				return derr
 			}
-			if _, err := tx.ExecContext(ctx, h.st.q(`INSERT INTO kernel_session_entries (scope, session_id, seq, id, parent, type, time_ns, data) VALUES (?,?,?,?,?,?,?,?)`),
-				h.st.scope, h.header.ID, e.Seq, e.ID, e.Parent, e.Type, e.Time.UnixNano(), string(data)); err != nil {
+			if _, err := tx.ExecContext(ctx, h.st.q(`INSERT INTO kernel_session_entries (scope, session_id, seq, id, parent, prev_hash, type, time_ns, data) VALUES (?,?,?,?,?,?,?,?,?)`),
+				h.st.scope, h.header.ID, e.Seq, e.ID, e.Parent, e.PrevHash, e.Type, e.Time.UnixNano(), string(data)); err != nil {
 				return err
 			}
 		}

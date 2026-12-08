@@ -21,7 +21,9 @@ Module: `github.com/threads3/threads3`, Go 1.26. Pure open-source Go agent frame
 - `assets/` — versioned prompt/skill/agent/profile/dataset/tool-description assets (`Store`, git/SQL backends, labels, deterministic rollout routing); `assets/agentmw` records exact refs in model-step log entries.
 - `sandbox/` — fail-closed exec sandbox: Seatbelt (darwin) / bwrap (linux; symlink-resolved); unavailable elsewhere. Signals are sandbox-scoped.
 - `backend/` — virtual filesystem backend protocol (`Backend`, `Executor`, `Grepper`, `Filesystem` on `os.Root`, `LocalShell`, `Composite`); `backend/backendtest` contract suite.
-- `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin` checking scheme + lowercase host + effective port).
+- `netguard/` — dial-time SSRF guard (`Client(opts)`, `Blocked`, strict `SameOrigin`) plus method/host/port egress policies enforced per round trip.
+- `vault/` — secret reference contract, env/file backends, execution-boundary substitution and exact-value redaction.
+- `security/` — composable agent guardrails (taint policy, injection warnings/quarantine, egress input checks) and the indirect-injection corpus: see `security/AGENTS.md`.
 - `deep/` — Deep Agents-style batteries-included agent on `agent` (planning, filesystem backends, sync/async sub-agents, skills, memory, harness profiles, MCP); `deep/host/` bridges `agent.Definition` assembly for host engines: see `deep/AGENTS.md`.
 - `deep/interpreter/` — **separate Go sub-module** (`github.com/threads3/threads3/deep/interpreter`): QuickJS/wazero interpreter (`fastschema/qjs`), opt-in so the main module links no WASM runtime.
 - `ext/` — extension system (`docs/design-ext.md`): `Host` / `Registry`, reversible registrations, three-domain events, YAML profiles; `deep.WithExtensions`: see `ext/AGENTS.md`.

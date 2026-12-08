@@ -160,7 +160,9 @@ func BuildView(path []Entry) (View, error) {
 			sysFrom = comp + 1
 		}
 		if e := path[comp]; c.Summary != "" {
-			out = append(out, src{e, textMessage(e, SourceSummary, c.Summary)})
+			m := textMessage(e, SourceSummary, c.Summary)
+			m.Content[0].Taint = c.Taint
+			out = append(out, src{e, m})
 		}
 		from = keep
 	}

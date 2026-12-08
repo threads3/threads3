@@ -58,6 +58,7 @@ import (
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/skills"
 	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/vault"
 )
 
 // Agent is a deep agent; it embeds the agent.Agent API (Invoke, Stream,
@@ -109,6 +110,7 @@ type config struct {
 	wakePoll      time.Duration
 	maxRunning    int
 	kv            kv.Store
+	vault         vault.Vault
 	interp        Interpreter
 	noGeneral     bool
 	skills        []string
@@ -336,6 +338,11 @@ func WithSessionStore(st log.Store) Option {
 // StoreBackend and memory.
 func WithKVStore(kv kv.Store) Option { return func(c *config) error { c.kv = kv; return nil } }
 
+// WithVault enables {{secret:name}} substitution at the tool boundary and exact-value redaction
+// at the durable tool execution boundary of the agent and its in-process
+// sub-agents.
+func WithVault(v vault.Vault) Option { return func(c *config) error { c.vault = v; return nil } }
+
 // WithMultitask sets what an Invoke on a thread that is already running
 // does: wait for it (durable.MultitaskEnqueue, default) or fail with
 // durable.ErrThreadBusy (durable.MultitaskReject) — LangGraph's deployment
@@ -448,7 +455,7 @@ func New(m model.Model, opts ...Option) (*Agent, error) {
 		out.chain = append(out.chain, ChainEntry{Name: mw.Name()})
 	}
 	acfg := agent.Config{Name: cfg.name, SystemPrompt: cfg.system, Model: m, Tools: cfg.tools,
-		Middleware: h.Middleware, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv, Workdir: cfg.workdir,
+		Middleware: h.Middleware, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv, Vault: cfg.vault, Workdir: cfg.workdir,
 		Durability: cfg.durability, Multitask: cfg.multitask, Output: cfg.output, RequestLog: cfg.requestLog}
 	for _, opt := range cfg.extra {
 		opt(&acfg)
@@ -598,7 +605,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		}
 		stack = applyProfile(sprof, stack)
 		return agent.New(agent.Config{Name: s.Name, SystemPrompt: system, Model: sm, Tools: tools,
-			Middleware: stack, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv, Workdir: cfg.workdir,
+			Middleware: stack, Store: cmp.Or(cfg.sessions, log.NewMemory()), KV: cfg.kv, Vault: cfg.vault, Workdir: cfg.workdir,
 			Durability: cfg.durability, Multitask: cfg.multitask, RequestLog: cfg.requestLog})
 	}
 	for _, s := range specs {

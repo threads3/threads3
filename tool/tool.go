@@ -14,6 +14,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/netguard"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
 )
@@ -37,6 +38,13 @@ const (
 // the person asked) allowed exactly that.
 const ClassOutsideSandbox = "outside_sandbox"
 
+// EgressRule and EgressPolicy are the tool profile's outbound HTTP(S)
+// allowlist declaration. The agent execution boundary enforces it for URL
+// input, and netguard clients configured with the same policy enforce it per
+// HTTP request.
+type EgressRule = netguard.EgressRule
+type EgressPolicy = netguard.EgressPolicy
+
 // Spec describes a tool to the runtime and the model.
 type Spec struct {
 	Name        string `json:"name"`
@@ -45,6 +53,19 @@ type Spec struct {
 	// InputSchema is a JSON Schema the call input must satisfy.
 	InputSchema json.RawMessage `json:"input_schema"`
 	Effect      Effect          `json:"effect"`
+	// Egress is the tool profile's outbound URL allowlist. nil means no
+	// egress declaration (legacy unrestricted); a non-nil empty policy denies
+	// all URLs found in call input.
+	Egress *EgressPolicy `json:"egress,omitempty"`
+	// BlockSensitiveURL blocks high-entropy or credential-looking URL input
+	// once the branch is tainted. Hosts normally enable it through
+	// security.Egress rather than setting individual tool specs.
+	BlockSensitiveURL bool `json:"block_sensitive_url,omitempty"`
+	// PreserveSecretTemplates leaves {{secret:name}} input unchanged at the
+	// execution boundary. Delegation and prompt-construction tools use it
+	// because their input is instructions for another agent, not credentials
+	// consumed by the tool itself.
+	PreserveSecretTemplates bool `json:"preserve_secret_templates,omitempty"`
 	// Idempotent marks tools safe to retry under the same IdempotencyKey.
 	Idempotent bool `json:"idempotent"`
 	// Timeout bounds a single execution. Zero means the runtime default

@@ -296,8 +296,12 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 			}
 		}
 		text := summaryText(summary.Text, archived)
+		summaryTaint := schema.TaintTrusted
+		if schema.MessagesUntrusted(old) {
+			summaryTaint = schema.TaintUntrusted
+		}
 		folded := schema.Message{ID: "summary-" + req.Messages[cut-1].ID, Role: schema.RoleUser,
-			Content: []schema.Block{{Type: schema.BlockText, Text: text, Source: "summary"}}}
+			Content: []schema.Block{{Type: schema.BlockText, Text: text, Source: "summary", Taint: summaryTaint}}}
 		cp := *req
 		cp.Messages = append([]schema.Message{folded}, append([]schema.Message(nil), req.Messages[cut:]...)...)
 		resp, err := next(ctx, &cp)
@@ -307,7 +311,7 @@ func (s *summarization) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 		firstKept := sourceForMessage(rt.View, req.Messages, cut)
 		comp, err := log.Compaction.New(log.CompactionData{Summary: text, FirstKept: firstKept,
 			System:       &log.SystemState{Sections: append([]log.Section(nil), rt.View.System.Sections...), Tools: append([]model.ToolDef(nil), rt.View.System.Tools...)},
-			TokensBefore: estimateRequest(req)})
+			TokensBefore: estimateRequest(req), Taint: summaryTaint})
 		if err != nil {
 			return nil, err
 		}

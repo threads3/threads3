@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,12 +13,15 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/egressscan"
 	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/secretflow"
 	"github.com/threads3/threads3/kv"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/vault"
 )
 
 const inputPrefix = "agent/input/"
@@ -35,6 +39,11 @@ type Config struct {
 	Store        log.Store
 	// KV is the agent's long-term store, shared across threads.
 	KV kv.Store
+	// Vault resolves {{secret:name}} templates at the durable tool execution
+	// boundary and redacts exact values before outcomes are memoized.
+	// nil disables substitution; tools may preserve templates when their
+	// input is delegated prompt text rather than credentials.
+	Vault vault.Vault
 
 	// Workdir is the working directory relative-path tools run in.
 	Workdir string
@@ -832,6 +841,9 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 		} else {
 			a.callbackEnd(ctx, modelInfo, nil)
 		}
+		if schema.MessagesUntrusted(req.Messages) {
+			resp.Message.Content = schema.TaintBlocks(resp.Message.Content, schema.TaintUntrusted)
+		}
 		entries := append([]log.Entry(nil), inboxEntries...)
 		entries = append(entries, resp.Entries...)
 		ReportUsage(ctx, resp.Message.Usage)
@@ -1090,7 +1102,7 @@ func (a *Agent) toolChain(c durable.Ctx, thread string, call *ToolCall) (ToolOut
 }
 
 func (a *Agent) publishTool(ctx context.Context, kind EventKind, call *ToolCall, out ToolOutcome, d time.Duration) {
-	ev := &ToolEvent{ID: call.ID, Name: call.Name, Input: append(json.RawMessage(nil), call.Input...), Duration: d}
+	ev := &ToolEvent{ID: call.ID, Name: call.Name, Input: secretflow.RedactJSON(ctx, call.Input), Duration: d}
 	if kind == EventToolResult {
 		ev.IsError = out.Result.IsError
 		for _, b := range out.Result.Content {
@@ -1119,8 +1131,34 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		}
 	}
 	spec := t.Spec()
-	if err := tool.Validate(spec, call.Input); err != nil {
-		return ToolOutcome{Result: tool.TextResult(err.Error(), true)}, nil
+	if call.EgressSet {
+		spec.Egress = call.Egress
+	}
+	if call.BlockSensitiveURLSet {
+		spec.BlockSensitiveURL = call.BlockSensitiveURL
+	}
+	baseSecrets := secretflow.References(c)
+	secrets := append([]vault.Reference(nil), baseSecrets...)
+	input := append(json.RawMessage(nil), call.Input...)
+	prepare := func(ctx context.Context) error {
+		if a.cfg.Vault == nil || spec.PreserveSecretTemplates {
+			return nil
+		}
+		resolveCtx, cancel := toolContext(ctx, spec)
+		defer cancel()
+		substituted, refs, err := vault.Substitute(resolveCtx, a.cfg.Vault, input)
+		if err != nil {
+			return durable.System(err)
+		}
+		if err := resolveCtx.Err(); err != nil {
+			return durable.System(err)
+		}
+		input = substituted
+		secrets = append(append([]vault.Reference(nil), baseSecrets...), refs...)
+		return nil
+	}
+	if len(baseSecrets) != 0 {
+		c = c.WithValue(secretflow.Key(), append([]vault.Reference(nil), baseSecrets...))
 	}
 	tc := tool.Call{
 		Agent:          a.cfg.Name,
@@ -1129,7 +1167,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		TaskID:         thread,
 		RunID:          thread,
 		IdempotencyKey: thread + "/" + call.ID,
-		Input:          append(json.RawMessage(nil), call.Input...),
+		Input:          input,
 		Workdir:        a.cfg.Workdir,
 		Emit: func(eventType string, data any) {
 			Emit(c, map[string]any{"type": eventType, "data": data})
@@ -1141,15 +1179,36 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	run := func(ctx context.Context) (ToolOutcome, error) {
 		ctx, cancel := toolContext(ctx, spec)
 		defer cancel()
+		tc.Input = input
+		if len(secrets) != 0 {
+			ctx = context.WithValue(ctx, secretflow.Key(), append([]vault.Reference(nil), secrets...))
+		}
+		if err := tool.Validate(spec, tc.Input); err != nil {
+			msg := err.Error()
+			if len(secrets) != 0 {
+				msg = vault.RedactString(msg, secrets)
+			}
+			return ToolOutcome{Result: tool.TextResult(msg, true)}, nil
+		}
+		if denied := checkEgress(c, call.Name, spec, tc.Input, secrets); denied != nil {
+			return ToolOutcome{Result: *denied}, nil
+		}
 		var toolInput any
 		if len(a.cfg.Callbacks.Handlers) != 0 {
 			toolInput = callbackCopy(*call)
+			if tc, ok := toolInput.(ToolCall); ok {
+				tc.Input = secretflow.RedactJSON(ctx, tc.Input)
+				toolInput = tc
+			}
 		}
 		ctx, callbackInfo := a.callbackStart(ctx, KindTool, call.Name, thread, "execute", toolInput, nil)
 		caller := func(callCtx context.Context, inv ToolInvocation) (tool.Result, error) {
 			dc, ok := durable.FromContext(callCtx)
 			if !ok {
 				return tool.Result{}, errors.New("agent: nested tool call outside durable execution")
+			}
+			if refs, ok := callCtx.Value(secretflow.Key()).([]vault.Reference); ok && len(refs) != 0 {
+				dc = dc.WithValue(secretflow.Key(), append([]vault.Reference(nil), refs...))
 			}
 			nt, ok := a.registry.Get(inv.Name)
 			if !ok {
@@ -1192,12 +1251,23 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 			res, err = t.Execute(ctx, tc)
 		}()
 		if err != nil {
+			if len(secrets) != 0 {
+				err = vault.RedactError(err, secrets)
+			}
 			a.callbackError(ctx, callbackInfo, err)
 			return ToolOutcome{}, err
+		}
+		if len(secrets) != 0 {
+			res.Content = vault.RedactBlocks(res.Content, secrets)
 		}
 		writes.mu.Lock()
 		entries := append([]log.Entry(nil), writes.entries...)
 		writes.mu.Unlock()
+		if len(secrets) != 0 {
+			for i := range entries {
+				entries[i].Data = vault.RedactJSON(entries[i].Data, secrets)
+			}
+		}
 		out := ToolOutcome{Result: res, Entries: entries}
 		if len(a.cfg.Callbacks.Handlers) != 0 {
 			a.callbackEnd(ctx, callbackInfo, callbackCopy(out))
@@ -1208,9 +1278,81 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 	}
 	info := map[string]any{"tool": call.Name, "call_id": call.ID}
 	if spec.Idempotent {
-		return durable.Step(c, "execute", run)
+		return durable.Step(c, "execute", run, durable.StepPrepare(prepare))
 	}
-	return durable.Effect(c, "execute", info, run)
+	return durable.Effect(c, "execute", info, run, durable.EffectPrepare(prepare))
+}
+
+func checkEgress(ctx context.Context, toolName string, spec tool.Spec, input json.RawMessage, secrets []vault.Reference) *tool.Result {
+	urls, method := egressscan.Scan(input)
+	if len(urls) == 0 {
+		return nil
+	}
+	tainted := branchTainted(ctx)
+	for _, raw := range urls {
+		u, err := url.Parse(raw)
+		if err != nil || u == nil {
+			if spec.Egress != nil || (spec.BlockSensitiveURL && tainted) {
+				res := egressDeniedResult(toolName, "invalid URL")
+				return &res
+			}
+			continue
+		}
+		if spec.Egress != nil && !spec.Egress.Allows(method, u) {
+			res := egressDeniedResult(toolName, "outside the tool egress allowlist")
+			return &res
+		}
+		if spec.BlockSensitiveURL && tainted && (egressscan.Sensitive(raw) || containsSecret(raw, secrets)) {
+			res := egressDeniedResult(toolName, "high-entropy or credential-like URL text in tainted context")
+			return &res
+		}
+	}
+	return nil
+}
+
+func containsSecret(raw string, secrets []vault.Reference) bool {
+	for _, sec := range secrets {
+		if sec.Value != "" && strings.Contains(raw, sec.Value) {
+			return true
+		}
+	}
+	return false
+}
+
+func egressDeniedResult(toolName, why string) tool.Result {
+	return tool.TextResult("egress denied for "+toolName+" ("+why+"): <url withheld>", true)
+}
+
+func branchTainted(ctx context.Context) bool {
+	rt := RuntimeOf(ctx)
+	if rt == nil {
+		return false
+	}
+	for _, e := range rt.Entries {
+		switch {
+		case log.Message.Is(e):
+			m, err := log.Message.Decode(e)
+			if err == nil && schema.HasUntrusted(m.Content) {
+				return true
+			}
+		case log.Injected.Is(e):
+			m, err := log.Injected.Decode(e)
+			if err == nil && schema.HasUntrusted(m.Message.Content) {
+				return true
+			}
+		case log.ContextEdit.Is(e):
+			d, err := log.ContextEdit.Decode(e)
+			if err == nil && schema.HasUntrusted(d.Content) {
+				return true
+			}
+		case log.Compaction.Is(e):
+			d, err := log.Compaction.Decode(e)
+			if err == nil && d.Taint == schema.TaintUntrusted {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 const defaultToolTimeout = 120 * time.Second
@@ -1235,7 +1377,8 @@ func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []Too
 				ToolCallID: call.ID,
 				ToolName:   call.Name,
 				IsError:    results[i].Result.IsError,
-				Content:    append([]schema.Block(nil), results[i].Result.Content...),
+				Taint:      schema.TaintUntrusted,
+				Content:    schema.TaintBlocks(results[i].Result.Content, schema.TaintUntrusted),
 			})
 		}
 		e, err := messageEntry(schema.Message{Role: schema.RoleUser, Content: blocks})

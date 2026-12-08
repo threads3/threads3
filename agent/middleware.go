@@ -53,6 +53,12 @@ type ToolCall struct {
 	// Tool is an optional middleware-resolved implementation. It is run-time
 	// metadata, never memoized; resolution must be deterministic across replay.
 	Tool tool.Tool `json:"-"`
+	// Egress and BlockSensitiveURL are deterministic execution-policy
+	// metadata middleware may install on a copy. They are never memoized.
+	Egress               *tool.EgressPolicy `json:"-"`
+	EgressSet            bool               `json:"-"`
+	BlockSensitiveURL    bool               `json:"-"`
+	BlockSensitiveURLSet bool               `json:"-"`
 	// Sequence is the deterministic zero-based position of this call among
 	// all tool calls declared by the durable thread. It makes approval keys
 	// unique even when a provider reuses a call id in a later turn.

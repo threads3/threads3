@@ -10,6 +10,7 @@ import (
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/secretflow"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -105,7 +106,7 @@ func (h humanInTheLoop) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		if len(allowed) == 0 {
 			allowed = []DecisionType{Approve, Edit, Reject}
 		}
-		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: append(json.RawMessage(nil), call.Input...),
+		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: secretflow.RedactJSON(c, call.Input),
 			Description: cfg.Description, Allowed: allowed}
 		dec, err := durable.Await[Decision](c, approvalKey(call), req)
 		if err != nil {

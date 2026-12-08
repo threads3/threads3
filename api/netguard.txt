@@ -1,0 +1,16 @@
+field EgressPolicy.Rules []EgressRule
+field EgressRule.Host string
+field EgressRule.Methods []string
+field EgressRule.Ports []int
+field Options.AllowPrivate bool
+field Options.Egress *EgressPolicy
+field Options.MaxRedirects int
+field Options.SameOrigin bool
+field Options.Timeout time.Duration
+func Blocked(netip.Addr) bool
+func Client(Options) *http.Client
+func GuardControl(bool) func(string, string, syscall.RawConn) error
+method (*EgressPolicy) Allows(string, *url.URL) bool
+type EgressPolicy struct
+type EgressRule struct
+type Options struct

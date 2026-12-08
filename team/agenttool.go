@@ -32,7 +32,7 @@ func AgentTool(name, description string, child *agent.Agent) tool.Tool {
 		description = "Ask the " + name + " agent to perform a task."
 	}
 	return tool.Func(tool.Spec{
-		Name: name, Version: "1", Description: description, Effect: tool.EffectExternalWrite, Idempotent: true,
+		Name: name, Version: "1", Description: description, Effect: tool.EffectExternalWrite, Idempotent: true, PreserveSecretTemplates: true,
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}`),
 	}, func(ctx context.Context, call tool.Call) (tool.Result, error) {
 		if child == nil {

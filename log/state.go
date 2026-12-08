@@ -14,14 +14,19 @@ import (
 type log struct {
 	entries []Entry
 	byID    map[string]int
+	hashes  map[string]string
 	leaf    string
 	moved   bool // leaf set by SetLeaf (reads no longer advance it)
 }
 
-func newLog() *log { return &log{byID: map[string]int{}} }
+func newLog() *log { return &log{byID: map[string]int{}, hashes: map[string]string{}} }
 
 func (l *log) add(e Entry) {
+	if e.PrevHash == "" && e.Parent != "" {
+		e.PrevHash = l.hashes[e.Parent]
+	}
 	l.byID[e.ID] = len(l.entries)
+	l.hashes[e.ID] = HashEntry(e)
 	l.entries = append(l.entries, e)
 	if !l.moved {
 		l.leaf = e.ID
@@ -105,6 +110,15 @@ func (l *log) prepare(es []Entry, now time.Time) ([]Entry, error) {
 			return nil, fmt.Errorf("%w: duplicate id %q", ErrInvalid, e.ID)
 		}
 		e.Parent, e.Seq = leaf, seq
+		e.PrevHash = ""
+		if leaf != "" {
+			e.PrevHash = l.hashes[leaf]
+			if e.PrevHash == "" {
+				if p, ok := pending[leaf]; ok {
+					e.PrevHash = HashEntry(p)
+				}
+			}
+		}
 		if e.Time.IsZero() {
 			e.Time = now
 		}

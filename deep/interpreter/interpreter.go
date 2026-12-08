@@ -114,7 +114,7 @@ func (in *interpreter) Tools() []tool.Tool {
 	}
 	// Nested writes are individually durable operations; evaluation itself is
 	// deterministic replayable computation, so eval stays idempotent.
-	return []tool.Tool{tool.Typed(tool.Spec{Name: "eval", Version: "1", Effect: tool.EffectReadOnly, Idempotent: true,
+	return []tool.Tool{tool.Typed(tool.Spec{Name: "eval", Version: "1", Effect: tool.EffectReadOnly, Idempotent: true, PreserveSecretTemplates: true,
 		Description: "Run JavaScript in a sandboxed interpreter (no filesystem or network); returns console output and the returned value."},
 		func(ctx context.Context, c tool.Call, a evalIn) (tool.Result, error) { return in.eval(ctx, c, a.Code) })}
 }

@@ -94,6 +94,21 @@ func TestCoreLayerBoundaries(t *testing.T) {
 			why:    "session is only the compatibility facade of log",
 		},
 		{
+			from:   []string{"netguard"},
+			forbid: []string{"schema", "model", "tool", "log", "durable", "agent", "team", "deep", "store", "flow", "kv", "ext", "integrations"},
+			why:    "netguard is the dependency-free network enforcement primitive",
+		},
+		{
+			from:   []string{"vault"},
+			forbid: []string{"model", "tool", "log", "durable", "agent", "team", "deep", "store", "flow", "kv", "ext", "integrations"},
+			why:    "vault is the low-level secret reference primitive",
+		},
+		{
+			from:   []string{"security"},
+			forbid: []string{"team", "deep", "store", "flow", "ext", "integrations", "x/serve", "x/code"},
+			why:    "security composes agent guardrails and stays below presets and adapters",
+		},
+		{
 			from:   []string{"agent"},
 			forbid: []string{"team", "deep", "store", "ext", "integrations", "flow"},
 			why:    "agent is the durable conversational loop below deep and composition layers",

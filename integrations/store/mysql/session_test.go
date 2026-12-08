@@ -52,6 +52,37 @@ func TestSessionSQLContractMySQL(t *testing.T) {
 	})
 }
 
+func TestSessionSQLAuditMigrationMySQL(t *testing.T) {
+	base := os.Getenv("THREADS3_MYSQL_DSN")
+	if base == "" {
+		t.Skip("THREADS3_MYSQL_DSN not set")
+	}
+	db, err := sql.Open("mysql", freshDB(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, ddl := range []string{
+		`CREATE TABLE kernel_sessions (scope VARCHAR(191) NOT NULL, id VARCHAR(191) NOT NULL, version BIGINT NOT NULL, created_ns BIGINT NOT NULL, updated_ns BIGINT NOT NULL, parent VARCHAR(191) NOT NULL DEFAULT '', forked_at VARCHAR(191) NOT NULL DEFAULT '', meta TEXT NOT NULL, PRIMARY KEY (scope, id)) ENGINE=InnoDB`,
+		`CREATE TABLE kernel_session_entries (scope VARCHAR(191) NOT NULL, session_id VARCHAR(191) NOT NULL, seq BIGINT NOT NULL, id VARCHAR(191) NOT NULL, parent VARCHAR(191) NOT NULL, type VARCHAR(64) NOT NULL, time_ns BIGINT NOT NULL, data LONGTEXT NOT NULL, PRIMARY KEY (scope, session_id, seq), UNIQUE (scope, session_id, id)) ENGINE=InnoDB`,
+		`CREATE TABLE kernel_leases (scope VARCHAR(191) NOT NULL, thread_id VARCHAR(191) NOT NULL, owner VARCHAR(191) NOT NULL, expires_ms BIGINT NOT NULL, PRIMARY KEY (scope, thread_id)) ENGINE=InnoDB`,
+	} {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := log.NewSQL(db, log.MySQL, "audit"); err != nil {
+		t.Fatal(err)
+	}
+	var typ string
+	if err := db.QueryRow(`SELECT COLUMN_TYPE FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&typ); err != nil {
+		t.Fatal(err)
+	}
+	if typ == "" {
+		t.Fatal("prev_hash was not added")
+	}
+}
+
 func TestSQLQueueSmokeMySQL(t *testing.T) {
 	base := os.Getenv("THREADS3_MYSQL_DSN")
 	if base == "" {

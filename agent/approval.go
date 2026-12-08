@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/secretflow"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
 )
@@ -35,7 +36,7 @@ func RequireApproval(names ...string) Middleware {
 				}
 				sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%d", call.ID, call.Sequence)))
 				key := "agent/approval/" + hex.EncodeToString(sum[:16])
-				approved, err := durable.Await[bool](c, key, ApprovalPrompt{Tool: call.Name, CallID: call.ID, Input: call.Input})
+				approved, err := durable.Await[bool](c, key, ApprovalPrompt{Tool: call.Name, CallID: call.ID, Input: secretflow.RedactJSON(c, call.Input)})
 				if err != nil {
 					return ToolOutcome{}, err
 				}

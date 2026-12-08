@@ -1,0 +1,18 @@
+field Reference.Name string
+field Reference.Value string
+field Secret.Value string
+field Secret.Version string
+func EnvVault(string) Vault
+func FileVault(string) Vault
+func RedactBlocks([]schema.Block, []Reference) []schema.Block
+func RedactError(error, []Reference) error
+func RedactJSON(json.RawMessage, []Reference) json.RawMessage
+func RedactString(string, []Reference) string
+func Ref(string) (string, error)
+func Substitute(context.Context, Vault, json.RawMessage) (json.RawMessage, []Reference, error)
+method (VaultFunc) Resolve(context.Context, string) (Secret, error)
+method Vault.Resolve(context.Context, string) (Secret, error)
+type Reference struct
+type Secret struct
+type Vault interface
+type VaultFunc func(context.Context, string) (Secret, error)
