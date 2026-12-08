@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -168,6 +170,92 @@ func TestCancelledFirstTurnKeepsActiveThread(t *testing.T) {
 		}
 	}
 	t.Fatalf("next prompt was not committed: %s", ui.View().Content)
+}
+
+func TestRecoveryPrecedesFollowUpSnapshot(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := exec.Command("git", "init", dir)
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %s: %v", out, err)
+	}
+	path := filepath.Join(dir, "state.txt")
+	if err := os.WriteFile(path, []byte("before-recovery"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	var calls atomic.Int32
+	m := model.FromFunc(model.Info{Provider: "fake", Model: "recovery"}, model.Capabilities{}, func(ctx context.Context, _ *model.Request) (*schema.Message, error) {
+		call := calls.Add(1)
+		switch call {
+		case 1:
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		case 2, 4:
+			id, body := "recover", "after-recovery"
+			if call == 4 {
+				id, body = "followup", "after-followup"
+			}
+			args, _ := json.Marshal(map[string]string{"path": "state.txt", "content": body})
+			return &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{
+				{Type: schema.BlockToolUse, ToolCallID: id, ToolName: "write_file", Input: args},
+			}}, nil
+		default:
+			return &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn}, nil
+		}
+	})
+	a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: t.TempDir(), ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	var thread string
+	ui := tui.New(tui.Config{Agent: a, Workdir: dir, OnThreadChange: func(id string) { thread = id }})
+	submit := func(text string) tea.Cmd {
+		ui, _ = ui.Update(key(0, text))
+		var cmd tea.Cmd
+		ui, cmd = ui.Update(key(tea.KeyEnter, ""))
+		return cmd
+	}
+	cmd := submit("first prompt")
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first model request did not start")
+	}
+	ui, _ = ui.Update(key(tea.KeyEscape, ""))
+	ui = drain(t, ui, cmd)
+	ui = drain(t, ui, submit("follow-up @state.txt"))
+	if data, err := os.ReadFile(path); err != nil || string(data) != "after-followup" {
+		t.Fatalf("follow-up did not edit the file: %q, %v; %s", data, err, ui.View().Content)
+	}
+	t.Run("attachment", func(t *testing.T) {
+		view, err := a.View(t.Context(), thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, msg := range view.Messages {
+			for _, block := range msg.Content {
+				if msg.Role == schema.RoleUser && strings.Contains(block.Text, "follow-up @state.txt") &&
+					strings.Contains(block.Text, "after-recovery") && !strings.Contains(block.Text, "before-recovery") {
+					return
+				}
+			}
+		}
+		t.Errorf("follow-up did not include the recovered file contents: %v", view.Messages)
+	})
+	t.Run("undo", func(t *testing.T) {
+		submit("/undo")
+		if data, err := os.ReadFile(path); err != nil || string(data) != "after-recovery" {
+			t.Errorf("undo did not preserve the recovered edit: %q, %v; %s", data, err, ui.View().Content)
+		}
+	})
 }
 
 func TestRunningFirstTurnSteeringDoesNotBlockAndRuns(t *testing.T) {

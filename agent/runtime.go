@@ -317,7 +317,6 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 				break
 			}
 			conflict := schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
-			conflict.Details = map[string]any{"reason": "input_not_ready"}
 			h, err := a.store.Open(ctx, thread, log.ReadWrite)
 			if err != nil {
 				if errors.Is(err, log.ErrAlreadyOwned) {
@@ -1490,6 +1489,19 @@ func (a *Agent) latestOutput(ctx context.Context, thread string) (json.RawMessag
 		return append(json.RawMessage(nil), d.Value...), nil
 	}
 	return nil, nil
+}
+
+// InputReady reports whether the thread has no committed execution yet or is
+// waiting for its next input. It does not reserve the thread for an invocation.
+func (a *Agent) InputReady(ctx context.Context, thread string) (bool, error) {
+	if thread == "" {
+		return true, nil
+	}
+	_, waiting, fresh, err := a.inputWait(ctx, thread)
+	if errors.Is(err, log.ErrNotFound) {
+		return true, nil
+	}
+	return waiting || fresh, err
 }
 
 // inputWait scans the branch for the open input await. fresh reports that no

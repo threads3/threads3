@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"iter"
 	"sort"
@@ -15,7 +14,6 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
-	"github.com/threads3/threads3/schema"
 	code "github.com/threads3/threads3/x/code"
 )
 
@@ -205,6 +203,22 @@ func (m *uiModel) submit(text string) (tea.Model, tea.Cmd) {
 }
 
 func (m *uiModel) start(text string) tea.Cmd {
+	a, thread := m.a, m.thread
+	ready, err := a.InputReady(context.Background(), thread)
+	if err != nil {
+		m.line(errStyle.Render(err.Error()))
+		return nil
+	}
+	if !ready {
+		return m.runStream(func(ctx context.Context, ch chan<- streamMsg) streamMsg {
+			end := sendStream(ch, a.Stream(ctx, thread, agent.Input{}))
+			end.retry = text
+			if end.err == nil {
+				end.err = ctx.Err()
+			}
+			return end
+		})
+	}
 	withoutImages, images, err := code.ExpandMediaRefs(m.cfg.Workdir, text)
 	if err != nil {
 		m.line(errStyle.Render(err.Error()))
@@ -221,25 +235,10 @@ func (m *uiModel) start(text string) tea.Cmd {
 	} else {
 		m.checkpoint = ""
 	}
-	a, thread := m.a, m.thread
 	msg := deep.UserText(expanded)
 	msg.Content = append(msg.Content, images...)
 	return m.runStream(func(ctx context.Context, ch chan<- streamMsg) streamMsg {
-		input := deep.UserMessages(msg)
-		end := sendStream(ch, a.Stream(ctx, thread, input))
-		var conflict *schema.Error
-		if !errors.As(end.err, &conflict) || conflict.Code != schema.CodeStateConflict || conflict.Details["reason"] != "input_not_ready" {
-			return end
-		}
-		end = sendStream(ch, a.Stream(ctx, thread, agent.Input{}))
-		if end.err == nil && end.ev.Result != nil && end.ev.Result.Status == agent.StatusReady {
-			if ctx.Err() == nil {
-				return sendStream(ch, a.Stream(ctx, thread, input))
-			}
-			end.err = ctx.Err()
-		}
-		end.retry = text
-		return end
+		return sendStream(ch, a.Stream(ctx, thread, deep.UserMessages(msg)))
 	})
 }
 
@@ -318,13 +317,17 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 	if msg.retry != "" {
 		m.queue = append([]code.QueuedMessage{{Text: msg.retry, Mode: code.QueueFollowUp}}, m.queue...)
 	}
-	if msg.err != nil || (msg.retry != "" && len(m.pending) == 0) {
+	if msg.err != nil {
 		m.restoreQueueToInput()
 	} else if res != nil && res.Status == agent.StatusReady && len(m.queue) > 0 {
 		q := m.queue[0]
 		m.queue = m.queue[1:]
-		m.line(userStyle.Render("» ") + q.Text)
+		if msg.retry == "" {
+			m.line(userStyle.Render("» ") + q.Text)
+		}
 		return m, m.start(q.Text)
+	} else if msg.retry != "" && len(m.pending) == 0 {
+		m.restoreQueueToInput()
 	}
 	return m, nil
 }
