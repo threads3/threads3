@@ -214,6 +214,44 @@ func TestImproveReportOutputFollowsSymlink(t *testing.T) {
 	}
 }
 
+func TestImproveReportOutputResolvesDirectorySymlinkDotDot(t *testing.T) {
+	root := t.TempDir()
+	physical := filepath.Join(root, "physical")
+	subdir := filepath.Join(physical, "subdir")
+	if err := os.MkdirAll(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("physical", "subdir"), filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "report.json"), []byte("wrong"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "report-link.json")
+	linkTarget := "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "report.json"
+	if err := os.Symlink(linkTarget, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	report := &improve.Report{Agent: "support"}
+	if err := writeImproveReport(io.Discard, link, report); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(physical, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"agent": "support"`) {
+		t.Fatalf("physical target content %q", data)
+	}
+	data, err = os.ReadFile(filepath.Join(root, "report.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "wrong" {
+		t.Fatalf("lexically cleaned sibling was overwritten: %q", data)
+	}
+}
+
 func TestImproveRollbackCLI(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git binary not available")

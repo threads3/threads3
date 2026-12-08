@@ -221,20 +221,62 @@ func writeImproveReport(stdout io.Writer, output string, report *improve.Report)
 
 func resolveSymlinkPath(path string) string {
 	for range 255 {
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			return resolved
+		}
 		st, err := os.Lstat(path)
 		if err != nil || st.Mode()&os.ModeSymlink == 0 {
-			return path
+			return resolveMissingPath(path)
 		}
 		target, err := os.Readlink(path)
 		if err != nil {
 			return path
 		}
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(path), target)
+			dir, _ := splitPathRaw(path)
+			if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil {
+				dir = resolvedDir
+			}
+			target = joinPathRaw(dir, target)
 		}
-		path = filepath.Clean(target)
+		path = target
 	}
 	return path
+}
+
+func resolveMissingPath(path string) string {
+	dir, base := splitPathRaw(path)
+	if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Join(resolvedDir, base)
+	}
+	return path
+}
+
+func splitPathRaw(path string) (dir, base string) {
+	idx := -1
+	for i := len(path) - 1; i >= 0; i-- {
+		if os.IsPathSeparator(path[i]) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return ".", path
+	}
+	if idx == len(filepath.VolumeName(path)) {
+		return path[:idx+1], path[idx+1:]
+	}
+	return path[:idx], path[idx+1:]
+}
+
+func joinPathRaw(dir, elem string) string {
+	if dir == "" || dir == "." {
+		return elem
+	}
+	if os.IsPathSeparator(dir[len(dir)-1]) {
+		return dir + elem
+	}
+	return dir + string(os.PathSeparator) + elem
 }
 
 func writePrivateFileAtomic(path string, data []byte) error {
