@@ -55,6 +55,27 @@ func TestSQLQueueDequeueOrder(t *testing.T) {
 	}
 }
 
+func TestSQLQueuePreservesCallerIdentity(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-identity", time.Second)
+	task := queueTask("run1", "thread1")
+	task.Tenant = "tenant"
+	task.User = "user"
+	if err := q.Enqueue(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.Tenant != "tenant" || got.User != "user" {
+		t.Fatalf("dequeued identity %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLQueueSharedRunStates(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-runs", time.Second)

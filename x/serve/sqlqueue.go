@@ -145,6 +145,7 @@ func (q *SQLQueue) query(query string) string {
 
 type sqlInput struct {
 	Tenant        string           `json:"tenant,omitempty"`
+	User          string           `json:"user,omitempty"`
 	QuotaAdmitted bool             `json:"quota_admitted,omitempty"`
 	Key           string           `json:"key,omitempty"`
 	Messages      []schema.Message `json:"messages"`
@@ -158,7 +159,7 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		return ErrQueueClosed
 	default:
 	}
-	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries})
+	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries})
 	if err != nil {
 		return err
 	}
@@ -247,6 +248,7 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 		return nil, false, err
 	}
 	t.Tenant = in.Tenant
+	t.User = in.User
 	t.QuotaAdmitted = in.QuotaAdmitted
 	t.Input.Key = in.Key
 	t.Input.Messages = in.Messages
