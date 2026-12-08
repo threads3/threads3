@@ -233,10 +233,18 @@ func stateReader(states map[string]fileState) func(string) ([]byte, error) {
 // before deleting the source. Cleanup is detached from caller cancellation but
 // bounded, so a dead backend fails compensation explicitly instead of hanging.
 func rollback(ctx context.Context, b Backend, states map[string]fileState, applied []coding.PatchChange, display func(string) string) error {
-	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+	return rollbackWithTimeout(ctx, b, states, applied, display, 2*time.Minute)
+}
+
+func rollbackWithTimeout(ctx context.Context, b Backend, states map[string]fileState, applied []coding.PatchChange, display func(string) string, timeout time.Duration) error {
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
 	var errs []error
 	for i := len(applied) - 1; i >= 0; i-- {
+		if err := rollbackCtx.Err(); err != nil {
+			errs = append(errs, fmt.Errorf("stop remaining restores: %w", err))
+			break
+		}
 		p := applied[i].Path
 		state, ok := states[p]
 		if !ok {
