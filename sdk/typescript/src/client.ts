@@ -3,6 +3,7 @@ import readline from "node:readline";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { z } from "zod";
 import { parseEventData, parseResult, type EventData, type RunResult } from "./types.js";
@@ -14,7 +15,7 @@ function bundledBinary(): string | undefined {
   const arch = process.arch === "x64" ? "amd64" : process.arch;
   if (!["amd64", "arm64"].includes(arch)) return undefined;
   const name = system === "windows" ? "threads3.exe" : "threads3";
-  const candidate = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../bin", `${system}-${arch}`, name);
+  const candidate = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../bin", `${system}-${arch}`, name);
   return existsSync(candidate) ? candidate : undefined;
 }
 
