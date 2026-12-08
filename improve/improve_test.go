@@ -32,6 +32,9 @@ func TestImprovePublishesPassingCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
+		t.Fatal(err)
+	}
 	ds := evals.Dataset{Cases: []evals.Case{{ID: "case-1", Input: "question", Expected: evals.Expectation{Text: "answer"}}}}
 	target := evals.TargetFunc(func(context.Context, string) (string, error) { return "answer", nil })
 	factoryCalls := 0
@@ -223,6 +226,9 @@ func TestPublishCandidateRefusesConcurrentLatestChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
+		t.Fatal(err)
+	}
 	c := improve.Candidate{
 		Asset: assets.Ref{Kind: "prompt", Name: "a/b"}, Base: base,
 		Patch: assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchAppend, Text: "two"}}},
@@ -240,6 +246,9 @@ func TestPublishCandidateRetryAfterPutIsIdempotent(t *testing.T) {
 	store := assets.NewMemoryStore()
 	base, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "a/b", Data: []byte("one")}, "one")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	c := improve.Candidate{
@@ -283,7 +292,7 @@ func TestPublishNewAssetRetryAfterPutIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := improve.PublishCandidate(ctx, store, c, "candidate", nil, map[string]string{"improve.experiment": "e", "improve.baseline_experiment": "b"})
+	ref, err := improve.PublishCandidate(ctx, store, c, "prod", nil, map[string]string{"improve.experiment": "e", "improve.baseline_experiment": "b"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,6 +304,10 @@ func TestPublishNewAssetRetryAfterPutIsIdempotent(t *testing.T) {
 type failOncePutStore struct {
 	assets.Store
 	fail atomic.Bool
+}
+
+func (s *failOncePutStore) ResolveLabel(ctx context.Context, kind, name, label string) (assets.Ref, error) {
+	return s.Store.(assets.LabelStore).ResolveLabel(ctx, kind, name, label)
 }
 
 func (s *failOncePutStore) Put(ctx context.Context, a assets.Asset, msg string) (assets.Ref, error) {
@@ -316,7 +329,11 @@ func TestImproveRetriesTransientPublicationFailure(t *testing.T) {
 	}
 	_ = h.Close()
 	store := &failOncePutStore{Store: assets.NewMemoryStore()}
-	if _, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("base")}, "base"); err != nil {
+	base, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("base")}, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	store.fail.Store(true)
@@ -329,8 +346,10 @@ func TestImproveRetriesTransientPublicationFailure(t *testing.T) {
 		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) { return target, nil },
 		Publish:         true,
 	}
-	if _, err := improve.Improve(ctx, cfg); err == nil {
-		t.Fatal("first run unexpectedly succeeded")
+	if r, err := improve.Improve(ctx, cfg); err == nil {
+		t.Fatalf("first run unexpectedly succeeded: %+v", r.Candidates)
+	} else {
+		t.Logf("first err %v", err)
 	}
 	report, err := improve.Improve(ctx, cfg)
 	if err != nil {
@@ -412,7 +431,7 @@ func TestImprovePublishesNewDistilledSkill(t *testing.T) {
 		Optimizers: []improve.Optimizer{improve.SkillDistiller{}}, Dataset: &ds,
 		Evaluators: []evals.Evaluator{evals.ExactMatch()}, BaselineTarget: target,
 		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) { return target, nil },
-		Publish:         true,
+		Promote:         true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -420,8 +439,24 @@ func TestImprovePublishesNewDistilledSkill(t *testing.T) {
 	if len(report.Candidates) != 1 || report.Candidates[0].Status != "published" {
 		t.Fatalf("report %+v", report.Candidates)
 	}
-	if _, err := store.ResolveLabel(ctx, "skill", "support/skills/distilled", "candidate"); err != nil {
+	if _, err := store.ResolveLabel(ctx, "skill", "support/skills/distilled", "prod"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestStagedPublicationRequiresProdLabel(t *testing.T) {
+	ctx := context.Background()
+	store := assets.NewMemoryStore()
+	base, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "a/b", Data: []byte("one")}, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = improve.PublishCandidate(ctx, store, improve.Candidate{
+		Asset: assets.Ref{Kind: "prompt", Name: "a/b"}, Base: base,
+		Patch: assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchAppend, Text: "two"}}},
+	}, "candidate", nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "requires an existing prod label") {
+		t.Fatalf("err %v", err)
 	}
 }
 

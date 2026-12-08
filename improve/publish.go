@@ -133,6 +133,18 @@ func PublishCandidate(ctx context.Context, store assets.Store, c Candidate, labe
 	if err := assets.ValidateLabel(label); err != nil {
 		return assets.Ref{}, err
 	}
+	if label != "prod" {
+		ls, ok := store.(assets.LabelStore)
+		if !ok {
+			return assets.Ref{}, assets.ErrNoLabeler
+		}
+		if _, err := ls.ResolveLabel(ctx, c.Asset.Kind, c.Asset.Name, "prod"); err != nil {
+			if errors.Is(err, assets.ErrNotFound) {
+				return assets.Ref{}, errors.New("improve: staged publication requires an existing prod label; label the current production version or promote explicitly")
+			}
+			return assets.Ref{}, asStoreError(err)
+		}
+	}
 	meta := map[string]string{}
 	for k, v := range base.Metadata {
 		meta[k] = v

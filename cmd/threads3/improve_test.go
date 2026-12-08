@@ -40,7 +40,11 @@ func TestImproveCLIEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("Answer carefully.\n")}, "base"); err != nil {
+	base, err := store.Put(ctx, assets.Asset{Kind: "prompt", Name: "support/system", Data: []byte("Answer carefully.\n")}, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
 		t.Fatal(err)
 	}
 	threads := log.NewJSONL(logs)
