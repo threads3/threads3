@@ -1,14 +1,17 @@
 package tui_test
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/threads3/threads3/integrations/model/fake"
+	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
 	code "github.com/threads3/threads3/x/code"
 	"github.com/threads3/threads3/x/code/tui"
@@ -84,6 +87,72 @@ func drain(t *testing.T, model tea.Model, cmd tea.Cmd) tea.Model {
 		model, cmd = model.Update(msg)
 	}
 	return model
+}
+
+func TestCancelledFirstTurnKeepsActiveThread(t *testing.T) {
+	dir := t.TempDir()
+	started := make(chan struct{})
+	m := model.FromFunc(model.Info{Provider: "fake", Model: "blocking"}, model.Capabilities{}, func(ctx context.Context, _ *model.Request) (*schema.Message, error) {
+		select {
+		case <-started:
+			return &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn}, nil
+		default:
+			close(started)
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+	})
+	a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	var changes []string
+	ui := tui.New(tui.Config{Agent: a, Workdir: dir, OnThreadChange: func(id string) {
+		changes = append(changes, id)
+	}})
+	submit := func(text string) tea.Cmd {
+		ui, _ = ui.Update(key(0, text))
+		var cmd tea.Cmd
+		ui, cmd = ui.Update(key(tea.KeyEnter, ""))
+		return cmd
+	}
+	cmd := submit("first prompt")
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first model request did not start")
+	}
+	ui, _ = ui.Update(key(tea.KeyEscape, ""))
+	ui = drain(t, ui, cmd)
+
+	sessions, err := a.Env.Sessions(t.Context())
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("after cancellation: sessions=%v, err=%v", sessions, err)
+	}
+	id := sessions[0].Header.ID
+	view, err := a.View(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved bool
+	for _, msg := range view.Messages {
+		for _, block := range msg.Content {
+			if msg.Role == schema.RoleUser && block.Text == "first prompt" {
+				saved = true
+			}
+		}
+	}
+	if !saved {
+		t.Fatal("cancelled prompt was not committed")
+	}
+	notified := len(changes) == 1 && changes[0] == id
+	cmd = submit("next prompt")
+	drain(t, ui, cmd)
+	sessions, err = a.Env.Sessions(t.Context())
+	if err != nil || len(sessions) != 1 || !notified || len(changes) != 1 {
+		t.Fatalf("after next prompt: sessions=%d, err=%v; hook notified of original thread=%t, changes=%v", len(sessions), err, notified, changes)
+	}
 }
 
 func TestPromptStreamsAndRunsTool(t *testing.T) {

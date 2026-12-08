@@ -13,6 +13,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	code "github.com/threads3/threads3/x/code"
 )
@@ -213,6 +214,21 @@ func (m *uiModel) start(text string) tea.Cmd {
 	if err != nil {
 		m.line(errStyle.Render(err.Error()))
 		return nil
+	}
+	if m.thread == "" {
+		h, err := m.a.Env.Store.Create(context.Background(), log.Header{Meta: map[string]string{
+			"thread": "", "agent": m.a.Name(), "workdir": m.a.Env.Workdir,
+		}})
+		if err != nil {
+			m.line(errStyle.Render(err.Error()))
+			return nil
+		}
+		id := h.Header().ID
+		if err := h.Close(); err != nil {
+			m.line(errStyle.Render(err.Error()))
+			return nil
+		}
+		m.setThread(id)
 	}
 	if cp, err := code.CreateCheckpoint(context.Background(), m.cfg.Workdir, "before user input"); err == nil {
 		m.checkpoint = cp.ID
