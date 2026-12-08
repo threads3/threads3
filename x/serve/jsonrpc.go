@@ -789,10 +789,17 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 			}
 			continue
 		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			if len(req.ID) != 0 {
+				_ = write(rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32000, Message: "server busy"}})
+			}
+			continue
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
 			if len(req.ID) == 0 {
 				_, _ = c.call(ctx, req.Method, req.Params)
