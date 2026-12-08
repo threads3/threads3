@@ -479,6 +479,16 @@ func (c *composite) pick(p string) Backend {
 // p. ErrUnsupported means the routed backend has no probe; callers can then
 // fall back to a listing-based check.
 func (c *composite) IsDirectory(ctx context.Context, p string) (bool, error) {
+	// Routes are virtual directories even when the default backend has no
+	// corresponding physical directory. This includes both the mount point
+	// itself and its virtual parents (/task for /task/sub). Check them before
+	// forwarding: an exact probe of the default backend does not know about
+	// the composite namespace and its false answer must not hide a route.
+	for _, r := range c.routes {
+		if Under(r.prefix, p) {
+			return true, nil
+		}
+	}
 	probe, ok := c.pick(p).(interface {
 		IsDirectory(context.Context, string) (bool, error)
 	})
