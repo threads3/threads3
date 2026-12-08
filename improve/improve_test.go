@@ -554,6 +554,57 @@ func TestImproveMergesSameAssetCandidates(t *testing.T) {
 	}
 }
 
+func TestImproveMergesSharedToolDescriptionLessons(t *testing.T) {
+	ctx := context.Background()
+	threads := log.NewMemory()
+	h, err := threads.Create(ctx, log.Header{ID: "tools", Meta: map[string]string{"agent": "support"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"read_file", "write_file"} {
+		if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalToolError, Tool: tool, Text: "failed"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = h.Close()
+	store := assets.NewMemoryStore()
+	base, err := store.Put(ctx, assets.Asset{Kind: "tool_desc", Name: "shared/tools", Data: []byte("shared base")}, "base")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Label(ctx, base, "prod"); err != nil {
+		t.Fatal(err)
+	}
+	ds := evals.Dataset{Cases: []evals.Case{{ID: "case", Input: "q", Expected: evals.Expectation{Text: "answer"}}}}
+	target := evals.TargetFunc(func(context.Context, string) (string, error) { return "answer", nil })
+	report, err := improve.Improve(ctx, improve.Config{
+		Agent: "support", Assets: store, Threads: threads, RunID: "improve/shared-tools",
+		Optimizers: []improve.Optimizer{improve.ToolDescriber{Tools: map[string]string{
+			"read_file":  "shared/tools",
+			"write_file": "shared/tools",
+		}}}, Dataset: &ds,
+		Evaluators: []evals.Evaluator{evals.ExactMatch()}, BaselineTarget: target,
+		CandidateTarget: func(context.Context, improve.Candidate, []byte) (evals.Target, error) { return target, nil },
+		Publish:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Candidates) != 1 || report.Candidates[0].Status != "published" {
+		t.Fatalf("report %+v", report.Candidates)
+	}
+	published, err := store.Get(ctx, report.Candidates[0].Published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(published.Data)
+	for _, want := range []string{"## Failure lessons: read_file", "## Failure lessons: write_file", "Before calling read_file", "Before calling write_file"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("published data missing %q:\n%s", want, text)
+		}
+	}
+}
+
 func TestDefaultOptimizersFollowConfiguredAssetNames(t *testing.T) {
 	ctx := context.Background()
 	threads := log.NewMemory()

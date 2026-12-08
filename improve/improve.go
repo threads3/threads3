@@ -571,6 +571,12 @@ func optimizerAssetRefs(optimizers []Optimizer) []assets.Ref {
 			if o.Asset.Kind != "" && o.Asset.Name != "" {
 				out = append(out, o.Asset)
 			}
+		case ToolDescriber:
+			for _, name := range o.Tools {
+				if name != "" {
+					out = append(out, assets.Ref{Kind: "tool_desc", Name: name})
+				}
+			}
 		case SkillDistiller:
 			if o.SkillName != "" {
 				out = append(out, assets.Ref{Kind: "skill", Name: o.SkillName})

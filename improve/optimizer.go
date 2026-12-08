@@ -144,7 +144,7 @@ func (o ToolDescriber) Propose(ctx context.Context, in ProposeInput) ([]Candidat
 		out = append(out, Candidate{
 			Optimizer: o.Name(),
 			Asset:     assets.Ref{Kind: "tool_desc", Name: name},
-			Patch:     assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Failure lessons", Text: guidance}}},
+			Patch:     assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Failure lessons: " + tool, Text: guidance}}},
 			Reason:    fmt.Sprintf("tool %s has %d failure signals%s", tool, len(signals), fallbackNote(modelFallback)),
 			Signals:   signalIDs(signals),
 		})
