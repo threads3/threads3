@@ -212,6 +212,32 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([ev.kind for ev in events].count("approval"), 1)
         self.assertNotEqual(events[-1].kind, "result")
 
+
+    async def test_closing_stream_unregisters_stream_queue(self):
+        binary = os.environ.get("THREADS3_BIN")
+        if not binary:
+            self.skipTest("THREADS3_BIN is not set")
+
+        @tool
+        def lookup() -> str:
+            return "tool-answer"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old = os.environ.get("THREADS3_CONFIG_DIR")
+            os.environ["THREADS3_CONFIG_DIR"] = tmp
+            try:
+                async with Client(binary=binary, model="fake", fake_script=str(CONTRACT / "basic.fake.json")) as client:
+                    thread = await client.threads.create(tools=[lookup], model="fake")
+                    stream = thread.stream("hi")
+                    await anext(stream)
+                    await stream.aclose()
+                    self.assertFalse(client._streams)
+            finally:
+                if old is None:
+                    os.environ.pop("THREADS3_CONFIG_DIR", None)
+                else:
+                    os.environ["THREADS3_CONFIG_DIR"] = old
+
     async def test_tool_exception_is_business_error_result(self):
         binary = os.environ.get("THREADS3_BIN")
         if not binary:

@@ -193,6 +193,27 @@ async function main() {
     rmSync(emptyApprovalTmp, { recursive: true, force: true });
   }
 
+
+  const earlyExitTmp = mkdtempSync(path.join(tmpdir(), "threads3-ts-early-exit-"));
+  process.env.THREADS3_CONFIG_DIR = earlyExitTmp;
+  try {
+    const client = await Client.connect({ binary, model: "fake", fakeScript: path.join(contract, "basic.fake.json") });
+    try {
+      const lookup = defineTool({ name: "lookup", schema: z.object({}), execute: async () => "tool-answer" });
+      const thread = await client.threads.create({ tools: [lookup], model: "fake" });
+      for await (const ev of thread.stream("hi")) {
+        void ev;
+        break;
+      }
+      assert.equal((client as any).streams.size, 0);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    if (oldConfig == null) delete process.env.THREADS3_CONFIG_DIR; else process.env.THREADS3_CONFIG_DIR = oldConfig;
+    rmSync(earlyExitTmp, { recursive: true, force: true });
+  }
+
   const errorTmp = mkdtempSync(path.join(tmpdir(), "threads3-ts-error-"));
   process.env.THREADS3_CONFIG_DIR = errorTmp;
   try {

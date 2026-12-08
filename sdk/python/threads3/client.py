@@ -185,27 +185,31 @@ class Thread:
         assert out is not None
         return out
 
-    async def stream(self, prompt: str, *, from_seq: Optional[int] = None) -> AsyncIterator[Event]:
+    def stream(self, prompt: str, *, from_seq: Optional[int] = None) -> AsyncIterator[Event]:
         events = self._stream_call("runs.stream", {"agent": self.agent, "thread": self.id, "prompt": prompt}, from_seq)
-        async for ev in self._stream_with_approvals(events):
-            yield ev
+        return self._stream_with_approvals(events)
 
     async def _stream_with_approvals(self, events: AsyncIterator["Event"]) -> AsyncIterator["Event"]:
         streams = [events]
-        while streams:
-            try:
-                ev = await anext(streams[-1])
-            except StopAsyncIteration:
-                streams.pop()
-                continue
-            yield ev
-            if ev.type == "approval" and self.client.approval_handler is not None and ev.result is not None:
-                answers = self.client.approval_handler(ev.result.pending)
-                if inspect.isawaitable(answers):
-                    answers = await answers
-                if not answers:
-                    return
-                streams.append(self.resume_stream(answers))
+        try:
+            while streams:
+                try:
+                    ev = await anext(streams[-1])
+                except StopAsyncIteration:
+                    streams.pop()
+                    continue
+                yield ev
+                if ev.type == "approval" and self.client.approval_handler is not None and ev.result is not None:
+                    answers = self.client.approval_handler(ev.result.pending)
+                    if inspect.isawaitable(answers):
+                        answers = await answers
+                    if not answers:
+                        return
+                    streams.append(self.resume_stream(answers))
+        finally:
+            closers = [stream.aclose() for stream in streams if hasattr(stream, "aclose")]
+            if closers:
+                await asyncio.gather(*closers, return_exceptions=True)
 
     async def _stream_call(self, method: str, params: dict[str, Any], from_seq: Optional[int]) -> AsyncIterator[Event]:
         stream_id = "sdk-" + uuid.uuid4().hex
@@ -246,10 +250,9 @@ class Thread:
         assert out is not None
         return out
 
-    async def resume_stream(self, answers: dict[str, Any], *, from_seq: Optional[int] = None) -> AsyncIterator[Event]:
+    def resume_stream(self, answers: dict[str, Any], *, from_seq: Optional[int] = None) -> AsyncIterator[Event]:
         params = {"agent": self.agent, "thread": self.id, "answers": answers, "stream": True}
-        async for ev in self._stream_call("threads.resume", params, from_seq):
-            yield ev
+        return self._stream_call("threads.resume", params, from_seq)
 
     async def reconcile(self, key: str, applied: bool, result: Any = None, note: str = "") -> RunResult:
         verdict: dict[str, Any] = {"applied": applied, "note": note}
