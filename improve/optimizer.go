@@ -93,7 +93,7 @@ func (o PromptRewriter) Propose(ctx context.Context, in ProposeInput) ([]Candida
 	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Learned failure guidance", Text: guidance}}}
 	return []Candidate{{
 		Optimizer: o.Name(),
-		Asset:     assets.Ref{Kind: ref.Kind, Name: ref.Name, Version: ref.Version, Digest: ref.Digest},
+		Asset:     assets.Ref{Kind: ref.Kind, Name: ref.Name},
 		Patch:     patch,
 		Reason:    fmt.Sprintf("%d negative feedback or failure signals%s", len(negative), fallbackNote(modelFallback)),
 		Signals:   signalIDs(negative),
@@ -228,7 +228,7 @@ func (o FewShotSelector) Propose(ctx context.Context, in ProposeInput) ([]Candid
 	}
 	return []Candidate{{
 		Optimizer: o.Name(),
-		Asset:     assets.Ref{Kind: ref.Kind, Name: ref.Name, Version: ref.Version, Digest: ref.Digest},
+		Asset:     assets.Ref{Kind: ref.Kind, Name: ref.Name},
 		Patch:     assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Validated examples", Text: strings.Join(examples, "\n\n")}}},
 		Reason:    fmt.Sprintf("selected %d successful examples", len(examples)),
 		Signals:   signalIDs(positive),
