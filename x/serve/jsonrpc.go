@@ -766,7 +766,6 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 	if c.client == nil {
 		c.client = newRPCClientState()
 	}
-	workerCtx, stopWorkers := context.WithCancel(ctx)
 	jobs := make(chan rpcRequest, 64)
 	var wg sync.WaitGroup
 	for range 4 {
@@ -775,14 +774,15 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 			defer wg.Done()
 			for {
 				select {
-				case <-workerCtx.Done():
-					return
-				case req := <-jobs:
+				case req, ok := <-jobs:
+					if !ok {
+						return
+					}
 					if len(req.ID) == 0 {
-						_, _ = c.call(workerCtx, req.Method, req.Params)
+						_, _ = c.call(ctx, req.Method, req.Params)
 						continue
 					}
-					res, err := c.call(workerCtx, req.Method, req.Params)
+					res, err := c.call(ctx, req.Method, req.Params)
 					resp := rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
 					if err != nil {
 						resp.Result = nil
@@ -794,8 +794,8 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 		}()
 	}
 	defer func() {
+		close(jobs)
 		c.client.close(io.ErrClosedPipe)
-		stopWorkers()
 		wg.Wait()
 	}()
 	for {
