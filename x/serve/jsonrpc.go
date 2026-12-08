@@ -789,10 +789,10 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 			}
 			continue
 		}
-		sem <- struct{}{}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			sem <- struct{}{}
 			defer func() { <-sem }()
 			if len(req.ID) == 0 {
 				_, _ = c.call(ctx, req.Method, req.Params)
