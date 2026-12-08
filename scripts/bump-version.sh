@@ -51,8 +51,23 @@ submods=(
 perl -pi -e "s/^const Version = \".*\"\$/const Version = \"$ver\"/" version/version.go
 perl -pi -e "s/^version = \".*\"\$/version = \"$ver\"/" sdk/python/pyproject.toml
 perl -pi -e "s/^__version__ = \".*\"\$/__version__ = \"$ver\"/" sdk/python/threads3/__init__.py
-perl -pi -e "s/^  \"version\": \".*\",\$/  \"version\": \"$ver\",/" sdk/typescript/package.json sdk/typescript/package-lock.json
-perl -pi -e "s/^(      \"version\"): \".*\",\$/\1: \"$ver\",/" sdk/typescript/package-lock.json
+perl -pi -e "s/^  \"version\": \".*\",\$/  \"version\": \"$ver\",/" sdk/typescript/package.json
+python3 - "$ver" <<'PYLOCK'
+import json
+import sys
+
+path = "sdk/typescript/package-lock.json"
+with open(path, encoding="utf-8") as f:
+    lock = json.load(f)
+lock["version"] = sys.argv[1]
+root = lock.get("packages", {}).get("")
+if not isinstance(root, dict):
+    raise SystemExit("package-lock.json is missing packages['']")
+root["version"] = sys.argv[1]
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(lock, f, indent=2)
+    f.write("\n")
+PYLOCK
 echo "Updated version/version.go and SDK package versions -> $ver"
 
 for m in "${submods[@]}"; do
