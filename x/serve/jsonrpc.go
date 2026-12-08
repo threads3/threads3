@@ -773,23 +773,21 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 		go func() {
 			defer wg.Done()
 			for {
-				select {
-				case req, ok := <-jobs:
-					if !ok {
-						return
-					}
-					if len(req.ID) == 0 {
-						_, _ = c.call(ctx, req.Method, req.Params)
-						continue
-					}
-					res, err := c.call(ctx, req.Method, req.Params)
-					resp := rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
-					if err != nil {
-						resp.Result = nil
-						resp.Error = rpcErr(err)
-					}
-					_ = write(resp)
+				req, ok := <-jobs
+				if !ok {
+					return
 				}
+				if len(req.ID) == 0 {
+					_, _ = c.call(ctx, req.Method, req.Params)
+					continue
+				}
+				res, err := c.call(ctx, req.Method, req.Params)
+				resp := rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
+				if err != nil {
+					resp.Result = nil
+					resp.Error = rpcErr(err)
+				}
+				_ = write(resp)
 			}
 		}()
 	}
