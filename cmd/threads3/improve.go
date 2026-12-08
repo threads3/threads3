@@ -182,7 +182,7 @@ func writeImproveReport(stdout io.Writer, output string, report *improve.Report)
 		return err
 	}
 	if output != "" {
-		if err := writePrivateFileAtomic(output, append(data, '\n')); err != nil {
+		if err := writePrivateFileAtomic(resolveSymlinkPath(output), append(data, '\n')); err != nil {
 			return err
 		}
 	}
@@ -217,6 +217,24 @@ func writeImproveReport(stdout io.Writer, output string, report *improve.Report)
 		}
 	}
 	return nil
+}
+
+func resolveSymlinkPath(path string) string {
+	for range 255 {
+		st, err := os.Lstat(path)
+		if err != nil || st.Mode()&os.ModeSymlink == 0 {
+			return path
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return path
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = filepath.Clean(target)
+	}
+	return path
 }
 
 func writePrivateFileAtomic(path string, data []byte) error {
