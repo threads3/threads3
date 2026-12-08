@@ -766,10 +766,36 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 	if c.client == nil {
 		c.client = newRPCClientState()
 	}
-	sem := make(chan struct{}, 4)
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+	jobs := make(chan rpcRequest, 64)
 	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-workerCtx.Done():
+					return
+				case req := <-jobs:
+					if len(req.ID) == 0 {
+						_, _ = c.call(workerCtx, req.Method, req.Params)
+						continue
+					}
+					res, err := c.call(workerCtx, req.Method, req.Params)
+					resp := rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
+					if err != nil {
+						resp.Result = nil
+						resp.Error = rpcErr(err)
+					}
+					_ = write(resp)
+				}
+			}
+		}()
+	}
 	defer func() {
 		c.client.close(io.ErrClosedPipe)
+		stopWorkers()
 		wg.Wait()
 	}()
 	for {
@@ -790,29 +816,12 @@ func (c rpcConn) serve(ctx context.Context, read func(*rpcRequest) error, write 
 			continue
 		}
 		select {
-		case sem <- struct{}{}:
+		case jobs <- req:
 		default:
 			if len(req.ID) != 0 {
 				_ = write(rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32000, Message: "server busy"}})
 			}
-			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { <-sem }()
-			if len(req.ID) == 0 {
-				_, _ = c.call(ctx, req.Method, req.Params)
-				return
-			}
-			res, err := c.call(ctx, req.Method, req.Params)
-			resp := rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: res}
-			if err != nil {
-				resp.Result = nil
-				resp.Error = rpcErr(err)
-			}
-			_ = write(resp)
-		}()
 	}
 }
 
