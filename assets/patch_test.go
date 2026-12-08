@@ -55,6 +55,46 @@ func TestPatchUpsertSectionIgnoresHeadingsInFences(t *testing.T) {
 	}
 }
 
+func TestPatchUpsertSectionClosesIndentedListFence(t *testing.T) {
+	in := "## Examples\n\n- example\n    ```markdown\n    sample\n  ```\n\nold tail\n\n## Next\n\nkeep\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(out)
+	if !strings.Contains(got, "## Examples\n\nupdated") || !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("out %q", got)
+	}
+	if strings.Contains(got, "old tail") || strings.Contains(got, "sample") {
+		t.Fatalf("old section remained: %q", got)
+	}
+}
+
+func TestPatchUpsertSectionReopensOutdentedFence(t *testing.T) {
+	in := "## Examples\n\n- example\n    ````markdown\n    sample\n```\nroot fence\n```\n\nold tail\n\n## Next\n\nkeep\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("outdented fence hid next section: %q", got)
+	}
+}
+
+func TestPatchUpsertSectionDoesNotTreatThematicBreakAsList(t *testing.T) {
+	in := "## Examples\n\n* * *\n\n    ```markdown\n    indented code\n\nold tail\n\n## Next\n\nkeep\n"
+	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
+	out, err := patch.Apply([]byte(in))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(out); !strings.Contains(got, "## Next\n\nkeep") {
+		t.Fatalf("indented code hid next section: %q", got)
+	}
+}
+
 func TestPatchUpsertSectionUsesMarkdownFenceRules(t *testing.T) {
 	patch := assets.Patch{Operations: []assets.PatchOperation{{Op: assets.PatchUpsertSection, Section: "Examples", Text: "updated"}}}
 
