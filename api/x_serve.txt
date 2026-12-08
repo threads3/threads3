@@ -69,6 +69,7 @@ field Task.Input agent.Input
 field Task.QuotaAdmitted bool
 field Task.Tenant string
 field Task.Thread string
+field Task.User string
 field WebhookTrigger.Agent string
 field WebhookTrigger.ID string
 field WebhookTrigger.Template string

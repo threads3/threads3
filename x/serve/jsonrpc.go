@@ -480,7 +480,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if p.Prompt != "" {
 			in = agent.Prompt(p.Prompt)
 		}
-		id, err := s.EnqueueRunForIdentity(ctx, c.principal.Tenant, c.principal.User, agentName, p.Thread, in)
+		id, err := s.enqueueRunForIdentity(ctx, c.principal.Tenant, c.principal.User, agentName, p.Thread, in)
 		if err != nil {
 			return nil, err
 		}

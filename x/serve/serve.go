@@ -569,12 +569,12 @@ func (s *Server) EnqueueRun(ctx context.Context, agentName, thread string, in ag
 
 // EnqueueRunFor queues one invocation for tenant quota accounting.
 func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread string, in agent.Input) (string, error) {
-	return s.EnqueueRunForIdentity(ctx, tenant, "", agentName, thread, in)
+	return s.enqueueRunForIdentity(ctx, tenant, "", agentName, thread, in)
 }
 
-// EnqueueRunForIdentity queues one invocation while preserving the caller
+// enqueueRunForIdentity queues one invocation while preserving the caller
 // identity needed by connection-bound SDK agents.
-func (s *Server) EnqueueRunForIdentity(ctx context.Context, tenant, user, agentName, thread string, in agent.Input) (string, error) {
+func (s *Server) enqueueRunForIdentity(ctx context.Context, tenant, user, agentName, thread string, in agent.Input) (string, error) {
 	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
 		return "", errNotFound("agent")
 	}
