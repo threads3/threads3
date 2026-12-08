@@ -243,6 +243,9 @@ class Thread:
                     raise exc
         finally:
             self.client._unregister_stream(stream_id)
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def resume(self, answers: dict[str, Any]) -> RunResult:
         res = await self.client._call("threads.resume", {"agent": self.agent, "thread": self.id, "answers": answers})
@@ -370,11 +373,15 @@ class Client:
         assert self._transport is not None
         self._next += 1
         ident = f"py-{self._next}"
+        key = json.dumps(ident)
         loop = asyncio.get_running_loop()
         fut = loop.create_future()
-        self._pending[json.dumps(ident)] = fut
-        await self._transport.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
-        return await fut
+        self._pending[key] = fut
+        try:
+            await self._transport.send({"jsonrpc": "2.0", "id": ident, "method": method, "params": params})
+            return await fut
+        finally:
+            self._pending.pop(key, None)
 
     def _register_stream(self, stream_id: str) -> asyncio.Queue:
         q: asyncio.Queue = asyncio.Queue()

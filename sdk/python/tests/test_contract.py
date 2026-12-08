@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import tempfile
@@ -197,6 +198,7 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
         def lookup() -> str:
             return "tool-answer"
 
+        before_tasks = set(asyncio.all_tasks())
         with tempfile.TemporaryDirectory() as tmp:
             old = os.environ.get("THREADS3_CONFIG_DIR")
             os.environ["THREADS3_CONFIG_DIR"] = tmp
@@ -209,6 +211,9 @@ class ContractTest(unittest.IsolatedAsyncioTestCase):
                     os.environ.pop("THREADS3_CONFIG_DIR", None)
                 else:
                     os.environ["THREADS3_CONFIG_DIR"] = old
+        await asyncio.sleep(0)
+        leaked = [task for task in asyncio.all_tasks() - before_tasks if not task.done()]
+        self.assertFalse(leaked)
         self.assertEqual([ev.kind for ev in events].count("approval"), 1)
         self.assertNotEqual(events[-1].kind, "result")
 
