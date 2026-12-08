@@ -352,6 +352,14 @@ func TestSDKAgentIsBoundToCreatingPrincipal(t *testing.T) {
 	if run.Error == nil || !strings.Contains(run.Error.Message, "forbidden") {
 		t.Fatalf("cross-user run error %+v", run.Error)
 	}
+	queued := request(attacker, "queued", "runs.create", map[string]any{"agent": agentName, "thread": thread, "prompt": "hi"})
+	if queued.Error != nil {
+		t.Fatalf("queued run RPC error %+v", queued.Error)
+	}
+	queuedResult, _ := queued.Result.(map[string]any)
+	if got, _ := queuedResult["error"].(string); !strings.Contains(got, "forbidden") {
+		t.Fatalf("cross-user queued run result %+v", queued.Result)
+	}
 }
 
 func TestSDKTransportCloseIsNotClientToolError(t *testing.T) {
