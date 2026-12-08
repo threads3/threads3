@@ -1521,6 +1521,19 @@ func (a *Agent) latestOutput(ctx context.Context, thread string) (json.RawMessag
 	return nil, nil
 }
 
+// InputReady reports whether the thread has no committed execution yet or is
+// waiting for its next input. It does not reserve the thread for an invocation.
+func (a *Agent) InputReady(ctx context.Context, thread string) (bool, error) {
+	if thread == "" {
+		return true, nil
+	}
+	_, waiting, fresh, err := a.inputWait(ctx, thread)
+	if errors.Is(err, log.ErrNotFound) {
+		return true, nil
+	}
+	return waiting || fresh, err
+}
+
 // inputWait scans the branch for the open input await. fresh reports that no
 // durable execution record has committed yet, so a crashed first invocation
 // may be retried with replacement input.

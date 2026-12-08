@@ -225,6 +225,39 @@ func TestUndoPreservesFilesIgnoredAtCheckpoint(t *testing.T) {
 	}
 }
 
+func TestUndoPreservesFilesIgnoredBeforeRestore(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "prior.txt\n")
+	git(t, dir, "add", ".gitignore")
+	cp, err := code.CreateCheckpoint(ctx, dir, "before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(".gitignore", "current.txt\n")
+	write("current.txt", "current")
+	write("prior.txt", "prior")
+	write("extra.txt", "extra")
+	git(t, dir, "check-ignore", "current.txt")
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{".gitignore": "prior.txt\n", "current.txt": "current", "prior.txt": "prior"} {
+		if data, err := os.ReadFile(filepath.Join(dir, path)); err != nil || string(data) != want {
+			t.Errorf("%s: got %q (%v), want %q", path, data, err, want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "extra.txt")); !os.IsNotExist(err) {
+		t.Fatalf("ordinary untracked file was not removed: %v", err)
+	}
+}
+
 func TestUndoRestoresStagedSnapshot(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")

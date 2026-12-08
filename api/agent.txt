@@ -180,6 +180,7 @@ func WriteEntries(context.Context, ...log.Entry) error
 method (*Agent) Continue(context.Context, string) (*Result, error)
 method (*Agent) Entries(context.Context, string) ([]log.Entry, error)
 method (*Agent) InitialEntries() ([]log.Entry, error)
+method (*Agent) InputReady(context.Context, string) (bool, error)
 method (*Agent) Invoke(context.Context, string, Input) (*Result, error)
 method (*Agent) Middleware() []Middleware
 method (*Agent) ModelInfo() model.Info

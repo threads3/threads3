@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"sort"
 	"strings"
 
@@ -15,7 +16,6 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/internal/toolflow"
 	"github.com/threads3/threads3/log"
-	"github.com/threads3/threads3/schema"
 	code "github.com/threads3/threads3/x/code"
 )
 
@@ -30,14 +30,18 @@ type Config struct {
 	// store and return it. Nil means the corresponding /command is read-only.
 	SetApprovalMode func(code.ApprovalMode) (*code.Agent, error)
 	SetModel        func(string) (*code.Agent, error)
+	// OnThreadChange runs synchronously when the active thread changes,
+	// including when the first turn assigns an ID or /fork succeeds.
+	OnThreadChange func(string)
 	// Commands are extension slash commands (without the leading slash).
 	Commands map[string]func(string) string
 }
 
 type streamMsg struct {
-	ev  agent.Event
-	err error
-	end bool
+	ev    agent.Event
+	err   error
+	end   bool
+	retry string
 }
 
 type approvalItem struct {
@@ -80,11 +84,21 @@ func New(cfg Config) tea.Model {
 		cfg.ApprovalMode = code.ModeAsk
 	}
 	m := &uiModel{cfg: cfg, a: cfg.Agent, thread: cfg.Thread, pending: map[string]deep.ApprovalRequest{}, width: 100, height: 30}
-	m.line(helpStyle.Render("threads3 code — /help for commands; prefix a running-turn message with ! to steer"))
+	m.line(helpStyle.Render("threads3 code — /help for commands; messages typed during a turn are queued"))
 	return m
 }
 
 func (m *uiModel) Init() tea.Cmd { return nil }
+
+func (m *uiModel) setThread(id string) {
+	if id == "" || id == m.thread {
+		return
+	}
+	m.thread = id
+	if m.cfg.OnThreadChange != nil {
+		m.cfg.OnThreadChange(id)
+	}
+}
 
 func (m *uiModel) line(s string) {
 	m.lines = append(m.lines, strings.Split(strings.TrimRight(s, "\n"), "\n")...)
@@ -175,15 +189,13 @@ func (m *uiModel) submit(text string) (tea.Model, tea.Cmd) {
 	}
 	if m.running {
 		q := code.ParseQueuedInput(text)
+		if q.Text == "" {
+			return m, nil
+		}
+		m.queue = append(m.queue, q)
 		if q.Mode == code.QueueSteer {
-			mm := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: q.Text}}}
-			if err := m.a.Steer(context.Background(), m.thread, mm); err != nil {
-				m.line(errStyle.Render("steer: " + err.Error()))
-			} else {
-				m.line(userStyle.Render("» steer ") + q.Text)
-			}
+			m.line(userStyle.Render("» queued guidance ") + q.Text)
 		} else {
-			m.queue = append(m.queue, q)
 			m.line(userStyle.Render("» queued ") + q.Text)
 		}
 		return m, nil
@@ -193,6 +205,22 @@ func (m *uiModel) submit(text string) (tea.Model, tea.Cmd) {
 }
 
 func (m *uiModel) start(text string) tea.Cmd {
+	a, thread := m.a, m.thread
+	ready, err := a.InputReady(context.Background(), thread)
+	if err != nil {
+		m.line(errStyle.Render(err.Error()))
+		return nil
+	}
+	if !ready {
+		return m.runStream(func(ctx context.Context, ch chan<- streamMsg) streamMsg {
+			end := sendStream(ch, a.Stream(ctx, thread, agent.Input{}))
+			end.retry = text
+			if end.err == nil {
+				end.err = ctx.Err()
+			}
+			return end
+		})
+	}
 	withoutImages, images, err := code.ExpandMediaRefs(m.cfg.Workdir, text)
 	if err != nil {
 		m.line(errStyle.Render(err.Error()))
@@ -209,25 +237,33 @@ func (m *uiModel) start(text string) tea.Cmd {
 	} else {
 		m.checkpoint = ""
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancel = cancel
-	m.running = true
-	m.events = make(chan streamMsg, 256)
-	ch := m.events
-	a, thread := m.a, m.thread
 	msg := deep.UserText(expanded)
 	msg.Content = append(msg.Content, images...)
+	return m.runStream(func(ctx context.Context, ch chan<- streamMsg) streamMsg {
+		return sendStream(ch, a.Stream(ctx, thread, deep.UserMessages(msg)))
+	})
+}
+
+func (m *uiModel) runStream(run func(context.Context, chan<- streamMsg) streamMsg) tea.Cmd {
+	ctx, cancel := context.WithCancel(context.Background())
+	m.running, m.cancel = true, cancel
+	ch := make(chan streamMsg, 256)
+	m.events = ch
 	go func() {
-		for ev, err := range a.Stream(ctx, thread, deep.UserMessages(msg)) {
-			if err != nil {
-				ch <- streamMsg{err: err, end: true}
-				return
-			}
-			ch <- streamMsg{ev: ev}
-		}
-		ch <- streamMsg{end: true}
+		defer cancel()
+		ch <- run(ctx, ch)
 	}()
 	return waitStream(ch)
+}
+
+func sendStream(ch chan<- streamMsg, events iter.Seq2[agent.Event, error]) streamMsg {
+	for ev, err := range events {
+		if err != nil || ev.Kind == agent.EventResult {
+			return streamMsg{ev: ev, err: err, end: true}
+		}
+		ch <- streamMsg{ev: ev}
+	}
+	return streamMsg{end: true}
 }
 
 func waitStream(ch <-chan streamMsg) tea.Cmd {
@@ -262,32 +298,38 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 				}
 				m.line(line)
 			}
-		case agent.EventResult:
-			m.flushText()
-			if ev.Result != nil {
-				m.thread = ev.Result.Thread
-				if ev.Result.Status == agent.StatusPaused {
-					m.paused = ev.Result
-					m.pending = deep.Requests(ev.Result)
-					m.decisions = map[string]deep.Decision{}
-					m.order = approvalOrder(m.pending)
-					m.showApproval()
-				}
-			}
 		}
 		return m, waitStream(m.events)
 	}
 	m.flushText()
 	m.running = false
 	m.cancel = nil
-	if len(m.pending) == 0 && len(m.queue) > 0 {
+	m.events = nil
+	res := msg.ev.Result
+	if res != nil {
+		m.setThread(res.Thread)
+		if msg.err == nil && res.Status == agent.StatusPaused {
+			m.paused = res
+			m.pending = deep.Requests(res)
+			m.decisions = map[string]deep.Decision{}
+			m.order = approvalOrder(m.pending)
+			m.showApproval()
+		}
+	}
+	if msg.retry != "" {
+		m.queue = append([]code.QueuedMessage{{Text: msg.retry, Mode: code.QueueFollowUp}}, m.queue...)
+	}
+	if msg.err != nil {
+		m.restoreQueueToInput()
+	} else if res != nil && res.Status == agent.StatusReady && len(m.queue) > 0 {
 		q := m.queue[0]
 		m.queue = m.queue[1:]
-		m.line(userStyle.Render("» ") + q.Text)
+		if msg.retry == "" {
+			m.line(userStyle.Render("» ") + q.Text)
+		}
 		return m, m.start(q.Text)
-	}
-	if len(m.pending) == 0 {
-		m.events = nil
+	} else if msg.retry != "" && len(m.pending) == 0 {
+		m.restoreQueueToInput()
 	}
 	return m, nil
 }
@@ -341,23 +383,10 @@ func (m *uiModel) answer(d deep.Decision) tea.Cmd {
 	}
 	m.pending = nil
 	m.paused = nil
-	m.running = true
-	ctx, cancel := context.WithCancel(context.Background())
-	m.cancel = cancel
-	m.events = make(chan streamMsg, 256)
-	ch := m.events
 	a, thread := m.a, m.thread
-	go func() {
-		for ev, err := range a.ResumeStream(ctx, thread, answers) {
-			if err != nil {
-				ch <- streamMsg{err: err, end: true}
-				return
-			}
-			ch <- streamMsg{ev: ev}
-		}
-		ch <- streamMsg{end: true}
-	}()
-	return waitStream(ch)
+	return m.runStream(func(ctx context.Context, ch chan<- streamMsg) streamMsg {
+		return sendStream(ch, a.ResumeStream(ctx, thread, answers))
+	})
 }
 
 func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
@@ -426,7 +455,7 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.line(errStyle.Render("fork: " + err.Error()))
 		} else {
-			m.thread = id
+			m.setThread(id)
 			m.line("forked to " + id)
 		}
 	case "undo":

@@ -140,7 +140,8 @@ func (b *eventBroker) publish(thread string, ev Event) {
 // Stream invokes the agent in the background and yields transient model
 // deltas, committed message entries, and the final result. Deltas exist only
 // for work executed by this Agent process; replayed memoized work is still
-// represented by its persistent message entries.
+// represented by its persistent message entries. After the thread is
+// assigned, a terminal error accompanies a result with its thread ID.
 func (a *Agent) Stream(ctx context.Context, thread string, in Input) iter.Seq2[Event, error] {
 	return a.stream(ctx, thread, false, 0, func(ctx context.Context, thread string) (*Result, error) {
 		return a.Invoke(ctx, thread, in)
@@ -179,13 +180,19 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 			yield(Event{}, err)
 			return
 		}
+		finish := func(res *Result, err error) {
+			if res == nil {
+				res = &Result{Thread: thread}
+			}
+			yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: res}, err)
+		}
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		deltas, unsubscribe := a.events.subscribe(thread)
 		defer unsubscribe()
 		h, err := a.store.Open(ctx, thread, log.ReadOnly)
 		if err != nil {
-			yield(Event{}, err)
+			finish(nil, err)
 			return
 		}
 		defer h.Close()
@@ -210,7 +217,8 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 			for {
 				es, err := h.Read(ctx, next, 128)
 				if err != nil {
-					return yield(Event{}, err)
+					finish(nil, err)
+					return false
 				}
 				if len(es) == 0 {
 					return true
@@ -222,7 +230,8 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 					}
 					m, err := log.Message.Decode(e)
 					if err != nil {
-						return yield(Event{}, err)
+						finish(nil, err)
+						return false
 					}
 					cp := m
 					if !yield(Event{Kind: EventMessage, Agent: a.cfg.Name, Seq: e.Seq, Message: &cp}, nil) {
@@ -262,14 +271,14 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 				if !persistent() || !drainDeltas() {
 					return
 				}
-				yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
+				finish(out.res, out.err)
 				return
 			case <-ctx.Done():
 				select {
 				case out := <-done:
-					yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: out.res}, out.err)
+					finish(out.res, out.err)
 				case <-time.After(100 * time.Millisecond):
-					yield(Event{}, ctx.Err())
+					finish(nil, ctx.Err())
 				}
 				return
 			case <-time.After(10 * time.Millisecond):

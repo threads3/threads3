@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"iter"
 	"os"
 	"slices"
 	"strings"
@@ -248,9 +249,9 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		return tool.Result{}, errors.New("deep: task outside durable execution")
 	}
 
-	drive := func(input agent.Input) (*agent.Result, error) {
+	drive := func(stream iter.Seq2[agent.Event, error]) (*agent.Result, error) {
 		var res *agent.Result
-		for ev, err := range sub.Stream(ctx, thread, input) {
+		for ev, err := range stream {
 			if err != nil {
 				return nil, err
 			}
@@ -281,7 +282,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		switch {
 		case !exists:
 			SubagentLifecycle(ctx, in.SubagentType, c.CallID, false, in.Description)
-			res, err = drive(agent.Input{Messages: []schema.Message{UserText(taskPrompt(ctx, in))}})
+			res, err = drive(sub.Stream(ctx, thread, agent.Input{Messages: []schema.Message{UserText(taskPrompt(ctx, in))}}))
 			started = true
 		case len(nested) > 0:
 			ids := make([]string, 0, len(nested))
@@ -304,14 +305,14 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			if len(fwd) == 0 {
 				continue
 			}
-			if _, err := sub.Resume(ctx, thread, fwd); err != nil {
+			if _, err := drive(sub.ResumeStream(ctx, thread, fwd)); err != nil {
 				return tool.Result{}, err
 			}
 			continue
 		case waitingInput:
 			res = &agent.Result{Thread: thread, Status: agent.StatusReady}
 		default:
-			res, err = drive(agent.Input{})
+			res, err = drive(sub.Stream(ctx, thread, agent.Input{}))
 		}
 		if err != nil {
 			return tool.Result{}, err
@@ -348,7 +349,8 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			out, verr := agent.JSONAnswer(text, in.ResponseSchema)
 			if verr != nil {
 				if tries := countUserTurns(msgs) - 1; tries < maxSchemaRetries {
-					if _, err := drive(agent.Input{Messages: []schema.Message{UserText("Your answer does not match the response schema: " + verr.Error() + ". Reply with only the corrected JSON object.")}}); err != nil {
+					input := agent.Input{Messages: []schema.Message{UserText("Your answer does not match the response schema: " + verr.Error() + ". Reply with only the corrected JSON object.")}}
+					if _, err := drive(sub.Stream(ctx, thread, input)); err != nil {
 						return tool.Result{}, err
 					}
 					continue
