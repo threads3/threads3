@@ -3,8 +3,9 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${1:-$ROOT/dist/sdk}
-rm -rf "$OUT" "$ROOT/sdk/python/dist" "$ROOT/sdk/typescript"/threads3-*.tgz
+rm -rf "$ROOT/sdk/python/dist" "$ROOT/sdk/typescript"/threads3-*.tgz
 mkdir -p "$OUT"
+rm -f "$OUT"/threads3-*.whl "$OUT"/threads3_remote-*.whl "$OUT"/threads3-*.tgz "$OUT"/threads3-remote-*.tgz
 
 targets=(linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64)
 for target in "${targets[@]}"; do
