@@ -554,6 +554,33 @@ func TestImproveMergesSameAssetCandidates(t *testing.T) {
 	}
 }
 
+func TestDefaultOptimizersFollowConfiguredAssetNames(t *testing.T) {
+	ctx := context.Background()
+	threads := log.NewMemory()
+	h, err := threads.Create(ctx, log.Header{ID: "case", Meta: map[string]string{"agent": "support"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := improve.AppendSignal(ctx, h, improve.Signal{Kind: improve.SignalToolError, Tool: "write_file", Text: "failed"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	report, err := improve.Improve(ctx, improve.Config{
+		Agent: "support", Threads: threads, RunID: "improve/default-override",
+		PromptAsset: "custom/prompt", ToolAssets: map[string]string{"write_file": "custom/write-file"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, c := range report.Candidates {
+		seen[improve.AssetKey(c.Candidate.Asset.Kind, c.Candidate.Asset.Name)] = true
+	}
+	if !seen["prompt/custom/prompt"] || !seen["tool_desc/custom/write-file"] {
+		t.Fatalf("candidates %+v seen %v", report.Candidates, seen)
+	}
+}
+
 func TestImprovePublishesNewDistilledSkill(t *testing.T) {
 	ctx := context.Background()
 	threads := log.NewMemory()

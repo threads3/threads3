@@ -117,7 +117,17 @@ func Improve(ctx context.Context, cfg Config) (*Report, error) {
 		thread = fmt.Sprintf("improve/%s/%d", sanitizeName(cfg.Agent), time.Now().UnixNano())
 	}
 	if len(cfg.Optimizers) == 0 {
-		cfg.Optimizers = []Optimizer{PromptRewriter{}, ToolDescriber{}, SkillDistiller{}, FewShotSelector{}}
+		prompt := cfg.PromptAsset
+		if prompt == "" {
+			prompt = DefaultPromptName(cfg.Agent)
+		}
+		promptRef := assets.Ref{Kind: "prompt", Name: prompt}
+		cfg.Optimizers = []Optimizer{
+			PromptRewriter{Asset: promptRef},
+			ToolDescriber{Tools: cfg.ToolAssets},
+			SkillDistiller{},
+			FewShotSelector{Asset: promptRef},
+		}
 	}
 	res, err := durable.Run(ctx, runStore, thread, func(c durable.Ctx) (Report, error) {
 		return runImprovement(c, cfg)
