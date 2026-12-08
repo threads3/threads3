@@ -317,6 +317,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 				break
 			}
 			conflict := schema.Errorf(schema.CodeStateConflict, "agent thread %s is not waiting for input", thread)
+			conflict.Details = map[string]any{"reason": "input_not_ready"}
 			h, err := a.store.Open(ctx, thread, log.ReadWrite)
 			if err != nil {
 				if errors.Is(err, log.ErrAlreadyOwned) {

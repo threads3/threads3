@@ -123,6 +123,9 @@ func TestCancelledFirstTurnKeepsActiveThread(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first model request did not start")
 	}
+	if len(changes) != 0 {
+		t.Fatalf("hook fired before the first turn settled: %v", changes)
+	}
 	ui, _ = ui.Update(key(tea.KeyEscape, ""))
 	ui = drain(t, ui, cmd)
 
@@ -148,10 +151,90 @@ func TestCancelledFirstTurnKeepsActiveThread(t *testing.T) {
 	}
 	notified := len(changes) == 1 && changes[0] == id
 	cmd = submit("next prompt")
-	drain(t, ui, cmd)
+	ui = drain(t, ui, cmd)
 	sessions, err = a.Env.Sessions(t.Context())
 	if err != nil || len(sessions) != 1 || !notified || len(changes) != 1 {
 		t.Fatalf("after next prompt: sessions=%d, err=%v; hook notified of original thread=%t, changes=%v", len(sessions), err, notified, changes)
+	}
+	view, err = a.View(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range view.Messages {
+		for _, block := range msg.Content {
+			if msg.Role == schema.RoleUser && block.Text == "next prompt" {
+				return
+			}
+		}
+	}
+	t.Fatalf("next prompt was not committed: %s", ui.View().Content)
+}
+
+func TestRunningFirstTurnSteeringDoesNotBlockAndRuns(t *testing.T) {
+	dir := t.TempDir()
+	calls := make(chan struct{}, 4)
+	release := make(chan struct{})
+	m := model.FromFunc(model.Info{Provider: "fake", Model: "blocking"}, model.Capabilities{}, func(ctx context.Context, _ *model.Request) (*schema.Message, error) {
+		calls <- struct{}{}
+		select {
+		case <-release:
+			return &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ui := tui.New(tui.Config{Agent: a, Workdir: dir})
+	submit := func(text string) tea.Cmd {
+		ui, _ = ui.Update(key(0, text))
+		var cmd tea.Cmd
+		ui, cmd = ui.Update(key(tea.KeyEnter, ""))
+		return cmd
+	}
+	cmd := submit("first prompt")
+	select {
+	case <-calls:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("first model request did not start")
+	}
+	steered := make(chan tea.Cmd, 1)
+	go func() { steered <- submit("!guidance") }()
+	select {
+	case steerCmd := <-steered:
+		close(release)
+		if steerCmd != nil {
+			ui, _ = ui.Update(steerCmd())
+		}
+	case <-time.After(250 * time.Millisecond):
+		close(release)
+		<-steered
+		t.Error("steering blocked the UI while the model request was active")
+	}
+	ui = drain(t, ui, cmd)
+	ui = drain(t, ui, submit("next prompt"))
+	sessions, err := a.Env.Sessions(t.Context())
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions=%v, err=%v", sessions, err)
+	}
+	view, err := a.View(t.Context(), sessions[0].Header.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prompts []string
+	for _, msg := range view.Messages {
+		if msg.Role == schema.RoleUser {
+			for _, block := range msg.Content {
+				prompts = append(prompts, block.Text)
+			}
+		}
+	}
+	if strings.Join(prompts, ", ") != "first prompt, guidance, next prompt" {
+		t.Fatalf("prompts=%v, view=%s", prompts, ui.View().Content)
 	}
 }
 

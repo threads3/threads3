@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - **Framework selection guide:** [docs/choosing.md](docs/choosing.md) maps common scenarios to an execution layer, store, and deployment, and explains the standalone framework's hosting and retrieval options.
-- **Coding TUI thread changes:** hosts can use `tui.Config.OnThreadChange` to track the active thread before the first model request (even if it is later cancelled) or when `/fork` switches threads.
+- **Coding TUI thread changes:** hosts can use `tui.Config.OnThreadChange` to track the active thread after the first turn settles (even if it was cancelled) or when `/fork` switches threads.
 - **Python/TypeScript protocol SDKs:** newline-stdio and WebSocket JSON-RPC clients with version handshakes, dynamic SDK agents, reverse host-defined tools, streamed events, durable approval/reconcile helpers, zod/pydantic wire types generated from `sdk/schema/protocol.schema.json`, platform-binary packaging (`scripts/package-sdks.sh`) and a shared Go/Python/TypeScript contract trace. `threads3 sdk` serves local SDK mode; remote hosts opt in with `x/serve.Config.SDK`.
 - **1.0 freeze preparation:** `docs/stability.md` fixes the intended stable core (`log`, `durable`, `agent`, `deep`, `ext`, `tool`, `model`) and the release-readiness checklist while `x/*` and prototype composition packages continue independent evolution.
 - **Durable self-improvement (`improve`, prototype):** explicit `improve.signal` feedback entries, tool-error/rejection collection, deterministic attribution, structured `assets.Patch` operations, four optimizers (`PromptRewriter`, `ToolDescriber`, `SkillDistiller`, `FewShotSelector`), baseline/candidate regression gates, provenance-recording immutable publication and label rollback. `threads3 improve`, `threads3 improve rollback` and `threads3 train` expose the workflow; publication remains proposal-only without a regression target/dataset.
@@ -74,6 +74,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **agentkit-specific `deep` compatibility types** (`agentkit.Input`, `Result`, `Event`, middleware, interrupt decisions, model/session logs): use the corresponding `agent`/`deep` types described in docs/migration.md.
 
 ### Fixed
+- **Coding TUI input after interruption:** the next prompt safely continues the interrupted turn before submitting new input. Input typed while a turn is running, including `!` guidance, is queued as a follow-up instead of blocking the terminal.
 - Nested operations inside a durable `Effect` use the effect-scoped operation namespace, matching steps and preventing collisions with later root operations.
 - `durable.Run` deduplicates the same pending await when a pause propagates simultaneously through a worker future and the waiting root workflow.
 - JSONL thread logs are created owner-only by default, format migration preserves the source generation's permission bits.
