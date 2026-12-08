@@ -143,7 +143,17 @@ func (w workspace) Write(ctx context.Context, p string, data []byte) error {
 }
 
 func (w workspace) Delete(ctx context.Context, p string) error {
-	r, c, err := w.real(ctx, p, true)
+	c, ok := tool.CallFrom(ctx)
+	if !ok || c.Workdir == "" {
+		return errNoCall
+	}
+	p = backend.Clean(p)
+	root := filepath.Clean(c.Workdir)
+	full := workspaceHostPath(p, runtime.GOOS == "windows")
+	if !insideWorkspace(full, root, runtime.GOOS == "windows") {
+		return escapeError(c, root, p)
+	}
+	r, err := resolveCallNoFollowFinal(c, full, true)
 	if err != nil {
 		return err
 	}

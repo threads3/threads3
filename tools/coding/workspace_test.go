@@ -70,6 +70,28 @@ func TestWorkspaceBackend(t *testing.T) {
 	}
 }
 
+func TestWorkspaceDeleteRemovesSymlinkNotTarget(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link.txt")
+	if err := os.Symlink("target.txt", link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	ctx := tool.WithCall(context.Background(), tool.Call{Workdir: root})
+	if err := Workspace().Delete(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "keep" {
+		t.Fatalf("delete removed the symlink target: %q, %v", data, err)
+	}
+	if _, err := os.Lstat(link); !os.IsNotExist(err) {
+		t.Fatalf("symlink still exists: %v", err)
+	}
+}
+
 func TestWorkspaceWithMounts(t *testing.T) {
 	root := t.TempDir()
 	ctx := tool.WithCall(context.Background(), tool.Call{Workdir: root, Scope: "s", TaskID: "t1"})
