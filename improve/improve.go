@@ -624,7 +624,7 @@ func snapshotAssets(ctx context.Context, store assets.Store, agent string, refs 
 }
 
 func pinnedRef(ref assets.Ref) bool {
-	return ref.Version != "" || ref.Digest != ""
+	return (ref.Version != "" && ref.Version != "latest") || ref.Digest != ""
 }
 
 func sortedRefKeys(m map[string]assets.Ref) []string {
