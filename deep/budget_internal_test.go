@@ -66,3 +66,30 @@ func TestBudgetTotalsUseDurableEntriesAcrossCompaction(t *testing.T) {
 		t.Fatalf("totals after a new user input %+v", totals)
 	}
 }
+
+func TestPendingInputBoundaryIgnoresCompactionSummary(t *testing.T) {
+	user := schema.Message{ID: "user-message", Role: schema.RoleUser, CreatedAt: time.Now(),
+		Content: []schema.Block{{Type: schema.BlockText, Text: "go"}}}
+	userEntry := messageEntryForBudgetTest(t, user)
+	userEntry.ID = "user-entry"
+	compaction, err := log.Compaction.New(log.CompactionData{Summary: "the first exchange is compacted"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compaction.ID = "compaction-entry"
+	entries := []log.Entry{userEntry, compaction}
+	view, err := log.BuildView(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Messages) != 1 || view.Messages[0].ID != "compaction-entry" {
+		t.Fatalf("compaction projection %+v", view.Messages)
+	}
+	_, pending, err := pendingInputBoundary(entries, view.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending {
+		t.Fatal("compaction summary was mistaken for fresh user input")
+	}
+}

@@ -176,8 +176,10 @@ func totalsFromEntries(cat catalog.Catalog, entries []log.Entry) (budgetTotals, 
 // a wrap-up before the model ever acts on the new guidance.
 func pendingInputBoundary(entries []log.Entry, msgs []schema.Message) (time.Time, bool, error) {
 	durableMessages := map[string]bool{}
+	durableEntries := map[string]bool{}
 	entryTimes := map[string]time.Time{}
 	for _, e := range entries {
+		durableEntries[e.ID] = true
 		entryTimes[e.ID] = e.Time
 		if !log.Message.Is(e) {
 			continue
@@ -191,7 +193,13 @@ func pendingInputBoundary(entries []log.Entry, msgs []schema.Message) (time.Time
 	var latest time.Time
 	found := false
 	for _, m := range msgs {
-		if !budgetUserBoundary(m) || durableMessages[m.ID] {
+		// Projected compaction and branch summaries reuse their source entry
+		// ID as the message ID. They are context derived from existing history,
+		// not fresh input, so both message IDs and raw entry IDs count as
+		// durable here. Inbox copies intentionally do not match either set:
+		// their IDs are inbox-<source entry id> precisely because they are not
+		// committed conversation messages yet.
+		if !budgetUserBoundary(m) || durableMessages[m.ID] || durableEntries[m.ID] {
 			continue
 		}
 		at := m.CreatedAt
