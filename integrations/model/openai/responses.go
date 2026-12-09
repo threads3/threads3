@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"time"
 
@@ -156,13 +157,13 @@ func (c *Client) responsesUserItems(m schema.Message) []any {
 			parts = append(parts, map[string]any{"type": "input_file", "filename": name,
 				"file_data": "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data)})
 		case schema.BlockImage:
-			url := b.URL
-			if url == "" && len(b.Data) > 0 {
-				url = "data:" + b.MediaType + ";base64," +
-					base64.StdEncoding.EncodeToString(b.Data)
+			url, omission := responsesImageURL(b)
+			if omission != "" {
+				parts = append(parts, map[string]any{"type": "input_text", "text": omission})
+			} else {
+				parts = append(parts, map[string]any{
+					"type": "input_image", "image_url": url})
 			}
-			parts = append(parts, map[string]any{
-				"type": "input_image", "image_url": url})
 		}
 	}
 	if len(parts) > 0 {
@@ -170,6 +171,107 @@ func (c *Client) responsesUserItems(m schema.Message) []any {
 			"type": "message", "role": "user", "content": parts})
 	}
 	return out
+}
+
+// responsesImageURL returns the image URL to send, or an explicit text
+// omission when inline bytes are a GIF OpenAI cannot accept. OpenAI vision
+// input supports PNG, JPEG, WebP and non-animated GIF. Sending an animated or
+// malformed GIF would make the provider reject the entire request, losing all
+// surrounding tool text as well as the image. Remote URLs are passed through:
+// the adapter cannot inspect them without introducing a network fetch into a
+// request-conversion path.
+func responsesImageURL(b schema.Block) (url, omission string) {
+	if len(b.Data) > 0 && b.MediaType == "image/gif" {
+		frames, valid := gifImageFrameCount(b.Data)
+		if !valid || frames != 1 {
+			return "", fmt.Sprintf("[image image/gif (%d bytes) omitted: OpenAI accepts only non-animated GIF image input]", len(b.Data))
+		}
+	}
+	if b.URL != "" {
+		return b.URL, ""
+	}
+	if len(b.Data) > 0 {
+		return "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data), ""
+	}
+	return "", b.Omitted()
+}
+
+// gifImageFrameCount counts GIF image descriptors without decoding pixel data.
+// Decoding an attacker-controlled animated GIF just to count frames would
+// allocate every frame and turn a bounded input file into a much larger memory
+// cost. This small structural parser is enough for the adapter's decision:
+// exactly one well-formed image frame can go to OpenAI as a non-animated GIF;
+// zero, multiple, or malformed frames must degrade to text.
+func gifImageFrameCount(data []byte) (frames int, valid bool) {
+	if len(data) < 13 || (string(data[:6]) != "GIF87a" && string(data[:6]) != "GIF89a") {
+		return 0, false
+	}
+	pos := 13
+	if data[10]&0x80 != 0 { // global color table flag
+		pos += 3 * (1 << ((data[10] & 0x07) + 1))
+		if pos > len(data) {
+			return 0, false
+		}
+	}
+	for pos < len(data) {
+		switch data[pos] {
+		case 0x2c: // image descriptor
+			pos++
+			if pos+9 > len(data) {
+				return 0, false
+			}
+			packed := data[pos+8]
+			pos += 9
+			if packed&0x80 != 0 { // local color table flag
+				pos += 3 * (1 << ((packed & 0x07) + 1))
+				if pos > len(data) {
+					return 0, false
+				}
+			}
+			if pos >= len(data) {
+				return 0, false
+			}
+			pos++ // LZW minimum code size
+			var ok bool
+			pos, ok = skipGIFSubBlocks(data, pos)
+			if !ok {
+				return 0, false
+			}
+			frames++
+		case 0x21: // extension introducer, followed by a label and sub-blocks
+			if pos+2 > len(data) {
+				return 0, false
+			}
+			pos += 2
+			var ok bool
+			pos, ok = skipGIFSubBlocks(data, pos)
+			if !ok {
+				return 0, false
+			}
+		case 0x3b: // trailer
+			return frames, frames > 0
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+func skipGIFSubBlocks(data []byte, pos int) (int, bool) {
+	for {
+		if pos >= len(data) {
+			return 0, false
+		}
+		n := int(data[pos])
+		pos++
+		if n == 0 {
+			return pos, true
+		}
+		if pos+n > len(data) {
+			return 0, false
+		}
+		pos += n
+	}
 }
 
 // responsesToolOutput encodes a tool result in the Responses API's native
@@ -198,12 +300,9 @@ func (c *Client) responsesToolOutput(blocks []schema.Block) any {
 				parts = append(parts, map[string]any{"type": "input_text", "text": b.Text})
 			}
 		case schema.BlockImage:
-			url := b.URL
-			if url == "" && len(b.Data) > 0 {
-				url = "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data)
-			}
-			if url == "" {
-				parts = append(parts, map[string]any{"type": "input_text", "text": b.Omitted()})
+			url, omission := responsesImageURL(b)
+			if omission != "" {
+				parts = append(parts, map[string]any{"type": "input_text", "text": omission})
 			} else {
 				parts = append(parts, map[string]any{"type": "input_image", "image_url": url})
 			}

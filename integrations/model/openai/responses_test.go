@@ -1,9 +1,13 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/gif"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -285,6 +289,60 @@ data: {"type":"response.completed","response":{"id":"r1","status":"completed","u
 	wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 	if imagePart["type"] != "input_image" || imagePart["image_url"] != wantURL {
 		t.Fatalf("image output part = %v", imagePart)
+	}
+}
+
+// OpenAI accepts GIF input only when it is not animated. An animated GIF
+// returned by read_file must therefore degrade to explicit text instead of
+// being sent as input_image, because the provider would reject the whole
+// follow-up request and the model would lose even the tool's text output.
+func TestResponsesToolResultAnimatedGIFIsOmitted(t *testing.T) {
+	srv := newRespServer(t, `
+event: response.completed
+data: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}
+
+`)
+	palette := []color.Color{color.Black, color.White}
+	frame1 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	frame2 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	frame2.SetColorIndex(0, 0, 1)
+	var encoded bytes.Buffer
+	if err := gif.EncodeAll(&encoded, &gif.GIF{Image: []*image.Paletted{frame1, frame2}, Delay: []int{1, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if frames, valid := gifImageFrameCount(encoded.Bytes()); !valid || frames != 2 {
+		t.Fatalf("test fixture frame count=%d valid=%v, want animated 2/true", frames, valid)
+	}
+	var staticEncoded bytes.Buffer
+	if err := gif.EncodeAll(&staticEncoded, &gif.GIF{Image: []*image.Paletted{frame1}, Delay: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if frames, valid := gifImageFrameCount(staticEncoded.Bytes()); !valid || frames != 1 {
+		t.Fatalf("static GIF frame count=%d valid=%v, want 1/true", frames, valid)
+	}
+	collect(t, respClient(srv), &model.Request{Messages: []schema.Message{
+		{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "read-gif", ToolName: "read_file"}}},
+		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, ToolCallID: "read-gif", Content: []schema.Block{
+			{Type: schema.BlockText, Text: "animation captured"},
+			{Type: schema.BlockImage, MediaType: "image/gif", Data: encoded.Bytes()},
+		}}}},
+	}})
+	var req map[string]any
+	if err := json.Unmarshal(srv.Bodies[0], &req); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := req["input"].([]any)
+	out := items[1].(map[string]any)
+	parts, _ := out["output"].([]any)
+	for _, part := range parts {
+		partMap := part.(map[string]any)
+		if partMap["type"] == "input_image" {
+			t.Fatalf("animated GIF was sent as input_image: %v", parts)
+		}
+	}
+	if len(parts) != 2 || parts[1].(map[string]any)["type"] != "input_text" ||
+		!strings.Contains(parts[1].(map[string]any)["text"].(string), "non-animated GIF") {
+		t.Fatalf("animated GIF did not degrade to an explicit text omission: %v", parts)
 	}
 }
 
