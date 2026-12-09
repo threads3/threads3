@@ -184,6 +184,47 @@ func TestBackgroundProcessTimeout(t *testing.T) {
 	t.Fatalf("process did not time out: %+v", meta)
 }
 
+func TestKillProcessReachesWorkerAfterShellExit(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, shellPID, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "sleep 30 & echo started", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "started")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && processAlive(shellPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAlive(shellPID) {
+		t.Fatal("shell did not exit after starting background worker")
+	}
+	// Give a broken implementation time to mark the lease exited merely because
+	// the shell leader exited. The worker must keep the lease running.
+	time.Sleep(600 * time.Millisecond)
+	killTool := processTool(t, mgr, "kill_process")
+	out := executeProcessTool(t, killTool, "run-1", "kill-worker", `{"process_id":"`+procID+`"}`)
+	if !strings.Contains(out, "killed") {
+		t.Fatalf("kill after shell exit = %q", out)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && processGroupAlive(shellPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processGroupAlive(shellPID) {
+		t.Fatal("background worker survived kill_process")
+	}
+}
+
 func TestProcessManagerCloseKillsProcessGroup(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")

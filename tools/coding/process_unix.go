@@ -34,6 +34,17 @@ var processAlive = func(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
+// processGroupAlive reports whether any member of the process group remains.
+// The shell leader can exit while background workers keep the group alive, so
+// liveness of the leader pid alone is not a complete lease state.
+func processGroupAlive(pgid int) bool {
+	if pgid <= 0 {
+		return false
+	}
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || err == syscall.EPERM
+}
+
 func signalTermGroup(pgid int) error {
 	return syscall.Kill(-pgid, syscall.SIGTERM)
 }

@@ -12,5 +12,6 @@ const processesSupported = false
 func detachProcess(*exec.Cmd)      {}
 func processStartToken(int) string { return "" }
 func processAlive(int) bool        { return false }
+func processGroupAlive(int) bool   { return false }
 func signalTermGroup(int) error    { return nil }
 func signalKillGroup(int) error    { return nil }

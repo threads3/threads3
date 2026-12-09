@@ -494,16 +494,25 @@ func (m *ProcessManager) awaitStarted(ctx context.Context, procID string, maxWai
 
 func (m *ProcessManager) reap(procID string, mp *managedProcess) {
 	_ = mp.cmd.Wait()
-	// Give the parent-owned output copier a short chance to drain bytes the
-	// shell wrote before exiting. A descendant holding the pipe open must not
-	// delay process-state accounting forever; its later output still appends.
-	select {
-	case <-mp.outputDone:
-	case <-time.After(500 * time.Millisecond):
-	}
 	code := -1
 	if mp.cmd.ProcessState != nil {
 		code = mp.cmd.ProcessState.ExitCode()
+	}
+	// bash returns as soon as the foreground shell exits, but a command such as
+	// "sleep 30 &" leaves a worker in the same process group. The lease is still
+	// running until that group is empty; otherwise timeout, kill_process and
+	// Close would all treat a live worker as already cleaned up. Poll the group
+	// rather than the leader pid because only the leader is waitable here.
+	for mp.cmd.Process != nil && processGroupAlive(mp.cmd.Process.Pid) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	// Give the parent-owned output copier a short chance to drain bytes the
+	// process group wrote before exiting. A descriptor accidentally inherited
+	// outside the group must not delay process-state accounting forever; later
+	// output still appends to the bounded log until the copier reaches EOF.
+	select {
+	case <-mp.outputDone:
+	case <-time.After(500 * time.Millisecond):
 	}
 	m.mu.Lock()
 	if meta, err := m.loadMetaLocked(procID); err == nil && meta.Status == processRunning {
