@@ -144,6 +144,29 @@ func TestFailoverSkipsCapabilityMismatch(t *testing.T) {
 	}
 }
 
+func TestFailoverDetectsNestedToolResultMedia(t *testing.T) {
+	var primaryCalls, backupCalls int
+	primary := model.FromFunc(model.Info{Provider: "test", Model: "text-only"}, model.Capabilities{Tools: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			primaryCalls++
+			return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "primary"}}}, nil
+		})
+	backup := model.FromFunc(model.Info{Provider: "test", Model: "vision"}, model.Capabilities{Tools: true, Images: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			backupCalls++
+			return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "backup"}}}, nil
+		})
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, Content: []schema.Block{
+		{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")},
+	}}}}}}
+	if got := runPicked(t, Failover(primary, backup), req); got != "backup" {
+		t.Fatalf("nested media failover result %q, want backup", got)
+	}
+	if primaryCalls != 0 || backupCalls != 1 {
+		t.Fatalf("primary calls=%d backup calls=%d, want 0/1", primaryCalls, backupCalls)
+	}
+}
+
 func TestVirtualModel(t *testing.T) {
 	res := &resolver{}
 	pool := Pool{Catalog: testCatalog(t), Candidates: []string{"test:cheap"}, Resolve: res.resolve}
