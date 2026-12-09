@@ -186,7 +186,25 @@ func (f failover) Capabilities() model.Capabilities {
 	if len(f.models) == 0 {
 		return model.Capabilities{}
 	}
-	return f.models[0].Capabilities()
+	caps := f.models[0].Capabilities()
+	// A failover chain is a virtual ordered model: media and feature booleans
+	// are the union because a later candidate may serve a request the primary
+	// cannot. Context and output sizes deliberately remain the primary's
+	// conservative values. Host context pipelines shape one request before the
+	// chain runs; using a larger backup's window here could send the primary a
+	// request it was never fitted for.
+	for _, m := range f.models[1:] {
+		c := m.Capabilities()
+		caps.Tools = caps.Tools || c.Tools
+		caps.ParallelTools = caps.ParallelTools || c.ParallelTools
+		caps.Thinking = caps.Thinking || c.Thinking
+		caps.Images = caps.Images || c.Images
+		caps.Documents = caps.Documents || c.Documents
+		caps.Audio = caps.Audio || c.Audio
+		caps.Video = caps.Video || c.Video
+		caps.StructuredOutput = caps.StructuredOutput || c.StructuredOutput
+	}
+	return caps
 }
 
 func (f failover) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
@@ -233,9 +251,21 @@ type failoverStream struct {
 func (s *failoverStream) open() error {
 	var errs []error
 	for s.index < len(s.models) {
-		st, err := s.models[s.index].Stream(s.ctx, s.req)
+		candidate := s.models[s.index]
+		// Capability filtering must happen inside the chain as well as in Pool:
+		// deep's unsupported-content middleware can only shape the request for the
+		// virtual union, so a text-only primary must not receive an image merely
+		// because an image-capable backup exists. Skipping before the network call
+		// is also what makes that backup receive the still-attached media.
+		if why := model.Unusable(candidate, s.req, estimateRequest(s.req)); why != "" {
+			info := candidate.Info()
+			errs = append(errs, schema.Errorf(schema.CodeCapabilityMissing, "%s:%s cannot serve request: %s", info.Provider, info.Model, why))
+			s.index++
+			continue
+		}
+		st, err := candidate.Stream(s.ctx, s.req)
 		if err == nil {
-			s.cur = identityStream{Stream: st, info: s.models[s.index].Info()}
+			s.cur = identityStream{Stream: st, info: candidate.Info()}
 			return nil
 		}
 		errs = append(errs, err)

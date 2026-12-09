@@ -11,6 +11,7 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/model"
+	"github.com/threads3/threads3/model/router"
 	"github.com/threads3/threads3/schema"
 )
 
@@ -43,5 +44,45 @@ func TestReadFileImagesAndUnsupportedContent(t *testing.T) {
 		if images != slices.Contains(kinds, schema.BlockImage) {
 			t.Fatalf("images=%v: tool result blocks %v", images, kinds)
 		}
+	}
+}
+
+// A failover chain advertises the union of its media capabilities while still
+// skipping candidates that cannot serve a particular request. This keeps the
+// unsupported-content filter from erasing an image before an image-capable
+// backup can inspect it.
+func TestFailoverPreservesImageForCapableBackup(t *testing.T) {
+	primary := fake.New(fake.Config{Capabilities: model.Capabilities{Tools: true},
+		Steps: []fake.Step{text("primary should not see this")}})
+	backup := fake.New(fake.Config{Capabilities: model.Capabilities{Tools: true, Images: true},
+		Steps: []fake.Step{text("image understood")}})
+	a, err := deep.New(router.Failover(primary, backup), deep.WithoutGeneralPurpose())
+	if err != nil {
+		t.Fatal(err)
+	}
+	userImg := schema.Message{Role: schema.RoleUser, Content: []schema.Block{
+		{Type: schema.BlockText, Text: "inspect the screenshot"},
+		{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")},
+	}}
+	if res, err := a.Invoke(context.Background(), "failover-image", deep.UserMessages(userImg)); err != nil || res.Text() != "image understood" {
+		t.Fatalf("Invoke text=%q err=%v", res.Text(), err)
+	}
+	if got := len(primary.Requests()); got != 0 {
+		t.Fatalf("text-only primary requests = %d, want 0", got)
+	}
+	reqs := backup.Requests()
+	if len(reqs) != 1 {
+		t.Fatalf("backup requests = %d, want 1", len(reqs))
+	}
+	found := false
+	for _, msg := range reqs[0].Messages {
+		for _, block := range msg.Content {
+			if block.Type == schema.BlockImage && len(block.Data) != 0 {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("backup request lost the image block: %+v", reqs[0].Messages)
 	}
 }
