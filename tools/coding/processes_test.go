@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -300,6 +301,62 @@ func TestProcessManagerCloseKillsProcessGroup(t *testing.T) {
 	meta, err := mgr.loadMeta(procID)
 	if err != nil || meta.Status != processKilled {
 		t.Fatalf("meta %+v err %v", meta, err)
+	}
+}
+
+func TestConcurrentOutputPollPreservesExitStatus(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	owner, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	reader, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	procID, _, err := owner.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "echo done", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				_, _, _ = reader.readOutput(procID, "run-1", fmt.Sprintf("reader-%d-%d", i, n), "")
+			}
+		}(i)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		meta, err := owner.loadMeta(procID)
+		if err == nil && meta.Status == processExited {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+	meta, err := owner.loadMeta(procID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Status != processExited {
+		t.Fatalf("concurrent output poll erased exit status: %+v", meta)
 	}
 }
 

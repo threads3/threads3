@@ -3,6 +3,7 @@
 package coding
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -28,6 +29,25 @@ var processStartToken = func(pid int) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// lockProcessMetadata serializes read-modify-write lease updates across
+// independent agent processes sharing one project state directory. Unlike the
+// session log's ownership lock this is blocking: every critical section is a
+// small atomic metadata replace, so waiting is shorter-lived and lossless.
+func lockProcessMetadata(path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, nil
 }
 
 var processAlive = func(pid int) bool {

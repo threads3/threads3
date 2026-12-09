@@ -258,32 +258,65 @@ func NewProcessManager(dir string) (*ProcessManager, error) {
 		ownerStart: processStartToken(os.Getpid()),
 		procs:      map[string]*managedProcess{},
 	}
-	metas, err := m.loadMetas()
-	if err != nil {
+	if err := m.withLeaseLock(func() error {
+		metas, err := m.loadMetas()
+		if err != nil {
+			return err
+		}
+		for _, meta := range metas {
+			if meta.Status != processRunning {
+				continue
+			}
+			if sameProcess(meta.OwnerPID, meta.OwnerStart, m.ownerPID, m.ownerStart) || processLive(meta.OwnerPID, meta.OwnerStart) {
+				// A live owner still has the in-memory handle and remains
+				// responsible for cleanup. This covers concurrent agents sharing
+				// one project state directory.
+				continue
+			}
+			meta.Status = processLost
+			if processLive(meta.PID, meta.StartToken) {
+				_ = signalTermGroup(meta.PGID)
+				time.Sleep(100 * time.Millisecond)
+				_ = signalKillGroup(meta.PGID)
+				meta.Status = processKilled
+			}
+			if err := m.saveMetaLocked(&meta); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-	for _, meta := range metas {
-		if meta.Status != processRunning {
-			continue
-		}
-		if sameProcess(meta.OwnerPID, meta.OwnerStart, m.ownerPID, m.ownerStart) || processLive(meta.OwnerPID, meta.OwnerStart) {
-			// A live owner still has the in-memory handle and remains
-			// responsible for cleanup. This covers concurrent agents sharing
-			// one project state directory.
-			continue
-		}
-		meta.Status = processLost
-		if processLive(meta.PID, meta.StartToken) {
-			_ = signalTermGroup(meta.PGID)
-			time.Sleep(100 * time.Millisecond)
-			_ = signalKillGroup(meta.PGID)
-			meta.Status = processKilled
-		}
-		m.mu.Lock()
-		_ = m.saveMetaLocked(&meta)
-		m.mu.Unlock()
-	}
 	return m, nil
+}
+
+// withLeaseLock serializes metadata read-modify-write sections across agent
+// processes sharing this directory. In-process callers still hold mu first, so
+// the lock order is always startMu/mu before the file lock.
+func (m *ProcessManager) withLeaseLock(fn func() error) error {
+	unlock, err := lockProcessMetadata(filepath.Join(m.dir, "leases.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return fn()
+}
+
+// updateMetaLocked atomically reloads, mutates and republishes one lease. The
+// reload inside the lock is essential: another terminal may have committed a
+// lifecycle transition while this manager was preparing a cursor update.
+func (m *ProcessManager) updateMetaLocked(procID string, update func(*processMeta) error) error {
+	return m.withLeaseLock(func() error {
+		meta, err := m.loadMetaLocked(procID)
+		if err != nil {
+			return err
+		}
+		if err := update(meta); err != nil {
+			return err
+		}
+		return m.saveMetaLocked(meta)
+	})
 }
 
 func sameProcess(pid1 int, token1 string, pid2 int, token2 string) bool {
@@ -516,11 +549,13 @@ func (m *ProcessManager) reap(procID string, mp *managedProcess) {
 	case <-time.After(500 * time.Millisecond):
 	}
 	m.mu.Lock()
-	if meta, err := m.loadMetaLocked(procID); err == nil && meta.Status == processRunning {
-		meta.Status = processExited
-		meta.ExitCode = &code
-		_ = m.saveMetaLocked(meta)
-	}
+	_ = m.updateMetaLocked(procID, func(meta *processMeta) error {
+		if meta.Status == processRunning {
+			meta.Status = processExited
+			meta.ExitCode = &code
+		}
+		return nil
+	})
 	m.mu.Unlock()
 	close(mp.done)
 }
@@ -528,11 +563,13 @@ func (m *ProcessManager) reap(procID string, mp *managedProcess) {
 func (m *ProcessManager) timeoutProcess(procID string, mp *managedProcess) {
 	if m.terminate(mp, processKillGrace) {
 		m.mu.Lock()
-		if meta, err := m.loadMetaLocked(procID); err == nil && (meta.Status == processRunning || meta.Status == processExited) {
-			meta.Status = processTimedOut
-			meta.ExitCode = nil
-			_ = m.saveMetaLocked(meta)
-		}
+		_ = m.updateMetaLocked(procID, func(meta *processMeta) error {
+			if meta.Status == processRunning || meta.Status == processExited {
+				meta.Status = processTimedOut
+				meta.ExitCode = nil
+			}
+			return nil
+		})
 		m.mu.Unlock()
 	}
 }
@@ -592,11 +629,13 @@ func (m *ProcessManager) Close() error {
 				return
 			}
 			m.mu.Lock()
-			if meta, err := m.loadMetaLocked(procID); err == nil && (meta.Status == processRunning || meta.Status == processExited) {
-				meta.Status = processKilled
-				meta.ExitCode = nil
-				_ = m.saveMetaLocked(meta)
-			}
+			_ = m.updateMetaLocked(procID, func(meta *processMeta) error {
+				if meta.Status == processRunning || meta.Status == processExited {
+					meta.Status = processKilled
+					meta.ExitCode = nil
+				}
+				return nil
+			})
 			m.mu.Unlock()
 		}()
 	}
@@ -633,11 +672,13 @@ func (m *ProcessManager) killProcess(procID, runID string) (string, error) {
 	}
 	if changed {
 		m.mu.Lock()
-		if cur, err := m.loadMetaLocked(procID); err == nil && (cur.Status == processRunning || cur.Status == processExited) {
-			cur.Status = processKilled
-			cur.ExitCode = nil
-			_ = m.saveMetaLocked(cur)
-		}
+		_ = m.updateMetaLocked(procID, func(cur *processMeta) error {
+			if cur.Status == processRunning || cur.Status == processExited {
+				cur.Status = processKilled
+				cur.ExitCode = nil
+			}
+			return nil
+		})
 		m.mu.Unlock()
 	}
 	cur, err := m.loadMeta(procID)
@@ -675,35 +716,36 @@ func (m *ProcessManager) readOutput(procID, runID, readKey, filter string) (stri
 		}
 		filterRE = re
 	}
-	m.mu.Lock()
-	meta, err := m.loadMetaLocked(procID)
-	if err != nil {
-		m.mu.Unlock()
-		return "", "", err
-	}
-	if meta.RunID != runID {
-		m.mu.Unlock()
-		return "", "", fmt.Errorf("no such process %q", procID)
-	}
 	var start, end int64
 	truncated := false
-	status := processStatusLine(meta)
-	if prior, ok := meta.Reads[readKey]; ok && readKey != "" {
-		// A durable tool effect can be retried after a crash before its result
-		// commits. Replaying the recorded byte range makes that retry return the
-		// same output instead of advancing the cursor a second time.
-		start, end, status, filter, truncated = prior.Start, prior.End, prior.Status, prior.Filter, prior.Truncated
-		if filter != "" {
-			filterRE = regexp.MustCompile(filter)
-		} else {
-			filterRE = nil
+	var status string
+	m.mu.Lock()
+	lockErr := m.withLeaseLock(func() error {
+		meta, err := m.loadMetaLocked(procID)
+		if err != nil {
+			return err
 		}
-	} else {
+		if meta.RunID != runID {
+			return fmt.Errorf("no such process %q", procID)
+		}
+		status = processStatusLine(meta)
+		if prior, ok := meta.Reads[readKey]; ok && readKey != "" {
+			// A durable tool effect can be retried after a crash before its result
+			// commits. Replaying the recorded byte range makes that retry return
+			// the same output instead of advancing the cursor a second time.
+			start, end, status, filter, truncated = prior.Start, prior.End, prior.Status, prior.Filter, prior.Truncated
+			if filter != "" {
+				filterRE = regexp.MustCompile(filter)
+			} else {
+				filterRE = nil
+			}
+			return nil
+		}
+
 		start = meta.ReadOffset
 		st, statErr := os.Stat(filepath.Join(m.dir, procID+".log"))
 		if statErr != nil {
-			m.mu.Unlock()
-			return "", "", statErr
+			return statErr
 		}
 		end = min(st.Size(), start+bashOutputMax)
 		truncated = st.Size() > start+bashOutputMax
@@ -713,16 +755,14 @@ func (m *ProcessManager) readOutput(procID, runID, readKey, filter string) (stri
 		if filterRE != nil {
 			data, readErr := m.readLogRange(procID, start, end)
 			if readErr != nil {
-				m.mu.Unlock()
-				return "", "", readErr
+				return readErr
 			}
 			commitEnd := end
 			if status == "running" && len(data) != 0 && data[len(data)-1] != '\n' {
-				// A regex is line-oriented in practice even though Go regexes
-				// match substrings. While the producer is running, the final
-				// bytes may be only part of a line; committing them would make a
-				// later fragment impossible to match as one line. Hold the
-				// partial trailing line unless it already exceeds the read cap.
+				// While the producer is running, the final bytes may be only part
+				// of a line. Committing them would make a later fragment impossible
+				// to match as one line. Hold the partial trailing line unless it
+				// already exceeds the read cap.
 				if nl := bytes.LastIndexByte(data, '\n'); nl >= 0 {
 					commitEnd = start + int64(nl) + 1
 				} else if end-start < bashOutputMax {
@@ -741,13 +781,12 @@ func (m *ProcessManager) readOutput(procID, runID, readKey, filter string) (stri
 		if readKey != "" {
 			meta.Reads[readKey] = processRead{Start: start, End: end, Status: status, Filter: filter, Truncated: truncated}
 		}
-		if err := m.saveMetaLocked(meta); err != nil {
-			m.mu.Unlock()
-			return "", "", err
-		}
-	}
+		return m.saveMetaLocked(meta)
+	})
 	m.mu.Unlock()
-
+	if lockErr != nil {
+		return "", "", lockErr
+	}
 	data, err := m.readLogRange(procID, start, end)
 	if err != nil {
 		return "", "", err
