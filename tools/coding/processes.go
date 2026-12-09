@@ -300,10 +300,7 @@ func NewProcessManager(dir string) (*ProcessManager, error) {
 			// A pre-exec reservation has no pid to verify or signal. Marking it
 			// lost still reconciles the lease and prevents an idempotent retry
 			// from silently repeating work whose outcome is unknown.
-			if !wasStarting && processLive(meta.PID, meta.StartToken) {
-				_ = signalTermGroup(meta.PGID)
-				time.Sleep(100 * time.Millisecond)
-				_ = signalKillGroup(meta.PGID)
+			if !wasStarting && terminateVerifiedOrphan(&meta, 100*time.Millisecond) == orphanCleanupComplete {
 				meta.Status = processKilled
 			}
 			if err := m.saveMetaLocked(&meta); err != nil {
@@ -704,6 +701,36 @@ func (m *ProcessManager) Close() error {
 	return nil
 }
 
+type orphanKillOutcome int
+
+const (
+	orphanNotVerified orphanKillOutcome = iota
+	orphanCleanupComplete
+	orphanCleanupUncertain
+)
+
+// terminateVerifiedOrphan best-effort terminates a process group whose owner
+// handle is absent. The initial pid+start-token probe anchors ownership. The
+// later SIGKILL is safe only while that same leader is still alive: a live
+// leader means the group never emptied, so its id could not have been recycled.
+// Once the leader has exited, surviving group members are left alone and the
+// caller must fail closed rather than signal a possibly recycled group id.
+func terminateVerifiedOrphan(meta *processMeta, grace time.Duration) orphanKillOutcome {
+	if !processLive(meta.PID, meta.StartToken) {
+		return orphanNotVerified
+	}
+	_ = signalTermGroup(meta.PGID)
+	time.Sleep(grace)
+	if !processGroupAlive(meta.PGID) {
+		return orphanCleanupComplete
+	}
+	if !processLive(meta.PID, meta.StartToken) {
+		return orphanCleanupUncertain
+	}
+	_ = signalKillGroup(meta.PGID)
+	return orphanCleanupComplete
+}
+
 func (m *ProcessManager) killProcess(procID, runID string) (string, error) {
 	meta, err := m.loadMeta(procID)
 	if err != nil {
@@ -722,27 +749,12 @@ func (m *ProcessManager) killProcess(procID, runID string) (string, error) {
 	orphanUncertain := false
 	if mp != nil {
 		changed = m.terminate(mp, processKillGrace)
-	} else if processLive(meta.PID, meta.StartToken) {
-		// This path covers an orphaned lease reconciled while its handle was
-		// absent. The pid+token check anchors ownership before SIGTERM. If the
-		// leader survives SIGTERM, its continuing presence also proves that the
-		// group id was never empty and therefore cannot have been recycled, so
-		// SIGKILL may still target the group. If the leader exits but workers
-		// survive, group membership alone is no longer safe evidence: the group
-		// may empty and its id may be recycled before a later signal. In that
-		// case fail closed instead of either killing strangers or claiming that
-		// the surviving workers were killed.
-		_ = signalTermGroup(meta.PGID)
-		time.Sleep(200 * time.Millisecond)
-		if processGroupAlive(meta.PGID) {
-			if processLive(meta.PID, meta.StartToken) {
-				_ = signalKillGroup(meta.PGID)
-				changed = true
-			} else {
-				orphanUncertain = true
-			}
-		} else {
+	} else {
+		switch terminateVerifiedOrphan(meta, 200*time.Millisecond) {
+		case orphanCleanupComplete:
 			changed = true
+		case orphanCleanupUncertain:
+			orphanUncertain = true
 		}
 	}
 	if changed || orphanUncertain {

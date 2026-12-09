@@ -457,6 +457,66 @@ func TestProcessManagerRecoversCrashedOwner(t *testing.T) {
 	}
 }
 
+func TestProcessManagerRecoveryFailsClosedForTermProofWorker(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, shellPID, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "(trap '' TERM; exec sleep 30) & echo started; wait", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "started")
+	mgr.mu.Lock()
+	meta, err := mgr.loadMetaLocked(procID)
+	if err != nil {
+		mgr.mu.Unlock()
+		t.Fatal(err)
+	}
+	meta.OwnerPID = 999999
+	meta.OwnerStart = "definitely-not-live"
+	if err := mgr.saveMetaLocked(meta); err != nil {
+		mgr.mu.Unlock()
+		t.Fatal(err)
+	}
+	mgr.mu.Unlock()
+
+	recovered, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	meta, err = recovered.loadMeta(procID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Status != processLost {
+		t.Fatalf("recovery status %+v, want lost", meta)
+	}
+	if !processGroupAlive(shellPID) {
+		t.Fatal("TERM-proof worker unexpectedly exited")
+	}
+	// The original manager still owns the in-memory handle in this test and can
+	// clean up the deliberately surviving worker without using recovery proof.
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && processGroupAlive(shellPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processGroupAlive(shellPID) {
+		t.Fatal("test worker survived owner cleanup")
+	}
+}
+
 func TestProcessGroupAliveIgnoresZombieMembers(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")
