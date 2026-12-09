@@ -326,3 +326,31 @@ func TestCappedLogWriterDoesNotMarkUntruncatedOutput(t *testing.T) {
 		t.Fatalf("untruncated log = %q", data)
 	}
 }
+
+func TestAwaitStartedReturnsImmediateFailureOutput(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	mgr, err := NewProcessManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, _, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "echo failure-detail >&2; exit 7", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiter, ok := mgr.Starter("run-1").(tool.StartWaiter)
+	if !ok {
+		t.Fatal("starter does not implement StartWaiter")
+	}
+	exited, code, tail, err := waiter.AwaitStarted(context.Background(), procID, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exited || code != 7 || !strings.Contains(tail, "failure-detail") {
+		t.Fatalf("await = exited %v code %d tail %q", exited, code, tail)
+	}
+}
