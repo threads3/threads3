@@ -140,7 +140,9 @@ type SubAgent struct {
 	// ls/read_file/glob/grep, explicitly supplied tools whose declared effect is
 	// not read-only are removed, filesystem writes are denied as defense in
 	// depth, and a final middleware rejects any remaining non-read-only tool
-	// call without an approval path. Recursive task delegation is denied because
+	// call without an approval path. Framework bookkeeping artifacts (large
+	// results, compaction archives and blobs) are routed to thread state rather
+	// than written into the workspace. Recursive task delegation is denied because
 	// the dynamically selected child could be writable. Internal planning and
 	// context tools may still update the sub-agent's own durable thread state;
 	// every agent run does. ReadOnly applies only to declarative sub-agents:

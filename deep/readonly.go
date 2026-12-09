@@ -50,6 +50,30 @@ func filterReadOnlyTools(tools []tool.Tool) []tool.Tool {
 	})
 }
 
+// readOnlyBackend wraps the workspace backend so framework bookkeeping paths
+// resolve to thread state instead of real workspace files. Read-only file
+// tools can trigger these writes indirectly: a large grep result is offloaded,
+// compaction archives old messages, and binary offload stores media. Keeping
+// them in StateBackend preserves those context-management features without
+// violating the workspace read-only contract. The routes intentionally win
+// over any routes already present in base because ReadOnly is a safety
+// boundary, not merely a storage preference.
+func readOnlyBackend(base Backend, blobRoot string) Backend {
+	if base == nil {
+		base = StateBackend()
+	}
+	state := StateBackend()
+	root := cleanPath(blobRoot)
+	if blobRoot == "" {
+		root = "/blobs"
+	}
+	return CompositeBackend(base, map[string]Backend{
+		"/large_tool_results/":   state,
+		"/conversation_history/": state,
+		root:                     state,
+	})
+}
+
 // readOnlyMiddleware is defense in depth for declarative read-only
 // sub-agents. Tool and filesystem allowlists should already hide mutating
 // capabilities, but middleware-provided or otherwise unexpectedly resolved

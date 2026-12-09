@@ -668,6 +668,90 @@ func TestReadOnlySubAgentKeepsFilesystemDialectFallback(t *testing.T) {
 	}
 }
 
+// Reading a large amount of workspace content must not create framework
+// bookkeeping files in that workspace. The content remains available through
+// the thread-state large-result artifact instead.
+func TestReadOnlySubAgentOffloadsLargeResultsOutsideWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("needle "+strings.Repeat("x", 400)+"\n", 300)
+	if err := os.WriteFile(filepath.Join(dir, "src", "big.txt"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"needle","output_mode":"content","path":"/src"}`),
+		call("r", "read_file", `{"file_path":"/large_tool_results/g"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "large_tool_results") {
+		t.Fatalf("large grep result was not offloaded, making the artifact-location assertion meaningless: %s", transcript)
+	}
+	if len(child.Requests()) < 3 {
+		t.Fatalf("sub-agent did not continue after reading the artifact: %d requests", len(child.Requests()))
+	}
+	artifactRead, _ := json.Marshal(child.Requests()[2].Messages)
+	if !strings.Contains(string(artifactRead), "needle") {
+		t.Fatalf("thread-state large-result artifact was not readable: %s", artifactRead)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "large_tool_results")); !os.IsNotExist(err) {
+		t.Fatalf("read-only inspection wrote large-result artifacts into the workspace: %v", err)
+	}
+}
+
+// Compaction history is framework bookkeeping, not workspace content. When a
+// read-only sub-agent summarizes a long exploration, the archive must stay in
+// thread state rather than creating conversation_history in the workspace.
+func TestReadOnlySubAgentArchivesSummariesOutsideWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	inspect := tool.Func(tool.Spec{Name: "inspect_workspace", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "inspect"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("i1", "inspect_workspace", `{}`),
+		call("i2", "inspect_workspace", `{}`),
+		call("i3", "inspect_workspace", `{}`),
+		call("i4", "inspect_workspace", `{}`),
+		text("inspected"),
+	}})
+	summarizer := fake.New(fake.Config{Steps: []fake.Step{text("summary"), text("summary"), text("summary")}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect many files","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)), deep.WithTools(inspect),
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, Model: summarizer}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(summarizer.Requests()) == 0 {
+		t.Fatal("the regression setup did not trigger summarization")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "conversation_history")); !os.IsNotExist(err) {
+		t.Fatalf("read-only inspection wrote summary archives into the workspace: %v", err)
+	}
+}
+
 // Middleware-injected tools cannot bypass ReadOnly merely because they were
 // not part of the declarative tool list filtered at construction time.
 func TestReadOnlySubAgentDeniesInjectedMutatingTool(t *testing.T) {

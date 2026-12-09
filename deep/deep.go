@@ -598,6 +598,11 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			// Prepend the write denial so it wins over inherited or custom
 			// permission rules; first match decides in filesystem permissions.
 			fc.Permissions = append([]Permission{Deny(Write, "/**")}, fc.Permissions...)
+			// Framework bookkeeping (large-result offload, history archives and
+			// blobs) is part of the sub-agent's execution state, not workspace
+			// content. Route those reserved prefixes to thread state before the
+			// filesystem or summarizer can write them through the workspace backend.
+			fc.Backend = readOnlyBackend(fc.Backend, fc.BlobRoot)
 		}
 		fsMW := Filesystem(fc)
 		interrupt := cfg.interruptOn
@@ -616,7 +621,11 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		}
 		summary := summaryFor(cfg.summary, sm)
 		if summary.Archive == nil {
-			summary.Archive = historyArchive(cfg.fsBackend())
+			// Use the same effective backend as this sub-agent's filesystem. For
+			// ReadOnly that backend routes bookkeeping prefixes to thread state;
+			// using the parent's raw workspace backend here would bypass that
+			// boundary even though every file tool itself is read-only.
+			summary.Archive = historyArchive(fc.Backend)
 		}
 		base = append(base, TodoList(), fsMW, Summarization(summary, sm))
 		stack := append(base, s.Middleware...)
