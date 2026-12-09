@@ -265,16 +265,29 @@ func WithFilesystem(fc FilesystemConfig) Option {
 	return func(c *config) error { c.fsCfg = &fc; return nil }
 }
 
-func (c *config) filesystem() agent.Middleware {
+// filesystemConfig resolves the effective filesystem configuration once, so
+// the main agent and per-sub-agent variants cannot accidentally drop fallback
+// fields while rebuilding it. WithFilesystem replaces the whole base config,
+// but an unset dialect still falls back to WithFileToolDialect; without
+// WithFilesystem the simpler WithBackend/WithPermissions/WithFileTools and
+// binary-offload options compose the base config.
+func (c *config) filesystemConfig() FilesystemConfig {
 	if c.fsCfg != nil {
 		fc := *c.fsCfg
 		if fc.Dialect == "" {
 			fc.Dialect = c.dialect
 		}
-		return Filesystem(fc)
+		if fc.Backend == nil {
+			fc.Backend = StateBackend()
+		}
+		return fc
 	}
-	return Filesystem(FilesystemConfig{Backend: c.backend, Tools: c.fileTools, Permissions: c.permissions, Dialect: c.dialect,
-		OffloadBinary: c.blobRoot != "", BlobRoot: c.blobRoot})
+	return FilesystemConfig{Backend: cmp.Or(c.backend, StateBackend()), Tools: c.fileTools, Permissions: c.permissions, Dialect: c.dialect,
+		OffloadBinary: c.blobRoot != "", BlobRoot: c.blobRoot}
+}
+
+func (c *config) filesystem() agent.Middleware {
+	return Filesystem(c.filesystemConfig())
 }
 
 // WithBinaryOffload keeps images, PDFs, audio and video out of the
@@ -576,23 +589,17 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			// default main-agent tools and for an explicit specialist tool list.
 			tools = filterReadOnlyTools(tools)
 		}
-		fsMW := cfg.filesystem()
-		if s.Permissions != nil || s.ReadOnly {
-			fc := FilesystemConfig{Backend: cfg.backend, Tools: cfg.fileTools, Dialect: cfg.dialect}
-			if cfg.fsCfg != nil {
-				fc = *cfg.fsCfg
-			}
-			if s.Permissions != nil {
-				fc.Permissions = s.Permissions
-			}
-			if s.ReadOnly {
-				fc.Tools = restrictReadOnlyFileTools(fc.Tools)
-				// Prepend the write denial so it wins over inherited or custom
-				// permission rules; first match decides in filesystem permissions.
-				fc.Permissions = append([]Permission{Deny(Write, "/**")}, fc.Permissions...)
-			}
-			fsMW = Filesystem(fc)
+		fc := cfg.filesystemConfig()
+		if s.Permissions != nil {
+			fc.Permissions = s.Permissions
 		}
+		if s.ReadOnly {
+			fc.Tools = restrictReadOnlyFileTools(fc.Tools)
+			// Prepend the write denial so it wins over inherited or custom
+			// permission rules; first match decides in filesystem permissions.
+			fc.Permissions = append([]Permission{Deny(Write, "/**")}, fc.Permissions...)
+		}
+		fsMW := Filesystem(fc)
 		interrupt := cfg.interruptOn
 		if s.InterruptOn != nil {
 			interrupt = s.InterruptOn

@@ -602,6 +602,72 @@ func TestReadOnlySubAgentFiltersExplicitToolList(t *testing.T) {
 	}
 }
 
+// Inherited read permission rules still apply inside a read-only sub-agent.
+// This regression test uses a secret file that the parent explicitly denies
+// for reads; the child must not regain access merely because ReadOnly rebuilds
+// its filesystem middleware to add write denial.
+func TestReadOnlySubAgentKeepsInheritedReadPermissions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("SECRET-VALUE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("r", "read_file", `{"file_path":"/secret.txt"}`),
+		text("tried"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"read the secret","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithPermissions(deep.Deny(deep.Read, "/secret.txt")),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after read_file: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "permission denied") || strings.Contains(string(transcript), "SECRET-VALUE") {
+		t.Fatalf("inherited read denial was not enforced: %s", transcript)
+	}
+}
+
+// WithFilesystem may replace the backend while leaving the dialect unset. The
+// global coding dialect fallback must survive ReadOnly's filesystem rebuild;
+// otherwise the child sees deepagents tool names and relative paths no longer
+// resolve against its workdir.
+func TestReadOnlySubAgentKeepsFilesystemDialectFallback(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{text("exploration report")}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
+		deep.WithFilesystem(deep.FilesystemConfig{Backend: deep.FilesystemBackend(t.TempDir())}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) == 0 {
+		t.Fatal("sub-agent model saw no request")
+	}
+	var names []string
+	for _, def := range child.Requests()[0].Tools {
+		names = append(names, def.Name)
+	}
+	if !slices.Contains(names, "list_dir") || slices.Contains(names, "ls") {
+		t.Fatalf("coding dialect fallback lost: tools %v", names)
+	}
+}
+
 // Middleware-injected tools cannot bypass ReadOnly merely because they were
 // not part of the declarative tool list filtered at construction time.
 func TestReadOnlySubAgentDeniesInjectedMutatingTool(t *testing.T) {
