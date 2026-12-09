@@ -140,6 +140,22 @@ func (w *cappedLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func redactionTexts(refs []vault.Reference) []string {
+	var out []string
+	for _, ref := range refs {
+		if ref.Value == "" {
+			continue
+		}
+		out = append(out, ref.Value)
+		if raw, err := json.Marshal(ref.Value); err == nil && len(raw) >= 2 {
+			if escaped := string(raw[1 : len(raw)-1]); escaped != ref.Value {
+				out = append(out, escaped)
+			}
+		}
+	}
+	return out
+}
+
 // redactingWriter removes exact resolved secret values before output reaches
 // the persistent log. It holds back longestSecret-1 bytes so a secret split
 // across arbitrary pipe reads is still matched as one byte string. Only the
@@ -148,22 +164,28 @@ func (w *cappedLogWriter) Write(p []byte) (int, error) {
 type redactingWriter struct {
 	downstream io.Writer
 	refs       []vault.Reference
+	texts      []string
 	hold       int
 	pending    []byte
 }
 
 func newRedactingWriter(downstream io.Writer, refs []vault.Reference) *redactingWriter {
+	// vault.RedactString matches both the exact secret and its JSON string
+	// escaping. Crossing detection must use the same alphabet: output commonly
+	// contains the escaped form inside a JSON log line even though the raw secret
+	// never appears contiguously.
+	texts := redactionTexts(refs)
 	longest := 0
-	for _, ref := range refs {
-		if len(ref.Value) > longest {
-			longest = len(ref.Value)
+	for _, text := range texts {
+		if len(text) > longest {
+			longest = len(text)
 		}
 	}
 	hold := longest - 1
 	if hold < 0 {
 		hold = 0
 	}
-	return &redactingWriter{downstream: downstream, refs: refs, hold: hold}
+	return &redactingWriter{downstream: downstream, refs: refs, texts: texts, hold: hold}
 }
 
 func (w *redactingWriter) Write(p []byte) (int, error) {
@@ -199,8 +221,7 @@ func (w *redactingWriter) uncrossedBoundary(boundary int) int {
 	for {
 		revised := boundary
 		for start := 0; start < revised; start++ {
-			for _, ref := range w.refs {
-				secret := ref.Value
+			for _, secret := range w.texts {
 				end := start + len(secret)
 				if secret != "" && end > revised && end <= len(pending) && strings.HasPrefix(pending[start:], secret) {
 					revised = start

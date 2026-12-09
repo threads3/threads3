@@ -620,6 +620,24 @@ func TestRecoveredStartingLeaseDoesNotDuplicateRetry(t *testing.T) {
 	}
 }
 
+func TestRedactingWriterMatchesEscapedSecretAcrossWrites(t *testing.T) {
+	var buf bytes.Buffer
+	w := newRedactingWriter(&buf, []vault.Reference{{Name: "token", Value: `a"b`}})
+	if _, err := w.Write([]byte(`{"token":"a\"`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(`b"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if strings.Contains(got, `a\"b`) || strings.Contains(got, `a"b`) || !strings.Contains(got, "[secret:token]") {
+		t.Fatalf("escaped redacted stream = %q", got)
+	}
+}
+
 func TestCappedLogWriterBoundsVerboseOutput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.log")
 	f, err := os.Create(path)
