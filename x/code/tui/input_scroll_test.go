@@ -169,3 +169,102 @@ func TestRecoveredDraftReplacementDoesNotLoseSelection(t *testing.T) {
 		t.Fatalf("replacement did not preserve recovered draft suffix: %q", got[len(got)-20:])
 	}
 }
+
+// TestPasteAtEditorLineCeilingIsRejectedIntact pins the explicit resource-bound
+// behavior: the editor keeps one of the textarea's 10,000 rows in reserve for
+// cancellation recovery, so a 10,000-row paste is rejected before mutation
+// instead of being silently truncated later. The clipboard can be pasted again
+// after the user makes room, while the existing draft is never damaged.
+func TestPasteAtEditorLineCeilingIsRejectedIntact(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	full := strings.Repeat("paste\n", 9999) + "paste"
+	m.Update(tea.PasteMsg{Content: full})
+	if got := m.input.Value(); got != "" {
+		t.Fatalf("over-capacity paste was partially accepted: %d bytes", len(got))
+	}
+	if view := m.View().Content; !strings.Contains(view, "line capacity reached") {
+		t.Fatalf("capacity rejection was not explained in view %q", view)
+	}
+}
+
+// TestQueueAtEditorLineCeilingKeepsFollowUpInEditor covers the exact dangerous
+// shape from cancellation recovery: even if a 10,000-row follow-up is already
+// present in the editor, it cannot be queued because cancellation recovery
+// reserves room for the current draft. This is defense in depth behind paste
+// admission: refusing the queue operation must keep that text in the editor
+// rather than accepting it and truncating the later recovery.
+func TestQueueAtEditorLineCeilingKeepsFollowUpInEditor(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.running = true
+	full := strings.Repeat("queued\n", 9999) + "queued"
+	// SetValue deliberately bypasses paste-time admission so this test exercises
+	// the queue accounting itself rather than the independent single-draft limit.
+	m.input.SetValue(full)
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.queue) != 0 {
+		t.Fatalf("over-capacity follow-up was queued: %d entries", len(m.queue))
+	}
+	if got := m.input.Value(); got != full {
+		t.Fatalf("rejected follow-up was not kept in the editor: got %d bytes, want %d", len(got), len(full))
+	}
+}
+
+// TestCancellationRestoreAtEditorLineCeiling exercises the largest recovery
+// state the explicit accounting permits: 9,999 queued rows plus the reserved
+// one-row draft. The draft survives cancellation exactly, and inserting another
+// row is rejected before the widget can truncate anything.
+func TestCancellationRestoreAtEditorLineCeiling(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.running = true
+	queued := strings.Repeat("queued\n", 9998) + "queued"
+	m.Update(tea.PasteMsg{Content: queued})
+	if got := m.input.Value(); got != queued {
+		t.Fatalf("9999-row paste was not accepted: got %d bytes, want %d", len(got), len(queued))
+	}
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.queue) != 1 {
+		t.Fatalf("boundary follow-up was not queued: %d entries", len(m.queue))
+	}
+	for _, r := range "draft" {
+		press(m, r, string(r))
+	}
+	m.restoreQueueToInput()
+	if got := m.input.Value(); !strings.HasSuffix(got, "\ndraft") {
+		t.Fatalf("unsent draft lost at editor ceiling: suffix %q", got[len(got)-40:])
+	}
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	if got := m.input.Value(); !strings.HasSuffix(got, "\ndraft") {
+		t.Fatalf("over-capacity newline mutated the recovered draft: suffix %q", got[len(got)-40:])
+	}
+}
+
+// TestRetryingInputParticipatesInLineAccounting covers the other way text can
+// be outside durable storage during cancellation: input submitted while an
+// interrupted earlier turn is still being recovered. Follow-ups typed during
+// that recovery must share the same fixed recovery budget, otherwise prepending
+// the retry at stream end could overflow the editor and truncate the draft.
+func TestRetryingInputParticipatesInLineAccounting(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.running = true
+	m.retrying = logicalRows(5000, "retry")
+	m.queue = []code.QueuedMessage{{Text: logicalRows(4000, "queued"), Mode: code.QueueFollowUp}}
+
+	m.input.SetValue(logicalRows(999, "next"))
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.queue) != 2 {
+		t.Fatalf("follow-up within shared recovery budget was not queued: %d entries", len(m.queue))
+	}
+
+	m.input.SetValue("extra")
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.queue) != 2 {
+		t.Fatalf("follow-up beyond shared recovery budget was queued: %d entries", len(m.queue))
+	}
+	if got := m.input.Value(); got != "extra" {
+		t.Fatalf("rejected follow-up was not kept in the editor: %q", got)
+	}
+}
+
+func logicalRows(n int, prefix string) string {
+	return strings.Repeat(prefix+"\n", n-1) + prefix
+}

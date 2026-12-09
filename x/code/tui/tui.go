@@ -79,10 +79,15 @@ type uiModel struct {
 	paused           *agent.Result
 	text             strings.Builder
 	queue            []code.QueuedMessage
-	checkpoint       string
-	width            int
-	height           int
-	quitting         bool
+	// retrying is user input accepted while the durable thread was still
+	// completing an interrupted earlier turn. It is not durable input yet, so it
+	// must participate in cancellation-recovery capacity accounting until the
+	// recovery stream ends and the text either becomes durable or re-enters queue.
+	retrying   string
+	checkpoint string
+	width      int
+	height     int
+	quitting   bool
 }
 
 var (
@@ -91,6 +96,17 @@ var (
 	errStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("9"))
 	helpStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 )
+
+// inputLogicalLineLimit matches the pinned textarea widget's internal
+// 10,000-logical-row storage ceiling. The ceiling is acceptable as an explicit
+// resource bound, but crossing it must never be silent: queueing and editing
+// enforce the same accounting before the widget can truncate recovered input.
+const inputLogicalLineLimit = 10000
+
+// inputEditableLineLimit reserves one row for the future unsent draft. Without
+// that reserve a user could fill every widget row, queue or retry the text, and
+// then have no row left for even the smallest new draft during cancellation.
+const inputEditableLineLimit = inputLogicalLineLimit - 1
 
 // New returns the Bubble Tea model. It is exported for snapshot tests.
 func New(cfg Config) tea.Model {
@@ -196,10 +212,18 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		// Bracketed paste is input data even when it contains newlines. It must not
 		// be split into terminal keypresses or mistaken for a sequence of submits.
-		// Normalize CRLF before the widget sanitizer: it correctly treats a bare CR
-		// as a newline, but without this boundary conversion each CRLF pair would
-		// become two rows and pasted Windows text would gain blank lines.
+		// Normalize every carriage return before the widget sanitizer: it treats a
+		// bare CR as a newline, but without joining CRLF first each Windows line
+		// ending would become two rows and pasted text would gain blank lines.
 		msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
+		msg.Content = strings.ReplaceAll(msg.Content, "\r", "\n")
+		if !m.canInsertLogicalLines(strings.Count(msg.Content, "\n")) {
+			// Rejecting the paste before mutation keeps the existing draft intact. The
+			// paste remains in the user's clipboard and can be retried after deleting
+			// lines or after queued follow-ups have been submitted.
+			m.line(errStyle.Render("input editor line capacity reached; paste not inserted"))
+			return m, nil
+		}
 		m.input, _ = m.input.Update(msg)
 		m.layout()
 	case tea.MouseWheelMsg:
@@ -215,6 +239,39 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.stream(msg)
 	}
 	return m, nil
+}
+
+// logicalLineCount counts textarea rows rather than bytes. Even an empty editor
+// contributes one row because restoration always joins the current draft as a
+// trailing part; counting it unconditionally reserves room for a one-line draft
+// and therefore keeps later typing from overflowing the fixed widget storage.
+func logicalLineCount(text string) int {
+	return strings.Count(text, "\n") + 1
+}
+
+// restoredLogicalLines predicts the row count of the cancellation-recovery
+// draft before input is accepted into the local queue or additional rows are
+// pasted. Joining with one newline makes row counts additive, so this simple
+// sum is exact for the normalized LF text stored by the textarea.
+func (m *uiModel) restoredLogicalLines() int {
+	total := logicalLineCount(m.input.Value())
+	for _, q := range m.queue {
+		total += logicalLineCount(q.Text)
+	}
+	if m.retrying != "" {
+		total += logicalLineCount(m.retrying)
+	}
+	return total
+}
+
+// canInsertLogicalLines is deliberately conservative when text replaces a
+// selection: it counts only rows added by the insertion and does not subtract
+// rows that the selection might delete. Rejecting a borderline paste is safe
+// and reversible because the source clipboard remains intact, while accepting
+// one row too many would make later cancellation recovery lossy.
+func (m *uiModel) canInsertLogicalLines(additional int) bool {
+	return m.input.LineCount()+additional <= inputEditableLineLimit &&
+		m.restoredLogicalLines()+additional <= inputLogicalLineLimit
 }
 
 // layout keeps the three fixed regions consistent with the current terminal
@@ -303,6 +360,10 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if key.Mod&(tea.ModShift|tea.ModAlt) != 0 {
 			// Enter submits by default, while terminal encodings that distinguish
 			// shift/alt+enter give users an explicit multiline editing escape hatch.
+			if !m.canInsertLogicalLines(1) {
+				m.line(errStyle.Render("input editor line capacity reached; newline not inserted"))
+				return m, nil
+			}
 			m.input.InsertString("\n")
 			m.layout()
 			return m, nil
@@ -374,6 +435,16 @@ func (m *uiModel) submit(text string) (tea.Model, tea.Cmd) {
 		if q.Text == "" {
 			return m, nil
 		}
+		if m.restoredLogicalLines()+logicalLineCount(q.Text) > inputLogicalLineLimit {
+			// Enter cleared the draft before submit discovered that the combined
+			// recovery buffer would not fit. Put the original text back so the user
+			// can wait, edit, or cancel without losing it.
+			m.input.SetValue(text)
+			m.input.MoveToEnd()
+			m.layout()
+			m.line(errStyle.Render("input editor line capacity reached; follow-up kept in the editor instead of queueing"))
+			return m, nil
+		}
 		m.queue = append(m.queue, q)
 		if q.Mode == code.QueueSteer {
 			m.line(userStyle.Render("» queued guidance ") + q.Text)
@@ -394,6 +465,7 @@ func (m *uiModel) start(text string) tea.Cmd {
 		return nil
 	}
 	if !ready {
+		m.retrying = text
 		return m.runStream(func(ctx context.Context, ch chan<- streamMsg) streamMsg {
 			end := sendStream(ch, a.Stream(ctx, thread, agent.Input{}))
 			end.retry = text
@@ -500,6 +572,10 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if msg.retry != "" {
+		// The recovery result moves retrying text into the ordinary queue. Clear the
+		// separate marker first so capacity accounting never counts the same input
+		// twice while the turn result is being applied.
+		m.retrying = ""
 		m.queue = append([]code.QueuedMessage{{Text: msg.retry, Mode: code.QueueFollowUp}}, m.queue...)
 	}
 	if msg.err != nil {
