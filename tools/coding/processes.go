@@ -719,33 +719,49 @@ func (m *ProcessManager) killProcess(procID, runID string) (string, error) {
 	mp := m.procs[procID]
 	m.mu.Unlock()
 	changed := false
+	orphanUncertain := false
 	if mp != nil {
 		changed = m.terminate(mp, processKillGrace)
 	} else if processLive(meta.PID, meta.StartToken) {
 		// This path covers an orphaned lease reconciled while its handle was
-		// absent. The leader pid+token check anchors ownership before SIGTERM.
-		// That signal may legitimately kill the leader while a TERM-proof worker
-		// keeps the original group alive; because the group never emptied, its
-		// id cannot have been recycled before the escalation check. If the leader
-		// was already dead when this path began, however, processLive is false
-		// and group membership alone must not be trusted.
+		// absent. The pid+token check anchors ownership before SIGTERM. If the
+		// leader survives SIGTERM, its continuing presence also proves that the
+		// group id was never empty and therefore cannot have been recycled, so
+		// SIGKILL may still target the group. If the leader exits but workers
+		// survive, group membership alone is no longer safe evidence: the group
+		// may empty and its id may be recycled before a later signal. In that
+		// case fail closed instead of either killing strangers or claiming that
+		// the surviving workers were killed.
 		_ = signalTermGroup(meta.PGID)
 		time.Sleep(200 * time.Millisecond)
 		if processGroupAlive(meta.PGID) {
-			_ = signalKillGroup(meta.PGID)
+			if processLive(meta.PID, meta.StartToken) {
+				_ = signalKillGroup(meta.PGID)
+				changed = true
+			} else {
+				orphanUncertain = true
+			}
+		} else {
+			changed = true
 		}
-		changed = true
 	}
-	if changed {
+	if changed || orphanUncertain {
 		m.mu.Lock()
 		_ = m.updateMetaLocked(procID, func(cur *processMeta) error {
 			if cur.Status == processRunning || cur.Status == processExited {
-				cur.Status = processKilled
+				if orphanUncertain {
+					cur.Status = processLost
+				} else {
+					cur.Status = processKilled
+				}
 				cur.ExitCode = nil
 			}
 			return nil
 		})
 		m.mu.Unlock()
+	}
+	if orphanUncertain {
+		return "", fmt.Errorf("process %q survived after its shell leader exited; refusing to signal a possibly recycled process group", procID)
 	}
 	cur, err := m.loadMeta(procID)
 	if err != nil {

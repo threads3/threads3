@@ -261,7 +261,7 @@ func TestKillProcessReachesWorkerAfterShellExit(t *testing.T) {
 	}
 }
 
-func TestKillProcessFromOtherManagerEscalatesAfterShellExit(t *testing.T) {
+func TestKillProcessFromOtherManagerFailsClosedAfterShellExit(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")
 	}
@@ -283,19 +283,23 @@ func TestKillProcessFromOtherManagerEscalatesAfterShellExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer other.Close()
-	status, err := other.killProcess(procID, "run-1")
+	// Clean up the deliberately TERM-proof worker after the assertion. The test
+	// owns this live process group, so this direct signal is not the uncertain
+	// cross-manager path being exercised.
+	defer signalKillGroup(shellPID)
+	if _, err := other.killProcess(procID, "run-1"); err == nil ||
+		!strings.Contains(err.Error(), "refusing to signal") {
+		t.Fatalf("cross-manager kill error = %v, want fail-closed refusal", err)
+	}
+	meta, err := other.loadMeta(procID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status != "killed" {
-		t.Fatalf("cross-manager kill status %q", status)
+	if meta.Status != processLost {
+		t.Fatalf("cross-manager kill status %q, want lost", meta.Status)
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && processGroupAlive(shellPID) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if processGroupAlive(shellPID) {
-		t.Fatal("TERM-proof worker survived cross-manager kill")
+	if !processGroupAlive(shellPID) {
+		t.Fatal("test worker exited before fail-closed assertion")
 	}
 }
 
