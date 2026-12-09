@@ -24,6 +24,28 @@ func key(codepoint rune, text string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: codepoint, Text: text}
 }
 
+func TestHostCommandOverridesBuiltinHelp(t *testing.T) {
+	model := tui.New(tui.Config{Commands: map[string]func(string) string{
+		"help": func(args string) string {
+			if args != "" {
+				return "unexpected help args"
+			}
+			return "product-specific help"
+		},
+	}})
+	for _, r := range "/help" {
+		model, _ = model.Update(key(r, string(r)))
+	}
+	model, _ = model.Update(key(tea.KeyEnter, ""))
+	view := model.View().Content
+	if !strings.Contains(view, "product-specific help") {
+		t.Fatalf("host help override did not render: %q", view)
+	}
+	if strings.Contains(view, "editing: arrows/ctrl+a/e/u/k/w") {
+		t.Fatalf("built-in help rendered despite host override: %q", view)
+	}
+}
+
 func TestSlashCommandView(t *testing.T) {
 	dir := t.TempDir()
 	conf := t.TempDir()
@@ -130,7 +152,13 @@ func TestCancelledFirstTurnKeepsActiveThread(t *testing.T) {
 		t.Fatalf("hook fired before the first turn settled: %v", changes)
 	}
 	ui, _ = ui.Update(key(tea.KeyEscape, ""))
+	if view := ui.View().Content; !strings.Contains(view, "\x1b[7m cancelled \x1b[m") {
+		t.Fatalf("cancelling turn did not render a cancelled status: %q", view)
+	}
 	ui = drain(t, ui, cmd)
+	if view := ui.View().Content; !strings.Contains(view, "\x1b[7m ready \x1b[m") {
+		t.Fatalf("drained cancellation did not return to ready status: %q", view)
+	}
 
 	sessions, err := a.Env.Sessions(t.Context())
 	if err != nil || len(sessions) != 1 {
