@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	code "github.com/threads3/threads3/x/code"
 )
 
 // press sends one key through the same host-level key path as a terminal. Tests
@@ -105,5 +106,22 @@ func TestViewUsesTerminalCursorAndEnablesMouseWheel(t *testing.T) {
 	lastLine := view.Content[strings.LastIndex(view.Content, "\n")+1:]
 	if strings.Contains(lastLine, "\x1b[7m") {
 		t.Fatalf("editor line contains a reverse-video virtual cursor: %q", lastLine)
+	}
+}
+
+// TestRestoreQueueToInputDoesNotTruncateAcceptedFollowUps reproduces the
+// cancellation edge case where two previously accepted 100-row follow-ups are
+// valid individually but exceed the editor's 200-row paste cap when joined.
+// Cancellation is recovery of user-owned input, not new input acceptance, so it
+// must never silently drop the tail.
+func TestRestoreQueueToInputDoesNotTruncateAcceptedFollowUps(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	hundredRows := strings.Repeat("queued\n", 99) + "queued"
+	m.queue = []code.QueuedMessage{{Text: hundredRows}, {Text: hundredRows}}
+	m.input.SetValue("draft")
+	m.restoreQueueToInput()
+	want := hundredRows + "\n" + hundredRows + "\ndraft"
+	if got := m.input.Value(); got != want {
+		t.Fatalf("restored input length %d, want %d", len(got), len(want))
 	}
 }

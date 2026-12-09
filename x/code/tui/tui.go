@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"math"
 	"sort"
 	"strings"
 
@@ -323,7 +324,16 @@ func (m *uiModel) restoreQueueToInput() {
 	for _, q := range m.queue {
 		parts = append(parts, q.Text)
 	}
-	m.input.SetValue(strings.Join(append(parts, m.input.Value()), "\n"))
+	text := strings.Join(append(parts, m.input.Value()), "\n")
+	// MaxContentHeight is an acceptance cap for newly pasted input. Cancellation
+	// recovery is different: every fragment was already accepted while it was
+	// queued, so applying the cap to their concatenation would silently discard
+	// user-owned text. Disable the cap only for this restoration, then reinstate
+	// it for subsequent editing; excess existing text remains visible and editable.
+	configuredLimit := m.input.MaxContentHeight
+	m.input.MaxContentHeight = math.MaxInt
+	m.input.SetValue(text)
+	m.input.MaxContentHeight = configuredLimit
 	m.input.MoveToEnd()
 	m.queue = nil
 	m.layout()
