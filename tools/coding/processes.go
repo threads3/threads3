@@ -1,6 +1,7 @@
 package coding
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -708,6 +709,30 @@ func (m *ProcessManager) readOutput(procID, runID, readKey, filter string) (stri
 		truncated = st.Size() > start+bashOutputMax
 		if end < start {
 			end = start
+		}
+		if filterRE != nil {
+			data, readErr := m.readLogRange(procID, start, end)
+			if readErr != nil {
+				m.mu.Unlock()
+				return "", "", readErr
+			}
+			commitEnd := end
+			if status == "running" && len(data) != 0 && data[len(data)-1] != '\n' {
+				// A regex is line-oriented in practice even though Go regexes
+				// match substrings. While the producer is running, the final
+				// bytes may be only part of a line; committing them would make a
+				// later fragment impossible to match as one line. Hold the
+				// partial trailing line unless it already exceeds the read cap.
+				if nl := bytes.LastIndexByte(data, '\n'); nl >= 0 {
+					commitEnd = start + int64(nl) + 1
+				} else if end-start < bashOutputMax {
+					commitEnd = start
+				}
+			}
+			if commitEnd < end {
+				end = commitEnd
+				truncated = true
+			}
 		}
 		meta.ReadOffset = end
 		if meta.Reads == nil {

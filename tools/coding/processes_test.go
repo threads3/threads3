@@ -156,6 +156,40 @@ func TestBackgroundProcessOutputCursorRetryIsStable(t *testing.T) {
 	}
 }
 
+func TestFilteredOutputRetriesPartialTrailingLine(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	work := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, _, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "printf 'abc'; while [ ! -e go ]; do sleep 0.02; done; printf 'def\\n'; sleep 30",
+		Workdir: work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "abc")
+	outTool := processTool(t, mgr, "bash_output")
+	first := executeProcessTool(t, outTool, "run-1", "filter-1", `{"process_id":"`+procID+`","filter":"^abcdef$"}`)
+	if strings.Contains(first, "abcdef") {
+		t.Fatalf("partial line unexpectedly matched: %q", first)
+	}
+	if err := os.WriteFile(filepath.Join(work, "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "abcdef")
+	second := executeProcessTool(t, outTool, "run-1", "filter-2", `{"process_id":"`+procID+`","filter":"^abcdef$"}`)
+	if !strings.Contains(second, "abcdef") {
+		t.Fatalf("reassembled line did not match: %q", second)
+	}
+}
+
 func TestBackgroundProcessTimeout(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")
