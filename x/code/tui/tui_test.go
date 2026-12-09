@@ -355,6 +355,49 @@ func TestRunningFirstTurnSteeringDoesNotBlockAndRuns(t *testing.T) {
 	}
 }
 
+func TestMultilinePromptPreservesWhitespaceInDurableInput(t *testing.T) {
+	dir := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn}}}})
+	a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	ui := tui.New(tui.Config{Agent: a, Workdir: dir})
+	typeText := func(text string) {
+		t.Helper()
+		for _, r := range text {
+			ui, _ = ui.Update(key(r, string(r)))
+		}
+	}
+	typeText("alpha")
+	ui, _ = ui.Update(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	typeText("  beta")
+	var cmd tea.Cmd
+	ui, cmd = ui.Update(key(tea.KeyEnter, ""))
+	ui = drain(t, ui, cmd)
+
+	sessions, err := a.Env.Sessions(t.Context())
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions=%v, err=%v", sessions, err)
+	}
+	view, err := a.View(t.Context(), sessions[0].Header.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range view.Messages {
+		if msg.Role != schema.RoleUser {
+			continue
+		}
+		for _, block := range msg.Content {
+			if block.Text == "alpha\n  beta" {
+				return
+			}
+		}
+	}
+	t.Fatalf("multiline prompt whitespace was not preserved in durable input: %s", ui.View().Content)
+}
+
 func TestPromptStreamsAndRunsTool(t *testing.T) {
 	dir := t.TempDir()
 	conf := t.TempDir()
