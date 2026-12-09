@@ -5,20 +5,54 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/internal/usagecost"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model/catalog"
 	"github.com/threads3/threads3/schema"
 )
 
 // BudgetConfig bounds one run (the work since the last user input).
+//
+// Token and cost accounting use the durable thread entries when the middleware
+// runs inside an agent model step. This is intentionally different from looking
+// only at the model-visible request: compaction removes old messages from the
+// request, but it must not reset a run budget. Usage copied from delegated
+// sub-agent threads is included once it has committed with the corresponding
+// synchronous task result, so that form of delegation is not a budget escape
+// hatch.
+//
+// Cost accounting is necessarily best-effort. Providers that do not report
+// usage, and models without a price card, cannot contribute to MaxCostUSD;
+// the budget never invents a price for unknown usage.
 type BudgetConfig struct {
-	MaxTurns        int
-	MaxInputTokens  int
+	// MaxTurns caps model calls in the run. Sub-agent model calls copied into
+	// the parent's usage rollup count as well, because otherwise a parent can
+	// fan out unbounded model work through delegation.
+	MaxTurns int
+	// MaxInputTokens bounds cumulative input-side tokens (input plus
+	// cache-read/cache-write) reported by providers.
+	MaxInputTokens int
+	// MaxOutputTokens bounds cumulative output tokens (output plus reasoning)
+	// reported by providers.
 	MaxOutputTokens int
-	MaxDuration     time.Duration
+	// MaxDuration bounds wall-clock time since the user input opened this run.
+	// Approval and recovery waits are included deliberately: the limit is an
+	// operational deadline, not an estimate of active CPU time.
+	MaxDuration time.Duration
+	// MaxCostUSD bounds catalog-priced cumulative model cost. Unknown or
+	// unpriced usage cannot be enforced and therefore does not count toward
+	// this limit.
+	MaxCostUSD float64
+	// Catalog prices usage for MaxCostUSD. Nil uses catalog.DefaultCatalog.
+	Catalog catalog.Catalog
 }
 
 type budgetMW struct{ cfg BudgetConfig }
 
 // Budget gives an exhausted run one tool-free wrap-up reply and then ends it.
+// The wrap-up is intentionally soft enforcement: it gives the model a chance
+// to return evidence already collected instead of discarding the whole run,
+// while preventing further tool calls or continued looping.
 func Budget(cfg BudgetConfig) agent.Middleware { return budgetMW{cfg: cfg} }
 
 func (budgetMW) Name() string { return "budget" }
@@ -33,38 +67,136 @@ func runMessages(msgs []schema.Message) []schema.Message {
 	return msgs[start:]
 }
 
-func (b budgetMW) exhausted(msgs []schema.Message) bool {
-	turns := 0
-	var in, out int64
-	var start time.Time
+type budgetTotals struct {
+	turns        int
+	inputTokens  int64
+	outputTokens int64
+	start        time.Time
+	costUSD      float64
+}
+
+// addMessage records one assistant message as a model turn and, when the
+// provider reported usage, as token and cost consumption.
+func (t *budgetTotals) addMessage(cost *usagecost.Aggregator, m schema.Message) {
+	t.turns++
+	cost.Add(m.Provider, m.Model, m.Usage)
+	if m.Usage != nil && m.Usage.Known {
+		t.inputTokens += m.Usage.InputTokens + m.Usage.CacheReadTokens + m.Usage.CacheWriteTokens
+		t.outputTokens += m.Usage.OutputTokens + m.Usage.ReasoningTokens
+	}
+}
+
+// addUsage records usage telemetry that is not itself an assistant message,
+// such as summarization or a delegated model call copied into this thread.
+// Sub-agent rollup entries created from assistant messages also count as
+// turns; auxiliary records do not because they are not agent loop decisions.
+func (t *budgetTotals) addUsage(cost *usagecost.Aggregator, d log.UsageData) {
+	if d.Kind == "subagent" {
+		t.turns++
+	}
+	u := d.Usage
+	cost.Add(d.Provider, d.Model, &u)
+	if u.Known {
+		t.inputTokens += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
+		t.outputTokens += u.OutputTokens + u.ReasoningTokens
+	}
+}
+
+// totalsFromMessages is the fallback used outside a durable agent runtime.
+// It preserves the original middleware behavior for direct unit use, while
+// the runtime path below is the durable and compaction-resistant one.
+func totalsFromMessages(cat catalog.Catalog, msgs []schema.Message) budgetTotals {
+	cost := usagecost.New(cat)
+	var out budgetTotals
 	for _, m := range runMessages(msgs) {
-		if start.IsZero() && m.Role == schema.RoleUser {
-			start = m.CreatedAt
+		if out.start.IsZero() && m.Role == schema.RoleUser {
+			out.start = m.CreatedAt
 		}
-		if m.Role != schema.RoleAssistant {
-			continue
-		}
-		turns++
-		if m.Usage != nil && m.Usage.Known {
-			in += m.Usage.InputTokens + m.Usage.CacheReadTokens + m.Usage.CacheWriteTokens
-			out += m.Usage.OutputTokens + m.Usage.ReasoningTokens
+		if m.Role == schema.RoleAssistant {
+			out.addMessage(cost, m)
 		}
 	}
-	if b.cfg.MaxTurns > 0 && turns >= b.cfg.MaxTurns {
-		return true
+	out.costUSD = cost.Summary().CostUSD
+	return out
+}
+
+// totalsFromEntries reconstructs the current run from the durable branch.
+// A fresh user message resets all counters; later assistant messages and
+// usage telemetry accumulate until the next user input. Compaction entries
+// do not erase the underlying messages here, unlike the model-visible
+// projection, so compacting a long coding run cannot accidentally refund its
+// already-spent budget.
+func totalsFromEntries(cat catalog.Catalog, entries []log.Entry) (budgetTotals, error) {
+	cost := usagecost.New(cat)
+	var out budgetTotals
+	reset := func(at time.Time) {
+		cost = usagecost.New(cat)
+		out = budgetTotals{start: at}
 	}
-	if b.cfg.MaxInputTokens > 0 && in >= int64(b.cfg.MaxInputTokens) {
-		return true
+	for _, e := range entries {
+		switch e.Type {
+		case log.Message.Name():
+			m, err := log.Message.Decode(e)
+			if err != nil {
+				return budgetTotals{}, err
+			}
+			at := m.CreatedAt
+			if at.IsZero() {
+				at = e.Time
+			}
+			if m.Role == schema.RoleUser && turnBoundary(m) {
+				reset(at)
+				continue
+			}
+			if m.Role == schema.RoleAssistant {
+				out.addMessage(cost, m)
+			}
+		case log.Usage.Name():
+			d, err := log.Usage.Decode(e)
+			if err != nil {
+				return budgetTotals{}, err
+			}
+			out.addUsage(cost, d)
+		}
 	}
-	if b.cfg.MaxOutputTokens > 0 && out >= int64(b.cfg.MaxOutputTokens) {
-		return true
+	out.costUSD = cost.Summary().CostUSD
+	return out, nil
+}
+
+func (b budgetMW) totals(ctx context.Context, msgs []schema.Message) (budgetTotals, error) {
+	if rt := agent.RuntimeOf(ctx); rt != nil && len(rt.Entries) != 0 {
+		return totalsFromEntries(b.cfg.Catalog, rt.Entries)
 	}
-	return b.cfg.MaxDuration > 0 && !start.IsZero() && time.Since(start) >= b.cfg.MaxDuration
+	return totalsFromMessages(b.cfg.Catalog, msgs), nil
+}
+
+func (b budgetMW) exhausted(ctx context.Context, msgs []schema.Message) (bool, error) {
+	t, err := b.totals(ctx, msgs)
+	if err != nil {
+		return false, err
+	}
+	if b.cfg.MaxTurns > 0 && t.turns >= b.cfg.MaxTurns {
+		return true, nil
+	}
+	if b.cfg.MaxInputTokens > 0 && t.inputTokens >= int64(b.cfg.MaxInputTokens) {
+		return true, nil
+	}
+	if b.cfg.MaxOutputTokens > 0 && t.outputTokens >= int64(b.cfg.MaxOutputTokens) {
+		return true, nil
+	}
+	if b.cfg.MaxCostUSD > 0 && t.costUSD >= b.cfg.MaxCostUSD {
+		return true, nil
+	}
+	return b.cfg.MaxDuration > 0 && !t.start.IsZero() && time.Since(t.start) >= b.cfg.MaxDuration, nil
 }
 
 func (b budgetMW) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 	return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
-		if !b.exhausted(req.Messages) {
+		exhausted, err := b.exhausted(ctx, req.Messages)
+		if err != nil {
+			return nil, err
+		}
+		if !exhausted {
 			return next(ctx, req)
 		}
 		wrapped := false

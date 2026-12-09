@@ -166,6 +166,7 @@ func Forward(context.Context, Event)
 func ForwardTask(context.Context, string, string, Event)
 func JSONAnswer(string, json.RawMessage) (json.RawMessage, error)
 func MiddlewareFuncs(string, MiddlewareOptions) Middleware
+func ModelStreamStarted(context.Context) bool
 func NamedSubAgents(...string) []SubAgent
 func New(Config) (*Agent, error)
 func NewState[T any](string) *State[T]

@@ -463,6 +463,11 @@ type UsageData struct {
 	Provider string       `json:"provider,omitempty"`
 	Model    string       `json:"model,omitempty"`
 	Usage    schema.Usage `json:"usage"`
+	// Thread names the thread whose model call originally consumed the usage.
+	// It is empty for usage produced directly in the containing thread. Parent
+	// threads set it when they atomically rollup delegated usage, so cost and
+	// budget accounting can distinguish a copy from a locally generated record.
+	Thread string `json:"thread,omitempty"`
 }
 
 // ErrorData is the serializable form of a durable step or effect error.

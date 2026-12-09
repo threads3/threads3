@@ -799,6 +799,7 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 			return nil, nil, err
 		}
 		ctx = context.WithValue(ctx, branchContextKey{}, branch)
+		ctx, _ = withModelStreamState(ctx)
 		modelName := a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model
 		var modelInput any
 		if len(a.cfg.Callbacks.Handlers) != 0 {

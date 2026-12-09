@@ -71,6 +71,8 @@ field AsyncTask.Status string
 field BrowserConfig.AllowedDomains []string
 field BrowserConfig.Provider BrowserProvider
 field BrowserConfig.Scope SandboxScope
+field BudgetConfig.Catalog catalog.Catalog
+field BudgetConfig.MaxCostUSD float64
 field BudgetConfig.MaxDuration time.Duration
 field BudgetConfig.MaxInputTokens int
 field BudgetConfig.MaxOutputTokens int
