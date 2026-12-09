@@ -512,6 +512,194 @@ func TestSubAgentPermissions(t *testing.T) {
 	}
 }
 
+// A declarative read-only sub-agent inherits only inspection capabilities:
+// read-only file tools and custom read-only tools remain, while shell
+// execution, workspace writes and other mutating tools are removed before the
+// child model sees them.
+func TestReadOnlySubAgentRestrictsCapabilities(t *testing.T) {
+	var inspected atomic.Int32
+	inspect := tool.Func(tool.Spec{Name: "inspect_workspace", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "inspect"},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			inspected.Add(1)
+			return tool.TextResult("inspected", false), nil
+		})
+	writeCustom := tool.Func(tool.Spec{Name: "write_custom", Version: "1", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "write"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("wrote", false), nil })
+	shell := tool.Func(tool.Spec{Name: "bash", Version: "1", Effect: tool.EffectExec, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "shell"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ran", false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("i", "inspect_workspace", `{}`),
+		text("exploration report"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect the repository","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	fileTools := append(slices.Clone(deep.FileTools), deep.ToolApplyPatch)
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(t.TempDir())),
+		deep.WithFileToolDialect(deep.DialectCoding), deep.WithFileTools(fileTools...), deep.WithTools(inspect, writeCustom, shell),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || res.Text() != "done" {
+		t.Fatalf("%q %v", res.Text(), err)
+	}
+	if inspected.Load() != 1 {
+		t.Fatalf("read-only tool ran %d times", inspected.Load())
+	}
+	if len(child.Requests()) == 0 {
+		t.Fatal("sub-agent model saw no request")
+	}
+	var names []string
+	for _, def := range child.Requests()[0].Tools {
+		names = append(names, def.Name)
+	}
+	for _, want := range []string{"inspect_workspace", "list_dir", "read_file", "glob", "grep"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("read-only capability %q missing from sub-agent tools %v", want, names)
+		}
+	}
+	for _, blocked := range []string{"write_file", "edit_file", "delete", "apply_patch", "bash", "write_custom"} {
+		if slices.Contains(names, blocked) {
+			t.Fatalf("mutating capability %q visible to read-only sub-agent tools %v", blocked, names)
+		}
+	}
+}
+
+// An explicit per-sub-agent tool list is filtered by the same safety contract;
+// ReadOnly is not merely a filter applied to inherited main-agent tools.
+func TestReadOnlySubAgentFiltersExplicitToolList(t *testing.T) {
+	readCustom := tool.Func(tool.Spec{Name: "read_custom", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "read"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("read", false), nil })
+	writeCustom := tool.Func(tool.Spec{Name: "write_custom", Version: "1", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "write"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("wrote", false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{text("exploration report")}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true,
+		Tools: []tool.Tool{readCustom, writeCustom},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) == 0 {
+		t.Fatal("sub-agent model saw no request")
+	}
+	var names []string
+	for _, def := range child.Requests()[0].Tools {
+		names = append(names, def.Name)
+	}
+	if !slices.Contains(names, "read_custom") || slices.Contains(names, "write_custom") {
+		t.Fatalf("explicit read-only filtering produced tools %v", names)
+	}
+}
+
+// Middleware-injected tools cannot bypass ReadOnly merely because they were
+// not part of the declarative tool list filtered at construction time.
+func TestReadOnlySubAgentDeniesInjectedMutatingTool(t *testing.T) {
+	var wrote atomic.Int32
+	injected := tool.Func(tool.Spec{Name: "injected_write", Version: "1", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "injected write"},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			wrote.Add(1)
+			return tool.TextResult("wrote", false), nil
+		})
+	injector := agent.MiddlewareFuncs("inject_write", agent.MiddlewareOptions{Tools: func() []tool.Tool { return []tool.Tool{injected} }})
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "injected_write", `{}`),
+		text("tried"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"try to write","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true, Middleware: []agent.Middleware{injector}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if wrote.Load() != 0 {
+		t.Fatalf("injected mutating tool executed %d times", wrote.Load())
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after the denied call: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "read-only sub-agent") {
+		t.Fatalf("denial did not reach the sub-agent model: %s", transcript)
+	}
+}
+
+// ReadOnly is intentionally limited to declarative sub-agents. A ready-made
+// agent or function owns its execution stack, so accepting the flag there
+// would promise an enforcement boundary the framework does not control.
+// Recursive task delegation is denied even though the framework's task tool
+// is itself declared read-only: the dynamically selected child could own
+// writable tools, so the call would be an indirect escape hatch.
+func TestReadOnlySubAgentDeniesRecursiveTask(t *testing.T) {
+	var delegated atomic.Int32
+	taskTool := tool.Func(tool.Spec{Name: "task", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "delegate"},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			delegated.Add(1)
+			return tool.TextResult("delegated", false), nil
+		})
+	injector := agent.MiddlewareFuncs("inject_task", agent.MiddlewareOptions{Tools: func() []tool.Tool { return []tool.Tool{taskTool} }})
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("task", "task", `{}`),
+		text("tried"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"try to delegate","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true, Middleware: []agent.Middleware{injector}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if delegated.Load() != 0 {
+		t.Fatalf("recursive task executed %d times", delegated.Load())
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after the denied task: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "recursive task delegation") {
+		t.Fatalf("task denial did not reach the sub-agent model: %s", transcript)
+	}
+}
+
+func TestReadOnlySubAgentRejectsOpaqueImplementations(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
+	_, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "opaque", Description: "opaque", ReadOnly: true,
+		Run: func(context.Context, string, string) (string, error) { return "ok", nil },
+	}))
+	if err == nil || !strings.Contains(err.Error(), "must be declarative") {
+		t.Fatalf("read-only opaque sub-agent error: %v", err)
+	}
+	_, err = deep.New(m, deep.WithoutGeneralPurpose(), deep.WithAsyncSubAgents(deep.AsyncSubAgent{
+		Name: "opaque-async", Description: "opaque", ReadOnly: true,
+		Run: func(context.Context, string, string) (string, error) { return "ok", nil },
+	}))
+	if err == nil || !strings.Contains(err.Error(), "must be declarative") {
+		t.Fatalf("read-only opaque async sub-agent error: %v", err)
+	}
+}
+
 func TestThreadUIState(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("c1", "todo_write", `{"todos":[{"content":"draft","status":"in_progress"}]}`),

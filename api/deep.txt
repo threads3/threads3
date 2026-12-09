@@ -181,6 +181,7 @@ field SubAgent.Middleware []agent.Middleware
 field SubAgent.Model model.Model
 field SubAgent.Name string
 field SubAgent.Permissions []Permission
+field SubAgent.ReadOnly bool
 field SubAgent.Run func(context.Context, string, string) (string, error)
 field SubAgent.SystemPrompt string
 field SubAgent.Tools []tool.Tool

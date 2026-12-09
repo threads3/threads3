@@ -571,13 +571,26 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		if tools == nil {
 			tools = cfg.tools
 		}
+		if s.ReadOnly {
+			// Filter after inheritance so ReadOnly has the same meaning for the
+			// default main-agent tools and for an explicit specialist tool list.
+			tools = filterReadOnlyTools(tools)
+		}
 		fsMW := cfg.filesystem()
-		if s.Permissions != nil {
+		if s.Permissions != nil || s.ReadOnly {
 			fc := FilesystemConfig{Backend: cfg.backend, Tools: cfg.fileTools, Dialect: cfg.dialect}
 			if cfg.fsCfg != nil {
 				fc = *cfg.fsCfg
 			}
-			fc.Permissions = s.Permissions
+			if s.Permissions != nil {
+				fc.Permissions = s.Permissions
+			}
+			if s.ReadOnly {
+				fc.Tools = restrictReadOnlyFileTools(fc.Tools)
+				// Prepend the write denial so it wins over inherited or custom
+				// permission rules; first match decides in filesystem permissions.
+				fc.Permissions = append([]Permission{Deny(Write, "/**")}, fc.Permissions...)
+			}
 			fsMW = Filesystem(fc)
 		}
 		interrupt := cfg.interruptOn
@@ -585,6 +598,12 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			interrupt = s.InterruptOn
 		}
 		var base []agent.Middleware
+		if s.ReadOnly {
+			// Put the read-only guard at the outside of the sub-agent onion. A
+			// mutating call is refused before any approval middleware can pause
+			// for a human answer that would still leave the sub-agent writable.
+			base = append(base, readOnlyMiddleware{})
+		}
 		if len(interrupt) > 0 {
 			base = append(base, HumanInTheLoop(interrupt))
 		}
@@ -608,6 +627,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			Durability: cfg.durability, Multitask: cfg.multitask, RequestLog: cfg.requestLog})
 	}
 	for _, s := range specs {
+		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
+			out.Close()
+			return cfg, nil, fmt.Errorf("deep: read-only sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)
+		}
 		if s.hosted && s.Name != "" && !subs.hosted[s.Name] {
 			subs.hosted[s.Name] = true
 			subs.descs = append(subs.descs, strings.TrimSuffix(fmt.Sprintf("- %s: %s", s.Name, s.Description), ": "))
@@ -640,6 +663,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		async.descs = append(async.descs, fmt.Sprintf("- %s (remote): %s", r.Name, r.Description))
 	}
 	for _, s := range cfg.async {
+		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
+			out.Close()
+			return cfg, nil, fmt.Errorf("deep: read-only async sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)
+		}
 		if s.Name == "" || async.agents[s.Name] != nil {
 			out.Close()
 			return cfg, nil, fmt.Errorf("deep: async sub-agent %q is unnamed or defined twice", s.Name)

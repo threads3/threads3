@@ -135,6 +135,18 @@ type SubAgent struct {
 	// (nil = inherit, empty map = none).
 	Permissions []Permission
 	InterruptOn map[string]InterruptConfig
+	// ReadOnly restricts a declarative sub-agent's effects on the workspace,
+	// processes and external systems. File tools are intersected with
+	// ls/read_file/glob/grep, explicitly supplied tools whose declared effect is
+	// not read-only are removed, filesystem writes are denied as defense in
+	// depth, and a final middleware rejects any remaining non-read-only tool
+	// call without an approval path. Recursive task delegation is denied because
+	// the dynamically selected child could be writable. Internal planning and
+	// context tools may still update the sub-agent's own durable thread state;
+	// every agent run does. ReadOnly applies only to declarative sub-agents:
+	// ready-made Agent and Run sub-agents own their execution stack, so the
+	// framework cannot honestly enforce this contract inside them.
+	ReadOnly bool
 	// Agent is a ready-made sub-agent (an agentkit or deep agent with its
 	// own stack, Deep Agents' CompiledSubAgent); Model, Tools and
 	// Middleware are then ignored. Middleware inherited by the whole deep
