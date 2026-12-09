@@ -137,7 +137,7 @@ func (c *Client) responsesUserItems(m schema.Message) []any {
 			out = append(out, map[string]any{
 				"type":    "function_call_output",
 				"call_id": b.ToolCallID,
-				"output":  flattenContent(b.Content),
+				"output":  c.responsesToolOutput(b.Content),
 			})
 		case schema.BlockText:
 			parts = append(parts, map[string]any{
@@ -170,6 +170,72 @@ func (c *Client) responsesUserItems(m schema.Message) []any {
 			"type": "message", "role": "user", "content": parts})
 	}
 	return out
+}
+
+// responsesToolOutput encodes a tool result in the Responses API's native
+// function output shape. Text-only results intentionally remain strings: that
+// is the long-standing wire form and keeps ordinary output compact. Once the
+// result carries an image or document, however, Responses accepts a list of
+// input_text/input_image/input_file parts. Using that list is not merely an
+// optimization; it is the only way the model can actually inspect a screenshot
+// or file returned by read_file instead of seeing a textual placeholder.
+func (c *Client) responsesToolOutput(blocks []schema.Block) any {
+	rich := false
+	for _, b := range blocks {
+		if b.Type == schema.BlockImage || b.Type == schema.BlockDocument {
+			rich = true
+			break
+		}
+	}
+	if !rich {
+		return flattenContent(blocks)
+	}
+	parts := make([]map[string]any, 0, len(blocks))
+	for _, b := range blocks {
+		switch b.Type {
+		case schema.BlockText:
+			if b.Text != "" {
+				parts = append(parts, map[string]any{"type": "input_text", "text": b.Text})
+			}
+		case schema.BlockImage:
+			url := b.URL
+			if url == "" && len(b.Data) > 0 {
+				url = "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data)
+			}
+			if url == "" {
+				parts = append(parts, map[string]any{"type": "input_text", "text": b.Omitted()})
+			} else {
+				parts = append(parts, map[string]any{"type": "input_image", "image_url": url})
+			}
+		case schema.BlockDocument:
+			if !c.cfg.Documents {
+				parts = append(parts, map[string]any{"type": "input_text", "text": documentNote(b)})
+				break
+			}
+			part := map[string]any{"type": "input_file"}
+			if b.Name != "" {
+				part["filename"] = b.Name
+			}
+			if len(b.Data) > 0 {
+				part["file_data"] = base64.StdEncoding.EncodeToString(b.Data)
+				parts = append(parts, part)
+			} else if b.URL != "" {
+				part["file_url"] = b.URL
+				parts = append(parts, part)
+			} else {
+				// A document block whose bytes were not materialized cannot be
+				// reconstructed by the provider. Degrade to an explicit omission
+				// rather than sending an empty file that looks inspectable.
+				parts = append(parts, map[string]any{"type": "input_text", "text": b.Omitted()})
+			}
+		case schema.BlockAudio, schema.BlockVideo:
+			parts = append(parts, map[string]any{"type": "input_text", "text": b.Omitted()})
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return parts
 }
 
 func responsesAssistantItems(m schema.Message) []any {

@@ -238,6 +238,56 @@ data: {"type":"response.completed","response":{"id":"r1","status":"completed","u
 	}
 }
 
+// TestResponsesToolResultImageOutputMapping verifies that media produced by a
+// tool stays media on the Responses wire. Function outputs may legally be a
+// list of input_text/input_image/input_file parts; flattening them to the
+// chat-completions placeholder would let the model answer without ever seeing
+// the image.
+func TestResponsesToolResultImageOutputMapping(t *testing.T) {
+	srv := newRespServer(t, `
+event: response.completed
+data: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}
+
+`)
+	png := []byte("\x89PNGfake")
+	collect(t, respClient(srv), &model.Request{Messages: []schema.Message{
+		{Role: schema.RoleAssistant, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "read-1", ToolName: "read_file", Input: json.RawMessage(`{"path":"shot.png"}`)},
+		}},
+		{Role: schema.RoleUser, Content: []schema.Block{
+			{Type: schema.BlockToolResult, ToolCallID: "read-1", Content: []schema.Block{
+				{Type: schema.BlockText, Text: "screenshot follows"},
+				{Type: schema.BlockImage, MediaType: "image/png", Data: png},
+			}},
+		}},
+	}})
+	var req map[string]any
+	if err := json.Unmarshal(srv.Bodies[0], &req); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := req["input"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("input items = %v", items)
+	}
+	out := items[1].(map[string]any)
+	if out["type"] != "function_call_output" || out["call_id"] != "read-1" {
+		t.Fatalf("function_call_output item = %v", out)
+	}
+	parts, ok := out["output"].([]any)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("tool output is not a two-part media list: %v", out["output"])
+	}
+	textPart := parts[0].(map[string]any)
+	if textPart["type"] != "input_text" || textPart["text"] != "screenshot follows" {
+		t.Fatalf("text output part = %v", textPart)
+	}
+	imagePart := parts[1].(map[string]any)
+	wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	if imagePart["type"] != "input_image" || imagePart["image_url"] != wantURL {
+		t.Fatalf("image output part = %v", imagePart)
+	}
+}
+
 func TestResponsesIncompleteMaxTokens(t *testing.T) {
 	srv := newRespServer(t, `
 event: response.output_item.done
