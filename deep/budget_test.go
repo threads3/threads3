@@ -347,3 +347,43 @@ func TestStructuredOutputReminderDoesNotResetBudget(t *testing.T) {
 		t.Fatalf("structured-output correction reset the exhausted budget: %+v", last)
 	}
 }
+
+func usageCall(id, name, input string, inputTokens, outputTokens int64) fake.Step {
+	step := call(id, name, input)
+	step.Message.Usage = &schema.Usage{InputTokens: inputTokens, OutputTokens: outputTokens, Known: true}
+	return step
+}
+
+func TestSteeringOpensNewBudgetBoundaryBeforeModelSeesIt(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		usageCall("w1", "write_file", `{"file_path":"/note.txt","content":"x"}`, 100, 0),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
+		deep.WithInterruptOn("write_file"),
+		deep.WithMiddleware(deep.Budget(deep.BudgetConfig{MaxInputTokens: 50})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "budget-steer", deep.Prompt("write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Interrupted() {
+		t.Fatalf("write did not pause for approval: %+v", res)
+	}
+	if err := a.Steer(ctx, "budget-steer", schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "steer the continuation"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Resume(ctx, "budget-steer", deep.ApproveAll(res)); err != nil {
+		t.Fatal(err)
+	}
+	reqs := m.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("model requests = %d, want 2", len(reqs))
+	}
+	last := reqs[1].Messages[len(reqs[1].Messages)-1]
+	if schema.Text(last.Content) != "steer the continuation" {
+		t.Fatalf("old budget overrode steering; last request message %+v", last)
+	}
+}

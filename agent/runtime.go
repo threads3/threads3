@@ -1018,8 +1018,8 @@ func drainInbox(path []log.Entry) ([]log.Entry, []schema.Message, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		if strings.HasPrefix(m.ID, "inbox-") {
-			consumed[strings.TrimPrefix(m.ID, "inbox-")] = true
+		if source, ok := id.InboxSourceID(m.ID); ok {
+			consumed[source] = true
 		}
 	}
 	var entries []log.Entry
@@ -1032,7 +1032,7 @@ func drainInbox(path []log.Entry) ([]log.Entry, []schema.Message, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		m.ID = "inbox-" + e.ID
+		m.ID = id.InboxMessageID(e.ID)
 		if m.Role == "" {
 			m.Role = schema.RoleUser
 		}

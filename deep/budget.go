@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/internal/id"
 	"github.com/threads3/threads3/internal/usagecost"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model/catalog"
@@ -167,9 +168,63 @@ func totalsFromEntries(cat catalog.Catalog, entries []log.Entry) (budgetTotals, 
 	return out, nil
 }
 
+// pendingInputBoundary finds user input that is already present in the model
+// request but not yet present as a durable conversation message. Steering is
+// the important case: the runtime deliberately commits inbox copies in the same
+// batch as the assistant reply, so a pre-call durable scan cannot see them as
+// messages yet. Treating them as absent would let the pre-steering budget force
+// a wrap-up before the model ever acts on the new guidance.
+func pendingInputBoundary(entries []log.Entry, msgs []schema.Message) (time.Time, bool, error) {
+	durableMessages := map[string]bool{}
+	entryTimes := map[string]time.Time{}
+	for _, e := range entries {
+		entryTimes[e.ID] = e.Time
+		if !log.Message.Is(e) {
+			continue
+		}
+		m, err := log.Message.Decode(e)
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		durableMessages[m.ID] = true
+	}
+	var latest time.Time
+	found := false
+	for _, m := range msgs {
+		if !budgetUserBoundary(m) || durableMessages[m.ID] {
+			continue
+		}
+		at := m.CreatedAt
+		// Inbox copies are named inbox-<source entry id> by the agent runtime.
+		// The source entry is durable before the model step starts and has the
+		// real steering timestamp; use it instead of the commit time of the
+		// future assistant response, especially for MaxDuration.
+		if source, ok := id.InboxSourceID(m.ID); ok {
+			if entryAt, ok := entryTimes[source]; ok {
+				at = entryAt
+			}
+		}
+		latest = at
+		found = true
+	}
+	return latest, found, nil
+}
+
 func (b budgetMW) totals(ctx context.Context, msgs []schema.Message) (budgetTotals, error) {
 	if rt := agent.RuntimeOf(ctx); rt != nil && len(rt.Entries) != 0 {
-		return totalsFromEntries(b.cfg.Catalog, rt.Entries)
+		totals, err := totalsFromEntries(b.cfg.Catalog, rt.Entries)
+		if err != nil {
+			return budgetTotals{}, err
+		}
+		if at, pending, err := pendingInputBoundary(rt.Entries, msgs); err != nil {
+			return budgetTotals{}, err
+		} else if pending {
+			// No committed usage can belong to the new input yet: its first
+			// assistant response is the call currently being wrapped. Start a
+			// fresh zeroed run at the steering timestamp.
+			return budgetTotals{start: at}, nil
+		}
+		return totals, nil
 	}
 	return totalsFromMessages(b.cfg.Catalog, msgs), nil
 }
