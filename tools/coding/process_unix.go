@@ -5,6 +5,7 @@ package coding
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -51,18 +52,53 @@ func lockProcessMetadata(path string) (func(), error) {
 }
 
 var processAlive = func(pid int) bool {
-	return syscall.Kill(pid, 0) == nil
-}
-
-// processGroupAlive reports whether any member of the process group remains.
-// The shell leader can exit while background workers keep the group alive, so
-// liveness of the leader pid alone is not a complete lease state.
-func processGroupAlive(pgid int) bool {
-	if pgid <= 0 {
+	if syscall.Kill(pid, 0) != nil {
 		return false
 	}
-	err := syscall.Kill(-pgid, 0)
-	return err == nil || err == syscall.EPERM
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconvItoa(pid)).Output()
+	if err != nil {
+		// The pid exists but its state could not be inspected; conservatively
+		// treat it as live rather than risking a wrong-owner cleanup decision.
+		return true
+	}
+	return !strings.Contains(strings.TrimSpace(string(out)), "Z")
+}
+
+// processGroupAlive reports whether any non-zombie member of the process
+// group remains. The shell leader can exit while background workers keep the
+// group alive, so liveness of the leader pid alone is not a complete lease
+// state. Zombie members still accept signal-zero probes but cannot do work;
+// counting them would strand a lease forever when the coding agent runs under
+// a non-reaping init process.
+func processGroupAlive(group int) bool {
+	if group <= 0 {
+		return false
+	}
+	err := syscall.Kill(-group, 0)
+	if err != nil && err != syscall.EPERM {
+		return false
+	}
+	out, err := exec.Command("ps", "-eo", "pid=,pgid=,stat=").Output()
+	if err != nil {
+		// ps is already required for ownership tokens. If it unexpectedly fails,
+		// conservatively treat the group as live rather than marking supervised
+		// work complete while it may still be running.
+		return true
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		memberGroup, err := strconv.Atoi(fields[1])
+		if err != nil || memberGroup != group {
+			continue
+		}
+		if !strings.Contains(fields[2], "Z") {
+			return true
+		}
+	}
+	return false
 }
 
 func signalTermGroup(pgid int) error {

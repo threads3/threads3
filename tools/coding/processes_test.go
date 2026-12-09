@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -411,6 +413,94 @@ func TestProcessManagerRecoversCrashedOwner(t *testing.T) {
 	}
 	if processAlive(pid) {
 		t.Fatal("orphaned child survived recovery")
+	}
+}
+
+func TestProcessGroupAliveIgnoresZombieMembers(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	cmd := exec.Command("true")
+	cmd.SysProcAttr = sysProcAttr()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	defer func() { _ = cmd.Wait() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if syscall.Kill(pid, 0) == nil && !processAlive(pid) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if syscall.Kill(pid, 0) != nil {
+		t.Skip("test environment reaped the unridden child before the zombie check")
+	}
+	if processAlive(pid) {
+		t.Fatal("child did not become a zombie")
+	}
+	if processGroupAlive(pid) {
+		t.Fatal("zombie-only process group counted as live")
+	}
+}
+
+func TestProcessManagerRecoversWorkerAfterShellExit(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, shellPID, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "sleep 30 & echo started", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "started")
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && processAlive(shellPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAlive(shellPID) {
+		t.Fatal("shell did not exit")
+	}
+	mgr.mu.Lock()
+	meta, err := mgr.loadMetaLocked(procID)
+	if err != nil {
+		mgr.mu.Unlock()
+		t.Fatal(err)
+	}
+	meta.OwnerPID = 999999
+	meta.OwnerStart = "definitely-not-live"
+	if err := mgr.saveMetaLocked(meta); err != nil {
+		mgr.mu.Unlock()
+		t.Fatal(err)
+	}
+	mgr.mu.Unlock()
+
+	recovered, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	meta, err = recovered.loadMeta(procID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Status != processKilled {
+		t.Fatalf("worker recovery status %+v", meta)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && processGroupAlive(shellPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processGroupAlive(shellPID) {
+		t.Fatal("worker survived crash recovery")
 	}
 }
 

@@ -279,7 +279,7 @@ func NewProcessManager(dir string) (*ProcessManager, error) {
 			// A pre-exec reservation has no pid to verify or signal. Marking it
 			// lost still reconciles the lease and prevents an idempotent retry
 			// from silently repeating work whose outcome is unknown.
-			if !wasStarting && processLive(meta.PID, meta.StartToken) {
+			if !wasStarting && (processLive(meta.PID, meta.StartToken) || orphanedGroupLive(&meta)) {
 				_ = signalTermGroup(meta.PGID)
 				time.Sleep(100 * time.Millisecond)
 				_ = signalKillGroup(meta.PGID)
@@ -331,6 +331,15 @@ func sameProcess(pid1 int, token1 string, pid2 int, token2 string) bool {
 
 func processLive(pid int, token string) bool {
 	return pid > 0 && token != "" && processAlive(pid) && processStartToken(pid) == token
+}
+
+// orphanedGroupLive reports whether the shell leader is gone but non-zombie
+// workers still keep its process group alive. While any member exists the
+// group id cannot have been recycled, so group existence is stronger evidence
+// than the dead leader pid; the tiny check-then-signal reuse race is the same
+// class already bounded by pid start tokens.
+func orphanedGroupLive(meta *processMeta) bool {
+	return meta.PGID > 0 && !processAlive(meta.PID) && processGroupAlive(meta.PGID)
 }
 
 // Starter binds the manager to one durable run/thread. The returned object
@@ -700,12 +709,14 @@ func (m *ProcessManager) killProcess(procID, runID string) (string, error) {
 	changed := false
 	if mp != nil {
 		changed = m.terminate(mp, processKillGrace)
-	} else if processLive(meta.PID, meta.StartToken) {
+	} else if processLive(meta.PID, meta.StartToken) || orphanedGroupLive(meta) {
 		// This path covers an orphaned lease reconciled while its handle was
-		// absent. Ownership is still verified by the pid start token.
+		// absent. A live leader is verified by its pid start token; once the
+		// leader is gone, continuing non-zombie group members are the evidence
+		// that the lease's workers still need cleanup.
 		_ = signalTermGroup(meta.PGID)
 		time.Sleep(200 * time.Millisecond)
-		if processLive(meta.PID, meta.StartToken) {
+		if processLive(meta.PID, meta.StartToken) || orphanedGroupLive(meta) {
 			_ = signalKillGroup(meta.PGID)
 		}
 		changed = true
