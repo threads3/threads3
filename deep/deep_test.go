@@ -788,6 +788,19 @@ func TestReadOnlySubAgentArchivesSummariesOutsideWorkspace(t *testing.T) {
 	}
 }
 
+// Binary offload rooted at / cannot be represented as a separate bookkeeping
+// namespace: every workspace path is below it. ReadOnly rejects the
+// combination explicitly instead of shadowing the whole workspace.
+func TestReadOnlySubAgentRejectsRootBlobOffload(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
+	_, err := deep.New(m, deep.WithoutGeneralPurpose(),
+		deep.WithFilesystem(deep.FilesystemConfig{Backend: deep.FilesystemBackend(t.TempDir()), OffloadBinary: true, BlobRoot: "/"}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", ReadOnly: true}))
+	if err == nil || !strings.Contains(err.Error(), "blob root") {
+		t.Fatalf("root blob offload error: %v", err)
+	}
+}
+
 // Middleware-injected tools cannot bypass ReadOnly merely because they were
 // not part of the declarative tool list filtered at construction time.
 func TestReadOnlySubAgentDeniesInjectedMutatingTool(t *testing.T) {

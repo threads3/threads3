@@ -594,6 +594,9 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			fc.Permissions = s.Permissions
 		}
 		if s.ReadOnly {
+			if fc.OffloadBinary && fc.BlobRoot != "" && cleanPath(fc.BlobRoot) == "/" {
+				return nil, errors.New("deep: read-only binary offload blob root cannot be /")
+			}
 			fc.Tools = restrictReadOnlyFileTools(fc.Tools)
 			// Prepend the write denial so it wins over inherited or custom
 			// permission rules; first match decides in filesystem permissions.
