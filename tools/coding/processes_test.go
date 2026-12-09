@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -427,14 +426,17 @@ func TestProcessGroupAliveIgnoresZombieMembers(t *testing.T) {
 	}
 	pid := cmd.Process.Pid
 	defer func() { _ = cmd.Wait() }()
+	processExists := func() bool {
+		return exec.Command("ps", "-o", "pid=", "-p", fmt.Sprintf("%d", pid)).Run() == nil
+	}
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if syscall.Kill(pid, 0) == nil && !processAlive(pid) {
+		if processExists() && !processAlive(pid) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if syscall.Kill(pid, 0) != nil {
+	if !processExists() {
 		t.Skip("test environment reaped the unridden child before the zombie check")
 	}
 	if processAlive(pid) {
