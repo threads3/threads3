@@ -58,20 +58,26 @@ func filterReadOnlyTools(tools []tool.Tool) []tool.Tool {
 // violating the workspace read-only contract. The routes intentionally win
 // over any routes already present in base because ReadOnly is a safety
 // boundary, not merely a storage preference.
-func readOnlyBackend(base Backend, blobRoot string) Backend {
+func readOnlyBackend(base Backend, blobRoot string, offloadBinary bool) Backend {
 	if base == nil {
 		base = StateBackend()
 	}
 	state := StateBackend()
-	root := cleanPath(blobRoot)
-	if blobRoot == "" {
-		root = "/blobs"
-	}
-	return CompositeBackend(base, map[string]Backend{
+	routes := map[string]Backend{
 		"/large_tool_results/":   state,
 		"/conversation_history/": state,
-		root:                     state,
-	})
+	}
+	if offloadBinary {
+		// BlobRoot is configurable, unlike the two fixed bookkeeping prefixes.
+		// Route it only when binary offload is enabled; otherwise a legitimate
+		// workspace directory with that name must remain visible to inspection.
+		root := cleanPath(blobRoot)
+		if blobRoot == "" {
+			root = "/blobs"
+		}
+		routes[root] = state
+	}
+	return CompositeBackend(base, routes)
 }
 
 // readOnlyMiddleware is defense in depth for declarative read-only

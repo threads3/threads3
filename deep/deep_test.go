@@ -716,6 +716,42 @@ func TestReadOnlySubAgentOffloadsLargeResultsOutsideWorkspace(t *testing.T) {
 	}
 }
 
+// Binary offload is opt-in. When it is off, the blob root must not become a
+// framework-shadowed route: a workspace directory named blobs is ordinary
+// user content and remains readable.
+func TestReadOnlySubAgentKeepsWorkspaceBlobsVisibleWhenOffloadDisabled(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "blobs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blobs", "visible.txt"), []byte("WORKSPACE-BLOB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("r", "read_file", `{"file_path":"/blobs/visible.txt"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect blobs","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after read_file: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "WORKSPACE-BLOB") {
+		t.Fatalf("workspace blobs directory was shadowed although binary offload is disabled: %s", transcript)
+	}
+}
+
 // Compaction history is framework bookkeeping, not workspace content. When a
 // read-only sub-agent summarizes a long exploration, the archive must stay in
 // thread state rather than creating conversation_history in the workspace.

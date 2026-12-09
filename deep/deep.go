@@ -602,7 +602,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			// blobs) is part of the sub-agent's execution state, not workspace
 			// content. Route those reserved prefixes to thread state before the
 			// filesystem or summarizer can write them through the workspace backend.
-			fc.Backend = readOnlyBackend(fc.Backend, fc.BlobRoot)
+			fc.Backend = readOnlyBackend(fc.Backend, fc.BlobRoot, fc.OffloadBinary)
 		}
 		fsMW := Filesystem(fc)
 		interrupt := cfg.interruptOn
