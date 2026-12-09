@@ -221,6 +221,24 @@ func Failover(models ...model.Model) model.Model {
 	return failover{models: slices.Clone(models)}
 }
 
+// joinedFailoverError preserves retryability when a permanent capability skip
+// is joined with a later transient provider failure. errors.As inspects the
+// first schema error in a joined chain, so without this wrapper a rate-limited
+// backup could be hidden behind the skipped primary and become impossible to
+// retry on resume.
+func joinedFailoverError(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	joined := errors.Join(errs...)
+	for _, err := range errs {
+		if schema.IsRetryable(err) {
+			return schema.Wrap(joined, schema.CodeOf(err), "all failover candidates failed")
+		}
+	}
+	return joined
+}
+
 type identityStream struct {
 	model.Stream
 	info model.Info
@@ -275,7 +293,7 @@ func (s *failoverStream) open() error {
 		s.index++
 	}
 	if len(errs) > 0 {
-		return errors.Join(errs...)
+		return joinedFailoverError(errs)
 	}
 	return io.ErrUnexpectedEOF
 }
