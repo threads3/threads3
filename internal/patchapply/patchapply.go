@@ -95,7 +95,9 @@ type fileState struct {
 //     because a backend write may have partially replaced its destination;
 //  5. rollback is detached from caller cancellation but bounded to two
 //     minutes, so neither cancellation nor a dead backend can silently turn a
-//     partial patch into permanent corruption or an endless tool call.
+//     partial patch into permanent corruption or an endless tool call;
+//  6. direct symlink targets are rejected before validation when the backend
+//     can identify them, because the byte snapshot cannot recreate the link.
 //
 // This cannot serialize concurrent external writers or restore metadata that
 // Backend does not expose (for example file modes). Rollback removes created
@@ -117,14 +119,6 @@ func Apply(ctx context.Context, b Backend, ops []coding.PatchOp, resolve, displa
 		paths = append(paths, resolved)
 		return nil
 	}
-	var destructive []string
-	destructiveSeen := map[string]bool{}
-	markDestructive := func(p string) {
-		if !destructiveSeen[p] {
-			destructiveSeen[p] = true
-			destructive = append(destructive, p)
-		}
-	}
 	for _, op := range ops {
 		source := resolve(op.Path)
 		if err := claim(op.Path, source); err != nil {
@@ -139,20 +133,16 @@ func Apply(ctx context.Context, b Backend, ops []coding.PatchOp, resolve, displa
 				if err := claim(op.MoveTo, destination); err != nil {
 					return nil, fmt.Errorf("%w (nothing was changed)", err)
 				}
-				markDestructive(source)
 			}
 		}
-		if op.Kind == coding.PatchDelete {
-			markDestructive(source)
-		}
 	}
-	for _, p := range destructive {
+	for _, p := range paths {
 		isLink, err := inspectSymlink(ctx, b, p)
 		if err != nil {
 			return nil, fmt.Errorf("inspect %s: %w (nothing was changed)", display(p), err)
 		}
 		if isLink {
-			return nil, fmt.Errorf("%s is a symbolic link; apply_patch cannot delete or move it atomically (nothing was changed)", display(p))
+			return nil, fmt.Errorf("%s is a symbolic link; apply_patch cannot change it atomically (nothing was changed)", display(p))
 		}
 	}
 	states, err := snapshot(ctx, b, paths, display)
