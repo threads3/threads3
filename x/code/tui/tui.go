@@ -201,8 +201,12 @@ func (m *uiModel) flushText() {
 	if m.text.Len() == 0 {
 		return
 	}
-	m.line(m.text.String())
+	// Close the streaming buffer before line synchronizes the viewport. If line
+	// runs first, transcriptContent still includes m.text as open output and the
+	// viewport keeps both the committed line and the streaming copy after Reset.
+	text := m.text.String()
 	m.text.Reset()
+	m.line(text)
 }
 
 func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

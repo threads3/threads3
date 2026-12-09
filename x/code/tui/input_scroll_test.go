@@ -268,3 +268,19 @@ func TestRetryingInputParticipatesInLineAccounting(t *testing.T) {
 func logicalRows(n int, prefix string) string {
 	return strings.Repeat(prefix+"\n", n-1) + prefix
 }
+
+// TestFlushTextDoesNotDuplicateStreamedAssistantText reproduces the real-terminal
+// rendering regression in which one short assistant reply appeared twice: once
+// as a committed transcript line and once as the still-open streaming buffer.
+func TestFlushTextDoesNotDuplicateStreamedAssistantText(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.text.WriteString("assistant reply")
+	m.flushText()
+	// Inspect the viewport's last synchronized content rather than recomputing
+	// transcriptContent: the regression is stale viewport content left behind
+	// when the open stream buffer is reset after synchronization.
+	content := m.transcript.GetContent()
+	if got := strings.Count(content, "assistant reply"); got != 1 {
+		t.Fatalf("assistant reply rendered %d times in viewport %q", got, content)
+	}
+}
