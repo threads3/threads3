@@ -407,6 +407,64 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
+type sharedProcessManager struct {
+	manager *coding.ProcessManager
+	refs    int
+}
+
+// processManagers deduplicates process managers for one session directory
+// inside this process. The TUI replaces the agent on /model and /approve-mode;
+// if each replacement owned an independent manager, closing the replaced agent
+// would kill background builds even though the interactive session continued.
+// Reference counting keeps the shared manager alive until the final agent using
+// that session directory closes, while preserving close-time cleanup.
+var processManagers = struct {
+	sync.Mutex
+	byDir map[string]*sharedProcessManager
+}{byDir: map[string]*sharedProcessManager{}}
+
+func acquireProcessManager(dir string) (*coding.ProcessManager, func() error, error) {
+	key := filepath.Clean(dir)
+	processManagers.Lock()
+	if entry := processManagers.byDir[key]; entry != nil {
+		entry.refs++
+		processManagers.Unlock()
+		return entry.manager, releaseProcessManager(key, entry), nil
+	}
+	// Keep creation inside the registry lock so a concurrent close cannot remove
+	// an empty entry and race a second creator into splitting ownership again.
+	// Recovery inside NewProcessManager is normally fast; orphaned leases pay at
+	// most their short fail-closed grace period.
+	manager, err := coding.NewProcessManager(dir)
+	if err != nil {
+		processManagers.Unlock()
+		return nil, nil, err
+	}
+	entry := &sharedProcessManager{manager: manager, refs: 1}
+	processManagers.byDir[key] = entry
+	processManagers.Unlock()
+	return manager, releaseProcessManager(key, entry), nil
+}
+
+func releaseProcessManager(key string, entry *sharedProcessManager) func() error {
+	var once sync.Once
+	var err error
+	return func() error {
+		once.Do(func() {
+			processManagers.Lock()
+			entry.refs--
+			if entry.refs > 0 {
+				processManagers.Unlock()
+				return
+			}
+			delete(processManagers.byDir, key)
+			processManagers.Unlock()
+			err = entry.manager.Close()
+		})
+		return err
+	}
+}
+
 // New prepares the environment and assembles a durable deep coding agent.
 func New(m model.Model, cfg Config) (*Agent, error) {
 	env, err := Prepare(cfg)
@@ -427,9 +485,10 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	}
 	shellConfig := coding.ShellConfig{DisableBackground: true}
 	var procs *coding.ProcessManager
+	releaseProcs := func() error { return nil }
 	if coding.BackgroundProcessesSupported() {
 		var err error
-		procs, err = coding.NewProcessManager(filepath.Join(env.SessionDir, "processes"))
+		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"))
 		if err != nil {
 			return nil, fmt.Errorf("code: open process manager: %w", err)
 		}
@@ -508,7 +567,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		// survive the coding agent merely because skill-root cleanup also failed.
 		var err error
 		if procs != nil {
-			err = procs.Close()
+			err = releaseProcs()
 		}
 		return errors.Join(err, callCloser(previousCloseExtra))
 	}

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
@@ -761,6 +762,74 @@ func TestApprovalModeChangesAffectOnlyNewToolCalls(t *testing.T) {
 				t.Fatalf("fresh write should not have executed: %v", err)
 			}
 		})
+	}
+}
+
+func TestReplacementAgentKeepsBackgroundProcesses(t *testing.T) {
+	if !sandbox.Default().Available() {
+		t.Skip("workspace sandbox unavailable")
+	}
+	workdir, conf := setupProject(t)
+	firstModel := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("bg", "bash", `{"command":"echo ready; sleep 30","run_in_background":true}`),
+		textStep("started"),
+	}})
+	first, err := code.New(firstModel, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := first.Invoke(ctx, "", deep.Prompt("start a background process"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || res.Text() != "started" {
+		t.Fatalf("start result %+v", res)
+	}
+	processDir := filepath.Join(first.Env.SessionDir, "processes")
+	matches, err := filepath.Glob(filepath.Join(processDir, "proc_*.json"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("process leases %v, %v", matches, err)
+	}
+	readStatus := func() string {
+		data, err := os.ReadFile(matches[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var meta struct {
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(data, &meta); err != nil {
+			t.Fatal(err)
+		}
+		return meta.Status
+	}
+	if status := readStatus(); status != "running" {
+		t.Fatalf("initial lease status %q", status)
+	}
+
+	// /model and /approve-mode build the replacement before closing the old
+	// agent. The replacement must therefore own the same process manager before
+	// the old agent releases it; otherwise close-time cleanup kills the user's
+	// still-running build even though the interactive session remains open.
+	second, err := code.New(fake.New(fake.Config{}), code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if status := readStatus(); status != "running" {
+		t.Fatalf("replacement build lease status after first close %q", status)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && readStatus() != "killed" {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if status := readStatus(); status != "killed" {
+		t.Fatalf("lease status after final close %q", status)
 	}
 }
 
