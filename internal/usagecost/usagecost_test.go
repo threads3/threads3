@@ -50,3 +50,20 @@ func TestLegacyOpenAIUsageIsNormalized(t *testing.T) {
 		t.Fatalf("cost %.12f want %.12f", got.CostUSD, want)
 	}
 }
+
+func TestSameModelIDAcrossProvidersKeepsProviderSpecificPrices(t *testing.T) {
+	cat, err := catalog.LoadCatalog(strings.NewReader(`{"version":1,"models":[
+{"provider":"a","id":"shared","display":"Shared A","context":100000,"max_output":100,"inputs":["text"],"features":{"tools":true},"price":{"input_per_mtok":1}},
+{"provider":"b","id":"shared","display":"Shared B","context":100000,"max_output":100,"inputs":["text"],"features":{"tools":true},"price":{"input_per_mtok":2}}
+]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := New(cat)
+	a.Add("a", "shared", &schema.Usage{InputTokens: 1_000_000, Known: true})
+	a.Add("b", "shared", &schema.Usage{InputTokens: 1_000_000, Known: true})
+	got := a.Summary()
+	if got.CostUSD != 3 || !got.CostComplete {
+		t.Fatalf("cost %.12f complete=%v unpriced=%v", got.CostUSD, got.CostComplete, got.UnpricedModels)
+	}
+}

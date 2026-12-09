@@ -23,15 +23,22 @@ type record struct {
 	usage schema.Usage
 }
 
+// callKey is the pricing identity of one call group. Provider is part of the
+// key because different providers can use the same model identifier with
+// different price cards; the public Models rollup still merges by model name
+// for compatibility, but cost must never erase that distinction.
+type callKey struct {
+	provider string
+	name     string
+}
+
 // Aggregator keeps each model call separate. Pricing tiers apply to one
 // request's input size, never to the sum of independent calls in a thread.
 type Aggregator struct {
-	cat       catalog.Catalog
-	byModel   map[string]*schema.Usage
-	providers map[string]string
-	conflicts map[string]bool
-	calls     map[string][]record
-	unknown   int
+	cat     catalog.Catalog
+	byModel map[string]*schema.Usage
+	calls   map[callKey][]record
+	unknown int
 }
 
 // New returns an aggregator using cat for prices.
@@ -40,11 +47,9 @@ func New(cat catalog.Catalog) *Aggregator {
 		cat = catalog.DefaultCatalog()
 	}
 	return &Aggregator{
-		cat:       cat,
-		byModel:   map[string]*schema.Usage{},
-		providers: map[string]string{},
-		conflicts: map[string]bool{},
-		calls:     map[string][]record{},
+		cat:     cat,
+		byModel: map[string]*schema.Usage{},
+		calls:   map[callKey][]record{},
 	}
 }
 
@@ -91,12 +96,6 @@ func (a *Aggregator) Add(provider, name string, u *schema.Usage) {
 	if name == "" {
 		name = "unknown"
 	}
-	if provider != "" {
-		if prev := a.providers[name]; prev != "" && prev != provider {
-			a.conflicts[name] = true
-		}
-		a.providers[name] = provider
-	}
 	usage := a.normalizeUsage(provider, name, u)
 	cur := a.byModel[name]
 	if cur == nil {
@@ -116,7 +115,7 @@ func (a *Aggregator) Add(provider, name string, u *schema.Usage) {
 	if u != nil && !u.Known {
 		a.unknown++
 	}
-	a.calls[name] = append(a.calls[name], rec)
+	a.calls[callKey{provider: provider, name: name}] = append(a.calls[callKey{provider: provider, name: name}], rec)
 }
 
 // Summary prices every known call independently and rolls up token totals.
@@ -129,24 +128,25 @@ func (a *Aggregator) Summary() Summary {
 		if !u.Known {
 			out.CostComplete = false
 		}
-		if a.conflicts[name] {
-			unpriced[name] = true
-			out.CostComplete = false
-			continue
-		}
-		spec := name
-		if p := a.providers[name]; p != "" {
-			spec = p + ":" + name
+	}
+	// Price each provider-qualified group independently. Two calls may share a
+	// display model ID while belonging to different providers; treating that as
+	// a conflict would discard both costs even though the provider attribution
+	// makes the correct price card unambiguous.
+	for key, calls := range a.calls {
+		spec := key.name
+		if key.provider != "" {
+			spec = key.provider + ":" + key.name
 		}
 		entry, ok := a.cat.Lookup(spec)
 		if !ok {
-			if name != "unknown" {
-				unpriced[name] = true
+			if key.name != "unknown" {
+				unpriced[key.name] = true
 			}
 			out.CostComplete = false
 			continue
 		}
-		for _, call := range a.calls[name] {
+		for _, call := range calls {
 			if cost, ok := entry.Cost(call.usage); ok {
 				out.CostUSD += cost
 			} else {
