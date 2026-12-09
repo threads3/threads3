@@ -468,6 +468,13 @@ type UsageData struct {
 	// threads set it when they atomically rollup delegated usage, so cost and
 	// budget accounting can distinguish a copy from a locally generated record.
 	Thread string `json:"thread,omitempty"`
+	// CopiedFromThread and CopiedFromEntry identify the immediate source entry
+	// when this usage was rolled up from a child thread. They form the durable
+	// deduplication cursor for later scans of that same child: entry IDs are
+	// branch-local, so the thread half of the pair is required as well. These
+	// fields are empty for usage generated directly in the containing thread.
+	CopiedFromThread string `json:"copied_from_thread,omitempty"`
+	CopiedFromEntry  string `json:"copied_from_entry,omitempty"`
 }
 
 // ErrorData is the serializable form of a durable step or effect error.

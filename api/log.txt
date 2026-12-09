@@ -116,6 +116,8 @@ field TurnEndData.Error string
 field TurnEndData.Reason string
 field TurnEndData.Start string
 field TurnStartData.Input string
+field UsageData.CopiedFromEntry string
+field UsageData.CopiedFromThread string
 field UsageData.Kind string
 field UsageData.Model string
 field UsageData.Provider string

@@ -19,9 +19,12 @@ import (
 // cost and recursively copied usage of deeper sub-agents. The Thread field
 // always identifies the thread that originally consumed the tokens, so a
 // recursive copy does not masquerade as usage of the intermediate parent.
-func usageRollupEntries(entries []log.Entry, childThread string) ([]log.Entry, error) {
+func usageRollupEntries(entries []log.Entry, childThread string, copied map[string]bool) ([]log.Entry, error) {
 	var out []log.Entry
 	for _, e := range entries {
+		if copied[copiedUsageKey(childThread, e.ID)] {
+			continue
+		}
 		switch e.Type {
 		case log.Message.Name():
 			m, err := log.Message.Decode(e)
@@ -40,11 +43,13 @@ func usageRollupEntries(entries []log.Entry, childThread string) ([]log.Entry, e
 				usage = *m.Usage
 			}
 			ue, err := log.Usage.New(log.UsageData{
-				Kind:     "subagent",
-				Provider: m.Provider,
-				Model:    m.Model,
-				Usage:    usage,
-				Thread:   childThread,
+				Kind:             "subagent",
+				Provider:         m.Provider,
+				Model:            m.Model,
+				Usage:            usage,
+				Thread:           childThread,
+				CopiedFromThread: childThread,
+				CopiedFromEntry:  e.ID,
 			})
 			if err != nil {
 				return nil, err
@@ -58,6 +63,13 @@ func usageRollupEntries(entries []log.Entry, childThread string) ([]log.Entry, e
 			if d.Thread == "" {
 				d.Thread = childThread
 			}
+			// Thread still names the original consumer (possibly a deeper
+			// grandchild), while the copied-from pair always names the immediate
+			// child entry this parent scanned. Recursive rollups therefore keep a
+			// complete provenance chain one hop at a time instead of losing the
+			// intermediate cursor needed for deduplication.
+			d.CopiedFromThread = childThread
+			d.CopiedFromEntry = e.ID
 			ue, err := log.Usage.New(d)
 			if err != nil {
 				return nil, err
@@ -75,7 +87,11 @@ func usageRollupEntries(entries []log.Entry, childThread string) ([]log.Entry, e
 // after a crash or approval pause instead of trying to guess which part of a
 // child invocation was already billed.
 func writeSubagentUsage(ctx context.Context, childThread string, entries []log.Entry) error {
-	rollup, err := usageRollupEntries(entries, childThread)
+	copied, err := copiedChildUsage(ctx, childThread)
+	if err != nil {
+		return err
+	}
+	rollup, err := usageRollupEntries(entries, childThread, copied)
 	if err != nil {
 		return err
 	}
@@ -83,4 +99,37 @@ func writeSubagentUsage(ctx context.Context, childThread string, entries []log.E
 		return nil
 	}
 	return agent.WriteEntries(ctx, rollup...)
+}
+
+// copiedUsageKey joins the two halves of a source cursor. Entry IDs are only
+// guaranteed unique inside one thread log, so the entry ID alone is not a safe
+// process-wide deduplication key.
+func copiedUsageKey(thread, entry string) string {
+	return thread + "\x00" + entry
+}
+
+// copiedChildUsage scans the parent's current durable branch for usage entries
+// already copied from childThread. This cursor must come from committed
+// parent entries rather than the child scan offset: a later task call can
+// reuse the same child thread, at which point a fresh in-memory offset would
+// restart at zero and copy the child's old usage a second time.
+func copiedChildUsage(ctx context.Context, childThread string) (map[string]bool, error) {
+	copied := map[string]bool{}
+	rt := agent.RuntimeOf(ctx)
+	if rt == nil {
+		return copied, nil
+	}
+	for _, e := range rt.Entries {
+		if !log.Usage.Is(e) {
+			continue
+		}
+		d, err := log.Usage.Decode(e)
+		if err != nil {
+			return nil, err
+		}
+		if d.CopiedFromThread == childThread && d.CopiedFromEntry != "" {
+			copied[copiedUsageKey(d.CopiedFromThread, d.CopiedFromEntry)] = true
+		}
+	}
+	return copied, nil
 }

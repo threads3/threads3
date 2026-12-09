@@ -276,3 +276,43 @@ func TestModelFallbackUsesCapabilityMissingAsFallbackable(t *testing.T) {
 		t.Fatalf("backup requests = %d, want 1", got)
 	}
 }
+
+func TestReusedTaskCallIDDoesNotCopyChildUsageTwice(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{usageText("first report", 7, 3)}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"first","subagent_type":"worker"}`),
+		call("t1", "task", `{"description":"second","subagent_type":"worker"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "worker", Description: "works", Model: child,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := a.Invoke(ctx, "usage-reused-call", deep.Prompt("go")); err != nil || res.Text() != "done" {
+		t.Fatalf("Invoke text=%q err=%v", res.Text(), err)
+	}
+	entries, err := a.Entries(ctx, "usage-reused-call")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies := 0
+	var input int64
+	for _, e := range entries {
+		if !log.Usage.Is(e) {
+			continue
+		}
+		d, err := log.Usage.Decode(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Kind == "subagent" {
+			copies++
+			input += d.Usage.InputTokens
+		}
+	}
+	if copies != 1 || input != 7 {
+		t.Fatalf("usage copies=%d input=%d, want 1 copy and 7 input tokens", copies, input)
+	}
+}
