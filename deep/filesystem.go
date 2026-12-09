@@ -469,7 +469,12 @@ func (f *filesystem) grep(ctx context.Context, re *regexp.Regexp, dir, glob stri
 			}), nil
 		}
 		if !errors.Is(err, ErrUnsupported) {
-			return nil, err
+			// Native grep errors are not safe to forward verbatim. Shell-backed
+			// implementations commonly capture combined stdout/stderr; grep can
+			// print matching lines and only then exit nonzero after hitting an
+			// unreadable file. Those lines have not passed the permission filter
+			// above, so the model may receive only a sanitized failure reason.
+			return nil, errors.New("native grep backend failed")
 		}
 	}
 	files, err := f.searchable(ctx, dir)

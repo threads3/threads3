@@ -3,6 +3,7 @@ package deep_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -61,6 +62,18 @@ func (b nativeGrepBackend) Grep(context.Context, deep.GrepQuery) ([]deep.GrepMat
 // exactly as a backend is allowed to do; the visible match is the first one
 // beyond that budget. This makes backend-side pre-filtering limits observable
 // without depending on a particular sandbox implementation.
+// leakyGrepBackend models a remote grep implementation whose error text is
+// the combined command output. When grep both prints matches and then hits a
+// read error, that output can contain lines from files the caller may not
+// read. The filesystem must never forward such raw backend errors to the model.
+type leakyGrepBackend struct {
+	deep.Backend
+}
+
+func (leakyGrepBackend) Grep(context.Context, deep.GrepQuery) ([]deep.GrepMatch, error) {
+	return nil, errors.New("grep exited 2: /secret.txt:1:SECRET-VALUE")
+}
+
 type crowdedGrepBackend struct {
 	deep.Backend
 }
@@ -914,6 +927,44 @@ func TestReadOnlySubAgentPreservesNativeGrep(t *testing.T) {
 	transcript, _ := json.Marshal(child.Requests()[1].Messages)
 	if !strings.Contains(string(transcript), "/big.txt") {
 		t.Fatalf("native grep match did not reach the sub-agent: %s", transcript)
+	}
+}
+
+// Native grep errors can be combined command output rather than clean error
+// strings. If grep prints a denied file's matching line and then exits with a
+// read error, forwarding that error would bypass the permission filter that
+// successful matches receive. The model may see only a sanitized failure.
+func TestReadOnlySubAgentGrepErrorDoesNotLeakDeniedContent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("SECRET-VALUE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"SECRET","output_mode":"content","path":"/"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(leakyGrepBackend{Backend: deep.FilesystemBackend(dir)}),
+		deep.WithPermissions(deep.Deny(deep.Read, "/secret.txt")),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if strings.Contains(string(transcript), "SECRET-VALUE") {
+		t.Fatalf("raw native grep error leaked denied file content: %s", transcript)
+	}
+	if !strings.Contains(string(transcript), "grep") {
+		t.Fatalf("sanitized grep failure did not reach the sub-agent: %s", transcript)
 	}
 }
 
