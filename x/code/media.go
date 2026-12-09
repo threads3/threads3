@@ -69,6 +69,13 @@ func ExpandMediaRefs(workdir, input string) (string, []schema.Block, error) {
 			// preserving any additional intentional whitespace byte-for-byte.
 			if r, size := utf8.DecodeRuneInString(input[end:]); unicode.IsSpace(r) {
 				end += size
+				// CRLF is one line separator even though it is two whitespace
+				// runes. Consuming only the carriage return would leave a bare
+				// line feed behind, creating an unintended blank line and mixed
+				// line endings in a prompt whose other lines still use CRLF.
+				if r == '\r' && strings.HasPrefix(input[end:], "\n") {
+					end++
+				}
 			}
 		}
 		removals = append(removals, removal{start: start, end: end})

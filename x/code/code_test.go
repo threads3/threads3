@@ -224,6 +224,24 @@ func TestExpandMediaRefsPreservesWhitespaceAroundImages(t *testing.T) {
 	}
 }
 
+func TestExpandMediaRefsConsumesCRLFAfterImage(t *testing.T) {
+	dir := t.TempDir()
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
+	if err := os.WriteFile(filepath.Join(dir, "img.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, blocks, err := code.ExpandMediaRefs(dir, "before\r\n@img.png\r\nafter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("image blocks: %d", len(blocks))
+	}
+	if want := "before\r\nafter"; out != want {
+		t.Fatalf("CRLF image extraction: got %q, want %q", out, want)
+	}
+}
+
 // TestExpandMediaRefsAdjacentImages covers the boundary case where one image
 // token consumes the separator before a second image at end of input. Removal
 // spans must remain ordered and non-overlapping even when both tokens prefer
