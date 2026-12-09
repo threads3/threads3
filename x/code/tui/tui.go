@@ -127,10 +127,12 @@ func newInputEditor(width int) textarea.Model {
 	input.DynamicHeight = true
 	input.MinHeight = 1
 	input.MaxHeight = 6
-	// MaxHeight is also the widget's legacy logical-line input cap when
-	// MaxContentHeight is zero. Keep pasted stack traces and multiline prompts
-	// useful while still bounding accidental terminal paste floods.
-	input.MaxContentHeight = 200
+	// MaxHeight is only the visible window. It must not become a content cap:
+	// textarea's zero MaxContentHeight fallback would reuse it as a six-line
+	// input limit, while any lower visual-row cap can make replacement editing
+	// delete selected text without accepting its replacement. The widget's own
+	// 10,000-logical-line ceiling remains the outer resource bound.
+	input.MaxContentHeight = math.MaxInt
 	input.MaxWidth = 0
 	var styles textarea.Styles
 	styles.Cursor.Blink = true
@@ -357,15 +359,7 @@ func (m *uiModel) restoreQueueToInput() {
 		parts = append(parts, q.Text)
 	}
 	text := strings.Join(append(parts, m.input.Value()), "\n")
-	// MaxContentHeight is an acceptance cap for newly pasted input. Cancellation
-	// recovery is different: every fragment was already accepted while it was
-	// queued, so applying the cap to their concatenation would silently discard
-	// user-owned text. Disable the cap only for this restoration, then reinstate
-	// it for subsequent editing; excess existing text remains visible and editable.
-	configuredLimit := m.input.MaxContentHeight
-	m.input.MaxContentHeight = math.MaxInt
 	m.input.SetValue(text)
-	m.input.MaxContentHeight = configuredLimit
 	m.input.MoveToEnd()
 	m.queue = nil
 	m.layout()

@@ -115,10 +115,10 @@ func TestViewUsesTerminalCursorAndEnablesMouseWheel(t *testing.T) {
 }
 
 // TestRestoreQueueToInputDoesNotTruncateAcceptedFollowUps reproduces the
-// cancellation edge case where two previously accepted 100-row follow-ups are
-// valid individually but exceed the editor's 200-row paste cap when joined.
-// Cancellation is recovery of user-owned input, not new input acceptance, so it
-// must never silently drop the tail.
+// cancellation edge case where two previously accepted 100-row follow-ups must
+// remain intact when joined into one multiline draft. Cancellation is recovery
+// of user-owned input, not new input acceptance, so it must never silently drop
+// the tail merely because the combined draft is large.
 func TestRestoreQueueToInputDoesNotTruncateAcceptedFollowUps(t *testing.T) {
 	m := New(Config{}).(*uiModel)
 	hundredRows := strings.Repeat("queued\n", 99) + "queued"
@@ -149,5 +149,23 @@ func TestTranscriptKeepsFollowingWhenInputGrowthShrinksViewport(t *testing.T) {
 	m.syncTranscript()
 	if !m.transcript.AtBottom() {
 		t.Fatal("input growth disabled transcript following without user scrolling")
+	}
+}
+
+// TestRecoveredDraftReplacementDoesNotLoseSelection reproduces the over-cap
+// editing case: after recovery, selecting the final character and typing a
+// replacement must replace it rather than deleting it and then rejecting the
+// insertion. Recovery can legitimately produce a draft larger than a paste
+// acceptance cap because the fragments were accepted independently.
+func TestRecoveredDraftReplacementDoesNotLoseSelection(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	hundredRows := strings.Repeat("queued\n", 99) + "queued"
+	m.queue = []code.QueuedMessage{{Text: hundredRows}, {Text: hundredRows}}
+	m.input.SetValue("draft")
+	m.restoreQueueToInput()
+	m.key(tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModShift})
+	press(m, 'x', "x")
+	if got := m.input.Value(); !strings.HasSuffix(got, "drafx") {
+		t.Fatalf("replacement did not preserve recovered draft suffix: %q", got[len(got)-20:])
 	}
 }
