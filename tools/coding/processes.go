@@ -723,12 +723,15 @@ func (m *ProcessManager) killProcess(procID, runID string) (string, error) {
 		changed = m.terminate(mp, processKillGrace)
 	} else if processLive(meta.PID, meta.StartToken) {
 		// This path covers an orphaned lease reconciled while its handle was
-		// absent. Ownership is still verified by the pid start token. If the
-		// leader is gone, group membership alone is not safe evidence because
-		// the id may have been recycled after the original group emptied.
+		// absent. The leader pid+token check anchors ownership before SIGTERM.
+		// That signal may legitimately kill the leader while a TERM-proof worker
+		// keeps the original group alive; because the group never emptied, its
+		// id cannot have been recycled before the escalation check. If the leader
+		// was already dead when this path began, however, processLive is false
+		// and group membership alone must not be trusted.
 		_ = signalTermGroup(meta.PGID)
 		time.Sleep(200 * time.Millisecond)
-		if processLive(meta.PID, meta.StartToken) {
+		if processGroupAlive(meta.PGID) {
 			_ = signalKillGroup(meta.PGID)
 		}
 		changed = true

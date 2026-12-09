@@ -261,6 +261,44 @@ func TestKillProcessReachesWorkerAfterShellExit(t *testing.T) {
 	}
 }
 
+func TestKillProcessFromOtherManagerEscalatesAfterShellExit(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	owner, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	procID, shellPID, err := owner.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "(trap '' TERM; exec sleep 30) & echo started; wait", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "started")
+	other, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	status, err := other.killProcess(procID, "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "killed" {
+		t.Fatalf("cross-manager kill status %q", status)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && processGroupAlive(shellPID) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processGroupAlive(shellPID) {
+		t.Fatal("TERM-proof worker survived cross-manager kill")
+	}
+}
+
 func TestProcessManagerCloseKillsProcessGroup(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")
