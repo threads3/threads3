@@ -37,7 +37,10 @@ type Config struct {
 	// OnThreadChange runs synchronously when the active thread changes,
 	// including when the first turn assigns an ID or /fork succeeds.
 	OnThreadChange func(string)
-	// Commands are extension slash commands (without the leading slash).
+	// Commands are extension slash commands (without the leading slash). A
+	// host-provided command with the same name as a built-in command replaces
+	// that built-in, which lets embedding products own user-facing help text or
+	// product-specific policy without scraping the rendered terminal.
 	Commands map[string]func(string) string
 }
 
@@ -71,14 +74,18 @@ type uiModel struct {
 	// offset look intentionally scrolled even though the user never scrolled.
 	transcriptFollow bool
 	running          bool
-	cancel           context.CancelFunc
-	events           chan streamMsg
-	pending          map[string]deep.ApprovalRequest
-	order            []approvalItem
-	decisions        map[string]deep.Decision
-	paused           *agent.Result
-	text             strings.Builder
-	queue            []code.QueuedMessage
+	// cancelling records that the user has requested cancellation but the stream
+	// has not drained yet. The status row uses this instead of forcing hosts to
+	// scrape and rewrite reverse-video terminal content for a standard TUI state.
+	cancelling bool
+	cancel     context.CancelFunc
+	events     chan streamMsg
+	pending    map[string]deep.ApprovalRequest
+	order      []approvalItem
+	decisions  map[string]deep.Decision
+	paused     *agent.Result
+	text       strings.Builder
+	queue      []code.QueuedMessage
 	// retrying is user input accepted while the durable thread was still
 	// completing an interrupted earlier turn. It is not durable input yet, so it
 	// must participate in cancellation-recovery capacity accounting until the
@@ -396,6 +403,7 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case tea.KeyEscape:
 		if m.running && m.cancel != nil {
+			m.cancelling = true
 			m.cancel()
 			m.restoreQueueToInput()
 			m.line(errStyle.Render("cancelled; queued follow-ups returned to the editor"))
@@ -562,6 +570,7 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 	}
 	m.flushText()
 	m.running = false
+	m.cancelling = false
 	m.cancel = nil
 	m.events = nil
 	res := msg.ev.Result
@@ -653,6 +662,10 @@ func (m *uiModel) answer(d deep.Decision) tea.Cmd {
 }
 
 func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
+	if fn := m.cfg.Commands[cmd.Name]; fn != nil {
+		m.line(fn(cmd.Args))
+		return m, nil
+	}
 	if m.running && (cmd.Name == "fork" || cmd.Name == "undo" || ((cmd.Name == "model" || cmd.Name == "approve-mode") && cmd.Args != "")) {
 		m.line(errStyle.Render("/" + cmd.Name + " is unavailable while a turn is running"))
 		return m, nil
@@ -738,11 +751,7 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 			m.line("restored checkpoint " + id)
 		}
 	default:
-		if fn := m.cfg.Commands[cmd.Name]; fn != nil {
-			m.line(fn(cmd.Args))
-		} else {
-			m.line(errStyle.Render("unknown command /" + cmd.Name))
-		}
+		m.line(errStyle.Render("unknown command /" + cmd.Name))
 	}
 	return m, nil
 }
@@ -833,6 +842,9 @@ func (m *uiModel) View() tea.View {
 	status := "ready"
 	if m.running {
 		status = "running"
+	}
+	if m.cancelling {
+		status = "cancelled"
 	}
 	if len(m.pending) > 0 {
 		status = "approval"
