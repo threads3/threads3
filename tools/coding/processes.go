@@ -297,8 +297,9 @@ func NewProcessManager(dir string) (*ProcessManager, error) {
 }
 
 // withLeaseLock serializes metadata read-modify-write sections across agent
-// processes sharing this directory. In-process callers still hold mu first, so
-// the lock order is always startMu/mu before the file lock.
+// processes sharing this directory. Callers either already hold mu or no manager
+// mutex at all, and never acquire another manager mutex while the file lock is
+// held; that one-way nesting avoids lock-order inversion.
 func (m *ProcessManager) withLeaseLock(fn func() error) error {
 	unlock, err := lockProcessMetadata(filepath.Join(m.dir, "leases.lock"))
 	if err != nil {
