@@ -346,6 +346,24 @@ data: {"type":"response.completed","response":{"id":"r1","status":"completed","u
 	}
 }
 
+// A block may carry both a provider-fetchable URL and inline bytes (for
+// example after a host hydrates a stored reference). The URL is the value the
+// Responses API will actually fetch, so unusable inline GIF bytes must not
+// hide a usable remote image.
+func TestResponsesImageURLTakesPrecedenceOverInlineGIFBytes(t *testing.T) {
+	palette := []color.Color{color.Black, color.White}
+	frame1 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	frame2 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	var encoded bytes.Buffer
+	if err := gif.EncodeAll(&encoded, &gif.GIF{Image: []*image.Paletted{frame1, frame2}, Delay: []int{1, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	url, omission := responsesImageURL(schema.Block{Type: schema.BlockImage, MediaType: "image/gif", URL: "https://example.com/frame.png", Data: encoded.Bytes()})
+	if omission != "" || url != "https://example.com/frame.png" {
+		t.Fatalf("url=%q omission=%q, want usable URL preserved", url, omission)
+	}
+}
+
 func TestResponsesIncompleteMaxTokens(t *testing.T) {
 	srv := newRespServer(t, `
 event: response.output_item.done

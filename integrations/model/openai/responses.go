@@ -181,14 +181,17 @@ func (c *Client) responsesUserItems(m schema.Message) []any {
 // the adapter cannot inspect them without introducing a network fetch into a
 // request-conversion path.
 func responsesImageURL(b schema.Block) (url, omission string) {
+	// Prefer a provider-fetchable URL over inline bytes. Some hosts hydrate a
+	// block with both representations; the URL is then the authoritative input
+	// for the API call, and invalid local bytes must not discard it.
+	if b.URL != "" {
+		return b.URL, ""
+	}
 	if len(b.Data) > 0 && b.MediaType == "image/gif" {
 		frames, valid := gifImageFrameCount(b.Data)
 		if !valid || frames != 1 {
 			return "", fmt.Sprintf("[image image/gif (%d bytes) omitted: OpenAI accepts only non-animated GIF image input]", len(b.Data))
 		}
-	}
-	if b.URL != "" {
-		return b.URL, ""
 	}
 	if len(b.Data) > 0 {
 		return "data:" + b.MediaType + ";base64," + base64.StdEncoding.EncodeToString(b.Data), ""
