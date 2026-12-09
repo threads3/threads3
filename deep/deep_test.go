@@ -43,6 +43,19 @@ func toolText(r *agent.Result, callID string) string {
 	return ""
 }
 
+// nativeGrepBackend simulates a sandbox backend that can search large files
+// remotely. The test-only implementation returns one canned match and records
+// whether the filesystem middleware was able to use the native capability.
+type nativeGrepBackend struct {
+	deep.Backend
+	used *atomic.Int32
+}
+
+func (b nativeGrepBackend) Grep(context.Context, deep.GrepQuery) ([]deep.GrepMatch, error) {
+	b.used.Add(1)
+	return []deep.GrepMatch{{Path: "/big.txt", Line: 1, Text: "needle"}}, nil
+}
+
 func TestStateFilesAndTodos(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("t", "todo_write", `{"todos":[{"content":"write notes","status":"in_progress"}]}`),
@@ -683,6 +696,7 @@ func TestReadOnlySubAgentOffloadsLargeResultsOutsideWorkspace(t *testing.T) {
 	child := fake.New(fake.Config{Steps: []fake.Step{
 		call("g", "grep", `{"pattern":"needle","output_mode":"content","path":"/src"}`),
 		call("r", "read_file", `{"file_path":"/large_tool_results/g"}`),
+		call("ga", "grep", `{"pattern":"needle","output_mode":"content","path":"/large_tool_results"}`),
 		text("inspected"),
 	}})
 	main := fake.New(fake.Config{Steps: []fake.Step{
@@ -710,6 +724,13 @@ func TestReadOnlySubAgentOffloadsLargeResultsOutsideWorkspace(t *testing.T) {
 	artifactRead, _ := json.Marshal(child.Requests()[2].Messages)
 	if !strings.Contains(string(artifactRead), "needle") {
 		t.Fatalf("thread-state large-result artifact was not readable: %s", artifactRead)
+	}
+	if len(child.Requests()) < 4 {
+		t.Fatalf("sub-agent did not continue after searching the artifact namespace: %d requests", len(child.Requests()))
+	}
+	artifactSearch, _ := json.Marshal(child.Requests()[3].Messages)
+	if !strings.Contains(string(artifactSearch), "/large_tool_results/g") {
+		t.Fatalf("thread-state artifact was not searchable through grep: %s", artifactSearch)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "large_tool_results")); !os.IsNotExist(err) {
 		t.Fatalf("read-only inspection wrote large-result artifacts into the workspace: %v", err)
@@ -798,6 +819,44 @@ func TestReadOnlySubAgentRejectsRootBlobOffload(t *testing.T) {
 		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", ReadOnly: true}))
 	if err == nil || !strings.Contains(err.Error(), "blob root") {
 		t.Fatalf("root blob offload error: %v", err)
+	}
+}
+
+// A workspace backend with native remote grep must retain that capability in
+// a read-only sub-agent. Otherwise the fallback scanner silently skips files
+// over maxGrepFile even though the backend could have searched them.
+func TestReadOnlySubAgentPreservesNativeGrep(t *testing.T) {
+	dir := t.TempDir()
+	big := "needle\n" + strings.Repeat("x", 4<<20)
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var used atomic.Int32
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"needle","output_mode":"content","path":"/"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(nativeGrepBackend{Backend: deep.FilesystemBackend(dir), used: &used}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if used.Load() == 0 {
+		t.Fatal("read-only filesystem lost the backend's native grep capability")
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "/big.txt") {
+		t.Fatalf("native grep match did not reach the sub-agent: %s", transcript)
 	}
 }
 

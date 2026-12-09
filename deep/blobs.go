@@ -9,7 +9,6 @@ import (
 	"sync"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -44,7 +43,7 @@ func newBlobs(cfg FilesystemConfig) *blobs {
 	if cfg.BlobRoot == "" {
 		root = "/blobs"
 	}
-	if _, state := backend.Route(cfg.Backend, root).(stateBackend); state {
+	if inState(cfg.Backend, root) {
 		return nil
 	}
 	return &blobs{b: cfg.Backend, root: root, cache: map[string][]byte{}}

@@ -851,8 +851,14 @@ func historyArchive(b Backend) func(context.Context, string, []schema.Message) (
 	}
 }
 
-// inState reports whether p is kept in the thread state.
+// inState reports whether p is kept in the thread state. Backend wrappers
+// that preserve routing semantics (notably the read-only sub-agent backend)
+// implement routesToState because backend.Route can only inspect the concrete
+// composite type, not optional capabilities forwarded by another package.
 func inState(b Backend, p string) bool {
+	if routed, ok := b.(interface{ routesToState(string) bool }); ok {
+		return routed.routesToState(p)
+	}
 	_, ok := backend.Route(b, p).(stateBackend)
 	return ok
 }

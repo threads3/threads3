@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/threads3/threads3/agent"
-	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/clip"
 	"github.com/threads3/threads3/internal/tokens"
@@ -163,7 +162,7 @@ func (f *filesystem) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		}
 		p := "/large_tool_results/" + label(call.ID)
 		data := []byte(text.String())
-		if _, st := backend.Route(f.cfg.Backend, p).(stateBackend); st {
+		if inState(f.cfg.Backend, p) {
 			e, err := fileUpdateEntry(map[string]*FileData{p: newFileData(data)})
 			if err != nil {
 				return out, nil
