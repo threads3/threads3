@@ -119,6 +119,114 @@ func TestFailoverOnlyBeforeFirstEvent(t *testing.T) {
 	}
 }
 
+func TestFailoverSkipsCapabilityMismatch(t *testing.T) {
+	var primaryCalls, backupCalls int
+	primary := model.FromFunc(model.Info{Provider: "test", Model: "text-only"}, model.Capabilities{Tools: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			primaryCalls++
+			return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "primary"}}}, nil
+		})
+	backup := model.FromFunc(model.Info{Provider: "test", Model: "vision"}, model.Capabilities{Tools: true, Images: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			backupCalls++
+			return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "backup"}}}, nil
+		})
+	chain := Failover(primary, backup)
+	if !chain.Capabilities().Images {
+		t.Fatal("failover capability union does not include the backup's image support")
+	}
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")}}}}}
+	if got := runPicked(t, chain, req); got != "backup" {
+		t.Fatalf("capability failover result %q, want backup", got)
+	}
+	if primaryCalls != 0 || backupCalls != 1 {
+		t.Fatalf("primary calls=%d backup calls=%d, want 0/1", primaryCalls, backupCalls)
+	}
+}
+
+type openErrorModel struct {
+	info model.Info
+	caps model.Capabilities
+	err  error
+}
+
+func (m openErrorModel) Info() model.Info                 { return m.info }
+func (m openErrorModel) Capabilities() model.Capabilities { return m.caps }
+func (m openErrorModel) Stream(context.Context, *model.Request) (model.Stream, error) {
+	return nil, m.err
+}
+
+func TestFailoverDetectsNestedToolResultMedia(t *testing.T) {
+	var primaryCalls, backupCalls int
+	primary := model.FromFunc(model.Info{Provider: "test", Model: "text-only"}, model.Capabilities{Tools: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			primaryCalls++
+			return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "primary"}}}, nil
+		})
+	backup := model.FromFunc(model.Info{Provider: "test", Model: "vision"}, model.Capabilities{Tools: true, Images: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			backupCalls++
+			return &schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "backup"}}}, nil
+		})
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, Content: []schema.Block{
+		{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")},
+	}}}}}}
+	if got := runPicked(t, Failover(primary, backup), req); got != "backup" {
+		t.Fatalf("nested media failover result %q, want backup", got)
+	}
+	if primaryCalls != 0 || backupCalls != 1 {
+		t.Fatalf("primary calls=%d backup calls=%d, want 0/1", primaryCalls, backupCalls)
+	}
+}
+
+func TestFailoverAllCandidatesErrorStaysRetryable(t *testing.T) {
+	primary := model.FromFunc(model.Info{Provider: "test", Model: "text-only"}, model.Capabilities{Tools: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			return &schema.Message{Role: schema.RoleAssistant}, nil
+		})
+	backup := openErrorModel{info: model.Info{Provider: "test", Model: "vision"}, caps: model.Capabilities{Tools: true, Images: true},
+		err: schema.Errorf(schema.CodeRateLimited, "backup rate limited")}
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")}}}}}
+	st, err := Failover(primary, backup).Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_, err = st.Recv()
+	if err == nil {
+		t.Fatal("rate-limited backup unexpectedly succeeded")
+	}
+	if !schema.IsRetryable(err) {
+		t.Fatalf("joined failover error is not retryable: %v", err)
+	}
+}
+
+func TestFailoverKeepsPreStreamFailureWhenBackendsAreSkipped(t *testing.T) {
+	vision := model.FromFunc(model.Info{Provider: "test", Model: "vision"}, model.Capabilities{Tools: true, Images: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			return nil, schema.Errorf(schema.CodeRateLimited, "vision rate limited")
+		})
+	textOnly := model.FromFunc(model.Info{Provider: "test", Model: "text-only"}, model.Capabilities{Tools: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			return &schema.Message{Role: schema.RoleAssistant}, nil
+		})
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, Content: []schema.Block{
+		{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")},
+	}}}}}}
+	st, err := Failover(vision, textOnly).Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_, err = st.Recv()
+	if err == nil {
+		t.Fatal("rate-limited vision candidate unexpectedly succeeded")
+	}
+	if !schema.IsRetryable(err) {
+		t.Fatalf("failover lost retryable pre-stream failure: %v", err)
+	}
+}
+
 func TestVirtualModel(t *testing.T) {
 	res := &resolver{}
 	pool := Pool{Catalog: testCatalog(t), Candidates: []string{"test:cheap"}, Resolve: res.resolve}

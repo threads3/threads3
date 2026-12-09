@@ -14,10 +14,8 @@ import (
 func Unusable(m Model, req *Request, est int64) string {
 	caps := m.Capabilities()
 	for _, mr := range req.Messages {
-		for _, b := range mr.Content {
-			if b.IsMedia() && !caps.Accepts(b.Type) {
-				return fmt.Sprintf("no %s support", b.Type)
-			}
+		if unsupported := unsupportedMedia(caps, mr.Content); unsupported != "" {
+			return unsupported
 		}
 	}
 	if len(req.Tools) > 0 && !caps.Tools {
@@ -35,6 +33,22 @@ func Unusable(m Model, req *Request, est int64) string {
 		}
 		if est > int64(caps.MaxContext) {
 			return "context too small"
+		}
+	}
+	return ""
+}
+
+// unsupportedMedia searches nested content as well as top-level blocks. Tool
+// results are the important nested case: a vision-capable backup cannot help
+// if read_file's image is hidden inside a tool_result and the text-only primary
+// is allowed to answer without seeing it.
+func unsupportedMedia(caps Capabilities, blocks []schema.Block) string {
+	for _, b := range blocks {
+		if b.IsMedia() && !caps.Accepts(b.Type) {
+			return fmt.Sprintf("no %s support", b.Type)
+		}
+		if unsupported := unsupportedMedia(caps, b.Content); unsupported != "" {
+			return unsupported
 		}
 	}
 	return ""

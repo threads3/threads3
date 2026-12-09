@@ -186,7 +186,25 @@ func (f failover) Capabilities() model.Capabilities {
 	if len(f.models) == 0 {
 		return model.Capabilities{}
 	}
-	return f.models[0].Capabilities()
+	caps := f.models[0].Capabilities()
+	// A failover chain is a virtual ordered model: media and feature booleans
+	// are the union because a later candidate may serve a request the primary
+	// cannot. Context and output sizes deliberately remain the primary's
+	// conservative values. Host context pipelines shape one request before the
+	// chain runs; using a larger backup's window here could send the primary a
+	// request it was never fitted for.
+	for _, m := range f.models[1:] {
+		c := m.Capabilities()
+		caps.Tools = caps.Tools || c.Tools
+		caps.ParallelTools = caps.ParallelTools || c.ParallelTools
+		caps.Thinking = caps.Thinking || c.Thinking
+		caps.Images = caps.Images || c.Images
+		caps.Documents = caps.Documents || c.Documents
+		caps.Audio = caps.Audio || c.Audio
+		caps.Video = caps.Video || c.Video
+		caps.StructuredOutput = caps.StructuredOutput || c.StructuredOutput
+	}
+	return caps
 }
 
 func (f failover) Stream(ctx context.Context, req *model.Request) (model.Stream, error) {
@@ -201,6 +219,24 @@ func (f failover) Stream(ctx context.Context, req *model.Request) (model.Stream,
 // emitted, later errors are terminal for that stream.
 func Failover(models ...model.Model) model.Model {
 	return failover{models: slices.Clone(models)}
+}
+
+// joinedFailoverError preserves retryability when a permanent capability skip
+// is joined with a later transient provider failure. errors.As inspects the
+// first schema error in a joined chain, so without this wrapper a rate-limited
+// backup could be hidden behind the skipped primary and become impossible to
+// retry on resume.
+func joinedFailoverError(errs []error) error {
+	if len(errs) == 1 {
+		return errs[0]
+	}
+	joined := errors.Join(errs...)
+	for _, err := range errs {
+		if schema.IsRetryable(err) {
+			return schema.Wrap(joined, schema.CodeOf(err), "all failover candidates failed")
+		}
+	}
+	return joined
 }
 
 type identityStream struct {
@@ -228,24 +264,42 @@ type failoverStream struct {
 	index  int
 	cur    model.Stream
 	start  bool
+	// errs accumulates every candidate failure, including both failed stream
+	// opens and pre-first-event stream failures. A single failover chain can
+	// interleave those cases: one vision candidate may open and then be rate
+	// limited while later text-only candidates are capability-skipped. Keeping
+	// one chain-wide error list is what lets the final failure preserve the
+	// transient retryability instead of reporting only the last skip.
+	errs []error
 }
 
 func (s *failoverStream) open() error {
-	var errs []error
 	for s.index < len(s.models) {
-		st, err := s.models[s.index].Stream(s.ctx, s.req)
+		candidate := s.models[s.index]
+		// Capability filtering must happen inside the chain as well as in Pool:
+		// deep's unsupported-content middleware can only shape the request for the
+		// virtual union, so a text-only primary must not receive an image merely
+		// because an image-capable backup exists. Skipping before the network call
+		// is also what makes that backup receive the still-attached media.
+		if why := model.Unusable(candidate, s.req, estimateRequest(s.req)); why != "" {
+			info := candidate.Info()
+			s.errs = append(s.errs, schema.Errorf(schema.CodeCapabilityMissing, "%s:%s cannot serve request: %s", info.Provider, info.Model, why))
+			s.index++
+			continue
+		}
+		st, err := candidate.Stream(s.ctx, s.req)
 		if err == nil {
-			s.cur = identityStream{Stream: st, info: s.models[s.index].Info()}
+			s.cur = identityStream{Stream: st, info: candidate.Info()}
 			return nil
 		}
-		errs = append(errs, err)
+		s.errs = append(s.errs, err)
 		if !model.Fallbackable(err) {
 			return err
 		}
 		s.index++
 	}
-	if len(errs) > 0 {
-		return errors.Join(errs...)
+	if len(s.errs) > 0 {
+		return joinedFailoverError(s.errs)
 	}
 	return io.ErrUnexpectedEOF
 }
@@ -272,9 +326,10 @@ func (s *failoverStream) Recv() (model.StreamEvent, error) {
 		}
 		_ = s.cur.Close()
 		s.cur = nil
+		s.errs = append(s.errs, err)
 		s.index++
 		if s.index >= len(s.models) {
-			return model.StreamEvent{}, err
+			return model.StreamEvent{}, joinedFailoverError(s.errs)
 		}
 	}
 }
