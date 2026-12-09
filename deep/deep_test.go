@@ -56,6 +56,27 @@ func (b nativeGrepBackend) Grep(context.Context, deep.GrepQuery) ([]deep.GrepMat
 	return []deep.GrepMatch{{Path: "/big.txt", Line: 1, Text: "needle"}}, nil
 }
 
+// crowdedGrepBackend returns many matches in a shadowed artifact namespace
+// before one visible workspace match. When given a finite Max it truncates
+// exactly as a backend is allowed to do; the visible match is the first one
+// beyond that budget. This makes backend-side pre-filtering limits observable
+// without depending on a particular sandbox implementation.
+type crowdedGrepBackend struct {
+	deep.Backend
+}
+
+func (crowdedGrepBackend) Grep(_ context.Context, q deep.GrepQuery) ([]deep.GrepMatch, error) {
+	var all []deep.GrepMatch
+	for i := 0; i < 2000; i++ {
+		all = append(all, deep.GrepMatch{Path: "/large_tool_results/hidden.txt", Line: i + 1, Text: "needle"})
+	}
+	all = append(all, deep.GrepMatch{Path: "/visible.txt", Line: 1, Text: "needle"})
+	if q.Max > 0 && len(all) > q.Max {
+		return all[:q.Max], nil
+	}
+	return all, nil
+}
+
 func TestStateFilesAndTodos(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("t", "todo_write", `{"todos":[{"content":"write notes","status":"in_progress"}]}`),
@@ -822,6 +843,42 @@ func TestReadOnlySubAgentRejectsRootBlobOffload(t *testing.T) {
 	}
 }
 
+// Count mode must count every matching line in a thread-state artifact. A
+// finite backend-side match budget cannot express that semantic because the
+// filesystem's count rendering happens after the backend returns; the budget
+// is therefore removed before logical filtering rather than reported as an
+// exact count.
+func TestReadOnlySubAgentArtifactCountIsExact(t *testing.T) {
+	dir := t.TempDir()
+	big := strings.Repeat("needle "+strings.Repeat("x", 400)+"\n", 2100)
+	produce := tool.Func(tool.Spec{Name: "produce_matches", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "produce matches"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult(big, false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("p", "produce_matches", `{}`),
+		call("gc", "grep", `{"pattern":"needle","output_mode":"count","path":"/large_tool_results"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"count artifact matches","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)), deep.WithTools(produce),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 3 {
+		t.Fatalf("sub-agent did not continue after counting artifact matches: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[2].Messages)
+	if !strings.Contains(string(transcript), "/large_tool_results/p:2100") {
+		t.Fatalf("artifact count was truncated instead of exact: %s", transcript)
+	}
+}
+
 // A workspace backend with native remote grep must retain that capability in
 // a read-only sub-agent. Otherwise the fallback scanner silently skips files
 // over maxGrepFile even though the backend could have searched them.
@@ -857,6 +914,43 @@ func TestReadOnlySubAgentPreservesNativeGrep(t *testing.T) {
 	transcript, _ := json.Marshal(child.Requests()[1].Messages)
 	if !strings.Contains(string(transcript), "/big.txt") {
 		t.Fatalf("native grep match did not reach the sub-agent: %s", transcript)
+	}
+}
+
+// Matches in shadowed artifact namespaces must not consume the backend-side
+// search budget before the wrapper can remove them. The filesystem therefore
+// requests an unbounded backend search and applies logical filtering first;
+// visible workspace matches behind those hidden matches still reach the model.
+func TestReadOnlySubAgentGrepFiltersBeforeBudgeting(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "visible.txt"), []byte("needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"needle","output_mode":"content","path":"/"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(crowdedGrepBackend{Backend: deep.FilesystemBackend(dir)}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "/visible.txt") {
+		t.Fatalf("visible match was crowded out by shadowed artifact matches: %s", transcript)
+	}
+	if strings.Contains(string(transcript), "hidden.txt") {
+		t.Fatalf("shadowed artifact match leaked into workspace grep results: %s", transcript)
 	}
 }
 
