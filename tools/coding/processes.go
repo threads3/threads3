@@ -51,9 +51,13 @@ type ProcessManager struct {
 	ownerPID   int
 	ownerStart string
 
-	mu     sync.Mutex
-	procs  map[string]*managedProcess
-	closed bool
+	// startMu serializes lease creation so the per-run cap check and the
+	// metadata registration are atomic within this agent process. mu then
+	// protects the live-handle map and individual metadata updates.
+	startMu sync.Mutex
+	mu      sync.Mutex
+	procs   map[string]*managedProcess
+	closed  bool
 }
 
 type managedProcess struct {
@@ -208,6 +212,8 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 	if !processesSupported {
 		return "", 0, errors.New("background processes unsupported on this platform")
 	}
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
