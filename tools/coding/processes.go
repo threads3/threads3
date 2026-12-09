@@ -26,6 +26,7 @@ import (
 // plain strings in the private on-disk format so old state files remain
 // readable when the manager implementation evolves.
 const (
+	processStarting = "starting"
 	processRunning  = "running"
 	processExited   = "exited"
 	processKilled   = "killed"
@@ -264,7 +265,7 @@ func NewProcessManager(dir string) (*ProcessManager, error) {
 			return err
 		}
 		for _, meta := range metas {
-			if meta.Status != processRunning {
+			if meta.Status != processStarting && meta.Status != processRunning {
 				continue
 			}
 			if sameProcess(meta.OwnerPID, meta.OwnerStart, m.ownerPID, m.ownerStart) || processLive(meta.OwnerPID, meta.OwnerStart) {
@@ -273,8 +274,12 @@ func NewProcessManager(dir string) (*ProcessManager, error) {
 				// one project state directory.
 				continue
 			}
+			wasStarting := meta.Status == processStarting
 			meta.Status = processLost
-			if processLive(meta.PID, meta.StartToken) {
+			// A pre-exec reservation has no pid to verify or signal. Marking it
+			// lost still reconciles the lease and prevents an idempotent retry
+			// from silently repeating work whose outcome is unknown.
+			if !wasStarting && processLive(meta.PID, meta.StartToken) {
 				_ = signalTermGroup(meta.PGID)
 				time.Sleep(100 * time.Millisecond)
 				_ = signalKillGroup(meta.PGID)
@@ -358,55 +363,95 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 		return "", 0, errors.New("process manager is closed")
 	}
 	m.mu.Unlock()
-	metas, err := m.loadMetas()
-	if err != nil {
-		return "", 0, err
-	}
-	if spec.IdempotencyKey != "" {
-		for _, meta := range metas {
-			if meta.StartKey == spec.IdempotencyKey {
-				if meta.RunID != runID {
-					return "", 0, fmt.Errorf("process idempotency key %q belongs to another run", spec.IdempotencyKey)
-				}
-				return meta.ID, meta.PID, nil
-			}
-		}
-	}
-	running := 0
-	for _, meta := range metas {
-		if meta.RunID == runID && meta.Status == processRunning {
-			running++
-		}
-	}
-	if running >= maxRunProcesses {
-		return "", 0, fmt.Errorf("run already has %d background processes", maxRunProcesses)
-	}
 
-	procID := id.New("proc")
-	logPath := filepath.Join(m.dir, procID+".log")
-	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return "", 0, err
-	}
 	// Capture the execution-boundary secret references before Start returns.
 	// Output is copied asynchronously long after the durable tool call finishes,
 	// but the persistent log must obey the same exact-value redaction boundary as
 	// the memoized tool result.
 	secretRefs := secretflow.References(ctx)
+
+	// Reserve the lease before execing anything. If the owner crashes after the
+	// child is created, a later manager can at least reconcile the lease as lost
+	// and an idempotent retry can refuse to repeat work whose outcome is unknown.
+	// The scan and reservation share the cross-process lease lock, so concurrent
+	// terminals cannot both pass the per-run cap or reuse one start key.
+	var procID, logPath string
+	var logf *os.File
+	var existing *processMeta
+	reserveErr := m.withLeaseLock(func() error {
+		metas, err := m.loadMetas()
+		if err != nil {
+			return err
+		}
+		if spec.IdempotencyKey != "" {
+			for _, meta := range metas {
+				if meta.StartKey == spec.IdempotencyKey {
+					if meta.RunID != runID {
+						return fmt.Errorf("process idempotency key %q belongs to another run", spec.IdempotencyKey)
+					}
+					cp := meta
+					existing = &cp
+					return nil
+				}
+			}
+		}
+		running := 0
+		for _, meta := range metas {
+			if meta.RunID == runID && (meta.Status == processStarting || meta.Status == processRunning) {
+				running++
+			}
+		}
+		if running >= maxRunProcesses {
+			return fmt.Errorf("run already has %d background processes", maxRunProcesses)
+		}
+
+		procID = id.New("proc")
+		logPath = filepath.Join(m.dir, procID+".log")
+		logf, err = os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		initial := &processMeta{
+			ID: procID, RunID: runID,
+			OwnerPID: m.ownerPID, OwnerStart: m.ownerStart,
+			Command:  vault.RedactString(spec.Command, secretRefs),
+			StartKey: spec.IdempotencyKey, Status: processStarting,
+			Reads: map[string]processRead{},
+		}
+		if err := m.saveMetaLocked(initial); err != nil {
+			_ = logf.Close()
+			_ = os.Remove(logPath)
+			return err
+		}
+		return nil
+	})
+	if reserveErr != nil {
+		return "", 0, reserveErr
+	}
+	if existing != nil {
+		if existing.PID <= 0 {
+			return "", 0, fmt.Errorf("process start %q outcome is unknown; inspect lease %s before rerunning", spec.IdempotencyKey, existing.ID)
+		}
+		return existing.ID, existing.PID, nil
+	}
+
+	cleanupUnstarted := func(err error) (string, int, error) {
+		_ = logf.Close()
+		_ = os.Remove(logPath)
+		_ = os.Remove(filepath.Join(m.dir, procID+".json"))
+		return "", 0, err
+	}
 	argv := []string{"bash", "-c", spec.Command}
 	var cmd *exec.Cmd
+	var err error
 	if spec.Sandbox != nil && spec.Sandbox.Mode != "" && spec.Sandbox.Mode != sandbox.ModeNone {
 		impl := spec.Sandbox.ImplOrDefault()
 		if !impl.Available() {
-			_ = logf.Close()
-			_ = os.Remove(logPath)
-			return "", 0, errors.New("capability_missing: sandbox unavailable")
+			return cleanupUnstarted(errors.New("capability_missing: sandbox unavailable"))
 		}
 		cmd, err = impl.Wrap(ctx, *spec.Sandbox, argv)
 		if err != nil {
-			_ = logf.Close()
-			_ = os.Remove(logPath)
-			return "", 0, err
+			return cleanupUnstarted(err)
 		}
 	} else {
 		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
@@ -420,9 +465,7 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 
 	outr, outw, err := os.Pipe()
 	if err != nil {
-		_ = logf.Close()
-		_ = os.Remove(logPath)
-		return "", 0, err
+		return cleanupUnstarted(err)
 	}
 	// stdout and stderr share one parent-owned pipe, preserving their relative
 	// order while keeping the state-directory log file outside the sandboxed
@@ -432,9 +475,7 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 	if err := cmd.Start(); err != nil {
 		_ = outr.Close()
 		_ = outw.Close()
-		_ = logf.Close()
-		_ = os.Remove(logPath)
-		return "", 0, err
+		return cleanupUnstarted(err)
 	}
 	// The parent must close its write end or the copy goroutine would never
 	// see EOF. Descendants that inherited the child's end can keep appending;
@@ -450,21 +491,15 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 		close(outputDone)
 	}()
 
-	meta := &processMeta{
-		ID: procID, RunID: runID,
-		OwnerPID: m.ownerPID, OwnerStart: m.ownerStart,
-		PID: cmd.Process.Pid, PGID: cmd.Process.Pid,
-		StartToken: processStartToken(cmd.Process.Pid),
-		Command:    vault.RedactString(spec.Command, secretRefs),
-		StartKey:   spec.IdempotencyKey, Status: processRunning,
-		Reads: map[string]processRead{},
-	}
+	pid := cmd.Process.Pid
 	m.mu.Lock()
-	if m.closed {
-		err = errors.New("process manager is closed")
-	} else {
-		err = m.saveMetaLocked(meta)
-	}
+	err = m.updateMetaLocked(procID, func(meta *processMeta) error {
+		meta.PID = pid
+		meta.PGID = pid
+		meta.StartToken = processStartToken(pid)
+		meta.Status = processRunning
+		return nil
+	})
 	if err == nil {
 		mp := &managedProcess{cmd: cmd, done: make(chan struct{}), outputDone: outputDone}
 		m.procs[procID] = mp
@@ -479,12 +514,11 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 	}
 	m.mu.Unlock()
 	if err != nil {
-		_ = signalKillGroup(cmd.Process.Pid)
+		_ = signalKillGroup(pid)
 		_ = cmd.Wait()
-		_ = os.Remove(logPath)
 		return "", 0, err
 	}
-	return procID, meta.PID, nil
+	return procID, pid, nil
 }
 
 func (m *ProcessManager) awaitStarted(ctx context.Context, procID string, maxWait time.Duration) (bool, int, string, error) {
@@ -606,6 +640,11 @@ func (m *ProcessManager) terminate(mp *managedProcess, grace time.Duration) bool
 // deliberately does not touch running leases owned by other live local agent
 // processes.
 func (m *ProcessManager) Close() error {
+	// Wait for any in-flight start to finish registering its process. Without
+	// this serialization Close could scan the live-handle map in the small gap
+	// after exec but before registration and report success too early.
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()

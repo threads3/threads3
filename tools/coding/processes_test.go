@@ -491,6 +491,43 @@ func TestRedactingWriterMatchesSecretAcrossWrites(t *testing.T) {
 	}
 }
 
+func TestRecoveredStartingLeaseDoesNotDuplicateRetry(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	procID := "proc_0123456789abcdef0123456789abcdef"
+	lease := processMeta{
+		ID: procID, RunID: "run-1", OwnerPID: 999999, OwnerStart: "dead-owner",
+		Command: "sleep 30", StartKey: "thread/call", Status: processStarting,
+	}
+	data, err := json.Marshal(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, procID+".json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	meta, err := recovered.loadMeta(procID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Status != processLost {
+		t.Fatalf("starting lease after recovery: %+v", meta)
+	}
+	_, _, err = recovered.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "sleep 30", Workdir: t.TempDir(), IdempotencyKey: "thread/call",
+	})
+	if err == nil || !strings.Contains(err.Error(), "outcome is unknown") {
+		t.Fatalf("retry after unknown start = %v", err)
+	}
+}
+
 func TestCappedLogWriterBoundsVerboseOutput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "out.log")
 	f, err := os.Create(path)
