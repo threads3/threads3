@@ -199,3 +199,30 @@ func TestShellToolsDisableBackgroundSchema(t *testing.T) {
 		t.Fatalf("res %+v err %v", res, err)
 	}
 }
+
+func TestBashDoesNotHangWhenChildKeepsOutputPipeOpen(t *testing.T) {
+	dir := ws(t)
+	start := time.Now()
+	res := run(t, "bash", dir, `{"command":"sleep 30 & echo $! > child.pid; echo done","timeout":10}`)
+	if !strings.Contains(res.Content[0].Text, "done") {
+		t.Fatalf("bash out: %q", res.Content[0].Text)
+	}
+	if elapsed := time.Since(start); elapsed > 8*time.Second {
+		t.Fatalf("bash waited for detached pipe holder: %s", elapsed)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "child.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var child int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &child); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && processAlive(child) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAlive(child) {
+		t.Fatalf("foreground child process %d survived shell cleanup", child)
+	}
+}

@@ -31,7 +31,7 @@ var bashSchema = json.RawMessage(`{
 			"type":"object",
 			"properties":{
 				"command":{"type":"string"},
-				"timeout":{"type":"integer","minimum":1,"description":"seconds (default 120, max 600)"},
+				"timeout":{"type":"integer","minimum":1,"description":"seconds (foreground default 120, max 600; optional lifetime cap for background, max 600)"},
 				"run_in_background":{"type":"boolean"},
 				"outside_sandbox":{"type":"boolean","description":"run without the sandbox (needs the user's approval); only after a sandbox failure"},
 				"justification":{"type":"string","description":"why the command needs to run outside the sandbox"}
@@ -45,8 +45,9 @@ var bashForegroundSchema = json.RawMessage(strings.Replace(string(bashSchema), "
 func (b bashTool) Spec() tool.Spec {
 	desc := "Run a shell command in the workspace (bash -c). " +
 		"Combined output is truncated to 64 KiB; the result includes the exit code. " +
+		"Foreground commands are cleaned up as a process group when the shell exits; use run_in_background for servers or watchers. " +
 		"With run_in_background the command detaches and returns a process_id " +
-		"for bash_output / kill_process. " +
+		"for bash_output / kill_process; timeout optionally caps its lifetime. " +
 		"Commands usually run in a sandbox (no outbound network, writes only inside the workspace). " +
 		"Only when a command failed because of the sandbox (e.g. a package install or git push needing the network), " +
 		"retry it with outside_sandbox: true and a one-line justification; the user must approve it."
@@ -82,6 +83,13 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 	if a.Command == "" {
 		return errf("empty command"), nil
 	}
+	def, maxT := b.cfg.DefaultTimeout, b.cfg.MaxTimeout
+	if def <= 0 {
+		def = bashDefaultTimeout
+	}
+	if maxT <= 0 {
+		maxT = max(bashMaxTimeout, def)
+	}
 	if a.RunInBackground {
 		if b.cfg.DisableBackground {
 			return errf("background processes unavailable"), nil
@@ -89,8 +97,16 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 		if c.Procs == nil {
 			return errf("capability_missing: background processes unavailable"), nil
 		}
+		var lifetime time.Duration
+		if a.Timeout > 0 {
+			if int64(a.Timeout) >= int64(maxT/time.Second) {
+				lifetime = maxT
+			} else {
+				lifetime = time.Duration(a.Timeout) * time.Second
+			}
+		}
 		id, pid, err := c.Procs.Start(ctx, tool.ProcessSpec{
-			Command: a.Command, Workdir: c.Workdir, Sandbox: c.Sandbox,
+			Command: a.Command, Workdir: c.Workdir, Sandbox: c.Sandbox, Timeout: lifetime, IdempotencyKey: c.IdempotencyKey,
 		})
 		if err != nil {
 			return errf("background start: %v", err), nil
@@ -108,19 +124,16 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 		return text(fmt.Sprintf("started background process %s (pid %d); "+
 			"use bash_output to read output and kill_process to stop it", id, pid)), nil
 	}
-	def, maxT := b.cfg.DefaultTimeout, b.cfg.MaxTimeout
-	if def <= 0 {
-		def = bashDefaultTimeout
+	var timeout time.Duration
+	if a.Timeout > 0 {
+		if int64(a.Timeout) >= int64(maxT/time.Second) {
+			timeout = maxT
+		} else {
+			timeout = time.Duration(a.Timeout) * time.Second
+		}
 	}
-	if maxT <= 0 {
-		maxT = max(bashMaxTimeout, def)
-	}
-	timeout := time.Duration(a.Timeout) * time.Second
 	if timeout <= 0 {
 		timeout = def
-	}
-	if timeout > maxT {
-		timeout = maxT
 	}
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -141,6 +154,11 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 	}
 	cmd.Dir = c.Workdir
 	cmd.SysProcAttr = sysProcAttr()
+	// When the shell exits while a child keeps stdout/stderr open, Wait would
+	// otherwise block on the copying goroutine instead of reporting the shell's
+	// own result. The delay bounds that cleanup path for timeouts and
+	// cancellation; output copied during it is still retained.
+	cmd.WaitDelay = 2 * time.Second
 	out := newStreamWriter(c.CallID, c.Emit)
 	defer out.close()
 	cmd.Stdout = out
@@ -160,6 +178,11 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 		killGroup(cmd)
 		werr = <-done
 	}
+	// A foreground shell is a supervised build/test invocation, not a way to
+	// daemonize unnoticed work: once the shell exits, kill any children still
+	// in its process group. Servers and watchers belong in run_in_background,
+	// where the process manager owns their lifecycle instead.
+	killGroup(cmd)
 	output := out.String()
 	out.close()
 	if len(output) > maxOutBytes {
@@ -169,7 +192,11 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 			clip.Tail(output, half)
 	}
 	exitCode := 0
-	if werr != nil {
+	if cmd.ProcessState != nil {
+		// ProcessState is populated even when Wait additionally reports
+		// exec.ErrWaitDelay because a background child held an output pipe.
+		exitCode = cmd.ProcessState.ExitCode()
+	} else if werr != nil {
 		if ee, ok := werr.(*exec.ExitError); ok {
 			exitCode = ee.ExitCode()
 		} else {

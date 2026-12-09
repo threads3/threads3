@@ -684,6 +684,34 @@ func TestMiddlewareOrderFirstIsOuter(t *testing.T) {
 	}
 }
 
+func TestToolIdempotencyKeyDistinguishesReusedCallIDs(t *testing.T) {
+	ctx := context.Background()
+	var keys []string
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(_ context.Context, c tool.Call) (tool.Result, error) {
+			keys = append(keys, c.IdempotencyKey)
+			return tool.TextResult("answer", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("c1", "lookup", `{}`), textStep("one"),
+		callStep("c1", "lookup", `{}`), textStep("two"),
+	}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, res.Thread, agent.Prompt("second")); err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || keys[0] == "" || keys[0] == keys[1] {
+		t.Fatalf("idempotency keys = %v", keys)
+	}
+}
+
 func TestApprovalKeyDoesNotReuseCallIDAcrossTurns(t *testing.T) {
 	ctx := context.Background()
 	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
