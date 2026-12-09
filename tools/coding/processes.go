@@ -857,10 +857,19 @@ func (m *ProcessManager) loadMetaLocked(procID string) (*processMeta, error) {
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, err
 	}
+	// The embedded id is part of the trusted lease shape too: saveMetaLocked
+	// uses it in paths, so accepting a mismatched value would reintroduce path
+	// traversal through an otherwise valid lease filename.
+	if !validProcessID.MatchString(meta.ID) || meta.ID != procID {
+		return nil, fmt.Errorf("corrupt process lease %q", procID)
+	}
 	return &meta, nil
 }
 
 func (m *ProcessManager) saveMetaLocked(meta *processMeta) error {
+	if !validProcessID.MatchString(meta.ID) {
+		return fmt.Errorf("invalid process lease id %q", meta.ID)
+	}
 	data, err := json.MarshalIndent(meta, "", "  ")
 	if err != nil {
 		return err
