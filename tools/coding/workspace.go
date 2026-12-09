@@ -115,6 +115,35 @@ func (w workspace) IsDirectory(ctx context.Context, p string) (bool, error) {
 	return st.IsDir(), nil
 }
 
+// IsSymlink is an exact final-component probe for atomic patch validation.
+// Parent symlinks are still resolved for containment, but the final entry is
+// inspected with Lstat because deleting it removes the link rather than the
+// target.
+func (w workspace) IsSymlink(ctx context.Context, p string) (bool, error) {
+	c, ok := tool.CallFrom(ctx)
+	if !ok || c.Workdir == "" {
+		return false, errNoCall
+	}
+	p = backend.Clean(p)
+	root := filepath.Clean(c.Workdir)
+	full := workspaceHostPath(p, runtime.GOOS == "windows")
+	if !insideWorkspace(full, root, runtime.GOOS == "windows") {
+		return false, escapeError(c, root, p)
+	}
+	r, err := resolveCallNoFollowFinal(c, full, false)
+	if err != nil {
+		return false, err
+	}
+	st, err := os.Lstat(r)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return st.Mode()&os.ModeSymlink != 0, nil
+}
+
 func (w workspace) Write(ctx context.Context, p string, data []byte) error {
 	r, _, err := w.real(ctx, p, true)
 	if err != nil {
@@ -143,9 +172,23 @@ func (w workspace) Write(ctx context.Context, p string, data []byte) error {
 }
 
 func (w workspace) Delete(ctx context.Context, p string) error {
-	r, c, err := w.real(ctx, p, true)
+	c, ok := tool.CallFrom(ctx)
+	if !ok || c.Workdir == "" {
+		return errNoCall
+	}
+	p = backend.Clean(p)
+	root := filepath.Clean(c.Workdir)
+	full := workspaceHostPath(p, runtime.GOOS == "windows")
+	if !insideWorkspace(full, root, runtime.GOOS == "windows") {
+		return escapeError(c, root, p)
+	}
+	r, err := resolveCallNoFollowFinal(c, full, true)
 	if err != nil {
 		return err
+	}
+	sameRoot := full == root || runtime.GOOS == "windows" && strings.EqualFold(full, root)
+	if sameRoot {
+		return errors.New("workspace backend: refusing to delete the workspace root")
 	}
 	if root, rerr := evalDeep(c.Workdir); rerr == nil && r == root {
 		return errors.New("workspace backend: refusing to delete the workspace root")

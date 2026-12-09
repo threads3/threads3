@@ -92,6 +92,12 @@ func TestApplyPatchMatching(t *testing.T) {
 		{"missing lines", "-nope\n+yes", "", "hunk 1 did not apply"},
 		{"missing header", "@@ func h() {\n-a\n+b", "", "@@ line \"func h() {\" was not found"},
 	}
+	t.Run("insertion keeps missing final newline", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"f.go": "x"}, "*** Begin Patch\n*** Update File: f.go\n@@ x\n+y\n*** End Patch")
+		if err != nil || len(got) != 1 || string(got[0].Content) != "x\ny" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
 	for _, c := range cases {
 		got, err := plan(t, map[string]string{"f.go": src}, "*** Begin Patch\n*** Update File: f.go\n"+c.patch+"\n*** End Patch")
 		if c.err != "" {
@@ -111,6 +117,70 @@ func TestApplyPatchCRLFAndBlankContext(t *testing.T) {
 	if err != nil || string(got[0].Content) != "one\r\n\r\n2\r\n" {
 		t.Fatalf("%v %+v", err, got)
 	}
+}
+
+func TestApplyPatchPreservesMixedLineEndings(t *testing.T) {
+	mixed := "one\ntwo\r\nthree\n"
+	t.Run("update", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"m.txt": mixed}, "*** Begin Patch\n*** Update File: m.txt\n-two\n+2\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "one\n2\r\nthree\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+	t.Run("delete final line", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"m.txt": mixed}, "*** Begin Patch\n*** Update File: m.txt\n-three\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "one\ntwo\r\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+	t.Run("insertion uses majority line ending", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"m.txt": mixed}, "*** Begin Patch\n*** Update File: m.txt\n@@ one\n+inserted\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "one\ninserted\ntwo\r\nthree\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+	t.Run("move without hunks", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"m.txt": mixed}, "*** Begin Patch\n*** Update File: m.txt\n*** Move to: moved.txt\n*** End Patch\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, change := range got {
+			if !change.Delete && string(change.Content) != mixed {
+				t.Fatalf("move rewrote line endings: %q", change.Content)
+			}
+		}
+	})
+}
+
+func TestApplyPatchMixedHunkLineEndings(t *testing.T) {
+	t.Run("replacement after earlier deletion", func(t *testing.T) {
+		src := "d\nctx\nr\r\ntail\n"
+		got, err := plan(t, map[string]string{"m.txt": src}, "*** Begin Patch\n*** Update File: m.txt\n-d\n ctx\n-r\n+x\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "ctx\nx\r\ntail\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+	t.Run("edit then delete unterminated final line", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"f.txt": "one\ntwo"}, "*** Begin Patch\n*** Update File: f.txt\n-one\n+1\n@@\n-two\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "1" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+}
+
+func TestApplyPatchFinalLineEdgeCases(t *testing.T) {
+	t.Run("deleting final line does not drop exposed blank line", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"f.txt": "one\n\nlast"}, "*** Begin Patch\n*** Update File: f.txt\n-last\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "one\n\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
+	t.Run("addition first replacement keeps replaced line ending", func(t *testing.T) {
+		got, err := plan(t, map[string]string{"f.txt": "first\nsecond\r\nthird\n"}, "*** Begin Patch\n*** Update File: f.txt\n+x\n-second\n*** End Patch\n")
+		if err != nil || string(got[0].Content) != "first\nx\r\nthird\n" {
+			t.Fatalf("%v %q", err, got[0].Content)
+		}
+	})
 }
 
 func TestApplyPatchErrors(t *testing.T) {

@@ -2,11 +2,14 @@ package coding_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
+	"github.com/threads3/threads3/backend"
 	"github.com/threads3/threads3/internal/patchapply"
 	"github.com/threads3/threads3/tool"
 	"github.com/threads3/threads3/tools/coding"
@@ -42,5 +45,65 @@ func TestApplyPatchWritableNonListableDirectory(t *testing.T) {
 	}
 	if data, err := os.ReadFile(filepath.Join(sealed, "new.txt")); err != nil || string(data) != "hello\n" {
 		t.Fatalf("created file = %q, %v", data, err)
+	}
+}
+
+type failOneWriteBackend struct {
+	backend.Backend
+	fail string
+	err  error
+}
+
+func (b failOneWriteBackend) Write(ctx context.Context, p string, data []byte) error {
+	if p == b.fail {
+		return b.err
+	}
+	return b.Backend.Write(ctx, p, data)
+}
+
+func (b failOneWriteBackend) IsSymlink(ctx context.Context, p string) (bool, error) {
+	probe, ok := b.Backend.(interface {
+		IsSymlink(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return false, backend.ErrUnsupported
+	}
+	return probe.IsSymlink(ctx, p)
+}
+
+func TestApplyPatchRejectsSymlinkDeleteBecauseRollbackCannotRestore(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlinks")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "target.txt")
+	link := filepath.Join(root, "link.txt")
+	blocked := filepath.Join(root, "blocked.txt")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target.txt", link); err != nil {
+		t.Fatal(err)
+	}
+	ctx := tool.WithCall(context.Background(), tool.Call{Workdir: root})
+	injected := errors.New("injected write failure")
+	w := failOneWriteBackend{Backend: coding.Workspace(), fail: filepath.ToSlash(blocked), err: injected}
+	ops, err := coding.ParsePatch("*** Begin Patch\n*** Delete File: " + filepath.ToSlash(link) + "\n*** Add File: " + filepath.ToSlash(blocked) + "\n+blocked\n*** End Patch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = patchapply.Apply(ctx, w, ops, func(p string) string { return p }, nil)
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("symlink delete error: %v", err)
+	}
+	st, statErr := os.Lstat(link)
+	if statErr != nil {
+		t.Fatalf("symlink missing after rejected patch: %v", statErr)
+	}
+	if st.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced by a regular file")
+	}
+	if data, readErr := os.ReadFile(target); readErr != nil || string(data) != "keep" {
+		t.Fatalf("target changed: %q, %v", data, readErr)
 	}
 }

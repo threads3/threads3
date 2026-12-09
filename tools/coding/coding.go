@@ -43,6 +43,19 @@ func ShellToolsWith(cfg ShellConfig) []tool.Tool {
 // with workdir, cleaned and resolved through symlinks; anything escaping
 // the workspace is rejected.
 func resolvePath(workdir, p string) (string, error) {
+	return resolvePathFollow(workdir, p, true)
+}
+
+// resolvePathNoFollowFinal is resolvePath except that a symlink in the final
+// path component stays unresolved. Operations that remove a directory entry
+// rather than the entry's contents need this distinction: unlinking a symlink
+// must not delete the target it points to. Parent symlinks are still resolved
+// so the containment answer describes the real directory being modified.
+func resolvePathNoFollowFinal(workdir, p string) (string, error) {
+	return resolvePathFollow(workdir, p, false)
+}
+
+func resolvePathFollow(workdir, p string, followFinal bool) (string, error) {
 	if p == "" {
 		return "", fmt.Errorf("empty path")
 	}
@@ -55,8 +68,18 @@ func resolvePath(workdir, p string) (string, error) {
 	}
 	full = filepath.Clean(full)
 
-	// Resolve symlinks on the deepest existing ancestor, then walk down.
-	resolved, err := evalDeep(full)
+	var resolved string
+	var err error
+	if followFinal || filepath.Dir(full) == full {
+		// Resolve symlinks on the deepest existing ancestor, then walk down.
+		resolved, err = evalDeep(full)
+	} else {
+		var parent string
+		parent, err = evalDeep(filepath.Dir(full))
+		if err == nil {
+			resolved = filepath.Join(parent, filepath.Base(full))
+		}
+	}
 	if err != nil {
 		return "", err
 	}

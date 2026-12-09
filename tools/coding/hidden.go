@@ -99,7 +99,24 @@ func (h hidden) deniedEntry(p string, d os.DirEntry) bool {
 
 // resolveCall is resolvePath plus the hidden-path check.
 func resolveCall(c tool.Call, p string, write bool) (string, error) {
-	resolved, err := resolvePath(c.Workdir, p)
+	return resolveCallMode(c, p, write, true)
+}
+
+// resolveCallNoFollowFinal is resolveCall for operations that remove the
+// final directory entry itself. It deliberately keeps that entry's symlink
+// spelling while still checking the hidden roots conservatively.
+func resolveCallNoFollowFinal(c tool.Call, p string, write bool) (string, error) {
+	return resolveCallMode(c, p, write, false)
+}
+
+func resolveCallMode(c tool.Call, p string, write, followFinal bool) (string, error) {
+	var resolved string
+	var err error
+	if followFinal {
+		resolved, err = resolvePath(c.Workdir, p)
+	} else {
+		resolved, err = resolvePathNoFollowFinal(c.Workdir, p)
+	}
 	if err != nil {
 		return "", err
 	}

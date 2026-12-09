@@ -196,6 +196,25 @@ func (b *dirBackend) IsDirectory(_ context.Context, p string) (bool, error) {
 	return st.IsDir(), nil
 }
 
+// IsSymlink is an exact final-component probe. It uses Lstat because
+// deleting a symlink removes the link itself; treating it as its target
+// would make atomic patch rollback restore the wrong kind of entry.
+func (b *dirBackend) IsSymlink(_ context.Context, p string) (bool, error) {
+	r, err := b.open()
+	if err != nil {
+		return false, err
+	}
+	defer r.Close()
+	st, err := r.Lstat(rel(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return st.Mode()&os.ModeSymlink != 0, nil
+}
+
 func (b *dirBackend) Write(_ context.Context, p string, data []byte) error {
 	r, err := b.open()
 	if err != nil {
@@ -496,6 +515,18 @@ func (c *composite) IsDirectory(ctx context.Context, p string) (bool, error) {
 		return false, ErrUnsupported
 	}
 	return probe.IsDirectory(ctx, p)
+}
+
+// IsSymlink forwards the optional exact final-component probe to the
+// backend serving p.
+func (c *composite) IsSymlink(ctx context.Context, p string) (bool, error) {
+	probe, ok := c.pick(p).(interface {
+		IsSymlink(context.Context, string) (bool, error)
+	})
+	if !ok {
+		return false, ErrUnsupported
+	}
+	return probe.IsSymlink(ctx, p)
 }
 
 func (c *composite) Read(ctx context.Context, p string) ([]byte, error) {

@@ -40,7 +40,7 @@ const ApplyPatchDescription = `Apply a patch that adds, updates, deletes or rena
 +<added line>
 *** Delete File: <path>
 *** End Patch
-Each hunk needs enough unchanged context (normally 3 lines above and below) to be unique; line numbers are not used. Paths are relative to the working directory. The patch is checked as a whole before anything is written: if any hunk does not apply, nothing changes. If a backend write or delete fails after validation, already applied file changes are restored when possible and any rollback failure is reported.`
+Each hunk needs enough unchanged context (normally 3 lines above and below) to be unique; line numbers are not used. Paths are relative to the working directory. The patch is checked as a whole before anything is written: if any hunk does not apply, nothing changes. If a backend write or delete fails after validation, already applied file changes are restored when possible and any rollback failure is reported. Deleting or moving a symbolic link is rejected because byte-level rollback cannot recreate the link.`
 
 // PatchKind is what a patch does to one file.
 type PatchKind string
@@ -67,9 +67,12 @@ type patchChunk struct {
 	context  string // the @@ line: the hunk follows the first line equal to it
 	old, new []string
 	// ctx[i] is the index in old of new[i] when it is a context line, else -1:
-	// context keeps the file's own text when it matched only loosely
-	ctx []int
-	eof bool
+	// context keeps the file's own text when it matched only loosely. src[i]
+	// is the deleted line paired with an added replacement line, else -1. The
+	// pairing is recorded while parsing because old and new lose the relative
+	// order of '-' and '+' lines inside one edit block.
+	ctx, src []int
+	eof      bool
 }
 
 const (
@@ -169,6 +172,7 @@ func ParsePatch(text string) ([]PatchOp, error) {
 func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) {
 	var chunks []patchChunk
 	var cur *patchChunk
+	var pendingDeletes, pendingAdds []int
 	for ; i < len(lines); i++ {
 		l := lines[i]
 		if l == patchEOF {
@@ -184,6 +188,7 @@ func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) 
 		if strings.HasPrefix(l, "@@") {
 			chunks = append(chunks, patchChunk{context: strings.TrimSpace(strings.TrimPrefix(l, "@@"))})
 			cur = &chunks[len(chunks)-1]
+			pendingDeletes, pendingAdds = nil, nil
 			continue
 		}
 		if cur == nil { // the first hunk may omit its @@ line
@@ -193,12 +198,34 @@ func parseChunks(lines []string, i int, path string) ([]patchChunk, int, error) 
 		switch {
 		case l == "" || l[0] == ' ': // "": an empty context line whose space was stripped
 			cur.ctx = append(cur.ctx, len(cur.old))
+			cur.src = append(cur.src, -1)
 			cur.old, cur.new = append(cur.old, strings.TrimPrefix(l, " ")), append(cur.new, strings.TrimPrefix(l, " "))
+			pendingDeletes, pendingAdds = nil, nil
 		case l[0] == '-':
+			oldIndex := len(cur.old)
 			cur.old = append(cur.old, l[1:])
+			if len(pendingAdds) > 0 {
+				// A change block may be written addition-first. Pair those
+				// additions with the following deletions in order; pairing is
+				// one-to-one, so this deletion is not also offered to a later
+				// addition.
+				cur.src[pendingAdds[0]] = oldIndex
+				pendingAdds = pendingAdds[1:]
+			} else {
+				pendingDeletes = append(pendingDeletes, oldIndex)
+			}
 		case l[0] == '+':
+			source := -1
+			if len(pendingDeletes) > 0 {
+				source = pendingDeletes[0]
+				pendingDeletes = pendingDeletes[1:]
+			}
 			cur.ctx = append(cur.ctx, -1)
+			cur.src = append(cur.src, source)
 			cur.new = append(cur.new, l[1:])
+			if source < 0 {
+				pendingAdds = append(pendingAdds, len(cur.new)-1)
+			}
 		default:
 			return nil, i, fmt.Errorf("update %s: hunk lines start with ' ', '-' or '+', got %q", path, l)
 		}
@@ -283,26 +310,45 @@ func PlanPatch(ops []PatchOp, resolve func(string) string, read func(string) ([]
 
 // applyChunks applies the hunks in order; each is searched from where the
 // previous one ended, exactly first, then ignoring trailing and then
-// surrounding whitespace.
+// surrounding whitespace. Line endings are part of the untouched bytes: the
+// patch language itself has no way to say whether a line ended in LF or CRLF,
+// so context lines keep their original ending instead of normalizing the file.
 func applyChunks(content string, chunks []patchChunk) (string, error) {
-	crlf := strings.Contains(content, "\r\n")
-	if crlf {
-		content = strings.ReplaceAll(content, "\r\n", "\n")
+	lines := splitPatchLines(content)
+	finalTerminated := content == "" || strings.HasSuffix(content, "\n")
+	texts := make([]string, len(lines))
+	var lf, crlf int
+	firstEnding := "\n"
+	for i, line := range lines {
+		texts[i] = line.text
+		switch line.ending {
+		case "\n":
+			lf++
+		case "\r\n":
+			crlf++
+		}
+		if line.ending != "" && lf+crlf == 1 {
+			firstEnding = line.ending
+		}
 	}
-	finalNL := content == "" || strings.HasSuffix(content, "\n")
-	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
-	if content == "" {
-		lines = nil
+	// Added lines cannot be derived from source bytes. Use the file's
+	// majority style (the first style on a tie) rather than letting one stray
+	// CRLF turn every inserted line into CRLF in a mostly-LF file.
+	preferred := firstEnding
+	if crlf > lf {
+		preferred = "\r\n"
+	} else if lf > crlf {
+		preferred = "\n"
 	}
 	type repl struct {
 		at, n int
-		new   []string
+		new   []patchLine
 	}
 	var reps []repl
 	cursor := 0
 	for ci, c := range chunks {
 		if c.context != "" {
-			at := seek(lines, []string{c.context}, cursor, false)
+			at := seek(texts, []string{c.context}, cursor, false)
 			if at < 0 {
 				return "", fmt.Errorf("hunk %d: the @@ line %q was not found; re-read the file and use an exact line", ci+1, c.context)
 			}
@@ -313,41 +359,110 @@ func applyChunks(content string, chunks []patchChunk) (string, error) {
 			if c.context != "" {
 				at = cursor
 			}
-			reps = append(reps, repl{at, 0, c.new})
+			inserted := patchLines(c.new, preferred)
+			if at == len(lines) && len(lines) > 0 && lines[len(lines)-1].ending == "" && len(inserted) > 0 {
+				// The inserted text becomes the final unterminated line; the
+				// formerly final line receives a separator in the repair pass.
+				inserted[len(inserted)-1].ending = ""
+			}
+			reps = append(reps, repl{at, 0, inserted})
 			continue
 		}
 		old, nw, ctx := c.old, c.new, c.ctx
-		at := seek(lines, old, cursor, c.eof)
+		at := seek(texts, old, cursor, c.eof)
 		if at < 0 && old[len(old)-1] == "" && len(nw) > 0 && nw[len(nw)-1] == "" && ctx[len(ctx)-1] == len(old)-1 {
 			// a trailing empty context line the file does not have at its end
 			old, nw, ctx = old[:len(old)-1], nw[:len(nw)-1], ctx[:len(ctx)-1]
-			at = seek(lines, old, cursor, c.eof)
+			at = seek(texts, old, cursor, c.eof)
 		}
 		if at < 0 {
 			return "", fmt.Errorf("hunk %d did not apply: these lines were not found (in order, after the previous hunk):\n%s\nRe-read the file and copy the context lines exactly", ci+1, clipLines(c.old, 12))
 		}
-		kept := make([]string, len(nw))
+		kept := make([]patchLine, len(nw))
+		touchesEnd := at+len(old) == len(lines)
+		finalOpen := len(lines) > 0 && lines[len(lines)-1].ending == ""
 		for i, l := range nw {
+			ending := preferred
 			if ctx[i] >= 0 {
-				l = lines[at+ctx[i]]
+				src := lines[at+ctx[i]]
+				l, ending = src.text, src.ending
+			} else {
+				if c.src[i] >= 0 {
+					if sourceEnding := lines[at+c.src[i]].ending; sourceEnding != "" {
+						ending = sourceEnding
+					}
+				}
+				if touchesEnd && finalOpen && i == len(nw)-1 {
+					ending = ""
+				}
 			}
-			kept[i] = l
+			kept[i] = patchLine{text: l, ending: ending}
 		}
 		reps = append(reps, repl{at, len(old), kept})
 		cursor = at + len(old)
 	}
 	for i := len(reps) - 1; i >= 0; i-- {
 		r := reps[i]
-		lines = append(lines[:r.at], append(append([]string(nil), r.new...), lines[r.at+r.n:]...)...)
+		lines = append(lines[:r.at], append(append([]patchLine(nil), r.new...), lines[r.at+r.n:]...)...)
 	}
-	out := strings.Join(lines, "\n")
-	if len(lines) > 0 && finalNL {
-		out += "\n"
+	for i := 0; i+1 < len(lines); i++ {
+		if lines[i].ending == "" {
+			lines[i].ending = preferred
+		}
 	}
-	if crlf {
-		out = strings.ReplaceAll(out, "\n", "\r\n")
+	if len(lines) > 0 {
+		// Preserve the file-level final newline convention even when several
+		// hunks change which logical line is last. Interior mixed endings are
+		// still byte-exact; this only reconciles the artificially exposed or
+		// replaced final line.
+		last := len(lines) - 1
+		if finalTerminated {
+			if lines[last].ending == "" {
+				lines[last].ending = preferred
+			}
+		} else if lines[last].text != "" {
+			lines[last].ending = ""
+		}
 	}
-	return out, nil
+	var out strings.Builder
+	for _, line := range lines {
+		out.WriteString(line.text)
+		out.WriteString(line.ending)
+	}
+	return out.String(), nil
+}
+
+// patchLine is one logical source line without its terminator plus the exact
+// terminator bytes that followed it. The final line's ending is empty when the
+// file does not end in a newline.
+type patchLine struct {
+	text, ending string
+}
+
+func splitPatchLines(content string) []patchLine {
+	var lines []patchLine
+	for content != "" {
+		nl := strings.IndexByte(content, '\n')
+		if nl < 0 {
+			lines = append(lines, patchLine{text: content})
+			break
+		}
+		text, ending := content[:nl], "\n"
+		if nl > 0 && content[nl-1] == '\r' {
+			text, ending = content[:nl-1], "\r\n"
+		}
+		lines = append(lines, patchLine{text: text, ending: ending})
+		content = content[nl+1:]
+	}
+	return lines
+}
+
+func patchLines(texts []string, ending string) []patchLine {
+	lines := make([]patchLine, len(texts))
+	for i, text := range texts {
+		lines[i] = patchLine{text: text, ending: ending}
+	}
+	return lines
 }
 
 // seek finds pat in lines at or after start (eof: preferably ending at

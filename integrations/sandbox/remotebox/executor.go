@@ -305,6 +305,26 @@ func (b instancePatchBackend) IsDirectory(ctx context.Context, p string) (bool, 
 	}
 }
 
+// IsSymlink distinguishes the link entry itself from the regular file it
+// points to. POSIX test -L is exact and does not require reading the target.
+func (b instancePatchBackend) IsSymlink(ctx context.Context, p string) (bool, error) {
+	r, err := b.sb.Exec(ctx, "test -L "+ShQuote(p), "/", nil)
+	if err != nil {
+		return false, err
+	}
+	if r.TimedOut {
+		return false, errors.New("test -L timed out")
+	}
+	switch r.ExitCode {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	default:
+		return false, fmt.Errorf("test -L exited %d", r.ExitCode)
+	}
+}
+
 func (b instancePatchBackend) Delete(ctx context.Context, p string) error {
 	var out bytes.Buffer
 	r, err := b.sb.Exec(ctx, "rm -f -- "+ShQuote(p), "/", func(chunk []byte) { out.Write(chunk) })
