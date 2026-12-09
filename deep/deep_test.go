@@ -3,6 +3,7 @@ package deep_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -41,6 +42,52 @@ func toolText(r *agent.Result, callID string) string {
 		}
 	}
 	return ""
+}
+
+// nativeGrepBackend simulates a sandbox backend that can search large files
+// remotely. The test-only implementation returns one canned match and records
+// whether the filesystem middleware was able to use the native capability.
+type nativeGrepBackend struct {
+	deep.Backend
+	used *atomic.Int32
+}
+
+func (b nativeGrepBackend) Grep(context.Context, deep.GrepQuery) ([]deep.GrepMatch, error) {
+	b.used.Add(1)
+	return []deep.GrepMatch{{Path: "/big.txt", Line: 1, Text: "needle"}}, nil
+}
+
+// crowdedGrepBackend returns many matches in a shadowed artifact namespace
+// before one visible workspace match. When given a finite Max it truncates
+// exactly as a backend is allowed to do; the visible match is the first one
+// beyond that budget. This makes backend-side pre-filtering limits observable
+// without depending on a particular sandbox implementation.
+// leakyGrepBackend models a remote grep implementation whose error text is
+// the combined command output. When grep both prints matches and then hits a
+// read error, that output can contain lines from files the caller may not
+// read. The filesystem must never forward such raw backend errors to the model.
+type leakyGrepBackend struct {
+	deep.Backend
+}
+
+func (leakyGrepBackend) Grep(context.Context, deep.GrepQuery) ([]deep.GrepMatch, error) {
+	return nil, errors.New("grep exited 2: /secret.txt:1:SECRET-VALUE")
+}
+
+type crowdedGrepBackend struct {
+	deep.Backend
+}
+
+func (crowdedGrepBackend) Grep(_ context.Context, q deep.GrepQuery) ([]deep.GrepMatch, error) {
+	var all []deep.GrepMatch
+	for i := 0; i < 2000; i++ {
+		all = append(all, deep.GrepMatch{Path: "/large_tool_results/hidden.txt", Line: i + 1, Text: "needle"})
+	}
+	all = append(all, deep.GrepMatch{Path: "/visible.txt", Line: 1, Text: "needle"})
+	if q.Max > 0 && len(all) > q.Max {
+		return all[:q.Max], nil
+	}
+	return all, nil
 }
 
 func TestStateFilesAndTodos(t *testing.T) {
@@ -509,6 +556,550 @@ func TestSubAgentPermissions(t *testing.T) {
 	}
 	if _, err := b.Read(ctx, "/notes.md"); err == nil {
 		t.Fatal("the read-only sub-agent wrote a file")
+	}
+}
+
+// A declarative read-only sub-agent inherits only inspection capabilities:
+// read-only file tools and custom read-only tools remain, while shell
+// execution, workspace writes and other mutating tools are removed before the
+// child model sees them.
+func TestReadOnlySubAgentRestrictsCapabilities(t *testing.T) {
+	var inspected atomic.Int32
+	inspect := tool.Func(tool.Spec{Name: "inspect_workspace", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "inspect"},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			inspected.Add(1)
+			return tool.TextResult("inspected", false), nil
+		})
+	writeCustom := tool.Func(tool.Spec{Name: "write_custom", Version: "1", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "write"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("wrote", false), nil })
+	shell := tool.Func(tool.Spec{Name: "bash", Version: "1", Effect: tool.EffectExec, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "shell"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ran", false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("i", "inspect_workspace", `{}`),
+		text("exploration report"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect the repository","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	fileTools := append(slices.Clone(deep.FileTools), deep.ToolApplyPatch)
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(t.TempDir())),
+		deep.WithFileToolDialect(deep.DialectCoding), deep.WithFileTools(fileTools...), deep.WithTools(inspect, writeCustom, shell),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || res.Text() != "done" {
+		t.Fatalf("%q %v", res.Text(), err)
+	}
+	if inspected.Load() != 1 {
+		t.Fatalf("read-only tool ran %d times", inspected.Load())
+	}
+	if len(child.Requests()) == 0 {
+		t.Fatal("sub-agent model saw no request")
+	}
+	var names []string
+	for _, def := range child.Requests()[0].Tools {
+		names = append(names, def.Name)
+	}
+	for _, want := range []string{"inspect_workspace", "list_dir", "read_file", "glob", "grep"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("read-only capability %q missing from sub-agent tools %v", want, names)
+		}
+	}
+	for _, blocked := range []string{"write_file", "edit_file", "delete", "apply_patch", "bash", "write_custom"} {
+		if slices.Contains(names, blocked) {
+			t.Fatalf("mutating capability %q visible to read-only sub-agent tools %v", blocked, names)
+		}
+	}
+}
+
+// An explicit per-sub-agent tool list is filtered by the same safety contract;
+// ReadOnly is not merely a filter applied to inherited main-agent tools.
+func TestReadOnlySubAgentFiltersExplicitToolList(t *testing.T) {
+	readCustom := tool.Func(tool.Spec{Name: "read_custom", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "read"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("read", false), nil })
+	writeCustom := tool.Func(tool.Spec{Name: "write_custom", Version: "1", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "write"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("wrote", false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{text("exploration report")}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true,
+		Tools: []tool.Tool{readCustom, writeCustom},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) == 0 {
+		t.Fatal("sub-agent model saw no request")
+	}
+	var names []string
+	for _, def := range child.Requests()[0].Tools {
+		names = append(names, def.Name)
+	}
+	if !slices.Contains(names, "read_custom") || slices.Contains(names, "write_custom") {
+		t.Fatalf("explicit read-only filtering produced tools %v", names)
+	}
+}
+
+// Inherited read permission rules still apply inside a read-only sub-agent.
+// This regression test uses a secret file that the parent explicitly denies
+// for reads; the child must not regain access merely because ReadOnly rebuilds
+// its filesystem middleware to add write denial.
+func TestReadOnlySubAgentKeepsInheritedReadPermissions(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("SECRET-VALUE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("r", "read_file", `{"file_path":"/secret.txt"}`),
+		text("tried"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"read the secret","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithPermissions(deep.Deny(deep.Read, "/secret.txt")),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after read_file: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "permission denied") || strings.Contains(string(transcript), "SECRET-VALUE") {
+		t.Fatalf("inherited read denial was not enforced: %s", transcript)
+	}
+}
+
+// WithFilesystem may replace the backend while leaving the dialect unset. The
+// global coding dialect fallback must survive ReadOnly's filesystem rebuild;
+// otherwise the child sees deepagents tool names and relative paths no longer
+// resolve against its workdir.
+func TestReadOnlySubAgentKeepsFilesystemDialectFallback(t *testing.T) {
+	child := fake.New(fake.Config{Steps: []fake.Step{text("exploration report")}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithFileToolDialect(deep.DialectCoding),
+		deep.WithFilesystem(deep.FilesystemConfig{Backend: deep.FilesystemBackend(t.TempDir())}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) == 0 {
+		t.Fatal("sub-agent model saw no request")
+	}
+	var names []string
+	for _, def := range child.Requests()[0].Tools {
+		names = append(names, def.Name)
+	}
+	if !slices.Contains(names, "list_dir") || slices.Contains(names, "ls") {
+		t.Fatalf("coding dialect fallback lost: tools %v", names)
+	}
+}
+
+// Reading a large amount of workspace content must not create framework
+// bookkeeping files in that workspace. The content remains available through
+// the thread-state large-result artifact instead.
+func TestReadOnlySubAgentOffloadsLargeResultsOutsideWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("needle "+strings.Repeat("x", 400)+"\n", 300)
+	if err := os.WriteFile(filepath.Join(dir, "src", "big.txt"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"needle","output_mode":"content","path":"/src"}`),
+		call("r", "read_file", `{"file_path":"/large_tool_results/g"}`),
+		call("ga", "grep", `{"pattern":"needle","output_mode":"content","path":"/large_tool_results"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "large_tool_results") {
+		t.Fatalf("large grep result was not offloaded, making the artifact-location assertion meaningless: %s", transcript)
+	}
+	if len(child.Requests()) < 3 {
+		t.Fatalf("sub-agent did not continue after reading the artifact: %d requests", len(child.Requests()))
+	}
+	artifactRead, _ := json.Marshal(child.Requests()[2].Messages)
+	if !strings.Contains(string(artifactRead), "needle") {
+		t.Fatalf("thread-state large-result artifact was not readable: %s", artifactRead)
+	}
+	if len(child.Requests()) < 4 {
+		t.Fatalf("sub-agent did not continue after searching the artifact namespace: %d requests", len(child.Requests()))
+	}
+	artifactSearch, _ := json.Marshal(child.Requests()[3].Messages)
+	if !strings.Contains(string(artifactSearch), "/large_tool_results/g") {
+		t.Fatalf("thread-state artifact was not searchable through grep: %s", artifactSearch)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "large_tool_results")); !os.IsNotExist(err) {
+		t.Fatalf("read-only inspection wrote large-result artifacts into the workspace: %v", err)
+	}
+}
+
+// Binary offload is opt-in. When it is off, the blob root must not become a
+// framework-shadowed route: a workspace directory named blobs is ordinary
+// user content and remains readable.
+func TestReadOnlySubAgentKeepsWorkspaceBlobsVisibleWhenOffloadDisabled(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "blobs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "blobs", "visible.txt"), []byte("WORKSPACE-BLOB"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("r", "read_file", `{"file_path":"/blobs/visible.txt"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect blobs","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after read_file: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "WORKSPACE-BLOB") {
+		t.Fatalf("workspace blobs directory was shadowed although binary offload is disabled: %s", transcript)
+	}
+}
+
+// Compaction history is framework bookkeeping, not workspace content. When a
+// read-only sub-agent summarizes a long exploration, the archive must stay in
+// thread state rather than creating conversation_history in the workspace.
+func TestReadOnlySubAgentArchivesSummariesOutsideWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	inspect := tool.Func(tool.Spec{Name: "inspect_workspace", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "inspect"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("ok", false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("i1", "inspect_workspace", `{}`),
+		call("i2", "inspect_workspace", `{}`),
+		call("i3", "inspect_workspace", `{}`),
+		call("i4", "inspect_workspace", `{}`),
+		text("inspected"),
+	}})
+	summarizer := fake.New(fake.Config{Steps: []fake.Step{text("summary"), text("summary"), text("summary")}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"inspect many files","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)), deep.WithTools(inspect),
+		deep.WithSummarization(deep.SummarizationConfig{Trigger: 1, Model: summarizer}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(summarizer.Requests()) == 0 {
+		t.Fatal("the regression setup did not trigger summarization")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "conversation_history")); !os.IsNotExist(err) {
+		t.Fatalf("read-only inspection wrote summary archives into the workspace: %v", err)
+	}
+}
+
+// Binary offload rooted at / cannot be represented as a separate bookkeeping
+// namespace: every workspace path is below it. ReadOnly rejects the
+// combination explicitly instead of shadowing the whole workspace.
+func TestReadOnlySubAgentRejectsRootBlobOffload(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
+	_, err := deep.New(m, deep.WithoutGeneralPurpose(),
+		deep.WithFilesystem(deep.FilesystemConfig{Backend: deep.FilesystemBackend(t.TempDir()), OffloadBinary: true, BlobRoot: "/"}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", ReadOnly: true}))
+	if err == nil || !strings.Contains(err.Error(), "blob root") {
+		t.Fatalf("root blob offload error: %v", err)
+	}
+}
+
+// Count mode must count every matching line in a thread-state artifact. A
+// finite backend-side match budget cannot express that semantic because the
+// filesystem's count rendering happens after the backend returns; the budget
+// is therefore removed before logical filtering rather than reported as an
+// exact count.
+func TestReadOnlySubAgentArtifactCountIsExact(t *testing.T) {
+	dir := t.TempDir()
+	big := strings.Repeat("needle "+strings.Repeat("x", 400)+"\n", 2100)
+	produce := tool.Func(tool.Spec{Name: "produce_matches", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "produce matches"},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult(big, false), nil })
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("p", "produce_matches", `{}`),
+		call("gc", "grep", `{"pattern":"needle","output_mode":"count","path":"/large_tool_results"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"count artifact matches","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(deep.FilesystemBackend(dir)), deep.WithTools(produce),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 3 {
+		t.Fatalf("sub-agent did not continue after counting artifact matches: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[2].Messages)
+	if !strings.Contains(string(transcript), "/large_tool_results/p:2100") {
+		t.Fatalf("artifact count was truncated instead of exact: %s", transcript)
+	}
+}
+
+// A workspace backend with native remote grep must retain that capability in
+// a read-only sub-agent. Otherwise the fallback scanner silently skips files
+// over maxGrepFile even though the backend could have searched them.
+func TestReadOnlySubAgentPreservesNativeGrep(t *testing.T) {
+	dir := t.TempDir()
+	big := "needle\n" + strings.Repeat("x", 4<<20)
+	if err := os.WriteFile(filepath.Join(dir, "big.txt"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var used atomic.Int32
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"needle","output_mode":"content","path":"/"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(nativeGrepBackend{Backend: deep.FilesystemBackend(dir), used: &used}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if used.Load() == 0 {
+		t.Fatal("read-only filesystem lost the backend's native grep capability")
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "/big.txt") {
+		t.Fatalf("native grep match did not reach the sub-agent: %s", transcript)
+	}
+}
+
+// Native grep errors can be combined command output rather than clean error
+// strings. If grep prints a denied file's matching line and then exits with a
+// read error, forwarding that error would bypass the permission filter that
+// successful matches receive. The model may see only a sanitized failure.
+func TestReadOnlySubAgentGrepErrorDoesNotLeakDeniedContent(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("SECRET-VALUE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"SECRET","output_mode":"content","path":"/"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(leakyGrepBackend{Backend: deep.FilesystemBackend(dir)}),
+		deep.WithPermissions(deep.Deny(deep.Read, "/secret.txt")),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if strings.Contains(string(transcript), "SECRET-VALUE") {
+		t.Fatalf("raw native grep error leaked denied file content: %s", transcript)
+	}
+	if !strings.Contains(string(transcript), "grep") {
+		t.Fatalf("sanitized grep failure did not reach the sub-agent: %s", transcript)
+	}
+}
+
+// Matches in shadowed artifact namespaces must not consume the backend-side
+// search budget before the wrapper can remove them. The filesystem therefore
+// requests an unbounded backend search and applies logical filtering first;
+// visible workspace matches behind those hidden matches still reach the model.
+func TestReadOnlySubAgentGrepFiltersBeforeBudgeting(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "visible.txt"), []byte("needle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("g", "grep", `{"pattern":"needle","output_mode":"content","path":"/"}`),
+		text("inspected"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"search","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(), deep.WithBackend(crowdedGrepBackend{Backend: deep.FilesystemBackend(dir)}),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after grep: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "/visible.txt") {
+		t.Fatalf("visible match was crowded out by shadowed artifact matches: %s", transcript)
+	}
+	if strings.Contains(string(transcript), "hidden.txt") {
+		t.Fatalf("shadowed artifact match leaked into workspace grep results: %s", transcript)
+	}
+}
+
+// Middleware-injected tools cannot bypass ReadOnly merely because they were
+// not part of the declarative tool list filtered at construction time.
+func TestReadOnlySubAgentDeniesInjectedMutatingTool(t *testing.T) {
+	var wrote atomic.Int32
+	injected := tool.Func(tool.Spec{Name: "injected_write", Version: "1", Effect: tool.EffectWorkspaceWrite, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "injected write"},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			wrote.Add(1)
+			return tool.TextResult("wrote", false), nil
+		})
+	injector := agent.MiddlewareFuncs("inject_write", agent.MiddlewareOptions{Tools: func() []tool.Tool { return []tool.Tool{injected} }})
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "injected_write", `{}`),
+		text("tried"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"try to write","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true, Middleware: []agent.Middleware{injector}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if wrote.Load() != 0 {
+		t.Fatalf("injected mutating tool executed %d times", wrote.Load())
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after the denied call: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "read-only sub-agent") {
+		t.Fatalf("denial did not reach the sub-agent model: %s", transcript)
+	}
+}
+
+// ReadOnly is intentionally limited to declarative sub-agents. A ready-made
+// agent or function owns its execution stack, so accepting the flag there
+// would promise an enforcement boundary the framework does not control.
+// Recursive task delegation is denied even though the framework's task tool
+// is itself declared read-only: the dynamically selected child could own
+// writable tools, so the call would be an indirect escape hatch.
+func TestReadOnlySubAgentDeniesRecursiveTask(t *testing.T) {
+	var delegated atomic.Int32
+	taskTool := tool.Func(tool.Spec{Name: "task", Version: "1", Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`), Description: "delegate"},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			delegated.Add(1)
+			return tool.TextResult("delegated", false), nil
+		})
+	injector := agent.MiddlewareFuncs("inject_task", agent.MiddlewareOptions{Tools: func() []tool.Tool { return []tool.Tool{taskTool} }})
+	child := fake.New(fake.Config{Steps: []fake.Step{
+		call("task", "task", `{}`),
+		text("tried"),
+	}})
+	main := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"try to delegate","subagent_type":"explore"}`),
+		text("done"),
+	}})
+	a, err := deep.New(main, deep.WithoutGeneralPurpose(),
+		deep.WithSubAgents(deep.SubAgent{Name: "explore", Description: "read-only exploration", Model: child, ReadOnly: true, Middleware: []agent.Middleware{injector}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "t", deep.Prompt("go")); err != nil {
+		t.Fatal(err)
+	}
+	if delegated.Load() != 0 {
+		t.Fatalf("recursive task executed %d times", delegated.Load())
+	}
+	if len(child.Requests()) < 2 {
+		t.Fatalf("sub-agent did not continue after the denied task: %d requests", len(child.Requests()))
+	}
+	transcript, _ := json.Marshal(child.Requests()[1].Messages)
+	if !strings.Contains(string(transcript), "recursive task delegation") {
+		t.Fatalf("task denial did not reach the sub-agent model: %s", transcript)
+	}
+}
+
+func TestReadOnlySubAgentRejectsOpaqueImplementations(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
+	_, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "opaque", Description: "opaque", ReadOnly: true,
+		Run: func(context.Context, string, string) (string, error) { return "ok", nil },
+	}))
+	if err == nil || !strings.Contains(err.Error(), "must be declarative") {
+		t.Fatalf("read-only opaque sub-agent error: %v", err)
+	}
+	_, err = deep.New(m, deep.WithoutGeneralPurpose(), deep.WithAsyncSubAgents(deep.AsyncSubAgent{
+		Name: "opaque-async", Description: "opaque", ReadOnly: true,
+		Run: func(context.Context, string, string) (string, error) { return "ok", nil },
+	}))
+	if err == nil || !strings.Contains(err.Error(), "must be declarative") {
+		t.Fatalf("read-only opaque async sub-agent error: %v", err)
 	}
 }
 

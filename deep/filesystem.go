@@ -456,14 +456,25 @@ func (f *filesystem) grep(ctx context.Context, re *regexp.Regexp, dir, glob stri
 		return glob == "" || coding.MatchGlob(glob, strings.TrimPrefix(p, "/")) || coding.MatchGlob(glob, p[strings.LastIndex(p, "/")+1:])
 	}
 	if g, ok := f.cfg.Backend.(Grepper); ok {
-		ms, err := g.Grep(ctx, GrepQuery{Pattern: re.String(), Dir: dir, Glob: glob, Max: maxGrepMatches * 4})
+		// Do not spend a finite match budget inside the backend. Read
+		// permissions, ignored directories and composite namespace shadowing are
+		// applied only after the backend answers; any backend-side cap could be
+		// filled by matches that those logical filters later remove, hiding every
+		// visible match. Count mode also needs the complete set rather than a
+		// truncated lower bound. Display caps are applied after filtering below.
+		ms, err := g.Grep(ctx, GrepQuery{Pattern: re.String(), Dir: dir, Glob: glob})
 		if err == nil {
 			return slices.DeleteFunc(ms, func(m GrepMatch) bool {
 				return !f.mayRead(m.Path) || ignored(m.Path, dir) || !globOK(m.Path)
 			}), nil
 		}
 		if !errors.Is(err, ErrUnsupported) {
-			return nil, err
+			// Native grep errors are not safe to forward verbatim. Shell-backed
+			// implementations commonly capture combined stdout/stderr; grep can
+			// print matching lines and only then exit nonzero after hitting an
+			// unreadable file. Those lines have not passed the permission filter
+			// above, so the model may receive only a sanitized failure reason.
+			return nil, errors.New("native grep backend failed")
 		}
 	}
 	files, err := f.searchable(ctx, dir)

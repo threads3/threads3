@@ -45,10 +45,12 @@ Every Go identifier in this reference is verified against the source by `interna
 Declarative sub-agents configured with `deep.WithSubAgents` build a leaner stack sharing the parent's thread-log store and long-term `kv` store:
 
 ```text
-todo_list → filesystem (parent or SubAgent.Permissions) → context_pipeline → [SubAgent.Middleware...] → [human_in_the_loop (parent or SubAgent.InterruptOn)] → [harness_profile (for the sub-agent's own model)]
+[read_only_subagent (SubAgent.ReadOnly)] → [human_in_the_loop (parent or SubAgent.InterruptOn)] → todo_list → filesystem (parent or SubAgent.Permissions) → context_pipeline → [SubAgent.Middleware...] → [harness_profile (for the sub-agent's own model)]
 ```
 
 Sub-agents do **not** recursively receive the `task` capability unless one is explicitly included in `SubAgent.Middleware`.
+
+`SubAgent.ReadOnly` is a hard restriction for declarative sub-agents, not an approval mode. The filesystem allowlist is intersected with `ls`, `read_file`, `glob` and `grep`; explicitly supplied or inherited tools whose declared effect is not read-only are removed; write permission rules are prepended as defense in depth; and the outer `read_only_subagent` middleware rejects any remaining mutating or executable call before approval middleware can ask. Framework bookkeeping artifacts (large results, compaction archives and blobs) are routed to thread state rather than written into the workspace. Those artifact mounts preserve optional workspace-backend capabilities such as windowed reads and native remote grep for ordinary workspace paths. Binary offload rooted at `/` cannot be represented as a separate artifact namespace and is rejected as a configuration error. Recursive `task` delegation is also denied because the dynamically selected child could be writable. This boundary uses tools' declared effects, so a custom tool that falsely labels a write as read-only is outside what the framework can detect. `ReadOnly` is rejected for opaque `SubAgent.Agent` and `SubAgent.Run` implementations because those own their own execution stack.
 
 ## Runtime Introspection Example
 

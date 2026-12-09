@@ -265,16 +265,29 @@ func WithFilesystem(fc FilesystemConfig) Option {
 	return func(c *config) error { c.fsCfg = &fc; return nil }
 }
 
-func (c *config) filesystem() agent.Middleware {
+// filesystemConfig resolves the effective filesystem configuration once, so
+// the main agent and per-sub-agent variants cannot accidentally drop fallback
+// fields while rebuilding it. WithFilesystem replaces the whole base config,
+// but an unset dialect still falls back to WithFileToolDialect; without
+// WithFilesystem the simpler WithBackend/WithPermissions/WithFileTools and
+// binary-offload options compose the base config.
+func (c *config) filesystemConfig() FilesystemConfig {
 	if c.fsCfg != nil {
 		fc := *c.fsCfg
 		if fc.Dialect == "" {
 			fc.Dialect = c.dialect
 		}
-		return Filesystem(fc)
+		if fc.Backend == nil {
+			fc.Backend = StateBackend()
+		}
+		return fc
 	}
-	return Filesystem(FilesystemConfig{Backend: c.backend, Tools: c.fileTools, Permissions: c.permissions, Dialect: c.dialect,
-		OffloadBinary: c.blobRoot != "", BlobRoot: c.blobRoot})
+	return FilesystemConfig{Backend: cmp.Or(c.backend, StateBackend()), Tools: c.fileTools, Permissions: c.permissions, Dialect: c.dialect,
+		OffloadBinary: c.blobRoot != "", BlobRoot: c.blobRoot}
+}
+
+func (c *config) filesystem() agent.Middleware {
+	return Filesystem(c.filesystemConfig())
 }
 
 // WithBinaryOffload keeps images, PDFs, audio and video out of the
@@ -571,26 +584,51 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		if tools == nil {
 			tools = cfg.tools
 		}
-		fsMW := cfg.filesystem()
-		if s.Permissions != nil {
-			fc := FilesystemConfig{Backend: cfg.backend, Tools: cfg.fileTools, Dialect: cfg.dialect}
-			if cfg.fsCfg != nil {
-				fc = *cfg.fsCfg
-			}
-			fc.Permissions = s.Permissions
-			fsMW = Filesystem(fc)
+		if s.ReadOnly {
+			// Filter after inheritance so ReadOnly has the same meaning for the
+			// default main-agent tools and for an explicit specialist tool list.
+			tools = filterReadOnlyTools(tools)
 		}
+		fc := cfg.filesystemConfig()
+		if s.Permissions != nil {
+			fc.Permissions = s.Permissions
+		}
+		if s.ReadOnly {
+			if fc.OffloadBinary && fc.BlobRoot != "" && cleanPath(fc.BlobRoot) == "/" {
+				return nil, errors.New("deep: read-only binary offload blob root cannot be /")
+			}
+			fc.Tools = restrictReadOnlyFileTools(fc.Tools)
+			// Prepend the write denial so it wins over inherited or custom
+			// permission rules; first match decides in filesystem permissions.
+			fc.Permissions = append([]Permission{Deny(Write, "/**")}, fc.Permissions...)
+			// Framework bookkeeping (large-result offload, history archives and
+			// blobs) is part of the sub-agent's execution state, not workspace
+			// content. Route those reserved prefixes to thread state before the
+			// filesystem or summarizer can write them through the workspace backend.
+			fc.Backend = readOnlyBackend(fc.Backend, fc.BlobRoot, fc.OffloadBinary)
+		}
+		fsMW := Filesystem(fc)
 		interrupt := cfg.interruptOn
 		if s.InterruptOn != nil {
 			interrupt = s.InterruptOn
 		}
 		var base []agent.Middleware
+		if s.ReadOnly {
+			// Put the read-only guard at the outside of the sub-agent onion. A
+			// mutating call is refused before any approval middleware can pause
+			// for a human answer that would still leave the sub-agent writable.
+			base = append(base, readOnlyMiddleware{})
+		}
 		if len(interrupt) > 0 {
 			base = append(base, HumanInTheLoop(interrupt))
 		}
 		summary := summaryFor(cfg.summary, sm)
 		if summary.Archive == nil {
-			summary.Archive = historyArchive(cfg.fsBackend())
+			// Use the same effective backend as this sub-agent's filesystem. For
+			// ReadOnly that backend routes bookkeeping prefixes to thread state;
+			// using the parent's raw workspace backend here would bypass that
+			// boundary even though every file tool itself is read-only.
+			summary.Archive = historyArchive(fc.Backend)
 		}
 		base = append(base, TodoList(), fsMW, Summarization(summary, sm))
 		stack := append(base, s.Middleware...)
@@ -608,6 +646,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			Durability: cfg.durability, Multitask: cfg.multitask, RequestLog: cfg.requestLog})
 	}
 	for _, s := range specs {
+		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
+			out.Close()
+			return cfg, nil, fmt.Errorf("deep: read-only sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)
+		}
 		if s.hosted && s.Name != "" && !subs.hosted[s.Name] {
 			subs.hosted[s.Name] = true
 			subs.descs = append(subs.descs, strings.TrimSuffix(fmt.Sprintf("- %s: %s", s.Name, s.Description), ": "))
@@ -640,6 +682,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		async.descs = append(async.descs, fmt.Sprintf("- %s (remote): %s", r.Name, r.Description))
 	}
 	for _, s := range cfg.async {
+		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
+			out.Close()
+			return cfg, nil, fmt.Errorf("deep: read-only async sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)
+		}
 		if s.Name == "" || async.agents[s.Name] != nil {
 			out.Close()
 			return cfg, nil, fmt.Errorf("deep: async sub-agent %q is unnamed or defined twice", s.Name)
@@ -805,8 +851,14 @@ func historyArchive(b Backend) func(context.Context, string, []schema.Message) (
 	}
 }
 
-// inState reports whether p is kept in the thread state.
+// inState reports whether p is kept in the thread state. Backend wrappers
+// that preserve routing semantics (notably the read-only sub-agent backend)
+// implement routesToState because backend.Route can only inspect the concrete
+// composite type, not optional capabilities forwarded by another package.
 func inState(b Backend, p string) bool {
+	if routed, ok := b.(interface{ routesToState(string) bool }); ok {
+		return routed.routesToState(p)
+	}
 	_, ok := backend.Route(b, p).(stateBackend)
 	return ok
 }
