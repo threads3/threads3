@@ -282,6 +282,22 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 	}
 
 	started := false
+	// usageScanned is the prefix of the child's append-only branch already copied
+	// into this task outcome. Response-schema retries can reach the terminal
+	// scan more than once inside one tool execution; copying the whole branch
+	// again would double-charge the earlier attempts, so each scan contributes
+	// only the entries appended since the previous successful copy.
+	usageScanned := 0
+	rollupUsage := func(entries []log.Entry) error {
+		if usageScanned > len(entries) {
+			usageScanned = 0
+		}
+		if err := writeSubagentUsage(ctx, thread, entries[usageScanned:]); err != nil {
+			return err
+		}
+		usageScanned = len(entries)
+		return nil
+	}
 	for {
 		entries, err := sub.Entries(ctx, thread)
 		exists := err == nil && len(entries) > 0
@@ -335,27 +351,34 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			continue
 		}
 		entries, err = sub.Entries(ctx, thread)
-		if err == nil {
-			_, nested, err = childWaits(entries)
-			if err != nil {
-				return tool.Result{}, err
-			}
-			if len(nested) > 0 {
-				continue
-			}
+		if err != nil {
+			return tool.Result{}, err
+		}
+		_, nested, err = childWaits(entries)
+		if err != nil {
+			return tool.Result{}, err
+		}
+		if len(nested) > 0 {
+			continue
 		}
 		if !started && !exists {
 			continue
 		}
 		if res.Status == agent.StatusOutcomeUnknown {
+			if err := rollupUsage(entries); err != nil {
+				return tool.Result{}, err
+			}
 			var keys []string
 			for _, p := range res.Pending {
 				keys = append(keys, p.Key)
 			}
 			return tool.TextResult(fmt.Sprintf("sub-agent %s on thread %s stopped with an outcome-unknown side effect; reconcile keys %s before using its result", in.SubagentType, thread, strings.Join(keys, ", ")), true), nil
 		}
-		msgs, err := childMessages(ctx, sub, thread)
+		msgs, entries, err := childMessages(ctx, sub, thread)
 		if err != nil {
+			return tool.Result{}, err
+		}
+		if err := rollupUsage(entries); err != nil {
 			return tool.Result{}, err
 		}
 		text := lastAssistantText(msgs)
@@ -419,16 +442,16 @@ func childWaits(entries []log.Entry) (input bool, approvals map[string]ApprovalR
 	return input, approvals, nil
 }
 
-func childMessages(ctx context.Context, sub *agent.Agent, thread string) ([]schema.Message, error) {
+func childMessages(ctx context.Context, sub *agent.Agent, thread string) ([]schema.Message, []log.Entry, error) {
 	entries, err := sub.Entries(ctx, thread)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	view, err := log.BuildView(entries)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return view.Messages, nil
+	return view.Messages, entries, nil
 }
 
 func lastAssistantText(msgs []schema.Message) string {

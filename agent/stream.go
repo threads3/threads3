@@ -288,6 +288,9 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 }
 
 func (a *Agent) publishModelDelta(ctx context.Context, ev model.StreamEvent) {
+	if state, ok := ctx.Value(modelStreamStateKey{}).(*modelStreamState); ok {
+		state.started = true
+	}
 	thread, _ := ctx.Value(threadContextKey{}).(string)
 	if thread == "" {
 		return

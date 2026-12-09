@@ -140,6 +140,30 @@ type branchRuntime struct {
 	view    log.View
 }
 
+// modelStreamState tracks whether the current model invocation has already
+// produced a stream event. The state lives in context because middleware
+// wraps the model call from the outside and otherwise cannot distinguish a
+// clean provider failure (safe to retry on another model) from a truncated
+// partial response (unsafe to repeat: the user may already have seen deltas).
+type modelStreamState struct{ started bool }
+
+type modelStreamStateKey struct{}
+
+func withModelStreamState(ctx context.Context) (context.Context, *modelStreamState) {
+	state := &modelStreamState{}
+	return context.WithValue(ctx, modelStreamStateKey{}, state), state
+}
+
+// ModelStreamStarted reports whether the current model invocation has already
+// emitted at least one stream event. It is intended for middleware that
+// retries or fails over model calls: once this returns true, retrying the
+// same logical call with another model can duplicate user-visible output and
+// is no longer transparent.
+func ModelStreamStarted(ctx context.Context) bool {
+	state, ok := ctx.Value(modelStreamStateKey{}).(*modelStreamState)
+	return ok && state.started
+}
+
 // Middleware is the marker interface every agent middleware implements.
 type Middleware interface {
 	Name() string

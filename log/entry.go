@@ -463,6 +463,18 @@ type UsageData struct {
 	Provider string       `json:"provider,omitempty"`
 	Model    string       `json:"model,omitempty"`
 	Usage    schema.Usage `json:"usage"`
+	// Thread names the thread whose model call originally consumed the usage.
+	// It is empty for usage produced directly in the containing thread. Parent
+	// threads set it when they atomically rollup delegated usage, so cost and
+	// budget accounting can distinguish a copy from a locally generated record.
+	Thread string `json:"thread,omitempty"`
+	// CopiedFromThread and CopiedFromEntry identify the immediate source entry
+	// when this usage was rolled up from a child thread. They form the durable
+	// deduplication cursor for later scans of that same child: entry IDs are
+	// branch-local, so the thread half of the pair is required as well. These
+	// fields are empty for usage generated directly in the containing thread.
+	CopiedFromThread string `json:"copied_from_thread,omitempty"`
+	CopiedFromEntry  string `json:"copied_from_entry,omitempty"`
 }
 
 // ErrorData is the serializable form of a durable step or effect error.

@@ -197,7 +197,7 @@ func (la localAgent) Status(ctx context.Context, id string) (string, string, err
 	case len(approvals) > 0:
 		return TaskWaiting, "", nil
 	case input:
-		msgs, err := childMessages(ctx, la.a, id)
+		msgs, _, err := childMessages(ctx, la.a, id)
 		if err != nil {
 			return TaskError, err.Error(), nil
 		}
