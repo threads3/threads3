@@ -187,6 +187,10 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.PasteMsg:
 		// Bracketed paste is input data even when it contains newlines. It must not
 		// be split into terminal keypresses or mistaken for a sequence of submits.
+		// Normalize CRLF before the widget sanitizer: it correctly treats a bare CR
+		// as a newline, but without this boundary conversion each CRLF pair would
+		// become two rows and pasted Windows text would gain blank lines.
+		msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
 		m.input, _ = m.input.Update(msg)
 		m.layout()
 	case tea.MouseWheelMsg:

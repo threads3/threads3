@@ -41,6 +41,12 @@ func TestInputEditorSupportsCursorEditingAndPastedMultiline(t *testing.T) {
 	if height := m.input.Height(); height != 6 {
 		t.Fatalf("dynamic input height %d did not grow to the six-row viewport cap", height)
 	}
+
+	m.input.Reset()
+	m.Update(tea.PasteMsg{Content: "windows first\r\nwindows second"})
+	if got := m.input.Value(); got != "windows first\nwindows second" {
+		t.Fatalf("CRLF paste normalized to %q", got)
+	}
 }
 
 // TestTranscriptSoftWrapsAndPreservesUserScrollPosition pins the transcript
