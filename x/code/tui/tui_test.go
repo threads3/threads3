@@ -437,7 +437,9 @@ func TestApprovalShortcutsOnlyOnEmptyDraft(t *testing.T) {
 					t.Fatalf("typing %q answered approval on %q before Enter", draft, r)
 				}
 			}
-			if view := model.View().Content; !strings.HasSuffix(view, "> "+draft) {
+			view := model.View().Content
+			lastLine := view[strings.LastIndex(view, "\n")+1:]
+			if !strings.HasPrefix(lastLine, "> "+draft) {
 				t.Fatalf("draft was altered: %q", view)
 			}
 			model, cmd = model.Update(key(tea.KeyEnter, ""))

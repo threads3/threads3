@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Changed
+- **Coding TUI transcript and editor:** the interactive transcript is now a soft-wrapping, mouse-wheel scrollable viewport that preserves an intentional scroll position while new output streams; the prompt uses a real multiline textarea with cursor movement/editing and bracketed-paste support instead of append-only input; queued or retrying input is explicitly line-budgeted so cancellation recovery cannot silently truncate drafts at the textarea storage ceiling.
 - **JSON-RPC/SSE event wire casing:** `agent.Event` and `agent.Result` now marshal as the documented snake_case SDK protocol rather than Go-default capitalized field names. See `docs/migration.md`.
 
 ### Fixed

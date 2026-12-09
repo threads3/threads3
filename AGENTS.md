@@ -68,7 +68,8 @@ done
 
 ## Conventions
 
-- The main module has seven direct dependencies (`go.mod`):
+- The main module has eight direct dependencies (`go.mod`):
+  - `charm.land/bubbles/v2` — maintained textarea and viewport widgets for `x/code/tui`.
   - `charm.land/bubbletea/v2` — event loop and input handling for `x/code/tui`.
   - `charm.land/lipgloss/v2` — terminal styling for `x/code/tui`.
   - `github.com/coder/websocket` — WebSocket transport for `x/serve` JSON-RPC.

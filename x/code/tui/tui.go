@@ -7,9 +7,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"math"
 	"sort"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/threads3/threads3/agent"
@@ -51,20 +55,35 @@ type approvalItem struct {
 }
 
 type uiModel struct {
-	cfg        Config
-	a          *code.Agent
-	thread     string
-	lines      []string
-	input      string
-	running    bool
-	cancel     context.CancelFunc
-	events     chan streamMsg
-	pending    map[string]deep.ApprovalRequest
-	order      []approvalItem
-	decisions  map[string]deep.Decision
-	paused     *agent.Result
-	text       strings.Builder
-	queue      []code.QueuedMessage
+	cfg    Config
+	a      *code.Agent
+	thread string
+	lines  []string
+	// input owns ordinary editing keys while the transcript owns page keys and
+	// the mouse wheel. Keeping the two widgets separate is what allows typed
+	// letters such as "j" and "k" to remain text instead of becoming viewport
+	// navigation commands.
+	input      textarea.Model
+	transcript viewport.Model
+	// transcriptFollow is explicit user intent rather than a measurement of the
+	// current offset. Deriving it from AtBottom after a resize is ambiguous: a
+	// growing multiline editor shrinks the viewport and can make the old bottom
+	// offset look intentionally scrolled even though the user never scrolled.
+	transcriptFollow bool
+	running          bool
+	cancel           context.CancelFunc
+	events           chan streamMsg
+	pending          map[string]deep.ApprovalRequest
+	order            []approvalItem
+	decisions        map[string]deep.Decision
+	paused           *agent.Result
+	text             strings.Builder
+	queue            []code.QueuedMessage
+	// retrying is user input accepted while the durable thread was still
+	// completing an interrupted earlier turn. It is not durable input yet, so it
+	// must participate in cancellation-recovery capacity accounting until the
+	// recovery stream ends and the text either becomes durable or re-enters queue.
+	retrying   string
 	checkpoint string
 	width      int
 	height     int
@@ -78,14 +97,84 @@ var (
 	helpStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 )
 
+// inputLogicalLineLimit matches the pinned textarea widget's internal
+// 10,000-logical-row storage ceiling. The ceiling is acceptable as an explicit
+// resource bound, but crossing it must never be silent: queueing and editing
+// enforce the same accounting before the widget can truncate recovered input.
+const inputLogicalLineLimit = 10000
+
+// inputRecoveryLineLimit is one row below the widget ceiling. The spare row is
+// the current draft row: all queued, retrying, and currently edited text must
+// fit in the first 9,999 rows so cancellation recovery can always represent at
+// least one more user-editable row without truncation.
+const inputRecoveryLineLimit = inputLogicalLineLimit - 1
+
 // New returns the Bubble Tea model. It is exported for snapshot tests.
 func New(cfg Config) tea.Model {
 	if cfg.ApprovalMode == "" {
 		cfg.ApprovalMode = code.ModeAsk
 	}
-	m := &uiModel{cfg: cfg, a: cfg.Agent, thread: cfg.Thread, pending: map[string]deep.ApprovalRequest{}, width: 100, height: 30}
+	m := &uiModel{
+		cfg:              cfg,
+		a:                cfg.Agent,
+		thread:           cfg.Thread,
+		input:            newInputEditor(100),
+		transcript:       newTranscriptView(),
+		pending:          map[string]deep.ApprovalRequest{},
+		transcriptFollow: true,
+		width:            100,
+		height:           30,
+	}
 	m.line(helpStyle.Render("threads3 code — /help for commands; messages typed during a turn are queued"))
+	m.layout()
 	return m
+}
+
+// newInputEditor constructs the multiline input widget with deliberately plain
+// styling. The transcript and status line already use color to separate roles;
+// the editor stays visually quiet so pasted terminal output and slash commands
+// remain readable in both light and dark terminals. Clipboard key bindings are
+// disabled because bracketed paste reaches the widget as tea.PasteMsg directly;
+// keeping ctrl+v bound would make the widget spawn clipboard commands that a
+// host embedding the model cannot distinguish from agent-stream commands.
+func newInputEditor(width int) textarea.Model {
+	input := textarea.New()
+	input.Prompt = "> "
+	input.ShowLineNumbers = false
+	input.DynamicHeight = true
+	input.MinHeight = 1
+	input.MaxHeight = 6
+	// MaxHeight is only the visible window. It must not become a content cap:
+	// textarea's zero MaxContentHeight fallback would reuse it as a six-line
+	// input limit, while any lower visual-row cap can make replacement editing
+	// delete selected text without accepting its replacement. The widget's own
+	// 10,000-logical-line ceiling remains the outer resource bound.
+	input.MaxContentHeight = math.MaxInt
+	input.MaxWidth = 0
+	var styles textarea.Styles
+	styles.Cursor.Blink = true
+	input.SetStyles(styles)
+	input.SetVirtualCursor(false)
+	input.Focus()
+	input.SetWidth(width)
+	keys := textarea.DefaultKeyMap()
+	keys.Paste = key.Binding{}
+	keys.CopySelection = key.Binding{}
+	input.KeyMap = keys
+	return input
+}
+
+// newTranscriptView constructs the scrollback widget. Soft wrapping is part of
+// the correctness contract of the terminal UI: a long compiler error or patch
+// line must remain readable instead of being silently clipped at the terminal
+// edge. FillHeight keeps the status line anchored at the bottom even before
+// the first turn produces enough output to fill the screen.
+func newTranscriptView() viewport.Model {
+	transcript := viewport.New()
+	transcript.SoftWrap = true
+	transcript.FillHeight = true
+	transcript.MouseWheelEnabled = true
+	return transcript
 }
 
 func (m *uiModel) Init() tea.Cmd { return nil }
@@ -105,20 +194,50 @@ func (m *uiModel) line(s string) {
 	if len(m.lines) > 2000 {
 		m.lines = append([]string(nil), m.lines[len(m.lines)-2000:]...)
 	}
+	m.syncTranscript()
 }
 
 func (m *uiModel) flushText() {
 	if m.text.Len() == 0 {
 		return
 	}
-	m.line(m.text.String())
+	// Close the streaming buffer before line synchronizes the viewport. If line
+	// runs first, transcriptContent still includes m.text as open output and the
+	// viewport keeps both the committed line and the streaming copy after Reset.
+	text := m.text.String()
 	m.text.Reset()
+	m.line(text)
 }
 
 func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		m.layout()
+	case tea.PasteMsg:
+		// Bracketed paste is input data even when it contains newlines. It must not
+		// be split into terminal keypresses or mistaken for a sequence of submits.
+		// Normalize every carriage return before the widget sanitizer: it treats a
+		// bare CR as a newline, but without joining CRLF first each Windows line
+		// ending would become two rows and pasted text would gain blank lines.
+		msg.Content = strings.ReplaceAll(msg.Content, "\r\n", "\n")
+		msg.Content = strings.ReplaceAll(msg.Content, "\r", "\n")
+		if !m.canInsertLogicalLines(strings.Count(msg.Content, "\n")) {
+			// Rejecting the paste before mutation keeps the existing draft intact. The
+			// paste remains in the user's clipboard and can be retried after deleting
+			// lines or after queued follow-ups have been submitted.
+			m.line(errStyle.Render("input editor line capacity reached; paste not inserted"))
+			return m, nil
+		}
+		m.input, _ = m.input.Update(msg)
+		m.layout()
+	case tea.MouseWheelMsg:
+		// The mouse wheel is global scrollback navigation in this shell. Clicks are
+		// deliberately not routed into the textarea: terminal text selection remains
+		// more useful than a secondary click-to-position editing model.
+		before := m.transcript.YOffset()
+		m.transcript, _ = m.transcript.Update(msg)
+		m.noteDirectionalScroll(msg.Button, before)
 	case tea.KeyPressMsg:
 		return m.key(msg)
 	case streamMsg:
@@ -127,9 +246,102 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// logicalLineCount counts textarea rows rather than bytes. Even an empty editor
+// contributes one row because restoration always joins the current draft as a
+// trailing part; counting it unconditionally reserves room for a one-line draft
+// and therefore keeps later typing from overflowing the fixed widget storage.
+func logicalLineCount(text string) int {
+	return strings.Count(text, "\n") + 1
+}
+
+// restoredLogicalLines predicts the row count of the cancellation-recovery
+// draft before input is accepted into the local queue or additional rows are
+// pasted. Joining with one newline makes row counts additive, so this simple
+// sum is exact for the normalized LF text stored by the textarea.
+func (m *uiModel) restoredLogicalLines() int {
+	total := logicalLineCount(m.input.Value())
+	for _, q := range m.queue {
+		total += logicalLineCount(q.Text)
+	}
+	if m.retrying != "" {
+		total += logicalLineCount(m.retrying)
+	}
+	return total
+}
+
+// canInsertLogicalLines is deliberately conservative when text replaces a
+// selection: it counts only rows added by the insertion and does not subtract
+// rows that the selection might delete. Rejecting a borderline paste is safe
+// and reversible because the source clipboard remains intact, while accepting
+// one row too many would make later cancellation recovery lossy.
+func (m *uiModel) canInsertLogicalLines(additional int) bool {
+	return m.restoredLogicalLines()+additional <= inputRecoveryLineLimit
+}
+
+// layout keeps the three fixed regions consistent with the current terminal
+// size: scrollback, one status row, and the dynamically sized editor. The input
+// width is set before measuring it because soft wrapping can change its height.
+func (m *uiModel) layout() {
+	width := max(1, m.width)
+	m.input.SetWidth(width)
+	inputHeight := max(1, m.input.Height())
+	m.transcript.SetWidth(width)
+	m.transcript.SetHeight(max(1, m.height-inputHeight-1))
+	m.syncTranscript()
+}
+
+// syncTranscript refreshes the viewport while preserving intentional scrollback
+// navigation. New output follows the bottom only while transcriptFollow is active;
+// once the user scrolls up, they can inspect earlier output without the terminal
+// yanking the scrollback away on every streaming token.
+func (m *uiModel) syncTranscript() {
+	m.transcript.SetContent(m.transcriptContent())
+	if m.transcriptFollow {
+		m.transcript.GotoBottom()
+	}
+}
+
+// noteDirectionalScroll updates follow intent only for real vertical scroll
+// actions. Merely being at the bottom is not enough to infer intent because
+// layout changes can move the boundary; conversely, wheeling back down to the
+// bottom is an explicit request to follow live output again.
+func (m *uiModel) noteDirectionalScroll(button tea.MouseButton, before int) {
+	switch button {
+	case tea.MouseWheelUp:
+		if m.transcript.YOffset() < before {
+			m.transcriptFollow = false
+		}
+	case tea.MouseWheelDown:
+		if m.transcript.AtBottom() {
+			m.transcriptFollow = true
+		}
+	}
+}
+
+// transcriptContent combines committed logical lines with the still-open
+// streaming assistant message. The open message stays outside m.lines until a
+// tool boundary or turn end so flushText remains the single place that decides
+// how completed output is split and bounded.
+func (m *uiModel) transcriptContent() string {
+	var b strings.Builder
+	for i, line := range m.lines {
+		if i != 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(line)
+	}
+	if m.text.Len() != 0 {
+		if len(m.lines) != 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(m.text.String())
+	}
+	return b.String()
+}
+
 func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := tea.Key(msg)
-	if len(m.pending) > 0 && m.input == "" {
+	if len(m.pending) > 0 && m.input.Value() == "" {
 		switch strings.ToLower(key.Text) {
 		case "y":
 			return m, m.answer(deep.Decision{Type: deep.Approve})
@@ -144,33 +356,65 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Quit
 	}
+	// Host-level keys are interpreted before widget keys. In particular, the
+	// transcript must not receive ordinary letters because viewport's default
+	// keymap binds letters such as j/k/f/b, which would corrupt normal typing.
 	switch key.Code {
 	case tea.KeyEnter:
-		text := strings.TrimSpace(m.input)
-		m.input = ""
+		if key.Mod&(tea.ModShift|tea.ModAlt) != 0 {
+			// Enter submits by default, while terminal encodings that distinguish
+			// shift/alt+enter give users an explicit multiline editing escape hatch.
+			if !m.canInsertLogicalLines(1) {
+				m.line(errStyle.Render("input editor line capacity reached; newline not inserted"))
+				return m, nil
+			}
+			m.input.InsertString("\n")
+			m.layout()
+			return m, nil
+		}
+		text := strings.TrimSpace(m.input.Value())
+		m.input.Reset()
+		m.layout()
 		if text == "" {
 			return m, nil
 		}
+		m.transcriptFollow = true
+		m.transcript.GotoBottom()
 		return m.submit(text)
-	case tea.KeyBackspace:
-		if len(m.input) > 0 {
-			r := []rune(m.input)
-			m.input = string(r[:len(r)-1])
+	case tea.KeyPgUp:
+		before := m.transcript.YOffset()
+		m.transcript.PageUp()
+		if m.transcript.YOffset() < before {
+			m.transcriptFollow = false
 		}
+		return m, nil
+	case tea.KeyPgDown:
+		m.transcript.PageDown()
+		if m.transcript.AtBottom() {
+			m.transcriptFollow = true
+		}
+		return m, nil
 	case tea.KeyEscape:
 		if m.running && m.cancel != nil {
 			m.cancel()
 			m.restoreQueueToInput()
 			m.line(errStyle.Render("cancelled; queued follow-ups returned to the editor"))
 		}
-	default:
-		if key.Text != "" {
-			m.input += key.Text
-		}
+		return m, nil
 	}
+	// Editing itself is synchronous. The only commands textarea can produce in
+	// this configuration are clipboard/blink helpers, both of which are disabled
+	// or replaced by the terminal cursor; intentionally dropping cmd keeps every
+	// non-nil command returned by the host-level model reserved for agent streams.
+	m.input, _ = m.input.Update(msg)
+	m.layout()
 	return m, nil
 }
 
+// restoreQueueToInput returns locally queued follow-ups to the editor after a
+// user-initiated cancellation. The durable thread never saw these messages, so
+// dropping them would lose user input; joining them in original order preserves
+// the distinction between separate follow-ups without submitting them implicitly.
 func (m *uiModel) restoreQueueToInput() {
 	if len(m.queue) == 0 {
 		return
@@ -179,8 +423,11 @@ func (m *uiModel) restoreQueueToInput() {
 	for _, q := range m.queue {
 		parts = append(parts, q.Text)
 	}
-	m.input = strings.Join(append(parts, m.input), "\n")
+	text := strings.Join(append(parts, m.input.Value()), "\n")
+	m.input.SetValue(text)
+	m.input.MoveToEnd()
 	m.queue = nil
+	m.layout()
 }
 
 func (m *uiModel) submit(text string) (tea.Model, tea.Cmd) {
@@ -190,6 +437,16 @@ func (m *uiModel) submit(text string) (tea.Model, tea.Cmd) {
 	if m.running {
 		q := code.ParseQueuedInput(text)
 		if q.Text == "" {
+			return m, nil
+		}
+		if m.restoredLogicalLines()+logicalLineCount(q.Text) > inputRecoveryLineLimit {
+			// Enter cleared the draft before submit discovered that the combined
+			// recovery buffer would not fit. Put the original text back so the user
+			// can wait, edit, or cancel without losing it.
+			m.input.SetValue(text)
+			m.input.MoveToEnd()
+			m.layout()
+			m.line(errStyle.Render("input editor line capacity reached; follow-up kept in the editor instead of queueing"))
 			return m, nil
 		}
 		m.queue = append(m.queue, q)
@@ -212,6 +469,7 @@ func (m *uiModel) start(text string) tea.Cmd {
 		return nil
 	}
 	if !ready {
+		m.retrying = text
 		return m.runStream(func(ctx context.Context, ch chan<- streamMsg) streamMsg {
 			end := sendStream(ch, a.Stream(ctx, thread, agent.Input{}))
 			end.retry = text
@@ -279,6 +537,7 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 		switch ev.Kind {
 		case agent.EventTextDelta:
 			m.text.WriteString(ev.Delta)
+			m.syncTranscript()
 		case agent.EventToolStart:
 			m.flushText()
 			if ev.Tool != nil {
@@ -317,6 +576,10 @@ func (m *uiModel) stream(msg streamMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 	if msg.retry != "" {
+		// The recovery result moves retrying text into the ordinary queue. Clear the
+		// separate marker first so capacity accounting never counts the same input
+		// twice while the turn result is being applied.
+		m.retrying = ""
 		m.queue = append([]code.QueuedMessage{{Text: msg.retry, Mode: code.QueueFollowUp}}, m.queue...)
 	}
 	if msg.err != nil {
@@ -397,6 +660,7 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 	switch cmd.Name {
 	case "help":
 		m.line(helpStyle.Render("/model [spec] /compact /cost /approve-mode [plan|ask|auto|yolo] /undo /tree /fork [id] — extension commands: " + strings.Join(sortedKeys(m.cfg.Commands), ", ")))
+		m.line(helpStyle.Render("editing: arrows/ctrl+a/e/u/k/w edit text; shift/alt+enter inserts a newline; pgup/pgdn or mouse wheel scrolls output"))
 	case "cost":
 		var u *code.UsageSummary
 		var err error
@@ -561,18 +825,11 @@ func clip(s string, n int) string {
 }
 
 func (m *uiModel) View() tea.View {
-	height := m.height - 5
-	if height < 1 {
-		height = 1
-	}
-	start := max(0, len(m.lines)-height)
+	// View is intentionally side-effect free; every mutation path that can change
+	// terminal dimensions, editor height, or transcript content calls layout first.
 	var b strings.Builder
-	for _, l := range m.lines[start:] {
-		b.WriteString(l + "\n")
-	}
-	if m.text.Len() > 0 {
-		b.WriteString(m.text.String() + "\n")
-	}
+	b.WriteString(m.transcript.View())
+	b.WriteByte('\n')
 	status := "ready"
 	if m.running {
 		status = "running"
@@ -583,9 +840,24 @@ func (m *uiModel) View() tea.View {
 	if len(m.queue) > 0 {
 		status += fmt.Sprintf(" · %d queued", len(m.queue))
 	}
+	if !m.transcript.AtBottom() {
+		status += " · scrolled"
+	}
 	b.WriteString(lipgloss.NewStyle().Reverse(true).Render(" "+status+" ") + "\n")
-	b.WriteString("> " + m.input)
-	return tea.NewView(b.String())
+	b.WriteString(m.input.View())
+	view := tea.NewView(b.String())
+	// The textarea uses the terminal cursor rather than painting a reverse-video
+	// proxy into its content. Its coordinates are relative to the editor widget,
+	// so shift them below the transcript and status rows. Keeping the cursor out
+	// of the text stream also keeps snapshot tests and host-side draft inspection
+	// free of cursor-control bytes.
+	if cursor := m.input.Cursor(); cursor != nil {
+		shifted := *cursor
+		shifted.Y += m.transcript.Height() + 1
+		view.Cursor = &shifted
+	}
+	view.MouseMode = tea.MouseModeCellMotion
+	return view
 }
 
 // Run starts the interactive program.
