@@ -65,13 +65,18 @@ func TestTranscriptSoftWrapsAndPreservesUserScrollPosition(t *testing.T) {
 	for range 20 {
 		m.line("transcript line")
 	}
-	m.transcript.SetYOffset(2)
+	bottomOffset := m.transcript.YOffset()
+	m.key(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	scrolledOffset := m.transcript.YOffset()
+	if scrolledOffset >= bottomOffset {
+		t.Fatalf("pgup did not scroll up: bottom %d, now %d", bottomOffset, scrolledOffset)
+	}
 	// Use the still-open streaming buffer rather than a committed line so the test
 	// follows the same refresh path as incremental assistant tokens.
 	m.text.WriteString("new streaming output")
 	m.syncTranscript()
-	if got := m.transcript.YOffset(); got != 2 {
-		t.Fatalf("new output moved an intentional scroll position to offset %d", got)
+	if got := m.transcript.YOffset(); got != scrolledOffset {
+		t.Fatalf("new output moved an intentional scroll position from %d to %d", scrolledOffset, got)
 	}
 
 	for _, r := range "/cost" {
@@ -123,5 +128,26 @@ func TestRestoreQueueToInputDoesNotTruncateAcceptedFollowUps(t *testing.T) {
 	want := hundredRows + "\n" + hundredRows + "\ndraft"
 	if got := m.input.Value(); got != want {
 		t.Fatalf("restored input length %d, want %d", len(got), len(want))
+	}
+}
+
+// TestTranscriptKeepsFollowingWhenInputGrowthShrinksViewport reproduces the
+// layout-ordering bug in which a bottom-aligned transcript becomes "scrolled"
+// only because a growing multiline draft reduces the transcript height. The
+// user never scrolled, so later streaming output must still follow the bottom.
+func TestTranscriptKeepsFollowingWhenInputGrowthShrinksViewport(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+	for range 30 {
+		m.line("output line")
+	}
+	if !m.transcript.AtBottom() {
+		t.Fatal("test setup did not reach the transcript bottom")
+	}
+	m.Update(tea.PasteMsg{Content: "draft\nsecond row"})
+	m.text.WriteString("new streaming output")
+	m.syncTranscript()
+	if !m.transcript.AtBottom() {
+		t.Fatal("input growth disabled transcript following without user scrolling")
 	}
 }

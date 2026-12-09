@@ -65,19 +65,24 @@ type uiModel struct {
 	// navigation commands.
 	input      textarea.Model
 	transcript viewport.Model
-	running    bool
-	cancel     context.CancelFunc
-	events     chan streamMsg
-	pending    map[string]deep.ApprovalRequest
-	order      []approvalItem
-	decisions  map[string]deep.Decision
-	paused     *agent.Result
-	text       strings.Builder
-	queue      []code.QueuedMessage
-	checkpoint string
-	width      int
-	height     int
-	quitting   bool
+	// transcriptFollow is explicit user intent rather than a measurement of the
+	// current offset. Deriving it from AtBottom after a resize is ambiguous: a
+	// growing multiline editor shrinks the viewport and can make the old bottom
+	// offset look intentionally scrolled even though the user never scrolled.
+	transcriptFollow bool
+	running          bool
+	cancel           context.CancelFunc
+	events           chan streamMsg
+	pending          map[string]deep.ApprovalRequest
+	order            []approvalItem
+	decisions        map[string]deep.Decision
+	paused           *agent.Result
+	text             strings.Builder
+	queue            []code.QueuedMessage
+	checkpoint       string
+	width            int
+	height           int
+	quitting         bool
 }
 
 var (
@@ -93,14 +98,15 @@ func New(cfg Config) tea.Model {
 		cfg.ApprovalMode = code.ModeAsk
 	}
 	m := &uiModel{
-		cfg:        cfg,
-		a:          cfg.Agent,
-		thread:     cfg.Thread,
-		input:      newInputEditor(100),
-		transcript: newTranscriptView(),
-		pending:    map[string]deep.ApprovalRequest{},
-		width:      100,
-		height:     30,
+		cfg:              cfg,
+		a:                cfg.Agent,
+		thread:           cfg.Thread,
+		input:            newInputEditor(100),
+		transcript:       newTranscriptView(),
+		pending:          map[string]deep.ApprovalRequest{},
+		transcriptFollow: true,
+		width:            100,
+		height:           30,
 	}
 	m.line(helpStyle.Render("threads3 code — /help for commands; messages typed during a turn are queued"))
 	m.layout()
@@ -198,7 +204,9 @@ func (m *uiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The mouse wheel is global scrollback navigation in this shell. Clicks are
 		// deliberately not routed into the textarea: terminal text selection remains
 		// more useful than a secondary click-to-position editing model.
+		before := m.transcript.YOffset()
 		m.transcript, _ = m.transcript.Update(msg)
+		m.noteDirectionalScroll(msg.Button, before)
 	case tea.KeyPressMsg:
 		return m.key(msg)
 	case streamMsg:
@@ -219,15 +227,31 @@ func (m *uiModel) layout() {
 	m.syncTranscript()
 }
 
-// syncTranscript refreshes the viewport while preserving an intentional user
-// scroll position. New output only forces the view to the bottom when the user
-// was already there; otherwise the user can inspect earlier output without the
-// terminal yanking the scrollback away on every streaming token.
+// syncTranscript refreshes the viewport while preserving intentional scrollback
+// navigation. New output follows the bottom only while transcriptFollow is active;
+// once the user scrolls up, they can inspect earlier output without the terminal
+// yanking the scrollback away on every streaming token.
 func (m *uiModel) syncTranscript() {
-	atBottom := m.transcript.AtBottom() || m.transcript.TotalLineCount() == 0
 	m.transcript.SetContent(m.transcriptContent())
-	if atBottom {
+	if m.transcriptFollow {
 		m.transcript.GotoBottom()
+	}
+}
+
+// noteDirectionalScroll updates follow intent only for real vertical scroll
+// actions. Merely being at the bottom is not enough to infer intent because
+// layout changes can move the boundary; conversely, wheeling back down to the
+// bottom is an explicit request to follow live output again.
+func (m *uiModel) noteDirectionalScroll(button tea.MouseButton, before int) {
+	switch button {
+	case tea.MouseWheelUp:
+		if m.transcript.YOffset() < before {
+			m.transcriptFollow = false
+		}
+	case tea.MouseWheelDown:
+		if m.transcript.AtBottom() {
+			m.transcriptFollow = true
+		}
 	}
 }
 
@@ -287,13 +311,21 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
+		m.transcriptFollow = true
 		m.transcript.GotoBottom()
 		return m.submit(text)
 	case tea.KeyPgUp:
+		before := m.transcript.YOffset()
 		m.transcript.PageUp()
+		if m.transcript.YOffset() < before {
+			m.transcriptFollow = false
+		}
 		return m, nil
 	case tea.KeyPgDown:
 		m.transcript.PageDown()
+		if m.transcript.AtBottom() {
+			m.transcriptFollow = true
+		}
 		return m, nil
 	case tea.KeyEscape:
 		if m.running && m.cancel != nil {
