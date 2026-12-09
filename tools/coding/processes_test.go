@@ -447,7 +447,7 @@ func TestProcessGroupAliveIgnoresZombieMembers(t *testing.T) {
 	}
 }
 
-func TestProcessManagerRecoversWorkerAfterShellExit(t *testing.T) {
+func TestProcessManagerMarksLeaderlessWorkerLost(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")
 	}
@@ -494,16 +494,12 @@ func TestProcessManagerRecoversWorkerAfterShellExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.Status != processKilled {
-		t.Fatalf("worker recovery status %+v", meta)
+	if meta.Status != processLost {
+		t.Fatalf("leaderless worker recovery status %+v", meta)
 	}
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && processGroupAlive(shellPID) {
-		time.Sleep(20 * time.Millisecond)
-	}
-	if processGroupAlive(shellPID) {
-		t.Fatal("worker survived crash recovery")
-	}
+	// The live in-memory owner still cleans up the worker at test end. Crash
+	// recovery deliberately fails closed here: group membership alone cannot
+	// distinguish the original leaderless workers from a recycled process group.
 }
 
 func TestBackgroundProcessStartIsIdempotent(t *testing.T) {
