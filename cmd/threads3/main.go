@@ -399,7 +399,10 @@ func runCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writ
 	if err != nil {
 		return err
 	}
-	defer current.Close()
+	// The receiver of a deferred method call is evaluated immediately. Evaluate
+	// current when runCode returns instead: /model and /approve-mode replace the
+	// agent, and the replacement owns the final set of background processes.
+	defer func() { _ = current.Close() }()
 	if promptSet {
 		return runHeadlessCode(ctx, a, thread, env.Workdir, *prompt, *output, stdout)
 	}
