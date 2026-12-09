@@ -192,6 +192,38 @@ func TestDiscoverContextSkipsEscapingSymlink(t *testing.T) {
 	}
 }
 
+func TestExpandMediaRefsPreservesWhitespaceWithoutImages(t *testing.T) {
+	input := "alpha\n\tbeta  gamma\n\nafter"
+	out, blocks, err := code.ExpandMediaRefs(t.TempDir(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 0 {
+		t.Fatalf("unexpected image blocks: %d", len(blocks))
+	}
+	if out != input {
+		t.Fatalf("media expansion rewrote whitespace: got %q, want %q", out, input)
+	}
+}
+
+func TestExpandMediaRefsPreservesWhitespaceAroundImages(t *testing.T) {
+	dir := t.TempDir()
+	png := append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 32)...)
+	if err := os.WriteFile(filepath.Join(dir, "img.png"), png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, blocks, err := code.ExpandMediaRefs(dir, "before\n@img.png\nafter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(blocks) != 1 {
+		t.Fatalf("image blocks: %d", len(blocks))
+	}
+	if want := "before\nafter"; out != want {
+		t.Fatalf("media extraction rewrote surrounding whitespace: got %q, want %q", out, want)
+	}
+}
+
 func TestExpandFileRefs(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("alpha"), 0o600); err != nil {

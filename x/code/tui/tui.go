@@ -375,6 +375,11 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.line(errStyle.Render("input editor line capacity reached; newline not inserted"))
 				return m, nil
 			}
+			// Match textarea's built-in newline behavior when text is selected.
+			// InsertString is a low-level insertion API and does not consume the
+			// active selection; without this explicit deletion the old selected
+			// text would remain in the draft after shift/alt+enter.
+			m.input.DeleteSelection()
 			m.input.InsertString("\n")
 			m.layout()
 			return m, nil
@@ -414,9 +419,39 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// this configuration are clipboard/blink helpers, both of which are disabled
 	// or replaced by the terminal cursor; intentionally dropping cmd keeps every
 	// non-nil command returned by the host-level model reserved for agent streams.
+	repairForwardDelete, beforeLines := m.forwardDeleteRepairNeeded(msg)
 	m.input, _ = m.input.Update(msg)
+	if repairForwardDelete && m.input.LineCount() != beforeLines {
+		// bubbles v2.2.2 applies both branches of forward-delete in one keypress:
+		// after deleting the final character of a row it immediately merges the
+		// next row. A single Delete key must choose one edit, not two. When the
+		// row count unexpectedly shrank, recreate the newline at the unchanged
+		// cursor position, then return the cursor to the end of the original row.
+		m.input.InsertString("\n")
+		m.input.CursorUp()
+		m.input.CursorEnd()
+	}
 	m.layout()
 	return m, nil
+}
+
+// forwardDeleteRepairNeeded reports whether a forward-delete keypress starts
+// inside a row rather than at its newline boundary. The textarea widget is
+// allowed to merge rows when the cursor is already at the end of a row; this
+// helper only detects the case where character deletion itself may move the
+// cursor to that boundary and trigger the widget's erroneous second edit.
+func (m *uiModel) forwardDeleteRepairNeeded(msg tea.KeyPressMsg) (bool, int) {
+	beforeLines := m.input.LineCount()
+	if m.input.HasSelection() || !key.Matches(msg, m.input.KeyMap.DeleteCharacterForward) {
+		return false, beforeLines
+	}
+	rows := strings.Split(m.input.Value(), "\n")
+	row := m.input.Line()
+	if row < 0 || row >= len(rows) {
+		return false, beforeLines
+	}
+	// textarea columns are rune indexes into logical rows, not byte offsets.
+	return m.input.Column() < len([]rune(rows[row])), beforeLines
 }
 
 // restoreQueueToInput returns locally queued follow-ups to the editor after a

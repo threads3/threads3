@@ -284,3 +284,46 @@ func TestFlushTextDoesNotDuplicateStreamedAssistantText(t *testing.T) {
 		t.Fatalf("assistant reply rendered %d times in viewport %q", got, content)
 	}
 }
+
+// TestForwardDeleteAtLineEndDoesNotJoinInSameKeypress pins editor expectations
+// for a nonfinal line: one Delete keypress may remove the final character or
+// may remove the newline when the line is already empty at the cursor, but it
+// must not do both at once.
+func TestForwardDeleteAtLineEndDoesNotJoinInSameKeypress(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.input.SetValue("ab\ncd")
+	m.input.MoveToBegin()
+	m.input.SetCursorColumn(1)
+	m.key(tea.KeyPressMsg{Code: tea.KeyDelete})
+	if got, want := m.input.Value(), "a\ncd"; got != want {
+		t.Fatalf("forward delete joined lines in one keypress: got %q, want %q", got, want)
+	}
+}
+
+// TestForwardDeleteAtLineEndStillDeletesNewline preserves the intended second
+// case: when the cursor was already at the row boundary before the keypress,
+// Delete is explicitly editing the newline and may join the next row.
+func TestForwardDeleteAtLineEndStillDeletesNewline(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.input.SetValue("a\ncd")
+	m.input.MoveToBegin()
+	m.input.CursorEnd()
+	m.key(tea.KeyPressMsg{Code: tea.KeyDelete})
+	if got, want := m.input.Value(), "acd"; got != want {
+		t.Fatalf("forward delete at existing line boundary: got %q, want %q", got, want)
+	}
+}
+
+// TestNewlineShortcutReplacesSelection ensures the host-level shift/alt+enter
+// path has the same selection semantics as textarea's built-in newline key:
+// the newline replaces selected text instead of leaving the selection behind.
+func TestNewlineShortcutReplacesSelection(t *testing.T) {
+	m := New(Config{}).(*uiModel)
+	m.input.SetValue("abc")
+	m.input.SelectAll()
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModShift})
+	press(m, 'x', "x")
+	if got, want := m.input.Value(), "\nx"; got != want {
+		t.Fatalf("newline shortcut kept stale selection: got %q, want %q", got, want)
+	}
+}
