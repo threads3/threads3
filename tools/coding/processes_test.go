@@ -1,6 +1,7 @@
 package coding
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/threads3/threads3/internal/secretflow"
 	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/vault"
 )
 
 func processTool(t *testing.T, mgr *ProcessManager, name string) tool.Tool {
@@ -301,6 +304,58 @@ func TestBackgroundProcessStartIsIdempotent(t *testing.T) {
 	}
 	if id1 != id2 || pid1 != pid2 {
 		t.Fatalf("retried start duplicated process: %s/%d vs %s/%d", id1, pid1, id2, pid2)
+	}
+}
+
+func TestBackgroundProcessRedactsResolvedSecrets(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	refs := []vault.Reference{{Name: "token", Value: "supersecret"}}
+	ctx := context.WithValue(context.Background(), secretflow.Key(), refs)
+	procID, _, err := mgr.Starter("run-1").Start(ctx, tool.ProcessSpec{
+		Command: "printf 'out-supersecret\\n'", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := mgr.loadMeta(procID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(meta.Command, "supersecret") || !strings.Contains(meta.Command, "[secret:token]") {
+		t.Fatalf("lease command was not redacted: %q", meta.Command)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "[secret:token]")
+	logData, err := os.ReadFile(filepath.Join(dir, procID+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logData), "supersecret") {
+		t.Fatalf("process log retained plaintext secret: %q", logData)
+	}
+}
+
+func TestRedactingWriterMatchesSecretAcrossWrites(t *testing.T) {
+	var buf bytes.Buffer
+	w := newRedactingWriter(&buf, []vault.Reference{{Name: "token", Value: "supersecret"}})
+	if _, err := w.Write([]byte("prefix super")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("secret suffix")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if got := buf.String(); strings.Contains(got, "supersecret") || !strings.Contains(got, "[secret:token]") {
+		t.Fatalf("redacted stream = %q", got)
 	}
 }
 

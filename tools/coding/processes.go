@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/secretflow"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/tool"
+	"github.com/threads3/threads3/vault"
 )
 
 // Process states recorded in the manager's metadata. They are intentionally
@@ -136,6 +138,108 @@ func (w *cappedLogWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// redactingWriter removes exact resolved secret values before output reaches
+// the persistent log. It holds back longestSecret-1 bytes so a secret split
+// across arbitrary pipe reads is still matched as one byte string. Only the
+// in-memory tail is ever plaintext; Flush is called at EOF to write that tail
+// after redaction.
+type redactingWriter struct {
+	downstream io.Writer
+	refs       []vault.Reference
+	hold       int
+	pending    []byte
+}
+
+func newRedactingWriter(downstream io.Writer, refs []vault.Reference) *redactingWriter {
+	longest := 0
+	for _, ref := range refs {
+		if len(ref.Value) > longest {
+			longest = len(ref.Value)
+		}
+	}
+	hold := longest - 1
+	if hold < 0 {
+		hold = 0
+	}
+	return &redactingWriter{downstream: downstream, refs: refs, hold: hold}
+}
+
+func (w *redactingWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.pending = append(w.pending, p...)
+	flushLen := len(w.pending) - w.hold
+	if flushLen <= 0 {
+		return len(p), nil
+	}
+	// A secret may start in the bytes we are about to flush and end in the
+	// held-over tail. Move the flush boundary back to the earliest such start;
+	// otherwise the first part of the secret would already be persistent before
+	// its remainder arrived. The holdback is longestSecret-1, so every complete
+	// occurrence crossing that maximum boundary is visible in pending here.
+	flushLen = w.uncrossedBoundary(flushLen)
+	if flushLen <= 0 {
+		return len(p), nil
+	}
+	if err := w.writeRedacted(w.pending[:flushLen]); err != nil {
+		return 0, err
+	}
+	w.pending = append([]byte(nil), w.pending[flushLen:]...)
+	return len(p), nil
+}
+
+func (w *redactingWriter) uncrossedBoundary(boundary int) int {
+	pending := string(w.pending)
+	// Moving the cut earlier can expose a longer occurrence that did not cross
+	// the original cut but now crosses the revised one. Iterate to the fixed
+	// point so no flushed byte can be the prefix of a split secret.
+	for {
+		revised := boundary
+		for start := 0; start < revised; start++ {
+			for _, ref := range w.refs {
+				secret := ref.Value
+				end := start + len(secret)
+				if secret != "" && end > revised && end <= len(pending) && strings.HasPrefix(pending[start:], secret) {
+					revised = start
+				}
+			}
+		}
+		if revised == boundary {
+			return boundary
+		}
+		boundary = revised
+	}
+}
+
+func (w *redactingWriter) Flush() error {
+	if len(w.pending) == 0 {
+		return nil
+	}
+	pending := w.pending
+	w.pending = nil
+	return w.writeRedacted(pending)
+}
+
+func (w *redactingWriter) writeRedacted(chunk []byte) error {
+	redacted := vault.RedactString(string(chunk), w.refs)
+	return writeStringAll(w.downstream, redacted)
+}
+
+func writeStringAll(w io.Writer, s string) error {
+	for len(s) != 0 {
+		n, err := w.Write([]byte(s))
+		s = s[n:]
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	return nil
+}
+
 // NewProcessManager creates or opens the process state directory. Running
 // leases whose owner process is gone are reconciled immediately: a child is
 // killed only when both its pid and OS start token still match the lease,
@@ -250,6 +354,11 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 	if err != nil {
 		return "", 0, err
 	}
+	// Capture the execution-boundary secret references before Start returns.
+	// Output is copied asynchronously long after the durable tool call finishes,
+	// but the persistent log must obey the same exact-value redaction boundary as
+	// the memoized tool result.
+	secretRefs := secretflow.References(ctx)
 	argv := []string{"bash", "-c", spec.Command}
 	var cmd *exec.Cmd
 	if spec.Sandbox != nil && spec.Sandbox.Mode != "" && spec.Sandbox.Mode != sandbox.ModeNone {
@@ -299,7 +408,9 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 	_ = outw.Close()
 	outputDone := make(chan struct{})
 	go func() {
-		_, _ = io.Copy(&cappedLogWriter{f: logf}, outr)
+		logWriter := newRedactingWriter(&cappedLogWriter{f: logf}, secretRefs)
+		_, _ = io.Copy(logWriter, outr)
+		_ = logWriter.Flush()
 		_ = outr.Close()
 		_ = logf.Close()
 		close(outputDone)
@@ -310,7 +421,8 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 		OwnerPID: m.ownerPID, OwnerStart: m.ownerStart,
 		PID: cmd.Process.Pid, PGID: cmd.Process.Pid,
 		StartToken: processStartToken(cmd.Process.Pid),
-		Command:    spec.Command, StartKey: spec.IdempotencyKey, Status: processRunning,
+		Command:    vault.RedactString(spec.Command, secretRefs),
+		StartKey:   spec.IdempotencyKey, Status: processRunning,
 		Reads: map[string]processRead{},
 	}
 	m.mu.Lock()
