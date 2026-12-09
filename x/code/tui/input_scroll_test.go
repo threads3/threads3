@@ -210,16 +210,16 @@ func TestQueueAtEditorLineCeilingKeepsFollowUpInEditor(t *testing.T) {
 }
 
 // TestCancellationRestoreAtEditorLineCeiling exercises the largest recovery
-// state the explicit accounting permits: 9,999 queued rows plus the reserved
-// one-row draft. The draft survives cancellation exactly, and inserting another
-// row is rejected before the widget can truncate anything.
+// state the explicit accounting permits: 9,998 queued rows plus the reserved
+// one-row draft, for 9,999 total rows. The draft survives cancellation exactly,
+// and inserting another row is rejected before the widget can truncate anything.
 func TestCancellationRestoreAtEditorLineCeiling(t *testing.T) {
 	m := New(Config{}).(*uiModel)
 	m.running = true
-	queued := strings.Repeat("queued\n", 9998) + "queued"
+	queued := strings.Repeat("queued\n", 9997) + "queued"
 	m.Update(tea.PasteMsg{Content: queued})
 	if got := m.input.Value(); got != queued {
-		t.Fatalf("9999-row paste was not accepted: got %d bytes, want %d", len(got), len(queued))
+		t.Fatalf("9998-row paste was not accepted: got %d bytes, want %d", len(got), len(queued))
 	}
 	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(m.queue) != 1 {
@@ -249,7 +249,7 @@ func TestRetryingInputParticipatesInLineAccounting(t *testing.T) {
 	m.retrying = logicalRows(5000, "retry")
 	m.queue = []code.QueuedMessage{{Text: logicalRows(4000, "queued"), Mode: code.QueueFollowUp}}
 
-	m.input.SetValue(logicalRows(999, "next"))
+	m.input.SetValue(logicalRows(998, "next"))
 	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(m.queue) != 2 {
 		t.Fatalf("follow-up within shared recovery budget was not queued: %d entries", len(m.queue))

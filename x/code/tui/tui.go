@@ -103,10 +103,11 @@ var (
 // enforce the same accounting before the widget can truncate recovered input.
 const inputLogicalLineLimit = 10000
 
-// inputEditableLineLimit reserves one row for the future unsent draft. Without
-// that reserve a user could fill every widget row, queue or retry the text, and
-// then have no row left for even the smallest new draft during cancellation.
-const inputEditableLineLimit = inputLogicalLineLimit - 1
+// inputRecoveryLineLimit is one row below the widget ceiling. The spare row is
+// the current draft row: all queued, retrying, and currently edited text must
+// fit in the first 9,999 rows so cancellation recovery can always represent at
+// least one more user-editable row without truncation.
+const inputRecoveryLineLimit = inputLogicalLineLimit - 1
 
 // New returns the Bubble Tea model. It is exported for snapshot tests.
 func New(cfg Config) tea.Model {
@@ -270,8 +271,7 @@ func (m *uiModel) restoredLogicalLines() int {
 // and reversible because the source clipboard remains intact, while accepting
 // one row too many would make later cancellation recovery lossy.
 func (m *uiModel) canInsertLogicalLines(additional int) bool {
-	return m.input.LineCount()+additional <= inputEditableLineLimit &&
-		m.restoredLogicalLines()+additional <= inputLogicalLineLimit
+	return m.restoredLogicalLines()+additional <= inputRecoveryLineLimit
 }
 
 // layout keeps the three fixed regions consistent with the current terminal
@@ -435,7 +435,7 @@ func (m *uiModel) submit(text string) (tea.Model, tea.Cmd) {
 		if q.Text == "" {
 			return m, nil
 		}
-		if m.restoredLogicalLines()+logicalLineCount(q.Text) > inputLogicalLineLimit {
+		if m.restoredLogicalLines()+logicalLineCount(q.Text) > inputRecoveryLineLimit {
 			// Enter cleared the draft before submit discovered that the combined
 			// recovery buffer would not fit. Put the original text back so the user
 			// can wait, edit, or cancel without losing it.
