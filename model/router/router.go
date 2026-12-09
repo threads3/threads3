@@ -264,10 +264,16 @@ type failoverStream struct {
 	index  int
 	cur    model.Stream
 	start  bool
+	// errs accumulates every candidate failure, including both failed stream
+	// opens and pre-first-event stream failures. A single failover chain can
+	// interleave those cases: one vision candidate may open and then be rate
+	// limited while later text-only candidates are capability-skipped. Keeping
+	// one chain-wide error list is what lets the final failure preserve the
+	// transient retryability instead of reporting only the last skip.
+	errs []error
 }
 
 func (s *failoverStream) open() error {
-	var errs []error
 	for s.index < len(s.models) {
 		candidate := s.models[s.index]
 		// Capability filtering must happen inside the chain as well as in Pool:
@@ -277,7 +283,7 @@ func (s *failoverStream) open() error {
 		// is also what makes that backup receive the still-attached media.
 		if why := model.Unusable(candidate, s.req, estimateRequest(s.req)); why != "" {
 			info := candidate.Info()
-			errs = append(errs, schema.Errorf(schema.CodeCapabilityMissing, "%s:%s cannot serve request: %s", info.Provider, info.Model, why))
+			s.errs = append(s.errs, schema.Errorf(schema.CodeCapabilityMissing, "%s:%s cannot serve request: %s", info.Provider, info.Model, why))
 			s.index++
 			continue
 		}
@@ -286,14 +292,14 @@ func (s *failoverStream) open() error {
 			s.cur = identityStream{Stream: st, info: candidate.Info()}
 			return nil
 		}
-		errs = append(errs, err)
+		s.errs = append(s.errs, err)
 		if !model.Fallbackable(err) {
 			return err
 		}
 		s.index++
 	}
-	if len(errs) > 0 {
-		return joinedFailoverError(errs)
+	if len(s.errs) > 0 {
+		return joinedFailoverError(s.errs)
 	}
 	return io.ErrUnexpectedEOF
 }
@@ -320,9 +326,10 @@ func (s *failoverStream) Recv() (model.StreamEvent, error) {
 		}
 		_ = s.cur.Close()
 		s.cur = nil
+		s.errs = append(s.errs, err)
 		s.index++
 		if s.index >= len(s.models) {
-			return model.StreamEvent{}, err
+			return model.StreamEvent{}, joinedFailoverError(s.errs)
 		}
 	}
 }

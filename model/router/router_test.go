@@ -201,6 +201,32 @@ func TestFailoverAllCandidatesErrorStaysRetryable(t *testing.T) {
 	}
 }
 
+func TestFailoverKeepsPreStreamFailureWhenBackendsAreSkipped(t *testing.T) {
+	vision := model.FromFunc(model.Info{Provider: "test", Model: "vision"}, model.Capabilities{Tools: true, Images: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			return nil, schema.Errorf(schema.CodeRateLimited, "vision rate limited")
+		})
+	textOnly := model.FromFunc(model.Info{Provider: "test", Model: "text-only"}, model.Capabilities{Tools: true},
+		func(context.Context, *model.Request) (*schema.Message, error) {
+			return &schema.Message{Role: schema.RoleAssistant}, nil
+		})
+	req := &model.Request{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, Content: []schema.Block{
+		{Type: schema.BlockImage, MediaType: "image/png", Data: []byte("png")},
+	}}}}}}
+	st, err := Failover(vision, textOnly).Stream(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_, err = st.Recv()
+	if err == nil {
+		t.Fatal("rate-limited vision candidate unexpectedly succeeded")
+	}
+	if !schema.IsRetryable(err) {
+		t.Fatalf("failover lost retryable pre-stream failure: %v", err)
+	}
+}
+
 func TestVirtualModel(t *testing.T) {
 	res := &resolver{}
 	pool := Pool{Catalog: testCatalog(t), Candidates: []string{"test:cheap"}, Resolve: res.resolve}
