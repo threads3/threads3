@@ -18,7 +18,7 @@ const MaxImageRefBytes = 20 << 20
 // ExpandMediaRefs extracts @path references to PNG/JPEG/GIF/WebP images.
 // Image tokens are removed from the returned text, while all other bytes —
 // including newlines, repeated spaces and tabs — are preserved exactly except
-// for one whitespace separator consumed with each removed token. This
+// for one following whitespace separator consumed with each removed token. This
 // byte-preserving contract matters because interactive users paste multiline
 // prompts and code snippets; tokenizing with strings.Fields and joining with
 // spaces would silently rewrite the user's instructions before they become
@@ -70,12 +70,6 @@ func ExpandMediaRefs(workdir, input string) (string, []schema.Block, error) {
 			if r, size := utf8.DecodeRuneInString(input[end:]); unicode.IsSpace(r) {
 				end += size
 			}
-		} else if start > 0 {
-			// At end of input there is no following separator, so consume the
-			// preceding one instead of leaving a trailing space or newline.
-			if r, size := utf8.DecodeLastRuneInString(input[:start]); unicode.IsSpace(r) {
-				start -= size
-			}
 		}
 		removals = append(removals, removal{start: start, end: end})
 	}
@@ -85,7 +79,8 @@ func ExpandMediaRefs(workdir, input string) (string, []schema.Block, error) {
 
 	// Copy the original bytes while omitting only the exact token spans that
 	// became image blocks. Token spans never overlap because indexedFields scans
-	// left to right; whitespace before and after each token remains untouched.
+	// left to right; all whitespace except the single following separator consumed
+	// with an image token remains byte-for-byte intact.
 	var out strings.Builder
 	out.Grow(len(input))
 	last := 0
