@@ -314,6 +314,31 @@ func ProjectRoot(dir string) string {
 	}
 }
 
+func callCloser(f func() error) error {
+	if f == nil {
+		return nil
+	}
+	return f()
+}
+
+// processInjectingTool supplies the call-scoped background-process starter
+// just before bash executes. Copying the call keeps tool execution immutable:
+// middleware and sibling tools never observe each other's injected capability.
+type processInjectingTool struct {
+	tool.Tool
+	procs *coding.ProcessManager
+}
+
+func (t processInjectingTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
+	cp := c
+	runID := cp.RunID
+	if runID == "" {
+		runID = cp.TaskID
+	}
+	cp.Procs = t.procs.Starter(runID)
+	return t.Tool.Execute(ctx, cp)
+}
+
 // Agent is a configured coding agent plus its local environment.
 type Agent struct {
 	*deep.Agent
@@ -400,8 +425,26 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	if webcfg.ConfigDir == "" {
 		webcfg.ConfigDir = env.ConfigDir
 	}
-	shell := coding.ShellToolsWith(coding.ShellConfig{DisableBackground: true})
+	shellConfig := coding.ShellConfig{DisableBackground: true}
+	var procs *coding.ProcessManager
+	if coding.BackgroundProcessesSupported() {
+		var err error
+		procs, err = coding.NewProcessManager(filepath.Join(env.SessionDir, "processes"))
+		if err != nil {
+			return nil, fmt.Errorf("code: open process manager: %w", err)
+		}
+		shellConfig.DisableBackground = false
+	}
+	shell := coding.ShellToolsWith(shellConfig)
 	shell = slices.DeleteFunc(shell, func(t tool.Tool) bool { return t.Spec().Name == "todo_write" })
+	if procs != nil {
+		for i, tt := range shell {
+			if tt.Spec().Name == "bash" {
+				shell[i] = processInjectingTool{Tool: tt, procs: procs}
+			}
+		}
+		shell = append(shell, coding.ProcessTools(procs)...)
+	}
 	tools := append([]tool.Tool{}, sandboxedTools(env.Sandbox, shell...)...)
 	tools = append(tools, sandboxedTools(env.Sandbox, GitTools()...)...)
 	tools = append(tools, webtool.Tools(webcfg)...)
@@ -459,6 +502,16 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		}
 		skillCats = append(skillCats, skills.Load(dir))
 	}
+	previousCloseExtra := closeExtra
+	closeExtra = func() error {
+		// Process cleanup comes first: a background build/test process must not
+		// survive the coding agent merely because skill-root cleanup also failed.
+		var err error
+		if procs != nil {
+			err = procs.Close()
+		}
+		return errors.Join(err, callCloser(previousCloseExtra))
+	}
 	opts := []deep.Option{
 		deep.WithSystemPrompt(system),
 		deep.WithSessionStore(env.Store),
@@ -488,9 +541,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	opts = append(opts, deep.WithName(name))
 	d, err := deep.New(m, opts...)
 	if err != nil {
-		if closeExtra != nil {
-			_ = closeExtra()
-		}
+		_ = closeExtra()
 		return nil, err
 	}
 	return &Agent{Agent: d, Env: env, closeExtra: closeExtra}, nil

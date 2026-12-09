@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/sandbox"
 	"github.com/threads3/threads3/schema"
@@ -759,5 +761,78 @@ func TestApprovalModeChangesAffectOnlyNewToolCalls(t *testing.T) {
 				t.Fatalf("fresh write should not have executed: %v", err)
 			}
 		})
+	}
+}
+
+func TestBackgroundProcessToolsEndToEnd(t *testing.T) {
+	if !sandbox.Default().Available() {
+		t.Skip("workspace sandbox unavailable")
+	}
+	workdir, conf := setupProject(t)
+	procIDRe := regexp.MustCompile(`proc_[0-9a-f]+`)
+	procID := ""
+	calls := 0
+	message := func(stop string, blocks ...schema.Block) *schema.Message {
+		return &schema.Message{Role: schema.RoleAssistant, StopReason: stop, Content: blocks}
+	}
+	toolUse := func(id, name, input string) *schema.Message {
+		return message(schema.StopToolUse, schema.Block{Type: schema.BlockToolUse, ToolCallID: id, ToolName: name, Input: json.RawMessage(input)})
+	}
+	resultText := func(req *model.Request, callID string) string {
+		for _, msg := range req.Messages {
+			for _, block := range msg.Content {
+				if block.Type == schema.BlockToolResult && block.ToolCallID == callID {
+					return schema.Text(block.Content) + block.Text
+				}
+			}
+		}
+		return ""
+	}
+	m := model.FromFunc(model.Info{Provider: "test", Model: "processes"}, model.Capabilities{Tools: true},
+		func(_ context.Context, req *model.Request) (*schema.Message, error) {
+			calls++
+			switch calls {
+			case 1:
+				return toolUse("bg", "bash", `{"command":"echo ready > bgproof; echo ready; sleep 30","run_in_background":true}`), nil
+			case 2:
+				started := resultText(req, "bg")
+				procID = procIDRe.FindString(started)
+				if procID == "" {
+					return message(schema.StopEndTurn, schema.Block{Type: schema.BlockText, Text: "missing process id: " + started}), nil
+				}
+				return toolUse("out", "bash_output", `{"process_id":"`+procID+`"}`), nil
+			case 3:
+				out := resultText(req, "out")
+				if !strings.Contains(out, "status=running") || !strings.Contains(out, "ready") {
+					return message(schema.StopEndTurn, schema.Block{Type: schema.BlockText, Text: "bad bash_output: " + out}), nil
+				}
+				return toolUse("kill", "kill_process", `{"process_id":"`+procID+`"}`), nil
+			case 4:
+				killed := resultText(req, "kill")
+				if !strings.Contains(killed, "killed") {
+					return message(schema.StopEndTurn, schema.Block{Type: schema.BlockText, Text: "bad kill result: " + killed}), nil
+				}
+				return message(schema.StopEndTurn, schema.Block{Type: schema.BlockText, Text: "done"}), nil
+			default:
+				return message(schema.StopEndTurn, schema.Block{Type: schema.BlockText, Text: "unexpected extra turn"}), nil
+			}
+		})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("run background"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady || res.Text() != "done" {
+		t.Fatalf("result %+v", res)
+	}
+	if calls != 4 {
+		t.Fatalf("model calls = %d", calls)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "bgproof")); err != nil {
+		t.Fatalf("background output file missing: %v", err)
 	}
 }

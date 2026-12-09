@@ -1,0 +1,57 @@
+//go:build darwin || linux
+
+package coding
+
+import (
+	"os/exec"
+	"strings"
+	"syscall"
+)
+
+// processesSupported reports whether process groups plus /ps ownership
+// probes are available for safe background-process management.
+const processesSupported = true
+
+// detachProcess puts the command in its own process group. Signals then reach
+// shell children spawned by the command instead of only the shell leader.
+func detachProcess(cmd *exec.Cmd) {
+	attr := sysProcAttr()
+	cmd.SysProcAttr = attr
+}
+
+// processStartToken is the OS-reported process start time. It is stored
+// verbatim and compared verbatim before recovery kills a pid, preventing a
+// recycled pid from being mistaken for the original child.
+var processStartToken = func(pid int) string {
+	out, err := exec.Command("ps", "-o", "lstart=", "-p", strconvItoa(pid)).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+var processAlive = func(pid int) bool {
+	return syscall.Kill(pid, 0) == nil
+}
+
+func signalTermGroup(pgid int) error {
+	return syscall.Kill(-pgid, syscall.SIGTERM)
+}
+
+func signalKillGroup(pgid int) error {
+	return syscall.Kill(-pgid, syscall.SIGKILL)
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}

@@ -1,0 +1,791 @@
+package coding
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/sandbox"
+	"github.com/threads3/threads3/tool"
+)
+
+// Process states recorded in the manager's metadata. They are intentionally
+// plain strings in the private on-disk format so old state files remain
+// readable when the manager implementation evolves.
+const (
+	processRunning  = "running"
+	processExited   = "exited"
+	processKilled   = "killed"
+	processTimedOut = "timed_out"
+	processLost     = "lost"
+)
+
+const (
+	maxRunProcesses  = 8
+	bashOutputMax    = 32 * 1024
+	processLogMax    = 8 * 1024 * 1024
+	processKillGrace = 3 * time.Second
+)
+
+// ProcessManager owns local background shell processes for one coding-agent
+// environment. Processes run in their own process groups, write through a
+// parent-owned pipe into logs under dir, and are killed when the manager is
+// closed. Metadata is persisted so a later manager can clean up children left
+// behind by a crashed owner without trusting a reused pid.
+//
+// The manager is deliberately local and in-memory for live handles: it does
+// not adopt processes owned by another live agent process. Persistent shell
+// sessions and PTYs are separate future capabilities.
+type ProcessManager struct {
+	dir        string
+	ownerPID   int
+	ownerStart string
+
+	mu     sync.Mutex
+	procs  map[string]*managedProcess
+	closed bool
+}
+
+type managedProcess struct {
+	cmd        *exec.Cmd
+	done       chan struct{}
+	outputDone chan struct{}
+}
+
+type processRead struct {
+	Start     int64  `json:"start"`
+	End       int64  `json:"end"`
+	Status    string `json:"status"`
+	Filter    string `json:"filter,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type processMeta struct {
+	ID         string                 `json:"id"`
+	RunID      string                 `json:"run_id"`
+	OwnerPID   int                    `json:"owner_pid"`
+	OwnerStart string                 `json:"owner_start"`
+	PID        int                    `json:"pid"`
+	PGID       int                    `json:"pgid"`
+	StartToken string                 `json:"start_token"`
+	Command    string                 `json:"command"`
+	StartKey   string                 `json:"start_key,omitempty"`
+	Status     string                 `json:"status"`
+	ExitCode   *int                   `json:"exit_code,omitempty"`
+	ReadOffset int64                  `json:"read_offset"`
+	Reads      map[string]processRead `json:"reads,omitempty"`
+}
+
+// BackgroundProcessesSupported reports whether this platform has the
+// process-group and ownership probes required for safe managed background
+// execution. Hosts on unsupported platforms should keep bash foreground-only.
+func BackgroundProcessesSupported() bool {
+	return processesSupported
+}
+
+// cappedLogWriter keeps a background log append-only and bounded. Once the
+// cap is reached it discards new bytes while still consuming the pipe, so a
+// verbose child cannot block forever or fill the session disk. The terminal
+// marker itself is part of the log, making the loss visible through
+// bash_output rather than silently dropping output.
+type cappedLogWriter struct {
+	f         *os.File
+	written   int64
+	truncated bool
+}
+
+func (w *cappedLogWriter) Write(p []byte) (int, error) {
+	dropped := false
+	if w.written < processLogMax {
+		remaining := processLogMax - w.written
+		n := int64(len(p))
+		if n > remaining {
+			n = remaining
+			dropped = true
+		}
+		if n > 0 {
+			written, err := w.f.Write(p[:n])
+			w.written += int64(written)
+			if err != nil {
+				return written, err
+			}
+		}
+	} else if len(p) > 0 {
+		dropped = true
+	}
+	if dropped && !w.truncated {
+		w.truncated = true
+		_, _ = w.f.WriteString("\n[... background log truncated at 8 MiB ...]\n")
+	}
+	// Report the full input as consumed: the copier must continue draining the
+	// pipe even though bytes past the cap are intentionally absent from the log.
+	return len(p), nil
+}
+
+// NewProcessManager creates or opens the process state directory. Running
+// leases whose owner process is gone are reconciled immediately: a child is
+// killed only when both its pid and OS start token still match the lease,
+// otherwise it is marked lost rather than risking a recycled pid.
+func NewProcessManager(dir string) (*ProcessManager, error) {
+	if dir == "" {
+		return nil, errors.New("process manager directory is empty")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	m := &ProcessManager{
+		dir:        dir,
+		ownerPID:   os.Getpid(),
+		ownerStart: processStartToken(os.Getpid()),
+		procs:      map[string]*managedProcess{},
+	}
+	metas, err := m.loadMetas()
+	if err != nil {
+		return nil, err
+	}
+	for _, meta := range metas {
+		if meta.Status != processRunning {
+			continue
+		}
+		if sameProcess(meta.OwnerPID, meta.OwnerStart, m.ownerPID, m.ownerStart) || processLive(meta.OwnerPID, meta.OwnerStart) {
+			// A live owner still has the in-memory handle and remains
+			// responsible for cleanup. This covers concurrent agents sharing
+			// one project state directory.
+			continue
+		}
+		meta.Status = processLost
+		if processLive(meta.PID, meta.StartToken) {
+			_ = signalTermGroup(meta.PGID)
+			time.Sleep(100 * time.Millisecond)
+			_ = signalKillGroup(meta.PGID)
+			meta.Status = processKilled
+		}
+		m.mu.Lock()
+		_ = m.saveMetaLocked(&meta)
+		m.mu.Unlock()
+	}
+	return m, nil
+}
+
+func sameProcess(pid1 int, token1 string, pid2 int, token2 string) bool {
+	return pid1 == pid2 && token1 != "" && token1 == token2
+}
+
+func processLive(pid int, token string) bool {
+	return pid > 0 && token != "" && processAlive(pid) && processStartToken(pid) == token
+}
+
+// Starter binds the manager to one durable run/thread. The returned object
+// implements both tool.ProcessStarter and tool.StartWaiter.
+func (m *ProcessManager) Starter(runID string) tool.ProcessStarter {
+	return processStarter{manager: m, runID: runID}
+}
+
+type processStarter struct {
+	manager *ProcessManager
+	runID   string
+}
+
+func (s processStarter) Start(ctx context.Context, spec tool.ProcessSpec) (string, int, error) {
+	return s.manager.start(ctx, s.runID, spec)
+}
+
+func (s processStarter) AwaitStarted(ctx context.Context, id string, max time.Duration) (bool, int, string, error) {
+	return s.manager.awaitStarted(ctx, id, max)
+}
+
+func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.ProcessSpec) (string, int, error) {
+	if !processesSupported {
+		return "", 0, errors.New("background processes unsupported on this platform")
+	}
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return "", 0, errors.New("process manager is closed")
+	}
+	m.mu.Unlock()
+	metas, err := m.loadMetas()
+	if err != nil {
+		return "", 0, err
+	}
+	if spec.IdempotencyKey != "" {
+		for _, meta := range metas {
+			if meta.StartKey == spec.IdempotencyKey {
+				if meta.RunID != runID {
+					return "", 0, fmt.Errorf("process idempotency key %q belongs to another run", spec.IdempotencyKey)
+				}
+				return meta.ID, meta.PID, nil
+			}
+		}
+	}
+	running := 0
+	for _, meta := range metas {
+		if meta.RunID == runID && meta.Status == processRunning {
+			running++
+		}
+	}
+	if running >= maxRunProcesses {
+		return "", 0, fmt.Errorf("run already has %d background processes", maxRunProcesses)
+	}
+
+	procID := id.New("proc")
+	logPath := filepath.Join(m.dir, procID+".log")
+	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", 0, err
+	}
+	argv := []string{"bash", "-c", spec.Command}
+	var cmd *exec.Cmd
+	if spec.Sandbox != nil && spec.Sandbox.Mode != "" && spec.Sandbox.Mode != sandbox.ModeNone {
+		impl := spec.Sandbox.ImplOrDefault()
+		if !impl.Available() {
+			_ = logf.Close()
+			_ = os.Remove(logPath)
+			return "", 0, errors.New("capability_missing: sandbox unavailable")
+		}
+		cmd, err = impl.Wrap(ctx, *spec.Sandbox, argv)
+		if err != nil {
+			_ = logf.Close()
+			_ = os.Remove(logPath)
+			return "", 0, err
+		}
+	} else {
+		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
+	}
+	// A background command must not die merely because the foreground tool
+	// call's context is canceled after the lease was created. Timeout and
+	// cleanup are manager operations rather than exec.CommandContext's kill.
+	cmd.Cancel = func() error { return nil }
+	cmd.Dir = spec.Workdir
+	detachProcess(cmd)
+
+	outr, outw, err := os.Pipe()
+	if err != nil {
+		_ = logf.Close()
+		_ = os.Remove(logPath)
+		return "", 0, err
+	}
+	// stdout and stderr share one parent-owned pipe, preserving their relative
+	// order while keeping the state-directory log file outside the sandboxed
+	// child's writable filesystem view.
+	cmd.Stdout = outw
+	cmd.Stderr = outw
+	if err := cmd.Start(); err != nil {
+		_ = outr.Close()
+		_ = outw.Close()
+		_ = logf.Close()
+		_ = os.Remove(logPath)
+		return "", 0, err
+	}
+	// The parent must close its write end or the copy goroutine would never
+	// see EOF. Descendants that inherited the child's end can keep appending;
+	// killing the process group closes that end as well.
+	_ = outw.Close()
+	outputDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&cappedLogWriter{f: logf}, outr)
+		_ = outr.Close()
+		_ = logf.Close()
+		close(outputDone)
+	}()
+
+	meta := &processMeta{
+		ID: procID, RunID: runID,
+		OwnerPID: m.ownerPID, OwnerStart: m.ownerStart,
+		PID: cmd.Process.Pid, PGID: cmd.Process.Pid,
+		StartToken: processStartToken(cmd.Process.Pid),
+		Command:    spec.Command, StartKey: spec.IdempotencyKey, Status: processRunning,
+		Reads: map[string]processRead{},
+	}
+	m.mu.Lock()
+	if m.closed {
+		err = errors.New("process manager is closed")
+	} else {
+		err = m.saveMetaLocked(meta)
+	}
+	if err == nil {
+		mp := &managedProcess{cmd: cmd, done: make(chan struct{}), outputDone: outputDone}
+		m.procs[procID] = mp
+		go m.reap(procID, mp)
+		if spec.Timeout > 0 {
+			timer := time.AfterFunc(spec.Timeout, func() { m.timeoutProcess(procID, mp) })
+			go func() {
+				<-mp.done
+				timer.Stop()
+			}()
+		}
+	}
+	m.mu.Unlock()
+	if err != nil {
+		_ = signalKillGroup(cmd.Process.Pid)
+		_ = cmd.Wait()
+		_ = os.Remove(logPath)
+		return "", 0, err
+	}
+	return procID, meta.PID, nil
+}
+
+func (m *ProcessManager) awaitStarted(ctx context.Context, procID string, maxWait time.Duration) (bool, int, string, error) {
+	m.mu.Lock()
+	mp, ok := m.procs[procID]
+	m.mu.Unlock()
+	if !ok {
+		meta, err := m.loadMeta(procID)
+		if err != nil {
+			return false, -1, "", fmt.Errorf("unknown process %q", procID)
+		}
+		if meta.Status != processRunning {
+			code := -1
+			if meta.ExitCode != nil {
+				code = *meta.ExitCode
+			}
+			return true, code, m.logTail(procID, 4096), nil
+		}
+		return false, -1, "", fmt.Errorf("process %q is owned by another agent process", procID)
+	}
+	deadline := time.NewTimer(maxWait)
+	defer deadline.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-mp.done:
+			code := -1
+			if mp.cmd.ProcessState != nil {
+				code = mp.cmd.ProcessState.ExitCode()
+			}
+			return true, code, m.logTail(procID, 4096), nil
+		case <-ctx.Done():
+			return false, -1, "", ctx.Err()
+		case <-deadline.C:
+			return false, -1, "", nil
+		case <-tick.C:
+		}
+	}
+}
+
+func (m *ProcessManager) reap(procID string, mp *managedProcess) {
+	_ = mp.cmd.Wait()
+	// Give the parent-owned output copier a short chance to drain bytes the
+	// shell wrote before exiting. A descendant holding the pipe open must not
+	// delay process-state accounting forever; its later output still appends.
+	select {
+	case <-mp.outputDone:
+	case <-time.After(500 * time.Millisecond):
+	}
+	code := -1
+	if mp.cmd.ProcessState != nil {
+		code = mp.cmd.ProcessState.ExitCode()
+	}
+	m.mu.Lock()
+	if meta, err := m.loadMetaLocked(procID); err == nil && meta.Status == processRunning {
+		meta.Status = processExited
+		meta.ExitCode = &code
+		_ = m.saveMetaLocked(meta)
+	}
+	m.mu.Unlock()
+	close(mp.done)
+}
+
+func (m *ProcessManager) timeoutProcess(procID string, mp *managedProcess) {
+	if m.terminate(mp, processKillGrace) {
+		m.mu.Lock()
+		if meta, err := m.loadMetaLocked(procID); err == nil && (meta.Status == processRunning || meta.Status == processExited) {
+			meta.Status = processTimedOut
+			meta.ExitCode = nil
+			_ = m.saveMetaLocked(meta)
+		}
+		m.mu.Unlock()
+	}
+}
+
+// terminate stops a live process group gracefully and then forcibly. It
+// reports whether the process was still live enough that a kill-like state is
+// meaningful; an already exited process is left with its honest exit status.
+func (m *ProcessManager) terminate(mp *managedProcess, grace time.Duration) bool {
+	select {
+	case <-mp.done:
+		return false
+	default:
+	}
+	if mp.cmd.Process == nil {
+		return false
+	}
+	_ = signalTermGroup(mp.cmd.Process.Pid)
+	timer := time.NewTimer(grace)
+	select {
+	case <-mp.done:
+		timer.Stop()
+		return true
+	case <-timer.C:
+	}
+	_ = signalKillGroup(mp.cmd.Process.Pid)
+	select {
+	case <-mp.done:
+	case <-time.After(time.Second):
+	}
+	return true
+}
+
+// Close terminates every process owned by this manager. It is idempotent and
+// deliberately does not touch running leases owned by other live local agent
+// processes.
+func (m *ProcessManager) Close() error {
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return nil
+	}
+	m.closed = true
+	owned := make(map[string]*managedProcess, len(m.procs))
+	for procID, mp := range m.procs {
+		owned[procID] = mp
+	}
+	m.mu.Unlock()
+	// Terminate leases concurrently: a process ignoring SIGTERM costs the full
+	// grace period, and serial cleanup would multiply that delay by the number
+	// of running build/test processes when the interactive agent exits.
+	var wg sync.WaitGroup
+	for procID, mp := range owned {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !m.terminate(mp, processKillGrace) {
+				return
+			}
+			m.mu.Lock()
+			if meta, err := m.loadMetaLocked(procID); err == nil && (meta.Status == processRunning || meta.Status == processExited) {
+				meta.Status = processKilled
+				meta.ExitCode = nil
+				_ = m.saveMetaLocked(meta)
+			}
+			m.mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return nil
+}
+
+func (m *ProcessManager) killProcess(procID, runID string) (string, error) {
+	meta, err := m.loadMeta(procID)
+	if err != nil {
+		return "", err
+	}
+	if meta.RunID != runID {
+		return "", fmt.Errorf("no such process %q", procID)
+	}
+	if meta.Status != processRunning {
+		return processStatusLine(meta), nil
+	}
+	m.mu.Lock()
+	mp := m.procs[procID]
+	m.mu.Unlock()
+	changed := false
+	if mp != nil {
+		changed = m.terminate(mp, processKillGrace)
+	} else if processLive(meta.PID, meta.StartToken) {
+		// This path covers an orphaned lease reconciled while its handle was
+		// absent. Ownership is still verified by the pid start token.
+		_ = signalTermGroup(meta.PGID)
+		time.Sleep(200 * time.Millisecond)
+		if processLive(meta.PID, meta.StartToken) {
+			_ = signalKillGroup(meta.PGID)
+		}
+		changed = true
+	}
+	if changed {
+		m.mu.Lock()
+		if cur, err := m.loadMetaLocked(procID); err == nil && (cur.Status == processRunning || cur.Status == processExited) {
+			cur.Status = processKilled
+			cur.ExitCode = nil
+			_ = m.saveMetaLocked(cur)
+		}
+		m.mu.Unlock()
+	}
+	cur, err := m.loadMeta(procID)
+	if err != nil {
+		return "", err
+	}
+	return processStatusLine(cur), nil
+}
+
+func processStatusLine(meta *processMeta) string {
+	switch meta.Status {
+	case processExited:
+		code := -1
+		if meta.ExitCode != nil {
+			code = *meta.ExitCode
+		}
+		return fmt.Sprintf("exited(%d)", code)
+	case processKilled:
+		return "killed"
+	case processTimedOut:
+		return "timed_out"
+	case processLost:
+		return "lost"
+	default:
+		return "running"
+	}
+}
+
+func (m *ProcessManager) readOutput(procID, runID, readKey, filter string) (string, string, error) {
+	var filterRE *regexp.Regexp
+	if filter != "" {
+		re, err := regexp.Compile(filter)
+		if err != nil {
+			return "", "", fmt.Errorf("bad filter: %v", err)
+		}
+		filterRE = re
+	}
+	m.mu.Lock()
+	meta, err := m.loadMetaLocked(procID)
+	if err != nil {
+		m.mu.Unlock()
+		return "", "", err
+	}
+	if meta.RunID != runID {
+		m.mu.Unlock()
+		return "", "", fmt.Errorf("no such process %q", procID)
+	}
+	var start, end int64
+	truncated := false
+	status := processStatusLine(meta)
+	if prior, ok := meta.Reads[readKey]; ok && readKey != "" {
+		// A durable tool effect can be retried after a crash before its result
+		// commits. Replaying the recorded byte range makes that retry return the
+		// same output instead of advancing the cursor a second time.
+		start, end, status, filter, truncated = prior.Start, prior.End, prior.Status, prior.Filter, prior.Truncated
+		if filter != "" {
+			filterRE = regexp.MustCompile(filter)
+		} else {
+			filterRE = nil
+		}
+	} else {
+		start = meta.ReadOffset
+		st, statErr := os.Stat(filepath.Join(m.dir, procID+".log"))
+		if statErr != nil {
+			m.mu.Unlock()
+			return "", "", statErr
+		}
+		end = min(st.Size(), start+bashOutputMax)
+		truncated = st.Size() > start+bashOutputMax
+		if end < start {
+			end = start
+		}
+		meta.ReadOffset = end
+		if meta.Reads == nil {
+			meta.Reads = map[string]processRead{}
+		}
+		if readKey != "" {
+			meta.Reads[readKey] = processRead{Start: start, End: end, Status: status, Filter: filter, Truncated: truncated}
+		}
+		if err := m.saveMetaLocked(meta); err != nil {
+			m.mu.Unlock()
+			return "", "", err
+		}
+	}
+	m.mu.Unlock()
+
+	data, err := m.readLogRange(procID, start, end)
+	if err != nil {
+		return "", "", err
+	}
+	chunk := string(data)
+	if filterRE != nil {
+		var keep []string
+		for _, line := range strings.Split(chunk, "\n") {
+			if filterRE.MatchString(line) {
+				keep = append(keep, line)
+			}
+		}
+		chunk = strings.Join(keep, "\n")
+	}
+	if truncated {
+		chunk += "\n[... 32 KiB read limit reached; call bash_output again]"
+	}
+	return chunk, status, nil
+}
+
+func (m *ProcessManager) readLogRange(procID string, start, end int64) ([]byte, error) {
+	if end <= start {
+		return nil, nil
+	}
+	f, err := os.Open(filepath.Join(m.dir, procID+".log"))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(f, end-start))
+}
+
+func (m *ProcessManager) logTail(procID string, maxBytes int64) string {
+	data, err := os.ReadFile(filepath.Join(m.dir, procID+".log"))
+	if err != nil {
+		return ""
+	}
+	if int64(len(data)) > maxBytes {
+		data = data[int64(len(data))-maxBytes:]
+	}
+	return string(data)
+}
+
+func (m *ProcessManager) loadMeta(procID string) (*processMeta, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loadMetaLocked(procID)
+}
+
+func (m *ProcessManager) loadMetaLocked(procID string) (*processMeta, error) {
+	data, err := os.ReadFile(filepath.Join(m.dir, procID+".json"))
+	if err != nil {
+		return nil, fmt.Errorf("no such process %q", procID)
+	}
+	var meta processMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, err
+	}
+	return &meta, nil
+}
+
+func (m *ProcessManager) saveMetaLocked(meta *processMeta) error {
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(m.dir, meta.ID+".tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		_ = os.Remove(tmpName)
+		return writeErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(tmpName)
+		return closeErr
+	}
+	if err := os.Rename(tmpName, filepath.Join(m.dir, meta.ID+".json")); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func (m *ProcessManager) loadMetas() ([]processMeta, error) {
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []processMeta
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(m.dir, entry.Name()))
+		if err != nil {
+			continue
+		}
+		var meta processMeta
+		if json.Unmarshal(data, &meta) == nil && meta.ID != "" {
+			out = append(out, meta)
+		}
+	}
+	return out, nil
+}
+
+// ProcessTools returns bash_output and kill_process for a manager. They are
+// registered beside bash by hosts that enable run_in_background.
+func ProcessTools(m *ProcessManager) []tool.Tool {
+	return []tool.Tool{bashOutputTool{m}, killProcessTool{m}}
+}
+
+type bashOutputTool struct{ manager *ProcessManager }
+
+func (t bashOutputTool) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "bash_output", Version: "1",
+		Effect:      tool.EffectReadOnly,
+		Idempotent:  true,
+		Description: "Read output produced by a background bash process since the previous read (filter is an optional regex).",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{
+				"process_id":{"type":"string"},
+				"filter":{"type":"string"}
+			},
+			"required":["process_id"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+func (t bashOutputTool) Execute(_ context.Context, c tool.Call) (tool.Result, error) {
+	var a struct {
+		ProcessID string `json:"process_id"`
+		Filter    string `json:"filter"`
+	}
+	if err := json.Unmarshal(c.Input, &a); err != nil {
+		return tool.TextResult("bad input: "+err.Error(), true), nil
+	}
+	if a.ProcessID == "" {
+		return tool.TextResult("empty process_id", true), nil
+	}
+	readKey := c.IdempotencyKey
+	if readKey == "" {
+		readKey = c.CallID
+	}
+	chunk, status, err := t.manager.readOutput(a.ProcessID, c.RunID, readKey, a.Filter)
+	if err != nil {
+		return tool.TextResult(err.Error(), true), nil
+	}
+	return tool.TextResult(fmt.Sprintf("[%s status=%s]\n%s", a.ProcessID, status, chunk), false), nil
+}
+
+type killProcessTool struct{ manager *ProcessManager }
+
+func (t killProcessTool) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "kill_process", Version: "1",
+		Effect:      tool.EffectExec,
+		Description: "Terminate a background bash process (SIGTERM, then SIGKILL on the process group after 3s).",
+		InputSchema: json.RawMessage(`{
+			"type":"object",
+			"properties":{"process_id":{"type":"string"}},
+			"required":["process_id"],
+			"additionalProperties":false
+		}`),
+	}
+}
+
+func (t killProcessTool) Execute(_ context.Context, c tool.Call) (tool.Result, error) {
+	var a struct {
+		ProcessID string `json:"process_id"`
+	}
+	if err := json.Unmarshal(c.Input, &a); err != nil {
+		return tool.TextResult("bad input: "+err.Error(), true), nil
+	}
+	if a.ProcessID == "" {
+		return tool.TextResult("empty process_id", true), nil
+	}
+	status, err := t.manager.killProcess(a.ProcessID, c.RunID)
+	if err != nil {
+		return tool.TextResult(err.Error(), true), nil
+	}
+	return tool.TextResult(fmt.Sprintf("%s: %s", a.ProcessID, status), false), nil
+}

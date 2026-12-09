@@ -1196,7 +1196,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 		Sequence:       call.Sequence,
 		TaskID:         thread,
 		RunID:          thread,
-		IdempotencyKey: thread + "/" + call.ID,
+		IdempotencyKey: fmt.Sprintf("%s/%d/%s", thread, call.Sequence, call.ID),
 		Input:          input,
 		Workdir:        a.cfg.Workdir,
 		Emit: func(eventType string, data any) {

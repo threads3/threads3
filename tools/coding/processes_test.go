@@ -1,0 +1,328 @@
+package coding
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/threads3/threads3/tool"
+)
+
+func processTool(t *testing.T, mgr *ProcessManager, name string) tool.Tool {
+	t.Helper()
+	for _, tt := range ProcessTools(mgr) {
+		if tt.Spec().Name == name {
+			return tt
+		}
+	}
+	t.Fatalf("process tool %s missing", name)
+	return nil
+}
+
+func executeProcessTool(t *testing.T, tt tool.Tool, runID, key, input string) string {
+	t.Helper()
+	res, err := tt.Execute(context.Background(), tool.Call{
+		RunID: runID, CallID: key, IdempotencyKey: key,
+		Input: json.RawMessage(input),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.Content[0].Text
+}
+
+func waitForFileText(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(path)
+		if strings.Contains(string(data), want) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	data, _ := os.ReadFile(path)
+	t.Fatalf("log did not contain %q: %q", want, data)
+}
+
+func TestBackgroundProcessOutputAndKill(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	work := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	starter := mgr.Starter("run-1")
+	procID, pid, err := starter.Start(context.Background(), tool.ProcessSpec{
+		Command: "echo ready; sleep 30", Workdir: work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if procID == "" || pid <= 0 {
+		t.Fatalf("bad start result %q %d", procID, pid)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "ready")
+
+	outTool := processTool(t, mgr, "bash_output")
+	out := executeProcessTool(t, outTool, "run-1", "read-1", `{"process_id":"`+procID+`"}`)
+	if !strings.Contains(out, "status=running") || !strings.Contains(out, "ready") {
+		t.Fatalf("bash_output = %q", out)
+	}
+
+	killTool := processTool(t, mgr, "kill_process")
+	killed := executeProcessTool(t, killTool, "run-1", "kill-1", `{"process_id":"`+procID+`"}`)
+	if !strings.Contains(killed, "killed") {
+		t.Fatalf("kill_process = %q", killed)
+	}
+	out = executeProcessTool(t, outTool, "run-1", "read-2", `{"process_id":"`+procID+`"}`)
+	if !strings.Contains(out, "status=killed") {
+		t.Fatalf("post-kill output = %q", out)
+	}
+}
+
+func TestBackgroundProcessOutputCursorRetryIsStable(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	work := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	gate := filepath.Join(work, "go")
+	starter := mgr.Starter("run-1")
+	procID, _, err := starter.Start(context.Background(), tool.ProcessSpec{
+		Command: "echo first; while [ ! -e go ]; do sleep 0.02; done; echo second; sleep 30",
+		Workdir: work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "first")
+	outTool := processTool(t, mgr, "bash_output")
+	first := executeProcessTool(t, outTool, "run-1", "same-key", `{"process_id":"`+procID+`"}`)
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "second")
+	retry := executeProcessTool(t, outTool, "run-1", "same-key", `{"process_id":"`+procID+`"}`)
+	if retry != first {
+		t.Fatalf("idempotent retry changed:\nfirst %q\nretry %q", first, retry)
+	}
+	next := executeProcessTool(t, outTool, "run-1", "next-key", `{"process_id":"`+procID+`"}`)
+	if !strings.Contains(next, "second") || strings.Contains(next, "first") {
+		t.Fatalf("incremental read = %q", next)
+	}
+}
+
+func TestBackgroundProcessTimeout(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, _, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "echo before; sleep 30", Workdir: t.TempDir(), Timeout: 150 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		meta, err := mgr.loadMeta(procID)
+		if err == nil && meta.Status == processTimedOut {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	meta, _ := mgr.loadMeta(procID)
+	t.Fatalf("process did not time out: %+v", meta)
+}
+
+func TestProcessManagerCloseKillsProcessGroup(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	work := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	procID, shellPID, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "sleep 30 & echo $! > child.pid; wait", Workdir: work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var childPID int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		data, _ := os.ReadFile(filepath.Join(work, "child.pid"))
+		if n, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &childPID); err == nil && n == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if childPID == 0 {
+		t.Fatal("child pid was not written")
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && (processAlive(shellPID) || processAlive(childPID)) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAlive(shellPID) || processAlive(childPID) {
+		t.Fatalf("process group survived close: shell %d child %d", shellPID, childPID)
+	}
+	meta, err := mgr.loadMeta(procID)
+	if err != nil || meta.Status != processKilled {
+		t.Fatalf("meta %+v err %v", meta, err)
+	}
+}
+
+func TestProcessManagerRecoversCrashedOwner(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	procID, pid, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		Command: "sleep 30", Workdir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crashed owner by making the persisted owner identity neither
+	// the current process nor a live verifiable process. The child identity is
+	// left intact, so recovery may prove ownership before killing it.
+	mgr.mu.Lock()
+	meta, err := mgr.loadMetaLocked(procID)
+	if err != nil {
+		mgr.mu.Unlock()
+		t.Fatal(err)
+	}
+	meta.OwnerPID = 999999
+	meta.OwnerStart = "definitely-not-live"
+	if err := mgr.saveMetaLocked(meta); err != nil {
+		mgr.mu.Unlock()
+		t.Fatal(err)
+	}
+	mgr.mu.Unlock()
+
+	recovered, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recovered.Close()
+	defer mgr.Close()
+	meta, err = recovered.loadMeta(procID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Status != processKilled {
+		t.Fatalf("recovery status %+v", meta)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && processAlive(pid) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if processAlive(pid) {
+		t.Fatal("orphaned child survived recovery")
+	}
+}
+
+func TestBackgroundProcessStartIsIdempotent(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	mgr, err := NewProcessManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	spec := tool.ProcessSpec{
+		Command: "sleep 30", Workdir: t.TempDir(), IdempotencyKey: "thread/call",
+	}
+	id1, pid1, err := mgr.Starter("run-1").Start(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, pid2, err := mgr.Starter("run-1").Start(context.Background(), spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id1 != id2 || pid1 != pid2 {
+		t.Fatalf("retried start duplicated process: %s/%d vs %s/%d", id1, pid1, id2, pid2)
+	}
+}
+
+func TestCappedLogWriterBoundsVerboseOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.log")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &cappedLogWriter{f: f}
+	input := strings.Repeat("x", processLogMax+1024)
+	n, err := w.Write([]byte(input))
+	if err != nil || n != len(input) {
+		t.Fatalf("write = %d, %v", n, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > processLogMax+128 {
+		t.Fatalf("log grew past cap: %d", len(data))
+	}
+	if !strings.Contains(string(data), "background log truncated") {
+		t.Fatal("truncation marker missing")
+	}
+}
+
+func TestCappedLogWriterDoesNotMarkUntruncatedOutput(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "out.log")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &cappedLogWriter{f: f}
+	if _, err := w.Write([]byte("short\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "short\n" {
+		t.Fatalf("untruncated log = %q", data)
+	}
+}

@@ -94,6 +94,14 @@ type ProcessSpec struct {
 	Workdir string
 	// Sandbox confines the process when non-nil.
 	Sandbox *sandbox.Spec
+	// Timeout optionally bounds the background process lifetime. Zero means
+	// no manager-imposed lifetime; callers use kill_process for open-ended
+	// servers and watchers.
+	Timeout time.Duration
+	// IdempotencyKey deduplicates a retried start after an owner crash. It is
+	// part of the specification because the tool runtime, not the process
+	// manager, owns the durable call identity.
+	IdempotencyKey string
 }
 
 // ProcessStarter launches detached background processes on behalf of
@@ -131,7 +139,9 @@ type Call struct {
 	AttemptID string
 	// Sequence is the agent-runtime ordinal of this call within its input.
 	// It distinguishes reused provider call ids across turns.
-	Sequence       int `json:"-"`
+	Sequence int `json:"-"`
+	// IdempotencyKey is stable for one durable call across crash retries and
+	// distinct when a provider reuses the same call id in a later turn.
 	IdempotencyKey string
 	Input          json.RawMessage
 	// Workdir is the normalized workspace root the call operates in.
