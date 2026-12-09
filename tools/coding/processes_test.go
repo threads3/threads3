@@ -90,6 +90,32 @@ func TestBackgroundProcessOutputAndKill(t *testing.T) {
 	}
 }
 
+func TestProcessToolsRejectPathLikeProcessID(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "leases")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	forged := processMeta{ID: "../forged", RunID: "run-1", Status: processExited}
+	data, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "forged.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	killTool := processTool(t, mgr, "kill_process")
+	out := executeProcessTool(t, killTool, "run-1", "kill-forged", `{"process_id":"../forged"}`)
+	if !strings.Contains(out, "no such process") {
+		t.Fatalf("path-like process id was accepted: %q", out)
+	}
+}
+
 func TestBackgroundProcessOutputCursorRetryIsStable(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")

@@ -654,7 +654,16 @@ func (m *ProcessManager) loadMeta(procID string) (*processMeta, error) {
 	return m.loadMetaLocked(procID)
 }
 
+var validProcessID = regexp.MustCompile(`^proc_[0-9a-f]{32}$`)
+
 func (m *ProcessManager) loadMetaLocked(procID string) (*processMeta, error) {
+	// Process ids cross the model/tool boundary. Treat them as opaque tokens of
+	// exactly the manager-generated shape before using one in a filesystem path;
+	// otherwise a caller outside the sandbox could use ".." to make the host
+	// consume a forged lease and signal an unrelated process.
+	if !validProcessID.MatchString(procID) {
+		return nil, fmt.Errorf("no such process %q", procID)
+	}
 	data, err := os.ReadFile(filepath.Join(m.dir, procID+".json"))
 	if err != nil {
 		return nil, fmt.Errorf("no such process %q", procID)
