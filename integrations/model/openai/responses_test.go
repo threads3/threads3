@@ -1,9 +1,13 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/gif"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -235,6 +239,128 @@ data: {"type":"response.completed","response":{"id":"r1","status":"completed","u
 	msg := items[2].(map[string]any)
 	if msg["type"] != "message" || msg["role"] != "user" {
 		t.Fatalf("user msg item = %v", msg)
+	}
+}
+
+// TestResponsesToolResultImageOutputMapping verifies that media produced by a
+// tool stays media on the Responses wire. Function outputs may legally be a
+// list of input_text/input_image/input_file parts; flattening them to the
+// chat-completions placeholder would let the model answer without ever seeing
+// the image.
+func TestResponsesToolResultImageOutputMapping(t *testing.T) {
+	srv := newRespServer(t, `
+event: response.completed
+data: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}
+
+`)
+	png := []byte("\x89PNGfake")
+	collect(t, respClient(srv), &model.Request{Messages: []schema.Message{
+		{Role: schema.RoleAssistant, Content: []schema.Block{
+			{Type: schema.BlockToolUse, ToolCallID: "read-1", ToolName: "read_file", Input: json.RawMessage(`{"path":"shot.png"}`)},
+		}},
+		{Role: schema.RoleUser, Content: []schema.Block{
+			{Type: schema.BlockToolResult, ToolCallID: "read-1", Content: []schema.Block{
+				{Type: schema.BlockText, Text: "screenshot follows"},
+				{Type: schema.BlockImage, MediaType: "image/png", Data: png},
+			}},
+		}},
+	}})
+	var req map[string]any
+	if err := json.Unmarshal(srv.Bodies[0], &req); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := req["input"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("input items = %v", items)
+	}
+	out := items[1].(map[string]any)
+	if out["type"] != "function_call_output" || out["call_id"] != "read-1" {
+		t.Fatalf("function_call_output item = %v", out)
+	}
+	parts, ok := out["output"].([]any)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("tool output is not a two-part media list: %v", out["output"])
+	}
+	textPart := parts[0].(map[string]any)
+	if textPart["type"] != "input_text" || textPart["text"] != "screenshot follows" {
+		t.Fatalf("text output part = %v", textPart)
+	}
+	imagePart := parts[1].(map[string]any)
+	wantURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+	if imagePart["type"] != "input_image" || imagePart["image_url"] != wantURL {
+		t.Fatalf("image output part = %v", imagePart)
+	}
+}
+
+// OpenAI accepts GIF input only when it is not animated. An animated GIF
+// returned by read_file must therefore degrade to explicit text instead of
+// being sent as input_image, because the provider would reject the whole
+// follow-up request and the model would lose even the tool's text output.
+func TestResponsesToolResultAnimatedGIFIsOmitted(t *testing.T) {
+	srv := newRespServer(t, `
+event: response.completed
+data: {"type":"response.completed","response":{"id":"r1","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}
+
+`)
+	palette := []color.Color{color.Black, color.White}
+	frame1 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	frame2 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	frame2.SetColorIndex(0, 0, 1)
+	var encoded bytes.Buffer
+	if err := gif.EncodeAll(&encoded, &gif.GIF{Image: []*image.Paletted{frame1, frame2}, Delay: []int{1, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	if frames, valid := gifImageFrameCount(encoded.Bytes()); !valid || frames != 2 {
+		t.Fatalf("test fixture frame count=%d valid=%v, want animated 2/true", frames, valid)
+	}
+	var staticEncoded bytes.Buffer
+	if err := gif.EncodeAll(&staticEncoded, &gif.GIF{Image: []*image.Paletted{frame1}, Delay: []int{1}}); err != nil {
+		t.Fatal(err)
+	}
+	if frames, valid := gifImageFrameCount(staticEncoded.Bytes()); !valid || frames != 1 {
+		t.Fatalf("static GIF frame count=%d valid=%v, want 1/true", frames, valid)
+	}
+	collect(t, respClient(srv), &model.Request{Messages: []schema.Message{
+		{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "read-gif", ToolName: "read_file"}}},
+		{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockToolResult, ToolCallID: "read-gif", Content: []schema.Block{
+			{Type: schema.BlockText, Text: "animation captured"},
+			{Type: schema.BlockImage, MediaType: "image/gif", Data: encoded.Bytes()},
+		}}}},
+	}})
+	var req map[string]any
+	if err := json.Unmarshal(srv.Bodies[0], &req); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := req["input"].([]any)
+	out := items[1].(map[string]any)
+	parts, _ := out["output"].([]any)
+	for _, part := range parts {
+		partMap := part.(map[string]any)
+		if partMap["type"] == "input_image" {
+			t.Fatalf("animated GIF was sent as input_image: %v", parts)
+		}
+	}
+	if len(parts) != 2 || parts[1].(map[string]any)["type"] != "input_text" ||
+		!strings.Contains(parts[1].(map[string]any)["text"].(string), "non-animated GIF") {
+		t.Fatalf("animated GIF did not degrade to an explicit text omission: %v", parts)
+	}
+}
+
+// A block may carry both a provider-fetchable URL and inline bytes (for
+// example after a host hydrates a stored reference). The URL is the value the
+// Responses API will actually fetch, so unusable inline GIF bytes must not
+// hide a usable remote image.
+func TestResponsesImageURLTakesPrecedenceOverInlineGIFBytes(t *testing.T) {
+	palette := []color.Color{color.Black, color.White}
+	frame1 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	frame2 := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	var encoded bytes.Buffer
+	if err := gif.EncodeAll(&encoded, &gif.GIF{Image: []*image.Paletted{frame1, frame2}, Delay: []int{1, 1}}); err != nil {
+		t.Fatal(err)
+	}
+	url, omission := responsesImageURL(schema.Block{Type: schema.BlockImage, MediaType: "image/gif", URL: "https://example.com/frame.png", Data: encoded.Bytes()})
+	if omission != "" || url != "https://example.com/frame.png" {
+		t.Fatalf("url=%q omission=%q, want usable URL preserved", url, omission)
 	}
 }
 
