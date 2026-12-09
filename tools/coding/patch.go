@@ -40,7 +40,7 @@ const ApplyPatchDescription = `Apply a patch that adds, updates, deletes or rena
 +<added line>
 *** Delete File: <path>
 *** End Patch
-Each hunk needs enough unchanged context (normally 3 lines above and below) to be unique; line numbers are not used. Paths are relative to the working directory. The patch is checked as a whole before anything is written: if any hunk does not apply, nothing changes. If a backend write or delete fails after validation, already applied file changes are restored when possible and any rollback failure is reported. Deleting or moving a symbolic link is rejected because byte-level rollback cannot recreate the link.`
+Each hunk needs enough unchanged context (normally 3 lines above and below) to be unique; line numbers are not used. Paths are relative to the working directory. The patch is checked as a whole before anything is written: if any hunk does not apply, nothing changes. If a backend write or delete fails after validation, already applied file changes are restored when possible and any rollback failure is reported. Directly patching a symbolic link is rejected because byte-level rollback cannot recreate the link entry.`
 
 // PatchKind is what a patch does to one file.
 type PatchKind string
