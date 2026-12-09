@@ -316,3 +316,34 @@ func TestReusedTaskCallIDDoesNotCopyChildUsageTwice(t *testing.T) {
 		t.Fatalf("usage copies=%d input=%d, want 1 copy and 7 input tokens", copies, input)
 	}
 }
+
+type structuredBudgetAnswer struct {
+	City string `json:"city"`
+}
+
+func TestStructuredOutputReminderDoesNotResetBudget(t *testing.T) {
+	m := fake.New(fake.Config{
+		Capabilities: model.Capabilities{StructuredOutput: true},
+		Steps: []fake.Step{
+			usageText("not json", 100, 0),
+			usageText(`{"city":"Rome"}`, 1, 0),
+		},
+	})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
+		deep.WithOutput[structuredBudgetAnswer](),
+		deep.WithMiddleware(deep.Budget(deep.BudgetConfig{MaxInputTokens: 50})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Invoke(ctx, "budget-output-reminder", deep.Prompt("weather")); err != nil {
+		t.Fatal(err)
+	}
+	reqs := m.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("model requests = %d, want 2", len(reqs))
+	}
+	last := reqs[1].Messages[len(reqs[1].Messages)-1]
+	if last.ID != "budget-wrapup" {
+		t.Fatalf("structured-output correction reset the exhausted budget: %+v", last)
+	}
+}

@@ -164,6 +164,7 @@ func ContextAs[T any](context.Context) (T, bool)
 func Emit(context.Context, any)
 func Forward(context.Context, Event)
 func ForwardTask(context.Context, string, string, Event)
+func IsInternalUserMessage(schema.Message) bool
 func JSONAnswer(string, json.RawMessage) (json.RawMessage, error)
 func MiddlewareFuncs(string, MiddlewareOptions) Middleware
 func ModelStreamStarted(context.Context) bool

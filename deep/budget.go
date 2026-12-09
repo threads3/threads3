@@ -57,10 +57,14 @@ func Budget(cfg BudgetConfig) agent.Middleware { return budgetMW{cfg: cfg} }
 
 func (budgetMW) Name() string { return "budget" }
 
+func budgetUserBoundary(m schema.Message) bool {
+	return m.Role == schema.RoleUser && turnBoundary(m) && !agent.IsInternalUserMessage(m)
+}
+
 func runMessages(msgs []schema.Message) []schema.Message {
 	start := 0
 	for i, m := range msgs {
-		if m.Role == schema.RoleUser && turnBoundary(m) {
+		if budgetUserBoundary(m) {
 			start = i
 		}
 	}
@@ -144,7 +148,7 @@ func totalsFromEntries(cat catalog.Catalog, entries []log.Entry) (budgetTotals, 
 			if at.IsZero() {
 				at = e.Time
 			}
-			if m.Role == schema.RoleUser && turnBoundary(m) {
+			if budgetUserBoundary(m) {
 				reset(at)
 				continue
 			}
