@@ -604,6 +604,41 @@ func TestFilesystemApprovalShowsOperationAndPath(t *testing.T) {
 	}
 }
 
+func TestFilesystemApprovalDoesNotTruncateLongTarget(t *testing.T) {
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	name := strings.Repeat("long  target ", 10) + "final.env"
+	target := filepath.Join(dir, name)
+	if err := os.WriteFile(target, []byte("TOKEN=x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "r", ToolName: "read_file", Input: json.RawMessage(`{"path":"` + name + `"}`)}}}},
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+	}})
+	a, err := code.New(m, code.Config{
+		Workdir: dir, ConfigDir: t.TempDir(), ApprovalMode: code.ModeAuto,
+		DeepOptions: []deep.Option{deep.WithPermissions(deep.AskFor(deep.Read, target))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	model := tui.New(tui.Config{Agent: a, Workdir: dir})
+	for _, r := range "read" {
+		model, _ = model.Update(key(r, string(r)))
+	}
+	var cmd tea.Cmd
+	model, cmd = model.Update(key(tea.KeyEnter, ""))
+	model = drain(t, model, cmd)
+	view := model.View().Content
+	if strings.Contains(view, "…") || !strings.Contains(view, "final.env") {
+		t.Fatalf("long approval target was truncated or omitted: %q", view)
+	}
+}
+
 func TestApprovalModeChangeRejectsLegacySession(t *testing.T) {
 	dir, conf := t.TempDir(), t.TempDir()
 	a, err := code.New(fake.New(fake.Config{}), code.Config{Workdir: dir, ConfigDir: conf})

@@ -682,8 +682,10 @@ func (m *uiModel) showApproval() {
 	// filesystem permission prompts, for example, carry a human-oriented
 	// operation/path description. Policy approvals instead have a generic
 	// description plus the decisive arguments. Show both pieces when both exist,
-	// clipped as one transcript line, so neither the operation nor its target is
-	// hidden from the reviewer.
+	// and do not clip or whitespace-normalize them: the exact target is the
+	// security decision itself, and truncation or collapsed spaces can make two
+	// different paths or commands indistinguishable. The soft-wrapping transcript
+	// owns presentation of long details.
 	detail := approvalText(r.Description)
 	if args := approvalText(string(r.Args)); len(args) != 0 && string(r.Args) != "null" {
 		if detail != "" {
@@ -691,7 +693,7 @@ func (m *uiModel) showApproval() {
 		}
 		detail += args
 	}
-	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, clip(detail, 140))))
+	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, detail)))
 }
 
 func (m *uiModel) answer(d deep.Decision) tea.Cmd {
