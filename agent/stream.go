@@ -180,14 +180,25 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 			yield(Event{}, err)
 			return
 		}
+		ctx, usage := contextWithStreamInvocationUsage(ctx)
 		finish := func(res *Result, err error) {
 			if res == nil {
 				res = &Result{Thread: thread}
+			}
+			if res.Usage == nil {
+				// Some cancellation paths abandon the durable invocation before its
+				// normal Result envelope exists. The shared accumulator still knows
+				// about every model call that completed in this process, so attach
+				// that snapshot rather than making the interrupted work look free.
+				res.Usage = usage.snapshot()
 			}
 			yield(Event{Kind: EventResult, Agent: a.cfg.Name, Result: res}, err)
 		}
 		ctx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		// The shared invocation accumulator is installed before finish above so
+		// cancellation can still expose completed model usage when Invoke is
+		// still unwinding a tool after the terminal stream event.
 		deltas, unsubscribe := a.events.subscribe(thread)
 		defer unsubscribe()
 		h, err := a.store.Open(ctx, thread, log.ReadOnly)
@@ -278,7 +289,12 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 				case out := <-done:
 					finish(out.res, out.err)
 				case <-time.After(100 * time.Millisecond):
-					finish(nil, ctx.Err())
+					// Do not wait indefinitely for a tool that ignores cancellation,
+					// but do not erase completed model work either. The snapshot only
+					// includes calls that finished before this cancellation boundary;
+					// a still-running model call is excluded because its provider
+					// outcome is not yet known.
+					finish(&Result{Thread: thread, Usage: usage.snapshot()}, ctx.Err())
 				}
 				return
 			case <-time.After(10 * time.Millisecond):

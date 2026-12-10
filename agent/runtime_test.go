@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"errors"
 
@@ -334,6 +335,106 @@ func TestResultUsageCountsOnlyExecutedModels(t *testing.T) {
 	}
 	if res.Usage != nil {
 		t.Fatalf("continue counted replayed usage: %+v", res.Usage)
+	}
+}
+
+func TestStreamCancellationPreservesExecutedUsage(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	step := callStep("c1", "lookup", `{}`)
+	step.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	toolDone := make(chan struct{})
+	var closeStarted, closeToolDone sync.Once
+	lookup := tool.Func(tool.Spec{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			closeStarted.Do(func() { close(started) })
+			<-release
+			closeToolDone.Do(func() { close(toolDone) })
+			return tool.TextResult("answer", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{step, textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cancel after the first model response has committed but while the tool is
+	// still executing. The stream's cancellation path used to return before the
+	// invocation outcome was available; completed model usage must nevertheless
+	// remain visible instead of making the canceled segment look free.
+	go func() {
+		<-started
+		cancel()
+	}()
+	var result *agent.Result
+	var streamErr error
+	for ev, err := range a.Stream(ctx, "cancel-usage", agent.Prompt("start")) {
+		if ev.Kind == agent.EventResult {
+			result, streamErr = ev.Result, err
+		}
+	}
+	close(release)
+	select {
+	case <-toolDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tool did not finish after the stream was released")
+	}
+	if streamErr == nil {
+		t.Fatal("canceled stream finished without the cancellation error")
+	}
+	if result == nil || result.Usage == nil || result.Usage.InputTokens != 3 || result.Usage.OutputTokens != 4 || !result.Usage.Known {
+		t.Fatalf("canceled stream usage %+v err=%v, want the completed model call preserved", result, streamErr)
+	}
+}
+
+func TestNestedInvocationUsageIsIsolated(t *testing.T) {
+	ctx := context.Background()
+	childStep := textStep("child")
+	childStep.Message.Usage = &schema.Usage{InputTokens: 5, OutputTokens: 6, Known: true}
+	childModel := fake.New(fake.Config{Steps: []fake.Step{childStep}})
+	child, err := agent.New(agent.Config{Model: childModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var childUsage *schema.Usage
+	delegate := tool.Func(tool.Spec{Name: "delegate", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			res, err := child.Invoke(ctx, "nested-usage-child", agent.Prompt("child"))
+			if res != nil {
+				childUsage = res.Usage
+			}
+			if err != nil {
+				return tool.Result{}, err
+			}
+			return tool.TextResult("child done", false), nil
+		})
+	parentCall := callStep("p1", "delegate", `{}`)
+	parentCall.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	parentDone := textStep("parent done")
+	parentDone.Message.Usage = &schema.Usage{InputTokens: 1, OutputTokens: 1, Known: true}
+	parentModel := fake.New(fake.Config{Steps: []fake.Step{parentCall, parentDone}})
+	parent, err := agent.New(agent.Config{Model: parentModel, Tools: []tool.Tool{delegate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Nested agent invocations are separate invocations even though tools inherit
+	// the parent context. The child must not observe the parent's already
+	// accumulated usage, and the parent must not absorb child usage unless the
+	// delegating tool explicitly reports that rollup with ReportUsage.
+	res, err := parent.Invoke(ctx, "nested-usage-parent", agent.Prompt("parent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if childUsage == nil || childUsage.InputTokens != 5 || childUsage.OutputTokens != 6 {
+		t.Fatalf("nested child usage %+v, want only the child model call", childUsage)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 4 || res.Usage.OutputTokens != 5 {
+		t.Fatalf("parent usage %+v, want only the two parent model calls", res.Usage)
 	}
 }
 

@@ -344,8 +344,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	ctx = context.WithValue(ctx, threadContextKey{}, thread)
 	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Workdir: a.cfg.Workdir, Store: a.cfg.KV, Model: a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model})
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
-	usage := new(invocationUsage)
-	ctx = context.WithValue(ctx, invocationUsageKey{}, usage)
+	ctx, usage := contextWithInvocationUsage(ctx)
 	replay := keyed.doneEntry != ""
 	attrs := map[string]any{}
 	if replay {
@@ -523,9 +522,39 @@ type runtimeContextKey struct{}
 type branchContextKey struct{}
 type invocationUsageKey struct{}
 
+// contextWithStreamInvocationUsage installs an unbound accumulator for the
+// one invocation a Stream is about to start. Stream needs access to that same
+// cell when caller cancellation makes it return before Invoke has finished
+// unwinding. The cell starts unbound so Invoke can claim it; installing an
+// already-bound cell would make Invoke allocate a different cell and recreate
+// the cancellation accounting gap this mechanism exists to close.
+func contextWithStreamInvocationUsage(ctx context.Context) (context.Context, *invocationUsage) {
+	usage := new(invocationUsage)
+	return context.WithValue(ctx, invocationUsageKey{}, usage), usage
+}
+
+// contextWithInvocationUsage binds the accumulator for one Invoke call. It
+// reuses only an unbound cell installed by Stream. Nested agent invocations
+// inherit the parent context through tool execution, but they are separate
+// invocations and therefore allocate independent accumulators; delegating
+// tools that want a rollup must explicitly call ReportUsage.
+func contextWithInvocationUsage(ctx context.Context) (context.Context, *invocationUsage) {
+	if usage, ok := ctx.Value(invocationUsageKey{}).(*invocationUsage); ok && usage.bound.CompareAndSwap(false, true) {
+		return ctx, usage
+	}
+	usage := new(invocationUsage)
+	usage.bound.Store(true)
+	return context.WithValue(ctx, invocationUsageKey{}, usage), usage
+}
+
 type invocationUsage struct {
 	mu    sync.Mutex
 	total *schema.Usage
+	// bound records whether an Invoke call has claimed this accumulator. Only
+	// the stream-owned cell created for one invocation may transition from
+	// unbound to bound; accumulators created inside Invoke start bound so a
+	// nested child cannot claim the parent's counter through context inheritance.
+	bound atomic.Bool
 }
 
 func (u *invocationUsage) add(usage *schema.Usage) {
