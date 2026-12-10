@@ -587,6 +587,46 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 			t.Fatalf("read-only parent GOPATH env %q, want scratch storage %q", got, wantScratch)
 		}
 	}
+
+	// A non-dangling symlink whose link and target both live inside the
+	// workspace is mounted with the workspace, so the sandboxed command can use
+	// the exact configured spelling. Preserving it keeps install output on the
+	// same durable storage the user selected.
+	realGopath := filepath.Join(workdir, "real-go")
+	if err := os.MkdirAll(realGopath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validLinkGopath := filepath.Join(workdir, "valid-link-go")
+	if err := os.Symlink(realGopath, validLinkGopath); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOPATH", validLinkGopath)
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPROXY", "https://proxy.example.test")
+	got, _ = run(t, cfg)
+	wantLinkedWorkspace := validLinkGopath + "\n\nhttps://proxy.example.test"
+	if got != wantLinkedWorkspace {
+		t.Fatalf("valid workspace symlink GOPATH env %q, want preserved storage %q", got, wantLinkedWorkspace)
+	}
+
+	// A settings symlink inside the workspace is readable by the sandboxed go
+	// command. Its GOPROXY=off setting must still suppress scratch redirection;
+	// otherwise the only offline module cache would be hidden by an empty cache.
+	offlineSettings := filepath.Join(workdir, "go-env-settings")
+	if err := os.WriteFile(offlineSettings, []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkedSettings := filepath.Join(workdir, "linked-go-env")
+	if err := os.Symlink(offlineSettings, linkedSettings); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", linkedSettings)
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPROXY", "")
+	if got, _ := run(t, cfg); got != "\n\n" {
+		t.Fatalf("workspace GOENV symlink storage env %q, want empty storage preserved", got)
+	}
 }
 
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {

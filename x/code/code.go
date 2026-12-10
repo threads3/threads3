@@ -571,6 +571,15 @@ func goUserSettings(getenv func(string) string, visible func(string) bool) (map[
 	return settings, false
 }
 
+// sandboxTarget describes a path after resolving the portions that already
+// exist. danglingSymlink means traversal passed through a symlink whose target
+// does not exist. Such a path is not merely missing: mkdir -p cannot create the
+// target through the link because the link itself already occupies that path.
+type sandboxTarget struct {
+	path            string
+	danglingSymlink bool
+}
+
 // resolveSandboxTarget resolves the part of path that already exists while
 // preserving the missing suffix lexically. This distinction matters for cache
 // and install directories: Go can create a missing directory during the build,
@@ -578,21 +587,21 @@ func goUserSettings(getenv func(string) string, visible func(string) bool) (map[
 // existing ancestor still catches the important escape case — for example, a
 // symlink inside the workspace that points at host storage must make its
 // missing children resolve outside the workspace as well.
-func resolveSandboxTarget(path string) (string, error) {
+func resolveSandboxTarget(path string) (sandboxTarget, error) {
 	return resolveSandboxTargetDepth(path, 0)
 }
 
-func resolveSandboxTargetDepth(path string, depth int) (string, error) {
+func resolveSandboxTargetDepth(path string, depth int) (sandboxTarget, error) {
 	if depth >= 64 {
-		return "", fmt.Errorf("resolve %q: too many symlink levels", path)
+		return sandboxTarget{}, fmt.Errorf("resolve %q: too many symlink levels", path)
 	}
 	clean := filepath.Clean(path)
 	resolved, err := filepath.EvalSymlinks(clean)
 	if err == nil {
-		return resolved, nil
+		return sandboxTarget{path: resolved}, nil
 	}
 	if !os.IsNotExist(err) {
-		return "", err
+		return sandboxTarget{}, err
 	}
 
 	// Walk upward until an existing ancestor is found. The missing components
@@ -606,18 +615,18 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 		if err == nil {
 			info, err := os.Stat(resolvedAncestor)
 			if err != nil {
-				return "", err
+				return sandboxTarget{}, err
 			}
 			if !info.IsDir() {
-				return "", fmt.Errorf("resolve %q: existing ancestor %q is not a directory", path, resolvedAncestor)
+				return sandboxTarget{}, fmt.Errorf("resolve %q: existing ancestor %q is not a directory", path, resolvedAncestor)
 			}
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
 			}
-			return resolvedAncestor, nil
+			return sandboxTarget{path: resolvedAncestor}, nil
 		}
 		if !os.IsNotExist(err) {
-			return "", err
+			return sandboxTarget{}, err
 		}
 
 		// EvalSymlinks also reports not-exist when current is a symlink whose
@@ -630,31 +639,81 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
 			linkTarget, err := os.Readlink(current)
 			if err != nil {
-				return "", err
+				return sandboxTarget{}, err
 			}
 			if !filepath.IsAbs(linkTarget) {
 				linkTarget = filepath.Join(filepath.Dir(current), linkTarget)
 			}
-			resolvedAncestor, err := resolveSandboxTargetDepth(linkTarget, depth+1)
+			target, err := resolveSandboxTargetDepth(linkTarget, depth+1)
 			if err != nil {
-				return "", err
+				return sandboxTarget{}, err
 			}
+			dangling := target.danglingSymlink
+			if info, statErr := os.Stat(target.path); statErr != nil {
+				if !os.IsNotExist(statErr) {
+					return sandboxTarget{}, statErr
+				}
+				dangling = true
+			} else if !info.IsDir() {
+				return sandboxTarget{}, fmt.Errorf("resolve %q: symlink target %q is not a directory", path, target.path)
+			}
+			resolvedAncestor := target.path
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
 			}
-			return resolvedAncestor, nil
+			return sandboxTarget{path: resolvedAncestor, danglingSymlink: dangling}, nil
 		}
 		if lstatErr != nil && !os.IsNotExist(lstatErr) {
-			return "", lstatErr
+			return sandboxTarget{}, lstatErr
 		}
 
 		parent := filepath.Dir(current)
 		if parent == current {
-			return "", fmt.Errorf("resolve %q: no existing ancestor", path)
+			return sandboxTarget{}, fmt.Errorf("resolve %q: no existing ancestor", path)
 		}
 		missing = append(missing, filepath.Base(current))
 		current = parent
 	}
+}
+
+// lexicalWithin reports whether path is lexically beneath root without
+// consulting the filesystem. The sandbox mounts root directories, so a symlink
+// spelled beneath a mounted root is itself present inside the namespace. Its
+// target still has to resolve beneath a permitted root separately; this helper
+// only distinguishes links carried by the mount from outside aliases that were
+// never mounted.
+func lexicalWithin(root, path string) bool {
+	if root == "" || path == "" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+func lexicalWithinAny(path string, roots []string) bool {
+	for _, root := range roots {
+		if lexicalWithin(root, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// sandboxAliasUsable decides whether the original spelling of a symlinked path
+// can be used inside the sandbox. Valid workspace-internal symlinks must remain
+// usable: they are part of the mounted workspace and often represent deliberate
+// project storage layout. Outside aliases are rejected because bubblewrap mounts
+// only the canonical target, not the alias; dangling symlinks are rejected
+// because recursive directory creation cannot create through them.
+func sandboxAliasUsable(path string, target sandboxTarget, spellingRoots []string) bool {
+	clean := filepath.Clean(path)
+	if target.path == clean {
+		return true
+	}
+	if target.danglingSymlink {
+		return false
+	}
+	return lexicalWithinAny(clean, spellingRoots)
 }
 
 // sandboxReadVisible approximates the read allowlist shared by the Seatbelt
@@ -663,24 +722,17 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 // target because both sandbox backends mount resolved paths. A missing target
 // is potentially visible when its nearest existing ancestor is visible: the
 // sandboxed command can create it there and then read what it created.
-//
-// Symlinked storage is deliberately not preserved even when its ultimate target
-// is inside the workspace. bubblewrap mounts the canonical workspace but does
-// not recreate outside alias symlinks, and a dangling symlink cannot be turned
-// into a directory by mkdir -p because the link already occupies that path.
-// Redirecting such online caches to scratch is conservative and safe; offline
-// caches are still protected by the GOPROXY=off branch before this predicate is
-// consulted.
 func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 	if path == "" {
 		return false
 	}
-	resolved, err := resolveSandboxTarget(path)
-	if err != nil || resolved != filepath.Clean(path) {
-		return false
-	}
 	roots := append([]string{workspace}, readRoots...)
 	roots = append(roots, restrictedSystemRootsForGOOS()...)
+	target, err := resolveSandboxTarget(path)
+	if err != nil || !sandboxAliasUsable(path, target, roots) {
+		return false
+	}
+	resolved := target.path
 	for _, root := range roots {
 		if root == "" {
 			continue
@@ -699,8 +751,8 @@ func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 // nearestExistingDirectory returns the closest directory that already exists
 // on path. Creation of a missing cache depends on write+search permission on
 // that directory: once the first child is created, the same user can normally
-// create the remaining descendants. Symlinked paths are rejected before this
-// helper is used, so lexical parent walking here does not hide an alias.
+// create the remaining descendants. The input is the canonical resolved target,
+// so lexical parent walking here cannot hide a symlink alias.
 func nearestExistingDirectory(path string) string {
 	current := filepath.Clean(path)
 	for {
@@ -733,10 +785,6 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 	if path == "" {
 		return false
 	}
-	resolved, err := resolveSandboxTarget(path)
-	if err != nil || resolved != filepath.Clean(path) {
-		return false
-	}
 	roots := append([]string{workspace}, writableRoots...)
 	if runtime.GOOS == "darwin" {
 		// Seatbelt deliberately grants the host temporary directory and
@@ -748,6 +796,11 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 		}
 		roots = append(roots, "/private/tmp")
 	}
+	target, err := resolveSandboxTarget(path)
+	if err != nil || !sandboxAliasUsable(path, target, roots) {
+		return false
+	}
+	resolved := target.path
 	for _, root := range roots {
 		if root == "" {
 			continue
