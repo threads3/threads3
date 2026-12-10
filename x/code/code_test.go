@@ -828,18 +828,15 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPROXY", "")
 	got, scratch = run(t, cfg)
 	wantScratch = "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\n"
-	if runtime.GOOS == "darwin" {
-		// Seatbelt preserves the alias, so the default settings file really is
-		// visible to the sandboxed go command and GOPROXY=off must be honored.
-		wantScratch = "\n\n"
-	}
 	if got != wantScratch {
 		t.Fatalf("aliased default GOENV env %q, want settings ignored and scratch modcache %q", got, wantScratch)
 	}
 
 	// A default settings link that stays inside the mounted workspace remains
 	// visible to the sandboxed go command. It must not be confused with an outside
-	// alias: GOPROXY=off still suppresses scratch replacement here.
+	// alias: GOPROXY=off still suppresses scratch replacement here. This XDG
+	// discovery path is Linux-specific because os.UserConfigDir ignores
+	// XDG_CONFIG_HOME on macOS.
 	workspaceXDGTarget := filepath.Join(workdir, "workspace-xdg-target")
 	if err := os.MkdirAll(filepath.Join(workspaceXDGTarget, "go"), 0o755); err != nil {
 		t.Fatal(err)
@@ -856,8 +853,10 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPATH", "")
 	t.Setenv("GOMODCACHE", "")
 	t.Setenv("GOPROXY", "")
-	if got, _ := run(t, cfg); got != "\n\n" {
-		t.Fatalf("workspace default GOENV symlink env %q, want offline storage preserved", got)
+	if runtime.GOOS != "darwin" {
+		if got, _ := run(t, cfg); got != "\n\n" {
+			t.Fatalf("workspace default GOENV symlink env %q, want offline storage preserved", got)
+		}
 	}
 
 	// Relative GOENV makes the real settings file unknowable to the agent. The
