@@ -478,9 +478,11 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 // the configuration and files visible inside the sandbox, not merely what the
 // host process can see: a hidden go/env file does not exist as far as the
 // sandboxed go command is concerned, and a hidden module cache cannot supply
-// dependencies. Visible configured storage is preserved because it may be the
-// only offline copy of the modules a build needs. GOPATH is tracked separately
-// from GOMODCACHE because GOPATH also controls install locations; replacing it
+// dependencies. Online builds need a writable module cache because even a
+// readable cache cannot accept missing modules; offline builds preserve the
+// configured location because scratch cannot be populated at all. GOPATH is
+// tracked separately from GOMODCACHE
+// because GOPATH also controls install locations; replacing it
 // merely because an independent module cache is hidden would make go install
 // write executables into a scratch tree deleted at shutdown.
 type goStorageDecision struct {
@@ -488,7 +490,7 @@ type goStorageDecision struct {
 	preserveGOPATH      bool
 }
 
-func goModuleStorageDecision(getenv func(string) string, visible func(string) bool) goStorageDecision {
+func goModuleStorageDecision(getenv func(string) string, visible, writable func(string) bool) goStorageDecision {
 	settings, unknownSettings := goUserSettings(getenv, visible)
 	effective := func(key string) string {
 		if value := getenv(key); value != "" {
@@ -513,12 +515,12 @@ func goModuleStorageDecision(getenv func(string) string, visible func(string) bo
 			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
 		}
 	}
-	decision := goStorageDecision{preserveGOPATH: gopath != "" && visible(gopath)}
+	decision := goStorageDecision{preserveGOPATH: gopath != "" && writable(gopath)}
 	if modcache == "" {
 		decision.redirectModuleCache = true
 		return decision
 	}
-	decision.redirectModuleCache = !visible(modcache)
+	decision.redirectModuleCache = !visible(modcache) || !writable(modcache)
 	return decision
 }
 
@@ -585,6 +587,37 @@ func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 	}
 	roots := append([]string{workspace}, readRoots...)
 	roots = append(roots, restrictedSystemRootsForGOOS()...)
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		if directoryWithin(resolvedRoot, resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+// sandboxWritableVisible reports whether path is writable inside the sandbox.
+// Readability and writability must remain separate here: a read-only module
+// cache can provide existing modules, but it cannot accept downloaded ones, so
+// treating it as writable would make online builds fail on the first cache
+// miss. The workspace is readable and writable by construction; additional writable roots
+// are explicit host grants and, unlike system or read-only roots, are the only
+// external locations that can accept new Go cache entries.
+func sandboxWritableVisible(path, workspace string, writableRoots []string) bool {
+	if path == "" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	roots := append([]string{workspace}, writableRoots...)
 	for _, root := range roots {
 		if root == "" {
 			continue
@@ -789,6 +822,8 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		}
 		decision := goModuleStorageDecision(os.Getenv, func(path string) bool {
 			return sandboxReadVisible(path, agentSandbox.Workspace, visibleRoots)
+		}, func(path string) bool {
+			return sandboxWritableVisible(path, agentSandbox.Workspace, agentSandbox.WritableRoots)
 		})
 		if decision.redirectModuleCache {
 			if !decision.preserveGOPATH {

@@ -347,15 +347,15 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("hidden configured Go env %q, want scratch redirection %q", got, wantScratch)
 	}
 
-	// When the host explicitly grants the configured cache, preserving it is
-	// the correctness-critical behavior: it may be the only copy of modules
-	// needed by the project, and silently replacing it with empty scratch would
-	// change the build inputs.
+	// When the host explicitly grants the configured cache writable, preserving
+	// it is the correctness-critical behavior: it may be the only copy of
+	// modules needed by the project, and silently replacing it with empty
+	// scratch would change the build inputs.
 	visibleCacheCfg := cfg
-	visibleCacheCfg.SandboxReadRoots = []string{hostHome}
+	visibleCacheCfg.WritableRoots = []string{hostHome}
 	if got, _ := run(t, visibleCacheCfg); got != hostGopath+"\n"+hostModcache+"\nhttps://proxy.example.test" {
 		want := hostGopath + "\n" + hostModcache + "\nhttps://proxy.example.test"
-		t.Fatalf("visible configured Go env %q, want %q", got, want)
+		t.Fatalf("writable configured Go env %q, want %q", got, want)
 	}
 
 	// GOPROXY=off makes even the default home-relative module cache part of the
@@ -442,8 +442,10 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	}
 	defaultCacheCfg := cfg
 	defaultCacheCfg.SandboxReadRoots = []string{defaultModcache}
-	if got, _ := run(t, defaultCacheCfg); got != "\n\nhttps://proxy.example.test" {
-		t.Fatalf("visible default cache Go env %q, want empty storage preserved", got)
+	got, scratch = run(t, defaultCacheCfg)
+	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("read-only default cache Go env %q, want writable scratch %q", got, wantScratch)
 	}
 
 	// GOPATH is broader than the module cache: go install also uses it for
@@ -459,9 +461,20 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	splitCfg := cfg
 	splitCfg.SandboxReadRoots = []string{hostGopath}
 	got, scratch = run(t, splitCfg)
+	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("read-only split Go storage env %q, want scratch GOPATH and modcache %q", got, wantScratch)
+	}
+
+	// When GOPATH itself is writable, preserving it keeps go install output on
+	// durable storage even though the independent hidden module cache must move.
+	writableSplitCfg := splitCfg
+	writableSplitCfg.SandboxReadRoots = nil
+	writableSplitCfg.WritableRoots = []string{hostGopath}
+	got, scratch = run(t, writableSplitCfg)
 	wantScratch = hostGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
 	if got != wantScratch {
-		t.Fatalf("split Go storage env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
+		t.Fatalf("writable split Go storage env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
 	}
 }
 
