@@ -332,6 +332,9 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	// scratch instead of preserving a path that is guaranteed to fail.
 	hostGopath := filepath.Join(hostHome, "configured-go")
 	hostModcache := filepath.Join(hostHome, "configured-modcache")
+	if err := os.MkdirAll(hostGopath, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(hostModcache, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -409,6 +412,56 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	visibleCfg.SandboxReadRoots = []string{hostHome}
 	if got, _ := run(t, visibleCfg); got != "\n\n" {
 		t.Fatalf("visible GOENV storage env %q, want empty storage preserved", got)
+	}
+
+	// WritableRoots are stronger grants than ReadRoots: bubblewrap mounts them
+	// read-write. A module cache granted only there is still visible to the
+	// sandboxed command and therefore must be preserved rather than replaced.
+	t.Setenv("GOENV", "")
+	t.Setenv("GOPROXY", "https://proxy.example.test")
+	t.Setenv("GOPATH", hostGopath)
+	t.Setenv("GOMODCACHE", hostModcache)
+	if runtime.GOOS == "linux" {
+		writableCfg := cfg
+		writableCfg.WritableRoots = []string{hostModcache}
+		if got, _ := run(t, writableCfg); got != hostGopath+"\n"+hostModcache+"\nhttps://proxy.example.test" {
+			want := hostGopath + "\n" + hostModcache + "\nhttps://proxy.example.test"
+			t.Fatalf("writable configured Go env %q, want %q", got, want)
+		}
+	}
+
+	// A hidden settings file cannot tell the sandboxed go command to stay
+	// offline, but the host may still have granted the default module cache
+	// itself. That visible cache is useful input regardless of the invisible
+	// settings file, so redirection must not discard it.
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOMODCACHE", "")
+	defaultModcache := filepath.Join(hostHome, "go", "pkg", "mod")
+	if err := os.MkdirAll(defaultModcache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	defaultCacheCfg := cfg
+	defaultCacheCfg.SandboxReadRoots = []string{defaultModcache}
+	if got, _ := run(t, defaultCacheCfg); got != "\n\nhttps://proxy.example.test" {
+		t.Fatalf("visible default cache Go env %q, want empty storage preserved", got)
+	}
+
+	// GOPATH is broader than the module cache: go install also uses it for
+	// executables. When only a separate GOMODCACHE is hidden, redirect that
+	// cache but preserve a visible explicitly configured GOPATH.
+	otherHome := canonicalPath(t, t.TempDir())
+	hiddenModcache := filepath.Join(otherHome, "hidden-modcache")
+	if err := os.MkdirAll(hiddenModcache, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOPATH", hostGopath)
+	t.Setenv("GOMODCACHE", hiddenModcache)
+	splitCfg := cfg
+	splitCfg.SandboxReadRoots = []string{hostGopath}
+	got, scratch = run(t, splitCfg)
+	wantScratch = hostGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("split Go storage env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
 	}
 }
 

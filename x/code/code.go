@@ -473,18 +473,22 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
-// shouldRedirectGoModuleCache decides whether Go's dependency storage can be
+// goModuleStorageDecision decides whether Go's dependency storage can be
 // moved to empty scratch without changing correctness. The decision must use
 // the configuration and files visible inside the sandbox, not merely what the
 // host process can see: a hidden go/env file does not exist as far as the
 // sandboxed go command is concerned, and a hidden module cache cannot supply
-// dependencies. Visible user-supplied GOPATH/GOMODCACHE storage and
-// GOPROXY=off are preserved because they may be the only offline copy of the
-// modules a build needs. With networked module downloads and no usable
-// configured storage, redirection is safe: missing modules can be fetched
-// again, while writes to the hidden host home would fail before the build
-// started.
-func shouldRedirectGoModuleCache(getenv func(string) string, visible func(string) bool) bool {
+// dependencies. Visible configured storage is preserved because it may be the
+// only offline copy of the modules a build needs. GOPATH is tracked separately
+// from GOMODCACHE because GOPATH also controls install locations; replacing it
+// merely because an independent module cache is hidden would make go install
+// write executables into a scratch tree deleted at shutdown.
+type goStorageDecision struct {
+	redirectModuleCache bool
+	preserveGOPATH      bool
+}
+
+func goModuleStorageDecision(getenv func(string) string, visible func(string) bool) goStorageDecision {
 	settings, unknownSettings := goUserSettings(getenv, visible)
 	effective := func(key string) string {
 		if value := getenv(key); value != "" {
@@ -493,19 +497,29 @@ func shouldRedirectGoModuleCache(getenv func(string) string, visible func(string
 		return settings[key]
 	}
 	if unknownSettings || effective("GOPROXY") == "off" {
-		return false
+		return goStorageDecision{}
+	}
+	gopaths := filepath.SplitList(effective("GOPATH"))
+	gopath := ""
+	if len(gopaths) != 0 {
+		gopath = gopaths[0]
 	}
 	modcache := effective("GOMODCACHE")
 	if modcache == "" {
-		gopaths := filepath.SplitList(effective("GOPATH"))
-		if len(gopaths) != 0 && gopaths[0] != "" {
-			modcache = filepath.Join(gopaths[0], "pkg", "mod")
+		switch {
+		case gopath != "":
+			modcache = filepath.Join(gopath, "pkg", "mod")
+		case getenv("HOME") != "":
+			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
 		}
 	}
+	decision := goStorageDecision{preserveGOPATH: gopath != "" && visible(gopath)}
 	if modcache == "" {
-		return true
+		decision.redirectModuleCache = true
+		return decision
 	}
-	return !visible(modcache)
+	decision.redirectModuleCache = !visible(modcache)
+	return decision
 }
 
 // goUserSettings reads Go's user settings file using the same key=value line
@@ -765,10 +779,21 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
 			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
 		}
-		if shouldRedirectGoModuleCache(os.Getenv, func(path string) bool {
-			return sandboxReadVisible(path, agentSandbox.Workspace, agentSandbox.ReadRoots)
-		}) {
-			sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+		visibleRoots := append([]string(nil), agentSandbox.ReadRoots...)
+		if runtime.GOOS == "linux" {
+			// bubblewrap mounts writable roots as normal writable binds, which also
+			// makes their contents readable. Seatbelt models read and write as
+			// separate capabilities, so this widening is Linux-specific rather than
+			// a silent change to macOS write-only semantics.
+			visibleRoots = append(visibleRoots, agentSandbox.WritableRoots...)
+		}
+		decision := goModuleStorageDecision(os.Getenv, func(path string) bool {
+			return sandboxReadVisible(path, agentSandbox.Workspace, visibleRoots)
+		})
+		if decision.redirectModuleCache {
+			if !decision.preserveGOPATH {
+				sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+			}
 			sandboxedEnvOverrides["GOMODCACHE"] = filepath.Join(scratchDir, "go", "pkg", "mod")
 		}
 	}
