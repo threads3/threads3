@@ -471,6 +471,22 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
+// shouldRedirectGoModuleCache decides whether Go's dependency storage can be
+// moved to empty scratch without changing correctness. A user-supplied GOPATH
+// or GOMODCACHE is configuration, not merely a cache location: it may be the
+// only offline copy of required modules. GOPROXY=off has the same implication
+// even when the cache uses Go's default home-relative location, because empty
+// scratch can never be populated in that mode. With networked module downloads
+// and no explicit storage configuration, however, redirection is safe: missing
+// modules can be fetched again, while writes to the hidden host home would fail
+// before the build started.
+func shouldRedirectGoModuleCache(getenv func(string) string) bool {
+	if getenv("GOPROXY") == "off" {
+		return false
+	}
+	return getenv("GOPATH") == "" && getenv("GOMODCACHE") == ""
+}
+
 // removeScratchTree removes an agent-owned temporary tree even when a build
 // marked directories read-only. os.RemoveAll can unlink a read-only file on
 // Unix once its parent directory is writable, but cannot descend into or
@@ -621,7 +637,8 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		// require mirrors that turn read-only toolchain grants into apparent cache
 		// locations. Redirect only cache locations into scratch. Toolchain homes
 		// such as CARGO_HOME and module caches such as GOMODCACHE are deliberately
-		// not rewritten: they can contain user-selected configuration or the only
+		// not rewritten when explicitly configured or required for offline module
+		// resolution: they can contain user-selected configuration or the only
 		// offline copy of dependencies, so silently emptying them is a correctness
 		// regression rather than a cache-performance tradeoff. GOCACHE is different:
 		// it is only compiler output, and os.UserCacheDir ignores XDG_CACHE_HOME on
@@ -637,6 +654,10 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 			"UV_CACHE_DIR":     filepath.Join(scratchDir, ".cache", "uv"),
 			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
 			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
+		}
+		if shouldRedirectGoModuleCache(os.Getenv) {
+			sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+			sandboxedEnvOverrides["GOMODCACHE"] = filepath.Join(scratchDir, "go", "pkg", "mod")
 		}
 	}
 	shellConfig := coding.ShellConfig{

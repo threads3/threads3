@@ -283,6 +283,72 @@ exit 71
 	}
 }
 
+func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
+	workdir, conf := setupProject(t)
+	hostHome := canonicalPath(t, t.TempDir())
+	t.Setenv("HOME", hostHome)
+	cfg := code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeYolo}
+
+	run := func(t *testing.T) string {
+		t.Helper()
+		env, err := code.Prepare(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, err := json.Marshal(map[string]any{"command": `printf '%s\n%s\n%s' "$GOPATH" "$GOMODCACHE" "$GOPROXY" > "$TMPDIR/go-env"`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := fake.New(fake.Config{Steps: []fake.Step{
+			callStep("goenv", "bash", string(input)),
+			textStep("done"),
+		}})
+		a, err := code.NewWithEnvironment(m, env, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = a.Close() }()
+		res, err := a.Invoke(ctx, "", deep.Prompt("inspect go env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Status != agent.StatusReady {
+			t.Fatalf("invoke result %+v", res)
+		}
+		children, err := os.ReadDir(env.ShellTempDir)
+		if err != nil || len(children) != 1 {
+			t.Fatalf("scratch children %v err %v", children, err)
+		}
+		proof, err := os.ReadFile(filepath.Join(env.ShellTempDir, children[0].Name(), "go-env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(proof)
+	}
+
+	// Explicit GOPATH/GOMODCACHE values are configuration. Even in a networked
+	// sandbox they may name the only copy of modules required by the project,
+	// so the framework must not silently replace them with empty scratch.
+	hostGopath := filepath.Join(hostHome, "configured-go")
+	hostModcache := filepath.Join(hostHome, "configured-modcache")
+	t.Setenv("GOPATH", hostGopath)
+	t.Setenv("GOMODCACHE", hostModcache)
+	t.Setenv("GOPROXY", "https://proxy.example.test")
+	if got, want := run(t), hostGopath+"\n"+hostModcache+"\nhttps://proxy.example.test"; got != want {
+		t.Fatalf("configured Go env %q, want %q", got, want)
+	}
+
+	// GOPROXY=off makes even the default home-relative module cache part of the
+	// project's correctness contract: scratch can never be populated, so the
+	// framework leaves Go storage variables untouched in that mode as well.
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPROXY", "off")
+	if got := run(t); got != "\n\noff" {
+		t.Fatalf("offline Go env %q, want empty storage plus off", got)
+	}
+}
+
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	workdir, conf := setupProject(t)
 	// HOME is pointed at another disposable directory so the approved
@@ -296,7 +362,7 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" \"$GOCACHE\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf go-ok > \"$GOCACHE/go-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" \"$GOCACHE\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf go-ok > \"$GOCACHE/go-proof\" && printf '%s\n%s' \"$GOPATH\" \"$GOMODCACHE\" > \"$TMPDIR/go-paths\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
 		callStep("outside", "bash", `{"command":"printf outside-ok > \"$HOME/outside-proof\" && printf %s \"$HOME\" > \"$TMPDIR/outside-home\"","outside_sandbox":true,"justification":"verify host configuration"}`),
 		textStep("done"),
 	}})
@@ -337,6 +403,14 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	goProof, err := os.ReadFile(filepath.Join(scratchChild, ".cache", "go-build", "go-proof"))
 	if err != nil || string(goProof) != "go-ok" {
 		t.Fatalf("scratch Go proof %q err %v", goProof, err)
+	}
+	goPaths, err := os.ReadFile(filepath.Join(scratchChild, "go-paths"))
+	if err != nil {
+		t.Fatalf("Go path proof missing: %v", err)
+	}
+	wantGoPaths := filepath.Join(scratchChild, "go") + "\n" + filepath.Join(scratchChild, "go", "pkg", "mod")
+	if string(goPaths) != wantGoPaths {
+		t.Fatalf("Go module cache paths %q, want %q", goPaths, wantGoPaths)
 	}
 	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
 	if err != nil || string(homePath) != hostHome {
