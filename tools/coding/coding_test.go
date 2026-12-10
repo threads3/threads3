@@ -58,6 +58,28 @@ func run(t *testing.T, name, dir, input string) tool.Result {
 	return res
 }
 
+func TestMatchGlobEscapedLiteralMetacharacters(t *testing.T) {
+	// Permission rules are built from real workspace names. A checkout named
+	// "[x]" or "a*b" must remain a literal path component instead of turning
+	// into glob syntax that can broaden or disable a security rule.
+	for _, tc := range []struct {
+		pattern string
+		path    string
+		want    bool
+	}{
+		{`dir/\[x\]/file`, "dir/[x]/file", true},
+		{`dir/\[x\]/file`, "dir/a/file", false},
+		{`dir/a\*b/file`, "dir/a*b/file", true},
+		{`dir/a\*b/file`, "dir/acb/file", false},
+		{`dir/what\?/file`, "dir/what?/file", true},
+		{`dir/what\?/file`, "dir/whatx/file", false},
+	} {
+		if got := MatchGlob(tc.pattern, tc.path); got != tc.want {
+			t.Errorf("MatchGlob(%q, %q) = %v, want %v", tc.pattern, tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestBash(t *testing.T) {
 	dir := ws(t)
 	res := run(t, "bash", dir, `{"command":"echo hi; exit 3"}`)
