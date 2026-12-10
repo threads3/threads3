@@ -297,6 +297,8 @@ func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 	}
 	// restricted reads: global deny, metadata allowed, then allowlist, then DenyRead and AllowRead last
 	root := t.TempDir()
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
 	p = seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}, DenyRead: []string{sd}, AllowRead: []string{skills}})
 	order := []string{"(deny file-read*)\n", "(allow file-read-metadata)", "(allow file-read* (literal \"/\"))", "(allow file-read* (subpath " + sbpl(resolve("/usr")) + "))",
 		"(allow file-read* (subpath " + sbpl(resolve(root)) + "))", "(allow file-read* (subpath " + sbpl(resolve(ws)) + "))",
@@ -308,6 +310,14 @@ func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 			t.Fatalf("rule %q missing or out of order:\n%s", o, p)
 		}
 		last = i
+	}
+	// Scratch writes would be useless if the same sandboxed build could not
+	// read its temporary outputs back. Both the per-user TMPDIR and the shared
+	// POSIX scratch path therefore appear in the restricted-read allowlist.
+	for _, scratchRoot := range []string{scratch, "/tmp"} {
+		if !strings.Contains(p, "(allow file-read* (subpath "+sbpl(resolve(scratchRoot))+"))") {
+			t.Fatalf("scratch root %q missing from restricted reads:\n%s", scratchRoot, p)
+		}
 	}
 }
 
