@@ -777,15 +777,28 @@ func pathHasDotDot(path string) bool {
 // be traversable in the sandbox mount namespace. Seatbelt has no mount namespace,
 // so aliases remain aliases there. Bubblewrap instead mounts only canonical roots;
 // a spelling outside those mounted spellings can be unreachable even when its
-// canonical target is mounted. This is intentionally lexical rather than a full
-// symlink-chain emulation: it distinguishes the common workspace-internal links
-// from outside aliases without inventing a second path-resolution semantics.
+// canonical target is mounted. Workspace-internal links are common and useful,
+// so the Linux check follows their chain conservatively: every absolute symlink
+// target must itself begin under a mounted spelling, while dot-dot and dangling
+// creation semantics remain outside this small model and are treated as hidden.
 func sandboxSpellingVisible(path, workspace string, visibleRoots []string) bool {
 	if runtime.GOOS == "darwin" {
 		return true
 	}
-	if path == "" || pathHasDotDot(path) {
+	root, ok := sandboxMountedRootForSpelling(path, workspace, visibleRoots)
+	if !ok {
 		return false
+	}
+	return sandboxSpellingChainVisible(path, root, workspace, visibleRoots, 0)
+}
+
+// sandboxMountedRootForSpelling returns the canonical mounted root whose exact
+// spelling contains path. The comparison is lexical rather than os.SameFile:
+// bubblewrap creates a mount at this spelling, and aliases to that same physical
+// root do not automatically exist in the new namespace.
+func sandboxMountedRootForSpelling(path, workspace string, visibleRoots []string) (string, bool) {
+	if path == "" || !filepath.IsAbs(path) || pathHasDotDot(path) {
+		return "", false
 	}
 	clean := filepath.Clean(path)
 	roots := append([]string{workspace}, visibleRoots...)
@@ -798,12 +811,63 @@ func sandboxSpellingVisible(path, workspace string, visibleRoots []string) bool 
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(resolvedRoot, clean)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-			return true
+		if lexicalPathWithin(resolvedRoot, clean) {
+			return resolvedRoot, true
 		}
 	}
-	return false
+	return "", false
+}
+
+func lexicalPathWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// sandboxSpellingChainVisible walks the symlinks that the kernel would traverse
+// for a spelling already known to start inside root. Relative link targets are
+// interpreted beside the link being traversed. Absolute targets must independently
+// start under a mounted spelling; this is the case that rejects a workspace link
+// reaching its destination through an unmounted outside alias. Missing suffixes
+// are visible because every existing part of their containing mount is visible;
+// whether they can be created is decided separately by writability checks.
+func sandboxSpellingChainVisible(path, root, workspace string, visibleRoots []string, depth int) bool {
+	if depth >= 64 {
+		return false
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return false
+	}
+	if rel == "." {
+		return true
+	}
+	current := root
+	for _, component := range strings.Split(rel, string(os.PathSeparator)) {
+		if component == "" || component == "." {
+			continue
+		}
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return os.IsNotExist(err)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+		target, err := os.Readlink(current)
+		if err != nil || pathHasDotDot(target) {
+			return false
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(current), target)
+		}
+		targetRoot, ok := sandboxMountedRootForSpelling(target, workspace, visibleRoots)
+		if !ok || !sandboxSpellingChainVisible(target, targetRoot, workspace, visibleRoots, depth+1) {
+			return false
+		}
+		current = target
+	}
+	return true
 }
 
 // sandboxReadResolution approximates the read allowlist shared by the Seatbelt

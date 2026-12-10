@@ -41,3 +41,39 @@ func TestResolveSandboxTargetRejectsDanglingRelativeLink(t *testing.T) {
 		t.Fatal("resolveSandboxTarget accepted a dangling relative symlink")
 	}
 }
+
+func TestSandboxSpellingVisibleRejectsOutsideAliasChain(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	target := filepath.Join(workspace, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideAlias := filepath.Join(root, "outside-alias")
+	if err := os.Symlink(workspace, outsideAlias); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(workspace, "cache-link")
+	if err := os.Symlink(filepath.Join(outsideAlias, "target"), link); err != nil {
+		t.Fatal(err)
+	}
+	if sandboxSpellingVisible(link, workspace, nil) {
+		t.Fatal("workspace spelling through an outside alias considered visible")
+	}
+}
+
+func TestSandboxSpellingVisibleAcceptsWorkspaceInternalChain(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	target := filepath.Join(workspace, "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(workspace, "cache-link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if !sandboxSpellingVisible(filepath.Join(link, "pkg", "mod"), workspace, nil) {
+		t.Fatal("workspace-internal symlink chain not considered visible")
+	}
+}
