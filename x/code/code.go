@@ -677,6 +677,30 @@ func resolveSandboxTarget(path string) (string, error) {
 	return resolveSandboxTargetDepth(path, 0)
 }
 
+// sandboxPathParent splits one path component without cleaning the remaining
+// parent. filepath.Dir would collapse ".." lexically, but POSIX path resolution
+// must traverse the preceding component first; preserving the raw parent is
+// essential when that preceding component is a symlink or is still missing.
+func sandboxPathParent(path string) (parent, base string) {
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		return ".", base
+	}
+	separatorCutset := string(os.PathSeparator)
+	if runtime.GOOS == "windows" {
+		separatorCutset = `/\`
+	}
+	trimmed := strings.TrimRight(dir, separatorCutset)
+	volume := filepath.VolumeName(dir)
+	if trimmed == volume {
+		// filepath.Split leaves a trailing separator on filesystem roots. Keep one
+		// separator so Unix "/" and Windows volume roots remain absolute roots
+		// instead of turning into empty or volume-relative paths.
+		return volume + string(os.PathSeparator), base
+	}
+	return trimmed, base
+}
+
 func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 	if depth >= 64 {
 		return "", fmt.Errorf("resolve %q: too many symlink levels", path)
@@ -711,6 +735,14 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 			if !info.IsDir() {
 				return "", fmt.Errorf("resolve %q: existing ancestor %q is not a directory", path, resolvedAncestor)
 			}
+			// A dot-dot component collected after the first missing component cannot
+			// be collapsed lexically: POSIX must traverse the missing directory before
+			// interpreting that dot-dot. Collapsing it here could select a sibling
+			// that the original spelling cannot actually reach, so treat the path as
+			// unusable rather than rewriting it to different storage.
+			if slices.Contains(missing, "..") {
+				return "", fmt.Errorf("resolve %q: dot-dot follows a missing component", path)
+			}
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
 			}
@@ -738,6 +770,14 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 			if err != nil {
 				return "", err
 			}
+			// A dot-dot component collected after the first missing component cannot
+			// be collapsed lexically: POSIX must traverse the missing directory before
+			// interpreting that dot-dot. Collapsing it here could select a sibling
+			// that the original spelling cannot actually reach, so treat the path as
+			// unusable rather than rewriting it to different storage.
+			if slices.Contains(missing, "..") {
+				return "", fmt.Errorf("resolve %q: dot-dot follows a missing component", path)
+			}
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
 			}
@@ -747,11 +787,11 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 			return "", lstatErr
 		}
 
-		parent := filepath.Dir(current)
+		parent, base := sandboxPathParent(current)
 		if parent == current {
 			return "", fmt.Errorf("resolve %q: no existing ancestor", path)
 		}
-		missing = append(missing, filepath.Base(current))
+		missing = append(missing, base)
 		current = parent
 	}
 }
