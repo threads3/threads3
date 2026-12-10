@@ -156,14 +156,14 @@ func TestSessionsHideSubAgentThreads(t *testing.T) {
 }
 
 func TestPrepareCanShareSessionStoreAcrossWorkspaces(t *testing.T) {
-	firstWorkdir, firstConf := setupProject(t)
-	secondWorkdir, secondConf := setupProject(t)
+	firstWorkdir, conf := setupProject(t)
+	secondWorkdir, _ := setupProject(t)
 	shared := log.NewMemory()
-	first, err := code.Prepare(code.Config{Workdir: firstWorkdir, ConfigDir: firstConf, SessionStore: shared})
+	first, err := code.Prepare(code.Config{Workdir: firstWorkdir, ConfigDir: conf, SessionStore: shared})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := code.Prepare(code.Config{Workdir: secondWorkdir, ConfigDir: secondConf, SessionStore: shared})
+	second, err := code.Prepare(code.Config{Workdir: secondWorkdir, ConfigDir: conf, SessionStore: shared})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +208,9 @@ func TestPrepareCanShareSessionStoreAcrossWorkspaces(t *testing.T) {
 	// workspace. The shared store only replaces durable conversation storage.
 	if first.SessionDir == second.SessionDir {
 		t.Fatalf("session dirs should stay distinct: %q", first.SessionDir)
+	}
+	if first.ShellTempDir == second.ShellTempDir {
+		t.Fatalf("shell scratch dirs should stay distinct: %q", first.ShellTempDir)
 	}
 }
 
