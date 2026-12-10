@@ -240,6 +240,19 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	if err != nil || string(proof) != "scratch-ok" {
 		t.Fatalf("scratch proof %q err %v", proof, err)
 	}
+	// Builds may leave read-only outputs or directories behind. Cleanup must
+	// still be able to remove this agent-owned tree rather than leaking every
+	// such build artifact until the user manually deletes the config directory.
+	readonlyDir := filepath.Join(scratchChild, "readonly")
+	if err := os.Mkdir(readonlyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(readonlyDir, "artifact"), []byte("x"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readonlyDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}

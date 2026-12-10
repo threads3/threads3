@@ -469,6 +469,29 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
+// removeScratchTree removes an agent-owned temporary tree even when a build
+// marked directories or files read-only. os.RemoveAll can unlink read-only
+// files on Unix but cannot descend into a directory after its write bit was
+// removed; Windows also honors the read-only attribute on the file itself.
+// WalkDir deliberately does not follow symlinks, and chmod errors are ignored
+// so one unusual entry cannot prevent the final RemoveAll from making its own
+// best-effort cleanup decision. The path is created and owned by this process
+// as scratch, never user-supplied persistent data.
+func removeScratchTree(root string) error {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		} else if d.Type().IsRegular() {
+			_ = os.Chmod(path, 0o600)
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
+}
+
 type sharedProcessManager struct {
 	manager *coding.ProcessManager
 	refs    int
@@ -530,7 +553,7 @@ func releaseProcessManager(key string, entry *sharedProcessManager) func() error
 			processManagers.Unlock()
 			err = entry.manager.Close()
 			for dir := range entry.scratchDirs {
-				err = errors.Join(err, os.RemoveAll(dir))
+				err = errors.Join(err, removeScratchTree(dir))
 			}
 		})
 		return err
@@ -593,7 +616,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		var err error
 		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"), scratchDir)
 		if err != nil {
-			_ = os.RemoveAll(scratchDir)
+			_ = removeScratchTree(scratchDir)
 			return nil, fmt.Errorf("code: open process manager: %w", err)
 		}
 		shellConfig.DisableBackground = false
@@ -677,7 +700,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		if procs != nil {
 			err = releaseProcs()
 		} else {
-			err = os.RemoveAll(scratchDir)
+			err = removeScratchTree(scratchDir)
 		}
 		return errors.Join(err, callCloser(previousCloseExtra))
 	}
