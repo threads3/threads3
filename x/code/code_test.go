@@ -204,11 +204,91 @@ func TestPrepareNetworkSandboxRestrictsReads(t *testing.T) {
 	}
 }
 
+func TestNetworkedSandboxKeepsHomeToolchainRootsVisible(t *testing.T) {
+	workdir, conf := setupProject(t)
+	// rustup's proxy executables are the representative shape this test pins:
+	// the executable lives in ~/.cargo/bin, but it finds the installed
+	// toolchain through ${RUSTUP_HOME:-$HOME/.rustup}. The sandbox must keep
+	// HOME at its host spelling even when that directory is hidden by default;
+	// explicit read roots then remain at the paths version managers construct.
+	hostHome := canonicalPath(t, t.TempDir())
+	t.Setenv("HOME", hostHome)
+	cargoBin := filepath.Join(hostHome, ".cargo", "bin")
+	toolchainBin := filepath.Join(hostHome, ".rustup", "toolchains", "stable", "bin")
+	if err := os.MkdirAll(cargoBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(toolchainBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cargo := filepath.Join(cargoBin, "cargo")
+	script := `#!/bin/sh
+root="${RUSTUP_HOME:-$HOME/.rustup}"
+if [ -f "$root/toolchains/stable/bin/proof" ]; then
+	printf toolchain-ok
+	exit 0
+fi
+printf 'missing toolchain under %s\n' "$root" >&2
+exit 71
+`
+	if err := os.WriteFile(cargo, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolchainBin, "proof"), []byte("installed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := code.Config{
+		Workdir:          workdir,
+		ConfigDir:        conf,
+		SandboxNetwork:   true,
+		SandboxReadRoots: []string{filepath.Join(hostHome, ".cargo"), filepath.Join(hostHome, ".rustup")},
+		ApprovalMode:     code.ModeYolo,
+	}
+	env, err := code.Prepare(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(map[string]any{"command": cargo + ` > "$TMPDIR/cargo-proof" 2> "$TMPDIR/cargo-error"`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("cargo", "bash", string(input)),
+		textStep("done"),
+	}})
+	a, err := code.NewWithEnvironment(m, env, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	res, err := a.Invoke(ctx, "", deep.Prompt("check cargo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("invoke result %+v", res)
+	}
+	children, err := os.ReadDir(env.ShellTempDir)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("scratch children %v err %v", children, err)
+	}
+	scratchChild := filepath.Join(env.ShellTempDir, children[0].Name())
+	proof, err := os.ReadFile(filepath.Join(scratchChild, "cargo-proof"))
+	if err != nil {
+		t.Fatalf("cargo proof missing: %v", err)
+	}
+	if string(proof) != "toolchain-ok" {
+		stderr, _ := os.ReadFile(filepath.Join(scratchChild, "cargo-error"))
+		t.Fatalf("cargo proof %q stderr %q", proof, stderr)
+	}
+}
+
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	workdir, conf := setupProject(t)
 	// HOME is pointed at another disposable directory so the approved
 	// outside-sandbox probe cannot read or write the real user home. The
-	// sandboxed probe must still see the agent scratch home instead.
+	// sandboxed probe must keep that same HOME spelling for toolchain discovery,
+	// while writable cache locations move into agent scratch.
 	hostHome := t.TempDir()
 	t.Setenv("HOME", hostHome)
 	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeYolo})
@@ -216,7 +296,7 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && printf home-ok > \"$HOME/home-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" \"$GOCACHE\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf go-ok > \"$GOCACHE/go-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
 		callStep("outside", "bash", `{"command":"printf outside-ok > \"$HOME/outside-proof\" && printf %s \"$HOME\" > \"$TMPDIR/outside-home\"","outside_sandbox":true,"justification":"verify host configuration"}`),
 		textStep("done"),
 	}})
@@ -246,18 +326,26 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	if err != nil || string(proof) != "scratch-ok" {
 		t.Fatalf("scratch proof %q err %v", proof, err)
 	}
-	homeProof, err := os.ReadFile(filepath.Join(scratchChild, "home-proof"))
-	if err != nil || string(homeProof) != "home-ok" {
-		t.Fatalf("scratch HOME proof %q err %v", homeProof, err)
+	xdgProof, err := os.ReadFile(filepath.Join(scratchChild, ".cache", "xdg-proof"))
+	if err != nil || string(xdgProof) != "xdg-ok" {
+		t.Fatalf("scratch XDG proof %q err %v", xdgProof, err)
+	}
+	pipProof, err := os.ReadFile(filepath.Join(scratchChild, ".cache", "pip", "pip-proof"))
+	if err != nil || string(pipProof) != "pip-ok" {
+		t.Fatalf("scratch pip proof %q err %v", pipProof, err)
+	}
+	goProof, err := os.ReadFile(filepath.Join(scratchChild, ".cache", "go-build", "go-proof"))
+	if err != nil || string(goProof) != "go-ok" {
+		t.Fatalf("scratch Go proof %q err %v", goProof, err)
 	}
 	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
-	if err != nil || string(homePath) != scratchChild {
-		t.Fatalf("shell HOME %q err %v, want %q", homePath, err, scratchChild)
+	if err != nil || string(homePath) != hostHome {
+		t.Fatalf("shell HOME %q err %v, want host spelling %q", homePath, err, hostHome)
 	}
 	// outside_sandbox is the explicit user-approved escape hatch for commands
 	// that need host configuration. Secret-shaped variables remain scrubbed,
-	// but HOME must once again mean the host home there; otherwise tools such
-	// as npm cannot find the very .npmrc that justified the escape hatch.
+	// but HOME must mean the host home there as well; otherwise tools such as
+	// npm cannot find the very .npmrc that justified the escape hatch.
 	outsideProof, err := os.ReadFile(filepath.Join(hostHome, "outside-proof"))
 	if err != nil || string(outsideProof) != "outside-ok" {
 		t.Fatalf("outside HOME proof %q err %v", outsideProof, err)

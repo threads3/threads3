@@ -98,8 +98,10 @@ type Config struct {
 	// SandboxReadRoots are extra host roots readable by sandboxed shell
 	// commands. They are especially important when SandboxNetwork is enabled,
 	// because network mode uses the read-restricted sandbox profile rather
-	// than the broad host filesystem view. Keep these roots narrow; every
-	// byte under them is potentially exfiltrable when network access is on.
+	// than the broad host filesystem view. Home-relative toolchain roots keep
+	// their original paths inside the sandbox so version-manager discovery
+	// contracts continue to resolve. Keep these roots narrow; every byte under
+	// them is potentially exfiltrable when network access is on.
 	SandboxReadRoots []string
 	WritableRoots    []string
 	// ShellEnvPassthrough is the exact-name exception list for secret-looking
@@ -609,23 +611,32 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	}
 	var sandboxedEnvOverrides map[string]string
 	if agentSandbox.RestrictReads {
-		// Build tools do not use TMPDIR consistently: pip, npm, Go, compilers
-		// and test harnesses often derive cache/config paths from HOME or the
-		// XDG variables. In a read-restricted sandbox the real home is deliberately
-		// hidden, and it is not writable either, so leaving those variables pointed
-		// at it makes ordinary dependency installation fail before the package
-		// manager reaches the network. Give restricted commands a scratch home
-		// with standard XDG children. These overrides are sandbox-only: an
-		// explicitly approved outside_sandbox retry is the escape hatch for
-		// commands that need host configuration such as ~/.npmrc, and keeping
-		// the scratch home there would make the approval useless. The scratch
-		// directories are removed with the rest of scratch on final close.
+		// Build tools do not use TMPDIR consistently: pip, npm, compilers and
+		// test harnesses often derive cache paths from HOME, the XDG variables,
+		// or tool-specific cache variables. HOME itself must remain the real host
+		// home path even though the restricted sandbox hides that directory by
+		// default: rustup, pyenv and similar version managers construct toolchain
+		// paths from HOME, and explicit SandboxReadRoots are mounted at those
+		// original paths. Relocating HOME would break that discovery contract or
+		// require mirrors that turn read-only toolchain grants into apparent cache
+		// locations. Redirect only cache locations into scratch. Toolchain homes
+		// such as CARGO_HOME and module caches such as GOMODCACHE are deliberately
+		// not rewritten: they can contain user-selected configuration or the only
+		// offline copy of dependencies, so silently emptying them is a correctness
+		// regression rather than a cache-performance tradeoff. GOCACHE is different:
+		// it is only compiler output, and os.UserCacheDir ignores XDG_CACHE_HOME on
+		// macOS, so an explicit scratch location is required for even dependency-free
+		// Go tests in a write-restricted macOS sandbox. Tools that need a different
+		// writable home can use TMPDIR explicitly in their command.
 		sandboxedEnvOverrides = map[string]string{
-			"HOME":            scratchDir,
-			"XDG_CACHE_HOME":  filepath.Join(scratchDir, ".cache"),
-			"XDG_CONFIG_HOME": filepath.Join(scratchDir, ".config"),
-			"XDG_DATA_HOME":   filepath.Join(scratchDir, ".local", "share"),
-			"XDG_STATE_HOME":  filepath.Join(scratchDir, ".local", "state"),
+			"XDG_CACHE_HOME":   filepath.Join(scratchDir, ".cache"),
+			"XDG_CONFIG_HOME":  filepath.Join(scratchDir, ".config"),
+			"XDG_DATA_HOME":    filepath.Join(scratchDir, ".local", "share"),
+			"XDG_STATE_HOME":   filepath.Join(scratchDir, ".local", "state"),
+			"PIP_CACHE_DIR":    filepath.Join(scratchDir, ".cache", "pip"),
+			"UV_CACHE_DIR":     filepath.Join(scratchDir, ".cache", "uv"),
+			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
+			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
 		}
 	}
 	shellConfig := coding.ShellConfig{
