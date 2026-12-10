@@ -475,6 +475,40 @@ func (s *Server) admitQuota(ctx context.Context, tenant, agentName, thread strin
 	return q, nil
 }
 
+// invokeTask serializes queue work on the thread write owner. A busy thread is
+// not a terminal execution error for queued work: another worker may still be
+// finishing the same at-least-once delivery, or a crashed SQL worker's thread
+// lease may not have expired yet. Treating that transient ownership state as a
+// failure would acknowledge and delete the only queued copy before it could
+// continue. Direct synchronous APIs still report thread conflicts immediately;
+// runner workers wait because the queue, not the caller, owns the execution
+// lifetime. Lease loss, cancellation and server shutdown still stop the wait
+// through ctx.
+func (s *Server) invokeTask(ctx context.Context, a Agent, t Task) (*agent.Result, error) {
+	for {
+		var res *agent.Result
+		var err error
+		if t.ResumeAnswers != nil {
+			res, err = a.Resume(ctx, t.Thread, t.ResumeAnswers)
+		} else {
+			if t.Input.Key == "" {
+				t.Input.Key = t.ID
+			}
+			res, err = a.Invoke(ctx, t.Thread, t.Input)
+		}
+		if !errors.Is(err, durable.ErrThreadBusy) && !errors.Is(err, log.ErrAlreadyOwned) {
+			return res, err
+		}
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func (s *Server) execute(lease Lease) {
 	t := lease.Task()
 	ctx, cancelCause := context.WithCancelCause(context.Background())
@@ -547,14 +581,7 @@ func (s *Server) execute(lease Lease) {
 	}
 	var res *agent.Result
 	if err == nil {
-		if t.ResumeAnswers != nil {
-			res, err = a.Resume(ctx, t.Thread, t.ResumeAnswers)
-		} else {
-			if t.Input.Key == "" {
-				t.Input.Key = t.ID
-			}
-			res, err = a.Invoke(ctx, t.Thread, t.Input)
-		}
+		res, err = s.invokeTask(ctx, a, t)
 	}
 	cancel()
 	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost)

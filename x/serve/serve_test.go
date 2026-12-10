@@ -621,6 +621,42 @@ func (q *captureIdentityQueue) Close() error {
 	return nil
 }
 
+func TestQueuedResumeWaitsForThreadOwnership(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-owned")
+	key := initial.Result.Pending[0].Key
+	owned, err := s.cfg.Store.Open(t.Context(), "approval-owned", log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.execute(memoryLease{task: Task{ID: "resume-owned", Agent: "tester", Thread: "approval-owned", ResumeAnswers: map[string]any{key: true}}})
+	}()
+	select {
+	case <-done:
+		t.Fatal("queued resume failed instead of waiting for thread ownership")
+	case <-time.After(30 * time.Millisecond):
+	}
+	if err := owned.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued resume did not continue after thread ownership was released")
+	}
+	run, err := s.WaitRun(t.Context(), "resume-owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("resumed run %+v calls=%d", run, calls.Load())
+	}
+}
+
 func TestEnqueueResumeCopiesAnswersAtAdmission(t *testing.T) {
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
