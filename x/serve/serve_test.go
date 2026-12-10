@@ -274,38 +274,13 @@ func TestEntriesPaginationAndForkMetadata(t *testing.T) {
 }
 
 func TestApprovalPauseAndResumeThroughREST(t *testing.T) {
-	var calls atomic.Int32
-	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
-		func(context.Context, tool.Call) (tool.Result, error) {
-			calls.Add(1)
-			return tool.TextResult("approved answer", false), nil
-		})
-	store := log.NewMemory()
-	a, err := agent.New(agent.Config{
-		Name:       "tester",
-		Model:      fake.Script(fake.CallID("c1", "lookup", `{}`), fake.Reply("done")),
-		Store:      store,
-		Tools:      []tool.Tool{lookup},
-		Middleware: []agent.Middleware{agent.RequireApproval("lookup")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := serverWithAgent(t, store, a)
+	s, calls := approvalTestServer(t)
 	h := s.Handler()
-	createThread(t, h, "approval")
-	w := post(t, h, "/v1/threads/approval/runs", map[string]any{"prompt": "look"})
-	if w.Code != 200 {
-		t.Fatalf("run: %d %s", w.Code, w.Body)
+	run := startApprovalPause(t, h, "approval")
+	if calls.Load() != 0 {
+		t.Fatalf("tool ran before approval: calls=%d", calls.Load())
 	}
-	var run Run
-	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
-		t.Fatal(err)
-	}
-	if run.Status != "paused" || run.Result == nil || len(run.Result.Pending) != 1 || calls.Load() != 0 {
-		t.Fatalf("pending result %+v calls=%d", run, calls.Load())
-	}
-	w = get(t, h, "/v1/threads/approval")
+	w := get(t, h, "/v1/threads/approval")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"paused"`) || !strings.Contains(w.Body.String(), run.Result.Pending[0].Key) {
 		t.Fatalf("paused thread projection: %d %s", w.Code, w.Body)
 	}
