@@ -109,14 +109,16 @@ func ShellRules(rules []Permission) (r backend.ShellRules, skipped []string) {
 		path string
 	}
 
-	// restrictiveBefore records only the restrictive rules that precede an
-	// allow. A later restrictive rule cannot refine that allow because file
-	// permissions are first-match ordered, so it need not disable the shell
-	// exception. Non-literal restrictive patterns are treated as opaque: they
-	// may overlap a later allow in ways simple path-prefix reasoning cannot
-	// prove false, and shell compilation must fail closed in that case.
-	var restrictiveBefore []restrictivePath
-	opaqueRestrictiveBefore := false
+	// readRestrictiveBefore records only the read-restrictive rules that precede
+	// an allow. Write-only rules cannot make a read denied, so they must not
+	// disable read exceptions. A later restrictive rule cannot refine that
+	// allow because file permissions are first-match ordered, so it need not
+	// disable the shell exception either. Non-literal read-restrictive
+	// patterns are treated as opaque: they may overlap a later allow in ways
+	// simple path-prefix reasoning cannot prove false, and shell compilation
+	// must fail closed in that case.
+	var readRestrictiveBefore []restrictivePath
+	opaqueReadRestrictiveBefore := false
 	var allowRead []string
 
 	for _, rule := range rules {
@@ -127,14 +129,16 @@ func ShellRules(rules []Permission) (r backend.ShellRules, skipped []string) {
 			if !ok {
 				if restrictive {
 					skipped = append(skipped, pat)
-					opaqueRestrictiveBefore = true
+					if read {
+						opaqueReadRestrictiveBefore = true
+					}
 				}
 				continue
 			}
 			if !restrictive {
-				if read && recursive && !opaqueRestrictiveBefore {
+				if read && recursive && !opaqueReadRestrictiveBefore {
 					safe := true
-					for _, prior := range restrictiveBefore {
+					for _, prior := range readRestrictiveBefore {
 						if under(p, prior.path) || under(prior.path, p) {
 							safe = false
 							break
@@ -147,8 +151,8 @@ func ShellRules(rules []Permission) (r backend.ShellRules, skipped []string) {
 				continue
 			}
 
-			restrictiveBefore = append(restrictiveBefore, restrictivePath{path: p})
 			if read {
+				readRestrictiveBefore = append(readRestrictiveBefore, restrictivePath{path: p})
 				r.DenyRead = append(r.DenyRead, p)
 				for _, a := range allowRead {
 					if a != p && under(a, p) {

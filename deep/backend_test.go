@@ -556,6 +556,31 @@ func TestShellRulesDoesNotExposeDeniedDescendantsThroughAllowExceptions(t *testi
 	}
 }
 
+func TestShellRulesWriteOnlyRulesDoNotBlockReadExceptions(t *testing.T) {
+	// A write-only child restriction does not change read permission. It must
+	// not suppress a recursive read exception that is still needed inside the
+	// later denied parent.
+	r, _ := deep.ShellRules([]deep.Permission{
+		deep.Deny(deep.Write, "/secrets/public/protected/**"),
+		deep.Allow(deep.Read, "/secrets/public/**"),
+		deep.Deny(deep.Read, "/secrets/**"),
+	})
+	if !slices.Equal(r.AllowRead, []string{"/secrets/public"}) {
+		t.Fatalf("write-only restriction suppressed read exception: %+v", r)
+	}
+
+	// The same operation scoping applies to wildcard rules that cannot be
+	// compiled into the shell sandbox.
+	r, _ = deep.ShellRules([]deep.Permission{
+		deep.Deny(deep.Write, "/**/*.pem"),
+		deep.Allow(deep.Read, "/secrets/public/**"),
+		deep.Deny(deep.Read, "/secrets/**"),
+	})
+	if !slices.Equal(r.AllowRead, []string{"/secrets/public"}) {
+		t.Fatalf("write-only glob suppressed read exception: %+v", r)
+	}
+}
+
 func TestShellRulesDecodeEscapedLiteralMetacharacters(t *testing.T) {
 	// Products escape literal workspace roots before embedding them in glob
 	// permission rules. Shell compilation must decode those escapes back to the
