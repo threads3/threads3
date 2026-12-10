@@ -347,6 +347,20 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	if got := run(t); got != "\n\noff" {
 		t.Fatalf("offline Go env %q, want empty storage plus off", got)
 	}
+
+	// GOENV is another Go configuration channel. The framework does not try to
+	// reimplement its file format or merging rules; when a host explicitly selects
+	// a settings file, preservation is the only behavior that cannot silently
+	// invalidate GOPROXY/GOPATH/GOMODCACHE values inside that file.
+	goenv := filepath.Join(hostHome, "go-env")
+	if err := os.WriteFile(goenv, []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOPROXY", "")
+	t.Setenv("GOENV", goenv)
+	if got := run(t); got != "\n\n" {
+		t.Fatalf("GOENV storage env %q, want empty storage preserved", got)
+	}
 }
 
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
