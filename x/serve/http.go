@@ -618,7 +618,12 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if req.Background || r.URL.Query().Get("background") == "true" {
+	background := req.Background || r.URL.Query().Get("background") == "true"
+	if background && r.URL.Query().Get("stream") == "true" {
+		writeErr(w, errBadRequest("background and stream are mutually exclusive"))
+		return
+	}
+	if background {
 		// A resume can execute a long coding workflow. In background mode the
 		// answer and continuation become queue work owned by the service rather
 		// than work secretly scoped to the lifetime of this HTTP request. Empty

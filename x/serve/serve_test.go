@@ -424,6 +424,17 @@ func TestApprovalBackgroundResumeValidatesBeforeQueueing(t *testing.T) {
 	}
 }
 
+func TestApprovalBackgroundResumeRejectsStreamConflict(t *testing.T) {
+	s, _ := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-conflict")
+	key := initial.Result.Pending[0].Key
+	w := post(t, h, "/v1/threads/approval-conflict/resume?background=true&stream=true", map[string]any{"answers": map[string]any{key: true}})
+	if w.Code != 400 {
+		t.Fatalf("conflicting resume mode: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestApprovalBackgroundResumeCanContinueWrittenAnswers(t *testing.T) {
 	s, calls := approvalTestServer(t)
 	h := s.Handler()
