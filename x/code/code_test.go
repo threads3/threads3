@@ -240,6 +240,14 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	if err != nil || string(proof) != "scratch-ok" {
 		t.Fatalf("scratch proof %q err %v", proof, err)
 	}
+	// A scratch entry can be a hard link to a workspace executable. Cleanup may
+	// unlink that entry, but it must not chmod the shared inode and strip the
+	// original file's execute bits as a side effect.
+	workspaceExecutable := filepath.Join(workdir, "tool.sh")
+	if err := os.WriteFile(workspaceExecutable, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkErr := os.Link(workspaceExecutable, filepath.Join(scratchChild, "linked-tool"))
 	// Builds may leave read-only outputs or directories behind. Cleanup must
 	// still be able to remove this agent-owned tree rather than leaking every
 	// such build artifact until the user manually deletes the config directory.
@@ -259,6 +267,15 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	closed = true
 	if _, err := os.Stat(scratchChild); !os.IsNotExist(err) {
 		t.Fatalf("scratch child survived agent close: %v", err)
+	}
+	if linkErr == nil {
+		st, err := os.Stat(workspaceExecutable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o755 {
+			t.Fatalf("cleanup changed workspace executable mode to %o", st.Mode().Perm())
+		}
 	}
 }
 

@@ -470,13 +470,14 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 }
 
 // removeScratchTree removes an agent-owned temporary tree even when a build
-// marked directories or files read-only. os.RemoveAll can unlink read-only
-// files on Unix but cannot descend into a directory after its write bit was
-// removed; Windows also honors the read-only attribute on the file itself.
-// WalkDir deliberately does not follow symlinks, and chmod errors are ignored
-// so one unusual entry cannot prevent the final RemoveAll from making its own
-// best-effort cleanup decision. The path is created and owned by this process
-// as scratch, never user-supplied persistent data.
+// marked directories read-only. os.RemoveAll can unlink a read-only file on
+// Unix once its parent directory is writable, but cannot descend into or
+// remove entries beneath a directory after that directory's write bit was
+// removed. Only directories are chmodded: a hard-linked regular file may share
+// its inode with a workspace executable, and clearing its permission bits
+// would mutate user work outside scratch. WalkDir deliberately does not follow
+// symlinks, and chmod errors are ignored so one unusual entry cannot prevent
+// the final RemoveAll from making its own best-effort cleanup decision.
 func removeScratchTree(root string) error {
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -484,8 +485,6 @@ func removeScratchTree(root string) error {
 		}
 		if d.IsDir() {
 			_ = os.Chmod(path, 0o700)
-		} else if d.Type().IsRegular() {
-			_ = os.Chmod(path, 0o600)
 		}
 		return nil
 	})
