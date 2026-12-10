@@ -618,6 +618,16 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 		return false
 	}
 	roots := append([]string{workspace}, writableRoots...)
+	if runtime.GOOS == "darwin" {
+		// Seatbelt deliberately grants the host temporary directory and
+		// /private/tmp write access even in workspace-write mode. Unlike Linux's
+		// private /tmp tmpfs, those paths name the same host locations inside the
+		// sandbox, so a visible cache beneath them really can accept downloads.
+		if tmpdir := os.Getenv("TMPDIR"); tmpdir != "" {
+			roots = append(roots, tmpdir)
+		}
+		roots = append(roots, "/private/tmp")
+	}
 	for _, root := range roots {
 		if root == "" {
 			continue

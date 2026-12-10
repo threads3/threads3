@@ -353,8 +353,15 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	// scratch would change the build inputs.
 	visibleCacheCfg := cfg
 	visibleCacheCfg.WritableRoots = []string{hostHome}
-	if got, _ := run(t, visibleCacheCfg); got != hostGopath+"\n"+hostModcache+"\nhttps://proxy.example.test" {
-		want := hostGopath + "\n" + hostModcache + "\nhttps://proxy.example.test"
+	got, scratch = run(t, visibleCacheCfg)
+	want := hostGopath + "\n" + hostModcache + "\nhttps://proxy.example.test"
+	if runtime.GOOS == "darwin" {
+		// Seatbelt models write access separately from read access. A write-only
+		// cache cannot be reused by go, which must read the entries it manages;
+		// redirection is therefore correct unless the test also grants reads.
+		want = hostGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	}
+	if got != want {
 		t.Fatalf("writable configured Go env %q, want %q", got, want)
 	}
 
