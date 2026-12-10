@@ -116,6 +116,40 @@ func TestAwaitResume(t *testing.T) {
 	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": "yes"}); err != nil {
 		t.Fatal(err)
 	}
+	countResumes := func() int {
+		h, err := st.Open(ctx, "t", log.ReadOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		entries, err := log.All(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, entry := range entries {
+			if log.Resume.Is(entry) {
+				count++
+			}
+		}
+		return count
+	}
+	beforeRetry := countResumes()
+	// A queue worker that crashes after the durable write but before acknowledging
+	// its task retries the same answer byte-for-byte. That retry must be a safe
+	// no-op, not a conflict with the answer it already wrote.
+	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": "yes"}); err != nil {
+		t.Fatalf("exact duplicate resume: %v", err)
+	}
+	if got := countResumes(); got != beforeRetry {
+		t.Fatalf("exact duplicate appended resume entries: before=%d after=%d", beforeRetry, got)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": "no"}); err == nil {
+		t.Fatal("conflicting duplicate resume succeeded")
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"unknown": true}); err == nil {
+		t.Fatal("unknown await resume succeeded")
+	}
 	res, err = durable.Run(ctx, st, "t", fn)
 	if err != nil || res.Status != durable.StatusDone || res.Out != "yes" {
 		t.Fatalf("resumed: %+v %v", res, err)

@@ -59,9 +59,12 @@ func Await[T any](c Ctx, key string, prompt any) (T, error) {
 }
 
 // Resume writes answers for pending Await keys on thread. The batch is
-// all-or-nothing: one unknown or already-answered key rejects every
-// answer. Call Run again afterwards to continue execution.
-func Resume(ctx context.Context, st log.Store, thread string, answers map[string]any) error {
+// all-or-nothing: one unknown or conflictingly answered key rejects every new
+// answer. Replaying an answer already present with exactly the same JSON value
+// is a no-op rather than an error, so an at-least-once queue worker can retry
+// after crashing between the durable write and its acknowledgement. Call Run
+// again afterwards to continue execution.
+func Resume(ctx context.Context, st log.Store, thread string, answers map[string]any) (err error) {
 	if len(answers) == 0 {
 		return nil
 	}
@@ -69,6 +72,31 @@ func Resume(ctx context.Context, st log.Store, thread string, answers map[string
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if cerr := h.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+	}()
+
+	// Resume is an imperative write outside workflow replay, so it must
+	// inspect the current branch explicitly before appending. loadHistory gives
+	// us the same branch-local await/answer index used by replay. Filtering
+	// exact duplicate values here is what makes retry-after-crash safe without
+	// weakening the important conflict case: a different answer for the same
+	// await can never be rewritten.
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return err
+	}
+	hist, _, err := loadHistory(path)
+	if err != nil {
+		return err
+	}
+
 	keys := make([]string, 0, len(answers))
 	for key := range answers {
 		keys = append(keys, key)
@@ -78,23 +106,28 @@ func Resume(ctx context.Context, st log.Store, thread string, answers map[string
 	for _, key := range keys {
 		raw, err := json.Marshal(answers[key])
 		if err != nil {
-			h.Close()
 			return fmt.Errorf("durable: resume %q: %w", key, err)
+		}
+		if existing, answered := hist.resumes[key]; answered {
+			if bytes.Equal(bytes.TrimSpace(existing), bytes.TrimSpace(raw)) {
+				continue
+			}
+			return fmt.Errorf("%w: resume answers %q with a conflicting value", log.ErrInvalid, key)
+		}
+		if _, waiting := hist.awaits[key]; !waiting {
+			return fmt.Errorf("%w: resume answers %q, not an earlier await of its branch", log.ErrInvalid, key)
 		}
 		e, err := log.Resume.New(log.ResumeData{Key: key, Value: raw})
 		if err != nil {
-			h.Close()
 			return err
 		}
 		entries = append(entries, e)
 	}
+	if len(entries) == 0 {
+		return nil
+	}
 	if _, err := h.Append(ctx, entries...); err != nil {
-		h.Close()
 		return err
 	}
-	if err := h.Flush(ctx); err != nil {
-		h.Close()
-		return err
-	}
-	return h.Close()
+	return h.Flush(ctx)
 }
