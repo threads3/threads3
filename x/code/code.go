@@ -661,14 +661,22 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 // and bubblewrap backends. It intentionally uses the operating system's
 // symlink resolution for both the granted root and the existing portion of the
 // target because both sandbox backends mount resolved paths. A missing target
-// is still potentially visible when its nearest existing ancestor is visible:
-// the sandboxed command can create it there and then read what it created.
+// is potentially visible when its nearest existing ancestor is visible: the
+// sandboxed command can create it there and then read what it created.
+//
+// Symlinked storage is deliberately not preserved even when its ultimate target
+// is inside the workspace. bubblewrap mounts the canonical workspace but does
+// not recreate outside alias symlinks, and a dangling symlink cannot be turned
+// into a directory by mkdir -p because the link already occupies that path.
+// Redirecting such online caches to scratch is conservative and safe; offline
+// caches are still protected by the GOPROXY=off branch before this predicate is
+// consulted.
 func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 	if path == "" {
 		return false
 	}
 	resolved, err := resolveSandboxTarget(path)
-	if err != nil {
+	if err != nil || resolved != filepath.Clean(path) {
 		return false
 	}
 	roots := append([]string{workspace}, readRoots...)
@@ -700,7 +708,7 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 		return false
 	}
 	resolved, err := resolveSandboxTarget(path)
-	if err != nil {
+	if err != nil || resolved != filepath.Clean(path) {
 		return false
 	}
 	roots := append([]string{workspace}, writableRoots...)
