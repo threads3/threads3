@@ -98,12 +98,10 @@ type Config struct {
 	// SandboxReadRoots are extra host roots readable by sandboxed shell
 	// commands. They are especially important when SandboxNetwork is enabled,
 	// because network mode uses the read-restricted sandbox profile rather
-	// than the broad host filesystem view. Roots below the host home are also
-	// mirrored at the same relative path inside the scratch HOME used by
-	// restricted shells, so version-manager layouts such as ~/.cargo plus
-	// ~/.rustup or ~/.pyenv continue to resolve without making unrelated home
-	// files visible. Keep these roots narrow; every byte under them is
-	// potentially exfiltrable when network access is on.
+	// than the broad host filesystem view. Home-relative toolchain roots keep
+	// their original paths inside the sandbox so version-manager discovery
+	// contracts continue to resolve. Keep these roots narrow; every byte under
+	// them is potentially exfiltrable when network access is on.
 	SandboxReadRoots []string
 	WritableRoots    []string
 	// ShellEnvPassthrough is the exact-name exception list for secret-looking
@@ -473,108 +471,6 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
-type homeReadRootMirror struct {
-	rel    string
-	target string
-}
-
-// homeReadRootMirrors selects explicit read roots below the host home that
-// must remain reachable through the scratch home. The path inside HOME is part
-// of many toolchains' configuration contract: rustup proxies look in
-// $HOME/.rustup, pyenv in $HOME/.pyenv, and version managers commonly use
-// similar hidden directories. Merely mounting those directories at their host
-// paths is not sufficient once HOME itself is relocated, because the process
-// no longer constructs the host path in the first place.
-//
-// The returned mirrors use each root's lexical home-relative path for the
-// scratch link, but the fully resolved target for the symlink destination.
-// That distinction matters when the host root is itself a symlink: bubblewrap
-// mounts the resolved target, not the symlink object in the hidden home.
-func homeReadRootMirrors(hostHome string, readRoots []string) []homeReadRootMirror {
-	if hostHome == "" {
-		return nil
-	}
-	// Host home is normally already canonical, but macOS temporary directories
-	// and user-managed home layouts may contain symlinks. Tools construct paths
-	// from the lexical HOME value, while hosts may canonicalize a read root
-	// before passing it here. Accept either spelling and use the resulting
-	// home-relative path only as the scratch link location; the symlink target
-	// is still the fully resolved explicit root below.
-	lexicalHome := filepath.Clean(hostHome)
-	canonicalHome := lexicalHome
-	if resolved, err := filepath.EvalSymlinks(hostHome); err == nil {
-		canonicalHome = filepath.Clean(resolved)
-	}
-	relativeToHome := func(path string) (string, bool) {
-		for _, home := range []string{lexicalHome, canonicalHome} {
-			rel, err := filepath.Rel(home, path)
-			if err == nil && rel != "." && rel != ".." && !filepath.IsAbs(rel) && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return rel, true
-			}
-		}
-		return "", false
-	}
-	byRel := map[string]string{}
-	for _, root := range readRoots {
-		if root == "" {
-			continue
-		}
-		lexical := filepath.Clean(root)
-		rel, ok := relativeToHome(lexical)
-		if !ok {
-			continue
-		}
-		target, err := filepath.EvalSymlinks(lexical)
-		if err != nil {
-			// A missing root is not mounted by the sandbox either; mirroring it
-			// would only create a dangling symlink in scratch.
-			continue
-		}
-		byRel[rel] = target
-	}
-	rels := make([]string, 0, len(byRel))
-	for rel := range byRel {
-		rels = append(rels, rel)
-	}
-	slices.Sort(rels)
-	out := make([]homeReadRootMirror, 0, len(rels))
-	for _, rel := range rels {
-		covered := false
-		for _, existing := range out {
-			if rel == existing.rel || strings.HasPrefix(rel, existing.rel+string(filepath.Separator)) {
-				covered = true
-				break
-			}
-		}
-		if covered {
-			// A broader explicitly granted ancestor already makes the nested
-			// root readable. Mirroring both would make the nested MkdirAll walk
-			// through the ancestor symlink and could write into the host target.
-			continue
-		}
-		out = append(out, homeReadRootMirror{rel: rel, target: byRel[rel]})
-	}
-	return out
-}
-
-// mirrorHomeReadRoots materializes the home-compatible view inside scratch.
-// It creates ordinary directories for the parent path and a symlink only for
-// the final explicitly granted root. The explicit grant is therefore visible
-// at the same path relative to the scratch HOME without exposing unrelated
-// sibling files from the hidden host home.
-func mirrorHomeReadRoots(scratchHome, hostHome string, readRoots []string) error {
-	for _, mirror := range homeReadRootMirrors(hostHome, readRoots) {
-		link := filepath.Join(scratchHome, mirror.rel)
-		if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
-			return fmt.Errorf("create scratch home mirror parent for %q: %w", mirror.rel, err)
-		}
-		if err := os.Symlink(mirror.target, link); err != nil {
-			return fmt.Errorf("create scratch home mirror for %q: %w", mirror.rel, err)
-		}
-	}
-	return nil
-}
-
 // removeScratchTree removes an agent-owned temporary tree even when a build
 // marked directories read-only. os.RemoveAll can unlink a read-only file on
 // Unix once its parent directory is writable, but cannot descend into or
@@ -715,36 +611,31 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	}
 	var sandboxedEnvOverrides map[string]string
 	if agentSandbox.RestrictReads {
-		// Preserve explicit home-relative read grants through the scratch home
-		// before any command starts. This does not widen the filesystem grant:
-		// the symlink target is exactly a root the host already marked readable,
-		// while unrelated files in the real home remain hidden. Without these
-		// links rustup/pyenv-style tools can execute from a granted bin directory
-		// but then look for their data directory under empty scratch and report
-		// that no toolchain is installed.
-		if hostHome, err := os.UserHomeDir(); err == nil {
-			if err := mirrorHomeReadRoots(scratchDir, hostHome, agentSandbox.ReadRoots); err != nil {
-				_ = removeScratchTree(scratchDir)
-				return nil, fmt.Errorf("code: mirror sandboxed home read roots: %w", err)
-			}
-		}
-		// Build tools do not use TMPDIR consistently: pip, npm, Go, compilers
-		// and test harnesses often derive cache/config paths from HOME or the
-		// XDG variables. In a read-restricted sandbox the real home is deliberately
-		// hidden, and it is not writable either, so leaving those variables pointed
-		// at it makes ordinary dependency installation fail before the package
-		// manager reaches the network. Give restricted commands a scratch home
-		// with standard XDG children. These overrides are sandbox-only: an
-		// explicitly approved outside_sandbox retry is the escape hatch for
-		// commands that need host configuration such as ~/.npmrc, and keeping
-		// the scratch home there would make the approval useless. The scratch
-		// directories are removed with the rest of scratch on final close.
+		// Build tools do not use TMPDIR consistently: pip, npm, Go, Rust,
+		// compilers and test harnesses often derive cache/config paths from HOME,
+		// the XDG variables, or tool-specific cache variables. HOME itself must
+		// remain the real host home path even though the restricted sandbox hides
+		// that directory by default: rustup, pyenv and similar version managers
+		// construct toolchain paths from HOME, and explicit SandboxReadRoots are
+		// mounted at those original paths. Relocating HOME would break that
+		// discovery contract or require mirrors that turn read-only toolchain
+		// grants into apparent cache locations. Redirect only the writable cache
+		// and package-manager state into scratch instead. The list is deliberately
+		// limited to standard cache/state variables; it does not expose host
+		// configuration, and tools with bespoke nonstandard directories can still
+		// use TMPDIR explicitly.
 		sandboxedEnvOverrides = map[string]string{
-			"HOME":            scratchDir,
-			"XDG_CACHE_HOME":  filepath.Join(scratchDir, ".cache"),
-			"XDG_CONFIG_HOME": filepath.Join(scratchDir, ".config"),
-			"XDG_DATA_HOME":   filepath.Join(scratchDir, ".local", "share"),
-			"XDG_STATE_HOME":  filepath.Join(scratchDir, ".local", "state"),
+			"XDG_CACHE_HOME":   filepath.Join(scratchDir, ".cache"),
+			"XDG_CONFIG_HOME":  filepath.Join(scratchDir, ".config"),
+			"XDG_DATA_HOME":    filepath.Join(scratchDir, ".local", "share"),
+			"XDG_STATE_HOME":   filepath.Join(scratchDir, ".local", "state"),
+			"PIP_CACHE_DIR":    filepath.Join(scratchDir, ".cache", "pip"),
+			"UV_CACHE_DIR":     filepath.Join(scratchDir, ".cache", "uv"),
+			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
+			"GOPATH":           filepath.Join(scratchDir, "go"),
+			"GOMODCACHE":       filepath.Join(scratchDir, "go", "pkg", "mod"),
+			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
+			"CARGO_HOME":       filepath.Join(scratchDir, ".cargo"),
 		}
 	}
 	shellConfig := coding.ShellConfig{
