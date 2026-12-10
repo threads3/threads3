@@ -48,14 +48,16 @@ func (b bashTool) Spec() tool.Spec {
 		"Foreground commands are cleaned up as a process group when the shell exits; use run_in_background for servers or watchers. " +
 		"With run_in_background the command detaches and returns a process_id " +
 		"for bash_output / kill_process; timeout optionally caps its lifetime. " +
-		"Commands usually run in a sandbox (no outbound network, writes only inside the workspace). " +
-		"Only when a command failed because of the sandbox (e.g. a package install or git push needing the network), " +
+		"Commands usually run in a sandbox (writes only inside the workspace; outbound network depends on host policy). " +
+		"Secret-looking environment variables such as API keys and tokens are not inherited by the shell. " +
+		"Only when a command failed because of the sandbox (e.g. a package install or git push needing unavailable network), " +
 		"retry it with outside_sandbox: true and a one-line justification; the user must approve it."
 	schema := bashSchema
 	if b.cfg.DisableBackground {
 		desc = "Run a shell command in the workspace (bash -c). " +
 			"Combined output is truncated to 64 KiB; the result includes the exit code. " +
-			"Commands usually run in a sandbox (no outbound network, writes only inside the workspace). " +
+			"Commands usually run in a sandbox (writes only inside the workspace; outbound network depends on host policy). " +
+			"Secret-looking environment variables such as API keys and tokens are not inherited by the shell. " +
 			"Only when a command failed because of the sandbox, retry it with outside_sandbox: true and a one-line justification; the user must approve it."
 		schema = bashForegroundSchema
 	}
@@ -83,6 +85,12 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 	if a.Command == "" {
 		return errf("empty command"), nil
 	}
+	// Compute the subprocess view before branching into foreground/background
+	// execution. Both paths must enforce the same boundary: a secret scrub that
+	// only applied to foreground commands would be trivially bypassed by
+	// run_in_background, while the reverse ordering would make behavior depend
+	// on process-manager plumbing rather than the security contract.
+	env := shellEnvironment(b.cfg.EnvPassthrough)
 	def, maxT := b.cfg.DefaultTimeout, b.cfg.MaxTimeout
 	if def <= 0 {
 		def = bashDefaultTimeout
@@ -106,7 +114,7 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 			}
 		}
 		id, pid, err := c.Procs.Start(ctx, tool.ProcessSpec{
-			Command: a.Command, Workdir: c.Workdir, Sandbox: c.Sandbox, Timeout: lifetime, IdempotencyKey: c.IdempotencyKey,
+			Command: a.Command, Workdir: c.Workdir, Env: env, Sandbox: c.Sandbox, Timeout: lifetime, IdempotencyKey: c.IdempotencyKey,
 		})
 		if err != nil {
 			return errf("background start: %v", err), nil
@@ -153,6 +161,13 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 		cmd = exec.CommandContext(tctx, "bash", "-c", a.Command)
 	}
 	cmd.Dir = c.Workdir
+	// Assign the environment after sandbox wrapping rather than before it: the
+	// wrapper command (bwrap or sandbox-exec) is the process exec actually
+	// starts, and its child inherits this same scrubbed view. Keeping the
+	// assignment here therefore covers sandboxed and trusted-local execution
+	// identically without requiring either sandbox backend to understand
+	// secret filtering.
+	cmd.Env = env
 	cmd.SysProcAttr = sysProcAttr()
 	// When the shell exits while a child keeps stdout/stderr open, Wait would
 	// otherwise block on the copying goroutine instead of reporting the shell's

@@ -23,6 +23,8 @@ field Config.Middleware []agent.Middleware
 field Config.Name string
 field Config.Rules []policy.Rule
 field Config.SandboxNetwork bool
+field Config.SandboxReadRoots []string
+field Config.ShellEnvPassthrough []string
 field Config.SystemPrompt string
 field Config.Web webtool.Config
 field Config.Workdir string

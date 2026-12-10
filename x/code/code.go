@@ -87,9 +87,29 @@ type Config struct {
 	ConfigDir    string
 	ApprovalMode ApprovalMode
 	// Rules are additional policy rules applied after the mode defaults.
-	Rules          []policy.Rule
+	Rules []policy.Rule
+	// SandboxNetwork allows outbound network access from shell commands. It is
+	// intentionally coupled with read restriction: a network-enabled command
+	// must not be able to exfiltrate arbitrary host files merely because the
+	// workspace happens to share a machine with the user's credentials.
+	// SandboxReadRoots is the explicit way to grant additional read-only data
+	// such as a toolchain installation that lives outside the workspace.
 	SandboxNetwork bool
-	WritableRoots  []string
+	// SandboxReadRoots are extra host roots readable by sandboxed shell
+	// commands. They are especially important when SandboxNetwork is enabled,
+	// because network mode uses the read-restricted sandbox profile rather
+	// than the broad host filesystem view. Keep these roots narrow; every
+	// byte under them is potentially exfiltrable when network access is on.
+	SandboxReadRoots []string
+	WritableRoots    []string
+	// ShellEnvPassthrough is the exact-name exception list for secret-looking
+	// variables the host intentionally exposes to shell subprocesses. Leave it
+	// empty for normal coding-agent operation: model API keys, cloud tokens and
+	// similar inherited credentials are scrubbed before foreground and
+	// background commands start. This list is not needed for variables whose
+	// names do not look secret-bearing, and it does not weaken the filesystem
+	// or network sandbox.
+	ShellEnvPassthrough []string
 	// Web configures web_fetch/web_search. ConfigDir is filled when empty;
 	// web_search is present only when Web.Search is non-nil.
 	Web webtool.Config
@@ -280,8 +300,18 @@ func Prepare(cfg Config) (*Environment, error) {
 	conf = resolvedConf
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
-	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork, WritableRoots: append([]string(nil), cfg.WritableRoots...),
-		DenyRead: []string{sessionsRoot}}
+	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork,
+		// Network-on changes the blast radius of every read: bytes that were
+		// previously only visible to the model can now be sent to an arbitrary
+		// host. The restricted profile therefore replaces the broad host view
+		// with system/toolchain roots, the workspace and explicit ReadRoots.
+		// File tools still follow the deep permission model; this restriction
+		// applies to subprocesses, where fine-grained file policy cannot be
+		// enforced by intercepting individual reads.
+		RestrictReads: cfg.SandboxNetwork,
+		ReadRoots:     append([]string(nil), cfg.SandboxReadRoots...),
+		WritableRoots: append([]string(nil), cfg.WritableRoots...),
+		DenyRead:      []string{sessionsRoot}}
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
 	}
@@ -483,7 +513,10 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	if webcfg.ConfigDir == "" {
 		webcfg.ConfigDir = env.ConfigDir
 	}
-	shellConfig := coding.ShellConfig{DisableBackground: true}
+	shellConfig := coding.ShellConfig{
+		DisableBackground: true,
+		EnvPassthrough:    append([]string(nil), cfg.ShellEnvPassthrough...),
+	}
 	var procs *coding.ProcessManager
 	releaseProcs := func() error { return nil }
 	if coding.BackgroundProcessesSupported() {

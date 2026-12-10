@@ -480,6 +480,13 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 	// cleanup are manager operations rather than exec.CommandContext's kill.
 	cmd.Cancel = func() error { return nil }
 	cmd.Dir = spec.Workdir
+	// A nil environment keeps the historical inheritance behavior for direct
+	// ProcessManager users. The bash tool passes a non-nil scrubbed slice, and
+	// copying it here prevents a caller-owned slice mutation after Start from
+	// changing the security boundary of an already configured process.
+	if spec.Env != nil {
+		cmd.Env = append([]string(nil), spec.Env...)
+	}
 	detachProcess(cmd)
 
 	outr, outw, err := os.Pipe()

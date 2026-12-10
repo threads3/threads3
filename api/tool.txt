@@ -24,6 +24,7 @@ field Call.Sequence int
 field Call.TaskID string
 field Call.Workdir string
 field ProcessSpec.Command string
+field ProcessSpec.Env []string
 field ProcessSpec.IdempotencyKey string
 field ProcessSpec.Sandbox *sandbox.Spec
 field ProcessSpec.Timeout time.Duration

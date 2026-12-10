@@ -1,5 +1,11 @@
 # Migration guide
 
+## Coding shell environment isolation (unreleased)
+
+`tools/coding` shell commands no longer inherit environment variables whose underscore/dash/dot-separated name segments look secret-bearing (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, or `AUTH`). This applies equally to foreground commands and managed background processes. Hosts that intentionally need one such variable in subprocesses should pass its exact name through `coding.ShellConfig.EnvPassthrough` or `x/code.Config.ShellEnvPassthrough`; ordinary non-secret build variables require no migration.
+
+`x/code.Config.SandboxNetwork` now enables outbound networking inside the sandbox rather than requiring `outside_sandbox` execution. Network-enabled sandboxes are read-restricted by design, so host toolchain or data directories outside the workspace must be granted explicitly with `x/code.Config.SandboxReadRoots`.
+
 ## Tool replay and approval modes (unreleased)
 
 New threads record tool-chain outcomes and policy decisions. Tool start/result events are transient: approval resume may deliver a result without a new start, and completed calls are silent on replay. Use committed messages to reconstruct history. Threads with pre-upgrade execution records retain the legacy tool workflow and should be resumed with their original policy. The coding TUI requires a new session to change approval mode for those threads.

@@ -165,6 +165,48 @@ func TestApprovalModeParsingIsNormalized(t *testing.T) {
 	}
 }
 
+func TestPrepareNetworkSandboxRestrictsReads(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "repo")
+	conf := filepath.Join(root, "conf")
+	if err := os.Mkdir(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toolchain := filepath.Join(root, "toolchain")
+	if err := os.Mkdir(toolchain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{
+		Workdir: workdir, ConfigDir: conf,
+		SandboxNetwork: true, SandboxReadRoots: []string{toolchain},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !env.Sandbox.Network || !env.Sandbox.RestrictReads {
+		t.Fatalf("network sandbox = %+v", env.Sandbox)
+	}
+	if len(env.Sandbox.ReadRoots) != 1 || env.Sandbox.ReadRoots[0] != toolchain {
+		t.Fatalf("read roots = %+v", env.Sandbox.ReadRoots)
+	}
+}
+
+func TestPrepareOfflineSandboxKeepsBroadReadCompatibility(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "repo")
+	conf := filepath.Join(root, "conf")
+	if err := os.Mkdir(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Sandbox.Network || env.Sandbox.RestrictReads {
+		t.Fatalf("offline sandbox unexpectedly restricted/networked: %+v", env.Sandbox)
+	}
+}
+
 func TestYoloAllowsClassifiedCalls(t *testing.T) {
 	workdir, conf := setupProject(t)
 	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeYolo})

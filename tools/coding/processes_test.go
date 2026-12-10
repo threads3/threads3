@@ -812,3 +812,27 @@ func TestAwaitStartedReturnsImmediateFailureOutput(t *testing.T) {
 		t.Fatalf("await = exited %v code %d tail %q", exited, code, tail)
 	}
 }
+
+func TestBackgroundProcessUsesExactEnvironment(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, _, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		// Keep PATH out of the exact environment. printf is a shell builtin, so
+		// success proves the command ran while the small output marker proves
+		// the supplied variable—not ambient parent state—was visible.
+		Command: "printf 'bg=%s' \"$THREADS3_TEST_BG_VALUE\"",
+		Workdir: t.TempDir(),
+		Env:     []string{"THREADS3_TEST_BG_VALUE=exact"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "bg=exact")
+}
