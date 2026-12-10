@@ -235,7 +235,7 @@ func (s *Server) createProtocolThread(ctx context.Context, tenant, user, agentNa
 	if s.cfg.Auth != nil {
 		thread = tenant + "/" + user + "/" + id.New("thread")
 	}
-	h, err := s.cfg.Store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"agent": agentName}})
+	h, err := s.createThread(ctx, agentName, thread, nil)
 	if err != nil {
 		return "", err
 	}

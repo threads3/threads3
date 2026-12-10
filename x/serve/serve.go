@@ -272,12 +272,21 @@ type Config struct {
 	// DevWrite enables write operations on the /v1/dev debugging API.
 	DevWrite bool
 	Store    log.Store
-	Queue    Queue
-	Auth     Authenticator
-	Quota    QuotaPolicy
-	Triggers []Trigger
-	Webhooks []WebhookTrigger
-	Workers  int
+	// ThreadMetadata optionally adds host binding metadata whenever a protocol
+	// adapter creates a thread. It runs after caller authentication and agent
+	// validation but before the store write; returning an error rejects the
+	// creation. Workspace-bound agents use this hook to pin the thread to the
+	// workspace that may execute it. The agent key is reserved and always
+	// overwritten with agentName. threadID can be empty when the store will
+	// generate the ID, so hooks that need a stable external binding should
+	// require or supply explicit IDs at their own API boundary.
+	ThreadMetadata func(ctx context.Context, agentName, threadID string) (map[string]string, error)
+	Queue          Queue
+	Auth           Authenticator
+	Quota          QuotaPolicy
+	Triggers       []Trigger
+	Webhooks       []WebhookTrigger
+	Workers        int
 	// MaxRuns bounds completed run states retained for polling (default 1024).
 	MaxRuns int
 }
@@ -364,6 +373,31 @@ func (s *Server) agent(ctx context.Context, name string) (Agent, error) {
 		return nil, err
 	}
 	return a, nil
+}
+
+// createThread centralizes thread-header construction for every protocol
+// adapter. Adapter metadata describes the protocol binding (for example an
+// ACP working directory); host metadata describes the service binding (for
+// example the workspace a coding agent may use). Host metadata wins key
+// collisions because it can carry security-sensitive bindings, and neither
+// source may override the registered agent name because run admission relies
+// on that key to keep one thread attached to one agent.
+func (s *Server) createThread(ctx context.Context, agentName, threadID string, adapterMeta map[string]string) (log.Handle, error) {
+	meta := map[string]string{}
+	for key, value := range adapterMeta {
+		meta[key] = value
+	}
+	if s.cfg.ThreadMetadata != nil {
+		hostMeta, err := s.cfg.ThreadMetadata(ctx, agentName, threadID)
+		if err != nil {
+			return nil, err
+		}
+		for key, value := range hostMeta {
+			meta[key] = value
+		}
+	}
+	meta["agent"] = agentName
+	return s.cfg.Store.Create(ctx, log.Header{ID: threadID, Meta: meta})
 }
 
 func (s *Server) worker() {

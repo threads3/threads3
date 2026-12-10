@@ -160,7 +160,7 @@ func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, context
 	if s.cfg.Auth != nil {
 		thread = tenant + "/" + user + "/" + thread
 	}
-	h, err := s.cfg.Store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"agent": agentName}})
+	h, err := s.createThread(ctx, agentName, thread, nil)
 	if err == nil {
 		_ = h.Close()
 		return thread, nil
@@ -344,7 +344,7 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 				writeJSON(w, 200, a2aError(req.ID, -32602, err.Error()))
 				return
 			}
-			h, cerr := s.cfg.Store.Create(r.Context(), log.Header{ID: thread, Meta: map[string]string{"agent": agentName}})
+			h, cerr := s.createThread(r.Context(), agentName, thread, nil)
 			if cerr != nil && !errors.Is(cerr, log.ErrExists) {
 				writeJSON(w, 200, a2aError(req.ID, -32603, cerr.Error()))
 				return

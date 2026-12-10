@@ -391,7 +391,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			sdkAgent = built
 			sdkCloser = closer
 		}
-		h, err := s.cfg.Store.Create(ctx, log.Header{ID: p.ID, Meta: map[string]string{"agent": p.Agent}})
+		h, err := s.createThread(ctx, p.Agent, p.ID, nil)
 		if err != nil {
 			if sdkCloser != nil {
 				_ = sdkCloser.Close()
