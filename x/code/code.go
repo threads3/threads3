@@ -504,9 +504,10 @@ type goStorageDecision struct {
 // safe; readability and writability remain separate because Seatbelt can grant
 // one without the other and because a read-only cache cannot accept downloads.
 type goStorageAccess struct {
-	canonical string
-	readable  bool
-	writable  bool
+	canonical       string
+	readable        bool
+	writable        bool
+	spellingVisible bool
 }
 
 func goModuleStorageDecision(getenv func(string) string, access func(string) goStorageAccess) goStorageDecision {
@@ -518,7 +519,14 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		}
 		return settings[key]
 	}
-	offline := unknownSettings || effective("GOPROXY") == "off"
+	if unknownSettings {
+		// A relative GOENV path is interpreted by Go relative to its own working
+		// directory, so the agent cannot know which settings file will be used.
+		// Exporting even a canonicalized guess for GOPATH or GOMODCACHE would take
+		// precedence over that unseen file. Leave all Go storage variables untouched.
+		return goStorageDecision{}
+	}
+	offline := effective("GOPROXY") == "off"
 
 	configuredGOPATH := effective("GOPATH")
 	gopaths := filepath.SplitList(configuredGOPATH)
@@ -536,19 +544,24 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 	if len(gopaths) != 0 {
 		canonicalGopaths := make([]string, len(gopaths))
 		changed := false
+		exactlyVisible := true
 		for i, entry := range gopaths {
 			canonicalGopaths[i] = entry
 			if entry == "" {
 				continue
 			}
-			if resolved := access(entry).canonical; resolved != "" {
+			entryAccess := access(entry)
+			if resolved := entryAccess.canonical; resolved != "" {
 				canonicalGopaths[i] = resolved
+			}
+			if !entryAccess.spellingVisible {
+				exactlyVisible = false
 			}
 			if canonicalGopaths[i] != entry {
 				changed = true
 			}
 		}
-		if changed && (configuredGOPATH != "" || offline) {
+		if changed && (configuredGOPATH != "" || (offline && !exactlyVisible)) {
 			decision.canonicalGOPATH = strings.Join(canonicalGopaths, string(os.PathListSeparator))
 			runtimeGopath = canonicalGopaths[0]
 		}
@@ -586,7 +599,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// existing link beneath it, such as a pkg symlink to another cache tree.
 		runtimeModcache = filepath.Join(runtimeGopath, "pkg", "mod")
 	}
-	derivedCacheAliased := configuredModcache == "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache
+	derivedCacheAliased := configuredModcache == "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache && !moduleAccess.spellingVisible
 	if configuredModcache != "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
 		// Explicit GOMODCACHE configuration is already independent of GOPATH, so
 		// canonicalizing it cannot pin a value that a later GOPATH override was
@@ -603,7 +616,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// Unlike online mode, a derived cache alias is also canonicalized here:
 		// the per-command GOPATH pin is undesirable, but losing the only offline
 		// dependency copy behind an unmounted alias is worse.
-		if moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
+		if moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache && !moduleAccess.spellingVisible {
 			decision.canonicalGOMODCACHE = moduleAccess.canonical
 		}
 		return decision
@@ -641,7 +654,7 @@ func goUserSettings(getenv func(string) string, access func(string) goStorageAcc
 	}
 	fileAccess := access(file)
 	readable := fileAccess.readable
-	if !explicitGOENV && fileAccess.canonical != "" && fileAccess.canonical != file {
+	if !explicitGOENV && fileAccess.canonical != "" && fileAccess.canonical != file && !fileAccess.spellingVisible {
 		// A default settings path reached through an alias cannot be assumed to
 		// exist in the sandbox mount namespace. Treat it as invisible rather than
 		// honoring settings the sandboxed go command itself cannot load. Explicit
@@ -756,6 +769,39 @@ func pathHasDotDot(path string) bool {
 			return true
 		}
 		start = i + 1
+	}
+	return false
+}
+
+// sandboxSpellingVisible reports whether the original spelling is expected to
+// be traversable in the sandbox mount namespace. Seatbelt has no mount namespace,
+// so aliases remain aliases there. Bubblewrap instead mounts only canonical roots;
+// a spelling outside those mounted spellings can be unreachable even when its
+// canonical target is mounted. This is intentionally lexical rather than a full
+// symlink-chain emulation: it distinguishes the common workspace-internal links
+// from outside aliases without inventing a second path-resolution semantics.
+func sandboxSpellingVisible(path, workspace string, visibleRoots []string) bool {
+	if runtime.GOOS == "darwin" {
+		return true
+	}
+	if path == "" || pathHasDotDot(path) {
+		return false
+	}
+	clean := filepath.Clean(path)
+	roots := append([]string{workspace}, visibleRoots...)
+	roots = append(roots, restrictedSystemRootsForGOOS()...)
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(resolvedRoot, clean)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			return true
+		}
 	}
 	return false
 }
@@ -1055,7 +1101,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 			if canonical == "" {
 				canonical = writeCanonical
 			}
-			return goStorageAccess{canonical: canonical, readable: readable, writable: writable}
+			return goStorageAccess{canonical: canonical, readable: readable, writable: writable, spellingVisible: sandboxSpellingVisible(path, agentSandbox.Workspace, visibleRoots)}
 		})
 		if decision.canonicalGOENV != "" {
 			sandboxedEnvOverrides["GOENV"] = decision.canonicalGOENV

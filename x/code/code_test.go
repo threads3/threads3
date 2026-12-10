@@ -658,9 +658,10 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("workspace GOENV symlink storage env %q, want empty storage preserved", got)
 	}
 
-	// Even when a pkg symlink below GOPATH is valid, the derived cache must not
-	// be pinned in GOMODCACHE: doing so would ignore per-command GOPATH overrides.
-	// Online fallback uses scratch instead, which is cache-only and semantic-safe.
+	// When a pkg symlink below GOPATH is valid inside the workspace, the exact
+	// derived spelling remains usable. It must be neither pinned in GOMODCACHE
+	// nor replaced with scratch: pinning would ignore per-command GOPATH overrides,
+	// while scratch would discard a cache the sandbox can already reuse.
 	existingPkgTarget := filepath.Join(workdir, "existing-pkg-target")
 	if err := os.MkdirAll(existingPkgTarget, 0o755); err != nil {
 		t.Fatal(err)
@@ -672,10 +673,10 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPATH", validLinkGopath)
 	t.Setenv("GOMODCACHE", "")
 	t.Setenv("GOPROXY", "https://proxy.example.test")
-	got, scratch = run(t, cfg)
-	wantScratch = realGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
-	if got != wantScratch {
-		t.Fatalf("linked derived module cache env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
+	got, _ = run(t, cfg)
+	wantLinkedDerived := realGopath + "\n\nhttps://proxy.example.test"
+	if got != wantLinkedDerived {
+		t.Fatalf("linked derived module cache env %q, want unpinned preserved storage %q", got, wantLinkedDerived)
 	}
 	if err := os.Remove(filepath.Join(realGopath, "pkg")); err != nil {
 		t.Fatal(err)
@@ -819,6 +820,42 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	wantScratch = "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\n"
 	if got != wantScratch {
 		t.Fatalf("aliased default GOENV env %q, want settings ignored and scratch modcache %q", got, wantScratch)
+	}
+
+	// A default settings link that stays inside the mounted workspace remains
+	// visible to the sandboxed go command. It must not be confused with an outside
+	// alias: GOPROXY=off still suppresses scratch replacement here.
+	workspaceXDGTarget := filepath.Join(workdir, "workspace-xdg-target")
+	if err := os.MkdirAll(filepath.Join(workspaceXDGTarget, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspaceXDGTarget, "go", "env"), []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workspaceXDGLink := filepath.Join(workdir, "workspace-xdg-link")
+	if err := os.Symlink(workspaceXDGTarget, workspaceXDGLink); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", workspaceXDGLink)
+	t.Setenv("GOENV", "")
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPROXY", "")
+	if got, _ := run(t, cfg); got != "\n\n" {
+		t.Fatalf("workspace default GOENV symlink env %q, want offline storage preserved", got)
+	}
+
+	// Relative GOENV makes the real settings file unknowable to the agent. The
+	// sandbox must not export canonical guesses because environment variables take
+	// precedence over whichever file Go actually reads.
+	t.Setenv("HOME", homeAlias)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("GOENV", "relative-go-env")
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPROXY", "")
+	if got, _ := run(t, cfg); got != "\n\n" {
+		t.Fatalf("relative GOENV storage env %q, want all Go storage left untouched", got)
 	}
 }
 
