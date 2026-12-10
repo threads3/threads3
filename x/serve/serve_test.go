@@ -482,3 +482,54 @@ func TestDuplicateLeaseExecutionsShareRunState(t *testing.T) {
 		t.Fatalf("duplicate run %+v", run)
 	}
 }
+
+type captureIdentityQueue struct {
+	tasks chan Task
+	done  chan struct{}
+	once  sync.Once
+}
+
+func (q *captureIdentityQueue) Enqueue(ctx context.Context, t Task) error {
+	select {
+	case q.tasks <- t:
+		return errors.New("captured test task")
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (q *captureIdentityQueue) Dequeue(ctx context.Context) (Lease, error) {
+	select {
+	case <-q.done:
+		return nil, ErrQueueClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (q *captureIdentityQueue) Close() error {
+	q.once.Do(func() { close(q.done) })
+	return nil
+}
+
+func TestEnqueueRunAsPreservesCallerIdentity(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueRunAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", agent.Input{}); err == nil {
+		t.Fatal("capture queue should stop the test task")
+	}
+	select {
+	case task := <-q.tasks:
+		if task.Tenant != "tenant-a" || task.User != "operator-a" {
+			t.Fatalf("task identity %q/%q", task.Tenant, task.User)
+		}
+	default:
+		t.Fatal("no captured task")
+	}
+}

@@ -606,6 +606,14 @@ func (s *Server) EnqueueRunFor(ctx context.Context, tenant, agentName, thread st
 	return s.enqueueRunForIdentity(ctx, tenant, "", agentName, thread, in)
 }
 
+// EnqueueRunAs queues one invocation under an exact tenant/user identity.
+// Protocol adapters normally derive that identity from authenticated requests;
+// embedding hosts that construct work inside the service process need the same
+// durable attribution rather than an anonymous queue row.
+func (s *Server) EnqueueRunAs(ctx context.Context, tenant, user, agentName, thread string, in agent.Input) (string, error) {
+	return s.enqueueRunForIdentity(ctx, tenant, user, agentName, thread, in)
+}
+
 // enqueueRunForIdentity queues one invocation while preserving the caller
 // identity needed by connection-bound SDK agents.
 func (s *Server) enqueueRunForIdentity(ctx context.Context, tenant, user, agentName, thread string, in agent.Input) (string, error) {
