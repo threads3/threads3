@@ -578,7 +578,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		}
 		installAccess := access(installDir)
 		decision.preserveGOPATH = installAccess.writable
-		if installAccess.canonical != "" && installAccess.canonical != installDir {
+		if installAccess.writable && installAccess.canonical != "" && installAccess.canonical != installDir {
 			decision.canonicalGOBIN = installAccess.canonical
 		}
 	}
