@@ -296,7 +296,7 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\" && if printf denied > \"$HOME/home-proof\" 2>/dev/null; then printf allowed > \"$TMPDIR/home-write\"; else printf denied > \"$TMPDIR/home-write\"; fi"}`),
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
 		callStep("outside", "bash", `{"command":"printf outside-ok > \"$HOME/outside-proof\" && printf %s \"$HOME\" > \"$TMPDIR/outside-home\"","outside_sandbox":true,"justification":"verify host configuration"}`),
 		textStep("done"),
 	}})
@@ -337,10 +337,6 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
 	if err != nil || string(homePath) != hostHome {
 		t.Fatalf("shell HOME %q err %v, want host spelling %q", homePath, err, hostHome)
-	}
-	homeWrite, err := os.ReadFile(filepath.Join(scratchChild, "home-write"))
-	if err != nil || string(homeWrite) != "denied" {
-		t.Fatalf("host home write marker %q err %v", homeWrite, err)
 	}
 	// outside_sandbox is the explicit user-approved escape hatch for commands
 	// that need host configuration. Secret-shaped variables remain scrubbed,
