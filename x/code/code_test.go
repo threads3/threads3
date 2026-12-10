@@ -206,15 +206,21 @@ func TestPrepareNetworkSandboxRestrictsReads(t *testing.T) {
 
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	workdir, conf := setupProject(t)
-	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeAuto})
+	// HOME is pointed at another disposable directory so the approved
+	// outside-sandbox probe cannot read or write the real user home. The
+	// sandboxed probe must still see the agent scratch home instead.
+	hostHome := t.TempDir()
+	t.Setenv("HOME", hostHome)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeYolo})
 	if err != nil {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && printf home-ok > \"$HOME/home-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
+		callStep("outside", "bash", `{"command":"printf outside-ok > \"$HOME/outside-proof\" && printf %s \"$HOME\" > \"$TMPDIR/outside-home\"","outside_sandbox":true,"justification":"verify host configuration"}`),
 		textStep("done"),
 	}})
-	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeAuto})
+	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeYolo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,6 +253,18 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
 	if err != nil || string(homePath) != scratchChild {
 		t.Fatalf("shell HOME %q err %v, want %q", homePath, err, scratchChild)
+	}
+	// outside_sandbox is the explicit user-approved escape hatch for commands
+	// that need host configuration. Secret-shaped variables remain scrubbed,
+	// but HOME must once again mean the host home there; otherwise tools such
+	// as npm cannot find the very .npmrc that justified the escape hatch.
+	outsideProof, err := os.ReadFile(filepath.Join(hostHome, "outside-proof"))
+	if err != nil || string(outsideProof) != "outside-ok" {
+		t.Fatalf("outside HOME proof %q err %v", outsideProof, err)
+	}
+	outsideHome, err := os.ReadFile(filepath.Join(scratchChild, "outside-home"))
+	if err != nil || string(outsideHome) != hostHome {
+		t.Fatalf("outside shell HOME %q err %v, want %q", outsideHome, err, hostHome)
 	}
 	// A scratch entry can be a hard link to a workspace executable. Cleanup may
 	// unlink that entry, but it must not chmod the shared inode and strip the

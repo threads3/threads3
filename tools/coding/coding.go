@@ -53,6 +53,16 @@ type ShellConfig struct {
 	// Keys containing '=' or NUL and values containing NUL are ignored; such
 	// strings cannot form a valid exec environment on any supported platform.
 	EnvOverrides map[string]string
+	// SandboxedEnvOverrides are additional exact replacements applied only
+	// when the individual tool call carries a sandbox spec. They exist for
+	// topology that compensates for sandbox isolation rather than for ordinary
+	// process configuration: x/code, for example, redirects HOME and the XDG
+	// homes into scratch only while a read-restricted sandbox hides the host
+	// home. An explicitly approved outside_sandbox retry must see the host
+	// configuration that justified the approval, so those variables must not
+	// leak into the unsandboxed form of the same command. When a key appears in
+	// both maps, the sandboxed value wins for sandboxed calls.
+	SandboxedEnvOverrides map[string]string
 }
 
 // ShellToolsWith is ShellTools with a configured bash.

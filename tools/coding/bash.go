@@ -79,6 +79,26 @@ const (
 	bashMaxTimeout     = 600 * time.Second
 )
 
+// shellOverridesForCall composes the host-configured environment replacement
+// for one invocation. The sandbox-only layer is deliberately selected from the
+// tool call rather than from static agent configuration: sandboxedTools adds a
+// sandbox spec only after policy approved the exact input, so an approved
+// outside_sandbox retry reaches Execute with no spec and naturally receives the
+// host-oriented environment again.
+func shellOverridesForCall(cfg ShellConfig, sandboxed bool) map[string]string {
+	if !sandboxed || len(cfg.SandboxedEnvOverrides) == 0 {
+		return cfg.EnvOverrides
+	}
+	out := make(map[string]string, len(cfg.EnvOverrides)+len(cfg.SandboxedEnvOverrides))
+	for name, value := range cfg.EnvOverrides {
+		out[name] = value
+	}
+	for name, value := range cfg.SandboxedEnvOverrides {
+		out[name] = value
+	}
+	return out
+}
+
 func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error) {
 	var a bashArgs
 	if err := json.Unmarshal(c.Input, &a); err != nil {
@@ -92,7 +112,7 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 	// only applied to foreground commands would be trivially bypassed by
 	// run_in_background, while the reverse ordering would make behavior depend
 	// on process-manager plumbing rather than the security contract.
-	env := ShellEnvironment(b.cfg.EnvPassthrough, b.cfg.EnvOverrides)
+	env := ShellEnvironment(b.cfg.EnvPassthrough, shellOverridesForCall(b.cfg, c.Sandbox != nil))
 	def, maxT := b.cfg.DefaultTimeout, b.cfg.MaxTimeout
 	if def <= 0 {
 		def = bashDefaultTimeout
