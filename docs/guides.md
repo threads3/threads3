@@ -188,7 +188,7 @@ Core endpoints:
 | `GET` | `/v1/threads/{id}` | Thread metadata plus projected `ready` / `paused` / `outcome_unknown` / `unknown` state and visible pending approvals. |
 | `POST` | `/v1/threads/{id}/runs` | Send `prompt` or `messages`; waits for the run by default, returns immediately with `background=true`, streams SSE with `?stream=true`. |
 | `GET` / `DELETE` | `/v1/threads/{id}/runs/{run}` | Poll or cancel a queued/background run. |
-| `POST` | `/v1/threads/{id}/resume` | Answer approval/input waits (`{"answers":{"<key>":true}}`). |
+| `POST` | `/v1/threads/{id}/resume` | Answer approval/input waits (`{"answers":{"<key>":true}}`). The default waits synchronously; `background=true` durably queues the answer write plus continuation and returns a run id. Empty answers in background mode request continuation-only recovery after a previously written answer. `background` and `stream` are mutually exclusive. |
 | `POST` | `/v1/threads/{id}/reconcile` | Apply or rerun an outcome-unknown side effect. |
 | `POST` | `/v1/threads/{id}/steer` | Insert steering messages. |
 | `POST` | `/v1/threads/{id}/fork` | Fork at a durable execution boundary (or at the leaf when `at` is omitted). |

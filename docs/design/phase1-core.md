@@ -109,7 +109,7 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 | `step` | `{key, result | error}` | 无（重放时按 key 索引） |
 | `go` | `{key}` | 无；记录并发作用域的声明位置，使结构重命名能在子工作执行前拒绝 |
 | `await` | `{key, prompt?}` | key 在本分支唯一 |
-| `resume` | `{key, value}` | key 必须是本分支之前未答复的 `await` |
+| `resume` | `{key, value}` | key 必须对应本分支之前的 `await`；重复写入同一 JSON 值的恢复重试是无操作，冲突值或未答复 key 仍拒绝 |
 | `effect` | `{key, phase: started \| finished, info?, result? \| error?}` | `finished` 必须对应本分支之前未完成、且之后未被 reconcile 的 `started`（rerun 后要重新写 started） |
 | `reconcile` | `{key, verdict: applied \| rerun, result?, note?}` | key 必须是本分支仍未知的 `effect` |
 | `child` | `{key, thread}` | 无；结果仍写入 `step` |

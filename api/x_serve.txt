@@ -68,6 +68,7 @@ field Task.Agent string
 field Task.ID string
 field Task.Input agent.Input
 field Task.QuotaAdmitted bool
+field Task.ResumeAnswers map[string]any
 field Task.Tenant string
 field Task.Thread string
 field Task.User string
@@ -103,6 +104,9 @@ method (*SQLQueue) Enqueue(context.Context, Task) error
 method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
+method (*Server) EnqueueResume(context.Context, string, string, map[string]any) (string, error)
+method (*Server) EnqueueResumeAs(context.Context, string, string, string, string, map[string]any) (string, error)
+method (*Server) EnqueueResumeFor(context.Context, string, string, string, map[string]any) (string, error)
 method (*Server) EnqueueRun(context.Context, string, string, agent.Input) (string, error)
 method (*Server) EnqueueRunAs(context.Context, string, string, string, string, agent.Input) (string, error)
 method (*Server) EnqueueRunFor(context.Context, string, string, string, agent.Input) (string, error)
