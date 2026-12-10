@@ -836,3 +836,30 @@ func TestBackgroundProcessUsesExactEnvironment(t *testing.T) {
 	}
 	waitForFileText(t, filepath.Join(dir, procID+".log"), "bg=exact")
 }
+
+func TestBackgroundProcessEmptyEnvironmentDoesNotInherit(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	t.Setenv("THREADS3_TEST_PARENT_MARKER", "inherited")
+	procID, _, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		// Parameter expansion is shell built-in syntax, so the command can
+		// report the marker's absence without relying on PATH or any external
+		// executable. bash supplies its own default PATH, which makes PATH a
+		// misleading inheritance probe even when exec.Cmd receives an empty
+		// environment correctly.
+		Command: "if [ -z \"${THREADS3_TEST_PARENT_MARKER+x}\" ]; then echo empty-env; else echo inherited-env; fi",
+		Workdir: t.TempDir(),
+		Env:     []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "empty-env")
+}

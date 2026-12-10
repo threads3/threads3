@@ -485,7 +485,11 @@ func (m *ProcessManager) start(ctx context.Context, runID string, spec tool.Proc
 	// copying it here prevents a caller-owned slice mutation after Start from
 	// changing the security boundary of an already configured process.
 	if spec.Env != nil {
-		cmd.Env = append([]string(nil), spec.Env...)
+		// Start from an explicitly empty slice rather than nil. In Go,
+		// append(nil) with zero elements still returns nil, which exec.Cmd
+		// interprets as "inherit the parent environment" and would silently
+		// negate a caller's deliberate empty environment.
+		cmd.Env = append([]string{}, spec.Env...)
 	}
 	detachProcess(cmd)
 
