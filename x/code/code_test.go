@@ -348,15 +348,34 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("offline Go env %q, want empty storage plus off", got)
 	}
 
-	// GOENV is another Go configuration channel. The framework does not try to
-	// reimplement its file format or merging rules; when a host explicitly selects
-	// a settings file, preservation is the only behavior that cannot silently
-	// invalidate GOPROXY/GOPATH/GOMODCACHE values inside that file.
+	// The default Go settings file is the same configuration channel even when
+	// GOENV is not set explicitly. A readable GOPROXY=off there still makes the
+	// original module cache part of correctness, so scratch redirection would be
+	// a silent offline regression.
+	t.Setenv("GOENV", "")
+	t.Setenv("XDG_CONFIG_HOME", "")
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(configDir, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "go", "env"), []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOPROXY", "")
+	if got := run(t); got != "\n\n" {
+		t.Fatalf("default go/env storage env %q, want empty storage preserved", got)
+	}
+
+	// An explicit GOENV file uses the same settings precedence. This case also
+	// proves that a file outside the default XDG location is honored rather than
+	// only the conventional path being special-cased.
 	goenv := filepath.Join(hostHome, "go-env")
 	if err := os.WriteFile(goenv, []byte("GOPROXY=off\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GOPROXY", "")
 	t.Setenv("GOENV", goenv)
 	if got := run(t); got != "\n\n" {
 		t.Fatalf("GOENV storage env %q, want empty storage preserved", got)
