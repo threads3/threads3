@@ -92,6 +92,11 @@ type ProcessSpec struct {
 	Command string
 	// Workdir is the working directory.
 	Workdir string
+	// Env is the exact process environment when non-nil. Nil preserves the
+	// starter's historical behavior of inheriting the parent environment.
+	// Exec tools that expose model-controlled commands should pass an
+	// explicitly scrubbed environment rather than relying on nil inheritance.
+	Env []string
 	// Sandbox confines the process when non-nil.
 	Sandbox *sandbox.Spec
 	// Timeout optionally bounds the background process lifetime. Zero means

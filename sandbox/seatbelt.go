@@ -74,6 +74,11 @@ func seatbeltProfile(s Spec) string {
 		// the root directory itself must be readable for bash (getcwd/readdir "/")
 		b.WriteString("(deny file-read*)\n(allow file-read-metadata)\n(allow file-read* (literal \"/\"))\n")
 		roots := append([]string(nil), restrictedSystemRoots()...)
+		// Host scratch directories are intentionally not implicit read roots.
+		// They can contain temporary files owned by unrelated applications, which
+		// a networked shell could otherwise exfiltrate. x/code instead redirects
+		// TMPDIR to an agent-owned scratch directory and passes that narrow path
+		// through ReadRoots/WritableRoots explicitly.
 		roots = append(roots, s.ReadRoots...)
 		if s.Workspace != "" {
 			roots = append(roots, s.Workspace)

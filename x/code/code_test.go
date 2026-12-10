@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -162,6 +163,161 @@ func TestApprovalModeParsingIsNormalized(t *testing.T) {
 	}
 	if env.Policy.Mode != "plan" || env.Sandbox.Mode != "read-only" || len(env.Sandbox.DenyRead) != 1 {
 		t.Fatalf("policy %+v sandbox %+v", env.Policy, env.Sandbox)
+	}
+}
+
+func TestPrepareNetworkSandboxRestrictsReads(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "repo")
+	conf := filepath.Join(root, "conf")
+	if err := os.Mkdir(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toolchain := filepath.Join(root, "toolchain")
+	if err := os.Mkdir(toolchain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{
+		Workdir: workdir, ConfigDir: conf,
+		SandboxNetwork: true, SandboxReadRoots: []string{toolchain},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !env.Sandbox.Network || !env.Sandbox.RestrictReads {
+		t.Fatalf("network sandbox = %+v", env.Sandbox)
+	}
+	if len(env.Sandbox.ReadRoots) != 2 || env.Sandbox.ReadRoots[0] != toolchain || env.Sandbox.ReadRoots[1] != env.ShellTempDir {
+		t.Fatalf("read roots = %+v scratch %q", env.Sandbox.ReadRoots, env.ShellTempDir)
+	}
+	// Scratch is the one writable/readable host temp root. Keeping it outside
+	// the repository prevents temporary build outputs from polluting patches,
+	// while the narrow grant avoids exposing unrelated host scratch files.
+	if len(env.Sandbox.WritableRoots) != 1 || env.Sandbox.WritableRoots[0] != env.ShellTempDir {
+		t.Fatalf("writable roots = %+v scratch %q", env.Sandbox.WritableRoots, env.ShellTempDir)
+	}
+	if st, err := os.Stat(env.ShellTempDir); err != nil || !st.IsDir() {
+		t.Fatalf("scratch directory missing: %v", err)
+	}
+	if strings.HasPrefix(env.ShellTempDir, workdir+string(filepath.Separator)) {
+		t.Fatalf("scratch directory inside workspace: %q", env.ShellTempDir)
+	}
+}
+
+func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
+	workdir, conf := setupProject(t)
+	// HOME is pointed at another disposable directory so the approved
+	// outside-sandbox probe cannot read or write the real user home. The
+	// sandboxed probe must still see the agent scratch home instead.
+	hostHome := t.TempDir()
+	t.Setenv("HOME", hostHome)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeYolo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && printf home-ok > \"$HOME/home-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
+		callStep("outside", "bash", `{"command":"printf outside-ok > \"$HOME/outside-proof\" && printf %s \"$HOME\" > \"$TMPDIR/outside-home\"","outside_sandbox":true,"justification":"verify host configuration"}`),
+		textStep("done"),
+	}})
+	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeYolo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = a.Close()
+		}
+	}()
+	res, err := a.Invoke(ctx, "", deep.Prompt("write scratch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("invoke result %+v", res)
+	}
+	children, err := os.ReadDir(env.ShellTempDir)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("scratch children %v err %v", children, err)
+	}
+	scratchChild := filepath.Join(env.ShellTempDir, children[0].Name())
+	proof, err := os.ReadFile(filepath.Join(scratchChild, "proof"))
+	if err != nil || string(proof) != "scratch-ok" {
+		t.Fatalf("scratch proof %q err %v", proof, err)
+	}
+	homeProof, err := os.ReadFile(filepath.Join(scratchChild, "home-proof"))
+	if err != nil || string(homeProof) != "home-ok" {
+		t.Fatalf("scratch HOME proof %q err %v", homeProof, err)
+	}
+	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
+	if err != nil || string(homePath) != scratchChild {
+		t.Fatalf("shell HOME %q err %v, want %q", homePath, err, scratchChild)
+	}
+	// outside_sandbox is the explicit user-approved escape hatch for commands
+	// that need host configuration. Secret-shaped variables remain scrubbed,
+	// but HOME must once again mean the host home there; otherwise tools such
+	// as npm cannot find the very .npmrc that justified the escape hatch.
+	outsideProof, err := os.ReadFile(filepath.Join(hostHome, "outside-proof"))
+	if err != nil || string(outsideProof) != "outside-ok" {
+		t.Fatalf("outside HOME proof %q err %v", outsideProof, err)
+	}
+	outsideHome, err := os.ReadFile(filepath.Join(scratchChild, "outside-home"))
+	if err != nil || string(outsideHome) != hostHome {
+		t.Fatalf("outside shell HOME %q err %v, want %q", outsideHome, err, hostHome)
+	}
+	// A scratch entry can be a hard link to a workspace executable. Cleanup may
+	// unlink that entry, but it must not chmod the shared inode and strip the
+	// original file's execute bits as a side effect.
+	workspaceExecutable := filepath.Join(workdir, "tool.sh")
+	if err := os.WriteFile(workspaceExecutable, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkErr := os.Link(workspaceExecutable, filepath.Join(scratchChild, "linked-tool"))
+	// Builds may leave read-only outputs or directories behind. Cleanup must
+	// still be able to remove this agent-owned tree rather than leaking every
+	// such build artifact until the user manually deletes the config directory.
+	readonlyDir := filepath.Join(scratchChild, "readonly")
+	if err := os.Mkdir(readonlyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(readonlyDir, "artifact"), []byte("x"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readonlyDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed = true
+	if _, err := os.Stat(scratchChild); !os.IsNotExist(err) {
+		t.Fatalf("scratch child survived agent close: %v", err)
+	}
+	if linkErr == nil {
+		st, err := os.Stat(workspaceExecutable)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Mode().Perm() != 0o755 {
+			t.Fatalf("cleanup changed workspace executable mode to %o", st.Mode().Perm())
+		}
+	}
+}
+
+func TestPrepareOfflineSandboxKeepsBroadReadCompatibility(t *testing.T) {
+	root := t.TempDir()
+	workdir := filepath.Join(root, "repo")
+	conf := filepath.Join(root, "conf")
+	if err := os.Mkdir(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env.Sandbox.Network || env.Sandbox.RestrictReads {
+		t.Fatalf("offline sandbox unexpectedly restricted/networked: %+v", env.Sandbox)
 	}
 }
 
@@ -720,6 +876,80 @@ func TestCompactionArchivesOutsideCheckout(t *testing.T) {
 	found := slices.ContainsFunc(ui.Files, func(p string) bool { return strings.HasPrefix(p, "/conversation_history/") })
 	if !found {
 		t.Fatalf("archive files %v", ui.Files)
+	}
+}
+
+func TestGitDiffUsesScrubbedAgentScratchEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("textconv fixture uses /bin/sh")
+	}
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "f.bin"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("f.bin diff=foo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "f.bin", ".gitattributes")
+	runGit("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "init")
+	if err := os.WriteFile(filepath.Join(repo, "f.bin"), []byte("y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	converter := filepath.Join(repo, "conv.sh")
+	script := "#!/bin/sh\nprintf 'tmp=%s secret=%s file=%s\\n' \"$TMPDIR\" \"${THREADS3_TEST_API_KEY:-missing}\" \"$1\"\n"
+	if err := os.WriteFile(converter, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Write the test repository's config directly rather than requiring user
+	// identity or global git configuration. The fixture demonstrates why the
+	// tool cannot inherit ambient secrets: repo-controlled textconv helpers are
+	// subprocesses even though git_diff itself is fixed-argv inspection.
+	configPath := filepath.Join(repo, ".git", "config")
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config = append(config, []byte("\n[diff \"foo\"]\n\ttextconv = "+converter+"\n")...)
+	if err := os.WriteFile(configPath, config, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("THREADS3_TEST_API_KEY", "hidden")
+	// Hosts sometimes inject git configuration through the numbered environment
+	// protocol. The scrub removes KEY entries because their names look
+	// secret-bearing; keeping the count would leave a syntactically incomplete
+	// protocol and make even fixed-argv inspection fail before reaching git.
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.pager")
+	t.Setenv("GIT_CONFIG_VALUE_0", "cat")
+	scratch := t.TempDir()
+	var diffTool tool.Tool
+	for _, candidate := range code.GitToolsWith(code.GitConfig{TempDir: scratch}) {
+		if candidate.Spec().Name == "git_diff" {
+			diffTool = candidate
+		}
+	}
+	if diffTool == nil {
+		t.Fatal("git_diff not registered")
+	}
+	res, err := diffTool.Execute(ctx, tool.Call{Workdir: repo, Input: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Content[0].Text
+	if !strings.Contains(out, "tmp="+scratch) {
+		t.Fatalf("git textconv did not receive agent scratch TMPDIR: %q", out)
+	}
+	if !strings.Contains(out, "secret=missing") || strings.Contains(out, "hidden") {
+		t.Fatalf("git textconv inherited secret-like environment: %q", out)
 	}
 }
 

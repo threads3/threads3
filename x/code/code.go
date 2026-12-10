@@ -87,9 +87,29 @@ type Config struct {
 	ConfigDir    string
 	ApprovalMode ApprovalMode
 	// Rules are additional policy rules applied after the mode defaults.
-	Rules          []policy.Rule
+	Rules []policy.Rule
+	// SandboxNetwork allows outbound network access from shell commands. It is
+	// intentionally coupled with read restriction: a network-enabled command
+	// must not be able to exfiltrate arbitrary host files merely because the
+	// workspace happens to share a machine with the user's credentials.
+	// SandboxReadRoots is the explicit way to grant additional read-only data
+	// such as a toolchain installation that lives outside the workspace.
 	SandboxNetwork bool
-	WritableRoots  []string
+	// SandboxReadRoots are extra host roots readable by sandboxed shell
+	// commands. They are especially important when SandboxNetwork is enabled,
+	// because network mode uses the read-restricted sandbox profile rather
+	// than the broad host filesystem view. Keep these roots narrow; every
+	// byte under them is potentially exfiltrable when network access is on.
+	SandboxReadRoots []string
+	WritableRoots    []string
+	// ShellEnvPassthrough is the exact-name exception list for secret-looking
+	// variables the host intentionally exposes to shell subprocesses. Leave it
+	// empty for normal coding-agent operation: model API keys, cloud tokens and
+	// similar inherited credentials are scrubbed before foreground and
+	// background commands start. This list is not needed for variables whose
+	// names do not look secret-bearing, and it does not weaken the filesystem
+	// or network sandbox.
+	ShellEnvPassthrough []string
 	// Web configures web_fetch/web_search. ConfigDir is filled when empty;
 	// web_search is present only when Web.Search is non-nil.
 	Web webtool.Config
@@ -109,10 +129,18 @@ type Config struct {
 
 // Environment is the prepared local coding-agent environment.
 type Environment struct {
-	Workdir      string
-	ProjectRoot  string
-	ConfigDir    string
-	SessionDir   string
+	Workdir     string
+	ProjectRoot string
+	ConfigDir   string
+	SessionDir  string
+	// ShellTempDir is the root for per-agent scratch directories exported as
+	// TMPDIR to shell and Git subprocesses. It lives outside the workspace so
+	// temporary files do not pollute patches, but inside the coding config
+	// directory so host file permissions keep it private to the user. Prepared
+	// sandboxes carry this tree as scaffolding, which NewWithEnvironment narrows
+	// to each agent instance's own child; broad host scratch directories are not
+	// needed and would expose unrelated applications' temporary files.
+	ShellTempDir string
 	Store        log.Store
 	ContextFiles []string
 	SkillDirs    []string
@@ -278,10 +306,43 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
 	}
 	conf = resolvedConf
+	// Shell scratch is deliberately a sibling of sessions/, not a subdirectory
+	// of the hidden session store. Sessions are DenyRead because they contain
+	// transcripts and process metadata; scratch must instead be visible and
+	// writable to commands so TMPDIR is useful. Symlinks are rejected for the
+	// same reason as session relocation: a networked/read-restricted sandbox
+	// must not turn a config-tree link into a broad host directory grant.
+	scratchRoot := filepath.Join(conf, "scratch")
+	scratchDir := filepath.Join(scratchRoot, key)
+	for _, path := range []string{scratchRoot, scratchDir} {
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("config directory %q must not relocate shell scratch through symlinks", conf)
+		}
+	}
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create shell scratch directory: %w", err)
+	}
+	scratchDir, err = filepath.EvalSymlinks(scratchDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve shell scratch directory: %w", err)
+	}
+	if insideWorkspace(scratchDir) {
+		return nil, fmt.Errorf("config directory %q must not put shell scratch inside the workspace", conf)
+	}
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
-	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork, WritableRoots: append([]string(nil), cfg.WritableRoots...),
-		DenyRead: []string{sessionsRoot}}
+	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork,
+		// Network-on changes the blast radius of every read: bytes that were
+		// previously only visible to the model can now be sent to an arbitrary
+		// host. The restricted profile therefore replaces the broad host view
+		// with system/toolchain roots, the workspace and explicit ReadRoots.
+		// File tools still follow the deep permission model; this restriction
+		// applies to subprocesses, where fine-grained file policy cannot be
+		// enforced by intercepting individual reads.
+		RestrictReads: cfg.SandboxNetwork,
+		ReadRoots:     append(append([]string(nil), cfg.SandboxReadRoots...), scratchDir),
+		WritableRoots: append(append([]string(nil), cfg.WritableRoots...), scratchDir),
+		DenyRead:      []string{sessionsRoot}}
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
 	}
@@ -290,6 +351,7 @@ func Prepare(cfg Config) (*Environment, error) {
 		ProjectRoot:  root,
 		ConfigDir:    conf,
 		SessionDir:   sessionDir,
+		ShellTempDir: scratchDir,
 		Store:        log.NewJSONL(sessionDir),
 		ContextFiles: DiscoverContext(conf, root, abs),
 		SkillDirs:    discoverSkillDirs(conf, root),
@@ -407,9 +469,37 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
+// removeScratchTree removes an agent-owned temporary tree even when a build
+// marked directories read-only. os.RemoveAll can unlink a read-only file on
+// Unix once its parent directory is writable, but cannot descend into or
+// remove entries beneath a directory after that directory's write bit was
+// removed. Only directories are chmodded: a hard-linked regular file may share
+// its inode with a workspace executable, and clearing its permission bits
+// would mutate user work outside scratch. WalkDir deliberately does not follow
+// symlinks, and chmod errors are ignored so one unusual entry cannot prevent
+// the final RemoveAll from making its own best-effort cleanup decision.
+func removeScratchTree(root string) error {
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
+}
+
 type sharedProcessManager struct {
 	manager *coding.ProcessManager
 	refs    int
+	// scratchDirs are per-agent TMPDIR children whose lifetime is tied to the
+	// final manager release. Keeping the paths here matters during /model or
+	// /approve-mode replacement: an older agent can close while its background
+	// build still uses scratch, so deleting at that first close would race the
+	// process manager's deliberate cross-rebuild preservation semantics.
+	scratchDirs map[string]struct{}
 }
 
 // processManagers deduplicates process managers for one session directory
@@ -423,11 +513,12 @@ var processManagers = struct {
 	byDir map[string]*sharedProcessManager
 }{byDir: map[string]*sharedProcessManager{}}
 
-func acquireProcessManager(dir string) (*coding.ProcessManager, func() error, error) {
+func acquireProcessManager(dir, scratchDir string) (*coding.ProcessManager, func() error, error) {
 	key := filepath.Clean(dir)
 	processManagers.Lock()
 	if entry := processManagers.byDir[key]; entry != nil {
 		entry.refs++
+		entry.scratchDirs[scratchDir] = struct{}{}
 		processManagers.Unlock()
 		return entry.manager, releaseProcessManager(key, entry), nil
 	}
@@ -440,7 +531,7 @@ func acquireProcessManager(dir string) (*coding.ProcessManager, func() error, er
 		processManagers.Unlock()
 		return nil, nil, err
 	}
-	entry := &sharedProcessManager{manager: manager, refs: 1}
+	entry := &sharedProcessManager{manager: manager, refs: 1, scratchDirs: map[string]struct{}{scratchDir: {}}}
 	processManagers.byDir[key] = entry
 	processManagers.Unlock()
 	return manager, releaseProcessManager(key, entry), nil
@@ -460,6 +551,9 @@ func releaseProcessManager(key string, entry *sharedProcessManager) func() error
 			delete(processManagers.byDir, key)
 			processManagers.Unlock()
 			err = entry.manager.Close()
+			for dir := range entry.scratchDirs {
+				err = errors.Join(err, removeScratchTree(dir))
+			}
 		})
 		return err
 	}
@@ -483,13 +577,70 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	if webcfg.ConfigDir == "" {
 		webcfg.ConfigDir = env.ConfigDir
 	}
-	shellConfig := coding.ShellConfig{DisableBackground: true}
+	// Each agent instance receives a fresh child of the prepared scratch root.
+	// This preserves temporary files across the shell calls of one run while
+	// preventing unrelated agents from reading or deleting one another's build
+	// debris. The child is removed through closeExtra; normal shutdown therefore
+	// does not turn dependency caches and compiler temporaries into permanent
+	// config-directory growth.
+	scratchDir, err := os.MkdirTemp(env.ShellTempDir, "agent-")
+	if err != nil {
+		return nil, fmt.Errorf("code: create agent scratch directory: %w", err)
+	}
+	// Narrow the prepared sandbox's scratch grant to this agent's child. The
+	// root itself is only scaffolding for allocating children; mounting it
+	// would let one agent enumerate and mutate every sibling agent's temporary
+	// files. Copy the root slices before rewriting them because Environment is
+	// deliberately reusable by more than one agent instance.
+	agentSandbox := env.Sandbox
+	agentSandbox.ReadRoots = append([]string(nil), env.Sandbox.ReadRoots...)
+	agentSandbox.WritableRoots = append([]string(nil), env.Sandbox.WritableRoots...)
+	agentSandbox.ReadRoots = slices.DeleteFunc(agentSandbox.ReadRoots, func(p string) bool { return p == env.ShellTempDir })
+	agentSandbox.WritableRoots = slices.DeleteFunc(agentSandbox.WritableRoots, func(p string) bool { return p == env.ShellTempDir })
+	agentSandbox.ReadRoots = append(agentSandbox.ReadRoots, scratchDir)
+	agentSandbox.WritableRoots = append(agentSandbox.WritableRoots, scratchDir)
+	envOverrides := map[string]string{
+		// Redirect standard scratch usage into the agent-owned directory even
+		// when the host already has TMPDIR set. The inherited host location may
+		// be outside the restricted sandbox and, on macOS, sharing it would
+		// expose other applications' temporary files. Commands can still choose
+		// an explicit path inline when they genuinely need one.
+		"TMPDIR": scratchDir,
+	}
+	var sandboxedEnvOverrides map[string]string
+	if agentSandbox.RestrictReads {
+		// Build tools do not use TMPDIR consistently: pip, npm, Go, compilers
+		// and test harnesses often derive cache/config paths from HOME or the
+		// XDG variables. In a read-restricted sandbox the real home is deliberately
+		// hidden, and it is not writable either, so leaving those variables pointed
+		// at it makes ordinary dependency installation fail before the package
+		// manager reaches the network. Give restricted commands a scratch home
+		// with standard XDG children. These overrides are sandbox-only: an
+		// explicitly approved outside_sandbox retry is the escape hatch for
+		// commands that need host configuration such as ~/.npmrc, and keeping
+		// the scratch home there would make the approval useless. The scratch
+		// directories are removed with the rest of scratch on final close.
+		sandboxedEnvOverrides = map[string]string{
+			"HOME":            scratchDir,
+			"XDG_CACHE_HOME":  filepath.Join(scratchDir, ".cache"),
+			"XDG_CONFIG_HOME": filepath.Join(scratchDir, ".config"),
+			"XDG_DATA_HOME":   filepath.Join(scratchDir, ".local", "share"),
+			"XDG_STATE_HOME":  filepath.Join(scratchDir, ".local", "state"),
+		}
+	}
+	shellConfig := coding.ShellConfig{
+		DisableBackground:     true,
+		EnvPassthrough:        append([]string(nil), cfg.ShellEnvPassthrough...),
+		EnvOverrides:          envOverrides,
+		SandboxedEnvOverrides: sandboxedEnvOverrides,
+	}
 	var procs *coding.ProcessManager
 	releaseProcs := func() error { return nil }
 	if coding.BackgroundProcessesSupported() {
 		var err error
-		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"))
+		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"), scratchDir)
 		if err != nil {
+			_ = removeScratchTree(scratchDir)
 			return nil, fmt.Errorf("code: open process manager: %w", err)
 		}
 		shellConfig.DisableBackground = false
@@ -504,10 +655,10 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		}
 		shell = append(shell, coding.ProcessTools(procs)...)
 	}
-	tools := append([]tool.Tool{}, sandboxedTools(env.Sandbox, shell...)...)
-	tools = append(tools, sandboxedTools(env.Sandbox, GitTools()...)...)
+	tools := append([]tool.Tool{}, sandboxedTools(agentSandbox, shell...)...)
+	tools = append(tools, sandboxedTools(agentSandbox, GitToolsWith(GitConfig{TempDir: scratchDir})...)...)
 	tools = append(tools, webtool.Tools(webcfg)...)
-	tools = append(tools, sandboxedTools(env.Sandbox, cfg.ExtraTools...)...)
+	tools = append(tools, sandboxedTools(agentSandbox, cfg.ExtraTools...)...)
 	pmw := deep.Policy(deep.PolicyConfig{Policy: env.Policy, Env: policy.Env{Sandboxed: true}})
 	mws := append([]agent.Middleware{pmw}, cfg.Middleware...)
 	system := cfg.SystemPrompt
@@ -565,9 +716,15 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	closeExtra = func() error {
 		// Process cleanup comes first: a background build/test process must not
 		// survive the coding agent merely because skill-root cleanup also failed.
+		// With a shared manager, final release also removes every registered
+		// scratch child. On platforms without managed background processes there
+		// is no cross-rebuild process lifetime to preserve, so this agent owns
+		// immediate scratch cleanup itself.
 		var err error
 		if procs != nil {
 			err = releaseProcs()
+		} else {
+			err = removeScratchTree(scratchDir)
 		}
 		return errors.Join(err, callCloser(previousCloseExtra))
 	}
@@ -584,7 +741,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	}
 	if cfg.Extensions != nil {
 		transform := func(t tool.Tool) tool.Tool {
-			return sandboxedTools(env.Sandbox, t)[0]
+			return sandboxedTools(agentSandbox, t)[0]
 		}
 		opts = append(opts, deep.WithExtensions(cfg.Extensions, transform))
 	}

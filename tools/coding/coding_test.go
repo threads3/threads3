@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -246,5 +247,102 @@ func TestBashDoesNotHangWhenChildKeepsOutputPipeOpen(t *testing.T) {
 	}
 	if processAlive(child) {
 		t.Fatalf("foreground child process %d survived shell cleanup", child)
+	}
+}
+
+func TestBashScrubsSecretLikeEnvironment(t *testing.T) {
+	// The shell is model-controlled even in auto mode. Inherited provider keys
+	// must therefore not become subprocess input merely because the agent
+	// process needed them to call the model API.
+	t.Setenv("THREADS3_TEST_SAFE", "visible")
+	t.Setenv("THREADS3_TEST_API_KEY", "hidden")
+	t.Setenv("THREADS3_TEST_OAUTH_TOKEN", "hidden")
+	t.Setenv("THREADS3_TEST_AUTHOR", "visible")
+	dir := ws(t)
+	res := run(t, "bash", dir, `{"command":"printf 'safe=%s key=%s token=%s author=%s' \"${THREADS3_TEST_SAFE:-missing}\" \"${THREADS3_TEST_API_KEY:-missing}\" \"${THREADS3_TEST_OAUTH_TOKEN:-missing}\" \"${THREADS3_TEST_AUTHOR:-missing}\""}`)
+	out := res.Content[0].Text
+	if !strings.Contains(out, "safe=visible") || !strings.Contains(out, "author=visible") {
+		t.Fatalf("ordinary environment missing: %q", out)
+	}
+	if !strings.Contains(out, "key=missing") || !strings.Contains(out, "token=missing") {
+		t.Fatalf("secret-like environment leaked: %q", out)
+	}
+}
+
+func TestBashEnvironmentPassthroughIsExplicit(t *testing.T) {
+	t.Setenv("THREADS3_TEST_DEPLOY_TOKEN", "approved")
+	bash := ShellToolsWith(ShellConfig{EnvPassthrough: []string{"THREADS3_TEST_DEPLOY_TOKEN"}})[0]
+	res, err := bash.Execute(context.Background(), tool.Call{
+		Workdir: ws(t),
+		Input:   json.RawMessage(`{"command":"printf 'token=%s' \"${THREADS3_TEST_DEPLOY_TOKEN:-missing}\""}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content[0].Text, "token=approved") {
+		t.Fatalf("explicit passthrough missing: %q", res.Content[0].Text)
+	}
+}
+
+func TestBashEnvironmentOverridesReplaceInheritedValues(t *testing.T) {
+	// Topology overrides are host configuration, not ambient inheritance. The
+	// test uses a secret-shaped name deliberately: an explicit override must
+	// still win because it is the host's intentional execution boundary.
+	t.Setenv("THREADS3_TEST_TMP_TOKEN", "inherited")
+	bash := ShellToolsWith(ShellConfig{EnvOverrides: map[string]string{
+		"THREADS3_TEST_TMP_TOKEN": "override",
+		"THREADS3_TEST_BAD\x00":   "ignored",
+	}})[0]
+	res, err := bash.Execute(context.Background(), tool.Call{
+		Workdir: ws(t),
+		Input:   json.RawMessage(`{"command":"printf 'token=%s' \"${THREADS3_TEST_TMP_TOKEN:-missing}\""}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content[0].Text, "token=override") {
+		t.Fatalf("explicit environment override missing: %q", res.Content[0].Text)
+	}
+}
+
+func TestBashNetworkedReadRestrictedSandboxHidesUnlistedHostFiles(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires bwrap")
+	}
+	impl := sandbox.Default()
+	if !impl.Available() {
+		t.Skip("bwrap unavailable")
+	}
+	dir := ws(t)
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("host secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Network-on is the case where broad read compatibility becomes an
+	// exfiltration channel. This test uses a disposable outside root rather
+	// than the real home directory, while still exercising the same bwrap
+	// visibility boundary x/code enables for networked shell commands. The
+	// environment assertion proves the scrub is applied to the bwrap child as
+	// well as to the simpler trusted-local path covered above.
+	t.Setenv("THREADS3_TEST_NETWORK_KEY", "hidden")
+	cmd := fmt.Sprintf("if [ -e %q ]; then echo outside-visible; else echo outside-hidden; fi; if [ -e hello.txt ]; then echo workspace-visible; fi; printf 'network-key=%%s' \"${THREADS3_TEST_NETWORK_KEY:-missing}\"", filepath.Join(outside, "secret.txt"))
+	c := call(dir, `{"command":`+strconv.Quote(cmd)+`}`)
+	c.Sandbox = &sandbox.Spec{
+		Mode: sandbox.ModeWorkspaceWrite, Workspace: dir,
+		Network: true, RestrictReads: true, Impl: impl,
+	}
+	res, err := get("bash").Execute(context.Background(), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Content[0].Text
+	if !strings.Contains(out, "outside-hidden") || strings.Contains(out, "outside-visible") {
+		t.Fatalf("unlisted host file visible in restricted network sandbox: %q", out)
+	}
+	if !strings.Contains(out, "workspace-visible") {
+		t.Fatalf("workspace hidden in restricted network sandbox: %q", out)
+	}
+	if !strings.Contains(out, "network-key=missing") {
+		t.Fatalf("secret-like environment leaked through bwrap: %q", out)
 	}
 }

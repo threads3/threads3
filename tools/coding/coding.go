@@ -25,7 +25,7 @@ import (
 func ShellTools() []tool.Tool { return ShellToolsWith(ShellConfig{}) }
 
 // ShellConfig tunes bash; zero fields keep BashDefaultTimeout /
-// BashMaxTimeout.
+// BashMaxTimeout and scrub secret-looking inherited environment variables.
 type ShellConfig struct {
 	// DefaultTimeout applies when a call sets none; MaxTimeout caps what
 	// a call may ask for (long jobs belong in run_in_background).
@@ -33,6 +33,36 @@ type ShellConfig struct {
 	// DisableBackground removes run_in_background for agents without a
 	// background process manager.
 	DisableBackground bool
+	// EnvPassthrough names environment variables that may be inherited even
+	// when their names look secret-bearing. The default is deliberately
+	// conservative: model-controlled shell commands receive ordinary build
+	// variables such as PATH and HOME, but not API keys, tokens, passwords or
+	// credentials from the agent process. A host that intentionally needs one
+	// secret in subprocesses (for example a deployment token) should name it
+	// here rather than disabling the boundary wholesale. Matching is exact
+	// and case-sensitive because environment variable names are themselves
+	// case-sensitive on the platforms where this package executes shells.
+	EnvPassthrough []string
+	// EnvOverrides replaces or adds exact environment variables after the
+	// inherited environment has been scrubbed. Hosts use it for execution
+	// topology rather than secrets: for example x/code redirects TMPDIR into
+	// an agent-owned scratch root that the sandbox can expose without making
+	// every other application's temporary files readable. Overrides are
+	// authoritative even when the variable name looks secret-bearing, because
+	// they are explicit host configuration rather than ambient inheritance.
+	// Keys containing '=' or NUL and values containing NUL are ignored; such
+	// strings cannot form a valid exec environment on any supported platform.
+	EnvOverrides map[string]string
+	// SandboxedEnvOverrides are additional exact replacements applied only
+	// when the individual tool call carries a sandbox spec. They exist for
+	// topology that compensates for sandbox isolation rather than for ordinary
+	// process configuration: x/code, for example, redirects HOME and the XDG
+	// homes into scratch only while a read-restricted sandbox hides the host
+	// home. An explicitly approved outside_sandbox retry must see the host
+	// configuration that justified the approval, so those variables must not
+	// leak into the unsandboxed form of the same command. When a key appears in
+	// both maps, the sandboxed value wins for sandboxed calls.
+	SandboxedEnvOverrides map[string]string
 }
 
 // ShellToolsWith is ShellTools with a configured bash.

@@ -41,14 +41,27 @@ func bwrapArgs(s Spec) []string {
 		args = []string{"--ro-bind", "/", "/"}
 	}
 	args = append(args, "--tmpfs", "/tmp", "--dev", "/dev", "--proc", "/proc")
+	if s.RestrictReads && s.Network {
+		// A restricted networked namespace still has to resolve hostnames. Many
+		// systemd distributions implement /etc/resolv.conf as a symlink into
+		// /run, and the narrow base view deliberately does not expose /run.
+		// Mount only the final resolver file (creating its empty parent
+		// directories as mount scaffolding) instead of broadening the sandbox
+		// to all of /run, which can contain unrelated runtime service state.
+		args = append(args, bwrapResolverArgs()...)
+	}
 	var bound []string // host paths mounted over the base view and the scratch /tmp
-	if s.RestrictReads {
-		for _, r := range s.ReadRoots {
-			r = resolve(r)
-			if _, err := os.Stat(r); err == nil {
-				args = append(args, "--ro-bind", r, r)
-				bound = append(bound, r)
-			}
+	// ReadRoots are explicit host grants in either read posture. In restricted
+	// mode they are part of the allowlist; in unrestricted mode the root mount
+	// already covers most of them, but this explicit bind is still required for
+	// roots below /tmp because the scratch tmpfs shadows that part of the host
+	// view. Mounting an explicitly granted path read-only here does not widen
+	// the unrestricted view; it restores exactly what the scratch mount hid.
+	for _, r := range s.ReadRoots {
+		r = resolve(r)
+		if _, err := os.Stat(r); err == nil {
+			args = append(args, "--ro-bind", r, r)
+			bound = append(bound, r)
 		}
 	}
 	bind := "--ro-bind"
@@ -134,4 +147,36 @@ func underAny(p string, roots []string) bool {
 		}
 	}
 	return false
+}
+
+// bwrapResolverArgs returns the narrow mount scaffolding needed when
+// /etc/resolv.conf is a symlink whose final target lives outside the
+// restricted system roots. The helper is separate from bwrapArgs so tests can
+// exercise the path logic without depending on the host distribution's exact
+// resolver configuration.
+func bwrapResolverArgs() []string { return bwrapResolverArgsFor("/etc/resolv.conf") }
+
+func bwrapResolverArgsFor(path string) []string {
+	target, err := filepath.EvalSymlinks(path)
+	if err != nil || target == path || underAny(target, bwrapSystemDirs) {
+		return nil
+	}
+	// bwrap can bind a file only after the destination's parent exists in the
+	// namespace. Collect parents nearest-first, then emit them shallowest-first
+	// because --dir cannot create multiple nested levels in one operation.
+	var parents []string
+	for dir := filepath.Dir(target); dir != "/" && dir != "."; dir = filepath.Dir(dir) {
+		if underAny(dir, bwrapSystemDirs) {
+			break
+		}
+		parents = append(parents, dir)
+	}
+	var args []string
+	for i := len(parents) - 1; i >= 0; i-- {
+		args = append(args, "--dir", parents[i])
+	}
+	if _, err := os.Stat(target); err == nil {
+		args = append(args, "--ro-bind", target, target)
+	}
+	return args
 }

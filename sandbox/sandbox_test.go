@@ -63,6 +63,23 @@ func TestBwrapArgs(t *testing.T) {
 	}
 }
 
+func TestBwrapReadRootsRemainVisibleWithoutRestrictedReads(t *testing.T) {
+	ws, root := t.TempDir(), t.TempDir()
+	args := bwrapArgs(Spec{Mode: ModeWorkspaceWrite, Workspace: ws, ReadRoots: []string{root}})
+	got := strings.Join(args, " ")
+	// Both paths normally live below /tmp in tests. The workspace has its own
+	// later bind, while an explicit read root outside the workspace must also
+	// be bound after the scratch tmpfs; otherwise linking metadata or a
+	// toolchain under host /tmp disappears even though unrestricted mode meant
+	// to keep the ordinary host read view.
+	if !strings.Contains(got, "--ro-bind "+resolve(root)+" "+resolve(root)) {
+		t.Fatalf("explicit read root hidden by scratch tmpfs in unrestricted mode:\n%s", got)
+	}
+	if strings.Index(got, "--ro-bind "+resolve(root)) < strings.Index(got, "--tmpfs /tmp") {
+		t.Fatalf("read root must be mounted after scratch tmpfs:\n%s", got)
+	}
+}
+
 func TestBwrapResolvesSymlinks(t *testing.T) {
 	realWS := t.TempDir()
 	sd := filepath.Join(realWS, ".threads3")
@@ -297,6 +314,8 @@ func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 	}
 	// restricted reads: global deny, metadata allowed, then allowlist, then DenyRead and AllowRead last
 	root := t.TempDir()
+	scratch := t.TempDir()
+	t.Setenv("TMPDIR", scratch)
 	p = seatbeltProfile(Spec{Mode: ModeReadOnly, Workspace: ws, RestrictReads: true, ReadRoots: []string{root}, DenyRead: []string{sd}, AllowRead: []string{skills}})
 	order := []string{"(deny file-read*)\n", "(allow file-read-metadata)", "(allow file-read* (literal \"/\"))", "(allow file-read* (subpath " + sbpl(resolve("/usr")) + "))",
 		"(allow file-read* (subpath " + sbpl(resolve(root)) + "))", "(allow file-read* (subpath " + sbpl(resolve(ws)) + "))",
@@ -308,6 +327,14 @@ func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 			t.Fatalf("rule %q missing or out of order:\n%s", o, p)
 		}
 		last = i
+	}
+	// Host scratch directories must not become implicit networked read roots:
+	// they can contain other applications' temporary data. Callers that need
+	// scratch pass a narrow agent-owned directory through ReadRoots explicitly.
+	for _, scratchRoot := range []string{scratch, "/tmp"} {
+		if strings.Contains(p, "(allow file-read* (subpath "+sbpl(resolve(scratchRoot))+"))") {
+			t.Fatalf("host scratch root %q must not be readable by default:\n%s", scratchRoot, p)
+		}
 	}
 }
 
@@ -442,5 +469,68 @@ func TestSeatbeltDenyReadIgnoresCaseOnCaseInsensitiveFilesystems(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(sd, "server.token")); string(b) != "SECRET" {
 		t.Fatalf("token changed: %q", b)
+	}
+}
+
+func TestBwrapResolverArgsForSymlinkTarget(t *testing.T) {
+	// filepath.EvalSymlinks in the implementation returns the operating
+	// system's canonical target. macOS test temporary directories begin under
+	// /var but canonically live under /private/var, so canonicalize the root
+	// before deriving expectations rather than testing one spelling on Linux
+	// and another on macOS.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "run", "systemd", "resolve", "stub-resolv.conf")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("nameserver 127.0.0.53\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "etc", "resolv.conf")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(bwrapResolverArgsFor(link), " ")
+	for _, want := range []string{"--dir " + filepath.Join(root, "run"), "--dir " + filepath.Join(root, "run", "systemd"), "--ro-bind " + target + " " + target} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if shallow, deep := strings.Index(got, "--dir "+filepath.Join(root, "run")), strings.Index(got, "--dir "+filepath.Join(root, "run", "systemd")); shallow < 0 || deep < shallow {
+		t.Fatalf("parent directories out of order: %q", got)
+	}
+	if got := bwrapResolverArgsFor(filepath.Join(root, "missing")); len(got) != 0 {
+		t.Fatalf("missing resolver produced mounts: %v", got)
+	}
+}
+
+func TestBwrapNetworkedRestrictedReadsPreserveHostResolver(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires bwrap")
+	}
+	impl := Default()
+	if !impl.Available() {
+		t.Skip("bwrap unavailable")
+	}
+	target, err := filepath.EvalSymlinks("/etc/resolv.conf")
+	if err != nil || target == "/etc/resolv.conf" || underAny(target, bwrapSystemDirs) {
+		t.Skip("host resolver is not a symlink outside the restricted system roots")
+	}
+	cmd, err := impl.Wrap(context.Background(), Spec{
+		Mode: ModeWorkspaceWrite, Workspace: t.TempDir(),
+		RestrictReads: true, Network: true,
+	}, []string{"bash", "-c", "cat /etc/resolv.conf >/dev/null && echo resolver-readable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "resolver-readable") {
+		t.Fatalf("resolver unavailable in restricted networked bwrap: %v %q", err, out)
 	}
 }

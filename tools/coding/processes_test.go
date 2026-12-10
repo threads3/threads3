@@ -812,3 +812,54 @@ func TestAwaitStartedReturnsImmediateFailureOutput(t *testing.T) {
 		t.Fatalf("await = exited %v code %d tail %q", exited, code, tail)
 	}
 }
+
+func TestBackgroundProcessUsesExactEnvironment(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	procID, _, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		// Keep PATH out of the exact environment. printf is a shell builtin, so
+		// success proves the command ran while the small output marker proves
+		// the supplied variable—not ambient parent state—was visible.
+		Command: "printf 'bg=%s' \"$THREADS3_TEST_BG_VALUE\"",
+		Workdir: t.TempDir(),
+		Env:     []string{"THREADS3_TEST_BG_VALUE=exact"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "bg=exact")
+}
+
+func TestBackgroundProcessEmptyEnvironmentDoesNotInherit(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mgr.Close()
+	t.Setenv("THREADS3_TEST_PARENT_MARKER", "inherited")
+	procID, _, err := mgr.Starter("run-1").Start(context.Background(), tool.ProcessSpec{
+		// Parameter expansion is shell built-in syntax, so the command can
+		// report the marker's absence without relying on PATH or any external
+		// executable. bash supplies its own default PATH, which makes PATH a
+		// misleading inheritance probe even when exec.Cmd receives an empty
+		// environment correctly.
+		Command: "if [ -z \"${THREADS3_TEST_PARENT_MARKER+x}\" ]; then echo empty-env; else echo inherited-env; fi",
+		Workdir: t.TempDir(),
+		Env:     []string{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForFileText(t, filepath.Join(dir, procID+".log"), "empty-env")
+}
