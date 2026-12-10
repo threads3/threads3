@@ -444,3 +444,33 @@ func TestSeatbeltDenyReadIgnoresCaseOnCaseInsensitiveFilesystems(t *testing.T) {
 		t.Fatalf("token changed: %q", b)
 	}
 }
+
+func TestBwrapResolverArgsForSymlinkTarget(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "run", "systemd", "resolve", "stub-resolv.conf")
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("nameserver 127.0.0.53\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "etc", "resolv.conf")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(bwrapResolverArgsFor(link), " ")
+	for _, want := range []string{"--dir " + filepath.Join(root, "run"), "--dir " + filepath.Join(root, "run", "systemd"), "--ro-bind " + target + " " + target} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if shallow, deep := strings.Index(got, "--dir "+filepath.Join(root, "run")), strings.Index(got, "--dir "+filepath.Join(root, "run", "systemd")); shallow < 0 || deep < shallow {
+		t.Fatalf("parent directories out of order: %q", got)
+	}
+	if got := bwrapResolverArgsFor(filepath.Join(root, "missing")); len(got) != 0 {
+		t.Fatalf("missing resolver produced mounts: %v", got)
+	}
+}
