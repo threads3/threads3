@@ -284,6 +284,27 @@ func TestBashEnvironmentPassthroughIsExplicit(t *testing.T) {
 	}
 }
 
+func TestBashEnvironmentOverridesReplaceInheritedValues(t *testing.T) {
+	// Topology overrides are host configuration, not ambient inheritance. The
+	// test uses a secret-shaped name deliberately: an explicit override must
+	// still win because it is the host's intentional execution boundary.
+	t.Setenv("THREADS3_TEST_TMP_TOKEN", "inherited")
+	bash := ShellToolsWith(ShellConfig{EnvOverrides: map[string]string{
+		"THREADS3_TEST_TMP_TOKEN": "override",
+		"THREADS3_TEST_BAD\x00":   "ignored",
+	}})[0]
+	res, err := bash.Execute(context.Background(), tool.Call{
+		Workdir: ws(t),
+		Input:   json.RawMessage(`{"command":"printf 'token=%s' \"${THREADS3_TEST_TMP_TOKEN:-missing}\""}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(res.Content[0].Text, "token=override") {
+		t.Fatalf("explicit environment override missing: %q", res.Content[0].Text)
+	}
+}
+
 func TestBashNetworkedReadRestrictedSandboxHidesUnlistedHostFiles(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("requires bwrap")

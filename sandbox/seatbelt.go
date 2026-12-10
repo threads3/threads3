@@ -74,17 +74,11 @@ func seatbeltProfile(s Spec) string {
 		// the root directory itself must be readable for bash (getcwd/readdir "/")
 		b.WriteString("(deny file-read*)\n(allow file-read-metadata)\n(allow file-read* (literal \"/\"))\n")
 		roots := append([]string(nil), restrictedSystemRoots()...)
-		// Scratch is part of the execution contract as well as a write location:
-		// compilers and test harnesses regularly create a temporary file in one
-		// subprocess phase and reopen it in another. Restricting reads without
-		// these roots would therefore make the write allowlist misleading. The
-		// per-user TMPDIR stays narrower than all of /var/folders, while /tmp
-		// covers the shared POSIX scratch path (and resolves to /private/tmp on
-		// macOS before the rule is emitted).
-		if t := os.Getenv("TMPDIR"); t != "" {
-			roots = append(roots, t)
-		}
-		roots = append(roots, "/tmp")
+		// Host scratch directories are intentionally not implicit read roots.
+		// They can contain temporary files owned by unrelated applications, which
+		// a networked shell could otherwise exfiltrate. x/code instead redirects
+		// TMPDIR to an agent-owned scratch directory and passes that narrow path
+		// through ReadRoots/WritableRoots explicitly.
 		roots = append(roots, s.ReadRoots...)
 		if s.Workspace != "" {
 			roots = append(roots, s.Workspace)

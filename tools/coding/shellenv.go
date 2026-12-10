@@ -2,6 +2,7 @@ package coding
 
 import (
 	"os"
+	"sort"
 	"strings"
 )
 
@@ -46,26 +47,50 @@ func secretLikeEnvironmentName(name string) bool {
 }
 
 // shellEnvironment returns the environment visible to both foreground and
-// managed background shells. Nil Passthrough means the default scrubbed view;
-// exact names in passthrough are restored before the scrub is applied. The
-// returned slice is freshly allocated on every call so a process manager can
-// retain it in a lease without aliasing later mutation of ShellConfig.
-func shellEnvironment(passthrough []string) []string {
+// managed background shells. Nil passthrough means the default scrubbed view;
+// exact names in passthrough are restored before the scrub is applied. Valid
+// overrides are then applied in sorted-key order, replacing any inherited
+// variable of the same case-sensitive name. The returned slice is freshly
+// allocated on every call so a process manager can retain it in a lease
+// without aliasing later mutation of ShellConfig.
+func shellEnvironment(passthrough []string, overrides map[string]string) []string {
 	allowed := make(map[string]bool, len(passthrough))
 	for _, name := range passthrough {
 		allowed[name] = true
 	}
+	validOverrides := make(map[string]string, len(overrides))
+	overrideKeys := make([]string, 0, len(overrides))
+	for name, value := range overrides {
+		// exec environments cannot represent empty names, names containing '=',
+		// or NUL bytes. Silently dropping malformed host configuration here is
+		// safer than producing a nondeterministic start failure inside a sandbox
+		// wrapper; valid topology overrides such as TMPDIR are unaffected.
+		if name == "" || strings.ContainsAny(name, "=\x00") || strings.ContainsRune(value, 0) {
+			continue
+		}
+		if _, exists := validOverrides[name]; !exists {
+			overrideKeys = append(overrideKeys, name)
+		}
+		validOverrides[name] = value
+	}
+	sort.Strings(overrideKeys)
 	env := os.Environ()
-	out := make([]string, 0, len(env))
+	out := make([]string, 0, len(env)+len(overrideKeys))
 	for _, entry := range env {
 		name := entry
 		if i := strings.IndexByte(entry, '='); i >= 0 {
 			name = entry[:i]
 		}
+		if _, replaced := validOverrides[name]; replaced {
+			continue
+		}
 		if secretLikeEnvironmentName(name) && !allowed[name] {
 			continue
 		}
 		out = append(out, entry)
+	}
+	for _, name := range overrideKeys {
+		out = append(out, name+"="+validOverrides[name])
 	}
 	return out
 }

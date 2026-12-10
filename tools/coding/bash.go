@@ -50,6 +50,7 @@ func (b bashTool) Spec() tool.Spec {
 		"for bash_output / kill_process; timeout optionally caps its lifetime. " +
 		"Commands usually run in a sandbox (writes only inside the workspace; outbound network depends on host policy). " +
 		"Secret-looking environment variables such as API keys and tokens are not inherited by the shell. " +
+		"Prefer TMPDIR over hard-coded /tmp for temporary files when TMPDIR is set. " +
 		"Only when a command failed because of the sandbox (e.g. a package install or git push needing unavailable network), " +
 		"retry it with outside_sandbox: true and a one-line justification; the user must approve it."
 	schema := bashSchema
@@ -58,6 +59,7 @@ func (b bashTool) Spec() tool.Spec {
 			"Combined output is truncated to 64 KiB; the result includes the exit code. " +
 			"Commands usually run in a sandbox (writes only inside the workspace; outbound network depends on host policy). " +
 			"Secret-looking environment variables such as API keys and tokens are not inherited by the shell. " +
+			"Prefer TMPDIR over hard-coded /tmp for temporary files when TMPDIR is set. " +
 			"Only when a command failed because of the sandbox, retry it with outside_sandbox: true and a one-line justification; the user must approve it."
 		schema = bashForegroundSchema
 	}
@@ -90,7 +92,7 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 	// only applied to foreground commands would be trivially bypassed by
 	// run_in_background, while the reverse ordering would make behavior depend
 	// on process-manager plumbing rather than the security contract.
-	env := shellEnvironment(b.cfg.EnvPassthrough)
+	env := shellEnvironment(b.cfg.EnvPassthrough, b.cfg.EnvOverrides)
 	def, maxT := b.cfg.DefaultTimeout, b.cfg.MaxTimeout
 	if def <= 0 {
 		def = bashDefaultTimeout

@@ -43,6 +43,16 @@ type ShellConfig struct {
 	// and case-sensitive because environment variable names are themselves
 	// case-sensitive on the platforms where this package executes shells.
 	EnvPassthrough []string
+	// EnvOverrides replaces or adds exact environment variables after the
+	// inherited environment has been scrubbed. Hosts use it for execution
+	// topology rather than secrets: for example x/code redirects TMPDIR into
+	// an agent-owned scratch root that the sandbox can expose without making
+	// every other application's temporary files readable. Overrides are
+	// authoritative even when the variable name looks secret-bearing, because
+	// they are explicit host configuration rather than ambient inheritance.
+	// Keys containing '=' or NUL and values containing NUL are ignored; such
+	// strings cannot form a valid exec environment on any supported platform.
+	EnvOverrides map[string]string
 }
 
 // ShellToolsWith is ShellTools with a configured bash.

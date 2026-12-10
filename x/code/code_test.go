@@ -186,8 +186,48 @@ func TestPrepareNetworkSandboxRestrictsReads(t *testing.T) {
 	if !env.Sandbox.Network || !env.Sandbox.RestrictReads {
 		t.Fatalf("network sandbox = %+v", env.Sandbox)
 	}
-	if len(env.Sandbox.ReadRoots) != 1 || env.Sandbox.ReadRoots[0] != toolchain {
-		t.Fatalf("read roots = %+v", env.Sandbox.ReadRoots)
+	if len(env.Sandbox.ReadRoots) != 2 || env.Sandbox.ReadRoots[0] != toolchain || env.Sandbox.ReadRoots[1] != env.ShellTempDir {
+		t.Fatalf("read roots = %+v scratch %q", env.Sandbox.ReadRoots, env.ShellTempDir)
+	}
+	// Scratch is the one writable/readable host temp root. Keeping it outside
+	// the repository prevents temporary build outputs from polluting patches,
+	// while the narrow grant avoids exposing unrelated host scratch files.
+	if len(env.Sandbox.WritableRoots) != 1 || env.Sandbox.WritableRoots[0] != env.ShellTempDir {
+		t.Fatalf("writable roots = %+v scratch %q", env.Sandbox.WritableRoots, env.ShellTempDir)
+	}
+	if st, err := os.Stat(env.ShellTempDir); err != nil || !st.IsDir() {
+		t.Fatalf("scratch directory missing: %v", err)
+	}
+	if strings.HasPrefix(env.ShellTempDir, workdir+string(filepath.Separator)) {
+		t.Fatalf("scratch directory inside workspace: %q", env.ShellTempDir)
+	}
+}
+
+func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\""}`),
+		textStep("done"),
+	}})
+	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("write scratch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("invoke result %+v", res)
+	}
+	proof, err := os.ReadFile(filepath.Join(env.ShellTempDir, "proof"))
+	if err != nil || string(proof) != "scratch-ok" {
+		t.Fatalf("scratch proof %q err %v", proof, err)
 	}
 }
 

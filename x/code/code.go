@@ -129,10 +129,17 @@ type Config struct {
 
 // Environment is the prepared local coding-agent environment.
 type Environment struct {
-	Workdir      string
-	ProjectRoot  string
-	ConfigDir    string
-	SessionDir   string
+	Workdir     string
+	ProjectRoot string
+	ConfigDir   string
+	SessionDir  string
+	// ShellTempDir is the agent-owned scratch directory exported as TMPDIR to
+	// shell subprocesses. It lives outside the workspace so temporary files do
+	// not pollute patches, but inside the coding config directory so host file
+	// permissions keep it private to the user. Shell sandboxes explicitly grant
+	// this directory read/write access; broad host scratch directories are not
+	// needed and would expose unrelated applications' temporary files.
+	ShellTempDir string
 	Store        log.Store
 	ContextFiles []string
 	SkillDirs    []string
@@ -298,6 +305,29 @@ func Prepare(cfg Config) (*Environment, error) {
 		return nil, fmt.Errorf("resolve config directory: %w", err)
 	}
 	conf = resolvedConf
+	// Shell scratch is deliberately a sibling of sessions/, not a subdirectory
+	// of the hidden session store. Sessions are DenyRead because they contain
+	// transcripts and process metadata; scratch must instead be visible and
+	// writable to commands so TMPDIR is useful. Symlinks are rejected for the
+	// same reason as session relocation: a networked/read-restricted sandbox
+	// must not turn a config-tree link into a broad host directory grant.
+	scratchRoot := filepath.Join(conf, "scratch")
+	scratchDir := filepath.Join(scratchRoot, key)
+	for _, path := range []string{scratchRoot, scratchDir} {
+		if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("config directory %q must not relocate shell scratch through symlinks", conf)
+		}
+	}
+	if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+		return nil, fmt.Errorf("create shell scratch directory: %w", err)
+	}
+	scratchDir, err = filepath.EvalSymlinks(scratchDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve shell scratch directory: %w", err)
+	}
+	if insideWorkspace(scratchDir) {
+		return nil, fmt.Errorf("config directory %q must not put shell scratch inside the workspace", conf)
+	}
 	pol := mode.policy()
 	pol.Rules = append(pol.Rules, cfg.Rules...)
 	sbox := sandbox.Spec{Mode: sandbox.ModeWorkspaceWrite, Workspace: abs, Network: cfg.SandboxNetwork,
@@ -309,8 +339,8 @@ func Prepare(cfg Config) (*Environment, error) {
 		// applies to subprocesses, where fine-grained file policy cannot be
 		// enforced by intercepting individual reads.
 		RestrictReads: cfg.SandboxNetwork,
-		ReadRoots:     append([]string(nil), cfg.SandboxReadRoots...),
-		WritableRoots: append([]string(nil), cfg.WritableRoots...),
+		ReadRoots:     append(append([]string(nil), cfg.SandboxReadRoots...), scratchDir),
+		WritableRoots: append(append([]string(nil), cfg.WritableRoots...), scratchDir),
 		DenyRead:      []string{sessionsRoot}}
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
@@ -320,6 +350,7 @@ func Prepare(cfg Config) (*Environment, error) {
 		ProjectRoot:  root,
 		ConfigDir:    conf,
 		SessionDir:   sessionDir,
+		ShellTempDir: scratchDir,
 		Store:        log.NewJSONL(sessionDir),
 		ContextFiles: DiscoverContext(conf, root, abs),
 		SkillDirs:    discoverSkillDirs(conf, root),
@@ -516,6 +547,12 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	shellConfig := coding.ShellConfig{
 		DisableBackground: true,
 		EnvPassthrough:    append([]string(nil), cfg.ShellEnvPassthrough...),
+		// Redirect standard scratch usage into the agent-owned directory even
+		// when the host already has TMPDIR set. The inherited host location may
+		// be outside the restricted sandbox and, on macOS, sharing it would
+		// expose other applications' temporary files. Commands can still choose
+		// an explicit path inline when they genuinely need one.
+		EnvOverrides: map[string]string{"TMPDIR": env.ShellTempDir},
 	}
 	var procs *coding.ProcessManager
 	releaseProcs := func() error { return nil }

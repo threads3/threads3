@@ -311,12 +311,12 @@ func TestSeatbeltProfileOrdersReadRules(t *testing.T) {
 		}
 		last = i
 	}
-	// Scratch writes would be useless if the same sandboxed build could not
-	// read its temporary outputs back. Both the per-user TMPDIR and the shared
-	// POSIX scratch path therefore appear in the restricted-read allowlist.
+	// Host scratch directories must not become implicit networked read roots:
+	// they can contain other applications' temporary data. Callers that need
+	// scratch pass a narrow agent-owned directory through ReadRoots explicitly.
 	for _, scratchRoot := range []string{scratch, "/tmp"} {
-		if !strings.Contains(p, "(allow file-read* (subpath "+sbpl(resolve(scratchRoot))+"))") {
-			t.Fatalf("scratch root %q missing from restricted reads:\n%s", scratchRoot, p)
+		if strings.Contains(p, "(allow file-read* (subpath "+sbpl(resolve(scratchRoot))+"))") {
+			t.Fatalf("host scratch root %q must not be readable by default:\n%s", scratchRoot, p)
 		}
 	}
 }
@@ -456,7 +456,15 @@ func TestSeatbeltDenyReadIgnoresCaseOnCaseInsensitiveFilesystems(t *testing.T) {
 }
 
 func TestBwrapResolverArgsForSymlinkTarget(t *testing.T) {
-	root := t.TempDir()
+	// filepath.EvalSymlinks in the implementation returns the operating
+	// system's canonical target. macOS test temporary directories begin under
+	// /var but canonically live under /private/var, so canonicalize the root
+	// before deriving expectations rather than testing one spelling on Linux
+	// and another on macOS.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	target := filepath.Join(root, "run", "systemd", "resolve", "stub-resolv.conf")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatal(err)

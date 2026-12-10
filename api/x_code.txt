@@ -35,6 +35,7 @@ field Environment.Policy policy.Config
 field Environment.ProjectRoot string
 field Environment.Sandbox sandbox.Spec
 field Environment.SessionDir string
+field Environment.ShellTempDir string
 field Environment.SkillDirs []string
 field Environment.Store log.Store
 field Environment.Workdir string
