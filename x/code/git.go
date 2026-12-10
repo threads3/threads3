@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -124,7 +125,18 @@ func runGit(ctx context.Context, c tool.Call, cfg GitConfig, args ...string) (to
 	if cfg.TempDir != "" {
 		overrides["TMPDIR"] = cfg.TempDir
 	}
-	cmd.Env = coding.ShellEnvironment(nil, overrides)
+	env := coding.ShellEnvironment(nil, overrides)
+	// Numbered GIT_CONFIG_KEY/VALUE pairs are configuration injection, not
+	// ordinary process topology. The secret scrub already removes the KEY half
+	// of that protocol; retaining only COUNT (or only VALUE) makes every git
+	// invocation fail before status/diff/log starts. Drop the complete numbered
+	// protocol instead of trying to infer which values are safe repository
+	// settings and which are credentials or command configuration.
+	env = slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return name == "GIT_CONFIG_COUNT" || strings.HasPrefix(name, "GIT_CONFIG_KEY_") || strings.HasPrefix(name, "GIT_CONFIG_VALUE_")
+	})
+	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	text := string(out)
 	if len(text) > gitOutputLimit {

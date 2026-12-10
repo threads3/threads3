@@ -867,6 +867,13 @@ func TestGitDiffUsesScrubbedAgentScratchEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("THREADS3_TEST_API_KEY", "hidden")
+	// Hosts sometimes inject git configuration through the numbered environment
+	// protocol. The scrub removes KEY entries because their names look
+	// secret-bearing; keeping the count would leave a syntactically incomplete
+	// protocol and make even fixed-argv inspection fail before reaching git.
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.pager")
+	t.Setenv("GIT_CONFIG_VALUE_0", "cat")
 	scratch := t.TempDir()
 	var diffTool tool.Tool
 	for _, candidate := range code.GitToolsWith(code.GitConfig{TempDir: scratch}) {
