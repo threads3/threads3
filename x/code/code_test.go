@@ -782,6 +782,11 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPROXY", "https://proxy.example.test")
 	got, scratch = run(t, cfg)
 	wantScratch = "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if runtime.GOOS == "darwin" {
+		// Seatbelt has no mount namespace, so the original HOME alias remains
+		// traversable and the physical workspace cache can be reused directly.
+		wantScratch = "\n\nhttps://proxy.example.test"
+	}
 	if got != wantScratch {
 		t.Fatalf("aliased default GOPATH env %q, want scratch modcache %q", got, wantScratch)
 	}
@@ -792,6 +797,11 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPROXY", "off")
 	got, _ = run(t, cfg)
 	wantOfflineCanonical := filepath.Join(defaultHomeTarget, "go") + "\n\noff"
+	if runtime.GOOS == "darwin" {
+		// The alias itself is usable under Seatbelt, so there is no need to
+		// canonicalize the broader GOPATH setting.
+		wantOfflineCanonical = "\n\noff"
+	}
 	if got != wantOfflineCanonical {
 		t.Fatalf("offline aliased default GOPATH env %q, want canonical storage %q", got, wantOfflineCanonical)
 	}
@@ -818,6 +828,11 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPROXY", "")
 	got, scratch = run(t, cfg)
 	wantScratch = "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\n"
+	if runtime.GOOS == "darwin" {
+		// Seatbelt preserves the alias, so the default settings file really is
+		// visible to the sandboxed go command and GOPROXY=off must be honored.
+		wantScratch = "\n\n"
+	}
 	if got != wantScratch {
 		t.Fatalf("aliased default GOENV env %q, want settings ignored and scratch modcache %q", got, wantScratch)
 	}

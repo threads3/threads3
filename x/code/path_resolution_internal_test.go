@@ -3,6 +3,7 @@ package code
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -43,6 +44,9 @@ func TestResolveSandboxTargetRejectsDanglingRelativeLink(t *testing.T) {
 }
 
 func TestSandboxSpellingVisibleRejectsOutsideAliasChain(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mount-namespace spelling checks are Linux-specific")
+	}
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	target := filepath.Join(workspace, "target")
@@ -63,6 +67,9 @@ func TestSandboxSpellingVisibleRejectsOutsideAliasChain(t *testing.T) {
 }
 
 func TestSandboxSpellingVisibleAcceptsWorkspaceInternalChain(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mount-namespace spelling checks are Linux-specific")
+	}
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	target := filepath.Join(workspace, "target")
@@ -79,6 +86,9 @@ func TestSandboxSpellingVisibleAcceptsWorkspaceInternalChain(t *testing.T) {
 }
 
 func TestSandboxSpellingVisibleRejectsDotDotAcrossUnmountedAlias(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mount-namespace spelling checks are Linux-specific")
+	}
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	target := filepath.Join(workspace, "target")
