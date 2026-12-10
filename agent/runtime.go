@@ -344,8 +344,7 @@ func (a *Agent) Invoke(ctx context.Context, thread string, in Input) (*Result, e
 	ctx = context.WithValue(ctx, threadContextKey{}, thread)
 	ctx = context.WithValue(ctx, runtimeContextKey{}, Runtime{Agent: a.cfg.Name, Thread: thread, Workdir: a.cfg.Workdir, Store: a.cfg.KV, Model: a.cfg.Model.Info().Provider + ":" + a.cfg.Model.Info().Model})
 	ctx = context.WithValue(ctx, eventContextKey{}, eventSink{agent: a, thread: thread})
-	usage := new(invocationUsage)
-	ctx = context.WithValue(ctx, invocationUsageKey{}, usage)
+	ctx, usage := contextWithInvocationUsage(ctx)
 	replay := keyed.doneEntry != ""
 	attrs := map[string]any{}
 	if replay {
@@ -522,6 +521,20 @@ type threadContextKey struct{}
 type runtimeContextKey struct{}
 type branchContextKey struct{}
 type invocationUsageKey struct{}
+
+// contextWithInvocationUsage installs the per-invocation usage accumulator,
+// while preserving one already installed by the streaming adapter. Stream
+// needs access to the same accumulator when caller cancellation makes it
+// return before Invoke has finished unwinding; without that shared cell the
+// terminal cancellation event would erase usage from model calls that had
+// already completed and make the interrupted work look free.
+func contextWithInvocationUsage(ctx context.Context) (context.Context, *invocationUsage) {
+	if usage, ok := ctx.Value(invocationUsageKey{}).(*invocationUsage); ok {
+		return ctx, usage
+	}
+	usage := new(invocationUsage)
+	return context.WithValue(ctx, invocationUsageKey{}, usage), usage
+}
 
 type invocationUsage struct {
 	mu    sync.Mutex

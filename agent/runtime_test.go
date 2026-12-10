@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"errors"
 
@@ -334,6 +335,58 @@ func TestResultUsageCountsOnlyExecutedModels(t *testing.T) {
 	}
 	if res.Usage != nil {
 		t.Fatalf("continue counted replayed usage: %+v", res.Usage)
+	}
+}
+
+func TestStreamCancellationPreservesExecutedUsage(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	step := callStep("c1", "lookup", `{}`)
+	step.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	started := make(chan struct{})
+	release := make(chan struct{})
+	toolDone := make(chan struct{})
+	var closeStarted, closeToolDone sync.Once
+	lookup := tool.Func(tool.Spec{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			closeStarted.Do(func() { close(started) })
+			<-release
+			closeToolDone.Do(func() { close(toolDone) })
+			return tool.TextResult("answer", false), nil
+		})
+	fm := fake.New(fake.Config{Steps: []fake.Step{step, textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Cancel after the first model response has committed but while the tool is
+	// still executing. The stream's cancellation path used to return before the
+	// invocation outcome was available; completed model usage must nevertheless
+	// remain visible instead of making the canceled segment look free.
+	go func() {
+		<-started
+		cancel()
+	}()
+	var result *agent.Result
+	var streamErr error
+	for ev, err := range a.Stream(ctx, "cancel-usage", agent.Prompt("start")) {
+		if ev.Kind == agent.EventResult {
+			result, streamErr = ev.Result, err
+		}
+	}
+	close(release)
+	select {
+	case <-toolDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tool did not finish after the stream was released")
+	}
+	if streamErr == nil {
+		t.Fatal("canceled stream finished without the cancellation error")
+	}
+	if result == nil || result.Usage == nil || result.Usage.InputTokens != 3 || result.Usage.OutputTokens != 4 || !result.Usage.Known {
+		t.Fatalf("canceled stream usage %+v err=%v, want the completed model call preserved", result, streamErr)
 	}
 }
 
