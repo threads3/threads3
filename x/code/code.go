@@ -481,10 +481,10 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 // dependencies. Online builds need a writable module cache because even a
 // readable cache cannot accept missing modules; offline builds preserve the
 // configured location because scratch cannot be populated at all. GOPATH is
-// tracked separately from GOMODCACHE
-// because GOPATH also controls install locations; replacing it
-// merely because an independent module cache is hidden would make go install
-// write executables into a scratch tree deleted at shutdown.
+// tracked separately from GOMODCACHE because GOPATH also controls install
+// locations; replacing it merely because an independent module cache is hidden
+// would make go install write executables into a scratch tree deleted at
+// shutdown.
 type goStorageDecision struct {
 	redirectModuleCache bool
 	preserveGOPATH      bool
@@ -606,9 +606,9 @@ func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 // Readability and writability must remain separate here: a read-only module
 // cache can provide existing modules, but it cannot accept downloaded ones, so
 // treating it as writable would make online builds fail on the first cache
-// miss. The workspace is readable and writable by construction; additional writable roots
-// are explicit host grants and, unlike system or read-only roots, are the only
-// external locations that can accept new Go cache entries.
+// miss. The workspace is readable and writable by construction; additional
+// writable roots are explicit host grants and, unlike system or read-only
+// roots, are the only external locations that can accept new Go cache entries.
 func sandboxWritableVisible(path, workspace string, writableRoots []string) bool {
 	if path == "" {
 		return false
