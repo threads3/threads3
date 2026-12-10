@@ -548,11 +548,9 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 				changed = true
 			}
 		}
-		if changed {
+		if changed && (configuredGOPATH != "" || offline) {
+			decision.canonicalGOPATH = strings.Join(canonicalGopaths, string(os.PathListSeparator))
 			runtimeGopath = canonicalGopaths[0]
-			if configuredGOPATH != "" {
-				decision.canonicalGOPATH = strings.Join(canonicalGopaths, string(os.PathListSeparator))
-			}
 		}
 	}
 
@@ -602,6 +600,12 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// partially writable configured cache remains more correct than an empty
 		// one. Canonical rewrites computed above are still safe: they name the
 		// same physical storage while making it reachable inside the namespace.
+		// Unlike online mode, a derived cache alias is also canonicalized here:
+		// the per-command GOPATH pin is undesirable, but losing the only offline
+		// dependency copy behind an unmounted alias is worse.
+		if moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
+			decision.canonicalGOMODCACHE = moduleAccess.canonical
+		}
 		return decision
 	}
 	decision.redirectModuleCache = !moduleAccess.readable || !moduleAccess.writable || derivedCacheAliased
@@ -636,7 +640,16 @@ func goUserSettings(getenv func(string) string, access func(string) goStorageAcc
 		return nil, "", true
 	}
 	fileAccess := access(file)
-	if !fileAccess.readable {
+	readable := fileAccess.readable
+	if !explicitGOENV && fileAccess.canonical != "" && fileAccess.canonical != file {
+		// A default settings path reached through an alias cannot be assumed to
+		// exist in the sandbox mount namespace. Treat it as invisible rather than
+		// honoring settings the sandboxed go command itself cannot load. Explicit
+		// GOENV is different: it can be rewritten canonically without changing a
+		// value the user had not already fixed.
+		readable = false
+	}
+	if !readable {
 		return nil, "", false
 	}
 	data, err := os.ReadFile(file)

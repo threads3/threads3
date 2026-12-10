@@ -761,6 +761,65 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	if lastGoEnvVar != correctSettings {
 		t.Fatalf("dot-dot GOENV rewrite %q, want kernel-resolved settings %q", lastGoEnvVar, correctSettings)
 	}
+
+	// A default GOPATH reached through an outside alias is not reachable in the
+	// bubblewrap mount namespace merely because its canonical target is mounted.
+	// Online mode must therefore use scratch rather than skip fallback after
+	// comparing only canonical spellings.
+	defaultHomeTarget := filepath.Join(workdir, "default-home-target")
+	if err := os.MkdirAll(defaultHomeTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	homeAlias := filepath.Join(hostHome, "home-alias")
+	if err := os.Symlink(defaultHomeTarget, homeAlias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", homeAlias)
+	t.Setenv("GOENV", "off")
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPROXY", "https://proxy.example.test")
+	got, scratch = run(t, cfg)
+	wantScratch = "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("aliased default GOPATH env %q, want scratch modcache %q", got, wantScratch)
+	}
+
+	// Offline mode cannot populate scratch, so the same physical default GOPATH
+	// is canonicalized instead. That is the only way Go can use the mounted
+	// dependency copy rather than an unreachable alias.
+	t.Setenv("GOPROXY", "off")
+	got, _ = run(t, cfg)
+	wantOfflineCanonical := filepath.Join(defaultHomeTarget, "go") + "\n\noff"
+	if got != wantOfflineCanonical {
+		t.Fatalf("offline aliased default GOPATH env %q, want canonical storage %q", got, wantOfflineCanonical)
+	}
+	t.Setenv("HOME", hostHome)
+
+	// Default go/env discovery has the same consistency requirement. If the
+	// default settings path is hidden behind an alias, host-side cache policy
+	// must not honor settings the sandboxed go command cannot load.
+	xdgTarget := filepath.Join(workdir, "xdg-target")
+	if err := os.MkdirAll(filepath.Join(xdgTarget, "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(xdgTarget, "go", "env"), []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xdgAlias := filepath.Join(hostHome, "xdg-alias")
+	if err := os.Symlink(xdgTarget, xdgAlias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", xdgAlias)
+	t.Setenv("GOENV", "")
+	t.Setenv("GOPATH", "")
+	t.Setenv("GOMODCACHE", "")
+	t.Setenv("GOPROXY", "")
+	got, scratch = run(t, cfg)
+	wantScratch = "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\n"
+	if got != wantScratch {
+		t.Fatalf("aliased default GOENV env %q, want settings ignored and scratch modcache %q", got, wantScratch)
+	}
 }
 
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
