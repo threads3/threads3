@@ -441,7 +441,12 @@ func validateAnswer(key string, answer any) error {
 	}
 	switch {
 	case strings.HasPrefix(key, inputPrefix):
-		var v []schema.Message
+		// Input answers have two wire shapes: the original bare message array
+		// and the object form that preserves the idempotency key plus optional
+		// atomically appended entries. Both decode through inputPayload; durable
+		// recovery uses the object form internally, so admission validation must
+		// not reject it merely because a service accepted the public answer.
+		var v inputPayload
 		if err := json.Unmarshal(raw, &v); err != nil {
 			return schema.Errorf(schema.CodeInvalidInput, "agent input answer %q: %v", key, err)
 		}

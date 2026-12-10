@@ -143,6 +143,22 @@ func TestKeyedInputRetryReturnsItsOwnTurn(t *testing.T) {
 	}
 }
 
+func TestValidateResumeAnswers(t *testing.T) {
+	keyedInput := map[string]any{
+		"key":      "run-2",
+		"messages": agent.Prompt("second").Messages,
+	}
+	if err := agent.ValidateResumeAnswers(map[string]any{"agent/input/0": keyedInput, "agent/approval/x": true}); err != nil {
+		t.Fatalf("valid answers rejected: %v", err)
+	}
+	if err := agent.ValidateResumeAnswers(map[string]any{"agent/input/0": 1}); err == nil {
+		t.Fatal("numeric input answer accepted")
+	}
+	if err := agent.ValidateResumeAnswers(map[string]any{"agent/approval/x": "yes"}); err == nil {
+		t.Fatal("string approval answer accepted")
+	}
+}
+
 func TestKeyedInputRetryAfterResumeDoesNotConflict(t *testing.T) {
 	ctx := context.Background()
 	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("one"), textStep("two")}})
