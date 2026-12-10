@@ -39,6 +39,7 @@ field Environment.ShellTempDir string
 field Environment.SkillDirs []string
 field Environment.Store log.Store
 field Environment.Workdir string
+field GitConfig.TempDir string
 field Profile.Host *ext.Host
 field Profile.ProjectLoaded bool
 field Profile.ProjectPath string
@@ -58,6 +59,7 @@ func DiscoverContext(string, string, string) []string
 func ExpandFileRefs(string, string) (string, error)
 func ExpandMediaRefs(string, string) (string, []schema.Block, error)
 func GitTools() []tool.Tool
+func GitToolsWith(GitConfig) []tool.Tool
 func IsUntrustedProfile(error) bool
 func LatestCheckpoint(context.Context, string) (*Checkpoint, error)
 func LoadProfile(*Environment) (*Profile, error)
@@ -89,6 +91,7 @@ type Checkpoint struct
 type Command struct
 type Config struct
 type Environment struct
+type GitConfig struct
 type Profile struct
 type QueueMode string
 type QueuedMessage struct

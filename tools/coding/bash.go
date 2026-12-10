@@ -92,7 +92,7 @@ func (b bashTool) Execute(ctx context.Context, c tool.Call) (tool.Result, error)
 	// only applied to foreground commands would be trivially bypassed by
 	// run_in_background, while the reverse ordering would make behavior depend
 	// on process-manager plumbing rather than the security contract.
-	env := shellEnvironment(b.cfg.EnvPassthrough, b.cfg.EnvOverrides)
+	env := ShellEnvironment(b.cfg.EnvPassthrough, b.cfg.EnvOverrides)
 	def, maxT := b.cfg.DefaultTimeout, b.cfg.MaxTimeout
 	if def <= 0 {
 		def = bashDefaultTimeout

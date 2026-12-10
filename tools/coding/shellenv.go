@@ -46,14 +46,14 @@ func secretLikeEnvironmentName(name string) bool {
 	return false
 }
 
-// shellEnvironment returns the environment visible to both foreground and
+// ShellEnvironment returns the environment visible to both foreground and
 // managed background shells. Nil passthrough means the default scrubbed view;
 // exact names in passthrough are restored before the scrub is applied. Valid
 // overrides are then applied in sorted-key order, replacing any inherited
 // variable of the same case-sensitive name. The returned slice is freshly
 // allocated on every call so a process manager can retain it in a lease
 // without aliasing later mutation of ShellConfig.
-func shellEnvironment(passthrough []string, overrides map[string]string) []string {
+func ShellEnvironment(passthrough []string, overrides map[string]string) []string {
 	allowed := make(map[string]bool, len(passthrough))
 	for _, name := range passthrough {
 		allowed[name] = true

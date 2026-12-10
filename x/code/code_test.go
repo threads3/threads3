@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -217,7 +218,12 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = a.Close()
+		}
+	}()
 	res, err := a.Invoke(ctx, "", deep.Prompt("write scratch"))
 	if err != nil {
 		t.Fatal(err)
@@ -225,9 +231,21 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	if res.Status != agent.StatusReady {
 		t.Fatalf("invoke result %+v", res)
 	}
-	proof, err := os.ReadFile(filepath.Join(env.ShellTempDir, "proof"))
+	children, err := os.ReadDir(env.ShellTempDir)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("scratch children %v err %v", children, err)
+	}
+	scratchChild := filepath.Join(env.ShellTempDir, children[0].Name())
+	proof, err := os.ReadFile(filepath.Join(scratchChild, "proof"))
 	if err != nil || string(proof) != "scratch-ok" {
 		t.Fatalf("scratch proof %q err %v", proof, err)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	closed = true
+	if _, err := os.Stat(scratchChild); !os.IsNotExist(err) {
+		t.Fatalf("scratch child survived agent close: %v", err)
 	}
 }
 
@@ -802,6 +820,73 @@ func TestCompactionArchivesOutsideCheckout(t *testing.T) {
 	found := slices.ContainsFunc(ui.Files, func(p string) bool { return strings.HasPrefix(p, "/conversation_history/") })
 	if !found {
 		t.Fatalf("archive files %v", ui.Files)
+	}
+}
+
+func TestGitDiffUsesScrubbedAgentScratchEnvironment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("textconv fixture uses /bin/sh")
+	}
+	repo := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "f.bin"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("f.bin diff=foo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "f.bin", ".gitattributes")
+	runGit("-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "init")
+	if err := os.WriteFile(filepath.Join(repo, "f.bin"), []byte("y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	converter := filepath.Join(repo, "conv.sh")
+	script := "#!/bin/sh\nprintf 'tmp=%s secret=%s file=%s\\n' \"$TMPDIR\" \"${THREADS3_TEST_API_KEY:-missing}\" \"$1\"\n"
+	if err := os.WriteFile(converter, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Write the test repository's config directly rather than requiring user
+	// identity or global git configuration. The fixture demonstrates why the
+	// tool cannot inherit ambient secrets: repo-controlled textconv helpers are
+	// subprocesses even though git_diff itself is fixed-argv inspection.
+	configPath := filepath.Join(repo, ".git", "config")
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config = append(config, []byte("\n[diff \"foo\"]\n\ttextconv = "+converter+"\n")...)
+	if err := os.WriteFile(configPath, config, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("THREADS3_TEST_API_KEY", "hidden")
+	scratch := t.TempDir()
+	var diffTool tool.Tool
+	for _, candidate := range code.GitToolsWith(code.GitConfig{TempDir: scratch}) {
+		if candidate.Spec().Name == "git_diff" {
+			diffTool = candidate
+		}
+	}
+	if diffTool == nil {
+		t.Fatal("git_diff not registered")
+	}
+	res, err := diffTool.Execute(ctx, tool.Call{Workdir: repo, Input: json.RawMessage(`{}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := res.Content[0].Text
+	if !strings.Contains(out, "tmp="+scratch) {
+		t.Fatalf("git textconv did not receive agent scratch TMPDIR: %q", out)
+	}
+	if !strings.Contains(out, "secret=missing") || strings.Contains(out, "hidden") {
+		t.Fatalf("git textconv inherited secret-like environment: %q", out)
 	}
 }
 

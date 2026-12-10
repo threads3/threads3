@@ -133,11 +133,12 @@ type Environment struct {
 	ProjectRoot string
 	ConfigDir   string
 	SessionDir  string
-	// ShellTempDir is the agent-owned scratch directory exported as TMPDIR to
-	// shell subprocesses. It lives outside the workspace so temporary files do
-	// not pollute patches, but inside the coding config directory so host file
-	// permissions keep it private to the user. Shell sandboxes explicitly grant
-	// this directory read/write access; broad host scratch directories are not
+	// ShellTempDir is the root for per-agent scratch directories exported as
+	// TMPDIR to shell and Git subprocesses. It lives outside the workspace so
+	// temporary files do not pollute patches, but inside the coding config
+	// directory so host file permissions keep it private to the user. Prepared
+	// sandboxes carry this tree as scaffolding, which NewWithEnvironment narrows
+	// to each agent instance's own child; broad host scratch directories are not
 	// needed and would expose unrelated applications' temporary files.
 	ShellTempDir string
 	Store        log.Store
@@ -471,6 +472,12 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 type sharedProcessManager struct {
 	manager *coding.ProcessManager
 	refs    int
+	// scratchDirs are per-agent TMPDIR children whose lifetime is tied to the
+	// final manager release. Keeping the paths here matters during /model or
+	// /approve-mode replacement: an older agent can close while its background
+	// build still uses scratch, so deleting at that first close would race the
+	// process manager's deliberate cross-rebuild preservation semantics.
+	scratchDirs map[string]struct{}
 }
 
 // processManagers deduplicates process managers for one session directory
@@ -484,11 +491,12 @@ var processManagers = struct {
 	byDir map[string]*sharedProcessManager
 }{byDir: map[string]*sharedProcessManager{}}
 
-func acquireProcessManager(dir string) (*coding.ProcessManager, func() error, error) {
+func acquireProcessManager(dir, scratchDir string) (*coding.ProcessManager, func() error, error) {
 	key := filepath.Clean(dir)
 	processManagers.Lock()
 	if entry := processManagers.byDir[key]; entry != nil {
 		entry.refs++
+		entry.scratchDirs[scratchDir] = struct{}{}
 		processManagers.Unlock()
 		return entry.manager, releaseProcessManager(key, entry), nil
 	}
@@ -501,7 +509,7 @@ func acquireProcessManager(dir string) (*coding.ProcessManager, func() error, er
 		processManagers.Unlock()
 		return nil, nil, err
 	}
-	entry := &sharedProcessManager{manager: manager, refs: 1}
+	entry := &sharedProcessManager{manager: manager, refs: 1, scratchDirs: map[string]struct{}{scratchDir: {}}}
 	processManagers.byDir[key] = entry
 	processManagers.Unlock()
 	return manager, releaseProcessManager(key, entry), nil
@@ -521,6 +529,9 @@ func releaseProcessManager(key string, entry *sharedProcessManager) func() error
 			delete(processManagers.byDir, key)
 			processManagers.Unlock()
 			err = entry.manager.Close()
+			for dir := range entry.scratchDirs {
+				err = errors.Join(err, os.RemoveAll(dir))
+			}
 		})
 		return err
 	}
@@ -544,6 +555,28 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	if webcfg.ConfigDir == "" {
 		webcfg.ConfigDir = env.ConfigDir
 	}
+	// Each agent instance receives a fresh child of the prepared scratch root.
+	// This preserves temporary files across the shell calls of one run while
+	// preventing unrelated agents from reading or deleting one another's build
+	// debris. The child is removed through closeExtra; normal shutdown therefore
+	// does not turn dependency caches and compiler temporaries into permanent
+	// config-directory growth.
+	scratchDir, err := os.MkdirTemp(env.ShellTempDir, "agent-")
+	if err != nil {
+		return nil, fmt.Errorf("code: create agent scratch directory: %w", err)
+	}
+	// Narrow the prepared sandbox's scratch grant to this agent's child. The
+	// root itself is only scaffolding for allocating children; mounting it
+	// would let one agent enumerate and mutate every sibling agent's temporary
+	// files. Copy the root slices before rewriting them because Environment is
+	// deliberately reusable by more than one agent instance.
+	agentSandbox := env.Sandbox
+	agentSandbox.ReadRoots = append([]string(nil), env.Sandbox.ReadRoots...)
+	agentSandbox.WritableRoots = append([]string(nil), env.Sandbox.WritableRoots...)
+	agentSandbox.ReadRoots = slices.DeleteFunc(agentSandbox.ReadRoots, func(p string) bool { return p == env.ShellTempDir })
+	agentSandbox.WritableRoots = slices.DeleteFunc(agentSandbox.WritableRoots, func(p string) bool { return p == env.ShellTempDir })
+	agentSandbox.ReadRoots = append(agentSandbox.ReadRoots, scratchDir)
+	agentSandbox.WritableRoots = append(agentSandbox.WritableRoots, scratchDir)
 	shellConfig := coding.ShellConfig{
 		DisableBackground: true,
 		EnvPassthrough:    append([]string(nil), cfg.ShellEnvPassthrough...),
@@ -552,14 +585,15 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		// be outside the restricted sandbox and, on macOS, sharing it would
 		// expose other applications' temporary files. Commands can still choose
 		// an explicit path inline when they genuinely need one.
-		EnvOverrides: map[string]string{"TMPDIR": env.ShellTempDir},
+		EnvOverrides: map[string]string{"TMPDIR": scratchDir},
 	}
 	var procs *coding.ProcessManager
 	releaseProcs := func() error { return nil }
 	if coding.BackgroundProcessesSupported() {
 		var err error
-		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"))
+		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"), scratchDir)
 		if err != nil {
+			_ = os.RemoveAll(scratchDir)
 			return nil, fmt.Errorf("code: open process manager: %w", err)
 		}
 		shellConfig.DisableBackground = false
@@ -574,10 +608,10 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		}
 		shell = append(shell, coding.ProcessTools(procs)...)
 	}
-	tools := append([]tool.Tool{}, sandboxedTools(env.Sandbox, shell...)...)
-	tools = append(tools, sandboxedTools(env.Sandbox, GitTools()...)...)
+	tools := append([]tool.Tool{}, sandboxedTools(agentSandbox, shell...)...)
+	tools = append(tools, sandboxedTools(agentSandbox, GitToolsWith(GitConfig{TempDir: scratchDir})...)...)
 	tools = append(tools, webtool.Tools(webcfg)...)
-	tools = append(tools, sandboxedTools(env.Sandbox, cfg.ExtraTools...)...)
+	tools = append(tools, sandboxedTools(agentSandbox, cfg.ExtraTools...)...)
 	pmw := deep.Policy(deep.PolicyConfig{Policy: env.Policy, Env: policy.Env{Sandboxed: true}})
 	mws := append([]agent.Middleware{pmw}, cfg.Middleware...)
 	system := cfg.SystemPrompt
@@ -635,9 +669,15 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	closeExtra = func() error {
 		// Process cleanup comes first: a background build/test process must not
 		// survive the coding agent merely because skill-root cleanup also failed.
+		// With a shared manager, final release also removes every registered
+		// scratch child. On platforms without managed background processes there
+		// is no cross-rebuild process lifetime to preserve, so this agent owns
+		// immediate scratch cleanup itself.
 		var err error
 		if procs != nil {
 			err = releaseProcs()
+		} else {
+			err = os.RemoveAll(scratchDir)
 		}
 		return errors.Join(err, callCloser(previousCloseExtra))
 	}
@@ -654,7 +694,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	}
 	if cfg.Extensions != nil {
 		transform := func(t tool.Tool) tool.Tool {
-			return sandboxedTools(env.Sandbox, t)[0]
+			return sandboxedTools(agentSandbox, t)[0]
 		}
 		opts = append(opts, deep.WithExtensions(cfg.Extensions, transform))
 	}
