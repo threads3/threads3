@@ -531,6 +531,23 @@ func TestShellRulesCompilePermissions(t *testing.T) {
 	}
 }
 
+func TestShellRulesDecodeEscapedLiteralMetacharacters(t *testing.T) {
+	// Products escape literal workspace roots before embedding them in glob
+	// permission rules. Shell compilation must decode those escapes back to the
+	// operating-system path; otherwise Unix names containing backslashes or
+	// metacharacters are denied at nonexistent doubled/escaped paths.
+	r, skipped := deep.ShellRules([]deep.Permission{
+		deep.Deny(deep.ReadWrite, `/tmp/repo\[x\]/secret`),
+		deep.Deny(deep.ReadWrite, `/tmp/a\*b/secret`),
+		deep.Deny(deep.ReadWrite, `/tmp/a\?b/secret`),
+		deep.Deny(deep.ReadWrite, `/tmp/one\\two/secret`),
+	})
+	want := []string{`/tmp/repo[x]/secret`, `/tmp/a*b/secret`, `/tmp/a?b/secret`, `/tmp/one\two/secret`}
+	if !slices.Equal(r.DenyRead, want) || !slices.Equal(r.DenyWrite, want) || len(skipped) != 0 {
+		t.Fatalf("%+v skipped %v, want literal paths %q", r, skipped, want)
+	}
+}
+
 // With a sandboxed shell, a denied directory is closed to execute too.
 func TestPermissionsConfineTheShell(t *testing.T) {
 	if !sandbox.Default().Available() {

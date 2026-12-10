@@ -127,12 +127,35 @@ func ShellRules(rules []Permission) (r backend.ShellRules, skipped []string) {
 	return r, skipped
 }
 
-// literalPrefix is the path a pattern covers when it is a literal path,
-// optionally ending in "/**" (the path and everything below it).
+// literalPrefix is the host path a pattern covers when it is a literal path,
+// optionally ending in "/**" (the path and everything below it). Permission
+// patterns use slash-path glob escaping on every platform, so escaped glob
+// metacharacters must be decoded before the path is handed to the OS sandbox;
+// otherwise a Unix checkout containing a literal backslash would be protected
+// at a doubled-backslash path that does not exist.
 func literalPrefix(pat string) (string, bool) {
 	p := strings.TrimSuffix(cleanPath(pat), "/**")
-	if p == "" || p == "/" || strings.ContainsAny(p, "*?[{") {
+	if p == "" || p == "/" {
 		return "", false
 	}
-	return p, true
+	var literal strings.Builder
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c == '\\' {
+			// path.Match requires a character after the escape. A trailing
+			// escape is a malformed glob rather than a literal backslash, so it
+			// cannot be represented safely as one sandbox path.
+			if i+1 == len(p) {
+				return "", false
+			}
+			i++
+			literal.WriteByte(p[i])
+			continue
+		}
+		if strings.ContainsRune("*?[{", rune(c)) {
+			return "", false
+		}
+		literal.WriteByte(c)
+	}
+	return literal.String(), true
 }
