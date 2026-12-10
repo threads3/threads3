@@ -471,6 +471,30 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
+// shouldRedirectGoModuleCache decides whether Go's dependency storage can be
+// moved to empty scratch without changing correctness. A user-supplied GOPATH
+// or GOMODCACHE is configuration, not merely a cache location: it may be the
+// only offline copy of required modules. GOPROXY=off has the same implication
+// even when the cache uses Go's default home-relative location, because empty
+// scratch can never be populated in that mode. With networked module downloads
+// and no explicit storage configuration, however, redirection is safe: missing
+// modules can be fetched again, while writes to the hidden host home would fail
+// before the build started.
+func shouldRedirectGoModuleCache(getenv func(string) string) bool {
+	if getenv("GOPROXY") == "off" {
+		return false
+	}
+	// GOENV is Go's file-based configuration channel. It can carry the same
+	// storage and proxy settings as process environment variables, and parsing
+	// it here would incorrectly duplicate Go's merging rules. Treat any selected
+	// settings file as explicit configuration; GOENV=off is the documented way
+	// to disable that file and therefore does not prevent scratch redirection.
+	if goenv := getenv("GOENV"); goenv != "" && goenv != "off" {
+		return false
+	}
+	return getenv("GOPATH") == "" && getenv("GOMODCACHE") == ""
+}
+
 // removeScratchTree removes an agent-owned temporary tree even when a build
 // marked directories read-only. os.RemoveAll can unlink a read-only file on
 // Unix once its parent directory is writable, but cannot descend into or
@@ -619,24 +643,29 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		// paths from HOME, and explicit SandboxReadRoots are mounted at those
 		// original paths. Relocating HOME would break that discovery contract or
 		// require mirrors that turn read-only toolchain grants into apparent cache
-		// locations. Redirect only cache locations into scratch. Toolchain homes
-		// such as CARGO_HOME and module caches such as GOMODCACHE are deliberately
-		// not rewritten: they can contain user-selected configuration or the only
-		// offline copy of dependencies, so silently emptying them is a correctness
-		// regression rather than a cache-performance tradeoff. GOCACHE is different:
+		// locations. Redirect only cache locations into scratch. XDG config, data
+		// and state are deliberately not rewritten: unlike cache, replacing them
+		// with empty scratch can change tool behavior or hide a settings file that
+		// the host explicitly made readable. Toolchain homes such as CARGO_HOME
+		// and module caches such as GOMODCACHE likewise are not rewritten when
+		// explicitly configured or required for offline module resolution: they
+		// can contain user-selected configuration or the only offline copy of
+		// dependencies, so silently emptying them is a correctness regression
+		// rather than a cache-performance tradeoff. GOCACHE is different:
 		// it is only compiler output, and os.UserCacheDir ignores XDG_CACHE_HOME on
 		// macOS, so an explicit scratch location is required for even dependency-free
 		// Go tests in a write-restricted macOS sandbox. Tools that need a different
 		// writable home can use TMPDIR explicitly in their command.
 		sandboxedEnvOverrides = map[string]string{
 			"XDG_CACHE_HOME":   filepath.Join(scratchDir, ".cache"),
-			"XDG_CONFIG_HOME":  filepath.Join(scratchDir, ".config"),
-			"XDG_DATA_HOME":    filepath.Join(scratchDir, ".local", "share"),
-			"XDG_STATE_HOME":   filepath.Join(scratchDir, ".local", "state"),
 			"PIP_CACHE_DIR":    filepath.Join(scratchDir, ".cache", "pip"),
 			"UV_CACHE_DIR":     filepath.Join(scratchDir, ".cache", "uv"),
 			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
 			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
+		}
+		if shouldRedirectGoModuleCache(os.Getenv) {
+			sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+			sandboxedEnvOverrides["GOMODCACHE"] = filepath.Join(scratchDir, "go", "pkg", "mod")
 		}
 	}
 	shellConfig := coding.ShellConfig{
