@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -472,19 +473,25 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 	return a.Agent.Reconcile(ctx, thread, key, v)
 }
 
-// shouldRedirectGoModuleCache decides whether Go's dependency storage can be
-// moved to empty scratch without changing correctness. A user-supplied GOPATH
-// or GOMODCACHE is configuration, not merely a cache location: it may be the
-// only offline copy of required modules. GOPROXY=off has the same implication
-// even when the cache uses Go's default home-relative location, because empty
-// scratch can never be populated in that mode. Those settings may come from the
-// process environment or Go's user settings file, so this helper mirrors the
-// small part of Go's precedence rules needed for the decision. With networked
-// module downloads and no explicit storage configuration, redirection is safe:
-// missing modules can be fetched again, while writes to the hidden host home
-// would fail before the build started.
-func shouldRedirectGoModuleCache(getenv func(string) string) bool {
-	settings, unknownSettings := goUserSettings(getenv)
+// goModuleStorageDecision decides whether Go's dependency storage can be
+// moved to empty scratch without changing correctness. The decision must use
+// the configuration and files visible inside the sandbox, not merely what the
+// host process can see: a hidden go/env file does not exist as far as the
+// sandboxed go command is concerned, and a hidden module cache cannot supply
+// dependencies. Online builds need a writable module cache because even a
+// readable cache cannot accept missing modules; offline builds preserve the
+// configured location because scratch cannot be populated at all. GOPATH is
+// tracked separately from GOMODCACHE because GOPATH also controls install
+// locations; replacing it merely because an independent module cache is hidden
+// would make go install write executables into a scratch tree deleted at
+// shutdown.
+type goStorageDecision struct {
+	redirectModuleCache bool
+	preserveGOPATH      bool
+}
+
+func goModuleStorageDecision(getenv func(string) string, visible, writable func(string) bool) goStorageDecision {
+	settings, unknownSettings := goUserSettings(getenv, visible)
 	effective := func(key string) string {
 		if value := getenv(key); value != "" {
 			return value
@@ -492,17 +499,37 @@ func shouldRedirectGoModuleCache(getenv func(string) string) bool {
 		return settings[key]
 	}
 	if unknownSettings || effective("GOPROXY") == "off" {
-		return false
+		return goStorageDecision{}
 	}
-	return effective("GOPATH") == "" && effective("GOMODCACHE") == ""
+	gopaths := filepath.SplitList(effective("GOPATH"))
+	gopath := ""
+	if len(gopaths) != 0 {
+		gopath = gopaths[0]
+	}
+	modcache := effective("GOMODCACHE")
+	if modcache == "" {
+		switch {
+		case gopath != "":
+			modcache = filepath.Join(gopath, "pkg", "mod")
+		case getenv("HOME") != "":
+			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
+		}
+	}
+	decision := goStorageDecision{preserveGOPATH: gopath != "" && writable(gopath)}
+	if modcache == "" {
+		decision.redirectModuleCache = true
+		return decision
+	}
+	decision.redirectModuleCache = !visible(modcache) || !writable(modcache)
+	return decision
 }
 
 // goUserSettings reads Go's user settings file using the same key=value line
-// format as the go command. Missing or malformed files are ignored, matching
-// Go's tolerant behavior. The settings are used only to avoid destructive
-// cache redirection; the shell still leaves the real file resolution to the go
-// command itself.
-func goUserSettings(getenv func(string) string) (map[string]string, bool) {
+// format as the go command. Missing, malformed or sandbox-invisible files are
+// ignored because that is what the sandboxed go command itself will see. The
+// settings are used only to avoid destructive cache redirection; the shell
+// still leaves real configuration resolution to the go command.
+func goUserSettings(getenv func(string) string, visible func(string) bool) (map[string]string, bool) {
 	file := getenv("GOENV")
 	if file == "off" {
 		return nil, false
@@ -519,6 +546,9 @@ func goUserSettings(getenv func(string) string) (map[string]string, bool) {
 		// wrong file. Report the settings as unknown so cache redirection is
 		// disabled without pretending that the unseen file contains GOPROXY=off.
 		return nil, true
+	}
+	if !visible(file) {
+		return nil, false
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -539,6 +569,89 @@ func goUserSettings(getenv func(string) string) (map[string]string, bool) {
 		settings[string(line[:i])] = string(line[i+1:])
 	}
 	return settings, false
+}
+
+// sandboxReadVisible approximates the read allowlist shared by the Seatbelt
+// and bubblewrap backends. It intentionally uses the operating system's
+// symlink resolution for both the target and the granted root because both
+// sandbox backends mount resolved paths. A nonexistent target is treated as
+// invisible; for a module cache that is the desired outcome because an absent
+// cache cannot contain the dependencies preservation is meant to protect.
+func sandboxReadVisible(path, workspace string, readRoots []string) bool {
+	if path == "" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	roots := append([]string{workspace}, readRoots...)
+	roots = append(roots, restrictedSystemRootsForGOOS()...)
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		if directoryWithin(resolvedRoot, resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+// sandboxWritableVisible reports whether path is writable inside the sandbox.
+// Readability and writability must remain separate here: a read-only module
+// cache can provide existing modules, but it cannot accept downloaded ones, so
+// treating it as writable would make online builds fail on the first cache
+// miss. The workspace is readable and writable by construction; additional
+// writable roots are explicit host grants and, unlike system or read-only
+// roots, are the only external locations that can accept new Go cache entries.
+func sandboxWritableVisible(path, workspace string, writableRoots []string) bool {
+	if path == "" {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	roots := append([]string{workspace}, writableRoots...)
+	if runtime.GOOS == "darwin" {
+		// Seatbelt deliberately grants the host temporary directory and
+		// /private/tmp write access even in workspace-write mode. Unlike Linux's
+		// private /tmp tmpfs, those paths name the same host locations inside the
+		// sandbox, so a visible cache beneath them really can accept downloads.
+		if tmpdir := os.Getenv("TMPDIR"); tmpdir != "" {
+			roots = append(roots, tmpdir)
+		}
+		roots = append(roots, "/private/tmp")
+	}
+	for _, root := range roots {
+		if root == "" {
+			continue
+		}
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		if directoryWithin(resolvedRoot, resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+// restrictedSystemRootsForGOOS mirrors the fixed system locations mounted by
+// the platform sandbox. Keeping this list private avoids widening the sandbox
+// package API for a narrow shell-environment decision; if the backends gain
+// another required system root, this mirror must be updated with them.
+func restrictedSystemRootsForGOOS() []string {
+	if runtime.GOOS == "darwin" {
+		return []string{"/usr", "/bin", "/sbin", "/System", "/Library", "/private/etc", "/private/var/db", "/dev", "/private/var/select", "/opt/homebrew", "/usr/local"}
+	}
+	return []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt"}
 }
 
 // removeScratchTree removes an agent-owned temporary tree even when a build
@@ -694,7 +807,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		// with empty scratch can change tool behavior or hide a settings file that
 		// the host explicitly made readable. Toolchain homes such as CARGO_HOME
 		// and module caches such as GOMODCACHE likewise are not rewritten when
-		// explicitly configured or required for offline module resolution: they
+		// visibly configured or required for offline module resolution: they
 		// can contain user-selected configuration or the only offline copy of
 		// dependencies, so silently emptying them is a correctness regression
 		// rather than a cache-performance tradeoff. GOCACHE is different:
@@ -709,8 +822,23 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
 			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
 		}
-		if shouldRedirectGoModuleCache(os.Getenv) {
-			sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+		visibleRoots := append([]string(nil), agentSandbox.ReadRoots...)
+		if runtime.GOOS == "linux" {
+			// bubblewrap mounts writable roots as normal writable binds, which also
+			// makes their contents readable. Seatbelt models read and write as
+			// separate capabilities, so this widening is Linux-specific rather than
+			// a silent change to macOS write-only semantics.
+			visibleRoots = append(visibleRoots, agentSandbox.WritableRoots...)
+		}
+		decision := goModuleStorageDecision(os.Getenv, func(path string) bool {
+			return sandboxReadVisible(path, agentSandbox.Workspace, visibleRoots)
+		}, func(path string) bool {
+			return sandboxWritableVisible(path, agentSandbox.Workspace, agentSandbox.WritableRoots)
+		})
+		if decision.redirectModuleCache {
+			if !decision.preserveGOPATH {
+				sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+			}
 			sandboxedEnvOverrides["GOMODCACHE"] = filepath.Join(scratchDir, "go", "pkg", "mod")
 		}
 	}
