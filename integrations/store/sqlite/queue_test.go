@@ -114,6 +114,40 @@ func TestSQLQueuePreservesResumeAnswers(t *testing.T) {
 	}
 }
 
+func TestSQLQueueReadsLegacyRowsWithoutResumeAnswers(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-legacy", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	legacyInput, err := json.Marshal(struct {
+		Key      string           `json:"key,omitempty"`
+		Messages []schema.Message `json:"messages"`
+	}{Messages: []schema.Message{{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "legacy"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO serve_queue (scope,id,agent,thread_id,input,enqueued_ms) VALUES ('queue-legacy','legacy-run','tester','thread1',?,1)`, string(legacyInput)); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := lease.Task()
+	if task.ResumeAnswers != nil {
+		t.Fatalf("legacy input row became a resume: %#v", task.ResumeAnswers)
+	}
+	if len(task.Input.Messages) != 1 || task.Input.Messages[0].Content[0].Text != "legacy" {
+		t.Fatalf("legacy input did not round trip: %#v", task.Input)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLQueueSharedRunStates(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-runs", time.Second)
