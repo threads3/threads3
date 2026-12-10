@@ -296,7 +296,7 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" \"$GOCACHE\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf go-ok > \"$GOCACHE/go-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
 		callStep("outside", "bash", `{"command":"printf outside-ok > \"$HOME/outside-proof\" && printf %s \"$HOME\" > \"$TMPDIR/outside-home\"","outside_sandbox":true,"justification":"verify host configuration"}`),
 		textStep("done"),
 	}})
@@ -333,6 +333,10 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	pipProof, err := os.ReadFile(filepath.Join(scratchChild, ".cache", "pip", "pip-proof"))
 	if err != nil || string(pipProof) != "pip-ok" {
 		t.Fatalf("scratch pip proof %q err %v", pipProof, err)
+	}
+	goProof, err := os.ReadFile(filepath.Join(scratchChild, ".cache", "go-build", "go-proof"))
+	if err != nil || string(goProof) != "go-ok" {
+		t.Fatalf("scratch Go proof %q err %v", goProof, err)
 	}
 	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
 	if err != nil || string(homePath) != hostHome {

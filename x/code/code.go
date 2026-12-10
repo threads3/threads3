@@ -623,8 +623,11 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		// such as CARGO_HOME and module caches such as GOMODCACHE are deliberately
 		// not rewritten: they can contain user-selected configuration or the only
 		// offline copy of dependencies, so silently emptying them is a correctness
-		// regression rather than a cache-performance tradeoff. Tools that need a
-		// different writable home can use TMPDIR explicitly in their command.
+		// regression rather than a cache-performance tradeoff. GOCACHE is different:
+		// it is only compiler output, and os.UserCacheDir ignores XDG_CACHE_HOME on
+		// macOS, so an explicit scratch location is required for even dependency-free
+		// Go tests in a write-restricted macOS sandbox. Tools that need a different
+		// writable home can use TMPDIR explicitly in their command.
 		sandboxedEnvOverrides = map[string]string{
 			"XDG_CACHE_HOME":   filepath.Join(scratchDir, ".cache"),
 			"XDG_CONFIG_HOME":  filepath.Join(scratchDir, ".config"),
@@ -633,6 +636,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 			"PIP_CACHE_DIR":    filepath.Join(scratchDir, ".cache", "pip"),
 			"UV_CACHE_DIR":     filepath.Join(scratchDir, ".cache", "uv"),
 			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
+			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
 		}
 	}
 	shellConfig := coding.ShellConfig{
