@@ -568,6 +568,25 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("aliased workspace GOPATH env %q, want scratch storage %q", got, wantScratch)
 	}
 
+	// Sandbox write grants do not replace filesystem permissions. A missing
+	// cache below a read-only workspace directory cannot be created by the
+	// sandboxed command even though the workspace as a whole is writable.
+	readonlyDir := filepath.Join(workdir, "readonly-cache-parent")
+	if err := os.MkdirAll(readonlyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readonlyDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(readonlyDir, 0o755) }()
+	if os.Geteuid() != 0 {
+		t.Setenv("GOPATH", filepath.Join(readonlyDir, "missing-go"))
+		got, scratch = run(t, cfg)
+		wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+		if got != wantScratch {
+			t.Fatalf("read-only parent GOPATH env %q, want scratch storage %q", got, wantScratch)
+		}
+	}
 }
 
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {

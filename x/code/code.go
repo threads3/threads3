@@ -696,6 +696,32 @@ func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 	return false
 }
 
+// nearestExistingDirectory returns the closest directory that already exists
+// on path. Creation of a missing cache depends on write+search permission on
+// that directory: once the first child is created, the same user can normally
+// create the remaining descendants. Symlinked paths are rejected before this
+// helper is used, so lexical parent walking here does not hide an alias.
+func nearestExistingDirectory(path string) string {
+	current := filepath.Clean(path)
+	for {
+		info, err := os.Stat(current)
+		if err == nil {
+			if !info.IsDir() {
+				return ""
+			}
+			return current
+		}
+		if !os.IsNotExist(err) {
+			return ""
+		}
+		parent := filepath.Dir(current)
+		if parent == current {
+			return ""
+		}
+		current = parent
+	}
+}
+
 // sandboxWritableVisible reports whether path is writable inside the sandbox.
 // Readability and writability must remain separate here: a read-only module
 // cache can provide existing modules, but it cannot accept downloaded ones, so
@@ -731,7 +757,7 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 			continue
 		}
 		if directoryWithin(resolvedRoot, resolved) {
-			return true
+			return userWritableDirectory(nearestExistingDirectory(resolved))
 		}
 	}
 	return false
