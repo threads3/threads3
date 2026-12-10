@@ -495,6 +495,7 @@ type goStorageDecision struct {
 	// Empty means no rewrite is needed or no usable canonical path exists.
 	canonicalGOPATH     string
 	canonicalGOMODCACHE string
+	canonicalGOBIN      string
 	canonicalGOENV      string
 }
 
@@ -530,6 +531,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 	if len(gopaths) != 0 {
 		gopath = gopaths[0]
 	}
+	runtimeGopath := gopath
 	if len(gopaths) != 0 {
 		canonicalGopaths := make([]string, len(gopaths))
 		changed := false
@@ -547,6 +549,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		}
 		if changed {
 			decision.canonicalGOPATH = strings.Join(canonicalGopaths, string(os.PathListSeparator))
+			runtimeGopath = canonicalGopaths[0]
 		}
 	}
 
@@ -561,24 +564,38 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		}
 	}
 	if gopath != "" {
-		// go install writes executables to GOPATH/bin rather than to the GOPATH
-		// root. Checking bin directly covers all three layouts: a missing bin
-		// beneath a writable GOPATH can be created, an existing writable bin
-		// remains useful beneath a read-only GOPATH, and a missing bin beneath a
-		// read-only GOPATH cannot be created.
-		decision.preserveGOPATH = access(filepath.Join(gopath, "bin")).writable
+		// go install writes executables to GOBIN when that is configured and to
+		// GOPATH/bin otherwise. Checking the effective install directory directly
+		// covers all three layouts: a missing directory beneath a writable parent
+		// can be created, an existing writable directory remains useful beneath a
+		// read-only GOPATH, and a missing directory beneath a read-only GOPATH
+		// cannot be created. When the install spelling traverses symlinks, the
+		// canonical destination is passed explicitly as GOBIN so Go does not depend
+		// on unmounted or dangling intermediate aliases.
+		installDir := effective("GOBIN")
+		if installDir == "" {
+			installDir = filepath.Join(gopath, "bin")
+		}
+		installAccess := access(installDir)
+		decision.preserveGOPATH = installAccess.writable
+		if installAccess.canonical != "" && installAccess.canonical != installDir {
+			decision.canonicalGOBIN = installAccess.canonical
+		}
 	}
 	if modcache == "" {
 		decision.redirectModuleCache = !offline
 		return decision
 	}
 	moduleAccess := access(modcache)
-	if moduleAccess.canonical != "" && moduleAccess.canonical != modcache && (configuredModcache != "" || decision.canonicalGOPATH == "") {
-		// A derived module cache needs no separate rewrite once GOPATH itself is
-		// canonicalized: Go will derive the same physical location. Rewriting it
-		// anyway would unnecessarily freeze the cache if a later command changes
-		// GOPATH for a nested shell invocation. Explicit GOMODCACHE configuration
-		// and symlinks below an otherwise direct GOPATH still need the rewrite.
+	runtimeModcache := modcache
+	if configuredModcache == "" && runtimeGopath != "" {
+		// Go derives the module cache after the GOPATH rewrite, not before it.
+		// Comparing against that runtime spelling avoids a redundant GOMODCACHE
+		// override for an ordinary symlinked GOPATH while still bypassing links
+		// beneath it, such as a dangling pkg/mod symlink.
+		runtimeModcache = filepath.Join(runtimeGopath, "pkg", "mod")
+	}
+	if moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
 		decision.canonicalGOMODCACHE = moduleAccess.canonical
 	}
 	if offline {
@@ -664,7 +681,12 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 	if depth >= 64 {
 		return "", fmt.Errorf("resolve %q: too many symlink levels", path)
 	}
-	clean := filepath.Clean(path)
+	// Do not filepath.Clean the input before resolution: POSIX resolves ".."
+	// after following earlier symlinks, so cleaning first can select a different
+	// file when a symlinked directory is followed by dot-dot. EvalSymlinks and
+	// the manual parent walk both need the original spelling to model that
+	// kernel behavior correctly.
+	clean := path
 	resolved, err := filepath.EvalSymlinks(clean)
 	if err == nil {
 		return resolved, nil
@@ -1033,6 +1055,9 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		})
 		if decision.canonicalGOENV != "" {
 			sandboxedEnvOverrides["GOENV"] = decision.canonicalGOENV
+		}
+		if decision.canonicalGOBIN != "" {
+			sandboxedEnvOverrides["GOBIN"] = decision.canonicalGOBIN
 		}
 		if decision.redirectModuleCache {
 			sandboxedEnvOverrides["GOMODCACHE"] = filepath.Join(scratchDir, "go", "pkg", "mod")
