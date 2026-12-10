@@ -300,8 +300,11 @@ func TestBashNetworkedReadRestrictedSandboxHidesUnlistedHostFiles(t *testing.T) 
 	// Network-on is the case where broad read compatibility becomes an
 	// exfiltration channel. This test uses a disposable outside root rather
 	// than the real home directory, while still exercising the same bwrap
-	// visibility boundary x/code enables for networked shell commands.
-	cmd := fmt.Sprintf("if [ -e %q ]; then echo outside-visible; else echo outside-hidden; fi; if [ -e hello.txt ]; then echo workspace-visible; fi", filepath.Join(outside, "secret.txt"))
+	// visibility boundary x/code enables for networked shell commands. The
+	// environment assertion proves the scrub is applied to the bwrap child as
+	// well as to the simpler trusted-local path covered above.
+	t.Setenv("THREADS3_TEST_NETWORK_KEY", "hidden")
+	cmd := fmt.Sprintf("if [ -e %q ]; then echo outside-visible; else echo outside-hidden; fi; if [ -e hello.txt ]; then echo workspace-visible; fi; printf 'network-key=%%s' \"${THREADS3_TEST_NETWORK_KEY:-missing}\"", filepath.Join(outside, "secret.txt"))
 	c := call(dir, `{"command":`+strconv.Quote(cmd)+`}`)
 	c.Sandbox = &sandbox.Spec{
 		Mode: sandbox.ModeWorkspaceWrite, Workspace: dir,
@@ -317,5 +320,8 @@ func TestBashNetworkedReadRestrictedSandboxHidesUnlistedHostFiles(t *testing.T) 
 	}
 	if !strings.Contains(out, "workspace-visible") {
 		t.Fatalf("workspace hidden in restricted network sandbox: %q", out)
+	}
+	if !strings.Contains(out, "network-key=missing") {
+		t.Fatalf("secret-like environment leaked through bwrap: %q", out)
 	}
 }
