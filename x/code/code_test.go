@@ -536,36 +536,37 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("symlinked missing GOPATH env %q, want scratch storage %q", got, wantScratch)
 	}
 
-	// A dangling symlink inside the workspace is not a creatable directory:
-	// mkdir -p cannot create the symlink's missing target because the symlink
-	// already occupies the intermediate path. Preserving such a GOPATH would
-	// make Go fail instead of using scratch.
+	// A dangling symlink inside the workspace cannot itself be used as a
+	// creation point, but its intended target is still workspace storage. The
+	// environment therefore uses the canonical target spelling rather than the
+	// dangling alias, keeping modules and install output durable.
 	danglingTarget := filepath.Join(workdir, ".missing-go-target")
 	danglingGopath := filepath.Join(workdir, ".dangling-go")
 	if err := os.Symlink(danglingTarget, danglingGopath); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOPATH", danglingGopath)
-	got, scratch = run(t, cfg)
-	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
-	if got != wantScratch {
-		t.Fatalf("dangling workspace GOPATH env %q, want scratch storage %q", got, wantScratch)
+	got, _ = run(t, cfg)
+	wantCanonical := danglingTarget + "\n\nhttps://proxy.example.test"
+	if got != wantCanonical {
+		t.Fatalf("dangling workspace GOPATH env %q, want canonical workspace storage %q", got, wantCanonical)
 	}
 
 	// The sandbox mounts the canonical workspace, not an outside symlink that
-	// merely happens to point there. An environment path spelled through such
-	// an alias cannot be resolved by the sandboxed command, so preserving the
-	// spelling would make dependency downloads fail.
+	// merely happens to point there. Rewriting the environment to the canonical
+	// target preserves the same physical storage while avoiding the unmounted
+	// intermediate alias.
 	aliasRoot := filepath.Join(hostHome, "workspace-alias")
 	if err := os.Symlink(workdir, aliasRoot); err != nil {
 		t.Fatal(err)
 	}
 	aliasedGopath := filepath.Join(aliasRoot, ".aliased-go")
+	canonicalAliasedGopath := filepath.Join(workdir, ".aliased-go")
 	t.Setenv("GOPATH", aliasedGopath)
-	got, scratch = run(t, cfg)
-	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
-	if got != wantScratch {
-		t.Fatalf("aliased workspace GOPATH env %q, want scratch storage %q", got, wantScratch)
+	got, _ = run(t, cfg)
+	wantCanonical = canonicalAliasedGopath + "\n\nhttps://proxy.example.test"
+	if got != wantCanonical {
+		t.Fatalf("aliased workspace GOPATH env %q, want canonical workspace storage %q", got, wantCanonical)
 	}
 
 	// Sandbox write grants do not replace filesystem permissions. A missing
@@ -604,9 +605,9 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOMODCACHE", "")
 	t.Setenv("GOPROXY", "https://proxy.example.test")
 	got, _ = run(t, cfg)
-	wantLinkedWorkspace := validLinkGopath + "\n\nhttps://proxy.example.test"
+	wantLinkedWorkspace := realGopath + "\n\nhttps://proxy.example.test"
 	if got != wantLinkedWorkspace {
-		t.Fatalf("valid workspace symlink GOPATH env %q, want preserved storage %q", got, wantLinkedWorkspace)
+		t.Fatalf("valid workspace symlink GOPATH env %q, want canonical storage %q", got, wantLinkedWorkspace)
 	}
 
 	// go install writes to GOPATH/bin, not to the GOPATH directory itself. A

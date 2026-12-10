@@ -488,25 +488,70 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 type goStorageDecision struct {
 	redirectModuleCache bool
 	preserveGOPATH      bool
+	// canonicalGOPATH, canonicalGOMODCACHE and canonicalGOENV are environment
+	// rewrites needed when the user's spelling reaches permitted storage through
+	// symlinks. The canonical path names the same physical location, but unlike
+	// an outside alias it is guaranteed to exist in the sandbox's mount namespace.
+	// Empty means no rewrite is needed or no usable canonical path exists.
+	canonicalGOPATH     string
+	canonicalGOMODCACHE string
+	canonicalGOENV      string
 }
 
-func goModuleStorageDecision(getenv func(string) string, visible, writable func(string) bool) goStorageDecision {
-	settings, unknownSettings := goUserSettings(getenv, visible)
+// goStorageAccess is the sandbox-effective view of one candidate path. The
+// canonical spelling is what the shell environment uses when preservation is
+// safe; readability and writability remain separate because Seatbelt can grant
+// one without the other and because a read-only cache cannot accept downloads.
+type goStorageAccess struct {
+	canonical string
+	readable  bool
+	writable  bool
+}
+
+func goModuleStorageDecision(getenv func(string) string, access func(string) goStorageAccess) goStorageDecision {
+	settings, canonicalGOENV, unknownSettings := goUserSettings(getenv, access)
+	decision := goStorageDecision{canonicalGOENV: canonicalGOENV}
 	effective := func(key string) string {
 		if value := getenv(key); value != "" {
 			return value
 		}
 		return settings[key]
 	}
-	if unknownSettings || effective("GOPROXY") == "off" {
-		return goStorageDecision{}
-	}
+	offline := unknownSettings || effective("GOPROXY") == "off"
+
 	gopaths := filepath.SplitList(effective("GOPATH"))
+	if len(gopaths) == 0 && getenv("HOME") != "" {
+		// Go's default GOPATH is HOME/go. Modeling it explicitly lets the shell
+		// canonicalize a symlinked home spelling when that physical location is
+		// useful, without changing the value when it is already direct.
+		gopaths = []string{filepath.Join(getenv("HOME"), "go")}
+	}
 	gopath := ""
 	if len(gopaths) != 0 {
 		gopath = gopaths[0]
 	}
-	modcache := effective("GOMODCACHE")
+	if len(gopaths) != 0 {
+		canonicalGopaths := make([]string, len(gopaths))
+		changed := false
+		for i, entry := range gopaths {
+			canonicalGopaths[i] = entry
+			if entry == "" {
+				continue
+			}
+			if resolved := access(entry).canonical; resolved != "" {
+				canonicalGopaths[i] = resolved
+			}
+			if canonicalGopaths[i] != entry {
+				changed = true
+			}
+		}
+		if changed {
+			decision.canonicalGOPATH = strings.Join(canonicalGopaths, string(os.PathListSeparator))
+		}
+	}
+
+	configuredModcache := effective("GOMODCACHE")
+	modcache := configuredModcache
 	if modcache == "" {
 		switch {
 		case gopath != "":
@@ -515,21 +560,35 @@ func goModuleStorageDecision(getenv func(string) string, visible, writable func(
 			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
 		}
 	}
-	preserveGOPATH := false
 	if gopath != "" {
 		// go install writes executables to GOPATH/bin rather than to the GOPATH
 		// root. Checking bin directly covers all three layouts: a missing bin
 		// beneath a writable GOPATH can be created, an existing writable bin
 		// remains useful beneath a read-only GOPATH, and a missing bin beneath a
 		// read-only GOPATH cannot be created.
-		preserveGOPATH = writable(filepath.Join(gopath, "bin"))
+		decision.preserveGOPATH = access(filepath.Join(gopath, "bin")).writable
 	}
-	decision := goStorageDecision{preserveGOPATH: preserveGOPATH}
 	if modcache == "" {
-		decision.redirectModuleCache = true
+		decision.redirectModuleCache = !offline
 		return decision
 	}
-	decision.redirectModuleCache = !visible(modcache) || !writable(modcache)
+	moduleAccess := access(modcache)
+	if moduleAccess.canonical != "" && moduleAccess.canonical != modcache && (configuredModcache != "" || decision.canonicalGOPATH == "") {
+		// A derived module cache needs no separate rewrite once GOPATH itself is
+		// canonicalized: Go will derive the same physical location. Rewriting it
+		// anyway would unnecessarily freeze the cache if a later command changes
+		// GOPATH for a nested shell invocation. Explicit GOMODCACHE configuration
+		// and symlinks below an otherwise direct GOPATH still need the rewrite.
+		decision.canonicalGOMODCACHE = moduleAccess.canonical
+	}
+	if offline {
+		// Scratch cannot be populated in offline mode, so even an awkward or
+		// partially writable configured cache remains more correct than an empty
+		// one. Canonical rewrites computed above are still safe: they name the
+		// same physical storage while making it reachable inside the namespace.
+		return decision
+	}
+	decision.redirectModuleCache = !moduleAccess.readable || !moduleAccess.writable
 	return decision
 }
 
@@ -537,16 +596,19 @@ func goModuleStorageDecision(getenv func(string) string, visible, writable func(
 // format as the go command. Missing, malformed or sandbox-invisible files are
 // ignored because that is what the sandboxed go command itself will see. The
 // settings are used only to avoid destructive cache redirection; the shell
-// still leaves real configuration resolution to the go command.
-func goUserSettings(getenv func(string) string, visible func(string) bool) (map[string]string, bool) {
+// still leaves real configuration resolution to the go command. The returned
+// canonical path is non-empty when a readable settings file exists and may be
+// used to rewrite GOENV so symlinked host aliases do not depend on unmounted
+// intermediate paths inside the sandbox.
+func goUserSettings(getenv func(string) string, access func(string) goStorageAccess) (map[string]string, string, bool) {
 	file := getenv("GOENV")
 	if file == "off" {
-		return nil, false
+		return nil, "", false
 	}
 	if file == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil || dir == "" {
-			return nil, false
+			return nil, "", false
 		}
 		file = filepath.Join(dir, "go", "env")
 	} else if !filepath.IsAbs(file) {
@@ -554,14 +616,15 @@ func goUserSettings(getenv func(string) string, visible func(string) bool) (map[
 		// directory, so interpreting it in the agent process would inspect the
 		// wrong file. Report the settings as unknown so cache redirection is
 		// disabled without pretending that the unseen file contains GOPROXY=off.
-		return nil, true
+		return nil, "", true
 	}
-	if !visible(file) {
-		return nil, false
+	fileAccess := access(file)
+	if !fileAccess.readable {
+		return nil, "", false
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	settings := map[string]string{}
 	for len(data) > 0 {
@@ -577,16 +640,11 @@ func goUserSettings(getenv func(string) string, visible func(string) bool) (map[
 		}
 		settings[string(line[:i])] = string(line[i+1:])
 	}
-	return settings, false
-}
-
-// sandboxTarget describes a path after resolving the portions that already
-// exist. danglingSymlink means traversal passed through a symlink whose target
-// does not exist. Such a path is not merely missing: mkdir -p cannot create the
-// target through the link because the link itself already occupies that path.
-type sandboxTarget struct {
-	path            string
-	danglingSymlink bool
+	canonical := ""
+	if fileAccess.canonical != "" && fileAccess.canonical != file {
+		canonical = fileAccess.canonical
+	}
+	return settings, canonical, false
 }
 
 // resolveSandboxTarget resolves the part of path that already exists while
@@ -595,22 +653,24 @@ type sandboxTarget struct {
 // so nonexistence is not the same as inaccessibility. Resolving the deepest
 // existing ancestor still catches the important escape case — for example, a
 // symlink inside the workspace that points at host storage must make its
-// missing children resolve outside the workspace as well.
-func resolveSandboxTarget(path string) (sandboxTarget, error) {
+// missing children resolve outside the workspace as well. The returned spelling
+// is canonical even when the input is a dangling symlink; callers can therefore
+// use it in the sandbox environment without depending on unmounted aliases.
+func resolveSandboxTarget(path string) (string, error) {
 	return resolveSandboxTargetDepth(path, 0)
 }
 
-func resolveSandboxTargetDepth(path string, depth int) (sandboxTarget, error) {
+func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 	if depth >= 64 {
-		return sandboxTarget{}, fmt.Errorf("resolve %q: too many symlink levels", path)
+		return "", fmt.Errorf("resolve %q: too many symlink levels", path)
 	}
 	clean := filepath.Clean(path)
 	resolved, err := filepath.EvalSymlinks(clean)
 	if err == nil {
-		return sandboxTarget{path: resolved}, nil
+		return resolved, nil
 	}
 	if !os.IsNotExist(err) {
-		return sandboxTarget{}, err
+		return "", err
 	}
 
 	// Walk upward until an existing ancestor is found. The missing components
@@ -624,124 +684,74 @@ func resolveSandboxTargetDepth(path string, depth int) (sandboxTarget, error) {
 		if err == nil {
 			info, err := os.Stat(resolvedAncestor)
 			if err != nil {
-				return sandboxTarget{}, err
+				return "", err
 			}
 			if !info.IsDir() {
-				return sandboxTarget{}, fmt.Errorf("resolve %q: existing ancestor %q is not a directory", path, resolvedAncestor)
+				return "", fmt.Errorf("resolve %q: existing ancestor %q is not a directory", path, resolvedAncestor)
 			}
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
 			}
-			return sandboxTarget{path: resolvedAncestor}, nil
+			return resolvedAncestor, nil
 		}
 		if !os.IsNotExist(err) {
-			return sandboxTarget{}, err
+			return "", err
 		}
 
 		// EvalSymlinks also reports not-exist when current is a symlink whose
 		// target is missing. Lstat still sees that symlink, and its target is
 		// the location the kernel will actually traverse. Resolve it recursively
-		// so a workspace symlink cannot make missing children look as if they
-		// remain inside the workspace merely because their ultimate destination
-		// has not been created yet.
+		// so the canonical result names the same physical storage that the link
+		// is intended to select, even when the link target has not been created.
 		info, lstatErr := os.Lstat(current)
 		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
 			linkTarget, err := os.Readlink(current)
 			if err != nil {
-				return sandboxTarget{}, err
+				return "", err
 			}
 			if !filepath.IsAbs(linkTarget) {
 				linkTarget = filepath.Join(filepath.Dir(current), linkTarget)
 			}
-			target, err := resolveSandboxTargetDepth(linkTarget, depth+1)
+			resolvedAncestor, err := resolveSandboxTargetDepth(linkTarget, depth+1)
 			if err != nil {
-				return sandboxTarget{}, err
+				return "", err
 			}
-			dangling := target.danglingSymlink
-			if info, statErr := os.Stat(target.path); statErr != nil {
-				if !os.IsNotExist(statErr) {
-					return sandboxTarget{}, statErr
-				}
-				dangling = true
-			} else if !info.IsDir() {
-				return sandboxTarget{}, fmt.Errorf("resolve %q: symlink target %q is not a directory", path, target.path)
-			}
-			resolvedAncestor := target.path
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
 			}
-			return sandboxTarget{path: resolvedAncestor, danglingSymlink: dangling}, nil
+			return resolvedAncestor, nil
 		}
 		if lstatErr != nil && !os.IsNotExist(lstatErr) {
-			return sandboxTarget{}, lstatErr
+			return "", lstatErr
 		}
 
 		parent := filepath.Dir(current)
 		if parent == current {
-			return sandboxTarget{}, fmt.Errorf("resolve %q: no existing ancestor", path)
+			return "", fmt.Errorf("resolve %q: no existing ancestor", path)
 		}
 		missing = append(missing, filepath.Base(current))
 		current = parent
 	}
 }
 
-// lexicalWithin reports whether path is lexically beneath root without
-// consulting the filesystem. The sandbox mounts root directories, so a symlink
-// spelled beneath a mounted root is itself present inside the namespace. Its
-// target still has to resolve beneath a permitted root separately; this helper
-// only distinguishes links carried by the mount from outside aliases that were
-// never mounted.
-func lexicalWithin(root, path string) bool {
-	if root == "" || path == "" {
-		return false
-	}
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
-	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-}
-
-func lexicalWithinAny(path string, roots []string) bool {
-	for _, root := range roots {
-		if lexicalWithin(root, path) {
-			return true
-		}
-	}
-	return false
-}
-
-// sandboxAliasUsable decides whether the original spelling of a symlinked path
-// can be used inside the sandbox. Valid workspace-internal symlinks must remain
-// usable: they are part of the mounted workspace and often represent deliberate
-// project storage layout. Outside aliases are rejected because bubblewrap mounts
-// only the canonical target, not the alias; dangling symlinks are rejected
-// because recursive directory creation cannot create through them.
-func sandboxAliasUsable(path string, target sandboxTarget, spellingRoots []string) bool {
-	clean := filepath.Clean(path)
-	if target.path == clean {
-		return true
-	}
-	if target.danglingSymlink {
-		return false
-	}
-	return lexicalWithinAny(clean, spellingRoots)
-}
-
-// sandboxReadVisible approximates the read allowlist shared by the Seatbelt
-// and bubblewrap backends. It intentionally uses the operating system's
-// symlink resolution for both the granted root and the existing portion of the
-// target because both sandbox backends mount resolved paths. A missing target
-// is potentially visible when its nearest existing ancestor is visible: the
-// sandboxed command can create it there and then read what it created.
-func sandboxReadVisible(path, workspace string, readRoots []string) bool {
+// sandboxReadResolution approximates the read allowlist shared by the Seatbelt
+// and bubblewrap backends. It intentionally uses the operating system's symlink
+// resolution for both the granted root and the existing portion of the target
+// because both sandbox backends mount resolved paths. A missing target is
+// potentially visible when its nearest existing ancestor is visible: the
+// sandboxed command can create it there and then read what it created. The
+// boolean is visibility; the returned string is the canonical spelling that the
+// shell can safely put back into GOENV, GOPATH or GOMODCACHE.
+func sandboxReadResolution(path, workspace string, readRoots []string) (string, bool) {
 	if path == "" {
-		return false
+		return "", false
+	}
+	resolved, err := resolveSandboxTarget(path)
+	if err != nil {
+		return "", false
 	}
 	roots := append([]string{workspace}, readRoots...)
 	roots = append(roots, restrictedSystemRootsForGOOS()...)
-	target, err := resolveSandboxTarget(path)
-	if err != nil || !sandboxAliasUsable(path, target, roots) {
-		return false
-	}
-	resolved := target.path
 	for _, root := range roots {
 		if root == "" {
 			continue
@@ -751,10 +761,10 @@ func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 			continue
 		}
 		if directoryWithin(resolvedRoot, resolved) {
-			return true
+			return resolved, true
 		}
 	}
-	return false
+	return resolved, false
 }
 
 // nearestExistingDirectory returns the closest directory that already exists
@@ -783,16 +793,18 @@ func nearestExistingDirectory(path string) string {
 	}
 }
 
-// sandboxWritableVisible reports whether path is writable inside the sandbox.
+// sandboxWriteResolution reports whether path is writable inside the sandbox.
 // Readability and writability must remain separate here: a read-only module
 // cache can provide existing modules, but it cannot accept downloaded ones, so
 // treating it as writable would make online builds fail on the first cache
 // miss. The workspace is readable and writable by construction; additional
 // writable roots are explicit host grants and, unlike system or read-only
 // roots, are the only external locations that can accept new Go cache entries.
-func sandboxWritableVisible(path, workspace string, writableRoots []string) bool {
+// The returned string is the canonical spelling that the shell can safely put
+// back into GOPATH or GOMODCACHE when the storage is preserved.
+func sandboxWriteResolution(path, workspace string, writableRoots []string) (string, bool) {
 	if path == "" {
-		return false
+		return "", false
 	}
 	roots := append([]string{workspace}, writableRoots...)
 	if runtime.GOOS == "darwin" {
@@ -805,11 +817,10 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 		}
 		roots = append(roots, "/private/tmp")
 	}
-	target, err := resolveSandboxTarget(path)
-	if err != nil || !sandboxAliasUsable(path, target, roots) {
-		return false
+	resolved, err := resolveSandboxTarget(path)
+	if err != nil {
+		return "", false
 	}
-	resolved := target.path
 	for _, root := range roots {
 		if root == "" {
 			continue
@@ -819,10 +830,10 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 			continue
 		}
 		if directoryWithin(resolvedRoot, resolved) {
-			return userWritableDirectory(nearestExistingDirectory(resolved))
+			return resolved, userWritableDirectory(nearestExistingDirectory(resolved))
 		}
 	}
-	return false
+	return resolved, false
 }
 
 // restrictedSystemRootsForGOOS mirrors the fixed system locations mounted by
@@ -1012,16 +1023,26 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 			// a silent change to macOS write-only semantics.
 			visibleRoots = append(visibleRoots, agentSandbox.WritableRoots...)
 		}
-		decision := goModuleStorageDecision(os.Getenv, func(path string) bool {
-			return sandboxReadVisible(path, agentSandbox.Workspace, visibleRoots)
-		}, func(path string) bool {
-			return sandboxWritableVisible(path, agentSandbox.Workspace, agentSandbox.WritableRoots)
-		})
-		if decision.redirectModuleCache {
-			if !decision.preserveGOPATH {
-				sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+		decision := goModuleStorageDecision(os.Getenv, func(path string) goStorageAccess {
+			canonical, readable := sandboxReadResolution(path, agentSandbox.Workspace, visibleRoots)
+			writeCanonical, writable := sandboxWriteResolution(path, agentSandbox.Workspace, agentSandbox.WritableRoots)
+			if canonical == "" {
+				canonical = writeCanonical
 			}
+			return goStorageAccess{canonical: canonical, readable: readable, writable: writable}
+		})
+		if decision.canonicalGOENV != "" {
+			sandboxedEnvOverrides["GOENV"] = decision.canonicalGOENV
+		}
+		if decision.redirectModuleCache {
 			sandboxedEnvOverrides["GOMODCACHE"] = filepath.Join(scratchDir, "go", "pkg", "mod")
+		} else if decision.canonicalGOMODCACHE != "" {
+			sandboxedEnvOverrides["GOMODCACHE"] = decision.canonicalGOMODCACHE
+		}
+		if decision.redirectModuleCache && !decision.preserveGOPATH {
+			sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
+		} else if decision.canonicalGOPATH != "" {
+			sandboxedEnvOverrides["GOPATH"] = decision.canonicalGOPATH
 		}
 	}
 	shellConfig := coding.ShellConfig{
