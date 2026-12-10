@@ -204,6 +204,86 @@ func TestPrepareNetworkSandboxRestrictsReads(t *testing.T) {
 	}
 }
 
+func TestNetworkedSandboxKeepsHomeToolchainRootsVisible(t *testing.T) {
+	workdir, conf := setupProject(t)
+	// rustup's proxy executables are the representative shape this test pins:
+	// the executable lives in ~/.cargo/bin, but it finds the installed
+	// toolchain through ${RUSTUP_HOME:-$HOME/.rustup}. Granting both directories
+	// as explicit read roots is therefore not enough if the sandboxed HOME has
+	// been relocated to scratch; the original home-relative layout must still
+	// resolve through that scratch home.
+	hostHome := canonicalPath(t, t.TempDir())
+	t.Setenv("HOME", hostHome)
+	cargoBin := filepath.Join(hostHome, ".cargo", "bin")
+	toolchainBin := filepath.Join(hostHome, ".rustup", "toolchains", "stable", "bin")
+	if err := os.MkdirAll(cargoBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(toolchainBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cargo := filepath.Join(cargoBin, "cargo")
+	script := `#!/bin/sh
+root="${RUSTUP_HOME:-$HOME/.rustup}"
+if [ -f "$root/toolchains/stable/bin/proof" ]; then
+	printf toolchain-ok
+	exit 0
+fi
+printf 'missing toolchain under %s\n' "$root" >&2
+exit 71
+`
+	if err := os.WriteFile(cargo, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(toolchainBin, "proof"), []byte("installed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := code.Config{
+		Workdir:          workdir,
+		ConfigDir:        conf,
+		SandboxNetwork:   true,
+		SandboxReadRoots: []string{filepath.Join(hostHome, ".cargo"), filepath.Join(hostHome, ".rustup")},
+		ApprovalMode:     code.ModeYolo,
+	}
+	env, err := code.Prepare(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(map[string]any{"command": cargo + ` > "$TMPDIR/cargo-proof" 2> "$TMPDIR/cargo-error"`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("cargo", "bash", string(input)),
+		textStep("done"),
+	}})
+	a, err := code.NewWithEnvironment(m, env, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = a.Close() }()
+	res, err := a.Invoke(ctx, "", deep.Prompt("check cargo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("invoke result %+v", res)
+	}
+	children, err := os.ReadDir(env.ShellTempDir)
+	if err != nil || len(children) != 1 {
+		t.Fatalf("scratch children %v err %v", children, err)
+	}
+	scratchChild := filepath.Join(env.ShellTempDir, children[0].Name())
+	proof, err := os.ReadFile(filepath.Join(scratchChild, "cargo-proof"))
+	if err != nil {
+		t.Fatalf("cargo proof missing: %v", err)
+	}
+	if string(proof) != "toolchain-ok" {
+		stderr, _ := os.ReadFile(filepath.Join(scratchChild, "cargo-error"))
+		t.Fatalf("cargo proof %q stderr %q", proof, stderr)
+	}
+}
+
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	workdir, conf := setupProject(t)
 	// HOME is pointed at another disposable directory so the approved
