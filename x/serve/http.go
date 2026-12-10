@@ -272,6 +272,17 @@ func (s *Server) requestTenant(r *http.Request) string {
 	return p.Tenant
 }
 
+func (s *Server) requestUser(r *http.Request) string {
+	if s.cfg.Auth == nil {
+		return ""
+	}
+	p, err := s.cfg.Auth.Authenticate(r.Context(), r)
+	if err != nil {
+		return ""
+	}
+	return p.User
+}
+
 func (s *Server) handleAgents(w http.ResponseWriter) {
 	writeJSON(w, 200, map[string]any{"agents": s.cfg.Agents.Catalog()})
 }
@@ -595,8 +606,9 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Agent   string         `json:"agent"`
-		Answers map[string]any `json:"answers"`
+		Agent      string         `json:"agent"`
+		Answers    map[string]any `json:"answers"`
+		Background bool           `json:"background,omitempty"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -604,6 +616,20 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if req.Background || r.URL.Query().Get("background") == "true" {
+		// A resume can execute a long coding workflow. In background mode the
+		// answer and continuation become queue work owned by the service rather
+		// than work secretly scoped to the lifetime of this HTTP request. Empty
+		// answers are meaningful here: they continue recovery after the answer
+		// write succeeded but an earlier continuation was interrupted.
+		runID, err := s.EnqueueResumeAs(r.Context(), s.requestTenant(r), s.requestUser(r), agentName, r.PathValue("id"), req.Answers)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 202, map[string]any{"run": runID})
 		return
 	}
 	quota, err := s.admitQuota(r.Context(), s.requestTenant(r), agentName, r.PathValue("id"))

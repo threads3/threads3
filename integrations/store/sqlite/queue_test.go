@@ -76,6 +76,44 @@ func TestSQLQueuePreservesCallerIdentity(t *testing.T) {
 	}
 }
 
+func TestSQLQueuePreservesResumeAnswers(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-resume", time.Second)
+	withAnswers := queueTask("resume-answers", "thread1")
+	withAnswers.ResumeAnswers = map[string]any{"agent/approval/one": true, "agent/input/2": []any{map[string]any{"role": "user"}}}
+	continuation := queueTask("resume-continuation", "thread1")
+	continuation.ResumeAnswers = map[string]any{}
+	for _, task := range []serve.Task{withAnswers, continuation} {
+		if err := q.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := lease.Task()
+	if got.ResumeAnswers["agent/approval/one"] != true {
+		t.Fatalf("boolean answer did not round trip: %#v", got.ResumeAnswers)
+	}
+	if len(got.Input.Messages) != 1 {
+		t.Fatalf("input unexpectedly mutated: %#v", got.Input)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().ResumeAnswers == nil || len(lease.Task().ResumeAnswers) != 0 {
+		t.Fatalf("empty continuation answers did not remain non-nil: %#v", lease.Task().ResumeAnswers)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLQueueSharedRunStates(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-runs", time.Second)

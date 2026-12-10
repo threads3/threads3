@@ -326,6 +326,129 @@ func TestApprovalPauseAndResumeThroughREST(t *testing.T) {
 	}
 }
 
+func approvalTestServer(t *testing.T) (*Server, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("approved answer", false), nil
+		})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{
+		Name:       "tester",
+		Model:      fake.Script(fake.CallID("c1", "lookup", `{}`), fake.Reply("done")),
+		Store:      store,
+		Tools:      []tool.Tool{lookup},
+		Middleware: []agent.Middleware{agent.RequireApproval("lookup")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serverWithAgent(t, store, a), &calls
+}
+
+func startApprovalPause(t *testing.T, h http.Handler, thread string) Run {
+	t.Helper()
+	createThread(t, h, thread)
+	w := post(t, h, "/v1/threads/"+thread+"/runs", map[string]any{"prompt": "look"})
+	if w.Code != 200 {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	var run Run
+	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "paused" || run.Result == nil || len(run.Result.Pending) != 1 {
+		t.Fatalf("pending result %+v", run)
+	}
+	return run
+}
+
+func waitForRunStatus(t *testing.T, h http.Handler, thread, runID, want string) Run {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w := get(t, h, "/v1/threads/"+thread+"/runs/"+runID)
+		if w.Code != 200 {
+			t.Fatalf("run state: %d %s", w.Code, w.Body)
+		}
+		var run Run
+		if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == want {
+			return run
+		}
+		if terminalRun(run.Status) && run.Status != want {
+			t.Fatalf("run reached %+v, want %s", run, want)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not reach %s: %+v", want, run)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestApprovalResumeThroughRESTBackground(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-bg")
+	key := initial.Result.Pending[0].Key
+
+	w := post(t, h, "/v1/threads/approval-bg/resume?background=true", map[string]any{"answers": map[string]any{key: true}})
+	if w.Code != 202 {
+		t.Fatalf("background resume: %d %s", w.Code, w.Body)
+	}
+	var accepted struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Run == "" {
+		t.Fatalf("accepted %q: %v", w.Body, err)
+	}
+	run := waitForRunStatus(t, h, "approval-bg", accepted.Run, "done")
+	if run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("background result %+v calls=%d", run, calls.Load())
+	}
+}
+
+func TestApprovalBackgroundResumeValidatesBeforeQueueing(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-invalid")
+	key := initial.Result.Pending[0].Key
+	w := post(t, h, "/v1/threads/approval-invalid/resume?background=true", map[string]any{"answers": map[string]any{key: "yes"}})
+	if w.Code != 400 {
+		t.Fatalf("invalid background resume: %d %s", w.Code, w.Body)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invalid resume executed tool calls=%d", calls.Load())
+	}
+}
+
+func TestApprovalBackgroundResumeCanContinueWrittenAnswers(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-continue")
+	key := initial.Result.Pending[0].Key
+	// Simulate the outcome-unknown window after a synchronous/queued worker
+	// flushed the answer but stopped before the continuation completed. The
+	// background retry needs no replacement prompt and no duplicate answer.
+	if err := durable.Resume(t.Context(), s.cfg.Store, "approval-continue", map[string]any{key: true}); err != nil {
+		t.Fatal(err)
+	}
+	w := post(t, h, "/v1/threads/approval-continue/resume?background=true", map[string]any{"answers": map[string]any{}})
+	if w.Code != 202 {
+		t.Fatalf("continuation resume: %d %s", w.Code, w.Body)
+	}
+	var accepted struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Run == "" {
+		t.Fatalf("accepted %q: %v", w.Body, err)
+	}
+	run := waitForRunStatus(t, h, "approval-continue", accepted.Run, "done")
+	if run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("continuation result %+v calls=%d", run, calls.Load())
+	}
+}
+
 type blockingAgent struct {
 	started     chan struct{}
 	release     chan struct{}
