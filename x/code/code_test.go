@@ -342,7 +342,15 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOMODCACHE", hostModcache)
 	t.Setenv("GOPROXY", "https://proxy.example.test")
 	got, scratch := run(t, cfg)
-	wantScratch := filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	scratchGopath := filepath.Join(scratch, "go")
+	wantScratch := scratchGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if runtime.GOOS == "darwin" {
+		// macOS grants writes beneath the host temporary directory even though
+		// restricted reads hide it. GOPATH controls installation output as well
+		// as modules, so a hidden but writable GOPATH remains useful after the
+		// unreadable module cache itself has been redirected to scratch.
+		wantScratch = hostGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	}
 	if got != wantScratch {
 		t.Fatalf("hidden configured Go env %q, want scratch redirection %q", got, wantScratch)
 	}
