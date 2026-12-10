@@ -289,7 +289,7 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("HOME", hostHome)
 	cfg := code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeYolo}
 
-	run := func(t *testing.T) string {
+	run := func(t *testing.T, cfg code.Config) (string, string) {
 		t.Helper()
 		env, err := code.Prepare(cfg)
 		if err != nil {
@@ -323,19 +323,36 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(proof)
+		return string(proof), filepath.Join(env.ShellTempDir, children[0].Name())
 	}
 
-	// Explicit GOPATH/GOMODCACHE values are configuration. Even in a networked
-	// sandbox they may name the only copy of modules required by the project,
-	// so the framework must not silently replace them with empty scratch.
+	// Explicit GOPATH/GOMODCACHE values are configuration, but they are useful
+	// only when the sandbox can actually read that cache. A hidden cache cannot
+	// supply modules to the shell, so an online sandbox redirects storage to
+	// scratch instead of preserving a path that is guaranteed to fail.
 	hostGopath := filepath.Join(hostHome, "configured-go")
 	hostModcache := filepath.Join(hostHome, "configured-modcache")
+	if err := os.MkdirAll(hostModcache, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("GOPATH", hostGopath)
 	t.Setenv("GOMODCACHE", hostModcache)
 	t.Setenv("GOPROXY", "https://proxy.example.test")
-	if got, want := run(t), hostGopath+"\n"+hostModcache+"\nhttps://proxy.example.test"; got != want {
-		t.Fatalf("configured Go env %q, want %q", got, want)
+	got, scratch := run(t, cfg)
+	wantScratch := filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("hidden configured Go env %q, want scratch redirection %q", got, wantScratch)
+	}
+
+	// When the host explicitly grants the configured cache, preserving it is
+	// the correctness-critical behavior: it may be the only copy of modules
+	// needed by the project, and silently replacing it with empty scratch would
+	// change the build inputs.
+	visibleCacheCfg := cfg
+	visibleCacheCfg.SandboxReadRoots = []string{hostHome}
+	if got, _ := run(t, visibleCacheCfg); got != hostGopath+"\n"+hostModcache+"\nhttps://proxy.example.test" {
+		want := hostGopath + "\n" + hostModcache + "\nhttps://proxy.example.test"
+		t.Fatalf("visible configured Go env %q, want %q", got, want)
 	}
 
 	// GOPROXY=off makes even the default home-relative module cache part of the
@@ -344,14 +361,14 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPATH", "")
 	t.Setenv("GOMODCACHE", "")
 	t.Setenv("GOPROXY", "off")
-	if got := run(t); got != "\n\noff" {
+	if got, _ := run(t, cfg); got != "\n\noff" {
 		t.Fatalf("offline Go env %q, want empty storage plus off", got)
 	}
 
-	// The default Go settings file is the same configuration channel even when
-	// GOENV is not set explicitly. A readable GOPROXY=off there still makes the
-	// original module cache part of correctness, so scratch redirection would be
-	// a silent offline regression.
+	// A hidden default Go settings file is not part of the shell's effective
+	// configuration at all: the go command inside the sandbox cannot read it.
+	// Ignoring it here is therefore not a loss of user configuration; it is the
+	// only interpretation that matches what the sandboxed command will do.
 	t.Setenv("GOENV", "")
 	t.Setenv("XDG_CONFIG_HOME", "")
 	configDir, err := os.UserConfigDir()
@@ -365,20 +382,33 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GOPROXY", "")
-	if got := run(t); got != "\n\n" {
-		t.Fatalf("default go/env storage env %q, want empty storage preserved", got)
+	got, scratch = run(t, cfg)
+	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\n"
+	if got != wantScratch {
+		t.Fatalf("hidden default go/env storage env %q, want scratch redirection %q", got, wantScratch)
+	}
+
+	// Once the settings file itself is explicitly readable inside the sandbox,
+	// its settings become part of the shell's effective Go configuration again.
+	// The same GOPROXY=off therefore has to stop scratch redirection instead of
+	// silently emptying the only usable module cache.
+	visibleCfg := cfg
+	visibleCfg.SandboxReadRoots = []string{configDir}
+	if got, _ := run(t, visibleCfg); got != "\n\n" {
+		t.Fatalf("visible default go/env storage env %q, want empty storage preserved", got)
 	}
 
 	// An explicit GOENV file uses the same settings precedence. This case also
-	// proves that a file outside the default XDG location is honored rather than
-	// only the conventional path being special-cased.
+	// proves that a file outside the default XDG location is honored when the
+	// host explicitly grants its parent directory to the networked sandbox.
 	goenv := filepath.Join(hostHome, "go-env")
 	if err := os.WriteFile(goenv, []byte("GOPROXY=off\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOENV", goenv)
-	if got := run(t); got != "\n\n" {
-		t.Fatalf("GOENV storage env %q, want empty storage preserved", got)
+	visibleCfg.SandboxReadRoots = []string{hostHome}
+	if got, _ := run(t, visibleCfg); got != "\n\n" {
+		t.Fatalf("visible GOENV storage env %q, want empty storage preserved", got)
 	}
 }
 
