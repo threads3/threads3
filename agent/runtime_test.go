@@ -390,6 +390,54 @@ func TestStreamCancellationPreservesExecutedUsage(t *testing.T) {
 	}
 }
 
+func TestNestedInvocationUsageIsIsolated(t *testing.T) {
+	ctx := context.Background()
+	childStep := textStep("child")
+	childStep.Message.Usage = &schema.Usage{InputTokens: 5, OutputTokens: 6, Known: true}
+	childModel := fake.New(fake.Config{Steps: []fake.Step{childStep}})
+	child, err := agent.New(agent.Config{Model: childModel})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var childUsage *schema.Usage
+	delegate := tool.Func(tool.Spec{Name: "delegate", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(ctx context.Context, _ tool.Call) (tool.Result, error) {
+			res, err := child.Invoke(ctx, "nested-usage-child", agent.Prompt("child"))
+			if res != nil {
+				childUsage = res.Usage
+			}
+			if err != nil {
+				return tool.Result{}, err
+			}
+			return tool.TextResult("child done", false), nil
+		})
+	parentCall := callStep("p1", "delegate", `{}`)
+	parentCall.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
+	parentDone := textStep("parent done")
+	parentDone.Message.Usage = &schema.Usage{InputTokens: 1, OutputTokens: 1, Known: true}
+	parentModel := fake.New(fake.Config{Steps: []fake.Step{parentCall, parentDone}})
+	parent, err := agent.New(agent.Config{Model: parentModel, Tools: []tool.Tool{delegate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Nested agent invocations are separate invocations even though tools inherit
+	// the parent context. The child must not observe the parent's already
+	// accumulated usage, and the parent must not absorb child usage unless the
+	// delegating tool explicitly reports that rollup with ReportUsage.
+	res, err := parent.Invoke(ctx, "nested-usage-parent", agent.Prompt("parent"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if childUsage == nil || childUsage.InputTokens != 5 || childUsage.OutputTokens != 6 {
+		t.Fatalf("nested child usage %+v, want only the child model call", childUsage)
+	}
+	if res.Usage == nil || res.Usage.InputTokens != 4 || res.Usage.OutputTokens != 5 {
+		t.Fatalf("parent usage %+v, want only the two parent model calls", res.Usage)
+	}
+}
+
 func TestSteeringEntersNextModelRequestOnce(t *testing.T) {
 	ctx := context.Background()
 	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},

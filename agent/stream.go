@@ -180,7 +180,7 @@ func (a *Agent) stream(ctx context.Context, thread string, useFrom bool, from in
 			yield(Event{}, err)
 			return
 		}
-		ctx, usage := contextWithInvocationUsage(ctx)
+		ctx, usage := contextWithStreamInvocationUsage(ctx)
 		finish := func(res *Result, err error) {
 			if res == nil {
 				res = &Result{Thread: thread}
