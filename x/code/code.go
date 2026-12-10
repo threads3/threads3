@@ -114,6 +114,14 @@ type Config struct {
 	// names do not look secret-bearing, and it does not weaken the filesystem
 	// or network sandbox.
 	ShellEnvPassthrough []string
+	// SessionStore optionally replaces the per-project JSONL thread store.
+	// Terminal sessions keep the zero value; service hosts that run several
+	// coding workspaces in one process can instead share one store with their
+	// service kernel so thread status, approvals, forks and execution writes all
+	// use the same authoritative log. The per-project SessionDir is still
+	// created for process metadata and remains hidden from sandboxed commands.
+	// The caller owns the store's lifecycle and any tenant isolation policy.
+	SessionStore log.Store
 	// Web configures web_fetch/web_search. ConfigDir is filled when empty;
 	// web_search is present only when Web.Search is non-nil.
 	Web webtool.Config
@@ -350,13 +358,17 @@ func Prepare(cfg Config) (*Environment, error) {
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
 	}
+	store := cfg.SessionStore
+	if store == nil {
+		store = log.NewJSONL(sessionDir)
+	}
 	return &Environment{
 		Workdir:      abs,
 		ProjectRoot:  root,
 		ConfigDir:    conf,
 		SessionDir:   sessionDir,
 		ShellTempDir: scratchDir,
-		Store:        log.NewJSONL(sessionDir),
+		Store:        store,
 		ContextFiles: DiscoverContext(conf, root, abs),
 		SkillDirs:    discoverSkillDirs(conf, root),
 		Policy:       pol,

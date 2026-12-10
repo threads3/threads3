@@ -155,6 +155,62 @@ func TestSessionsHideSubAgentThreads(t *testing.T) {
 	}
 }
 
+func TestPrepareCanShareSessionStoreAcrossWorkspaces(t *testing.T) {
+	firstWorkdir, firstConf := setupProject(t)
+	secondWorkdir, secondConf := setupProject(t)
+	shared := log.NewMemory()
+	first, err := code.Prepare(code.Config{Workdir: firstWorkdir, ConfigDir: firstConf, SessionStore: shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := code.Prepare(code.Config{Workdir: secondWorkdir, ConfigDir: secondConf, SessionStore: shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The service use case needs one authoritative thread log even though each
+	// coding agent still has its own workspace, session metadata directory and
+	// shell scratch tree. Exercise the store behaviorally rather than comparing
+	// interface values: a thread written through one environment must be the
+	// same object visible to the other environment.
+	h, err := first.Store.Create(ctx, log.Header{ID: "shared-thread", Meta: map[string]string{"workdir": first.Workdir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := second.Store.Stat(ctx, "shared-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Header.Meta["workdir"] != first.Workdir {
+		t.Fatalf("shared thread metadata %+v", info.Header.Meta)
+	}
+	// Sharing the store must not collapse per-workspace session listing. That
+	// filter is what prevents one service workspace's user-facing session list
+	// from being populated by every other workspace using the shared backend.
+	other, err := second.Store.Create(ctx, log.Header{ID: "other-thread", Meta: map[string]string{"workdir": second.Workdir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Close(); err != nil {
+		t.Fatal(err)
+	}
+	infos, err := first.Sessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 1 || infos[0].Header.ID != "shared-thread" {
+		t.Fatalf("first sessions %+v", infos)
+	}
+	// SessionDir remains per-project even with a shared thread store because
+	// process-manager ownership and recovery state are local to one coding
+	// workspace. The shared store only replaces durable conversation storage.
+	if first.SessionDir == second.SessionDir {
+		t.Fatalf("session dirs should stay distinct: %q", first.SessionDir)
+	}
+}
+
 func TestApprovalModeParsingIsNormalized(t *testing.T) {
 	workdir, conf := setupProject(t)
 	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: "PLAN"})
