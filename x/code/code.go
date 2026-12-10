@@ -599,15 +599,34 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	agentSandbox.WritableRoots = slices.DeleteFunc(agentSandbox.WritableRoots, func(p string) bool { return p == env.ShellTempDir })
 	agentSandbox.ReadRoots = append(agentSandbox.ReadRoots, scratchDir)
 	agentSandbox.WritableRoots = append(agentSandbox.WritableRoots, scratchDir)
-	shellConfig := coding.ShellConfig{
-		DisableBackground: true,
-		EnvPassthrough:    append([]string(nil), cfg.ShellEnvPassthrough...),
+	envOverrides := map[string]string{
 		// Redirect standard scratch usage into the agent-owned directory even
 		// when the host already has TMPDIR set. The inherited host location may
 		// be outside the restricted sandbox and, on macOS, sharing it would
 		// expose other applications' temporary files. Commands can still choose
 		// an explicit path inline when they genuinely need one.
-		EnvOverrides: map[string]string{"TMPDIR": scratchDir},
+		"TMPDIR": scratchDir,
+	}
+	if agentSandbox.RestrictReads {
+		// Build tools do not use TMPDIR consistently: pip, npm, Go, compilers
+		// and test harnesses often derive cache/config paths from HOME or the
+		// XDG variables. In a read-restricted sandbox the real home is deliberately
+		// hidden, and it is not writable either, so leaving those variables pointed
+		// at it makes ordinary dependency installation fail before the package
+		// manager reaches the network. Give restricted commands a scratch home
+		// with standard XDG children. This is process topology, not a secret
+		// override: the directories are removed with the rest of scratch when the
+		// final agent close releases them.
+		envOverrides["HOME"] = scratchDir
+		envOverrides["XDG_CACHE_HOME"] = filepath.Join(scratchDir, ".cache")
+		envOverrides["XDG_CONFIG_HOME"] = filepath.Join(scratchDir, ".config")
+		envOverrides["XDG_DATA_HOME"] = filepath.Join(scratchDir, ".local", "share")
+		envOverrides["XDG_STATE_HOME"] = filepath.Join(scratchDir, ".local", "state")
+	}
+	shellConfig := coding.ShellConfig{
+		DisableBackground: true,
+		EnvPassthrough:    append([]string(nil), cfg.ShellEnvPassthrough...),
+		EnvOverrides:      envOverrides,
 	}
 	var procs *coding.ProcessManager
 	releaseProcs := func() error { return nil }

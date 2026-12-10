@@ -211,7 +211,7 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\""}`),
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && printf home-ok > \"$HOME/home-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\""}`),
 		textStep("done"),
 	}})
 	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf, SandboxNetwork: true, ApprovalMode: code.ModeAuto})
@@ -239,6 +239,14 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	proof, err := os.ReadFile(filepath.Join(scratchChild, "proof"))
 	if err != nil || string(proof) != "scratch-ok" {
 		t.Fatalf("scratch proof %q err %v", proof, err)
+	}
+	homeProof, err := os.ReadFile(filepath.Join(scratchChild, "home-proof"))
+	if err != nil || string(homeProof) != "home-ok" {
+		t.Fatalf("scratch HOME proof %q err %v", homeProof, err)
+	}
+	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
+	if err != nil || string(homePath) != scratchChild {
+		t.Fatalf("shell HOME %q err %v, want %q", homePath, err, scratchChild)
 	}
 	// A scratch entry can be a hard link to a workspace executable. Cleanup may
 	// unlink that entry, but it must not chmod the shared inode and strip the
