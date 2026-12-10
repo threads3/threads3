@@ -483,6 +483,11 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	splitCfg.SandboxReadRoots = []string{hostGopath}
 	got, scratch = run(t, splitCfg)
 	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if runtime.GOOS == "darwin" {
+		// A read grant does not imply write access, but this fixture's GOPATH is
+		// beneath the host temporary directory that Seatbelt writes through.
+		wantScratch = hostGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	}
 	if got != wantScratch {
 		t.Fatalf("read-only split Go storage env %q, want scratch GOPATH and modcache %q", got, wantScratch)
 	}
