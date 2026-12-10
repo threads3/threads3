@@ -764,7 +764,15 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 				return "", err
 			}
 			if !filepath.IsAbs(linkTarget) {
-				linkTarget = filepath.Join(filepath.Dir(current), linkTarget)
+				// Relative symlink targets are interpreted beside the symlink after
+				// its parent directories have themselves been resolved. Using the
+				// lexical parent would be wrong when an ancestor is also a symlink.
+				linkParent, _ := sandboxPathParent(current)
+				physicalParent, err := filepath.EvalSymlinks(linkParent)
+				if err != nil {
+					return "", err
+				}
+				linkTarget = filepath.Join(physicalParent, linkTarget)
 			}
 			resolvedAncestor, err := resolveSandboxTargetDepth(linkTarget, depth+1)
 			if err != nil {

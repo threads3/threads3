@@ -20,3 +20,26 @@ func TestResolveSandboxTargetRejectsDotDotAfterMissingComponent(t *testing.T) {
 		t.Fatal("resolveSandboxTarget accepted dot-dot after a missing component")
 	}
 }
+
+func TestResolveSandboxTargetUsesPhysicalParentForRelativeLinks(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real", "dir")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "missing-target"), filepath.Join(realDir, "cache-link")); err != nil {
+		t.Fatal(err)
+	}
+	outerLink := filepath.Join(root, "outer-link")
+	if err := os.Symlink(realDir, outerLink); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveSandboxTarget(filepath.Join(outerLink, "cache-link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, "real", "missing-target")
+	if got != want {
+		t.Fatalf("relative symlink target resolved to %q, want physical target %q", got, want)
+	}
+}
