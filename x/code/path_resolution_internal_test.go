@@ -182,27 +182,36 @@ func TestSandboxSpellingVisibleAcceptsNestedDotDotLink(t *testing.T) {
 	}
 }
 
-func TestGoUserSettingsHonorContainedDotDotSpelling(t *testing.T) {
+func TestGoUserSettingsUseLexicalDefaultDotDotSpelling(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("mount-namespace spelling checks are Linux-specific")
 	}
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
-	parent := filepath.Join(workspace, "parent")
+	base := filepath.Join(workspace, "a")
+	parent := filepath.Join(base, "parent")
 	if err := os.MkdirAll(filepath.Join(parent, "dir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(workspace, "xdg", "go"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(base, "xdg", "go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	file := filepath.Join(workspace, "xdg", "go", "env")
-	if err := os.WriteFile(file, []byte("GOPROXY=off\n"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(parent, "xdg", "go"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(parent, "dir"), filepath.Join(workspace, "link")); err != nil {
+	// filepath.Join cleans a/link/../xdg to a/xdg, while the kernel resolves
+	// it through the symlink to a/parent/xdg. The go command uses the lexical
+	// default spelling, so the agent must read the lexical file as well.
+	if err := os.WriteFile(filepath.Join(base, "xdg", "go", "env"), []byte("GOPROXY=lexical\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	spelling := workspace + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "xdg"
+	if err := os.WriteFile(filepath.Join(parent, "xdg", "go", "env"), []byte("GOPROXY=kernel\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(parent, "dir"), filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	spelling := base + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "xdg"
 	t.Setenv("XDG_CONFIG_HOME", spelling)
 	t.Setenv("GOENV", "")
 	settings, _, unknown := goUserSettings(os.Getenv, func(path string) goStorageAccess {
@@ -216,7 +225,34 @@ func TestGoUserSettingsHonorContainedDotDotSpelling(t *testing.T) {
 	if unknown {
 		t.Fatal("settings unexpectedly unknown")
 	}
-	if settings["GOPROXY"] != "off" {
-		t.Fatalf("settings %v, want GOPROXY=off", settings)
+	if settings["GOPROXY"] != "lexical" {
+		t.Fatalf("settings %v, want lexical default GOPROXY", settings)
+	}
+}
+
+func TestGoModuleStorageDecisionUsesLexicalDerivedCache(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mount-namespace spelling checks are Linux-specific")
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "missing-config"))
+	home := "/w/link/../home"
+	lexicalModcache := filepath.Join(home, "go", "pkg", "mod")
+	values := map[string]string{
+		"HOME":       home,
+		"GOENV":      "",
+		"GOPATH":     "",
+		"GOMODCACHE": "",
+		"GOPROXY":    "https://proxy.example.test",
+	}
+	getenv := func(key string) string { return values[key] }
+	access := func(path string) goStorageAccess {
+		if path == lexicalModcache {
+			return goStorageAccess{canonical: path, readable: true, writable: true, spellingVisible: true}
+		}
+		return goStorageAccess{canonical: path, readable: true, writable: false, spellingVisible: true}
+	}
+	decision := goModuleStorageDecision(getenv, access)
+	if decision.redirectModuleCache {
+		t.Fatalf("lexical derived cache %q is writable, but decision redirects to scratch", lexicalModcache)
 	}
 }

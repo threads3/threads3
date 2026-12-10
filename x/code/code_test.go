@@ -859,34 +859,40 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		}
 	}
 
-	// A default settings spelling may itself contain dot-dot after a symlink.
-	// When every link in that traversal stays inside the mounted workspace, the
-	// sandboxed go command resolves the same file as the host. Treating the raw
-	// dot-dot spelling as hidden would miss GOPROXY=off and replace the only
-	// offline module cache with empty scratch.
+	// The go command lexically cleans default configuration paths before
+	// resolving symlinks. When a default XDG spelling contains dot-dot after a
+	// link, GOPROXY=off must therefore come from the lexical file; reading the
+	// kernel-resolved file instead could incorrectly keep the build online and
+	// replace the offline cache with scratch.
 	if runtime.GOOS == "linux" {
-		dotdotXDGParent := filepath.Join(workdir, "dotdot-xdg-parent")
-		dotdotXDGTarget := filepath.Join(workdir, "dotdot-xdg")
-		if err := os.MkdirAll(filepath.Join(dotdotXDGParent, "dir"), 0o755); err != nil {
+		dotdotBase := filepath.Join(workdir, "dotdot-base")
+		dotdotParent := filepath.Join(dotdotBase, "parent")
+		if err := os.MkdirAll(filepath.Join(dotdotParent, "dir"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Join(dotdotXDGTarget, "go"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(dotdotBase, "xdg", "go"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dotdotXDGTarget, "go", "env"), []byte("GOPROXY=off\n"), 0o600); err != nil {
+		if err := os.MkdirAll(filepath.Join(dotdotParent, "xdg", "go"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(filepath.Join(dotdotXDGParent, "dir"), filepath.Join(workdir, "dotdot-xdg-link")); err != nil {
+		if err := os.WriteFile(filepath.Join(dotdotBase, "xdg", "go", "env"), []byte("GOPROXY=off\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		dotdotXDG := workdir + string(os.PathSeparator) + "dotdot-xdg-link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "dotdot-xdg"
+		if err := os.WriteFile(filepath.Join(dotdotParent, "xdg", "go", "env"), []byte("GOPROXY=https://proxy.example.test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dotdotParent, "dir"), filepath.Join(dotdotBase, "link")); err != nil {
+			t.Fatal(err)
+		}
+		dotdotXDG := dotdotBase + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "xdg"
 		t.Setenv("XDG_CONFIG_HOME", dotdotXDG)
 		t.Setenv("GOENV", "")
 		t.Setenv("GOPATH", "")
 		t.Setenv("GOMODCACHE", "")
 		t.Setenv("GOPROXY", "")
 		if got, _ := run(t, cfg); got != "\n\n" {
-			t.Fatalf("contained dot-dot default GOENV env %q, want offline storage preserved", got)
+			t.Fatalf("lexical dot-dot default GOENV env %q, want offline storage preserved", got)
 		}
 	}
 

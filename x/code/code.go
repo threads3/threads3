@@ -510,24 +510,6 @@ type goStorageAccess struct {
 	spellingVisible bool
 }
 
-// joinRawPath appends well-known configuration suffixes without cleaning the
-// user's spelling. filepath.Join is normally the right tool, but here it would
-// collapse dot-dot before the kernel has a chance to expand earlier symlinks;
-// symlink/../ then selects a different file. The inputs are configuration roots
-// plus fixed element names, so this helper only needs to avoid duplicate
-// separators at the join boundary.
-func joinRawPath(first string, elements ...string) string {
-	path := first
-	for _, element := range elements {
-		if path == "" || os.IsPathSeparator(path[len(path)-1]) {
-			path += element
-		} else {
-			path += string(os.PathSeparator) + element
-		}
-	}
-	return path
-}
-
 func goModuleStorageDecision(getenv func(string) string, access func(string) goStorageAccess) goStorageDecision {
 	settings, canonicalGOENV, unknownSettings := goUserSettings(getenv, access)
 	decision := goStorageDecision{canonicalGOENV: canonicalGOENV}
@@ -552,7 +534,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// Go's default GOPATH is HOME/go. Modeling it explicitly lets the shell
 		// canonicalize a symlinked home spelling when that physical location is
 		// useful, without changing the value when it is already direct.
-		gopaths = []string{joinRawPath(getenv("HOME"), "go")}
+		gopaths = []string{filepath.Join(getenv("HOME"), "go")}
 	}
 	gopath := ""
 	if len(gopaths) != 0 {
@@ -590,9 +572,9 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 	if modcache == "" {
 		switch {
 		case gopath != "":
-			modcache = joinRawPath(gopath, "pkg", "mod")
+			modcache = filepath.Join(gopath, "pkg", "mod")
 		case getenv("HOME") != "":
-			modcache = joinRawPath(getenv("HOME"), "go", "pkg", "mod")
+			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
 		}
 	}
 	if gobin := effective("GOBIN"); gobin != "" {
@@ -615,7 +597,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// Comparing against that runtime spelling avoids a redundant GOMODCACHE
 		// override for an ordinary symlinked GOPATH while still bypassing an
 		// existing link beneath it, such as a pkg symlink to another cache tree.
-		runtimeModcache = joinRawPath(runtimeGopath, "pkg", "mod")
+		runtimeModcache = filepath.Join(runtimeGopath, "pkg", "mod")
 	}
 	derivedCacheAliased := configuredModcache == "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache && !moduleAccess.spellingVisible
 	if configuredModcache != "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
@@ -662,11 +644,7 @@ func goUserSettings(getenv func(string) string, access func(string) goStorageAcc
 		if err != nil || dir == "" {
 			return nil, "", false
 		}
-		// filepath.Join would clean dot-dot before the kernel follows symlinks,
-		// selecting a different file whenever a symlink precedes dot-dot in the
-		// XDG or HOME spelling. Concatenate the well-known suffix instead so the
-		// host and sandbox both reason about the exact path spelling Go receives.
-		file = joinRawPath(dir, "go", "env")
+		file = filepath.Join(dir, "go", "env")
 	} else if !filepath.IsAbs(file) {
 		// A relative GOENV is resolved by each go command in its own working
 		// directory, so interpreting it in the agent process would inspect the
