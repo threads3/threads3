@@ -510,6 +510,24 @@ type goStorageAccess struct {
 	spellingVisible bool
 }
 
+// joinRawPath appends well-known configuration suffixes without cleaning the
+// user's spelling. filepath.Join is normally the right tool, but here it would
+// collapse dot-dot before the kernel has a chance to expand earlier symlinks;
+// symlink/../ then selects a different file. The inputs are configuration roots
+// plus fixed element names, so this helper only needs to avoid duplicate
+// separators at the join boundary.
+func joinRawPath(first string, elements ...string) string {
+	path := first
+	for _, element := range elements {
+		if path == "" || os.IsPathSeparator(path[len(path)-1]) {
+			path += element
+		} else {
+			path += string(os.PathSeparator) + element
+		}
+	}
+	return path
+}
+
 func goModuleStorageDecision(getenv func(string) string, access func(string) goStorageAccess) goStorageDecision {
 	settings, canonicalGOENV, unknownSettings := goUserSettings(getenv, access)
 	decision := goStorageDecision{canonicalGOENV: canonicalGOENV}
@@ -534,7 +552,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// Go's default GOPATH is HOME/go. Modeling it explicitly lets the shell
 		// canonicalize a symlinked home spelling when that physical location is
 		// useful, without changing the value when it is already direct.
-		gopaths = []string{filepath.Join(getenv("HOME"), "go")}
+		gopaths = []string{joinRawPath(getenv("HOME"), "go")}
 	}
 	gopath := ""
 	if len(gopaths) != 0 {
@@ -572,9 +590,9 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 	if modcache == "" {
 		switch {
 		case gopath != "":
-			modcache = filepath.Join(gopath, "pkg", "mod")
+			modcache = joinRawPath(gopath, "pkg", "mod")
 		case getenv("HOME") != "":
-			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
+			modcache = joinRawPath(getenv("HOME"), "go", "pkg", "mod")
 		}
 	}
 	if gobin := effective("GOBIN"); gobin != "" {
@@ -597,7 +615,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// Comparing against that runtime spelling avoids a redundant GOMODCACHE
 		// override for an ordinary symlinked GOPATH while still bypassing an
 		// existing link beneath it, such as a pkg symlink to another cache tree.
-		runtimeModcache = filepath.Join(runtimeGopath, "pkg", "mod")
+		runtimeModcache = joinRawPath(runtimeGopath, "pkg", "mod")
 	}
 	derivedCacheAliased := configuredModcache == "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache && !moduleAccess.spellingVisible
 	if configuredModcache != "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
@@ -644,7 +662,11 @@ func goUserSettings(getenv func(string) string, access func(string) goStorageAcc
 		if err != nil || dir == "" {
 			return nil, "", false
 		}
-		file = filepath.Join(dir, "go", "env")
+		// filepath.Join would clean dot-dot before the kernel follows symlinks,
+		// selecting a different file whenever a symlink precedes dot-dot in the
+		// XDG or HOME spelling. Concatenate the well-known suffix instead so the
+		// host and sandbox both reason about the exact path spelling Go receives.
+		file = joinRawPath(dir, "go", "env")
 	} else if !filepath.IsAbs(file) {
 		// A relative GOENV is resolved by each go command in its own working
 		// directory, so interpreting it in the agent process would inspect the
@@ -777,33 +799,99 @@ func pathHasDotDot(path string) bool {
 // be traversable in the sandbox mount namespace. Seatbelt has no mount namespace,
 // so aliases remain aliases there. Bubblewrap instead mounts only canonical roots;
 // a spelling outside those mounted spellings can be unreachable even when its
-// canonical target is mounted. Workspace-internal links are common and useful,
-// so the Linux check follows their chain conservatively: every absolute symlink
-// target must itself begin under a mounted spelling, while dot-dot and dangling
-// creation semantics remain outside this small model and are treated as hidden.
+// canonical target is mounted.
 func sandboxSpellingVisible(path, workspace string, visibleRoots []string) bool {
 	if runtime.GOOS == "darwin" {
 		return true
 	}
-	root, ok := sandboxMountedRootForSpelling(path, workspace, visibleRoots)
-	if !ok {
+	if path == "" || !filepath.IsAbs(path) {
 		return false
 	}
-	return sandboxSpellingChainVisible(path, root, workspace, visibleRoots, 0)
+	return sandboxSpellingChainVisible(path, workspace, visibleRoots)
 }
 
-// sandboxMountedRootForSpelling returns the canonical mounted root whose exact
-// spelling contains path. The comparison is lexical rather than os.SameFile:
-// bubblewrap creates a mount at this spelling, and aliases to that same physical
-// root do not automatically exist in the new namespace.
-func sandboxMountedRootForSpelling(path, workspace string, visibleRoots []string) (string, bool) {
-	if path == "" || !filepath.IsAbs(path) || pathHasDotDot(path) {
-		return "", false
+// sandboxSpellingChainVisible simulates the kernel's left-to-right path walk
+// closely enough for symlink and dot-dot visibility. The simulation deliberately
+// does not filepath.Clean the input: dot-dot after a symlink applies to the
+// symlink target, not to the link's lexical parent. Instead, symlink target
+// components are spliced into the remaining input at the point where the kernel
+// would follow them. This makes a workspace-contained settings-link/../go/env
+// spelling visible while still rejecting the same spelling when an intermediate
+// link crosses an unmounted outside alias.
+//
+// The check is spelling-based rather than host-file-based. Prefixes of mounted
+// roots are traversable because bubblewrap creates the mountpoint parents, but
+// sibling aliases are not. Missing suffixes inside a mounted root are visible
+// because creation permission is a separate decision; a missing component
+// followed by dot-dot remains hidden because the kernel cannot traverse through
+// a not-yet-existing directory in that order.
+func sandboxSpellingChainVisible(path, workspace string, visibleRoots []string) bool {
+	roots := sandboxMountedRootSpellings(workspace, visibleRoots)
+	if len(roots) == 0 {
+		return false
 	}
-	clean := filepath.Clean(path)
-	roots := append([]string{workspace}, visibleRoots...)
-	roots = append(roots, restrictedSystemRootsForGOOS()...)
-	for _, root := range roots {
+	current := []string{}
+	remaining := sandboxSpellingComponents(path)
+	symlinks := 0
+	for len(remaining) > 0 {
+		component := remaining[0]
+		remaining = remaining[1:]
+		switch component {
+		case "", ".":
+			continue
+		case "..":
+			if len(current) > 0 {
+				current = current[:len(current)-1]
+			}
+			continue
+		}
+
+		current = append(current, component)
+		currentPath := string(os.PathSeparator) + strings.Join(current, string(os.PathSeparator))
+		if !sandboxSpellingOnMountedPath(currentPath, roots) {
+			return false
+		}
+		info, err := os.Lstat(currentPath)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				return false
+			}
+			return !sandboxComponentsContainDotDot(remaining)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			continue
+		}
+
+		symlinks++
+		if symlinks >= 64 {
+			return false
+		}
+		target, err := os.Readlink(currentPath)
+		if err != nil {
+			return false
+		}
+		// A relative target is interpreted beside the directory containing the
+		// link, so remove the link component before splicing the target. An
+		// absolute target replaces the whole kernel traversal prefix.
+		current = current[:len(current)-1]
+		if filepath.IsAbs(target) {
+			current = nil
+		}
+		targetComponents := sandboxSpellingComponents(target)
+		remaining = append(targetComponents, remaining...)
+	}
+	return true
+}
+
+// sandboxMountedRootSpellings returns the canonical spellings at which the
+// sandbox backend mounts the workspace, explicit roots, and required system
+// roots. Missing custom roots are omitted because the backend cannot mount
+// them either.
+func sandboxMountedRootSpellings(workspace string, visibleRoots []string) []string {
+	configured := append([]string{workspace}, visibleRoots...)
+	configured = append(configured, restrictedSystemRootsForGOOS()...)
+	roots := make([]string, 0, len(configured))
+	for _, root := range configured {
 		if root == "" {
 			continue
 		}
@@ -811,70 +899,51 @@ func sandboxMountedRootForSpelling(path, workspace string, visibleRoots []string
 		if err != nil {
 			continue
 		}
-		if lexicalPathWithin(resolvedRoot, clean) {
-			return resolvedRoot, true
+		roots = append(roots, resolvedRoot)
+	}
+	return roots
+}
+
+// sandboxSpellingOnMountedPath reports whether the simulated kernel prefix is
+// either inside a mounted root or one of the parent directories needed to reach
+// that root. The parent half matters because absolute paths such as
+// /tmp/workspaces/project walk through /tmp before they reach the mounted
+// workspace spelling.
+func sandboxSpellingOnMountedPath(path string, roots []string) bool {
+	for _, root := range roots {
+		if lexicalPathWithin(root, path) || lexicalPathWithin(path, root) {
+			return true
 		}
 	}
-	return "", false
+	return false
+}
+
+// sandboxSpellingComponents splits a spelling without cleaning it. Preserving
+// dot-dot components is essential: their meaning depends on symlink expansion
+// order and cannot be folded lexically in advance.
+func sandboxSpellingComponents(path string) []string {
+	parts := strings.Split(path, string(os.PathSeparator))
+	components := parts[:0]
+	for _, part := range parts {
+		if part != "" {
+			components = append(components, part)
+		}
+	}
+	return components
+}
+
+func sandboxComponentsContainDotDot(components []string) bool {
+	for _, component := range components {
+		if component == ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func lexicalPathWithin(root, path string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
-}
-
-// sandboxSpellingChainVisible walks the symlinks that the kernel would traverse
-// for a spelling already known to start inside root. Relative link targets are
-// interpreted beside the link being traversed. Absolute targets must independently
-// start under a mounted spelling; this is the case that rejects a workspace link
-// reaching its destination through an unmounted outside alias. Missing suffixes
-// are visible because every existing part of their containing mount is visible;
-// whether they can be created is decided separately by writability checks.
-func sandboxSpellingChainVisible(path, root, workspace string, visibleRoots []string, depth int) bool {
-	if depth >= 64 {
-		return false
-	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return false
-	}
-	if rel == "." {
-		return true
-	}
-	current := root
-	for _, component := range strings.Split(rel, string(os.PathSeparator)) {
-		if component == "" || component == "." {
-			continue
-		}
-		current = filepath.Join(current, component)
-		info, err := os.Lstat(current)
-		if err != nil {
-			return os.IsNotExist(err)
-		}
-		if info.Mode()&os.ModeSymlink == 0 {
-			continue
-		}
-		target, err := os.Readlink(current)
-		if err != nil {
-			return false
-		}
-		if pathHasDotDot(target) {
-			// Dot-dot resolution depends on whether each earlier component is a
-			// symlink in the kernel's exact traversal order. Canonicalizing the
-			// finished target would hide an intermediate unmounted alias, so this
-			// spelling is conservatively treated as unavailable.
-			return false
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(current), target)
-		}
-		targetRoot, ok := sandboxMountedRootForSpelling(target, workspace, visibleRoots)
-		if !ok || !sandboxSpellingChainVisible(target, targetRoot, workspace, visibleRoots, depth+1) {
-			return false
-		}
-		current = target
-	}
-	return true
 }
 
 // sandboxReadResolution approximates the read allowlist shared by the Seatbelt

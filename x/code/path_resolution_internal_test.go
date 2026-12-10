@@ -124,3 +124,99 @@ func TestSandboxSpellingVisibleRejectsDotDotAcrossUnmountedAlias(t *testing.T) {
 		t.Fatal("dot-dot spelling through an unmounted outside alias considered visible")
 	}
 }
+
+func TestSandboxSpellingVisibleAcceptsContainedDotDotLink(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mount-namespace spelling checks are Linux-specific")
+	}
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	settingsParent := filepath.Join(workspace, "settings-parent")
+	settingsDir := filepath.Join(settingsParent, "dir")
+	if err := os.MkdirAll(settingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := filepath.Join(settingsParent, "go-env")
+	if err := os.WriteFile(settings, []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(settingsDir, filepath.Join(workspace, "settings-link")); err != nil {
+		t.Fatal(err)
+	}
+	spelling := workspace + string(os.PathSeparator) + "settings-link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "go-env"
+	resolved, err := filepath.EvalSymlinks(spelling)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != settings {
+		t.Fatalf("test setup resolved to %q, want %q", resolved, settings)
+	}
+	if !sandboxSpellingVisible(spelling, workspace, nil) {
+		t.Fatal("workspace-contained dot-dot symlink spelling not considered visible")
+	}
+}
+
+func TestSandboxSpellingVisibleAcceptsNestedDotDotLink(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mount-namespace spelling checks are Linux-specific")
+	}
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	parent := filepath.Join(workspace, "parent")
+	if err := os.MkdirAll(filepath.Join(parent, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "xdg", "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(workspace, "xdg", "go", "env")
+	if err := os.WriteFile(file, []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(parent, "dir"), filepath.Join(workspace, "link")); err != nil {
+		t.Fatal(err)
+	}
+	spelling := workspace + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "xdg" + string(os.PathSeparator) + "go" + string(os.PathSeparator) + "env"
+	if !sandboxSpellingVisible(spelling, workspace, nil) {
+		t.Fatal("nested workspace-contained dot-dot spelling not considered visible")
+	}
+}
+
+func TestGoUserSettingsHonorContainedDotDotSpelling(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mount-namespace spelling checks are Linux-specific")
+	}
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	parent := filepath.Join(workspace, "parent")
+	if err := os.MkdirAll(filepath.Join(parent, "dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(workspace, "xdg", "go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(workspace, "xdg", "go", "env")
+	if err := os.WriteFile(file, []byte("GOPROXY=off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(parent, "dir"), filepath.Join(workspace, "link")); err != nil {
+		t.Fatal(err)
+	}
+	spelling := workspace + string(os.PathSeparator) + "link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "xdg"
+	t.Setenv("XDG_CONFIG_HOME", spelling)
+	t.Setenv("GOENV", "")
+	settings, _, unknown := goUserSettings(os.Getenv, func(path string) goStorageAccess {
+		canonical, readable := sandboxReadResolution(path, workspace, nil)
+		writeCanonical, writable := sandboxWriteResolution(path, workspace, nil)
+		if canonical == "" {
+			canonical = writeCanonical
+		}
+		return goStorageAccess{canonical: canonical, readable: readable, writable: writable, spellingVisible: sandboxSpellingVisible(path, workspace, nil)}
+	})
+	if unknown {
+		t.Fatal("settings unexpectedly unknown")
+	}
+	if settings["GOPROXY"] != "off" {
+		t.Fatalf("settings %v, want GOPROXY=off", settings)
+	}
+}

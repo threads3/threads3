@@ -859,6 +859,37 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		}
 	}
 
+	// A default settings spelling may itself contain dot-dot after a symlink.
+	// When every link in that traversal stays inside the mounted workspace, the
+	// sandboxed go command resolves the same file as the host. Treating the raw
+	// dot-dot spelling as hidden would miss GOPROXY=off and replace the only
+	// offline module cache with empty scratch.
+	if runtime.GOOS == "linux" {
+		dotdotXDGParent := filepath.Join(workdir, "dotdot-xdg-parent")
+		dotdotXDGTarget := filepath.Join(workdir, "dotdot-xdg")
+		if err := os.MkdirAll(filepath.Join(dotdotXDGParent, "dir"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dotdotXDGTarget, "go"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dotdotXDGTarget, "go", "env"), []byte("GOPROXY=off\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(dotdotXDGParent, "dir"), filepath.Join(workdir, "dotdot-xdg-link")); err != nil {
+			t.Fatal(err)
+		}
+		dotdotXDG := workdir + string(os.PathSeparator) + "dotdot-xdg-link" + string(os.PathSeparator) + ".." + string(os.PathSeparator) + ".." + string(os.PathSeparator) + "dotdot-xdg"
+		t.Setenv("XDG_CONFIG_HOME", dotdotXDG)
+		t.Setenv("GOENV", "")
+		t.Setenv("GOPATH", "")
+		t.Setenv("GOMODCACHE", "")
+		t.Setenv("GOPROXY", "")
+		if got, _ := run(t, cfg); got != "\n\n" {
+			t.Fatalf("contained dot-dot default GOENV env %q, want offline storage preserved", got)
+		}
+	}
+
 	// Relative GOENV makes the real settings file unknowable to the agent. The
 	// sandbox must not export canonical guesses because environment variables take
 	// precedence over whichever file Go actually reads.
