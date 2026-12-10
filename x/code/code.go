@@ -611,19 +611,20 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	}
 	var sandboxedEnvOverrides map[string]string
 	if agentSandbox.RestrictReads {
-		// Build tools do not use TMPDIR consistently: pip, npm, Go, Rust,
-		// compilers and test harnesses often derive cache/config paths from HOME,
-		// the XDG variables, or tool-specific cache variables. HOME itself must
-		// remain the real host home path even though the restricted sandbox hides
-		// that directory by default: rustup, pyenv and similar version managers
-		// construct toolchain paths from HOME, and explicit SandboxReadRoots are
-		// mounted at those original paths. Relocating HOME would break that
-		// discovery contract or require mirrors that turn read-only toolchain
-		// grants into apparent cache locations. Redirect only the writable cache
-		// and package-manager state into scratch instead. The list is deliberately
-		// limited to standard cache/state variables; it does not expose host
-		// configuration, and tools with bespoke nonstandard directories can still
-		// use TMPDIR explicitly.
+		// Build tools do not use TMPDIR consistently: pip, npm, compilers and
+		// test harnesses often derive cache paths from HOME, the XDG variables,
+		// or tool-specific cache variables. HOME itself must remain the real host
+		// home path even though the restricted sandbox hides that directory by
+		// default: rustup, pyenv and similar version managers construct toolchain
+		// paths from HOME, and explicit SandboxReadRoots are mounted at those
+		// original paths. Relocating HOME would break that discovery contract or
+		// require mirrors that turn read-only toolchain grants into apparent cache
+		// locations. Redirect only cache locations into scratch. Toolchain homes
+		// such as CARGO_HOME and module caches such as GOMODCACHE are deliberately
+		// not rewritten: they can contain user-selected configuration or the only
+		// offline copy of dependencies, so silently emptying them is a correctness
+		// regression rather than a cache-performance tradeoff. Tools that need a
+		// different writable home can use TMPDIR explicitly in their command.
 		sandboxedEnvOverrides = map[string]string{
 			"XDG_CACHE_HOME":   filepath.Join(scratchDir, ".cache"),
 			"XDG_CONFIG_HOME":  filepath.Join(scratchDir, ".config"),
@@ -632,10 +633,6 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 			"PIP_CACHE_DIR":    filepath.Join(scratchDir, ".cache", "pip"),
 			"UV_CACHE_DIR":     filepath.Join(scratchDir, ".cache", "uv"),
 			"npm_config_cache": filepath.Join(scratchDir, ".npm"),
-			"GOPATH":           filepath.Join(scratchDir, "go"),
-			"GOMODCACHE":       filepath.Join(scratchDir, "go", "pkg", "mod"),
-			"GOCACHE":          filepath.Join(scratchDir, ".cache", "go-build"),
-			"CARGO_HOME":       filepath.Join(scratchDir, ".cargo"),
 		}
 	}
 	shellConfig := coding.ShellConfig{

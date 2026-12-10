@@ -296,7 +296,7 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := fake.New(fake.Config{Steps: []fake.Step{
-		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$CARGO_HOME\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf cargo-ok > \"$CARGO_HOME/cargo-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\" && if printf denied > \"$HOME/home-proof\" 2>/dev/null; then printf allowed > \"$TMPDIR/home-write\"; else printf denied > \"$TMPDIR/home-write\"; fi"}`),
+		callStep("scratch", "bash", `{"command":"printf scratch-ok > \"$TMPDIR/proof\" && mkdir -p \"$XDG_CACHE_HOME\" \"$PIP_CACHE_DIR\" && printf xdg-ok > \"$XDG_CACHE_HOME/xdg-proof\" && printf pip-ok > \"$PIP_CACHE_DIR/pip-proof\" && printf %s \"$HOME\" > \"$TMPDIR/home-path\" && if printf denied > \"$HOME/home-proof\" 2>/dev/null; then printf allowed > \"$TMPDIR/home-write\"; else printf denied > \"$TMPDIR/home-write\"; fi"}`),
 		callStep("outside", "bash", `{"command":"printf outside-ok > \"$HOME/outside-proof\" && printf %s \"$HOME\" > \"$TMPDIR/outside-home\"","outside_sandbox":true,"justification":"verify host configuration"}`),
 		textStep("done"),
 	}})
@@ -330,9 +330,9 @@ func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {
 	if err != nil || string(xdgProof) != "xdg-ok" {
 		t.Fatalf("scratch XDG proof %q err %v", xdgProof, err)
 	}
-	cargoProof, err := os.ReadFile(filepath.Join(scratchChild, ".cargo", "cargo-proof"))
-	if err != nil || string(cargoProof) != "cargo-ok" {
-		t.Fatalf("scratch cargo proof %q err %v", cargoProof, err)
+	pipProof, err := os.ReadFile(filepath.Join(scratchChild, ".cache", "pip", "pip-proof"))
+	if err != nil || string(pipProof) != "pip-ok" {
+		t.Fatalf("scratch pip proof %q err %v", pipProof, err)
 	}
 	homePath, err := os.ReadFile(filepath.Join(scratchChild, "home-path"))
 	if err != nil || string(homePath) != hostHome {
