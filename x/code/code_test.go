@@ -211,6 +211,47 @@ func TestPrepareCanShareSessionStoreAcrossWorkspaces(t *testing.T) {
 	}
 }
 
+func TestSharedSessionStoreRequiresWorkspaceMetadata(t *testing.T) {
+	workdir, conf := setupProject(t)
+	shared := log.NewMemory()
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, SessionStore: shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	untagged, err := shared.Create(ctx, log.Header{ID: "untagged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := untagged.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("ok")}})
+	a, err := code.NewWithEnvironment(m, env, code.Config{Workdir: workdir, ConfigDir: conf, SessionStore: shared})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if _, err := a.Invoke(ctx, "untagged", deep.Prompt("continue")); err == nil || !strings.Contains(err.Error(), "no workspace metadata") {
+		t.Fatalf("untagged shared session err %v", err)
+	}
+	// Correct metadata remains sufficient: service hosts can pre-create the
+	// thread with the workspace binding and then hand it to the normal runner.
+	tagged, err := shared.Create(ctx, log.Header{ID: "tagged", Meta: map[string]string{"workdir": env.Workdir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tagged.Close(); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "tagged", deep.Prompt("continue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("status %+v", res)
+	}
+}
+
 func TestApprovalModeParsingIsNormalized(t *testing.T) {
 	workdir, conf := setupProject(t)
 	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: "PLAN"})
