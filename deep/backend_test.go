@@ -531,6 +531,31 @@ func TestShellRulesCompilePermissions(t *testing.T) {
 	}
 }
 
+func TestShellRulesDoesNotExposeDeniedDescendantsThroughAllowExceptions(t *testing.T) {
+	// An exact directory allow covers only the directory in file-tool
+	// permission semantics. It must not become an OS bind exception, because
+	// re-binding that directory would expose all children to the shell.
+	r, _ := deep.ShellRules([]deep.Permission{
+		deep.Allow(deep.Read, "/secrets/public"),
+		deep.Deny(deep.Read, "/secrets/**"),
+	})
+	if len(r.AllowRead) != 0 {
+		t.Fatalf("exact directory allow became a subtree shell exception: %+v", r)
+	}
+
+	// A restrictive child that precedes a recursive allow still wins in
+	// first-match file permissions. Re-binding the allowed parent in the shell
+	// would expose that child, so the exception must be suppressed fail-closed.
+	r, _ = deep.ShellRules([]deep.Permission{
+		deep.Deny(deep.Read, "/secrets/public/protected/**"),
+		deep.Allow(deep.Read, "/secrets/public/**"),
+		deep.Deny(deep.Read, "/secrets/**"),
+	})
+	if len(r.AllowRead) != 0 {
+		t.Fatalf("overlapping recursive allow became a shell exception: %+v", r)
+	}
+}
+
 func TestShellRulesDecodeEscapedLiteralMetacharacters(t *testing.T) {
 	// Products escape literal workspace roots before embedding them in glob
 	// permission rules. Shell compilation must decode those escapes back to the
