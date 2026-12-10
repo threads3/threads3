@@ -77,3 +77,23 @@ func TestSandboxSpellingVisibleAcceptsWorkspaceInternalChain(t *testing.T) {
 		t.Fatal("workspace-internal symlink chain not considered visible")
 	}
 }
+
+func TestSandboxSpellingVisibleAcceptsRelativeDotDotLink(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	target := filepath.Join(workspace, "target")
+	linkDir := filepath.Join(workspace, "links")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "cache-link")
+	if err := os.Symlink(filepath.Join("..", "target"), link); err != nil {
+		t.Fatal(err)
+	}
+	if !sandboxSpellingVisible(filepath.Join(link, "pkg", "mod"), workspace, nil) {
+		t.Fatal("workspace-internal relative dot-dot symlink chain not considered visible")
+	}
+}
