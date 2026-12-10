@@ -105,12 +105,16 @@ type ExecResult struct {
 var ErrUnsupported = errors.New("backend: operation not supported by this backend")
 
 // Clean makes p a clean absolute virtual path ("" and relative paths
-// resolve under "/"; ".." cannot climb above the root; surrounding spaces
-// are dropped). It is idempotent: a cleaned path cleans to itself, so a
-// path checked once names the same file wherever it is cleaned again.
+// resolve under "/"; ".." cannot climb above the root). Spaces are part of
+// the first and last path elements just as they are inside any other
+// element: real filesystems permit names such as "notes ", and silently
+// trimming them would make permission and sandbox checks authorize a
+// different file than the caller named. It is idempotent: a cleaned path
+// cleans to itself, so a path checked once names the same file wherever it
+// is cleaned again.
 func Clean(p string) string {
 	for {
-		c := path.Clean("/" + strings.TrimPrefix(strings.TrimSpace(p), "./"))
+		c := path.Clean("/" + strings.TrimPrefix(p, "./"))
 		if c == p {
 			return c
 		}

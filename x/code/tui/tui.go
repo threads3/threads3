@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"unicode"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
@@ -657,12 +658,42 @@ func approvalOrder(reqs map[string]deep.ApprovalRequest) []approvalItem {
 	return out
 }
 
+// approvalText removes terminal control characters from attacker-influenced
+// approval details. Workspace filenames may contain newlines or escape bytes on
+// Unix; rendering them raw could insert a fake transcript line or manipulate the
+// terminal exactly while a reviewer is deciding whether to trust that path.
+// Printable Unicode is preserved, and controls are replaced rather than dropped
+// so concatenation cannot create a different-looking path silently.
+func approvalText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '�'
+		}
+		return r
+	}, s)
+}
+
 func (m *uiModel) showApproval() {
 	if len(m.order) == 0 {
 		return
 	}
 	r := m.order[0].req
-	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, clip(string(r.Args), 140))))
+	// Middleware-generated approvals do not always have the original tool input:
+	// filesystem permission prompts, for example, carry a human-oriented
+	// operation/path description. Policy approvals instead have a generic
+	// description plus the decisive arguments. Show both pieces when both exist,
+	// and do not clip or whitespace-normalize them: the exact target is the
+	// security decision itself, and truncation or collapsed spaces can make two
+	// different paths or commands indistinguishable. The soft-wrapping transcript
+	// owns presentation of long details.
+	detail := approvalText(r.Description)
+	if args := approvalText(string(r.Args)); len(args) != 0 && string(r.Args) != "null" {
+		if detail != "" {
+			detail += " "
+		}
+		detail += args
+	}
+	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, detail)))
 }
 
 func (m *uiModel) answer(d deep.Decision) tea.Cmd {

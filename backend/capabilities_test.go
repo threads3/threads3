@@ -18,6 +18,18 @@ import (
 
 var ctx = context.Background()
 
+// Clean preserves spaces inside the first and last path elements. Those
+// spaces are legal filename characters; trimming them would make a sandbox
+// or permission check act on a different directory than the one named.
+func TestCleanPreservesMeaningfulSpaces(t *testing.T) {
+	if got := backend.Clean("/tmp/dir /file "); got != "/tmp/dir /file " {
+		t.Fatalf("Clean() = %q", got)
+	}
+	if got := backend.Clean(" /leading"); got != "/ /leading" {
+		t.Fatalf("Clean() = %q", got)
+	}
+}
+
 // A window read renders exactly like reading the whole file.
 func TestReadLinesMatchesFormatRead(t *testing.T) {
 	long := strings.Repeat("x", 5000)

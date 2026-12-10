@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -283,7 +284,11 @@ func matchGlob(pat, segs []string) bool {
 }
 
 func pathMatch(pat, name string) (bool, error) {
-	return filepath.Match(pat, name)
+	// MatchGlob normalizes both sides to slash-separated virtual paths before
+	// segment matching. path.Match is therefore the correct primitive even on
+	// Windows: filepath.Match would treat the escape character as a path
+	// separator there, making literal glob metacharacters impossible to express.
+	return path.Match(pat, name)
 }
 
 // --- grep -------------------------------------------------------------------

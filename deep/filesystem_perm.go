@@ -88,30 +88,71 @@ func decide(rules []Permission, op Operation, p string) (ok, ask bool) {
 // execute tool's shell, so a denied path is closed to `cat` as it is to
 // read_file. Deny and Ask rules (a shell cannot ask) whose paths are a
 // literal directory or file, optionally ending in "/**", become
-// DenyRead / DenyWrite; Allow rules for reading that precede them and lie
-// inside become AllowRead exceptions. Patterns with wildcards elsewhere
-// ("/**/*.pem") cannot be expressed as sandbox paths and are left to the
-// file tools (skipped lists them). The sandbox can be stricter than the
-// file tools (an allowed write inside a denied directory), never looser.
+// DenyRead / DenyWrite.
+//
+// A recursive Allow-read rule ending in "/**" can become an AllowRead
+// exception inside a later denied parent, but only when no earlier
+// restrictive rule can overlap it. This conservative ordering matters
+// because the operating-system sandbox re-binds a whole directory: if a
+// protected child were hidden first and the allowed parent were then
+// re-bound, that re-bind would expose the child even though the file tools
+// still deny it. Exact Allow paths are intentionally not compiled into
+// exceptions: permission rules do not say whether an exact path is a file
+// or a directory, and re-binding a directory would incorrectly expose its
+// children even though exact file-tool permission does not cover them.
+// Patterns with wildcards elsewhere ("/**/*.pem") cannot be expressed as
+// sandbox paths and are left to the file tools (skipped lists them). The
+// sandbox can be stricter than the file tools (an allowed write inside a
+// denied directory), never looser.
 func ShellRules(rules []Permission) (r backend.ShellRules, skipped []string) {
+	type restrictivePath struct {
+		path string
+	}
+
+	// readRestrictiveBefore records only the read-restrictive rules that precede
+	// an allow. Write-only rules cannot make a read denied, so they must not
+	// disable read exceptions. A later restrictive rule cannot refine that
+	// allow because file permissions are first-match ordered, so it need not
+	// disable the shell exception either. Non-literal read-restrictive
+	// patterns are treated as opaque: they may overlap a later allow in ways
+	// simple path-prefix reasoning cannot prove false, and shell compilation
+	// must fail closed in that case.
+	var readRestrictiveBefore []restrictivePath
+	opaqueReadRestrictiveBefore := false
 	var allowRead []string
+
 	for _, rule := range rules {
 		for _, pat := range rule.Paths {
-			p, ok := literalPrefix(pat)
-			if !ok {
-				if rule.Deny || rule.Ask {
-					skipped = append(skipped, pat)
-				}
-				continue
-			}
+			p, recursive, ok := literalPrefix(pat)
 			read, write := slices.Contains(rule.Operations, OpRead), slices.Contains(rule.Operations, OpWrite)
-			if !rule.Deny && !rule.Ask {
-				if read {
-					allowRead = append(allowRead, p)
+			restrictive := rule.Deny || rule.Ask
+			if !ok {
+				if restrictive {
+					skipped = append(skipped, pat)
+					if read {
+						opaqueReadRestrictiveBefore = true
+					}
 				}
 				continue
 			}
+			if !restrictive {
+				if read && recursive && !opaqueReadRestrictiveBefore {
+					safe := true
+					for _, prior := range readRestrictiveBefore {
+						if under(p, prior.path) || under(prior.path, p) {
+							safe = false
+							break
+						}
+					}
+					if safe {
+						allowRead = append(allowRead, p)
+					}
+				}
+				continue
+			}
+
 			if read {
+				readRestrictiveBefore = append(readRestrictiveBefore, restrictivePath{path: p})
 				r.DenyRead = append(r.DenyRead, p)
 				for _, a := range allowRead {
 					if a != p && under(a, p) {
@@ -127,12 +168,40 @@ func ShellRules(rules []Permission) (r backend.ShellRules, skipped []string) {
 	return r, skipped
 }
 
-// literalPrefix is the path a pattern covers when it is a literal path,
-// optionally ending in "/**" (the path and everything below it).
-func literalPrefix(pat string) (string, bool) {
-	p := strings.TrimSuffix(cleanPath(pat), "/**")
-	if p == "" || p == "/" || strings.ContainsAny(p, "*?[{") {
-		return "", false
+// literalPrefix is the host path a pattern covers when it is a literal path,
+// optionally ending in "/**" (the path and everything below it). The second
+// result reports that recursive trailing form; callers need it because an
+// exact directory permission does not cover its children while an OS mount
+// exception for that directory would. Permission patterns use slash-path
+// glob escaping on every platform, so escaped glob metacharacters must be
+// decoded before the path is handed to the OS sandbox; otherwise a Unix
+// checkout containing a literal backslash would be protected at a
+// doubled-backslash path that does not exist.
+func literalPrefix(pat string) (path string, recursive bool, ok bool) {
+	cleaned := cleanPath(pat)
+	recursive = strings.HasSuffix(cleaned, "/**")
+	p := strings.TrimSuffix(cleaned, "/**")
+	if p == "" || p == "/" {
+		return "", false, false
 	}
-	return p, true
+	var literal strings.Builder
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c == '\\' {
+			// path.Match requires a character after the escape. A trailing
+			// escape is a malformed glob rather than a literal backslash, so it
+			// cannot be represented safely as one sandbox path.
+			if i+1 == len(p) {
+				return "", false, false
+			}
+			i++
+			literal.WriteByte(p[i])
+			continue
+		}
+		if strings.ContainsRune("*?[{", rune(c)) {
+			return "", false, false
+		}
+		literal.WriteByte(c)
+	}
+	return literal.String(), recursive, true
 }
