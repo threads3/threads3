@@ -104,6 +104,7 @@ method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueRun(context.Context, string, string, agent.Input) (string, error)
+method (*Server) EnqueueRunAs(context.Context, string, string, string, string, agent.Input) (string, error)
 method (*Server) EnqueueRunFor(context.Context, string, string, string, agent.Input) (string, error)
 method (*Server) Handler() http.Handler
 method (*Server) Run(context.Context, string, string) (*Run, error)
