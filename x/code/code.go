@@ -487,12 +487,12 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 // shutdown.
 type goStorageDecision struct {
 	redirectModuleCache bool
-	preserveGOPATH      bool
-	// canonicalGOPATH, canonicalGOMODCACHE and canonicalGOENV are environment
-	// rewrites needed when the user's spelling reaches permitted storage through
-	// symlinks. The canonical path names the same physical location, but unlike
-	// an outside alias it is guaranteed to exist in the sandbox's mount namespace.
-	// Empty means no rewrite is needed or no usable canonical path exists.
+	// Canonical rewrites are used only for settings the user had already fixed
+	// explicitly. They make an aliased spelling reachable without introducing a
+	// new semantic pin: in particular the shell never invents GOBIN when it was
+	// unset, never pins a GOPATH-derived module cache across per-command GOPATH
+	// overrides, and never scratches the broader GOPATH merely because its pure
+	// module-cache portion cannot be preserved.
 	canonicalGOPATH     string
 	canonicalGOMODCACHE string
 	canonicalGOBIN      string
@@ -520,7 +520,8 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 	}
 	offline := unknownSettings || effective("GOPROXY") == "off"
 
-	gopaths := filepath.SplitList(effective("GOPATH"))
+	configuredGOPATH := effective("GOPATH")
+	gopaths := filepath.SplitList(configuredGOPATH)
 	if len(gopaths) == 0 && getenv("HOME") != "" {
 		// Go's default GOPATH is HOME/go. Modeling it explicitly lets the shell
 		// canonicalize a symlinked home spelling when that physical location is
@@ -548,8 +549,10 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 			}
 		}
 		if changed {
-			decision.canonicalGOPATH = strings.Join(canonicalGopaths, string(os.PathListSeparator))
 			runtimeGopath = canonicalGopaths[0]
+			if configuredGOPATH != "" {
+				decision.canonicalGOPATH = strings.Join(canonicalGopaths, string(os.PathListSeparator))
+			}
 		}
 	}
 
@@ -563,23 +566,13 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
 		}
 	}
-	if gopath != "" {
-		// go install writes executables to GOBIN when that is configured and to
-		// GOPATH/bin otherwise. Checking the effective install directory directly
-		// covers all three layouts: a missing directory beneath a writable parent
-		// can be created, an existing writable directory remains useful beneath a
-		// read-only GOPATH, and a missing directory beneath a read-only GOPATH
-		// cannot be created. When the install spelling traverses symlinks, the
-		// canonical destination is passed explicitly as GOBIN so Go does not depend
-		// on unmounted or dangling intermediate aliases.
-		installDir := effective("GOBIN")
-		if installDir == "" {
-			installDir = filepath.Join(gopath, "bin")
-		}
-		installAccess := access(installDir)
-		decision.preserveGOPATH = installAccess.writable
-		if installAccess.writable && installAccess.canonical != "" && installAccess.canonical != installDir {
-			decision.canonicalGOBIN = installAccess.canonical
+	if gobin := effective("GOBIN"); gobin != "" {
+		// GOBIN was already explicit, so canonicalizing it does not add the
+		// cross-compilation restriction that introducing a new GOBIN would. An
+		// unset GOBIN is left unset even when GOPATH/bin is symlinked: install
+		// failure is preferable to silently changing Go's per-command semantics.
+		if gobinAccess := access(gobin); gobinAccess.writable && gobinAccess.canonical != "" && gobinAccess.canonical != gobin {
+			decision.canonicalGOBIN = gobinAccess.canonical
 		}
 	}
 	if modcache == "" {
@@ -595,7 +588,13 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// existing link beneath it, such as a pkg symlink to another cache tree.
 		runtimeModcache = filepath.Join(runtimeGopath, "pkg", "mod")
 	}
-	if moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
+	derivedCacheAliased := configuredModcache == "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache
+	if configuredModcache != "" && moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
+		// Explicit GOMODCACHE configuration is already independent of GOPATH, so
+		// canonicalizing it cannot pin a value that a later GOPATH override was
+		// supposed to change. Derived caches do not get the same rewrite: pinning
+		// them would alter per-command GOPATH semantics, so online fallback uses
+		// scratch instead.
 		decision.canonicalGOMODCACHE = moduleAccess.canonical
 	}
 	if offline {
@@ -605,7 +604,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 		// same physical storage while making it reachable inside the namespace.
 		return decision
 	}
-	decision.redirectModuleCache = !moduleAccess.readable || !moduleAccess.writable
+	decision.redirectModuleCache = !moduleAccess.readable || !moduleAccess.writable || derivedCacheAliased
 	return decision
 }
 
@@ -619,6 +618,7 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 // intermediate paths inside the sandbox.
 func goUserSettings(getenv func(string) string, access func(string) goStorageAccess) (map[string]string, string, bool) {
 	file := getenv("GOENV")
+	explicitGOENV := file != ""
 	if file == "off" {
 		return nil, "", false
 	}
@@ -658,7 +658,7 @@ func goUserSettings(getenv func(string) string, access func(string) goStorageAcc
 		settings[string(line[:i])] = string(line[i+1:])
 	}
 	canonical := ""
-	if fileAccess.canonical != "" && fileAccess.canonical != file {
+	if explicitGOENV && fileAccess.canonical != "" && fileAccess.canonical != file {
 		canonical = fileAccess.canonical
 	}
 	return settings, canonical, false
@@ -1055,9 +1055,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		} else if decision.canonicalGOMODCACHE != "" {
 			sandboxedEnvOverrides["GOMODCACHE"] = decision.canonicalGOMODCACHE
 		}
-		if decision.redirectModuleCache && !decision.preserveGOPATH {
-			sandboxedEnvOverrides["GOPATH"] = filepath.Join(scratchDir, "go")
-		} else if decision.canonicalGOPATH != "" {
+		if decision.canonicalGOPATH != "" {
 			sandboxedEnvOverrides["GOPATH"] = decision.canonicalGOPATH
 		}
 	}
