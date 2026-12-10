@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -476,23 +477,68 @@ func (a *Agent) Reconcile(ctx context.Context, thread, key string, v durable.Ver
 // or GOMODCACHE is configuration, not merely a cache location: it may be the
 // only offline copy of required modules. GOPROXY=off has the same implication
 // even when the cache uses Go's default home-relative location, because empty
-// scratch can never be populated in that mode. With networked module downloads
-// and no explicit storage configuration, however, redirection is safe: missing
-// modules can be fetched again, while writes to the hidden host home would fail
-// before the build started.
+// scratch can never be populated in that mode. Those settings may come from the
+// process environment or Go's user settings file, so this helper mirrors the
+// small part of Go's precedence rules needed for the decision. With networked
+// module downloads and no explicit storage configuration, redirection is safe:
+// missing modules can be fetched again, while writes to the hidden host home
+// would fail before the build started.
 func shouldRedirectGoModuleCache(getenv func(string) string) bool {
-	if getenv("GOPROXY") == "off" {
+	settings, unknownSettings := goUserSettings(getenv)
+	effective := func(key string) string {
+		if value := getenv(key); value != "" {
+			return value
+		}
+		return settings[key]
+	}
+	if unknownSettings || effective("GOPROXY") == "off" {
 		return false
 	}
-	// GOENV is Go's file-based configuration channel. It can carry the same
-	// storage and proxy settings as process environment variables, and parsing
-	// it here would incorrectly duplicate Go's merging rules. Treat any selected
-	// settings file as explicit configuration; GOENV=off is the documented way
-	// to disable that file and therefore does not prevent scratch redirection.
-	if goenv := getenv("GOENV"); goenv != "" && goenv != "off" {
-		return false
+	return effective("GOPATH") == "" && effective("GOMODCACHE") == ""
+}
+
+// goUserSettings reads Go's user settings file using the same key=value line
+// format as the go command. Missing or malformed files are ignored, matching
+// Go's tolerant behavior. The settings are used only to avoid destructive
+// cache redirection; the shell still leaves the real file resolution to the go
+// command itself.
+func goUserSettings(getenv func(string) string) (map[string]string, bool) {
+	file := getenv("GOENV")
+	if file == "off" {
+		return nil, false
 	}
-	return getenv("GOPATH") == "" && getenv("GOMODCACHE") == ""
+	if file == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil || dir == "" {
+			return nil, false
+		}
+		file = filepath.Join(dir, "go", "env")
+	} else if !filepath.IsAbs(file) {
+		// A relative GOENV is resolved by each go command in its own working
+		// directory, so interpreting it in the agent process would inspect the
+		// wrong file. Report the settings as unknown so cache redirection is
+		// disabled without pretending that the unseen file contains GOPROXY=off.
+		return nil, true
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, false
+	}
+	settings := map[string]string{}
+	for len(data) > 0 {
+		line := data
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line, data = line[:i], data[i+1:]
+		} else {
+			data = nil
+		}
+		i := bytes.IndexByte(line, '=')
+		if i < 0 || line[0] < 'A' || line[0] > 'Z' {
+			continue
+		}
+		settings[string(line[:i])] = string(line[i+1:])
+	}
+	return settings, false
 }
 
 // removeScratchTree removes an agent-owned temporary tree even when a build
