@@ -858,35 +858,15 @@ func sandboxSpellingChainVisible(path, root, workspace string, visibleRoots []st
 		if err != nil {
 			return false
 		}
-		rawTargetHasDotDot := pathHasDotDot(target)
+		if pathHasDotDot(target) {
+			// Dot-dot resolution depends on whether each earlier component is a
+			// symlink in the kernel's exact traversal order. Canonicalizing the
+			// finished target would hide an intermediate unmounted alias, so this
+			// spelling is conservatively treated as unavailable.
+			return false
+		}
 		if !filepath.IsAbs(target) {
-			// Relative targets are resolved beside the physical directory that
-			// contains the symlink. EvalSymlinks is correct here because that
-			// parent was already traversed successfully; cleaning dot-dot after
-			// this canonical base does not bypass an unresolved symlink.
-			linkParent := filepath.Dir(current)
-			physicalParent, err := filepath.EvalSymlinks(linkParent)
-			if err != nil {
-				return false
-			}
-			target = filepath.Join(physicalParent, target)
-			if rawTargetHasDotDot {
-				resolvedTarget, err := filepath.EvalSymlinks(target)
-				if err != nil {
-					return false
-				}
-				target = resolvedTarget
-			}
-		} else if pathHasDotDot(target) {
-			// Absolute targets containing dot-dot are correct only when the whole
-			// target exists and the kernel resolver can account for symlinks before
-			// each dot-dot. Missing targets with dot-dot are outside this model and
-			// remain conservatively hidden.
-			resolvedTarget, err := filepath.EvalSymlinks(target)
-			if err != nil {
-				return false
-			}
-			target = resolvedTarget
+			target = filepath.Join(filepath.Dir(current), target)
 		}
 		targetRoot, ok := sandboxMountedRootForSpelling(target, workspace, visibleRoots)
 		if !ok || !sandboxSpellingChainVisible(target, targetRoot, workspace, visibleRoots, depth+1) {

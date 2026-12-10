@@ -78,22 +78,39 @@ func TestSandboxSpellingVisibleAcceptsWorkspaceInternalChain(t *testing.T) {
 	}
 }
 
-func TestSandboxSpellingVisibleAcceptsRelativeDotDotLink(t *testing.T) {
+func TestSandboxSpellingVisibleRejectsDotDotAcrossUnmountedAlias(t *testing.T) {
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	target := filepath.Join(workspace, "target")
-	linkDir := filepath.Join(workspace, "links")
 	if err := os.MkdirAll(target, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+	outside := filepath.Join(root, "outside")
+	outsideThrough := filepath.Join(outside, "through")
+	if err := os.MkdirAll(outsideThrough, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	link := filepath.Join(linkDir, "cache-link")
-	if err := os.Symlink(filepath.Join("..", "target"), link); err != nil {
+	// The final kernel-resolved file is inside the workspace, but reaching it
+	// traverses outside/target, which bubblewrap does not mount. Accepting the
+	// canonical destination alone would therefore make the cache unusable.
+	if err := os.Symlink(target, filepath.Join(outside, "target")); err != nil {
 		t.Fatal(err)
 	}
-	if !sandboxSpellingVisible(filepath.Join(link, "pkg", "mod"), workspace, nil) {
-		t.Fatal("workspace-internal relative dot-dot symlink chain not considered visible")
+	if err := os.Symlink(outsideThrough, filepath.Join(workspace, "hop")); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(workspace, "cache-link")
+	if err := os.Symlink("hop"+string(os.PathSeparator)+".."+string(os.PathSeparator)+"target", link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved != target {
+		t.Fatalf("test setup resolved to %q, want %q", resolved, target)
+	}
+	if sandboxSpellingVisible(filepath.Join(link, "pkg", "mod"), workspace, nil) {
+		t.Fatal("dot-dot spelling through an unmounted outside alias considered visible")
 	}
 }
