@@ -609,6 +609,27 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("valid workspace symlink GOPATH env %q, want preserved storage %q", got, wantLinkedWorkspace)
 	}
 
+	// go install writes to GOPATH/bin, not to the GOPATH directory itself. A
+	// read-only root therefore does not make the install destination unusable
+	// when bin already exists and is writable.
+	readonlyGopath := filepath.Join(workdir, "readonly-go-with-bin")
+	if err := os.MkdirAll(filepath.Join(readonlyGopath, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(readonlyGopath, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(readonlyGopath, 0o755) }()
+	if os.Geteuid() != 0 {
+		t.Setenv("GOPATH", readonlyGopath)
+		t.Setenv("GOMODCACHE", hiddenModcache)
+		got, scratch = run(t, cfg)
+		wantScratch = readonlyGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+		if got != wantScratch {
+			t.Fatalf("writable bin GOPATH env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
+		}
+	}
+
 	// A settings symlink inside the workspace is readable by the sandboxed go
 	// command. Its GOPROXY=off setting must still suppress scratch redirection;
 	// otherwise the only offline module cache would be hidden by an empty cache.

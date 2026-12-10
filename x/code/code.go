@@ -515,7 +515,16 @@ func goModuleStorageDecision(getenv func(string) string, visible, writable func(
 			modcache = filepath.Join(getenv("HOME"), "go", "pkg", "mod")
 		}
 	}
-	decision := goStorageDecision{preserveGOPATH: gopath != "" && writable(gopath)}
+	preserveGOPATH := false
+	if gopath != "" {
+		// go install writes executables to GOPATH/bin rather than to the GOPATH
+		// root. Checking bin directly covers all three layouts: a missing bin
+		// beneath a writable GOPATH can be created, an existing writable bin
+		// remains useful beneath a read-only GOPATH, and a missing bin beneath a
+		// read-only GOPATH cannot be created.
+		preserveGOPATH = writable(filepath.Join(gopath, "bin"))
+	}
+	decision := goStorageDecision{preserveGOPATH: preserveGOPATH}
 	if modcache == "" {
 		decision.redirectModuleCache = true
 		return decision
