@@ -502,6 +502,39 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	if got != wantScratch {
 		t.Fatalf("writable split Go storage env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
 	}
+
+	// A configured GOPATH does not have to exist ahead of time. When it lives
+	// inside the writable workspace, the sandboxed go command can create it and
+	// any install binaries there are durable workspace output. Treating the
+	// missing directory as unwritable would move those binaries into scratch,
+	// where they disappear with the session instead of remaining reviewable
+	// project output.
+	workspaceGopath := filepath.Join(workdir, ".workspace-go")
+	t.Setenv("GOPATH", workspaceGopath)
+	t.Setenv("GOMODCACHE", "")
+	got, _ = run(t, cfg)
+	// GOMODCACHE remains empty in the process environment because Go derives it
+	// from the preserved GOPATH internally; the important proof is that neither
+	// variable was replaced by scratch.
+	wantWorkspace := workspaceGopath + "\n\nhttps://proxy.example.test"
+	if got != wantWorkspace {
+		t.Fatalf("missing workspace GOPATH env %q, want preserved workspace storage %q", got, wantWorkspace)
+	}
+
+	// A missing path must be resolved through symlinks before deciding that it
+	// belongs to the workspace. This symlink points at a nonexistent host path;
+	// creating directories through it would write outside the workspace, so the
+	// safe online behavior is still scratch redirection.
+	linkedGopath := filepath.Join(workdir, ".linked-go")
+	if err := os.Symlink("/threads3-missing-gopath-target", linkedGopath); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOPATH", linkedGopath)
+	got, scratch = run(t, cfg)
+	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("symlinked missing GOPATH env %q, want scratch storage %q", got, wantScratch)
+	}
 }
 
 func TestShellScratchIsWritableAcrossSandboxedCommands(t *testing.T) {

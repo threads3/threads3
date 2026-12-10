@@ -571,17 +571,103 @@ func goUserSettings(getenv func(string) string, visible func(string) bool) (map[
 	return settings, false
 }
 
+// resolveSandboxTarget resolves the part of path that already exists while
+// preserving the missing suffix lexically. This distinction matters for cache
+// and install directories: Go can create a missing directory during the build,
+// so nonexistence is not the same as inaccessibility. Resolving the deepest
+// existing ancestor still catches the important escape case — for example, a
+// symlink inside the workspace that points at host storage must make its
+// missing children resolve outside the workspace as well.
+func resolveSandboxTarget(path string) (string, error) {
+	return resolveSandboxTargetDepth(path, 0)
+}
+
+func resolveSandboxTargetDepth(path string, depth int) (string, error) {
+	if depth >= 64 {
+		return "", fmt.Errorf("resolve %q: too many symlink levels", path)
+	}
+	clean := filepath.Clean(path)
+	resolved, err := filepath.EvalSymlinks(clean)
+	if err == nil {
+		return resolved, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+
+	// Walk upward until an existing ancestor is found. The missing components
+	// are collected deepest-first and then reapplied in reverse order. If the
+	// deepest existing component is a regular file rather than a directory, the
+	// child path can never be created, so it is not usable storage.
+	missing := []string{}
+	current := clean
+	for {
+		resolvedAncestor, err := filepath.EvalSymlinks(current)
+		if err == nil {
+			info, err := os.Stat(resolvedAncestor)
+			if err != nil {
+				return "", err
+			}
+			if !info.IsDir() {
+				return "", fmt.Errorf("resolve %q: existing ancestor %q is not a directory", path, resolvedAncestor)
+			}
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
+			}
+			return resolvedAncestor, nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+
+		// EvalSymlinks also reports not-exist when current is a symlink whose
+		// target is missing. Lstat still sees that symlink, and its target is
+		// the location the kernel will actually traverse. Resolve it recursively
+		// so a workspace symlink cannot make missing children look as if they
+		// remain inside the workspace merely because their ultimate destination
+		// has not been created yet.
+		info, lstatErr := os.Lstat(current)
+		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			linkTarget, err := os.Readlink(current)
+			if err != nil {
+				return "", err
+			}
+			if !filepath.IsAbs(linkTarget) {
+				linkTarget = filepath.Join(filepath.Dir(current), linkTarget)
+			}
+			resolvedAncestor, err := resolveSandboxTargetDepth(linkTarget, depth+1)
+			if err != nil {
+				return "", err
+			}
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
+			}
+			return resolvedAncestor, nil
+		}
+		if lstatErr != nil && !os.IsNotExist(lstatErr) {
+			return "", lstatErr
+		}
+
+		parent := filepath.Dir(current)
+		if parent == current {
+			return "", fmt.Errorf("resolve %q: no existing ancestor", path)
+		}
+		missing = append(missing, filepath.Base(current))
+		current = parent
+	}
+}
+
 // sandboxReadVisible approximates the read allowlist shared by the Seatbelt
 // and bubblewrap backends. It intentionally uses the operating system's
-// symlink resolution for both the target and the granted root because both
-// sandbox backends mount resolved paths. A nonexistent target is treated as
-// invisible; for a module cache that is the desired outcome because an absent
-// cache cannot contain the dependencies preservation is meant to protect.
+// symlink resolution for both the granted root and the existing portion of the
+// target because both sandbox backends mount resolved paths. A missing target
+// is still potentially visible when its nearest existing ancestor is visible:
+// the sandboxed command can create it there and then read what it created.
 func sandboxReadVisible(path, workspace string, readRoots []string) bool {
 	if path == "" {
 		return false
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := resolveSandboxTarget(path)
 	if err != nil {
 		return false
 	}
@@ -613,7 +699,7 @@ func sandboxWritableVisible(path, workspace string, writableRoots []string) bool
 	if path == "" {
 		return false
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	resolved, err := resolveSandboxTarget(path)
 	if err != nil {
 		return false
 	}
