@@ -51,13 +51,17 @@ func bwrapArgs(s Spec) []string {
 		args = append(args, bwrapResolverArgs()...)
 	}
 	var bound []string // host paths mounted over the base view and the scratch /tmp
-	if s.RestrictReads {
-		for _, r := range s.ReadRoots {
-			r = resolve(r)
-			if _, err := os.Stat(r); err == nil {
-				args = append(args, "--ro-bind", r, r)
-				bound = append(bound, r)
-			}
+	// ReadRoots are explicit host grants in either read posture. In restricted
+	// mode they are part of the allowlist; in unrestricted mode the root mount
+	// already covers most of them, but this explicit bind is still required for
+	// roots below /tmp because the scratch tmpfs shadows that part of the host
+	// view. Mounting an explicitly granted path read-only here does not widen
+	// the unrestricted view; it restores exactly what the scratch mount hid.
+	for _, r := range s.ReadRoots {
+		r = resolve(r)
+		if _, err := os.Stat(r); err == nil {
+			args = append(args, "--ro-bind", r, r)
+			bound = append(bound, r)
 		}
 	}
 	bind := "--ro-bind"

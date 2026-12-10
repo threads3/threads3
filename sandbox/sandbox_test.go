@@ -63,6 +63,23 @@ func TestBwrapArgs(t *testing.T) {
 	}
 }
 
+func TestBwrapReadRootsRemainVisibleWithoutRestrictedReads(t *testing.T) {
+	ws, root := t.TempDir(), t.TempDir()
+	args := bwrapArgs(Spec{Mode: ModeWorkspaceWrite, Workspace: ws, ReadRoots: []string{root}})
+	got := strings.Join(args, " ")
+	// Both paths normally live below /tmp in tests. The workspace has its own
+	// later bind, while an explicit read root outside the workspace must also
+	// be bound after the scratch tmpfs; otherwise linking metadata or a
+	// toolchain under host /tmp disappears even though unrestricted mode meant
+	// to keep the ordinary host read view.
+	if !strings.Contains(got, "--ro-bind "+resolve(root)+" "+resolve(root)) {
+		t.Fatalf("explicit read root hidden by scratch tmpfs in unrestricted mode:\n%s", got)
+	}
+	if strings.Index(got, "--ro-bind "+resolve(root)) < strings.Index(got, "--tmpfs /tmp") {
+		t.Fatalf("read root must be mounted after scratch tmpfs:\n%s", got)
+	}
+}
+
 func TestBwrapResolvesSymlinks(t *testing.T) {
 	realWS := t.TempDir()
 	sd := filepath.Join(realWS, ".threads3")
