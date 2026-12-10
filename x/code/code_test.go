@@ -459,6 +459,12 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	defaultCacheCfg.SandboxReadRoots = []string{defaultModcache}
 	got, scratch = run(t, defaultCacheCfg)
 	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if runtime.GOOS == "darwin" {
+		// The test cache lives beneath the host temporary directory. Seatbelt
+		// grants that location write access even when the explicit grant is
+		// read-only, so on macOS it is a complete readable+writable cache.
+		wantScratch = "\n\nhttps://proxy.example.test"
+	}
 	if got != wantScratch {
 		t.Fatalf("read-only default cache Go env %q, want writable scratch %q", got, wantScratch)
 	}
