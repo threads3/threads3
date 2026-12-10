@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -107,19 +108,42 @@ var ErrUnsupported = errors.New("backend: operation not supported by this backen
 // Clean makes p a clean absolute virtual path ("" and relative paths
 // resolve under "/"; ".." cannot climb above the root). Spaces are part of
 // the first and last path elements just as they are inside any other
-// element: real filesystems permit names such as "notes ", and silently
-// trimming them would make permission and sandbox checks authorize a
-// different file than the caller named. It is idempotent: a cleaned path
+// element on systems whose filesystems treat them as significant: Unix
+// filesystems permit names such as "notes ", and silently trimming them
+// would make permission and sandbox checks authorize a different file than
+// the caller named. Windows is the exception because ordinary Win32 file
+// APIs do not treat trailing spaces or dots as significant. It is idempotent:
+// a cleaned path
 // cleans to itself, so a path checked once names the same file wherever it
 // is cleaned again.
 func Clean(p string) string {
 	for {
 		c := path.Clean("/" + strings.TrimPrefix(p, "./"))
+		if runtime.GOOS == "windows" {
+			c = cleanWindowsPathSegments(c)
+		}
 		if c == p {
 			return c
 		}
 		p = c
 	}
+}
+
+// cleanWindowsPathSegments applies the part of Win32 path canonicalization
+// that matters for confinement: trailing spaces and dots in a path segment
+// are not significant to ordinary Windows filesystem APIs. They must be
+// removed after path.Clean has resolved dot-dot navigation; removing them
+// first could turn the literal traversal segment ".." into an empty name and
+// accidentally permit a path that the caller did not name. This helper is not
+// a complete Windows canonicalizer (case sensitivity can vary by filesystem
+// and directory), but it prevents the portable trailing-space spelling from
+// becoming a second unchecked name for the same file on Windows.
+func cleanWindowsPathSegments(p string) string {
+	parts := strings.Split(p, "/")
+	for i := 1; i < len(parts); i++ {
+		parts[i] = strings.TrimRight(parts[i], " .")
+	}
+	return path.Clean(strings.Join(parts, "/"))
 }
 
 // under reports whether p is dir or below it.

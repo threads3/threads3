@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +23,9 @@ var ctx = context.Background()
 // spaces are legal filename characters; trimming them would make a sandbox
 // or permission check act on a different directory than the one named.
 func TestCleanPreservesMeaningfulSpaces(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows canonicalizes insignificant trailing spaces")
+	}
 	if got := backend.Clean("/tmp/dir /file "); got != "/tmp/dir /file " {
 		t.Fatalf("Clean() = %q", got)
 	}
