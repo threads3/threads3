@@ -621,6 +621,36 @@ func (q *captureIdentityQueue) Close() error {
 	return nil
 }
 
+func TestEnqueueResumeCopiesAnswersAtAdmission(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	message := schema.Message{Role: schema.RoleUser, Content: []schema.Block{schema.Block{Type: schema.BlockText, Text: "before"}}}
+	answers := map[string]any{"agent/input/0": []schema.Message{message}}
+	_, _ = s.EnqueueResumeAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", answers)
+	answers["agent/input/0"].([]schema.Message)[0].Content[0] = schema.Block{Type: schema.BlockText, Text: "after"}
+	select {
+	case task := <-q.tasks:
+		raw, err := json.Marshal(task.ResumeAnswers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "before") || strings.Contains(string(raw), "after") {
+			t.Fatalf("queued answers were not immutable: %s", raw)
+		}
+		if task.Tenant != "tenant-a" || task.User != "operator-a" {
+			t.Fatalf("resume identity %q/%q", task.Tenant, task.User)
+		}
+	default:
+		t.Fatal("no captured resume task")
+	}
+}
+
 func TestEnqueueRunAsPreservesCallerIdentity(t *testing.T) {
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
