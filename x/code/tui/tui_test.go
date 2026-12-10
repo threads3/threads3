@@ -447,8 +447,8 @@ func TestApprovalAnswerResumes(t *testing.T) {
 	var cmd tea.Cmd
 	model, cmd = model.Update(key(tea.KeyEnter, ""))
 	model = drain(t, model, cmd)
-	if !strings.Contains(model.View().Content, "approval required") {
-		t.Fatalf("no approval in %q", model.View().Content)
+	if view := model.View().Content; !strings.Contains(view, "approval required") || !strings.Contains(view, "a.txt") {
+		t.Fatalf("approval does not show the write target in %q", view)
 	}
 	assertRows := func(wantResults int) {
 		t.Helper()
@@ -570,6 +570,12 @@ func TestEachApprovalNeedsDecision(t *testing.T) {
 
 func TestFilesystemApprovalShowsOperationAndPath(t *testing.T) {
 	dir := t.TempDir()
+	// code.Prepare canonicalizes symlinked temporary roots (notably /var on
+	// macOS). Permission rules must be written against that same canonical
+	// virtual path rather than the unresolved test path.
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("TOKEN=x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
