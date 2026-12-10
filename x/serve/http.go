@@ -305,7 +305,7 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errNotFound("agent"))
 		return
 	}
-	h, err := s.cfg.Store.Create(r.Context(), log.Header{ID: req.ID, Meta: map[string]string{"agent": req.Agent}})
+	h, err := s.createThread(r.Context(), req.Agent, req.ID, nil)
 	if err != nil {
 		writeErr(w, err)
 		return

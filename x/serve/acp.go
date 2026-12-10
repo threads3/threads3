@@ -367,7 +367,7 @@ func (c *acpConn) createSession(ctx context.Context, cwd string) (string, error)
 	if c.s.cfg.Auth != nil {
 		thread = "system/system/" + leaf
 	}
-	h, err := c.s.cfg.Store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"agent": c.agentName, "acp.cwd": cwd}})
+	h, err := c.s.createThread(ctx, c.agentName, thread, map[string]string{"acp.cwd": cwd})
 	if err != nil {
 		return "", err
 	}

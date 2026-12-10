@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -76,6 +77,58 @@ func TestRESTRunAndEntries(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "hello") {
 		t.Fatalf("entries: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestCreateThreadAddsHostBindingMetadata(t *testing.T) {
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	hookErr := errors.New("binding lookup failed")
+	var calls []string
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, ThreadMetadata: func(_ context.Context, agentName, threadID string) (map[string]string, error) {
+		calls = append(calls, agentName+"\x00"+threadID)
+		if threadID == "rejected" {
+			return nil, hookErr
+		}
+		// Include a forged agent key deliberately: thread admission depends on
+		// the registered name, so the server must reserve and rewrite that key
+		// even when the trusted host hook accidentally supplies it.
+		return map[string]string{"workdir": "/srv/workspaces/one", "agent": "forged"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := s.Handler()
+	w := post(t, h, "/v1/threads", map[string]string{"agent": "tester", "id": "bound"})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	info, err := store.Stat(t.Context(), "bound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Header.Meta["workdir"] != "/srv/workspaces/one" || info.Header.Meta["agent"] != "tester" {
+		t.Fatalf("metadata %+v", info.Header.Meta)
+	}
+	// A hook failure is a creation failure, not a partially usable untagged
+	// thread. This matters because workspace-bound agents intentionally fail
+	// closed when the binding metadata is absent.
+	w = post(t, h, "/v1/threads", map[string]string{"agent": "tester", "id": "rejected"})
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("rejected create: %d %s", w.Code, w.Body)
+	}
+	if _, err := store.Stat(t.Context(), "rejected"); !errors.Is(err, log.ErrNotFound) {
+		t.Fatalf("rejected thread stat err %v", err)
+	}
+	want := []string{"tester\x00bound", "tester\x00rejected"}
+	if len(calls) != len(want) || calls[0] != want[0] || calls[1] != want[1] {
+		t.Fatalf("hook calls %q", calls)
 	}
 }
 

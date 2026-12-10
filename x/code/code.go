@@ -114,6 +114,17 @@ type Config struct {
 	// names do not look secret-bearing, and it does not weaken the filesystem
 	// or network sandbox.
 	ShellEnvPassthrough []string
+	// SessionStore optionally replaces the per-project JSONL thread store.
+	// Terminal sessions keep the zero value; service hosts that run several
+	// coding workspaces in one process can instead share one store with their
+	// service kernel so thread status, approvals, forks and execution writes all
+	// use the same authoritative log. The per-project SessionDir is still
+	// created for process metadata and remains hidden from sandboxed commands.
+	// The caller owns the store's lifecycle and any tenant isolation policy.
+	// A file-backed shared store must live under ConfigDir's sessions subtree
+	// (or an equivalently hidden service location): log.Store is opaque here,
+	// so x/code cannot infer and deny every backing file path automatically.
+	SessionStore log.Store
 	// Web configures web_fetch/web_search. ConfigDir is filled when empty;
 	// web_search is present only when Web.Search is non-nil.
 	Web webtool.Config
@@ -137,6 +148,11 @@ type Environment struct {
 	ProjectRoot string
 	ConfigDir   string
 	SessionDir  string
+	// sharedSessionStore records whether the host explicitly replaced the
+	// per-project store. It is unexported because it is a safety property of
+	// this prepared environment, not a mutable service setting: workspace
+	// validation is stricter for shared stores than for the terminal default.
+	sharedSessionStore bool
 	// ShellTempDir is the root for per-agent scratch directories exported as
 	// TMPDIR to shell and Git subprocesses. It lives outside the workspace so
 	// temporary files do not pollute patches, but inside the coding config
@@ -350,17 +366,22 @@ func Prepare(cfg Config) (*Environment, error) {
 	if mode == ModePlan {
 		sbox.Mode = sandbox.ModeReadOnly
 	}
+	store := cfg.SessionStore
+	if store == nil {
+		store = log.NewJSONL(sessionDir)
+	}
 	return &Environment{
-		Workdir:      abs,
-		ProjectRoot:  root,
-		ConfigDir:    conf,
-		SessionDir:   sessionDir,
-		ShellTempDir: scratchDir,
-		Store:        log.NewJSONL(sessionDir),
-		ContextFiles: DiscoverContext(conf, root, abs),
-		SkillDirs:    discoverSkillDirs(conf, root),
-		Policy:       pol,
-		Sandbox:      sbox,
+		Workdir:            abs,
+		ProjectRoot:        root,
+		ConfigDir:          conf,
+		SessionDir:         sessionDir,
+		sharedSessionStore: cfg.SessionStore != nil,
+		ShellTempDir:       scratchDir,
+		Store:              store,
+		ContextFiles:       DiscoverContext(conf, root, abs),
+		SkillDirs:          discoverSkillDirs(conf, root),
+		Policy:             pol,
+		Sandbox:            sbox,
 	}, nil
 }
 
@@ -434,7 +455,18 @@ func (a *Agent) checkWorkspace(ctx context.Context, thread string) error {
 		}
 		return fmt.Errorf("code: inspect session %s: %w", thread, err)
 	}
-	if wd := info.Header.Meta["workdir"]; wd != "" && filepath.Clean(wd) != filepath.Clean(a.Env.Workdir) {
+	wd := info.Header.Meta["workdir"]
+	if wd == "" {
+		// A private per-project store physically isolates old threads that predate
+		// workspace metadata. A host-shared store removes that isolation, so an
+		// untagged thread must fail closed rather than becoming resumable by every
+		// workspace agent connected to the same service backend.
+		if a.Env.sharedSessionStore {
+			return fmt.Errorf("code: shared session %s has no workspace metadata", thread)
+		}
+		return nil
+	}
+	if filepath.Clean(wd) != filepath.Clean(a.Env.Workdir) {
 		return fmt.Errorf("code: session %s belongs to workspace %q, not %q", thread, wd, a.Env.Workdir)
 	}
 	return nil

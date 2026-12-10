@@ -28,6 +28,7 @@ field Config.Quota QuotaPolicy
 field Config.SDK SDKConfig
 field Config.Store log.Store
 field Config.Surfaces []Surface
+field Config.ThreadMetadata func(context.Context, string, string) (map[string]string, error)
 field Config.Triggers []Trigger
 field Config.Webhooks []WebhookTrigger
 field Config.Workers int

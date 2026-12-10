@@ -160,7 +160,23 @@ func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, context
 	if s.cfg.Auth != nil {
 		thread = tenant + "/" + user + "/" + thread
 	}
-	h, err := s.cfg.Store.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"agent": agentName}})
+	validate := func() (string, error) {
+		if _, err := s.threadAgent(ctx, thread, agentName); err != nil {
+			return "", err
+		}
+		return thread, nil
+	}
+	// Message IDs make this path idempotent, so a client retry commonly finds
+	// the deterministic thread already present. Check that case before invoking
+	// the host metadata hook: the hook may reserve external binding state and is
+	// not required to tolerate being executed again for a retry that must simply
+	// return the original context.
+	if _, err := s.cfg.Store.Stat(ctx, thread); err == nil {
+		return validate()
+	} else if !errors.Is(err, log.ErrNotFound) {
+		return "", err
+	}
+	h, err := s.createThread(ctx, agentName, thread, nil)
 	if err == nil {
 		_ = h.Close()
 		return thread, nil
@@ -168,10 +184,7 @@ func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, context
 	if !errors.Is(err, log.ErrExists) {
 		return "", err
 	}
-	if _, err := s.threadAgent(ctx, thread, agentName); err != nil {
-		return "", err
-	}
-	return thread, nil
+	return validate()
 }
 
 func (s *Server) a2aFindThread(ctx context.Context, runID string) string {
@@ -344,7 +357,7 @@ func (s *Server) a2aSend(w http.ResponseWriter, r *http.Request, req a2aRPCReque
 				writeJSON(w, 200, a2aError(req.ID, -32602, err.Error()))
 				return
 			}
-			h, cerr := s.cfg.Store.Create(r.Context(), log.Header{ID: thread, Meta: map[string]string{"agent": agentName}})
+			h, cerr := s.createThread(r.Context(), agentName, thread, nil)
 			if cerr != nil && !errors.Is(cerr, log.ErrExists) {
 				writeJSON(w, 200, a2aError(req.ID, -32603, cerr.Error()))
 				return

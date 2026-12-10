@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 )
@@ -205,6 +207,41 @@ func TestA2ATenantIsolation(t *testing.T) {
 	w = a2aCallToken(t, h, "GetTask", map[string]any{"id": rb.Result.Task.ID}, "alice-token")
 	if !strings.Contains(w.Body.String(), "-32001") {
 		t.Fatalf("cross-user get %s", w.Body)
+	}
+}
+
+func TestA2AFirstMessageRetryDoesNotRepeatThreadMetadataHook(t *testing.T) {
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("once")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	hookCalls := 0
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1, ThreadMetadata: func(context.Context, string, string) (map[string]string, error) {
+		hookCalls++
+		if hookCalls > 1 {
+			return nil, errors.New("duplicate binding reservation")
+		}
+		return map[string]string{"workdir": "/srv/workspaces/a2a"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	params := map[string]any{"message": map[string]any{"messageId": "retry-hook", "role": "ROLE_USER", "parts": []map[string]string{{"text": "hi"}}}}
+	for range 2 {
+		w := a2aCall(t, s.Handler(), "SendMessage", params)
+		if !strings.Contains(w.Body.String(), "TASK_STATE_COMPLETED") {
+			t.Fatalf("send failed: %s", w.Body)
+		}
+	}
+	// The first retry is idempotent because the deterministic context already
+	// exists. Repeating a potentially reserving host hook would make that retry
+	// fail even though no new thread or workspace binding is needed.
+	if hookCalls != 1 {
+		t.Fatalf("metadata hook calls = %d", hookCalls)
 	}
 }
 

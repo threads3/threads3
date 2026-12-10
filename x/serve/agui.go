@@ -246,7 +246,7 @@ func (s *Server) handleAGUI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "serve: thread not found"})
 			return
 		}
-		h, createErr := s.cfg.Store.Create(r.Context(), log.Header{ID: req.ThreadID, Meta: map[string]string{"agent": agentName}})
+		h, createErr := s.createThread(r.Context(), agentName, req.ThreadID, nil)
 		if createErr != nil {
 			writeErr(w, createErr)
 			return
