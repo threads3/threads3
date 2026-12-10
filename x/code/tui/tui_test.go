@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
@@ -564,6 +565,36 @@ func TestEachApprovalNeedsDecision(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
+	}
+}
+
+func TestFilesystemApprovalShowsOperationAndPath(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("TOKEN=x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "r", ToolName: "read_file", Input: json.RawMessage(`{"path":".env"}`)}}}},
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+	}})
+	a, err := code.New(m, code.Config{
+		Workdir: dir, ConfigDir: t.TempDir(), ApprovalMode: code.ModeAuto,
+		DeepOptions: []deep.Option{deep.WithPermissions(deep.AskFor(deep.Read, filepath.Join(dir, ".env")))},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	model := tui.New(tui.Config{Agent: a, Workdir: dir})
+	for _, r := range "read" {
+		model, _ = model.Update(key(r, string(r)))
+	}
+	var cmd tea.Cmd
+	model, cmd = model.Update(key(tea.KeyEnter, ""))
+	model = drain(t, model, cmd)
+	view := model.View().Content
+	if !strings.Contains(view, "read access to ") || !strings.Contains(view, ".env needs approval") {
+		t.Fatalf("approval does not identify its operation and file target: %q", view)
 	}
 }
 

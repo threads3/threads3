@@ -662,7 +662,16 @@ func (m *uiModel) showApproval() {
 		return
 	}
 	r := m.order[0].req
-	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, clip(string(r.Args), 140))))
+	// Middleware-generated approvals do not always have the original tool input:
+	// filesystem permission prompts, for example, carry only a human-oriented
+	// operation/path description. Prefer that description whenever it exists so
+	// the reviewer can tell exactly what is being approved rather than seeing a
+	// blank argument list.
+	detail := r.Description
+	if detail == "" {
+		detail = clip(string(r.Args), 140)
+	}
+	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, detail)))
 }
 
 func (m *uiModel) answer(d deep.Decision) tea.Cmd {
