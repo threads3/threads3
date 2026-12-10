@@ -484,3 +484,28 @@ func TestBwrapResolverArgsForSymlinkTarget(t *testing.T) {
 		t.Fatalf("missing resolver produced mounts: %v", got)
 	}
 }
+
+func TestBwrapNetworkedRestrictedReadsPreserveHostResolver(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires bwrap")
+	}
+	impl := Default()
+	if !impl.Available() {
+		t.Skip("bwrap unavailable")
+	}
+	target, err := filepath.EvalSymlinks("/etc/resolv.conf")
+	if err != nil || target == "/etc/resolv.conf" || underAny(target, bwrapSystemDirs) {
+		t.Skip("host resolver is not a symlink outside the restricted system roots")
+	}
+	cmd, err := impl.Wrap(context.Background(), Spec{
+		Mode: ModeWorkspaceWrite, Workspace: t.TempDir(),
+		RestrictReads: true, Network: true,
+	}, []string{"bash", "-c", "cat /etc/resolv.conf >/dev/null && echo resolver-readable"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "resolver-readable") {
+		t.Fatalf("resolver unavailable in restricted networked bwrap: %v %q", err, out)
+	}
+}
