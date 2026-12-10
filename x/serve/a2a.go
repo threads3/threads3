@@ -160,6 +160,22 @@ func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, context
 	if s.cfg.Auth != nil {
 		thread = tenant + "/" + user + "/" + thread
 	}
+	validate := func() (string, error) {
+		if _, err := s.threadAgent(ctx, thread, agentName); err != nil {
+			return "", err
+		}
+		return thread, nil
+	}
+	// Message IDs make this path idempotent, so a client retry commonly finds
+	// the deterministic thread already present. Check that case before invoking
+	// the host metadata hook: the hook may reserve external binding state and is
+	// not required to tolerate being executed again for a retry that must simply
+	// return the original context.
+	if _, err := s.cfg.Store.Stat(ctx, thread); err == nil {
+		return validate()
+	} else if !errors.Is(err, log.ErrNotFound) {
+		return "", err
+	}
 	h, err := s.createThread(ctx, agentName, thread, nil)
 	if err == nil {
 		_ = h.Close()
@@ -168,10 +184,7 @@ func (s *Server) a2aThread(ctx context.Context, tenant, user, agentName, context
 	if !errors.Is(err, log.ErrExists) {
 		return "", err
 	}
-	if _, err := s.threadAgent(ctx, thread, agentName); err != nil {
-		return "", err
-	}
-	return thread, nil
+	return validate()
 }
 
 func (s *Server) a2aFindThread(ctx context.Context, runID string) string {
