@@ -544,20 +544,20 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("symlinked missing GOPATH env %q, want scratch storage %q", got, wantScratch)
 	}
 
-	// A dangling symlink inside the workspace cannot itself be used as a
-	// creation point, but its intended target is still workspace storage. The
-	// environment therefore uses the canonical target spelling rather than the
-	// dangling alias, keeping modules and install output durable.
+	// A dangling symlink inside the workspace cannot be used as a creation
+	// point. Rather than guessing what its missing target will mean later, the
+	// conservative cache policy treats it as unusable and redirects online
+	// storage to scratch.
 	danglingTarget := filepath.Join(workdir, ".missing-go-target")
 	danglingGopath := filepath.Join(workdir, ".dangling-go")
 	if err := os.Symlink(danglingTarget, danglingGopath); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOPATH", danglingGopath)
-	got, _ = run(t, cfg)
-	wantCanonical := danglingTarget + "\n\nhttps://proxy.example.test"
-	if got != wantCanonical {
-		t.Fatalf("dangling workspace GOPATH env %q, want canonical workspace storage %q", got, wantCanonical)
+	got, scratch = run(t, cfg)
+	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("dangling workspace GOPATH env %q, want scratch storage %q", got, wantScratch)
 	}
 
 	// The sandbox mounts the canonical workspace, not an outside symlink that
@@ -572,7 +572,7 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	canonicalAliasedGopath := filepath.Join(workdir, ".aliased-go")
 	t.Setenv("GOPATH", aliasedGopath)
 	got, _ = run(t, cfg)
-	wantCanonical = canonicalAliasedGopath + "\n\nhttps://proxy.example.test"
+	wantCanonical := canonicalAliasedGopath + "\n\nhttps://proxy.example.test"
 	if got != wantCanonical {
 		t.Fatalf("aliased workspace GOPATH env %q, want canonical workspace storage %q", got, wantCanonical)
 	}
@@ -658,10 +658,9 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 		t.Fatalf("workspace GOENV symlink storage env %q, want empty storage preserved", got)
 	}
 
-	// A symlink below GOPATH can make the derived module cache point at another
-	// workspace location. Once GOPATH itself is canonicalized, GOMODCACHE must
-	// also be canonicalized when that derived spelling still traverses the link;
-	// otherwise Go follows the dangling pkg/mod link and cannot download.
+	// A dangling symlink below GOPATH makes the derived module cache unusable as
+	// a creation point. The GOPATH itself can remain durable, but downloads must
+	// move to scratch instead of following that dangling pkg/mod link.
 	missingPkgTarget := filepath.Join(realGopath, "missing-pkg-target")
 	if err := os.Symlink(missingPkgTarget, filepath.Join(realGopath, "pkg")); err != nil {
 		t.Fatal(err)
@@ -670,29 +669,27 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPATH", validLinkGopath)
 	t.Setenv("GOMODCACHE", "")
 	t.Setenv("GOPROXY", "https://proxy.example.test")
-	got, _ = run(t, cfg)
-	canonicalModcache := filepath.Join(missingPkgTarget, "mod")
-	wantDerivedCanonical := realGopath + "\n" + canonicalModcache + "\nhttps://proxy.example.test"
-	if got != wantDerivedCanonical {
-		t.Fatalf("dangling derived module cache env %q, want canonical modcache %q", got, wantDerivedCanonical)
+	got, scratch = run(t, cfg)
+	wantScratch = realGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	if got != wantScratch {
+		t.Fatalf("dangling derived module cache env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
 	}
 
-	// GOPATH/bin has the same alias problem for go install. Preservation is only
-	// useful if the shell also gives Go the canonical installation destination;
-	// otherwise install follows the dangling bin link and fails even though the
-	// intended target is writable workspace storage.
+	// GOPATH/bin has the same dangling-link boundary for go install. Because the
+	// install destination cannot be created through the link, GOPATH itself is
+	// not durable install storage and moves to scratch with the module cache.
 	missingBinTarget := filepath.Join(realGopath, "missing-bin-target")
 	if err := os.Symlink(missingBinTarget, filepath.Join(realGopath, "bin")); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOMODCACHE", hiddenModcache)
 	got, scratch = run(t, cfg)
-	wantScratch = realGopath + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
+	wantScratch = filepath.Join(scratch, "go") + "\n" + filepath.Join(scratch, "go", "pkg", "mod") + "\nhttps://proxy.example.test"
 	if got != wantScratch {
-		t.Fatalf("dangling bin GOPATH env %q, want preserved GOPATH and scratch modcache %q", got, wantScratch)
+		t.Fatalf("dangling bin GOPATH env %q, want scratch storage %q", got, wantScratch)
 	}
-	if lastGoBin != missingBinTarget {
-		t.Fatalf("dangling bin GOBIN %q, want canonical target %q", lastGoBin, missingBinTarget)
+	if lastGoBin != "" {
+		t.Fatalf("dangling bin GOBIN %q, want no canonical install override", lastGoBin)
 	}
 
 	// Dot-dot components after a symlink are resolved relative to the symlink

@@ -591,8 +591,8 @@ func goModuleStorageDecision(getenv func(string) string, access func(string) goS
 	if configuredModcache == "" && runtimeGopath != "" {
 		// Go derives the module cache after the GOPATH rewrite, not before it.
 		// Comparing against that runtime spelling avoids a redundant GOMODCACHE
-		// override for an ordinary symlinked GOPATH while still bypassing links
-		// beneath it, such as a dangling pkg/mod symlink.
+		// override for an ordinary symlinked GOPATH while still bypassing an
+		// existing link beneath it, such as a pkg symlink to another cache tree.
 		runtimeModcache = filepath.Join(runtimeGopath, "pkg", "mod")
 	}
 	if moduleAccess.canonical != "" && moduleAccess.canonical != runtimeModcache {
@@ -664,67 +664,38 @@ func goUserSettings(getenv func(string) string, access func(string) goStorageAcc
 	return settings, canonical, false
 }
 
-// resolveSandboxTarget resolves the part of path that already exists while
-// preserving the missing suffix lexically. This distinction matters for cache
-// and install directories: Go can create a missing directory during the build,
-// so nonexistence is not the same as inaccessibility. Resolving the deepest
-// existing ancestor still catches the important escape case — for example, a
-// symlink inside the workspace that points at host storage must make its
-// missing children resolve outside the workspace as well. The returned spelling
-// is canonical even when the input is a dangling symlink; callers can therefore
-// use it in the sandbox environment without depending on unmounted aliases.
+// resolveSandboxTarget resolves the existing portion of path and reapplies its
+// missing suffix. Missing directories are not automatically inaccessible: Go can
+// create a module cache or bin directory when its nearest existing ancestor is
+// writable. The resolution is deliberately conservative. Existing paths and
+// existing symlinked ancestors use EvalSymlinks, while a dangling symlink is
+// treated as unusable instead of emulating what the kernel might do if its target
+// is created later. That conservative fallback sends unusual configurations to
+// scratch rather than risking a rewrite to different storage.
 func resolveSandboxTarget(path string) (string, error) {
-	return resolveSandboxTargetDepth(path, 0)
-}
-
-// sandboxPathParent splits one path component without cleaning the remaining
-// parent. filepath.Dir would collapse ".." lexically, but POSIX path resolution
-// must traverse the preceding component first; preserving the raw parent is
-// essential when that preceding component is a symlink or is still missing.
-func sandboxPathParent(path string) (parent, base string) {
-	dir, base := filepath.Split(path)
-	if dir == "" {
-		return ".", base
-	}
-	separatorCutset := string(os.PathSeparator)
-	if runtime.GOOS == "windows" {
-		separatorCutset = `/\`
-	}
-	trimmed := strings.TrimRight(dir, separatorCutset)
-	volume := filepath.VolumeName(dir)
-	if trimmed == volume {
-		// filepath.Split leaves a trailing separator on filesystem roots. Keep one
-		// separator so Unix "/" and Windows volume roots remain absolute roots
-		// instead of turning into empty or volume-relative paths.
-		return volume + string(os.PathSeparator), base
-	}
-	return trimmed, base
-}
-
-func resolveSandboxTargetDepth(path string, depth int) (string, error) {
-	if depth >= 64 {
-		return "", fmt.Errorf("resolve %q: too many symlink levels", path)
-	}
-	// Do not filepath.Clean the input before resolution: POSIX resolves ".."
-	// after following earlier symlinks, so cleaning first can select a different
-	// file when a symlinked directory is followed by dot-dot. EvalSymlinks and
-	// the manual parent walk both need the original spelling to model that
-	// kernel behavior correctly.
-	clean := path
-	resolved, err := filepath.EvalSymlinks(clean)
+	resolved, err := filepath.EvalSymlinks(path)
 	if err == nil {
 		return resolved, nil
 	}
 	if !os.IsNotExist(err) {
 		return "", err
 	}
+	if pathHasDotDot(path) {
+		// Dot-dot after a missing or symlinked component is resolved by the kernel
+		// only after traversing what precedes it. Lexical cleaning can therefore
+		// select a different file. Existing dot-dot paths were already handled by
+		// EvalSymlinks above; missing ones are unusual for toolchain storage, so
+		// reject them rather than approximate kernel creation semantics.
+		return "", fmt.Errorf("resolve %q: missing path contains dot-dot", path)
+	}
 
-	// Walk upward until an existing ancestor is found. The missing components
-	// are collected deepest-first and then reapplied in reverse order. If the
-	// deepest existing component is a regular file rather than a directory, the
-	// child path can never be created, so it is not usable storage.
+	// Once dot-dot is rejected, filepath.Clean cannot change symlink resolution:
+	// it only removes duplicate separators and dot components. That makes simple
+	// lexical parent walking safe. When the walk reaches an existing symlinked
+	// ancestor, EvalSymlinks resolves that ancestor using the kernel's rules and
+	// the missing suffix is reapplied beneath the canonical ancestor.
+	current := filepath.Clean(path)
 	missing := []string{}
-	current := clean
 	for {
 		resolvedAncestor, err := filepath.EvalSymlinks(current)
 		if err == nil {
@@ -735,14 +706,6 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 			if !info.IsDir() {
 				return "", fmt.Errorf("resolve %q: existing ancestor %q is not a directory", path, resolvedAncestor)
 			}
-			// A dot-dot component collected after the first missing component cannot
-			// be collapsed lexically: POSIX must traverse the missing directory before
-			// interpreting that dot-dot. Collapsing it here could select a sibling
-			// that the original spelling cannot actually reach, so treat the path as
-			// unusable rather than rewriting it to different storage.
-			if slices.Contains(missing, "..") {
-				return "", fmt.Errorf("resolve %q: dot-dot follows a missing component", path)
-			}
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
 			}
@@ -751,57 +714,37 @@ func resolveSandboxTargetDepth(path string, depth int) (string, error) {
 		if !os.IsNotExist(err) {
 			return "", err
 		}
-
-		// EvalSymlinks also reports not-exist when current is a symlink whose
-		// target is missing. Lstat still sees that symlink, and its target is
-		// the location the kernel will actually traverse. Resolve it recursively
-		// so the canonical result names the same physical storage that the link
-		// is intended to select, even when the link target has not been created.
-		info, lstatErr := os.Lstat(current)
-		if lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			linkTarget, err := os.Readlink(current)
-			if err != nil {
-				return "", err
-			}
-			if !filepath.IsAbs(linkTarget) {
-				// Relative symlink targets are interpreted beside the symlink after
-				// its parent directories have themselves been resolved. Using the
-				// lexical parent would be wrong when an ancestor is also a symlink.
-				linkParent, _ := sandboxPathParent(current)
-				physicalParent, err := filepath.EvalSymlinks(linkParent)
-				if err != nil {
-					return "", err
-				}
-				linkTarget = filepath.Join(physicalParent, linkTarget)
-			}
-			resolvedAncestor, err := resolveSandboxTargetDepth(linkTarget, depth+1)
-			if err != nil {
-				return "", err
-			}
-			// A dot-dot component collected after the first missing component cannot
-			// be collapsed lexically: POSIX must traverse the missing directory before
-			// interpreting that dot-dot. Collapsing it here could select a sibling
-			// that the original spelling cannot actually reach, so treat the path as
-			// unusable rather than rewriting it to different storage.
-			if slices.Contains(missing, "..") {
-				return "", fmt.Errorf("resolve %q: dot-dot follows a missing component", path)
-			}
-			for i := len(missing) - 1; i >= 0; i-- {
-				resolvedAncestor = filepath.Join(resolvedAncestor, missing[i])
-			}
-			return resolvedAncestor, nil
-		}
-		if lstatErr != nil && !os.IsNotExist(lstatErr) {
+		if info, lstatErr := os.Lstat(current); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("resolve %q: symlink %q has no existing target", path, current)
+		} else if lstatErr != nil && !os.IsNotExist(lstatErr) {
 			return "", lstatErr
 		}
 
-		parent, base := sandboxPathParent(current)
+		parent := filepath.Dir(current)
 		if parent == current {
 			return "", fmt.Errorf("resolve %q: no existing ancestor", path)
 		}
-		missing = append(missing, base)
+		missing = append(missing, filepath.Base(current))
 		current = parent
 	}
+}
+
+// pathHasDotDot reports whether any exact path component is "..". It uses the
+// host operating system's separator rules rather than filepath.Clean so callers
+// can distinguish kernel spelling questions before attempting a conservative
+// missing-path resolution.
+func pathHasDotDot(path string) bool {
+	start := 0
+	for i := 0; i <= len(path); i++ {
+		if i != len(path) && !os.IsPathSeparator(path[i]) {
+			continue
+		}
+		if path[start:i] == ".." {
+			return true
+		}
+		start = i + 1
+	}
+	return false
 }
 
 // sandboxReadResolution approximates the read allowlist shared by the Seatbelt

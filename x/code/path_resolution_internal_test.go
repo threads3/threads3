@@ -21,7 +21,7 @@ func TestResolveSandboxTargetRejectsDotDotAfterMissingComponent(t *testing.T) {
 	}
 }
 
-func TestResolveSandboxTargetUsesPhysicalParentForRelativeLinks(t *testing.T) {
+func TestResolveSandboxTargetRejectsDanglingRelativeLink(t *testing.T) {
 	root := t.TempDir()
 	realDir := filepath.Join(root, "real", "dir")
 	if err := os.MkdirAll(realDir, 0o755); err != nil {
@@ -34,12 +34,10 @@ func TestResolveSandboxTargetUsesPhysicalParentForRelativeLinks(t *testing.T) {
 	if err := os.Symlink(realDir, outerLink); err != nil {
 		t.Fatal(err)
 	}
-	got, err := resolveSandboxTarget(filepath.Join(outerLink, "cache-link"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(root, "real", "missing-target")
-	if got != want {
-		t.Fatalf("relative symlink target resolved to %q, want physical target %q", got, want)
+	// A dangling link is not a creation point even when its target would be
+	// workspace storage after creation. The conservative resolution rejects it
+	// so cache policy can use scratch rather than guessing future kernel state.
+	if _, err := resolveSandboxTarget(filepath.Join(outerLink, "cache-link")); err == nil {
+		t.Fatal("resolveSandboxTarget accepted a dangling relative symlink")
 	}
 }
