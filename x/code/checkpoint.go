@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -655,14 +656,44 @@ func unchangedCheckpointBlob(root *os.Root, rel string, data []byte, executable,
 	if !existing.Mode().IsRegular() {
 		return false, nil
 	}
-	cur, err := root.ReadFile(rel)
+	if existing.Size() != int64(len(data)) {
+		return false, nil
+	}
+	matches, err := regularFileContentMatches(root, rel, data)
+	if err != nil || !matches {
+		return matches, err
+	}
+	return existing.Mode().Perm() == checkpointFilePerm(executable, checkpointPerm, hasCheckpointPerm, existing), nil
+}
+
+// regularFileContentMatches compares a potentially large replacement in
+// bounded memory. The size check happens before opening it so a multi-GiB
+// generated file whose size already differs cannot force an allocation or even
+// a full scan merely because undo is checking whether it may be left untouched.
+func regularFileContentMatches(root *os.Root, rel string, data []byte) (bool, error) {
+	file, err := root.Open(rel)
 	if err != nil {
 		return false, err
 	}
-	if !bytes.Equal(cur, data) {
-		return false, nil
+	defer file.Close()
+	buf := make([]byte, 32*1024)
+	offset := 0
+	for {
+		n, readErr := file.Read(buf)
+		if n > 0 {
+			if offset+n > len(data) || !bytes.Equal(buf[:n], data[offset:offset+n]) {
+				return false, nil
+			}
+			offset += n
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return false, readErr
+		}
 	}
-	return existing.Mode().Perm() == checkpointFilePerm(executable, checkpointPerm, hasCheckpointPerm, existing), nil
+	return offset == len(data), nil
 }
 
 func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) error {
