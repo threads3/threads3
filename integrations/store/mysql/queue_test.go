@@ -68,6 +68,48 @@ func TestSQLQueueScopeComparisonExact(t *testing.T) {
 	}
 }
 
+// TestSQLQueueImmediateRenewalSameMillisecond reproduces the startup ordering
+// introduced by synchronous lease validation: a worker dequeues a row and
+// immediately renews it, often inside the same database millisecond. With the
+// default MySQL changed-row protocol both UPDATE statements compute the same
+// lease expiry, so the second update can legitimately affect zero rows even
+// though ownership is still ours. Renewal must distinguish that unchanged row
+// from a genuinely missing or stolen lease.
+func TestSQLQueueImmediateRenewalSameMillisecond(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Keep every queue statement on one MySQL session and pin that session's
+	// NOW()/CURRENT_TIMESTAMP clock. This makes the unchanged-expiry case
+	// deterministic rather than dependent on sub-millisecond scheduling.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`SET TIMESTAMP = 2000000000.123`); err != nil {
+		t.Fatalf("pin MySQL timestamp: %v", err)
+	}
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "immediate-renew", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-renew-fixed-clock", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Renew(ctx); err != nil {
+		t.Fatalf("renewal lost a lease it still owned: %v", err)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestSQLQueueLegacyMySQLNonASCIIScope reproduces a pre-existing queue table
 // created with a non-UTF8 latin1 collation. The scope café is representable
 // there, so admission succeeds; a byte-wise comparison against the UTF-8
