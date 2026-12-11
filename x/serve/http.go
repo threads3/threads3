@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -389,6 +390,41 @@ func (s *Server) activeRunStatus(ctx context.Context, thread string) string {
 	return ""
 }
 
+// effectInfoWithInput adds the original assistant tool-call input to the
+// small durable effect metadata when the thread history contains that call.
+// Existing logs predate any richer effect metadata, and durable records must
+// stay compact, so this enrichment is a read projection rather than a rewrite
+// of framework execution state. The input member is spliced without a decoded
+// intermediate, preserving exact large-integer spellings for audit review; if
+// the metadata is malformed or already carries input, the authoritative
+// effect bytes are left unchanged.
+func effectInfoWithInput(info, input json.RawMessage) json.RawMessage {
+	if len(input) == 0 || !json.Valid(input) {
+		return info
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(info, &object); err != nil || object == nil {
+		return info
+	}
+	if _, exists := object["input"]; exists {
+		return info
+	}
+	trimmed := bytes.TrimSpace(info)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return info
+	}
+	prefix := bytes.TrimSpace(trimmed[:len(trimmed)-1])
+	out := make([]byte, 0, len(prefix)+len(input)+len(`"input":`)+2)
+	out = append(out, prefix...)
+	if len(prefix) == 0 || prefix[len(prefix)-1] != '{' {
+		out = append(out, ',')
+	}
+	out = append(out, `"input":`...)
+	out = append(out, input...)
+	out = append(out, '}')
+	return out
+}
+
 func (s *Server) projectThread(ctx context.Context, thread string) (string, []durable.Pending, error) {
 	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
 	if err != nil {
@@ -405,9 +441,19 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 	}
 	awaits := map[string]log.AwaitData{}
 	effects := map[string]struct {
-		data log.EffectData
-		id   string
+		data  log.EffectData
+		id    string
+		input json.RawMessage
 	}{}
+	// Durable effect starts deliberately carry only small routing metadata.
+	// The exact tool input already exists once in the assistant tool-use
+	// message; collect those raw inputs here so the projection can expose the
+	// command or external payload an operator must inspect without duplicating
+	// potentially large input into every effect-start record. Keep the values
+	// as raw JSON: they are audit input, and decoding them into interface{}
+	// would round large integers before a console or SDK client could read the
+	// original spelling.
+	toolInputs := map[string]json.RawMessage{}
 	var order []string
 	open := func(key string) {
 		for _, existing := range order {
@@ -419,6 +465,33 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 	}
 	for _, e := range path {
 		switch e.Type {
+		case log.Message.Name(), log.Injected.Name():
+			var message schema.Message
+			if e.Type == log.Message.Name() {
+				d, err := log.Message.Decode(e)
+				if err != nil {
+					return "", nil, err
+				}
+				message = d
+			} else {
+				d, err := log.Injected.Decode(e)
+				if err != nil {
+					return "", nil, err
+				}
+				message = d.Message
+			}
+			for _, block := range message.Content {
+				switch {
+				case block.Type == schema.BlockToolUse && message.Role == schema.RoleAssistant && block.ToolCallID != "" && len(block.Input) != 0:
+					toolInputs[block.ToolCallID] = append(json.RawMessage(nil), block.Input...)
+				case block.Type == schema.BlockToolResult && block.ToolCallID != "":
+					// Inputs are review context only until their call has a
+					// recorded result. Dropping answered calls keeps one large
+					// thread projection from retaining every historical file
+					// write or shell command merely to serve one unknown effect.
+					delete(toolInputs, block.ToolCallID)
+				}
+			}
 		case log.Await.Name():
 			d, err := log.Await.Decode(e)
 			if err != nil {
@@ -438,10 +511,23 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 				return "", nil, err
 			}
 			if d.Phase == log.EffectPhaseStarted {
+				// Capture the input visible at this start entry rather than
+				// looking up call_id after the scan: model-generated IDs are only
+				// unique within one assistant reply and can recur in later turns.
+				// The effect started after its assistant message, so the current
+				// mapping is the nearest preceding use of that ID on this branch.
+				var meta struct {
+					CallID string `json:"call_id"`
+				}
+				input := json.RawMessage(nil)
+				if json.Unmarshal(d.Info, &meta) == nil && meta.CallID != "" {
+					input = append(json.RawMessage(nil), toolInputs[meta.CallID]...)
+				}
 				effects[d.Key] = struct {
-					data log.EffectData
-					id   string
-				}{data: d, id: e.ID}
+					data  log.EffectData
+					id    string
+					input json.RawMessage
+				}{data: d, id: e.ID, input: input}
 				open(d.Key)
 			} else {
 				delete(effects, d.Key)
@@ -468,7 +554,7 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 			continue
 		}
 		if e, ok := effects[key]; ok {
-			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: e.data.Info, EffectID: e.id})
+			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: effectInfoWithInput(e.data.Info, e.input), EffectID: e.id})
 		}
 	}
 	status := "unknown"
