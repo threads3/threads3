@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -393,10 +394,14 @@ func (s *SQLStore) ReadEntries(ctx context.Context, id string, from int64, n int
 		if from == 0 {
 			out = FillHashes(out)
 		} else {
-			// Sequences are contiguous, so from+len(out) is one past the last
-			// sequence the caller requested. The prefix query therefore includes
-			// both the migration base and the originally requested rows.
-			end := from + int64(len(out))
+			// Rows are ordered, so the last requested sequence bounds the prefix
+			// needed for hash reconstruction. Use an unlimited prefix read only
+			// for the theoretical MaxInt64 edge, where no exclusive upper bound
+			// can represent inclusion of that final sequence without overflow.
+			end := int64(-1)
+			if last := out[len(out)-1].Seq; last < math.MaxInt64 {
+				end = last + 1
+			}
 			all, err := s.selectEntries(ctx, id, 0, end, 0)
 			if err != nil {
 				return nil, err
