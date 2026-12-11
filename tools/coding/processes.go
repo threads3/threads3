@@ -112,8 +112,11 @@ func BackgroundProcessesSupported() bool {
 // begin. A running lease remains counted while its exact shell leader is
 // alive, while any non-zombie member of its process group remains, or while
 // its owning agent process is still alive and may merely not have published
-// the terminal reaping update yet. Conversely, a running lease whose owner,
-// leader and group are all gone does not block forever on stale metadata.
+// the terminal reaping update yet. A lost lease is outcome-uncertain rather
+// than terminal: it still counts while its leader or process group may be
+// alive, but does not block forever once both are gone. Conversely, a running
+// lease whose owner, leader and group are all gone does not block forever on
+// stale metadata.
 //
 // Leases are written by atomic rename, so the scan does not take the manager
 // lock or create the lease directory. Malformed lease metadata is an error:
@@ -163,8 +166,19 @@ func CountActiveProcesses(dir string) (int, error) {
 			} else if processLive(meta.PID, meta.StartToken) || processGroupAlive(meta.PGID) || processLive(meta.OwnerPID, meta.OwnerStart) {
 				active++
 			}
-		case processExited, processKilled, processTimedOut, processLost:
-			// These are the terminal states written by the current manager.
+		case processLost:
+			// Lost is not proof of termination: crash recovery uses it when the
+			// owner disappeared before the manager could verify or clean up the
+			// process group. In particular the shell leader may already have exited
+			// while workers in the same group continue writing. A lease without a
+			// process-group id is even less certain because it includes the crash
+			// window after exec but before the running metadata update.
+			if meta.PGID <= 0 || processLive(meta.PID, meta.StartToken) || processGroupAlive(meta.PGID) {
+				active++
+			}
+		case processExited, processKilled, processTimedOut:
+			// These are the terminal states written by the current manager after
+			// process-group accounting or an ownership-verified cleanup decision.
 		default:
 			// A downgraded host can encounter a lifecycle state introduced by a
 			// newer manager. Unknown states are counted because only the states

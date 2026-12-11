@@ -131,6 +131,39 @@ func TestCountActiveProcessesFailsClosedForIncompleteOrUnknownLeaseStates(t *tes
 	}
 }
 
+func TestCountActiveProcessesCountsLostLeaseWithSurvivingProcessGroup(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	// Crash recovery can mark a lease lost when the owner disappears after the
+	// shell leader has already exited. A background worker in the same process
+	// group can nevertheless continue writing, so rollback must not treat lost
+	// as terminal merely because the durable turn is over.
+	cmd := exec.Command("bash", "-c", "sleep 30 & exit 0")
+	detachProcess(cmd)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pgid := cmd.Process.Pid
+	startToken := processStartToken(pgid)
+	defer func() { _ = signalKillGroup(pgid) }()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("orphaning shell: %v", err)
+	}
+	if !processGroupAlive(pgid) {
+		t.Skip("orphaned worker did not retain the shell process group")
+	}
+
+	dir := t.TempDir()
+	writeCountProbeLease(t, dir, "proc_00000000000000000000000000000000.json", processMeta{
+		ID: "proc_00000000000000000000000000000000", Status: processLost,
+		PID: pgid, PGID: pgid, StartToken: startToken,
+	})
+	if count, err := CountActiveProcesses(dir); err != nil || count != 1 {
+		t.Fatalf("lost lease with surviving group count=%d err=%v", count, err)
+	}
+}
+
 func TestCountActiveProcessesTracksLiveProcessUntilClose(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")
