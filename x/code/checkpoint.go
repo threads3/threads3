@@ -36,8 +36,11 @@ func checkpointMetaRef(id string) string  { return checkpointRefPrefix + id + "-
 func gitCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	// Recovery operations must not execute repository-configured hooks. Blob
 	// contents are copied with --no-filters, so clean/smudge filters do not
-	// execute either.
-	args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
+	// execute either. Replacement refs are mutable history rewriting rather
+	// than part of checkpoint object identity, so object lookup must ignore
+	// them as well; otherwise restoring a content-addressed checkpoint could
+	// silently produce whichever bytes a later replace ref substituted.
+	args = append([]string{"--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)

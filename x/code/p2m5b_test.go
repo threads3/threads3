@@ -629,6 +629,53 @@ func TestUndoKeepsPrivateFilePermissions(t *testing.T) {
 	}
 }
 
+func TestUndoIgnoresReplacementObjects(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	git(t, dir, "commit", "-m", "base")
+	cp, err := code.CreateCheckpoint(ctx, dir, "replaceable object")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitOut := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	originalOID := gitOut("rev-parse", ":a.txt")
+	h := exec.Command("git", "hash-object", "-w", "--stdin")
+	h.Dir = dir
+	h.Stdin = strings.NewReader("replacement")
+	out, err := h.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "replace", originalOID, strings.TrimSpace(string(out)))
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("later"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Replacement refs are mutable history rewriting, not part of the immutable
+	// checkpoint object identity. Recovery must use the object recorded in the
+	// checkpoint rather than whichever blob a later replace ref substitutes.
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(b) != "original" {
+		t.Fatalf("replaced checkpoint object restored %q %v", b, err)
+	}
+}
+
 func TestCheckpointRejectsSubmodule(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")
