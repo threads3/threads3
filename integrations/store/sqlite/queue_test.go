@@ -121,6 +121,37 @@ func TestSQLQueuePlacementFiltersDequeue(t *testing.T) {
 	}
 }
 
+func TestSQLQueueExplicitEmptyPlacementOnlyClaimsUnconstrained(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	const scope = "queue-placement-empty-filter"
+	q, err := serve.NewSQLQueue(db, log.SQLite, scope,
+		serve.WithSQLQueuePollInterval(5*time.Millisecond),
+		serve.WithSQLQueuePlacements())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	foreign := queueTask("run-01-placed", "thread-placed")
+	foreign.Placement = "host-b"
+	universal := queueTask("run-02-universal", "thread-universal")
+	for _, task := range []serve.Task{foreign, universal} {
+		if err := q.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != universal.ID || got.Placement != "" {
+		t.Fatalf("empty-placement worker lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLQueuePlacementDoesNotLeaseForeignRows(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)

@@ -112,6 +112,7 @@ func WithSQLQueuePollInterval(interval time.Duration) SQLQueueOption {
 // sandbox or tenant-isolation mechanism.
 func WithSQLQueuePlacements(placements ...string) SQLQueueOption {
 	return func(q *SQLQueue) {
+		q.placementFilter = true
 		q.placements = append(q.placements, placements...)
 	}
 }
@@ -128,9 +129,10 @@ type SQLQueue struct {
 	once   sync.Once
 	closed chan struct{}
 
-	placements    []string
-	placementSQL  string
-	placementArgs []any
+	placementFilter bool
+	placements      []string
+	placementSQL    string
+	placementArgs   []any
 }
 
 // NewSQLQueue constructs a queue over db. The caller retains ownership of db.
@@ -171,13 +173,19 @@ func (q *SQLQueue) normalizePlacements() {
 		accepted = append(accepted, placement)
 	}
 	q.placements = append([]string(nil), accepted...)
-	if len(q.placements) == 0 {
+	if !q.placementFilter {
 		return
 	}
 	clauses := make([]string, 0, len(q.placements))
 	for _, key := range q.placements {
 		clauses = append(clauses, "("+q.eq("p.placement")+")")
 		q.placementArgs = append(q.placementArgs, q.eqArgs(key)...)
+	}
+	if len(clauses) == 0 {
+		// An explicitly placement-filtered worker with no keys may still take
+		// unconstrained work, but must not fall back to the historical unfiltered
+		// shape and claim foreign rows.
+		clauses = append(clauses, "1=0")
 	}
 	correlation := q.placementCorrelation()
 	missing := `NOT EXISTS (SELECT 1 FROM serve_queue_placement p WHERE ` + correlation + `)`
