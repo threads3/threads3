@@ -756,7 +756,7 @@ func TestRESTResumeNormalizesWholeNumberDecimalEdits(t *testing.T) {
 	defer s.Close()
 	h := s.Handler()
 	createThread(t, h, "approval-decimal")
-	body := []byte(`{"answers":{"deep/approval/edit":{"type":"edit","args":{"n":12.0}}}}`)
+	body := []byte(`{"answers":{"deep/approval/edit":{"type":"edit","args":{"n":12.0,"zero":-0.0}}}}`)
 	r := httptest.NewRequest("POST", "/v1/threads/approval-decimal/resume", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -770,6 +770,9 @@ func TestRESTResumeNormalizesWholeNumberDecimalEdits(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), `"n":12`) || strings.Contains(string(raw), `"n":12.0`) {
 		t.Fatalf("whole-number decimal edit was not normalized: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"zero":-0`) {
+		t.Fatalf("signed zero edit lost its sign: %s", raw)
 	}
 }
 

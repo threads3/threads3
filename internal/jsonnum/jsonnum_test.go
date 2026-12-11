@@ -2,7 +2,9 @@ package jsonnum
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizeIntegers(t *testing.T) {
@@ -30,7 +32,18 @@ func TestNormalizeIntegers(t *testing.T) {
 		}
 	}
 	nested := got["nested"].([]any)[0].(map[string]any)["zero"]
-	if nested != json.Number("0") {
+	if nested != json.Number("-0") {
 		t.Errorf("nested zero = %#v", nested)
+	}
+}
+
+func TestNormalizeIntegersLargeFractionDoesNotUseExactRationalWork(t *testing.T) {
+	input := json.Number("0." + strings.Repeat("1", 1_000_000))
+	start := time.Now()
+	if got := NormalizeIntegers(input); got != input {
+		t.Fatalf("non-integral fraction changed")
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("large fraction normalization took %v", elapsed)
 	}
 }
