@@ -619,3 +619,192 @@ func TestServeWaitRunUsesSharedSQLState(t *testing.T) {
 		t.Fatalf("shared run %+v", run)
 	}
 }
+
+// TestServeSQLWorkerReleasesUnknownAgent reproduces heterogeneous worker
+// startup in a distributed queue: intake can admit a row before a separate
+// worker process has scanned and registered that workspace agent. Treating the
+// temporary registry miss as execution failure would acknowledge and delete
+// the only durable copy, so the later scan could never recover the prompt.
+func TestServeSQLWorkerReleasesUnknownAgent(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-unknown-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "serve-unknown-agent", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.Create(ctx, log.Header{ID: "unknown-agent-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	registry := serve.NewRegistry()
+	s, err := serve.New(serve.Config{Agents: registry, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "unknown-agent-run", Agent: "tester", Thread: "unknown-agent-thread", Input: agent.Prompt("hi")}); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the already running worker has actually leased the row while
+	// the agent is absent, then imitate the worker filesystem scan catching up.
+	// Attempts are incremented inside dequeue's SQL transaction, so this avoids
+	// depending on whether 30ms happened to be enough scheduling time on CI.
+	leaseDeadline := time.Now().Add(2 * time.Second)
+	for {
+		var attempts int
+		err := db.QueryRow(`SELECT attempts FROM serve_queue WHERE scope='serve-unknown-agent' AND id='unknown-agent-run'`).Scan(&attempts)
+		if err == nil && attempts > 0 {
+			break
+		}
+		if time.Now().After(leaseDeadline) {
+			t.Fatalf("worker did not lease unknown-agent row before registration (scan err %v)", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("recovered")), Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.Register("tester", func(context.Context) (serve.Agent, error) { return a, nil })
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	run, err := s.WaitRun(wait, "unknown-agent-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result.Text() != "recovered" {
+		t.Fatalf("unknown-agent recovery run %+v", run)
+	}
+}
+
+type selectiveBlockingAgent struct {
+	crashTestAgent
+	occupiedThread string
+	release        <-chan struct{}
+}
+
+func (a *selectiveBlockingAgent) Invoke(ctx context.Context, thread string, in agent.Input) (*agent.Result, error) {
+	if thread == a.occupiedThread {
+		a.once.Do(func() { close(a.started) })
+		select {
+		case <-a.release:
+			return nil, context.Canceled
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return &agent.Result{Thread: thread, Status: agent.StatusReady}, nil
+}
+
+// TestServeDoesNotResurrectRemoteTerminalPlaceholder reproduces the admitting service's
+// stale-copy hazard: its worker is occupied, a second worker completes the SQL
+// row, and the terminal SQL row is later pruned. Admission must not create a
+// never-executed local queued placeholder for distributed work; after bounded
+// SQL retention ends, the honest result is absence rather than resurrection as
+// queued work.
+func TestServeDoesNotResurrectRemoteTerminalPlaceholder(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-remote-placeholder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "serve-remote-placeholder", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, thread := range []string{"occupied-thread", "remote-terminal-thread"} {
+		h, err := st.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"agent": "tester"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Close()
+	}
+	releaseOccupied := make(chan struct{})
+	occupied := &selectiveBlockingAgent{
+		crashTestAgent: crashTestAgent{started: make(chan struct{})},
+		occupiedThread: "occupied-thread",
+		release:        releaseOccupied,
+	}
+	controlRegistry := serve.NewRegistry()
+	controlRegistry.Register("tester", func(context.Context) (serve.Agent, error) { return occupied, nil })
+	control, err := serve.New(serve.Config{Agents: controlRegistry, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	occupiedRun, err := control.EnqueueRun(ctx, "tester", "occupied-thread", agent.Prompt("hold the control worker"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-occupied.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("control worker did not start the occupying run")
+	}
+
+	remoteAgent := &selectiveBlockingAgent{crashTestAgent: crashTestAgent{started: make(chan struct{})}}
+	remoteRegistry := serve.NewRegistry()
+	remoteRegistry.Register("tester", func(context.Context) (serve.Agent, error) { return remoteAgent, nil })
+	remote, err := serve.New(serve.Config{Agents: remoteRegistry, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	targetRun, err := control.EnqueueRun(ctx, "tester", "remote-terminal-thread", agent.Prompt("run remotely"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	run, err := remote.WaitRun(wait, targetRun)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" {
+		t.Fatalf("remote run before pruning %+v", run)
+	}
+	// Listing is the console path that first observes the remote terminal row.
+	// Adoption through that summary-only path must still preserve the full SQL
+	// result while it is retained; otherwise the local terminal copy would hide
+	// it from subsequent Run lookups even before retention pruning.
+	listedBeforePrune, err := control.Runs(ctx, "remote-terminal-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listedBeforePrune) != 1 || listedBeforePrune[0].Status != "done" {
+		t.Fatalf("shared run list before SQL pruning %+v", listedBeforePrune)
+	}
+	beforePrune, err := control.Run(ctx, "remote-terminal-thread", targetRun)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforePrune.Status != "done" || beforePrune.Result == nil {
+		t.Fatalf("adopted run before SQL pruning %+v", beforePrune)
+	}
+	// Simulate the queue implementation's bounded terminal-row retention. Once
+	// the shared operational row is legitimately gone, the admitting service
+	// must not resurrect its own never-executed copy as queued work.
+	if _, err := db.Exec(`DELETE FROM serve_runs WHERE scope='serve-remote-placeholder' AND id=?`, targetRun); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := control.Run(ctx, "remote-terminal-thread", targetRun); err == nil || err.Error() != "serve: run not found" {
+		t.Fatalf("run after SQL pruning err=%v", err)
+	}
+	listed, err := control.Runs(ctx, "remote-terminal-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("run list after SQL pruning %+v", listed)
+	}
+	close(releaseOccupied)
+	wait, cancel = context.WithTimeout(ctx, 5*time.Second)
+	_, _ = control.WaitRun(wait, occupiedRun)
+	cancel()
+}

@@ -118,4 +118,29 @@ func TestSQLQueueSmokeMySQL(t *testing.T) {
 	if err := q.CancelTask(ctx, "run1"); err != nil {
 		t.Fatal(err)
 	}
+	// Exercise the ownership-checked release path on every SQL dialect. The
+	// x/serve worker uses it when a distributed worker cannot construct the
+	// leased agent yet; dialect-specific timestamp arithmetic must therefore be
+	// covered by the database smoke tests rather than only by SQLite.
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-release", Agent: "tester", Thread: "thread1", Input: agent.Prompt("release")}); err != nil {
+		t.Fatal(err)
+	}
+	releaseLease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releasing, ok := releaseLease.(serve.ReleasingLease)
+	if !ok {
+		t.Fatalf("SQL lease does not implement ReleasingLease: %T", releaseLease)
+	}
+	if err := releasing.Release(ctx); err != nil {
+		t.Fatal(err)
+	}
+	released, err := q.Run(ctx, "run-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if released.Status != "queued" {
+		t.Fatalf("released run %+v", released)
+	}
 }

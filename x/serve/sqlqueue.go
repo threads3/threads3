@@ -261,12 +261,13 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	var t Task
 	var raw string
 	var leaseUntil int64
+	var attempts int64
 	suffix := ""
 	if q.d != log.SQLite {
 		suffix = " FOR UPDATE SKIP LOCKED"
 	}
-	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms FROM serve_queue WHERE `+q.eq("scope")+` AND lease_until_ms<`+q.nowExpr()+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), q.eqArgs(q.scope)...).
-		Scan(&t.ID, &t.Agent, &t.Thread, &raw, &leaseUntil)
+	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms,attempts FROM serve_queue WHERE `+q.eq("scope")+` AND lease_until_ms<`+q.nowExpr()+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), q.eqArgs(q.scope)...).
+		Scan(&t.ID, &t.Agent, &t.Thread, &raw, &leaseUntil, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -311,7 +312,7 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	if err := tx.Commit(); err != nil {
 		return nil, false, err
 	}
-	return &sqlLease{q: q, task: t, owner: leaseOwner}, true, nil
+	return &sqlLease{q: q, task: t, owner: leaseOwner, attempts: attempts + 1}, true, nil
 }
 
 // CancelTask removes a queued or leased task, making cancellation durable:
@@ -352,9 +353,10 @@ func (q *SQLQueue) Close() error {
 }
 
 type sqlLease struct {
-	q     *SQLQueue
-	task  Task
-	owner string
+	q        *SQLQueue
+	task     Task
+	owner    string
+	attempts int64
 }
 
 func (l *sqlLease) Task() Task { return l.task }
@@ -390,6 +392,45 @@ func (l *sqlLease) Renew(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+	}
+	return tx.Commit()
+}
+
+// Release returns a still-owned row to the shared queue without recording a
+// terminal execution result. It is used for placement/registration misses, not
+// ordinary agent failures. The owner predicate provides the same ownership
+// guarantee as Done: if cancellation removed the row or another owner replaced
+// this lease, the release fails closed instead of resurrecting that work. The
+// operational row is restored to queued in the same transaction when possible;
+// terminal shared state (notably cancellation) is preserved by writeRun.
+func (l *sqlLease) Release(ctx context.Context) error {
+	tx, err := l.q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// A released registration miss can otherwise become a tight dequeue/release
+	// loop when no worker on the host can construct that agent yet. Keep the row
+	// durable but hide it for a small attempt-proportional backoff. This is not
+	// lease ownership: the owner is cleared atomically below, so any worker may
+	// claim the row once the backoff expires. The 2s cap bounds recovery delay
+	// while still preventing a permanently unconstructible agent from turning
+	// every idle worker into a database hot loop.
+	backoffMs := int64(50)
+	if l.attempts >= 40 {
+		backoffMs = 2000
+	} else if l.attempts > 1 {
+		backoffMs = l.attempts * 50
+	}
+	res, err := tx.ExecContext(ctx, l.q.query("UPDATE serve_queue SET owner='', lease_until_ms=("+l.q.nowExpr()+"+?) WHERE "+l.q.eq("scope")+" AND "+l.q.eq("id")+" AND "+l.q.eq("owner")), append([]any{backoffMs}, l.q.eqArgs(l.q.scope, l.task.ID, l.owner)...)...)
+	if err != nil {
+		return err
+	}
+	if err := leaseRowsAffected(res); err != nil {
+		return err
+	}
+	if err := l.q.writeRun(ctx, tx, &Run{ID: l.task.ID, Agent: l.task.Agent, Thread: l.task.Thread, Status: "queued"}, true); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -556,3 +597,4 @@ func leaseRowsAffected(res sql.Result) error {
 var _ CancelingQueue = (*SQLQueue)(nil)
 var _ RunListingQueue = (*SQLQueue)(nil)
 var _ Lease = (*sqlLease)(nil)
+var _ ReleasingLease = (*sqlLease)(nil)
