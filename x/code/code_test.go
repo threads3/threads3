@@ -1817,6 +1817,42 @@ func TestAskModeRespondSkipsToolAndReturnsSuccessfulOperatorResult(t *testing.T)
 	}
 }
 
+func TestPolicyRespondSurvivesSmallTalkBeforeFirstApproval(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		textStep("hello"),
+		callStep("write", "write_file", `{"path":"after-small-talk.txt","content":"must not be written"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("small talk %+v", res)
+	}
+	res, err = a.Invoke(ctx, res.Thread, deep.Prompt("write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("approval after small talk %+v", res)
+	}
+	reqs := deep.Requests(res)
+	offerRespond := false
+	for _, req := range reqs {
+		offerRespond = offerRespond || slices.Contains(req.Allowed, deep.Respond)
+	}
+	if !offerRespond {
+		t.Fatalf("respond disappeared after small talk: %+v", reqs)
+	}
+}
+
 func TestPolicyRespondUpgradeKeepsOldApprovalsResumable(t *testing.T) {
 	workdir, conf := setupProject(t)
 	m := fake.New(fake.Config{Steps: []fake.Step{

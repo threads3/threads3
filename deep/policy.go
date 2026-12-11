@@ -43,6 +43,22 @@ func Policy(cfg PolicyConfig) agent.Middleware { return policyMW{cfg: cfg} }
 
 func (policyMW) Name() string { return "policy" }
 
+// WrapModel eagerly initializes the respond prompt version before the first
+// model suspension/completion boundary. If the pin were first written inside a
+// later tool call, a perfectly new thread that merely exchanged small talk
+// would already look like a pre-upgrade thread and permanently lose respond.
+// The wrapper is a no-op for default hosts that do not opt in.
+func (p policyMW) WrapModel(next agent.ModelHandler) agent.ModelHandler {
+	return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+		if p.cfg.AllowRespond {
+			if c, ok := durable.FromContext(ctx); ok {
+				durable.Version(c, policyRespondChangeID, 1, 2)
+			}
+		}
+		return next(ctx, req)
+	}
+}
+
 func policyApprovalKey(call *agent.ToolCall) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%d", call.ID, call.Sequence)))
 	return "deep/policy-approval/" + hex.EncodeToString(sum[:16])
