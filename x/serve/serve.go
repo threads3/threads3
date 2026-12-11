@@ -4,6 +4,7 @@ package serve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"iter"
@@ -15,6 +16,7 @@ import (
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/jsonnum"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
@@ -148,6 +150,12 @@ type Task struct {
 	User          string
 	QuotaAdmitted bool
 	Input         agent.Input
+	// ResumeAnswers, when non-nil, makes this task a durable resume rather
+	// than a new input invocation. An empty non-nil map is a continuation-only
+	// task; it is distinct from nil so SQL queue round trips preserve that
+	// intent. Delivery remains at-least-once: exact duplicate answer retries
+	// are filtered by durable.Resume before the workflow continuation runs.
+	ResumeAnswers map[string]any
 }
 
 // Lease is one checked-out task. Done acknowledges terminal processing;
@@ -468,6 +476,45 @@ func (s *Server) admitQuota(ctx context.Context, tenant, agentName, thread strin
 	return q, nil
 }
 
+// invokeTask serializes queue work on the thread write owner. A busy thread is
+// not a terminal execution error for queued work: another worker may still be
+// finishing the same at-least-once delivery, or a crashed SQL worker's thread
+// lease may not have expired yet. Treating that transient ownership state as a
+// failure would acknowledge and delete the only queued copy before it could
+// continue. Direct synchronous APIs still report thread conflicts immediately;
+// runner workers wait because the queue, not the caller, owns the execution
+// lifetime. Lease loss, cancellation and server shutdown still stop the wait
+// through ctx.
+func (s *Server) invokeTask(ctx context.Context, a Agent, t Task) (*agent.Result, error) {
+	for {
+		var res *agent.Result
+		var err error
+		if t.ResumeAnswers != nil {
+			// Normalize only after the exact queue payload has been decoded.
+			// This is a semantic JSON-number normalization, not a precision
+			// loss: it lets integer-typed tool decoders accept mathematically
+			// integral spellings such as 12.0 while large integers remain exact.
+			t.ResumeAnswers = jsonnum.NormalizeIntegers(t.ResumeAnswers).(map[string]any)
+			res, err = a.Resume(ctx, t.Thread, t.ResumeAnswers)
+		} else {
+			if t.Input.Key == "" {
+				t.Input.Key = t.ID
+			}
+			res, err = a.Invoke(ctx, t.Thread, t.Input)
+		}
+		if !errors.Is(err, durable.ErrThreadBusy) && !errors.Is(err, log.ErrAlreadyOwned) {
+			return res, err
+		}
+		timer := time.NewTimer(25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
 func (s *Server) execute(lease Lease) {
 	t := lease.Task()
 	ctx, cancelCause := context.WithCancelCause(context.Background())
@@ -503,7 +550,18 @@ func (s *Server) execute(lease Lease) {
 	r.status = "running"
 	r.active++
 	r.cancels = append(r.cancels, cancel)
+	closingAtStart := s.closing
 	s.mu.Unlock()
+	// Close scans the run table before it closes the queue. A leased SQL task
+	// can enter the table just after that scan; because the scan did not see
+	// its cancel function, shutdown would otherwise wait for an unbounded
+	// thread-ownership retry or long invocation that was never asked to stop.
+	// Cancel immediately when the run joined after the scan. When Close scans
+	// after registration it invokes the same cancel through r.cancels, so the
+	// two orderings converge.
+	if closingAtStart {
+		cancel()
+	}
 	defer cancel()
 	if interval := lease.RenewInterval(); interval > 0 {
 		go func() {
@@ -540,10 +598,7 @@ func (s *Server) execute(lease Lease) {
 	}
 	var res *agent.Result
 	if err == nil {
-		if t.Input.Key == "" {
-			t.Input.Key = t.ID
-		}
-		res, err = a.Invoke(ctx, t.Thread, t.Input)
+		res, err = s.invokeTask(ctx, a, t)
 	}
 	cancel()
 	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
@@ -617,35 +672,91 @@ func (s *Server) EnqueueRunAs(ctx context.Context, tenant, user, agentName, thre
 // enqueueRunForIdentity queues one invocation while preserving the caller
 // identity needed by connection-bound SDK agents.
 func (s *Server) enqueueRunForIdentity(ctx context.Context, tenant, user, agentName, thread string, in agent.Input) (string, error) {
-	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
+	return s.enqueueTaskForIdentity(ctx, Task{Agent: agentName, Thread: thread, Tenant: tenant, User: user, Input: in})
+}
+
+// EnqueueResume queues answer writes plus the interrupted workflow
+// continuation and returns its run id. An empty answers map means
+// continuation-only recovery after answers were already written. Queue
+// delivery is at-least-once; exact duplicate answer retries are idempotent in
+// durable.Resume, while conflicting answers still fail.
+func (s *Server) EnqueueResume(ctx context.Context, agentName, thread string, answers map[string]any) (string, error) {
+	return s.EnqueueResumeFor(ctx, "", agentName, thread, answers)
+}
+
+// EnqueueResumeFor queues one resume for tenant quota accounting.
+func (s *Server) EnqueueResumeFor(ctx context.Context, tenant, agentName, thread string, answers map[string]any) (string, error) {
+	return s.enqueueResumeForIdentity(ctx, tenant, "", agentName, thread, answers)
+}
+
+// EnqueueResumeAs queues one resume under an exact tenant/user identity. The
+// answers are validated and copied at admission so a caller cannot mutate a
+// memory-queued approval after it has been accepted.
+func (s *Server) EnqueueResumeAs(ctx context.Context, tenant, user, agentName, thread string, answers map[string]any) (string, error) {
+	return s.enqueueResumeForIdentity(ctx, tenant, user, agentName, thread, answers)
+}
+
+func (s *Server) enqueueResumeForIdentity(ctx context.Context, tenant, user, agentName, thread string, answers map[string]any) (string, error) {
+	if err := agent.ValidateResumeAnswers(answers); err != nil {
+		return "", err
+	}
+	// Canonicalize through JSON before storing the task in MemoryQueue. Durable
+	// resume writes JSON values, so this loses no expressive power; it prevents
+	// caller-owned maps or custom mutable values from changing after admission.
+	copyOfAnswers := map[string]any{}
+	if len(answers) != 0 {
+		raw, err := json.Marshal(answers)
+		if err != nil {
+			return "", err
+		}
+		// Decode numbers as json.Number rather than float64. Approval edit
+		// answers carry the exact tool arguments selected by the operator, and
+		// rounding a large integer here would make the worker execute different
+		// input from the input that was approved.
+		decoded, err := decodeJSONValue(raw)
+		if err != nil {
+			return "", err
+		}
+		object, ok := decoded.(map[string]any)
+		if !ok {
+			return "", errBadRequest("resume answers must be a JSON object")
+		}
+		copyOfAnswers = jsonnum.NormalizeIntegers(object).(map[string]any)
+	}
+	return s.enqueueTaskForIdentity(ctx, Task{Agent: agentName, Thread: thread, Tenant: tenant, User: user, ResumeAnswers: copyOfAnswers})
+}
+
+func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string, error) {
+	if _, ok := s.cfg.Agents.Factory(task.Agent); !ok {
 		return "", errNotFound("agent")
 	}
 	var quota QuotaLease
 	_, distributed := s.cfg.Queue.(RunRecordingQueue)
 	if s.cfg.Quota != nil && !distributed {
-		q, err := s.admitQuota(ctx, tenant, agentName, thread)
+		q, err := s.admitQuota(ctx, task.Tenant, task.Agent, task.Thread)
 		if err != nil {
 			return "", err
 		}
 		quota = q
 	}
-	t := Task{ID: id.New("run"), Agent: agentName, Thread: thread, Tenant: tenant, User: user, QuotaAdmitted: quota != nil, Input: in}
-	r := &runState{id: t.ID, task: t, quota: quota, status: "queued", done: make(chan struct{})}
+	task.ID = id.New("run")
+	task.QuotaAdmitted = quota != nil
+	r := &runState{id: task.ID, task: task, quota: quota, status: "queued", done: make(chan struct{})}
 	s.mu.Lock()
-	s.runs[t.ID] = r
-	s.order = append(s.order, t.ID)
+	s.runs[task.ID] = r
+	s.order = append(s.order, task.ID)
 	s.pruneRunsLocked()
 	s.mu.Unlock()
-	if err := s.cfg.Queue.Enqueue(ctx, t); err != nil {
+	if err := s.cfg.Queue.Enqueue(ctx, task); err != nil {
 		if quota != nil {
 			quota.Done(0)
 		}
 		s.mu.Lock()
-		delete(s.runs, t.ID)
+		delete(s.runs, task.ID)
 		s.mu.Unlock()
 		return "", err
 	}
-	return t.ID, nil
+	return task.ID, nil
 }
 
 // WaitRun waits for a queued run and returns its final state.

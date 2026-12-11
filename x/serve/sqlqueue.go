@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -150,6 +151,11 @@ type sqlInput struct {
 	Key           string           `json:"key,omitempty"`
 	Messages      []schema.Message `json:"messages"`
 	Entries       []log.Entry      `json:"entries,omitempty"`
+	// ResumeAnswers is deliberately not omitempty: a continuation-only resume
+	// is an empty object, while a missing field in older rows means an input
+	// invocation. Keeping that distinction avoids turning a queued recovery
+	// continuation into a malformed new-input invocation after restart.
+	ResumeAnswers map[string]any `json:"resume_answers"`
 }
 
 // Enqueue durably adds t.
@@ -159,7 +165,7 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		return ErrQueueClosed
 	default:
 	}
-	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries})
+	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers})
 	if err != nil {
 		return err
 	}
@@ -244,7 +250,12 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 		return nil, false, nil
 	}
 	var in sqlInput
-	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	// ResumeAnswers is interface-valued user JSON. Preserve integer spellings
+	// exactly across the durable queue round trip; decoding them as float64
+	// could make a retried approval edit execute different tool arguments.
+	dec.UseNumber()
+	if err := dec.Decode(&in); err != nil {
 		return nil, false, err
 	}
 	t.Tenant = in.Tenant
@@ -253,6 +264,7 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	t.Input.Key = in.Key
 	t.Input.Messages = in.Messages
 	t.Input.Entries = in.Entries
+	t.ResumeAnswers = in.ResumeAnswers
 	if err := q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "running"}, false); err != nil {
 		return nil, false, err
 	}

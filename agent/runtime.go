@@ -412,15 +412,26 @@ func (a *Agent) Continue(ctx context.Context, thread string) (*Result, error) {
 // boolean and input answers are validated before they become immutable log
 // entries.
 func (a *Agent) Resume(ctx context.Context, thread string, answers map[string]any) (*Result, error) {
-	for key, answer := range answers {
-		if err := validateAnswer(key, answer); err != nil {
-			return nil, err
-		}
+	if err := ValidateResumeAnswers(answers); err != nil {
+		return nil, err
 	}
 	if err := durable.Resume(ctx, a.store, thread, answers); err != nil {
 		return nil, err
 	}
 	return a.Continue(ctx, thread)
+}
+
+// ValidateResumeAnswers checks agent-owned answer shapes before they become
+// immutable log entries. Service layers use this at queue admission time so a
+// malformed boolean or input answer is rejected synchronously instead of being
+// durably queued only to fail when a worker executes it.
+func ValidateResumeAnswers(answers map[string]any) error {
+	for key, answer := range answers {
+		if err := validateAnswer(key, answer); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateAnswer(key string, answer any) error {

@@ -68,7 +68,7 @@ Runner：
 
 - worker 从队列取 Task，用 `durable.Run` 在线程上执行；线程写租约保证同一线程同一时刻只有一个 worker。
 - worker 崩溃：租约过期后其他 worker 接手，从日志重放，恰好一次语义由阶段 1 保证。
-- 后台运行：`POST /threads/{id}/runs?background=true` 立即返回 run id，客户端用 SSE 订阅或轮询。
+- 后台运行：`POST /threads/{id}/runs?background=true` 立即返回 run id，客户端用 SSE 订阅或轮询。审批恢复也可用 `POST /threads/{id}/resume?background=true` 进入同一队列；空 answers 表示在答案已持久化后只做 continuation 恢复。
 - 取消：写 `cancel` 条目 + context 取消；进行中的 `Effect` 不强杀，结束后再停。
 
 ### 3.3 REST + SSE（主协议）
@@ -79,7 +79,7 @@ Runner：
 | POST | `/v1/threads` | 新建线程 |
 | GET | `/v1/threads/{id}` | 线程信息、当前状态、待办审批 |
 | POST | `/v1/threads/{id}/runs` | 发送输入；`stream=true` 返回 SSE |
-| POST | `/v1/threads/{id}/resume` | 回答 Await（审批、补充输入） |
+| POST | `/v1/threads/{id}/resume` | 回答 Await（审批、补充输入）；`background=true` 时排队执行，`stream` 与 `background` 互斥 |
 | POST | `/v1/threads/{id}/reconcile` | 对账答复（applied / rerun） |
 | POST | `/v1/threads/{id}/steer` | 运行中插入消息 |
 | POST | `/v1/threads/{id}/fork` | 从某条目 fork |

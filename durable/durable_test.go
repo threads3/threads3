@@ -2,6 +2,7 @@ package durable_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -116,12 +117,113 @@ func TestAwaitResume(t *testing.T) {
 	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": "yes"}); err != nil {
 		t.Fatal(err)
 	}
+	countResumes := func() int {
+		h, err := st.Open(ctx, "t", log.ReadOnly)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		entries, err := log.All(ctx, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, entry := range entries {
+			if log.Resume.Is(entry) {
+				count++
+			}
+		}
+		return count
+	}
+	beforeRetry := countResumes()
+	// A queue worker that crashes after the durable write but before acknowledging
+	// its task retries the same answer byte-for-byte. That retry must be a safe
+	// no-op, not a conflict with the answer it already wrote.
+	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": "yes"}); err != nil {
+		t.Fatalf("exact duplicate resume: %v", err)
+	}
+	if got := countResumes(); got != beforeRetry {
+		t.Fatalf("exact duplicate appended resume entries: before=%d after=%d", beforeRetry, got)
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"approve": "no"}); err == nil {
+		t.Fatal("conflicting duplicate resume succeeded")
+	}
+	if err := durable.Resume(ctx, st, "t", map[string]any{"unknown": true}); err == nil {
+		t.Fatal("unknown await resume succeeded")
+	}
 	res, err = durable.Run(ctx, st, "t", fn)
 	if err != nil || res.Status != durable.StatusDone || res.Out != "yes" {
 		t.Fatalf("resumed: %+v %v", res, err)
 	}
 	if got := steps.Load(); got != 1 {
 		t.Fatalf("before calls = %d, want 1", got)
+	}
+}
+
+func TestExactDuplicateResumeMatchesLargeIntegerSpellings(t *testing.T) {
+	st := log.NewMemory()
+	thread := "large-number-spellings"
+	fn := func(c durable.Ctx) (any, error) {
+		return durable.Await[any](c, "approve", nil)
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, thread, fn)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	largeInteger := "1" + strings.Repeat("0", 32)
+	initial := map[string]any{
+		"approve": json.RawMessage(`{"type":"edit","args":{"n":` + largeInteger + `}}`),
+	}
+	if err := durable.Resume(ctx, st, thread, initial); err != nil {
+		t.Fatalf("initial resume: %v", err)
+	}
+	h, err := st.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := h.Len()
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	retry := map[string]any{
+		"approve": map[string]any{"type": "edit", "args": map[string]any{"n": json.Number("1e32")}},
+	}
+	if err := durable.Resume(ctx, st, thread, retry); err != nil {
+		t.Fatalf("same large integer in exponent spelling was rejected: %v", err)
+	}
+	h, err = st.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if got := h.Len(); got != before {
+		t.Fatalf("exact retry appended entries; len=%d want %d", got, before)
+	}
+}
+
+func TestExactDuplicateResumeIgnoresJSONObjectOrder(t *testing.T) {
+	st := log.NewMemory()
+	fn := func(c durable.Ctx) (any, error) {
+		return durable.Await[any](c, "approve", nil)
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "t-json-order", fn)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	// A synchronous/direct answer can preserve producer field order. A queued
+	// copy of the same JSON object may order fields differently after decoding;
+	// object order is not meaningful JSON identity and must not become a
+	// conflicting answer during recovery.
+	if err := durable.Resume(ctx, st, "t-json-order", map[string]any{"approve": json.RawMessage(`{"type":"edit","args":{"n":1}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, st, "t-json-order", map[string]any{"approve": map[string]any{"args": map[string]any{"n": 1}, "type": "edit"}}); err != nil {
+		t.Fatalf("same JSON object with reordered fields rejected: %v", err)
+	}
+	if err := durable.Resume(ctx, st, "t-json-order", map[string]any{"approve": map[string]any{"args": map[string]any{"n": 2}, "type": "edit"}}); err == nil {
+		t.Fatal("conflicting nested JSON value accepted")
 	}
 }
 

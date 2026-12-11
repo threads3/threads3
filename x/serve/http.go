@@ -14,6 +14,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/jsonnum"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -253,6 +254,10 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	// Interface-valued approval answers are wire JSON, not float64 application
+	// state. UseNumber keeps large integers exact until durable.Resume stores
+	// the answer; typed struct fields still decode into their declared types.
+	dec.UseNumber()
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -270,6 +275,17 @@ func (s *Server) requestTenant(r *http.Request) string {
 		return ""
 	}
 	return p.Tenant
+}
+
+func (s *Server) requestUser(r *http.Request) string {
+	if s.cfg.Auth == nil {
+		return ""
+	}
+	p, err := s.cfg.Auth.Authenticate(r.Context(), r)
+	if err != nil {
+		return ""
+	}
+	return p.User
 }
 
 func (s *Server) handleAgents(w http.ResponseWriter) {
@@ -595,15 +611,42 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Agent   string         `json:"agent"`
-		Answers map[string]any `json:"answers"`
+		Agent      string         `json:"agent"`
+		Answers    map[string]any `json:"answers"`
+		Background bool           `json:"background,omitempty"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
+	if req.Answers != nil {
+		// REST decoding uses json.Number to preserve large integers exactly.
+		// Normalize mathematically integral spellings before the answer becomes
+		// durable so an edited integer argument such as 12.0 reaches the typed
+		// tool decoder in the integer spelling its derived schema accepts.
+		req.Answers = jsonnum.NormalizeIntegers(req.Answers).(map[string]any)
+	}
 	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	background := req.Background || r.URL.Query().Get("background") == "true"
+	if background && r.URL.Query().Get("stream") == "true" {
+		writeErr(w, errBadRequest("background and stream are mutually exclusive"))
+		return
+	}
+	if background {
+		// A resume can execute a long coding workflow. In background mode the
+		// answer and continuation become queue work owned by the service rather
+		// than work secretly scoped to the lifetime of this HTTP request. Empty
+		// answers are meaningful here: they continue recovery after the answer
+		// write succeeded but an earlier continuation was interrupted.
+		runID, err := s.EnqueueResumeAs(r.Context(), s.requestTenant(r), s.requestUser(r), agentName, r.PathValue("id"), req.Answers)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 202, map[string]any{"run": runID})
 		return
 	}
 	quota, err := s.admitQuota(r.Context(), s.requestTenant(r), agentName, r.PathValue("id"))

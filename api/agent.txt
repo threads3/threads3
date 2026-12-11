@@ -176,6 +176,7 @@ func Prompt(string) Input
 func ReportUsage(context.Context, *schema.Usage)
 func RequireApproval(...string) Middleware
 func RuntimeOf(context.Context) *Runtime
+func ValidateResumeAnswers(map[string]any) error
 func WithCallbacks(...Handler) Middleware
 func WithContext(context.Context, any) context.Context
 func WriteEntries(context.Context, ...log.Entry) error

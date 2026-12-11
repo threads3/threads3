@@ -274,38 +274,13 @@ func TestEntriesPaginationAndForkMetadata(t *testing.T) {
 }
 
 func TestApprovalPauseAndResumeThroughREST(t *testing.T) {
-	var calls atomic.Int32
-	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
-		func(context.Context, tool.Call) (tool.Result, error) {
-			calls.Add(1)
-			return tool.TextResult("approved answer", false), nil
-		})
-	store := log.NewMemory()
-	a, err := agent.New(agent.Config{
-		Name:       "tester",
-		Model:      fake.Script(fake.CallID("c1", "lookup", `{}`), fake.Reply("done")),
-		Store:      store,
-		Tools:      []tool.Tool{lookup},
-		Middleware: []agent.Middleware{agent.RequireApproval("lookup")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := serverWithAgent(t, store, a)
+	s, calls := approvalTestServer(t)
 	h := s.Handler()
-	createThread(t, h, "approval")
-	w := post(t, h, "/v1/threads/approval/runs", map[string]any{"prompt": "look"})
-	if w.Code != 200 {
-		t.Fatalf("run: %d %s", w.Code, w.Body)
+	run := startApprovalPause(t, h, "approval")
+	if calls.Load() != 0 {
+		t.Fatalf("tool ran before approval: calls=%d", calls.Load())
 	}
-	var run Run
-	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
-		t.Fatal(err)
-	}
-	if run.Status != "paused" || run.Result == nil || len(run.Result.Pending) != 1 || calls.Load() != 0 {
-		t.Fatalf("pending result %+v calls=%d", run, calls.Load())
-	}
-	w = get(t, h, "/v1/threads/approval")
+	w := get(t, h, "/v1/threads/approval")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"paused"`) || !strings.Contains(w.Body.String(), run.Result.Pending[0].Key) {
 		t.Fatalf("paused thread projection: %d %s", w.Code, w.Body)
 	}
@@ -323,6 +298,140 @@ func TestApprovalPauseAndResumeThroughREST(t *testing.T) {
 	w = get(t, h, "/v1/threads/approval")
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"ready"`) {
 		t.Fatalf("ready thread projection: %d %s", w.Code, w.Body)
+	}
+}
+
+func approvalTestServer(t *testing.T) (*Server, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, Effect: tool.EffectReadOnly, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("approved answer", false), nil
+		})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{
+		Name:       "tester",
+		Model:      fake.Script(fake.CallID("c1", "lookup", `{}`), fake.Reply("done")),
+		Store:      store,
+		Tools:      []tool.Tool{lookup},
+		Middleware: []agent.Middleware{agent.RequireApproval("lookup")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serverWithAgent(t, store, a), &calls
+}
+
+func startApprovalPause(t *testing.T, h http.Handler, thread string) Run {
+	t.Helper()
+	createThread(t, h, thread)
+	w := post(t, h, "/v1/threads/"+thread+"/runs", map[string]any{"prompt": "look"})
+	if w.Code != 200 {
+		t.Fatalf("run: %d %s", w.Code, w.Body)
+	}
+	var run Run
+	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "paused" || run.Result == nil || len(run.Result.Pending) != 1 {
+		t.Fatalf("pending result %+v", run)
+	}
+	return run
+}
+
+func waitForRunStatus(t *testing.T, h http.Handler, thread, runID, want string) Run {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		w := get(t, h, "/v1/threads/"+thread+"/runs/"+runID)
+		if w.Code != 200 {
+			t.Fatalf("run state: %d %s", w.Code, w.Body)
+		}
+		var run Run
+		if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+			t.Fatal(err)
+		}
+		if run.Status == want {
+			return run
+		}
+		if terminalRun(run.Status) && run.Status != want {
+			t.Fatalf("run reached %+v, want %s", run, want)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run did not reach %s: %+v", want, run)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestApprovalResumeThroughRESTBackground(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-bg")
+	key := initial.Result.Pending[0].Key
+
+	w := post(t, h, "/v1/threads/approval-bg/resume?background=true", map[string]any{"answers": map[string]any{key: true}})
+	if w.Code != 202 {
+		t.Fatalf("background resume: %d %s", w.Code, w.Body)
+	}
+	var accepted struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Run == "" {
+		t.Fatalf("accepted %q: %v", w.Body, err)
+	}
+	run := waitForRunStatus(t, h, "approval-bg", accepted.Run, "done")
+	if run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("background result %+v calls=%d", run, calls.Load())
+	}
+}
+
+func TestApprovalBackgroundResumeValidatesBeforeQueueing(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-invalid")
+	key := initial.Result.Pending[0].Key
+	w := post(t, h, "/v1/threads/approval-invalid/resume?background=true", map[string]any{"answers": map[string]any{key: "yes"}})
+	if w.Code != 400 {
+		t.Fatalf("invalid background resume: %d %s", w.Code, w.Body)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("invalid resume executed tool calls=%d", calls.Load())
+	}
+}
+
+func TestApprovalBackgroundResumeRejectsStreamConflict(t *testing.T) {
+	s, _ := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-conflict")
+	key := initial.Result.Pending[0].Key
+	w := post(t, h, "/v1/threads/approval-conflict/resume?background=true&stream=true", map[string]any{"answers": map[string]any{key: true}})
+	if w.Code != 400 {
+		t.Fatalf("conflicting resume mode: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestApprovalBackgroundResumeCanContinueWrittenAnswers(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-continue")
+	key := initial.Result.Pending[0].Key
+	// Simulate the outcome-unknown window after a synchronous/queued worker
+	// flushed the answer but stopped before the continuation completed. The
+	// background retry needs no replacement prompt and no duplicate answer.
+	if err := durable.Resume(t.Context(), s.cfg.Store, "approval-continue", map[string]any{key: true}); err != nil {
+		t.Fatal(err)
+	}
+	w := post(t, h, "/v1/threads/approval-continue/resume?background=true", map[string]any{"answers": map[string]any{}})
+	if w.Code != 202 {
+		t.Fatalf("continuation resume: %d %s", w.Code, w.Body)
+	}
+	var accepted struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Run == "" {
+		t.Fatalf("accepted %q: %v", w.Body, err)
+	}
+	run := waitForRunStatus(t, h, "approval-continue", accepted.Run, "done")
+	if run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("continuation result %+v calls=%d", run, calls.Load())
 	}
 }
 
@@ -510,6 +619,237 @@ func (q *captureIdentityQueue) Dequeue(ctx context.Context) (Lease, error) {
 func (q *captureIdentityQueue) Close() error {
 	q.once.Do(func() { close(q.done) })
 	return nil
+}
+
+type closeRaceQueue struct {
+	lease   Lease
+	started chan struct{}
+	release chan struct{}
+	done    chan struct{}
+	calls   atomic.Int32
+}
+
+func (q *closeRaceQueue) Enqueue(context.Context, Task) error { return nil }
+
+func (q *closeRaceQueue) Dequeue(ctx context.Context) (Lease, error) {
+	if q.calls.Add(1) == 1 {
+		close(q.started)
+		select {
+		case <-q.release:
+			return q.lease, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case <-q.done:
+		return nil, ErrQueueClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (q *closeRaceQueue) Close() error {
+	// Close runs after Server.Close has scanned currently registered runs.
+	// Releasing the first lease here reproduces the race where execution only
+	// joins that list after the cancellation scan has already passed it.
+	close(q.release)
+	close(q.done)
+	return nil
+}
+
+func TestCloseCancelsRunRegisteredAfterShutdownScan(t *testing.T) {
+	first, _ := approvalTestServer(t)
+	h := first.Handler()
+	initial := startApprovalPause(t, h, "approval-close-race")
+	key := initial.Result.Pending[0].Key
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store := first.cfg.Store
+	owned, err := store.Open(t.Context(), "approval-close-race", log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owned.Close()
+	q := &closeRaceQueue{
+		lease:   memoryLease{task: Task{ID: "close-race-resume", Agent: "tester", Thread: "approval-close-race", ResumeAnswers: map[string]any{key: true}}},
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+	s, err := New(Config{Agents: first.cfg.Agents, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-q.started:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not wait for test queue")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown waited for externally owned thread after close scan")
+	}
+}
+
+func TestQueuedResumeWaitsForThreadOwnership(t *testing.T) {
+	s, calls := approvalTestServer(t)
+	h := s.Handler()
+	initial := startApprovalPause(t, h, "approval-owned")
+	key := initial.Result.Pending[0].Key
+	owned, err := s.cfg.Store.Open(t.Context(), "approval-owned", log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.execute(memoryLease{task: Task{ID: "resume-owned", Agent: "tester", Thread: "approval-owned", ResumeAnswers: map[string]any{key: true}}})
+	}()
+	select {
+	case <-done:
+		t.Fatal("queued resume failed instead of waiting for thread ownership")
+	case <-time.After(30 * time.Millisecond):
+	}
+	if err := owned.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued resume did not continue after thread ownership was released")
+	}
+	run, err := s.WaitRun(t.Context(), "resume-owned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("resumed run %+v calls=%d", run, calls.Load())
+	}
+}
+
+type captureResumeAgent struct {
+	blockingAgent
+	answers map[string]any
+}
+
+func (a *captureResumeAgent) Resume(_ context.Context, thread string, answers map[string]any) (*agent.Result, error) {
+	a.answers = answers
+	return &agent.Result{Thread: thread, Status: agent.StatusReady}, nil
+}
+
+func TestRESTResumeNormalizesWholeNumberDecimalEdits(t *testing.T) {
+	capture := &captureResumeAgent{}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return capture, nil })
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := s.Handler()
+	createThread(t, h, "approval-decimal")
+	body := []byte(`{"answers":{"deep/approval/edit":{"type":"edit","args":{"n":12.0,"zero":-0.0}}}}`)
+	r := httptest.NewRequest("POST", "/v1/threads/approval-decimal/resume", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("resume: %d %s", w.Code, w.Body)
+	}
+	raw, err := json.Marshal(capture.answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"n":12`) || strings.Contains(string(raw), `"n":12.0`) {
+		t.Fatalf("whole-number decimal edit was not normalized: %s", raw)
+	}
+	if !strings.Contains(string(raw), `"zero":-0`) {
+		t.Fatalf("signed zero edit lost its sign: %s", raw)
+	}
+}
+
+func TestResumeAdmissionPreservesLargeJSONIntegers(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	large := int64(9007199254740993)
+	answers := map[string]any{"deep/approval/edit": map[string]any{"type": "edit", "args": map[string]any{"n": large}}}
+	_, _ = s.EnqueueResumeAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", answers)
+	select {
+	case task := <-q.tasks:
+		raw, err := json.Marshal(task.ResumeAnswers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "9007199254740993") || strings.Contains(string(raw), "9007199254740992") {
+			t.Fatalf("large integer was rounded in queued answer: %s", raw)
+		}
+	default:
+		t.Fatal("no captured resume task")
+	}
+}
+
+func TestDecodeResumePreservesLargeJSONIntegers(t *testing.T) {
+	body := []byte(`{"answers":{"deep/approval/edit":{"type":"edit","args":{"n":9007199254740993}}}}`)
+	r := httptest.NewRequest("POST", "/v1/threads/t/resume", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	var req struct {
+		Answers map[string]any `json:"answers"`
+	}
+	if !decode(w, r, &req) {
+		t.Fatalf("decode failed: %s", w.Body)
+	}
+	raw, err := json.Marshal(req.Answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "9007199254740993") || strings.Contains(string(raw), "9007199254740992") {
+		t.Fatalf("large integer was rounded while decoding: %s", raw)
+	}
+}
+
+func TestEnqueueResumeCopiesAnswersAtAdmission(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	message := schema.Message{Role: schema.RoleUser, Content: []schema.Block{schema.Block{Type: schema.BlockText, Text: "before"}}}
+	answers := map[string]any{"agent/input/0": []schema.Message{message}}
+	_, _ = s.EnqueueResumeAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", answers)
+	answers["agent/input/0"].([]schema.Message)[0].Content[0] = schema.Block{Type: schema.BlockText, Text: "after"}
+	select {
+	case task := <-q.tasks:
+		raw, err := json.Marshal(task.ResumeAnswers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "before") || strings.Contains(string(raw), "after") {
+			t.Fatalf("queued answers were not immutable: %s", raw)
+		}
+		if task.Tenant != "tenant-a" || task.User != "operator-a" {
+			t.Fatalf("resume identity %q/%q", task.Tenant, task.User)
+		}
+	default:
+		t.Fatal("no captured resume task")
+	}
 }
 
 func TestEnqueueRunAsPreservesCallerIdentity(t *testing.T) {
