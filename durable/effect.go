@@ -21,6 +21,10 @@ type Verdict struct {
 	// needed because a rerun verdict may make the same effect key produce a new
 	// outcome before an at-least-once queue redelivers the original write.
 	WriteID string `json:"write_id,omitempty"`
+	// EffectID, when set, identifies the exact started-effect entry being
+	// answered. A rerun creates a new entry ID, so stale delayed verdicts are
+	// rejected instead of deciding an outcome the operator never inspected.
+	EffectID string `json:"effect_id,omitempty"`
 }
 
 type effectConfig struct{ prepare func(context.Context) error }
@@ -81,7 +85,7 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 		}
 		// A rerun verdict permits one fresh started record; fall through.
 	case eh.Started:
-		panic(pauseSignal{pending: Pending{Key: key, Unknown: true, Effect: eh.Start.Info}})
+		panic(pauseSignal{pending: Pending{Key: key, Unknown: true, Effect: eh.Start.Info, EffectID: eh.StartID}})
 	}
 	if cfg.prepare != nil {
 		if err := cfg.prepare(c); err != nil {
@@ -154,7 +158,7 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 	if v.Applied {
 		verdict = log.ReconcileApplied
 	}
-	data := log.ReconcileData{Key: key, Verdict: verdict, Result: raw, Note: v.Note, WriteID: v.WriteID}
+	data := log.ReconcileData{Key: key, Verdict: verdict, Result: raw, Note: v.Note, WriteID: v.WriteID, EffectID: v.EffectID}
 	e, err := log.Reconcile.New(data)
 	if err != nil {
 		return err
@@ -229,7 +233,7 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 }
 
 func sameReconcileData(a, b log.ReconcileData) (bool, error) {
-	if a.Key != b.Key || a.Verdict != b.Verdict || a.Note != b.Note || a.WriteID != b.WriteID {
+	if a.Key != b.Key || a.Verdict != b.Verdict || a.Note != b.Note || a.WriteID != b.WriteID || a.EffectID != b.EffectID {
 		return false, nil
 	}
 	if len(a.Result) == 0 || len(b.Result) == 0 {

@@ -187,6 +187,11 @@ type ReconcileVerdict struct {
 	// row is still idempotent. A conflicting payload with the same write ID is
 	// rejected rather than replacing the immutable audit verdict.
 	WriteID string `json:"write_id,omitempty"`
+	// EffectID identifies the exact started-effect entry whose unknown outcome
+	// is being answered. Queue admission fills it from the authoritative thread
+	// when omitted and rejects a stale explicit value, so a delayed verdict
+	// cannot decide a newer rerun of the same effect key.
+	EffectID string `json:"effect_id,omitempty"`
 }
 
 // Lease is one checked-out task. Done acknowledges terminal processing;
@@ -925,6 +930,9 @@ func (s *Server) EnqueueReconcileAs(ctx context.Context, tenant, user, agentName
 func (s *Server) enqueueReconcileForIdentity(ctx context.Context, tenant, user, agentName, thread, key string, verdict ReconcileVerdict) (string, error) {
 	input := ReconcileInput{Key: key, Verdict: verdict}
 	if err := validateReconcileInput(input); err != nil {
+		return "", err
+	}
+	if err := s.resolveReconcileTarget(ctx, thread, &input); err != nil {
 		return "", err
 	}
 	return s.enqueueTaskForIdentity(ctx, Task{Agent: agentName, Thread: thread, Tenant: tenant, User: user, Reconcile: copyReconcileInput(input)})

@@ -58,6 +58,7 @@ field QuotaRequest.Thread string
 field ReconcileInput.Key string
 field ReconcileInput.Verdict ReconcileVerdict
 field ReconcileVerdict.Applied bool
+field ReconcileVerdict.EffectID string
 field ReconcileVerdict.Note string
 field ReconcileVerdict.Result json.RawMessage
 field ReconcileVerdict.WriteID string

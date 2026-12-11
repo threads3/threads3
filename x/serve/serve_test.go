@@ -1614,11 +1614,36 @@ func TestReconcileThroughRESTBackground(t *testing.T) {
 	}
 }
 
+func outcomeUnknownLogStore(t *testing.T, thread, key string) (log.Store, string) {
+	t.Helper()
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: thread, Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appended, err := h.Append(t.Context(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return store, appended[0].ID
+}
+
 func TestEnqueueReconcileValidatesAndCopiesVerdictAtAdmission(t *testing.T) {
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
 	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
-	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	store, effectID := outcomeUnknownLogStore(t, "tenant-a/operator-a/thread", "effect#1")
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, Workers: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1629,6 +1654,9 @@ func TestEnqueueReconcileValidatesAndCopiesVerdictAtAdmission(t *testing.T) {
 	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", "effect#1", ReconcileVerdict{Applied: true, Result: json.RawMessage(`{"content":`)}); err == nil {
 		t.Fatal("invalid verdict result was accepted")
 	}
+	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", "effect#1", ReconcileVerdict{Applied: true, EffectID: "stale-effect"}); err == nil {
+		t.Fatal("stale effect target was accepted")
+	}
 	mutable := json.RawMessage(`{"content":[{"type":"text","text":"charged"}],"big":9007199254740993}`)
 	// captureIdentityQueue reports a test sentinel after recording admission, so
 	// the successful call intentionally does not create an operational run.
@@ -1636,7 +1664,7 @@ func TestEnqueueReconcileValidatesAndCopiesVerdictAtAdmission(t *testing.T) {
 	mutable[0] = '['
 	select {
 	case task := <-q.tasks:
-		if task.Reconcile == nil || task.Reconcile.Key != "effect#1" || !task.Reconcile.Verdict.Applied || task.Reconcile.Verdict.Note != "verified" || task.Reconcile.Verdict.WriteID != "client-write-1" {
+		if task.Reconcile == nil || task.Reconcile.Key != "effect#1" || !task.Reconcile.Verdict.Applied || task.Reconcile.Verdict.Note != "verified" || task.Reconcile.Verdict.WriteID != "client-write-1" || task.Reconcile.Verdict.EffectID != effectID {
 			t.Fatalf("captured reconcile task %+v", task.Reconcile)
 		}
 		if task.Reconcile.Verdict.Result[0] != '{' {
@@ -1673,5 +1701,85 @@ func TestEnqueueReconcileRejectsMixedExecutionShape(t *testing.T) {
 	mixed = Task{Agent: "tester", Thread: "tenant-a/operator-a/thread", ResumeAnswers: map[string]any{}, Reconcile: &ReconcileInput{Key: "effect#1", Verdict: ReconcileVerdict{Applied: true}}}
 	if _, err := s.enqueueTaskForIdentity(t.Context(), mixed); err == nil {
 		t.Fatal("mixed resume/reconcile task was accepted")
+	}
+}
+
+func TestQueuedReconcileRejectsStaleEffectAttempt(t *testing.T) {
+	thread := "reconcile-stale-attempt"
+	key := "workflow/charge#1"
+	store, firstEffectID := outcomeUnknownLogStore(t, thread, key)
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("done")), Store: store, SnapshotEvery: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	q := NewMemoryQueue(1)
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	runID, err := s.EnqueueReconcile(t.Context(), "tester", thread, key, ReconcileVerdict{Applied: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := lease.Task()
+	if queued.Reconcile == nil || queued.Reconcile.Verdict.EffectID != firstEffectID {
+		t.Fatalf("queued verdict target %+v, want first effect %q", queued.Reconcile, firstEffectID)
+	}
+	// Before the delayed row executes, another operator decision reruns the
+	// effect and that rerun becomes outcome-unknown as a different started-entry
+	// ID. The queued verdict was only evidence about the first outcome and must
+	// not decide this new one merely because the ordinal key is unchanged.
+	if err := durable.Reconcile(t.Context(), store, thread, key, durable.Verdict{Applied: false, EffectID: firstEffectID, WriteID: "operator-rerun"}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Open(t.Context(), thread, log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondStart, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Append(t.Context(), secondStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.execute(lease)
+	run, err := s.WaitRun(t.Context(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "failed" || !strings.Contains(run.Error, "stale outcome") {
+		t.Fatalf("stale queued reconcile run %+v", run)
+	}
+	h, err = store.Open(t.Context(), thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(t.Context(), h)
+	_ = h.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciles := 0
+	for _, entry := range entries {
+		if log.Reconcile.Is(entry) {
+			reconciles++
+		}
+	}
+	if reconciles != 1 {
+		t.Fatalf("stale queued verdict wrote a reconcile for the newer attempt; entries=%d", reconciles)
 	}
 }

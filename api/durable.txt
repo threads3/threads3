@@ -19,6 +19,7 @@ field PanicError.Value any
 field Pending.Child string
 field Pending.Children []Pending
 field Pending.Effect json.RawMessage
+field Pending.EffectID string
 field Pending.Key string
 field Pending.Prompt json.RawMessage
 field Pending.Unknown bool
@@ -39,6 +40,7 @@ field RunInfo.Replay bool
 field RunInfo.StepKey string
 field RunInfo.Thread string
 field Verdict.Applied bool
+field Verdict.EffectID string
 field Verdict.Note string
 field Verdict.Result any
 field Verdict.WriteID string

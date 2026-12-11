@@ -16,6 +16,7 @@ type posRecord struct {
 type effectHistory struct {
 	Started    bool              `json:"started,omitempty"`
 	Start      log.EffectData    `json:"start,omitempty"`
+	StartID    string            `json:"start_id,omitempty"`
 	Finished   bool              `json:"finished,omitempty"`
 	Finish     log.EffectData    `json:"finish,omitempty"`
 	Reconciled bool              `json:"reconciled,omitempty"`
@@ -194,7 +195,7 @@ func (h *history) foldEntry(e log.Entry) error {
 			return err
 		}
 		if d.Phase == log.EffectPhaseStarted {
-			h.effects[d.Key] = effectHistory{Started: true, Start: d}
+			h.effects[d.Key] = effectHistory{Started: true, Start: d, StartID: e.ID}
 		} else {
 			cur := h.effects[d.Key]
 			cur.Started, cur.Finished, cur.Finish = true, true, d

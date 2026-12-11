@@ -611,10 +611,11 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			Agent, Thread, Key string
 			Background         bool `json:"background,omitempty"`
 			Verdict            struct {
-				Applied *bool           `json:"applied"`
-				Result  json.RawMessage `json:"result,omitempty"`
-				Note    string          `json:"note,omitempty"`
-				WriteID string          `json:"write_id,omitempty"`
+				Applied  *bool           `json:"applied"`
+				Result   json.RawMessage `json:"result,omitempty"`
+				Note     string          `json:"note,omitempty"`
+				WriteID  string          `json:"write_id,omitempty"`
+				EffectID string          `json:"effect_id,omitempty"`
 			}
 		}
 		if err := params(raw, &p); err != nil {
@@ -630,7 +631,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if p.Verdict.Applied == nil {
 			return nil, errBadRequest("verdict.applied is required")
 		}
-		wireVerdict := ReconcileVerdict{Applied: *p.Verdict.Applied, Result: p.Verdict.Result, Note: p.Verdict.Note, WriteID: p.Verdict.WriteID}
+		wireVerdict := ReconcileVerdict{Applied: *p.Verdict.Applied, Result: p.Verdict.Result, Note: p.Verdict.Note, WriteID: p.Verdict.WriteID, EffectID: p.Verdict.EffectID}
 		if err := validateReconcileInput(ReconcileInput{Key: p.Key, Verdict: wireVerdict}); err != nil {
 			return nil, err
 		}

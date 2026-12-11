@@ -1,10 +1,12 @@
 package serve
 
 import (
+	"context"
 	"encoding/json"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/tool"
 )
 
@@ -14,7 +16,7 @@ import (
 // operator input, while type reconstruction happens only in the worker that
 // is about to write the audit verdict.
 func durableReconcileVerdict(v ReconcileVerdict) (durable.Verdict, error) {
-	out := durable.Verdict{Applied: v.Applied, Note: v.Note, WriteID: v.WriteID}
+	out := durable.Verdict{Applied: v.Applied, Note: v.Note, WriteID: v.WriteID, EffectID: v.EffectID}
 	if len(v.Result) == 0 {
 		return out, nil
 	}
@@ -58,4 +60,64 @@ func copyReconcileInput(in ReconcileInput) *ReconcileInput {
 	cp := in
 	cp.Verdict.Result = append(json.RawMessage(nil), in.Verdict.Result...)
 	return &cp
+}
+
+// currentOutcomeUnknownEffect returns the exact started-entry ID for the
+// branch's current unresolved outcome of key. The fold mirrors the thread
+// projection: a finish or reconcile closes the current attempt, while a rerun
+// start replaces it with a new entry ID. Admitting a queued verdict only after
+// resolving this ID is what keeps a delayed row from answering a different
+// attempt that happens to reuse the same ordinal effect key.
+func (s *Server) currentOutcomeUnknownEffect(ctx context.Context, thread, key string) (string, error) {
+	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return "", err
+	}
+	all, err := log.All(ctx, h)
+	_ = h.Close()
+	if err != nil {
+		return "", err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return "", err
+	}
+	open := map[string]string{}
+	for _, entry := range path {
+		switch entry.Type {
+		case log.Effect.Name():
+			data, err := log.Effect.Decode(entry)
+			if err != nil {
+				return "", err
+			}
+			if data.Phase == log.EffectPhaseStarted {
+				open[data.Key] = entry.ID
+			} else {
+				delete(open, data.Key)
+			}
+		case log.Reconcile.Name():
+			data, err := log.Reconcile.Decode(entry)
+			if err != nil {
+				return "", err
+			}
+			delete(open, data.Key)
+		}
+	}
+	id, ok := open[key]
+	if !ok {
+		return "", errConflict("effect is not outcome-unknown")
+	}
+	return id, nil
+}
+
+func (s *Server) resolveReconcileTarget(ctx context.Context, thread string, in *ReconcileInput) error {
+	current, err := s.currentOutcomeUnknownEffect(ctx, thread, in.Key)
+	if err != nil {
+		return err
+	}
+	if in.Verdict.EffectID != "" && in.Verdict.EffectID != current {
+		return errConflict("reconcile verdict targets a stale effect outcome")
+	}
+	in.Verdict.EffectID = current
+	return nil
 }

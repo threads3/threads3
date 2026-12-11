@@ -404,7 +404,10 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 		return "", nil, err
 	}
 	awaits := map[string]log.AwaitData{}
-	effects := map[string]log.EffectData{}
+	effects := map[string]struct {
+		data log.EffectData
+		id   string
+	}{}
 	var order []string
 	open := func(key string) {
 		for _, existing := range order {
@@ -435,7 +438,10 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 				return "", nil, err
 			}
 			if d.Phase == log.EffectPhaseStarted {
-				effects[d.Key] = d
+				effects[d.Key] = struct {
+					data log.EffectData
+					id   string
+				}{data: d, id: e.ID}
 				open(d.Key)
 			} else {
 				delete(effects, d.Key)
@@ -462,7 +468,7 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 			continue
 		}
 		if e, ok := effects[key]; ok {
-			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: e.Info})
+			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: e.data.Info, EffectID: e.id})
 		}
 	}
 	status := "unknown"
@@ -702,10 +708,11 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		Key        string `json:"key"`
 		Background bool   `json:"background,omitempty"`
 		Verdict    struct {
-			Applied *bool           `json:"applied"`
-			Result  json.RawMessage `json:"result,omitempty"`
-			Note    string          `json:"note,omitempty"`
-			WriteID string          `json:"write_id,omitempty"`
+			Applied  *bool           `json:"applied"`
+			Result   json.RawMessage `json:"result,omitempty"`
+			Note     string          `json:"note,omitempty"`
+			WriteID  string          `json:"write_id,omitempty"`
+			EffectID string          `json:"effect_id,omitempty"`
 		} `json:"verdict"`
 	}
 	if !decode(w, r, &req) {
@@ -720,7 +727,7 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errBadRequest("verdict.applied is required"))
 		return
 	}
-	wireVerdict := ReconcileVerdict{Applied: *req.Verdict.Applied, Result: req.Verdict.Result, Note: req.Verdict.Note, WriteID: req.Verdict.WriteID}
+	wireVerdict := ReconcileVerdict{Applied: *req.Verdict.Applied, Result: req.Verdict.Result, Note: req.Verdict.Note, WriteID: req.Verdict.WriteID, EffectID: req.Verdict.EffectID}
 	input := ReconcileInput{Key: req.Key, Verdict: wireVerdict}
 	if err := validateReconcileInput(input); err != nil {
 		writeErr(w, err)

@@ -55,12 +55,16 @@ type Result[Out any] struct {
 // answering it. Child names a child thread when execution waits there;
 // Children carries that child thread's own pending operations.
 type Pending struct {
-	Key      string          `json:"key"`
-	Prompt   json.RawMessage `json:"prompt,omitempty"`
-	Unknown  bool            `json:"unknown,omitempty"`
-	Effect   json.RawMessage `json:"effect,omitempty"`
-	Child    string          `json:"child,omitempty"`
-	Children []Pending       `json:"children,omitempty"`
+	Key     string          `json:"key"`
+	Prompt  json.RawMessage `json:"prompt,omitempty"`
+	Unknown bool            `json:"unknown,omitempty"`
+	Effect  json.RawMessage `json:"effect,omitempty"`
+	// EffectID identifies the exact started-effect entry whose outcome is
+	// unknown. Clients can echo it in Verdict.EffectID so a delayed verdict
+	// cannot be applied to a newer rerun of the same effect key.
+	EffectID string    `json:"effect_id,omitempty"`
+	Child    string    `json:"child,omitempty"`
+	Children []Pending `json:"children,omitempty"`
 }
 
 // Error is the serialized form of an error recorded in the log. Type is

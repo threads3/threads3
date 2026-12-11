@@ -6,7 +6,7 @@
 
 ## Durable reconcile retry semantics (unreleased)
 
-`durable.Reconcile` now treats retrying a verdict already present with exactly the same verdict, note and canonical JSON result as a successful no-op rather than a duplicate-reconcile error. Hosts that need idempotence after a rerun verdict can set the additive `durable.Verdict.WriteID`: one logical write remains deduplicated even if the first verdict caused the same effect key to start a new outcome. A conflicting payload with the same write ID still fails. Existing logs require no migration; older entries simply have no write ID.
+`durable.Reconcile` now treats retrying a verdict already present with exactly the same verdict, note and canonical JSON result as a successful no-op rather than a duplicate-reconcile error. Hosts that need idempotence after a rerun verdict can set the additive `durable.Verdict.WriteID`: one logical write remains deduplicated even if the first verdict caused the same effect key to start a new outcome. A conflicting payload with the same write ID still fails. The additive `durable.Pending.EffectID` exposes the exact started-effect entry to operators, and `durable.Verdict.EffectID`/`log.ReconcileData.EffectID` can pin a verdict to that attempt. Service reconcile queue admission fills the field automatically; older direct `durable.Reconcile` callers that queue verdicts outside the service should propagate the pending ID rather than relying on the ordinal effect key. Existing logs require no migration; older entries simply have no write or effect ID.
 
 ## Coding shell environment isolation (unreleased)
 

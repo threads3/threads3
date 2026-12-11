@@ -1057,6 +1057,7 @@ func TestServeQueuedReconcileOnSQLQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	effectKey := ""
+	effectStartID := ""
 	for _, entry := range entries {
 		if !log.Effect.Is(entry) {
 			continue
@@ -1067,6 +1068,7 @@ func TestServeQueuedReconcileOnSQLQueue(t *testing.T) {
 		}
 		if data.Phase == log.EffectPhaseStarted {
 			effectKey = data.Key
+			effectStartID = entry.ID
 		}
 	}
 	if effectKey == "" {
@@ -1117,6 +1119,7 @@ func TestServeQueuedReconcileOnSQLQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeID := ""
+	reconciledEffectID := ""
 	for _, entry := range entries {
 		if !log.Reconcile.Is(entry) {
 			continue
@@ -1127,9 +1130,13 @@ func TestServeQueuedReconcileOnSQLQueue(t *testing.T) {
 		}
 		if data.Key == effectKey {
 			writeID = data.WriteID
+			reconciledEffectID = data.EffectID
 		}
 	}
 	if writeID != runID {
 		t.Fatalf("queued reconcile write id %q, want run id %q", writeID, runID)
+	}
+	if reconciledEffectID != effectStartID {
+		t.Fatalf("queued reconcile effect id %q, want started effect %q", reconciledEffectID, effectStartID)
 	}
 }

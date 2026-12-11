@@ -169,6 +169,10 @@
           "default": false
         },
         "effect": {},
+        "effect_id": {
+          "type": "string",
+          "default": ""
+        },
         "child": {
           "type": "string",
           "default": ""
