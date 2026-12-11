@@ -1519,7 +1519,7 @@ func outcomeUnknownServer(t *testing.T) (*Server, *atomic.Int32, log.Store) {
 			return tool.TextResult("charged", false), nil
 		})
 	initial, err := agent.New(agent.Config{
-		Name: "tester", Model: fake.Script(fake.CallID("c1", "charge", `{}`), fake.Reply("done")),
+		Name: "tester", Model: fake.Script(fake.CallID("c1", "charge", json.RawMessage(`{"command":"printf started > blocked.txt","amount":9007199254740993}`)), fake.Reply("done")),
 		Store: injected, Tools: []tool.Tool{charge}, SnapshotEvery: -1,
 	})
 	if err != nil {
@@ -1541,6 +1541,61 @@ func outcomeUnknownServer(t *testing.T) (*Server, *atomic.Int32, log.Store) {
 	return serverWithAgent(t, base, recovered), &calls, base
 }
 
+func TestProjectThreadEffectInputUsesCallAtEffectStart(t *testing.T) {
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: "repeated-call-id", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assistant := func(input string) log.Entry {
+		return log.Message.MustNew(schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{
+			Type: schema.BlockToolUse, ToolCallID: "c1", ToolName: "bash", Input: json.RawMessage(input),
+		}}})
+	}
+	info := json.RawMessage(`{"tool":"bash","call_id":"c1"}`)
+	entries := []log.Entry{
+		assistant(`{"command":"first"}`),
+		log.Effect.MustNew(log.EffectData{Key: "effect#1", Phase: log.EffectPhaseStarted, Info: info}),
+		log.Effect.MustNew(log.EffectData{Key: "effect#1", Phase: log.EffectPhaseFinished, Result: json.RawMessage(`{"ok":true}`)}),
+		assistant(`{"command":"second"}`),
+		log.Effect.MustNew(log.EffectData{Key: "effect#2", Phase: log.EffectPhaseStarted, Info: info}),
+		// A later model reply can legally reuse the same tool-call ID before the
+		// older outcome is reconciled. The projection must still bind the pending
+		// effect to the input visible when that exact effect started, not to this
+		// later unrelated use of the identifier.
+		assistant(`{"command":"third"}`),
+	}
+	if _, err := h.Append(t.Context(), entries...); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Store: store, Queue: NewMemoryQueue(1), DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	status, pending, err := s.projectThread(t.Context(), "repeated-call-id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "outcome_unknown" || len(pending) != 1 {
+		t.Fatalf("projection status=%q pending=%+v", status, pending)
+	}
+	var effect struct {
+		Input struct {
+			Command string `json:"command"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(pending[0].Effect, &effect); err != nil {
+		t.Fatal(err)
+	}
+	if effect.Input.Command != "second" {
+		t.Fatalf("effect input command %q, want the call visible at effect start: %s", effect.Input.Command, pending[0].Effect)
+	}
+}
+
 func TestReconcileThroughRESTBackground(t *testing.T) {
 	s, calls, store := outcomeUnknownServer(t)
 	defer s.Close()
@@ -1552,7 +1607,8 @@ func TestReconcileThroughRESTBackground(t *testing.T) {
 	var projection struct {
 		Status  string `json:"status"`
 		Pending []struct {
-			Key string `json:"key"`
+			Key    string          `json:"key"`
+			Effect json.RawMessage `json:"effect"`
 		} `json:"pending"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &projection); err != nil {
@@ -1560,6 +1616,25 @@ func TestReconcileThroughRESTBackground(t *testing.T) {
 	}
 	if projection.Status != "outcome_unknown" || len(projection.Pending) != 1 {
 		t.Fatalf("projection %+v: %s", projection, w.Body)
+	}
+	// Operators reconcile outcomes by inspecting the exact side effect. The
+	// projection must therefore carry the original tool input as raw JSON,
+	// including digits JavaScript and float64 decoding would otherwise round.
+	effect := projection.Pending[0].Effect
+	var effectObject struct {
+		Input json.RawMessage `json:"input"`
+	}
+	if err := json.Unmarshal(effect, &effectObject); err != nil {
+		t.Fatalf("decode enriched effect input: %v", err)
+	}
+	var input struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(effectObject.Input, &input); err != nil || input.Command != "printf started > blocked.txt" {
+		t.Fatalf("outcome projection omitted tool command: %s (err=%v)", effect, err)
+	}
+	if !bytes.Contains(effectObject.Input, []byte(`9007199254740993`)) {
+		t.Fatalf("outcome projection rounded exact tool input digits: %s", effectObject.Input)
 	}
 	resultRaw, err := json.Marshal(tool.TextResult("charged", false))
 	if err != nil {
