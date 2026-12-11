@@ -105,7 +105,54 @@ func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOpt
 			return nil, err
 		}
 	}
+	if err := q.ensureMySQLBinaryCollation(); err != nil {
+		return nil, err
+	}
 	return q, nil
+}
+
+// mysqlTableCollation reports the default collation of one queue table in the
+// current database. The table names are internal constants, so direct query
+// interpolation cannot introduce SQL injection.
+func mysqlTableCollation(db *sql.DB, table string) (string, error) {
+	var collation sql.NullString
+	err := db.QueryRow(`SELECT table_collation FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?`, table).Scan(&collation)
+	if err != nil {
+		return "", err
+	}
+	return collation.String, nil
+}
+
+// ensureMySQLBinaryCollation migrates queue tables created before their DDL
+// pinned utf8mb4_0900_bin. Runtime casts would appear to be a smaller fix, but
+// they either compare raw bytes in different encodings or defeat index-range
+// access and make InnoDB locking scans touch unrelated jobs. The binary column
+// collation is therefore part of the queue schema itself: equality stays an
+// indexed lookup, non-ASCII scopes survive as UTF-8, and case/accent-insensitive
+// database defaults cannot cross scope isolation. CONVERT preserves existing
+// rows and indexes. If two workers race the one-time migration, an error is
+// accepted only when the post-migration catalog state is already visible.
+func (q *SQLQueue) ensureMySQLBinaryCollation() error {
+	if q.d != log.MySQL {
+		return nil
+	}
+	for _, table := range []string{"serve_queue", "serve_runs"} {
+		collation, err := mysqlTableCollation(q.db, table)
+		if err != nil {
+			return err
+		}
+		if collation == "utf8mb4_0900_bin" {
+			continue
+		}
+		if _, err := q.db.Exec(`ALTER TABLE ` + table + ` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin`); err != nil {
+			current, probeErr := mysqlTableCollation(q.db, table)
+			if probeErr == nil && current == "utf8mb4_0900_bin" {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func (q *SQLQueue) nowExpr() string {
@@ -127,17 +174,13 @@ func (q *SQLQueue) expiryExpr() string {
 	return fmt.Sprintf("(%s+%d)", q.nowExpr(), ms)
 }
 
-// eq renders an exact identifier comparison for one internally controlled
-// column. MySQL databases commonly default to case-insensitive ai_ci
-// collations; queue scope, thread and run identifiers are isolation/routing
-// values rather than human text, so byte equality is required even when the
-// table was created before the DDL pinned a binary collation. SQLite and
-// PostgreSQL already use exact comparisons for these values in the supported
-// configurations, and keeping their simpler predicate preserves index use.
+// eq renders one identifier equality for an internally controlled column.
+// Exactness is a schema invariant rather than a per-query cast: MySQL queue
+// tables are created or migrated with utf8mb4_0900_bin, while SQLite and
+// PostgreSQL use exact text equality in the supported configurations. Keeping
+// the predicate unconverted is essential because MySQL can then use the queue
+// indexes for narrow row locking instead of scanning unrelated jobs.
 func (q *SQLQueue) eq(column string) string {
-	if q.d == log.MySQL {
-		return "BINARY " + column + " = BINARY ?"
-	}
 	return column + " = ?"
 }
 
