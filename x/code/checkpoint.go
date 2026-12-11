@@ -602,27 +602,15 @@ func validateCheckpointConflicts(root *os.Root, entries []treeEntry) error {
 	return nil
 }
 
-func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) error {
-	var existing os.FileInfo
-	if st, err := root.Lstat(rel); err == nil {
-		existing = st
-	}
-	if existing != nil && existing.IsDir() && existing.Mode()&os.ModeSymlink == 0 {
-		entries, err := fs.ReadDir(root.FS(), rel)
-		if err != nil {
-			return err
-		}
-		if len(entries) != 0 {
-			return fmt.Errorf("cannot replace non-empty directory %s without risking ignored files; remove it and retry undo", rel)
-		}
-	}
+func checkpointFilePerm(executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool, existing os.FileInfo) os.FileMode {
 	perm := os.FileMode(0o600)
 	if executable {
 		perm = 0o700
 	}
 	if hasCheckpointPerm {
-		perm = checkpointPerm & 0o777
-	} else if existing != nil && existing.Mode().IsRegular() {
+		return checkpointPerm & 0o777
+	}
+	if existing != nil && existing.Mode().IsRegular() {
 		perm = existing.Mode().Perm()
 		if executable {
 			if perm&0o400 != 0 {
@@ -641,6 +629,57 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 			perm &^= 0o111
 		}
 	}
+	return perm
+}
+
+// unchangedCheckpointBlob reports whether the ignored path already contains the
+// exact checkpointed blob and permission bits that undo would write. This check
+// must include permissions as well as bytes: ignored files are absent from
+// safety checkpoints, so even chmodding an ignored file into the checkpointed
+// state would mutate outside the recoverable state.
+func unchangedCheckpointBlob(root *os.Root, rel string, data []byte, executable, symlink bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) (bool, error) {
+	existing, err := root.Lstat(rel)
+	if err != nil {
+		return false, err
+	}
+	if symlink {
+		if existing.Mode()&os.ModeSymlink == 0 {
+			return false, nil
+		}
+		target, err := root.Readlink(rel)
+		if err != nil {
+			return false, err
+		}
+		return target == string(data), nil
+	}
+	if !existing.Mode().IsRegular() {
+		return false, nil
+	}
+	cur, err := root.ReadFile(rel)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(cur, data) {
+		return false, nil
+	}
+	return existing.Mode().Perm() == checkpointFilePerm(executable, checkpointPerm, hasCheckpointPerm, existing), nil
+}
+
+func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) error {
+	var existing os.FileInfo
+	if st, err := root.Lstat(rel); err == nil {
+		existing = st
+	}
+	if existing != nil && existing.IsDir() && existing.Mode()&os.ModeSymlink == 0 {
+		entries, err := fs.ReadDir(root.FS(), rel)
+		if err != nil {
+			return err
+		}
+		if len(entries) != 0 {
+			return fmt.Errorf("cannot replace non-empty directory %s without risking ignored files; remove it and retry undo", rel)
+		}
+	}
+	perm := checkpointFilePerm(executable, checkpointPerm, hasCheckpointPerm, existing)
 	if existing != nil && existing.Mode().IsRegular() {
 		cur, err := root.ReadFile(rel)
 		if err == nil && bytes.Equal(cur, data) {
@@ -734,18 +773,34 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 			continue
 		}
 		// Ignored ordinary-untracked blobs can be omitted from the restore, but
-		// two shapes have no safe partial answer. A checkpoint-tracked path must
-		// re-enter the index with its checkpoint bytes, while an ignore-rule file
-		// determines which other files survive cleanup. In both cases skipping the
-		// write would make a successful undo diverge from the checkpoint, and
-		// overwriting the current ignored bytes would be unrecoverable because no
-		// safety checkpoint can contain them. Fail before any mutation instead.
-		if checkpointTracked[e.path] {
+		// two shapes require exactness. A checkpoint-tracked path must re-enter
+		// the index with its checkpoint bytes, while an ignore-rule file
+		// determines which other files survive cleanup. When the existing blob
+		// already matches exactly, omitting the write is exact recovery. When it
+		// differs, skipping would make a successful undo diverge from the
+		// checkpoint and overwriting would be unrecoverable because no safety
+		// checkpoint can contain the ignored bytes. Fail before any mutation.
+		tracked := checkpointTracked[e.path]
+		ignoreRules := e.path == ".gitignore" || strings.HasSuffix(e.path, "/.gitignore")
+		if !tracked && !ignoreRules {
+			continue
+		}
+		data, err := gitRaw(ctx, workdir, nil, "cat-file", "blob", e.oid)
+		if err != nil {
+			return err
+		}
+		mode, hasMode := modes[e.path]
+		unchanged, err := unchangedCheckpointBlob(root, filepath.FromSlash(e.path), data, e.mode == "100755", e.mode == "120000", mode, hasMode)
+		if err != nil {
+			return fmt.Errorf("inspect ignored checkpoint file %s: %w", e.path, err)
+		}
+		if unchanged {
+			continue
+		}
+		if tracked {
 			return fmt.Errorf("cannot restore checkpoint-tracked file %s while it is ignored", e.path)
 		}
-		if e.path == ".gitignore" || strings.HasSuffix(e.path, "/.gitignore") {
-			return fmt.Errorf("cannot restore ignored ignore-rule file %s without changing cleanup semantics", e.path)
-		}
+		return fmt.Errorf("cannot restore ignored ignore-rule file %s without changing cleanup semantics", e.path)
 	}
 	for _, e := range entries {
 		if !safeTreePath(e.path) {
@@ -756,11 +811,11 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 			continue
 		}
 		if ignoredBefore[e.path] {
-			// Checkpoints intentionally do not capture ignored files. When a path
-			// was ordinary untracked data in the old checkpoint but is ignored now,
-			// a safety checkpoint of the current worktree cannot contain its current
-			// bytes either. Restoring the old copy would therefore destroy data that
-			// the documented ignore preservation rule is meant to protect.
+			// Checkpoints intentionally do not capture ignored files. Ordinary
+			// untracked data is preserved rather than overwritten, and the
+			// preflight above has already proven that any tracked or ignore-rule
+			// blob reaching this branch is byte-for-byte identical to the
+			// checkpoint, so leaving it untouched is exact recovery.
 			continue
 		}
 		data, err := gitRaw(ctx, workdir, nil, "cat-file", "blob", e.oid)

@@ -302,6 +302,45 @@ func TestUndoRejectsTrackedCheckpointFileIgnoredBeforeRestore(t *testing.T) {
 	}
 }
 
+func TestUndoAllowsUnchangedIgnoredCheckpointContent(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", ".gitignore\nprior.txt\ntracked.txt\n")
+	write("tracked.txt", "base")
+	write("prior.txt", "prior")
+	git(t, dir, "add", "-f", ".gitignore", "tracked.txt")
+	git(t, dir, "commit", "-m", "base")
+	cp, err := code.CreateCheckpoint(ctx, dir, "unchanged ignored content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "rm", "--cached", ".gitignore", "tracked.txt")
+	git(t, dir, "check-ignore", ".gitignore")
+	git(t, dir, "check-ignore", "tracked.txt")
+	// Both ignored paths still have exactly the checkpointed worktree bytes.
+	// Leaving them untouched is therefore not a partial restore: undo can
+	// recover the index and cleanup semantics without overwriting or losing any
+	// current ignored content.
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{".gitignore": ".gitignore\nprior.txt\ntracked.txt\n", "tracked.txt": "base", "prior.txt": "prior"} {
+		if data, err := os.ReadFile(filepath.Join(dir, path)); err != nil || string(data) != want {
+			t.Errorf("%s: got %q (%v), want %q", path, data, err, want)
+		}
+	}
+	git(t, dir, "ls-files", "--error-unmatch", ".gitignore")
+	git(t, dir, "ls-files", "--error-unmatch", "tracked.txt")
+}
+
 func TestUndoPreservesFilesIgnoredAtCheckpoint(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")
