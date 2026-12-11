@@ -82,6 +82,51 @@ func TestSQLRangeReader(t *testing.T) {
 	}
 }
 
+// TestSQLRangeReaderRebuildsLegacyAuditHashes covers rows written before the
+// audit chain column was populated. Ordinary handles rebuild those hashes
+// while loading from the beginning; ranged reads must expose the same logical
+// entries rather than the raw legacy NULL-equivalent empty hash.
+func TestSQLRangeReaderRebuildsLegacyAuditHashes(t *testing.T) {
+	db := openSessionDB(t)
+	store, err := log.NewSQL(db, log.SQLite, "legacy-range-hashes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, err := store.Create(t.Context(), log.Header{ID: "legacy-hashes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"legacy-one", "legacy-two"} {
+		entry := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: text}}})
+		if _, err := writer.Append(t.Context(), entry); err != nil {
+			writer.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE kernel_session_entries SET prev_hash='' WHERE scope='legacy-range-hashes' AND session_id='legacy-hashes'`); err != nil {
+		t.Fatal(err)
+	}
+	handle, err := store.Open(t.Context(), "legacy-hashes", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	want, err := handle.Read(t.Context(), 1, 1)
+	if err != nil || len(want) != 1 {
+		t.Fatalf("handle legacy read: %+v, %v", want, err)
+	}
+	got, err := store.(log.RangeReader).ReadEntries(t.Context(), "legacy-hashes", 1, 1)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ranged legacy read: %+v, %v", got, err)
+	}
+	if got[0].PrevHash != want[0].PrevHash || got[0].PrevHash == "" {
+		t.Fatalf("ranged legacy prev_hash %q, handle-equivalent %q", got[0].PrevHash, want[0].PrevHash)
+	}
+}
+
 // TestEntriesStreamFollowsSQLiteAppends covers the deployment shape memory
 // tests cannot prove: a control-plane follower must observe entries committed
 // through a different write handle of the same SQL database, which is how an
