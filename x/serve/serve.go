@@ -544,7 +544,18 @@ func (s *Server) execute(lease Lease) {
 	r.status = "running"
 	r.active++
 	r.cancels = append(r.cancels, cancel)
+	closingAtStart := s.closing
 	s.mu.Unlock()
+	// Close scans the run table before it closes the queue. A leased SQL task
+	// can enter the table just after that scan; because the scan did not see
+	// its cancel function, shutdown would otherwise wait for an unbounded
+	// thread-ownership retry or long invocation that was never asked to stop.
+	// Cancel immediately when the run joined after the scan. When Close scans
+	// after registration it invokes the same cancel through r.cancels, so the
+	// two orderings converge.
+	if closingAtStart {
+		cancel()
+	}
 	defer cancel()
 	if interval := lease.RenewInterval(); interval > 0 {
 		go func() {

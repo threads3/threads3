@@ -621,6 +621,84 @@ func (q *captureIdentityQueue) Close() error {
 	return nil
 }
 
+type closeRaceQueue struct {
+	lease   Lease
+	started chan struct{}
+	release chan struct{}
+	done    chan struct{}
+	calls   atomic.Int32
+}
+
+func (q *closeRaceQueue) Enqueue(context.Context, Task) error { return nil }
+
+func (q *closeRaceQueue) Dequeue(ctx context.Context) (Lease, error) {
+	if q.calls.Add(1) == 1 {
+		close(q.started)
+		select {
+		case <-q.release:
+			return q.lease, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	select {
+	case <-q.done:
+		return nil, ErrQueueClosed
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (q *closeRaceQueue) Close() error {
+	// Close runs after Server.Close has scanned currently registered runs.
+	// Releasing the first lease here reproduces the race where execution only
+	// joins that list after the cancellation scan has already passed it.
+	close(q.release)
+	close(q.done)
+	return nil
+}
+
+func TestCloseCancelsRunRegisteredAfterShutdownScan(t *testing.T) {
+	first, _ := approvalTestServer(t)
+	h := first.Handler()
+	initial := startApprovalPause(t, h, "approval-close-race")
+	key := initial.Result.Pending[0].Key
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store := first.cfg.Store
+	owned, err := store.Open(t.Context(), "approval-close-race", log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owned.Close()
+	q := &closeRaceQueue{
+		lease:   memoryLease{task: Task{ID: "close-race-resume", Agent: "tester", Thread: "approval-close-race", ResumeAnswers: map[string]any{key: true}}},
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+	s, err := New(Config{Agents: first.cfg.Agents, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-q.started:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not wait for test queue")
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("shutdown waited for externally owned thread after close scan")
+	}
+}
+
 func TestQueuedResumeWaitsForThreadOwnership(t *testing.T) {
 	s, calls := approvalTestServer(t)
 	h := s.Handler()
