@@ -356,17 +356,21 @@ func (m *uiModel) transcriptContent() string {
 func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := tea.Key(msg)
 	if len(m.pending) > 0 && !m.responding && m.input.Value() == "" {
+		// Respond deliberately uses ctrl+r rather than another printable letter.
+		// A printable shortcut would steal the first character of an ordinary
+		// follow-up such as "run tests" and then submit the remainder as
+		// fabricated successful tool output.
+		if key.Mod&tea.ModCtrl != 0 && (key.Code == 'r' || key.Code == 'R') &&
+			len(m.order) != 0 && slices.Contains(m.order[0].req.Allowed, deep.Respond) {
+			m.responding = true
+			m.line(helpStyle.Render("type the tool result to return without running the tool, then Enter; Escape leaves respond mode"))
+			return m, nil
+		}
 		switch strings.ToLower(key.Text) {
 		case "y":
 			return m, m.answer(deep.Decision{Type: deep.Approve})
 		case "n":
 			return m, m.answer(deep.Decision{Type: deep.Reject})
-		case "r":
-			if len(m.order) != 0 && slices.Contains(m.order[0].req.Allowed, deep.Respond) {
-				m.responding = true
-				m.line(helpStyle.Render("type the tool result to return without running the tool, then Enter; Escape leaves respond mode"))
-				return m, nil
-			}
 		}
 	}
 	if key.Mod&tea.ModCtrl != 0 && (key.Code == 'c' || key.Code == 'C') {
@@ -727,7 +731,7 @@ func (m *uiModel) showApproval() {
 	}
 	actions := "y approve / n reject"
 	if slices.Contains(r.Allowed, deep.Respond) {
-		actions += " / r respond"
+		actions += " / ctrl+r respond"
 	}
 	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — %s", r.Tool, detail, actions)))
 }

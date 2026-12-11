@@ -489,10 +489,10 @@ func TestApprovalRespondReturnsOperatorResultWithoutRunningTool(t *testing.T) {
 	var cmd tea.Cmd
 	model, cmd = model.Update(key(tea.KeyEnter, ""))
 	model = drain(t, model, cmd)
-	if view := model.View().Content; !strings.Contains(view, "approval required") || !strings.Contains(view, "r respond") {
+	if view := model.View().Content; !strings.Contains(view, "approval required") || !strings.Contains(view, "ctrl+r respond") {
 		t.Fatalf("approval does not offer respond in %q", view)
 	}
-	model, cmd = model.Update(key('r', "r"))
+	model, cmd = model.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	if cmd != nil {
 		t.Fatal("entering respond mode resumed the approval before operator text")
 	}
@@ -510,6 +510,39 @@ func TestApprovalRespondReturnsOperatorResultWithoutRunningTool(t *testing.T) {
 	}
 	if view := model.View().Content; !strings.Contains(view, "done") {
 		t.Fatalf("respond did not resume the turn: %q", view)
+	}
+}
+
+func TestApprovalPrintableRStartsOrdinaryDraft(t *testing.T) {
+	dir := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "w", ToolName: "write_file", Input: json.RawMessage(`{"path":"a.txt","content":"alpha"}`)}}}},
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+	}})
+	a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: t.TempDir(), ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	model := tui.New(tui.Config{Agent: a, Workdir: dir})
+	model, _ = model.Update(key('w', "w"))
+	model, cmd := model.Update(key(tea.KeyEnter, ""))
+	model = drain(t, model, cmd)
+	if !strings.Contains(model.View().Content, "ctrl+r respond") {
+		t.Fatalf("test approval does not offer respond: %q", model.View().Content)
+	}
+	for _, r := range "run tests" {
+		model, cmd = model.Update(key(r, string(r)))
+		if cmd != nil {
+			t.Fatalf("typing follow-up %q answered the approval early", "run tests")
+		}
+	}
+	view := model.View().Content
+	if !strings.Contains(view, "> run tests") {
+		t.Fatalf("printable r did not remain ordinary follow-up text: %q", view)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("typing follow-up unexpectedly resolved the tool: %v", err)
 	}
 }
 
