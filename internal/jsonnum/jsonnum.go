@@ -15,8 +15,9 @@ import (
 
 // NormalizeIntegers returns v with every json.Number whose mathematical value
 // is an integer rewritten in ordinary integer spelling. Maps and slices are
-// normalized in place and returned for convenient chaining; all other values
-// are left unchanged. The transformation is semantic, not merely lexical:
+// copied so normalization cannot race with or mutate caller-owned queued
+// answers; all other values are left unchanged. The transformation is semantic,
+// not merely lexical:
 // 12.0 and 1e2 both mean the integer twelve in JSON, while non-integral values
 // and very large exponent spellings are preserved verbatim. Large exact
 // integers remain exact because json.Number is never converted through
@@ -26,15 +27,17 @@ func NormalizeIntegers(v any) any {
 	case json.Number:
 		return normalizeNumber(x)
 	case map[string]any:
+		out := make(map[string]any, len(x))
 		for key, value := range x {
-			x[key] = NormalizeIntegers(value)
+			out[key] = NormalizeIntegers(value)
 		}
-		return x
+		return out
 	case []any:
+		out := make([]any, len(x))
 		for i, value := range x {
-			x[i] = NormalizeIntegers(value)
+			out[i] = NormalizeIntegers(value)
 		}
-		return x
+		return out
 	default:
 		return v
 	}
