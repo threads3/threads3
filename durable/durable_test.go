@@ -160,6 +160,48 @@ func TestAwaitResume(t *testing.T) {
 	}
 }
 
+func TestExactDuplicateResumeMatchesLargeIntegerSpellings(t *testing.T) {
+	st := log.NewMemory()
+	thread := "large-number-spellings"
+	fn := func(c durable.Ctx) (any, error) {
+		return durable.Await[any](c, "approve", nil)
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, thread, fn)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	largeInteger := "1" + strings.Repeat("0", 32)
+	initial := map[string]any{
+		"approve": json.RawMessage(`{"type":"edit","args":{"n":` + largeInteger + `}}`),
+	}
+	if err := durable.Resume(ctx, st, thread, initial); err != nil {
+		t.Fatalf("initial resume: %v", err)
+	}
+	h, err := st.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := h.Len()
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	retry := map[string]any{
+		"approve": map[string]any{"type": "edit", "args": map[string]any{"n": json.Number("1e32")}},
+	}
+	if err := durable.Resume(ctx, st, thread, retry); err != nil {
+		t.Fatalf("same large integer in exponent spelling was rejected: %v", err)
+	}
+	h, err = st.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if got := h.Len(); got != before {
+		t.Fatalf("exact retry appended entries; len=%d want %d", got, before)
+	}
+}
+
 func TestExactDuplicateResumeIgnoresJSONObjectOrder(t *testing.T) {
 	st := log.NewMemory()
 	fn := func(c durable.Ctx) (any, error) {

@@ -75,10 +75,12 @@ func canonicalJSONValue(raw json.RawMessage) ([]byte, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("trailing JSON data")
 	}
-	// Integer normalization is semantic JSON equality, not float rounding:
-	// 12.0 and 1e2 are the same integer value as 12 and 100, while exact
-	// large-integer digits remain json.Number strings end to end.
-	v = jsonnum.NormalizeIntegers(v)
+	// Number canonicalization is semantic JSON equality, not float rounding:
+	// 12.0, 1.2e1 and 12 are the same decimal value, and arbitrarily large
+	// integer/exponent spellings compare without expanding their zero runs.
+	// Signed zero remains distinct because decoding it into a float field is
+	// observably different from positive zero.
+	v = jsonnum.CanonicalNumbers(v)
 	return json.Marshal(v)
 }
 

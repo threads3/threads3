@@ -37,6 +37,32 @@ func TestNormalizeIntegers(t *testing.T) {
 	}
 }
 
+func TestCanonicalNumbers(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"integer", "12", "1.2e1"},
+		{"decimal zeroes", "12.0", "1.2e1"},
+		{"scientific", "1.2e1", "1.2e1"},
+		{"large integer", "1" + strings.Repeat("0", 32), "1e32"},
+		{"large exponent", "1e32", "1e32"},
+		{"fraction", "12.5", "1.25e1"},
+		{"small fraction", "0.0012300", "1.23e-3"},
+		{"negative fraction", "-0.0012300", "-1.23e-3"},
+		{"positive zero", "0.000", "0"},
+		{"negative zero", "-0.000", "-0"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CanonicalNumbers(json.Number(tt.in)); got != json.Number(tt.want) {
+				t.Fatalf("CanonicalNumbers(%s) = %v, want %v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestNormalizeIntegersLargeFractionDoesNotUseExactRationalWork(t *testing.T) {
 	input := json.Number("0." + strings.Repeat("1", 1_000_000))
 	start := time.Now()
