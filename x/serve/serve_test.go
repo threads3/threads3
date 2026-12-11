@@ -361,6 +361,16 @@ func TestSSEReplaysMessagesAfterLastEventID(t *testing.T) {
 	}
 }
 
+func TestEntriesStreamRejectsHEAD(t *testing.T) {
+	s, _ := testServer(t)
+	r := httptest.NewRequest("HEAD", "/v1/threads/t/entries/stream", nil)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("HEAD status %d allow %q body %s", w.Code, w.Header().Get("Allow"), w.Body)
+	}
+}
+
 func TestEntriesStreamRejectsInvalidCursors(t *testing.T) {
 	s, _ := testServer(t)
 	for _, tc := range []struct {

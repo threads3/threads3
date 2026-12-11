@@ -712,6 +712,16 @@ const (
 // sequence numbers, so standard Last-Event-ID reconnection can resume without
 // duplicating entries that the client already received.
 func (s *Server) handleEntriesStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		// Go's method patterns intentionally match HEAD for GET. That default is
+		// correct for finite responses but wrong for a follower: net/http would
+		// hide the body while the handler kept polling and occupying the
+		// connection. Require an explicit GET so HEAD fails immediately instead
+		// of becoming an invisible stream.
+		w.Header().Set("Allow", http.MethodGet)
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
 	from := int64(0)
 	var err error
 	if v := r.URL.Query().Get("from"); v != "" {
