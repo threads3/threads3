@@ -85,9 +85,10 @@ Runner：
 | POST | `/v1/threads/{id}/steer` | 运行中插入消息 |
 | POST | `/v1/threads/{id}/fork` | 从某条目 fork |
 | GET | `/v1/threads/{id}/entries` | 日志分页（调试、审计） |
+| GET | `/v1/threads/{id}/entries/stream` | immutable 日志条目 SSE；跟随同一 store 上任意 worker 的后续追加 |
 | DELETE | `/v1/threads/{id}/runs/{run}` | 取消 |
 
-SSE 事件就是阶段 1 的 `agent.Event` 的 JSON 形式；`Last-Event-ID` 对应日志 `Seq`，断线重连从该位置续传。
+调用级 SSE 事件就是阶段 1 的 `agent.Event` 的 JSON 形式；`Last-Event-ID` 对应持久 message 的日志 `Seq`，断线重连从该位置续传。`entries/stream` 则直接流式传输 immutable log entry，事件 id 是连续 entry `Seq`，`Last-Event-ID` 表示客户端已收到的最后一条，重连从下一条开始。
 
 ### 3.4 其他协议
 

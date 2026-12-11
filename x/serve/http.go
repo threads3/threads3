@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
@@ -81,6 +82,11 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("GET /v1/threads/{id}/entries", func(w http.ResponseWriter, r *http.Request) {
 		if s.authorize(w, r, ScopeRead) {
 			s.handleEntries(w, r)
+		}
+	})
+	m.HandleFunc("GET /v1/threads/{id}/entries/stream", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeRead) {
+			s.handleEntriesStream(w, r)
 		}
 	})
 	if s.surfaceEnabled(SurfaceResponses) {
@@ -686,6 +692,137 @@ func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, erro
 		write(id, string(ev.Kind), ev)
 	}
 	return result
+}
+
+const (
+	// entryStreamPollInterval is deliberately small enough to feel live in an
+	// operator console but large enough that an idle SQL database is not turned
+	// into a spin loop. SQL stores have no cross-process notification primitive
+	// in the portable database/sql contract, so the stream is a server-side
+	// follower of the same durable log rather than a second source of truth.
+	entryStreamPollInterval = 500 * time.Millisecond
+	entryStreamHeartbeat    = 15 * time.Second
+	entryStreamBatch        = 500
+)
+
+// handleEntriesStream follows one durable thread log as server-sent events.
+// Unlike invocation SSE, it is not tied to the lifecycle or process of one
+// run: entries appended by any worker sharing the store become visible when
+// the read-only handle observes them. Event ids are exact contiguous entry
+// sequence numbers, so standard Last-Event-ID reconnection can resume without
+// duplicating entries that the client already received.
+func (s *Server) handleEntriesStream(w http.ResponseWriter, r *http.Request) {
+	from := int64(0)
+	var err error
+	if v := r.URL.Query().Get("from"); v != "" {
+		from, err = strconv.ParseInt(v, 10, 64)
+		if err != nil || from < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid from"})
+			return
+		}
+	}
+	if last := r.Header.Get("Last-Event-ID"); last != "" {
+		// SSE's cursor names the last event the client did receive, while the
+		// entries API names the first offset it wants. Convert exactly once here
+		// so reconnecting after entry N starts at N+1 rather than repeating N.
+		from, err = strconv.ParseInt(last, 10, 64)
+		if err != nil || from < 0 || from == int64(1<<63-1) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid Last-Event-ID"})
+			return
+		}
+		from++
+	}
+	fl, ok := w.(http.Flusher)
+	if !ok {
+		writeErr(w, errors.New("serve: streaming unsupported"))
+		return
+	}
+	h, err := s.cfg.Store.Open(r.Context(), r.PathValue("id"), log.ReadOnly)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	defer h.Close()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	// Disable proxy buffering where the proxy honors this conventional header;
+	// otherwise an operator transcript can appear frozen behind an intermediary
+	// even though the server flushed every event.
+	w.Header().Set("X-Accel-Buffering", "no")
+	write := func(id int64, event string, data any) bool {
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return false
+		}
+		if id >= 0 {
+			if _, err := fmt.Fprintf(w, "id: %d\n", id); err != nil {
+				return false
+			}
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw); err != nil {
+			return false
+		}
+		fl.Flush()
+		return true
+	}
+	// A comment establishes the response immediately even for an empty thread,
+	// and retry gives EventSource clients a bounded reconnect delay. Custom
+	// fetch clients can ignore both without affecting the entry events.
+	if _, err := fmt.Fprintf(w, ": entries stream\nretry: 1000\n\n"); err != nil {
+		return
+	}
+	fl.Flush()
+
+	poll := time.NewTicker(entryStreamPollInterval)
+	defer poll.Stop()
+	lastActivity := time.Now()
+	for {
+		entries, err := h.Read(r.Context(), from, entryStreamBatch)
+		if err != nil {
+			// Once headers are sent the transport cannot represent a clean HTTP
+			// failure. An SSE error event lets the client drop the cursor/cache
+			// decision honestly instead of mistaking a truncated follow stream
+			// for a quiet thread.
+			_ = write(-1, "error", map[string]string{"error": err.Error()})
+			return
+		}
+		for _, entry := range entries {
+			if !write(entry.Seq, "entry", entry) {
+				return
+			}
+			from = entry.Seq + 1
+			lastActivity = time.Now()
+		}
+		if len(entries) == entryStreamBatch {
+			// Drain a backlog before sleeping. A worker can append several
+			// durable execution records per model step; limiting every batch
+			// without this loop would make a busy thread fall further behind
+			// merely because the stream is bounded.
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			continue
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-poll.C:
+			// A separate heartbeat ticker would lose every select race to the
+			// much shorter poll ticker. Instead, use idle polls as the clock and
+			// emit a comment only when no entry has been written for the full
+			// heartbeat interval.
+			if time.Since(lastActivity) >= entryStreamHeartbeat {
+				if _, err := fmt.Fprintf(w, ": heartbeat\n\n"); err != nil {
+					return
+				}
+				fl.Flush()
+				lastActivity = time.Now()
+			}
+		}
+	}
 }
 
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
