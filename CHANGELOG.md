@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Virtual path cleaning:** `backend.Clean` now preserves meaningful leading/trailing spaces in path elements instead of silently trimming them, so a file whose directory name legally ends in a space cannot be confused with the sibling directory without it.
 - **Tool replay and approvals:** new threads journal tool-chain outcomes and policy decisions, so replay does not repeat tool lifecycle events or apply a changed approval mode to previous decisions. Resuming an approval still emits the first tool result. Existing threads keep their original workflow layout and cannot change approval mode in the coding TUI.
 - **Durable effect infrastructure errors:** an effect returning `durable.System` no longer writes a memoized failure outcome; the started effect remains outcome-unknown for reconciliation, matching the System/error contract.
-- **Checkpoint restore:** preserve untracked files ignored either before recovery or under the restored ignore rules.
+- **Checkpoint restore:** preserve untracked files ignored either before recovery or under the restored ignore rules, including when an older checkpoint contains an ordinary-untracked copy of a path that is ignored at recovery time; fail before mutation when ignored content is required for exact recovery or cleanup semantics. Ignore Git replacement refs while reading recovery objects so mutable replacement refs cannot substitute different checkpoint bytes.
 - **Delegated approval resume:** forward the child stream with task attribution when a parent resumes a nested approval, including newly committed child messages and tool results.
 
 ### Added

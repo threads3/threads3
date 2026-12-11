@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -35,8 +36,11 @@ func checkpointMetaRef(id string) string  { return checkpointRefPrefix + id + "-
 func gitCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	// Recovery operations must not execute repository-configured hooks. Blob
 	// contents are copied with --no-filters, so clean/smudge filters do not
-	// execute either.
-	args = append([]string{"-c", "core.hooksPath=" + os.DevNull}, args...)
+	// execute either. Replacement refs are mutable history rewriting rather
+	// than part of checkpoint object identity, so object lookup must ignore
+	// them as well; otherwise restoring a content-addressed checkpoint could
+	// silently produce whichever bytes a later replace ref substituted.
+	args = append([]string{"--no-replace-objects", "-c", "core.hooksPath=" + os.DevNull}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
@@ -60,6 +64,34 @@ func gitOutput(ctx context.Context, dir string, env []string, args ...string) (s
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+func gitBlobSize(ctx context.Context, workdir, oid string) (int64, error) {
+	out, err := gitOutput(ctx, workdir, nil, "cat-file", "-s", oid)
+	if err != nil {
+		return 0, err
+	}
+	size, err := strconv.ParseInt(out, 10, 64)
+	if err != nil || size < 0 {
+		return 0, fmt.Errorf("malformed git blob size %q", out)
+	}
+	return size, nil
+}
+
+// hashBlobReader hashes bytes with Git's blob object format while streaming the
+// input. Recovery uses this for exact comparisons so a large ignored replacement
+// or checkpoint blob does not need to be resident in memory merely to prove that
+// leaving the current file untouched is exact.
+func hashBlobReader(ctx context.Context, workdir string, input io.Reader) (string, error) {
+	cmd := gitCmd(ctx, workdir, nil, "hash-object", "--no-filters", "--stdin")
+	var out, errb bytes.Buffer
+	cmd.Stdin = input
+	cmd.Stdout = &out
+	cmd.Stderr = &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git hash-object: %w: %s", err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
 }
 
 func zsplitRaw(out []byte) []string {
@@ -602,27 +634,15 @@ func validateCheckpointConflicts(root *os.Root, entries []treeEntry) error {
 	return nil
 }
 
-func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) error {
-	var existing os.FileInfo
-	if st, err := root.Lstat(rel); err == nil {
-		existing = st
-	}
-	if existing != nil && existing.IsDir() && existing.Mode()&os.ModeSymlink == 0 {
-		entries, err := fs.ReadDir(root.FS(), rel)
-		if err != nil {
-			return err
-		}
-		if len(entries) != 0 {
-			return fmt.Errorf("cannot replace non-empty directory %s without risking ignored files; remove it and retry undo", rel)
-		}
-	}
+func checkpointFilePerm(executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool, existing os.FileInfo) os.FileMode {
 	perm := os.FileMode(0o600)
 	if executable {
 		perm = 0o700
 	}
 	if hasCheckpointPerm {
-		perm = checkpointPerm & 0o777
-	} else if existing != nil && existing.Mode().IsRegular() {
+		return checkpointPerm & 0o777
+	}
+	if existing != nil && existing.Mode().IsRegular() {
 		perm = existing.Mode().Perm()
 		if executable {
 			if perm&0o400 != 0 {
@@ -641,6 +661,76 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 			perm &^= 0o111
 		}
 	}
+	return perm
+}
+
+// unchangedCheckpointBlob reports whether the ignored path already contains the
+// exact checkpointed blob and permission bits that undo would write. This check
+// must include permissions as well as bytes: ignored files are absent from
+// safety checkpoints, so even chmodding an ignored file into the checkpointed
+// state would mutate outside the recoverable state.
+func unchangedCheckpointBlob(ctx context.Context, workdir string, root *os.Root, rel, oid string, executable, symlink bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) (bool, error) {
+	existing, err := root.Lstat(rel)
+	if err != nil {
+		return false, err
+	}
+	if symlink {
+		if existing.Mode()&os.ModeSymlink == 0 {
+			return false, nil
+		}
+		target, err := root.Readlink(rel)
+		if err != nil {
+			return false, err
+		}
+		hash, err := hashBlobReader(ctx, workdir, strings.NewReader(target))
+		if err != nil {
+			return false, err
+		}
+		return hash == oid, nil
+	}
+	if !existing.Mode().IsRegular() {
+		return false, nil
+	}
+	if existing.Mode().Perm() != checkpointFilePerm(executable, checkpointPerm, hasCheckpointPerm, existing) {
+		return false, nil
+	}
+	wantSize, err := gitBlobSize(ctx, workdir, oid)
+	if err != nil {
+		return false, err
+	}
+	if existing.Size() != wantSize {
+		return false, nil
+	}
+	file, err := root.Open(rel)
+	if err != nil {
+		return false, err
+	}
+	hash, hashErr := hashBlobReader(ctx, workdir, file)
+	closeErr := file.Close()
+	if hashErr != nil {
+		return false, hashErr
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	return hash == oid, nil
+}
+
+func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool, checkpointPerm os.FileMode, hasCheckpointPerm bool) error {
+	var existing os.FileInfo
+	if st, err := root.Lstat(rel); err == nil {
+		existing = st
+	}
+	if existing != nil && existing.IsDir() && existing.Mode()&os.ModeSymlink == 0 {
+		entries, err := fs.ReadDir(root.FS(), rel)
+		if err != nil {
+			return err
+		}
+		if len(entries) != 0 {
+			return fmt.Errorf("cannot replace non-empty directory %s without risking ignored files; remove it and retry undo", rel)
+		}
+	}
+	perm := checkpointFilePerm(executable, checkpointPerm, hasCheckpointPerm, existing)
 	if existing != nil && existing.Mode().IsRegular() {
 		cur, err := root.ReadFile(rel)
 		if err == nil && bytes.Equal(cur, data) {
@@ -668,7 +758,13 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 }
 
 // UndoCheckpoint restores a checkpoint without deleting files that are
-// ignored before or after recovery.
+// ignored before or after recovery. An existing ignored file is not overwritten
+// even when the checkpoint contains an older ordinary-untracked copy of the
+// same path, because recovery checkpoints cannot contain that ignored current
+// content and overwriting it would be irreversible. If that content is required
+// for exact recovery (checkpoint-tracked data or ignore rules that control
+// cleanup), UndoCheckpoint fails before mutating the worktree rather than
+// reporting a successful partial restore.
 func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if err := requireGitWorktreeRoot(ctx, workdir); err != nil {
 		return err
@@ -706,8 +802,52 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if err != nil {
 		return err
 	}
+	ignoredBefore := map[string]bool{}
 	for _, path := range zsplitRaw(ignored) {
 		keep[path] = true
+		ignoredBefore[path] = true
+	}
+	indexSource := commit
+	if indexCommit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", checkpointIndexRef(id)); err == nil {
+		indexSource = indexCommit
+	}
+	indexEntries, err := readTree(ctx, workdir, indexSource)
+	if err != nil {
+		return err
+	}
+	checkpointTracked := map[string]bool{}
+	for _, e := range indexEntries {
+		checkpointTracked[e.path] = true
+	}
+	for _, e := range entries {
+		if e.typ != "blob" || !ignoredBefore[e.path] {
+			continue
+		}
+		// Ignored ordinary-untracked blobs can be omitted from the restore, but
+		// two shapes require exactness. A checkpoint-tracked path must re-enter
+		// the index with its checkpoint bytes, while an ignore-rule file
+		// determines which other files survive cleanup. When the existing blob
+		// already matches exactly, omitting the write is exact recovery. When it
+		// differs, skipping would make a successful undo diverge from the
+		// checkpoint and overwriting would be unrecoverable because no safety
+		// checkpoint can contain the ignored bytes. Fail before any mutation.
+		tracked := checkpointTracked[e.path]
+		ignoreRules := e.path == ".gitignore" || strings.HasSuffix(e.path, "/.gitignore")
+		if !tracked && !ignoreRules {
+			continue
+		}
+		mode, hasMode := modes[e.path]
+		unchanged, err := unchangedCheckpointBlob(ctx, workdir, root, filepath.FromSlash(e.path), e.oid, e.mode == "100755", e.mode == "120000", mode, hasMode)
+		if err != nil {
+			return fmt.Errorf("inspect ignored checkpoint file %s: %w", e.path, err)
+		}
+		if unchanged {
+			continue
+		}
+		if tracked {
+			return fmt.Errorf("cannot restore checkpoint-tracked file %s while it is ignored", e.path)
+		}
+		return fmt.Errorf("cannot restore ignored ignore-rule file %s without changing cleanup semantics", e.path)
 	}
 	for _, e := range entries {
 		if !safeTreePath(e.path) {
@@ -715,6 +855,14 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		}
 		keep[e.path] = true
 		if e.typ != "blob" {
+			continue
+		}
+		if ignoredBefore[e.path] {
+			// Checkpoints intentionally do not capture ignored files. Ordinary
+			// untracked data is preserved rather than overwritten, and the
+			// preflight above has already proven that any tracked or ignore-rule
+			// blob reaching this branch is byte-for-byte identical to the
+			// checkpoint, so leaving it untouched is exact recovery.
 			continue
 		}
 		data, err := gitRaw(ctx, workdir, nil, "cat-file", "blob", e.oid)
@@ -740,10 +888,6 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		if err := writeCheckpointFile(root, rel, data, e.mode == "100755", mode, hasMode); err != nil {
 			return err
 		}
-	}
-	indexSource := commit
-	if indexCommit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", checkpointIndexRef(id)); err == nil {
-		indexSource = indexCommit
 	}
 	if _, err := gitOutput(ctx, workdir, nil, "read-tree", indexSource); err != nil {
 		return err

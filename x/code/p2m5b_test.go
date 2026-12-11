@@ -191,6 +191,156 @@ func TestCheckpointPreservesWhitespacePaths(t *testing.T) {
 	}
 }
 
+func TestUndoPreservesCheckpointedFileIgnoredBeforeRestore(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", ".gitignore")
+	git(t, dir, "commit", "-m", "ignore")
+	if err := os.WriteFile(filepath.Join(dir, "generated.txt"), []byte("checkpoint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "ordinary untracked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Once the operator or agent starts ignoring the path, checkpoint creation
+	// intentionally excludes its current bytes. Undo must therefore not overwrite
+	// those bytes with the older checkpointed copy: the post-checkpoint safety
+	// checkpoint cannot contain them, so overwriting would be irreversible.
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("generated.txt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "generated.txt"), []byte("current"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "check-ignore", "generated.txt")
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "generated.txt")); err != nil || string(b) != "current" {
+		t.Fatalf("ignored checkpointed file %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || string(b) != "" {
+		t.Fatalf("ignore rule %q %v", b, err)
+	}
+}
+
+func TestUndoRejectsSelfIgnoredCheckpointIgnoreRules(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "prior.txt\n")
+	write("prior.txt", "prior")
+	cp, err := code.CreateCheckpoint(ctx, dir, "checkpoint ignore rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Once the ignore-rule file itself is ignored, neither overwriting it nor
+	// silently skipping it is correct: overwriting loses bytes no safety
+	// checkpoint captured, while skipping it changes which paths count as ignored
+	// during post-restore cleanup. Undo must fail before mutating the worktree.
+	write(".gitignore", ".gitignore\n")
+	git(t, dir, "check-ignore", ".gitignore")
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err == nil {
+		t.Fatal("undo succeeded with unrestorable ignore rules")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || string(b) != ".gitignore\n" {
+		t.Fatalf("ignore rule %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "prior.txt")); err != nil || string(b) != "prior" {
+		t.Fatalf("checkpoint-ignored file %q %v", b, err)
+	}
+}
+
+func TestUndoRejectsTrackedCheckpointFileIgnoredBeforeRestore(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("tracked.txt", "base")
+	git(t, dir, "add", "tracked.txt")
+	git(t, dir, "commit", "-m", "base")
+	cp, err := code.CreateCheckpoint(ctx, dir, "tracked checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "rm", "--cached", "tracked.txt")
+	write(".gitignore", "tracked.txt\n")
+	write("tracked.txt", "current")
+	git(t, dir, "check-ignore", "tracked.txt")
+	// The checkpoint requires this path as tracked content, while the current
+	// ignored bytes cannot be captured by a recovery checkpoint. Undo must report
+	// that conflict instead of retracking the path but leaving the wrong bytes.
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err == nil {
+		t.Fatal("undo succeeded with unrestorable tracked content")
+	}
+	cmd := exec.Command("git", "ls-files", "--error-unmatch", "tracked.txt")
+	cmd.Dir = dir
+	if err := cmd.Run(); err == nil {
+		t.Fatal("failed undo retracked ignored file")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "tracked.txt")); err != nil || string(b) != "current" {
+		t.Fatalf("ignored tracked file %q %v", b, err)
+	}
+}
+
+func TestUndoAllowsUnchangedIgnoredCheckpointContent(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", ".gitignore\nprior.txt\ntracked.txt\n")
+	write("tracked.txt", "base")
+	write("prior.txt", "prior")
+	git(t, dir, "add", "-f", ".gitignore", "tracked.txt")
+	git(t, dir, "commit", "-m", "base")
+	cp, err := code.CreateCheckpoint(ctx, dir, "unchanged ignored content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "rm", "--cached", ".gitignore", "tracked.txt")
+	git(t, dir, "check-ignore", ".gitignore")
+	git(t, dir, "check-ignore", "tracked.txt")
+	// Both ignored paths still have exactly the checkpointed worktree bytes.
+	// Leaving them untouched is therefore not a partial restore: undo can
+	// recover the index and cleanup semantics without overwriting or losing any
+	// current ignored content.
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{".gitignore": ".gitignore\nprior.txt\ntracked.txt\n", "tracked.txt": "base", "prior.txt": "prior"} {
+		if data, err := os.ReadFile(filepath.Join(dir, path)); err != nil || string(data) != want {
+			t.Errorf("%s: got %q (%v), want %q", path, data, err, want)
+		}
+	}
+	git(t, dir, "ls-files", "--error-unmatch", ".gitignore")
+	git(t, dir, "ls-files", "--error-unmatch", "tracked.txt")
+}
+
 func TestUndoPreservesFilesIgnoredAtCheckpoint(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")
@@ -476,6 +626,53 @@ func TestUndoKeepsPrivateFilePermissions(t *testing.T) {
 	}
 	if st.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("permissions %o", st.Mode().Perm())
+	}
+}
+
+func TestUndoIgnoresReplacementObjects(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	git(t, dir, "commit", "-m", "base")
+	cp, err := code.CreateCheckpoint(ctx, dir, "replaceable object")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitOut := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	originalOID := gitOut("rev-parse", ":a.txt")
+	h := exec.Command("git", "hash-object", "-w", "--stdin")
+	h.Dir = dir
+	h.Stdin = strings.NewReader("replacement")
+	out, err := h.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "replace", originalOID, strings.TrimSpace(string(out)))
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("later"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Replacement refs are mutable history rewriting, not part of the immutable
+	// checkpoint object identity. Recovery must use the object recorded in the
+	// checkpoint rather than whichever blob a later replace ref substitutes.
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(b) != "original" {
+		t.Fatalf("replaced checkpoint object restored %q %v", b, err)
 	}
 }
 
