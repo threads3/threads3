@@ -207,3 +207,63 @@ func TestSQLQueueSmokePostgres(t *testing.T) {
 		t.Fatalf("released run %+v", released)
 	}
 }
+
+func TestSQLQueuePlacementPostgres(t *testing.T) {
+	dsn := os.Getenv("THREADS3_PG_DSN")
+	if dsn == "" {
+		t.Skip("THREADS3_PG_DSN not set")
+	}
+	ctx := context.Background()
+	schema := freshSchema(t, ctx, dsn)
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = schema
+	db := sql.OpenDB(stdlib.GetConnector(*cfg))
+	defer db.Close()
+	hostA, err := serve.NewSQLQueue(db, log.Postgres, "queue-placement",
+		serve.WithSQLQueuePollInterval(5*time.Millisecond),
+		serve.WithSQLQueuePlacements("host-雪"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostA.Close()
+	foreign := serve.Task{ID: "run-01-foreign", Agent: "tester", Thread: "foreign", Placement: "host-b", Input: agent.Prompt("foreign")}
+	local := serve.Task{ID: "run-02-local", Agent: "tester", Thread: "local", Placement: "host-雪", Input: agent.Prompt("local")}
+	universal := serve.Task{ID: "run-03-universal", Agent: "tester", Thread: "universal", Input: agent.Prompt("universal")}
+	for _, task := range []serve.Task{foreign, local, universal} {
+		if err := hostA.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{local.ID, universal.ID} {
+		lease, err := hostA.Dequeue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lease.Task().ID != want {
+			t.Fatalf("dequeued %+v, want %s", lease.Task(), want)
+		}
+		if err := lease.Done(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The foreign row must still be immediately available rather than having
+	// been leased/released by the mismatched host-a worker.
+	unfiltered, err := serve.NewSQLQueue(db, log.Postgres, "queue-placement", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unfiltered.Close()
+	lease, err := unfiltered.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != foreign.ID || got.Placement != "host-b" {
+		t.Fatalf("foreign lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

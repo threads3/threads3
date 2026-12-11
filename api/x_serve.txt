@@ -21,6 +21,7 @@ field AgentInfo.Capabilities []string
 field AgentInfo.Description string
 field AgentInfo.Diagnostics *AgentDiagnostics
 field AgentInfo.Name string
+field AgentInfo.Placement string
 field AgentInfo.Version string
 field Config.Agents *Registry
 field Config.Auth Authenticator
@@ -83,6 +84,7 @@ field SDKToolSpec.RequireApproval bool
 field Task.Agent string
 field Task.ID string
 field Task.Input agent.Input
+field Task.Placement string
 field Task.QuotaAdmitted bool
 field Task.Reconcile *ReconcileInput
 field Task.ResumeAnswers map[string]any
@@ -104,6 +106,7 @@ func NewSQLQueue(*sql.DB, log.SQLDialect, string, ...SQLQueueOption) (*SQLQueue,
 func PresetProfile(string) (ext.Layer, error)
 func SQLQueueDDL(log.SQLDialect) []string
 func WithSQLQueueLeaseTTL(time.Duration) SQLQueueOption
+func WithSQLQueuePlacements(...string) SQLQueueOption
 func WithSQLQueuePollInterval(time.Duration) SQLQueueOption
 method (*MemoryQueue) Close() error
 method (*MemoryQueue) Dequeue(context.Context) (Lease, error)

@@ -316,3 +316,58 @@ func TestSQLQueueMySQLLatin1InterpolatedConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestSQLQueuePlacementMySQL exercises the JSON-document placement predicate
+// on a legacy-compatible queue table. Mismatched rows must remain visible to
+// their owning placement without first being leased by another worker.
+func TestSQLQueuePlacementMySQL(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	hostA, err := serve.NewSQLQueue(db, log.MySQL, "placement-mysql",
+		serve.WithSQLQueuePollInterval(5*time.Millisecond),
+		serve.WithSQLQueuePlacements("host-雪"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hostA.Close()
+	foreign := serve.Task{ID: "run-01-foreign", Agent: "tester", Thread: "foreign", Placement: "host-b", Input: agent.Prompt("foreign")}
+	local := serve.Task{ID: "run-02-local", Agent: "tester", Thread: "local", Placement: "host-雪", Input: agent.Prompt("local")}
+	universal := serve.Task{ID: "run-03-universal", Agent: "tester", Thread: "universal", Input: agent.Prompt("universal")}
+	for _, task := range []serve.Task{foreign, local, universal} {
+		if err := hostA.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{local.ID, universal.ID} {
+		lease, err := hostA.Dequeue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lease.Task().ID != want {
+			t.Fatalf("dequeued %+v, want %s", lease.Task(), want)
+		}
+		if err := lease.Done(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unfiltered, err := serve.NewSQLQueue(db, log.MySQL, "placement-mysql", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unfiltered.Close()
+	lease, err := unfiltered.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != foreign.ID || got.Placement != "host-b" {
+		t.Fatalf("foreign lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

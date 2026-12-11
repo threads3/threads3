@@ -58,7 +58,22 @@ func SQLQueueDDL(d log.SQLDialect) []string {
 const (
 	defaultSQLQueueLeaseTTL = 30 * time.Second
 	defaultSQLQueuePoll     = 50 * time.Millisecond
+	// maxPlacementKeyBytes keeps placement predicates bounded and leaves room
+	// for a future indexed representation on every supported dialect. The key
+	// is an opaque equality token rather than a path or label grammar.
+	maxPlacementKeyBytes = 191
 )
+
+// validatePlacementKey rejects keys too large to compare predictably across
+// every supported SQL dialect. It deliberately does not impose a character
+// grammar: hosts may choose opaque hashes, host names or shared filesystem
+// labels, but queue equality treats every byte as significant.
+func validatePlacementKey(key string) error {
+	if len(key) > maxPlacementKeyBytes {
+		return fmt.Errorf("serve: placement key is %d bytes, maximum %d", len(key), maxPlacementKeyBytes)
+	}
+	return nil
+}
 
 // SQLQueueOption configures SQLQueue.
 type SQLQueueOption func(*SQLQueue)
@@ -81,6 +96,20 @@ func WithSQLQueuePollInterval(interval time.Duration) SQLQueueOption {
 	}
 }
 
+// WithSQLQueuePlacements restricts dequeue visibility to tasks whose
+// placement key matches one of placements, plus unconstrained tasks with an
+// empty placement. A queue constructed without this option preserves the
+// historical behavior and may lease every task in its scope. Empty entries in
+// placements are redundant because unconstrained work is always included and
+// are ignored. Placement filtering is a scheduling contract: it prevents a
+// worker from repeatedly leasing rows it cannot construct, but it is not a
+// sandbox or tenant-isolation mechanism.
+func WithSQLQueuePlacements(placements ...string) SQLQueueOption {
+	return func(q *SQLQueue) {
+		q.placements = append(q.placements, placements...)
+	}
+}
+
 // SQLQueue is a durable queue stored in SQL, ordered by database enqueue
 // time. A lease expires unless renewed; a worker crash therefore makes the task visible to another worker.
 type SQLQueue struct {
@@ -92,6 +121,10 @@ type SQLQueue struct {
 	pg     bool
 	once   sync.Once
 	closed chan struct{}
+
+	placements    []string
+	placementSQL  string
+	placementArgs []any
 }
 
 // NewSQLQueue constructs a queue over db. The caller retains ownership of db.
@@ -100,12 +133,67 @@ func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOpt
 	for _, opt := range opts {
 		opt(q)
 	}
+	// A misconfigured worker key should fail at startup rather than silently
+	// making the dequeue predicate match nothing forever.
+	for _, placement := range q.placements {
+		if err := validatePlacementKey(placement); err != nil {
+			return nil, err
+		}
+	}
+	q.normalizePlacements()
 	for _, ddl := range SQLQueueDDL(d) {
 		if _, err := db.Exec(ddl); err != nil {
 			return nil, err
 		}
 	}
 	return q, nil
+}
+
+// normalizePlacements removes duplicates and redundant empty entries once, then
+// prebuilds the dialect-aware dequeue predicate. The empty placement key is
+// always included separately because it means “unconstrained”, not one of the
+// worker's advertised placement groups.
+func (q *SQLQueue) normalizePlacements() {
+	seen := map[string]bool{}
+	accepted := q.placements[:0]
+	for _, placement := range q.placements {
+		if placement == "" || seen[placement] {
+			continue
+		}
+		seen[placement] = true
+		accepted = append(accepted, placement)
+	}
+	q.placements = append([]string(nil), accepted...)
+	if len(q.placements) == 0 {
+		return
+	}
+	keys := append([]string{""}, q.placements...)
+	clauses := make([]string, 0, len(keys))
+	expr := q.placementExpr()
+	for _, key := range keys {
+		clauses = append(clauses, "("+q.eq(expr)+")")
+		q.placementArgs = append(q.placementArgs, q.eqArgs(key)...)
+	}
+	q.placementSQL = " AND (" + strings.Join(clauses, " OR ") + ")"
+}
+
+// placementExpr extracts the admission-time placement key from the durable
+// task JSON. Keeping placement inside the existing input document is deliberate:
+// rolling upgrades and least-privilege workers must be able to resume existing
+// queue tables without first acquiring ALTER. Rows written before placement
+// existed have no field and therefore evaluate to the empty unconstrained key.
+// The predicate is applied after the indexed scope/lease prefix; queue rows are
+// operational and normally bounded, so correctness and compatibility are more
+// important here than maintaining a second generated index representation.
+func (q *SQLQueue) placementExpr() string {
+	switch q.d {
+	case log.Postgres:
+		return `COALESCE(input::jsonb ->> 'placement','')`
+	case log.MySQL:
+		return `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(input,'$.placement')),'')`
+	default:
+		return `COALESCE(json_extract(input,'$.placement'),'')`
+	}
 }
 
 func (q *SQLQueue) nowExpr() string {
@@ -185,7 +273,10 @@ type sqlInput struct {
 	Tenant        string `json:"tenant,omitempty"`
 	User          string `json:"user,omitempty"`
 	QuotaAdmitted bool   `json:"quota_admitted,omitempty"`
-	Key           string `json:"key,omitempty"`
+	// Placement lives in the task JSON rather than a schema column so upgraded
+	// workers can use placement on pre-existing queue tables without ALTER.
+	Placement string `json:"placement,omitempty"`
+	Key       string `json:"key,omitempty"`
 	// Messages remains raw until the execution shape is known. Ordinary input
 	// rows still contain the historical message array; reconcile rows contain
 	// the compatibility sentinel object documented below. Decoding this field
@@ -223,7 +314,7 @@ func marshalSQLInput(t Task) ([]byte, error) {
 	if t.Reconcile != nil {
 		messages = json.RawMessage(sqlQueuedReconcileMessages)
 	}
-	return json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers, Reconcile: t.Reconcile})
+	return json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Placement: t.Placement, Key: t.Input.Key, Messages: messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers, Reconcile: t.Reconcile})
 }
 
 func decodeSQLMessages(raw json.RawMessage) ([]schema.Message, error) {
@@ -243,6 +334,9 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 	case <-q.closed:
 		return ErrQueueClosed
 	default:
+	}
+	if err := validatePlacementKey(t.Placement); err != nil {
+		return err
 	}
 	raw, err := marshalSQLInput(t)
 	if err != nil {
@@ -308,7 +402,9 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	if q.d != log.SQLite {
 		suffix = " FOR UPDATE SKIP LOCKED"
 	}
-	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms,attempts FROM serve_queue WHERE `+q.eq("scope")+` AND lease_until_ms<`+q.nowExpr()+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), q.eqArgs(q.scope)...).
+	queryArgs := q.eqArgs(q.scope)
+	queryArgs = append(queryArgs, q.placementArgs...)
+	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms,attempts FROM serve_queue WHERE `+q.eq("scope")+` AND lease_until_ms<`+q.nowExpr()+q.placementSQL+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), queryArgs...).
 		Scan(&t.ID, &t.Agent, &t.Thread, &raw, &leaseUntil, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -355,6 +451,7 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	t.Tenant = in.Tenant
 	t.User = in.User
 	t.QuotaAdmitted = in.QuotaAdmitted
+	t.Placement = in.Placement
 	t.Input.Key = in.Key
 	t.Input.Entries = in.Entries
 	t.ResumeAnswers = in.ResumeAnswers

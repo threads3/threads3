@@ -47,6 +47,13 @@ type AgentInfo struct {
 	Description  string   `json:"description,omitempty"`
 	Version      string   `json:"version,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	// Placement is the opaque placement constraint copied to queued tasks for
+	// this agent. Empty means the agent has no placement constraint. Durable
+	// queues use it to keep workspace- or host-bound work off workers that do
+	// not advertise the same placement. It is operational routing metadata,
+	// not a security sandbox, and is intentionally omitted from public catalog
+	// JSON so remote clients do not learn worker topology by default.
+	Placement string `json:"-"`
 	// Diagnostics is optional debug metadata. It is never serialized or
 	// probed through the factory because building an agent can open resources.
 	Diagnostics *AgentDiagnostics `json:"-"`
@@ -149,7 +156,12 @@ type Task struct {
 	Tenant        string
 	User          string
 	QuotaAdmitted bool
-	Input         agent.Input
+	// Placement is the opaque worker-placement constraint durable queues use
+	// when leasing this task. Empty means unconstrained. Enqueue helpers copy
+	// it from the registered agent at admission so later registry changes do
+	// not rewrite work that was already accepted.
+	Placement string
+	Input     agent.Input
 	// ResumeAnswers, when non-nil, makes this task a durable resume rather
 	// than a new input invocation. An empty non-nil map is a continuation-only
 	// task; it is distinct from nil so SQL queue round trips preserve that
@@ -996,8 +1008,16 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	if task.Reconcile != nil && (task.ResumeAnswers != nil || task.Input.Key != "" || len(task.Input.Messages) != 0 || len(task.Input.Entries) != 0) {
 		return "", errBadRequest("reconcile task cannot carry input or resume answers")
 	}
-	if _, ok := s.cfg.Agents.Factory(task.Agent); !ok {
+	registration, ok := s.cfg.Agents.registration(task.Agent)
+	if !ok {
 		return "", errNotFound("agent")
+	}
+	// Bind placement at admission. A durable row can outlive this process and
+	// its registry, so the queue row must carry the constraint that was true
+	// when the work was accepted rather than depending on mutable catalog state.
+	task.Placement = registration.info.Placement
+	if err := validatePlacementKey(task.Placement); err != nil {
+		return "", err
 	}
 	var quota QuotaLease
 	_, distributed := s.cfg.Queue.(RunRecordingQueue)
