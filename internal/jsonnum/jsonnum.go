@@ -7,6 +7,7 @@ package jsonnum
 
 import (
 	"encoding/json"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -66,6 +67,9 @@ func smallExponent(text string) bool {
 		return false
 	}
 	if exp < 0 {
+		if exp == math.MinInt {
+			return false
+		}
 		exp = -exp
 	}
 	return exp <= 32
