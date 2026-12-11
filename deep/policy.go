@@ -29,6 +29,13 @@ type PolicyConfig struct {
 	AllowRespond bool
 }
 
+// policyRespondChangeID pins whether a thread's policy approval prompts may
+// include the respond decision. Existing threads must replay the exact prompt
+// operators originally answered; treating them as version 1 lets their old
+// approve/edit/reject waits resume after a binary upgrade instead of failing
+// durable execution as a nondeterministic prompt change.
+const policyRespondChangeID = "deep-policy-respond"
+
 type policyMW struct{ cfg PolicyConfig }
 
 // Policy enforces an agent definition's allow/ask/deny policy on every tool call.
@@ -74,7 +81,7 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			return agent.ToolOutcome{Result: tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: denyText(spec)}}}}, nil
 		}
 		allowed := []DecisionType{Approve, Edit, Reject}
-		if p.cfg.AllowRespond {
+		if p.cfg.AllowRespond && durable.Version(c, policyRespondChangeID, 1, 2) == 2 {
 			allowed = append(allowed, Respond)
 		}
 		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: secretflow.RedactJSON(c, call.Input),

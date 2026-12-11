@@ -1817,6 +1817,45 @@ func TestAskModeRespondSkipsToolAndReturnsSuccessfulOperatorResult(t *testing.T)
 	}
 }
 
+func TestPolicyRespondUpgradeKeepsOldApprovalsResumable(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("write", "write_file", `{"path":"legacy.txt","content":"approved"}`),
+		textStep("done"),
+	}})
+	legacyPolicy := deep.Policy(deep.PolicyConfig{Policy: policy.Config{Mode: policy.ModeSuggest}, Env: policy.Env{Sandboxed: true}})
+	legacy, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk, Middleware: []agent.Middleware{legacyPolicy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := legacy.Invoke(ctx, "", deep.Prompt("run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Status != agent.StatusPaused || len(paused.Pending) != 1 {
+		t.Fatalf("paused %+v", paused)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	res, err := upgraded.Resume(ctx, paused.Thread, map[string]any{paused.Pending[0].Key: deep.Decision{Type: deep.Approve}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("resumed legacy approval %+v", res)
+	}
+	if b, err := os.ReadFile(filepath.Join(workdir, "legacy.txt")); err != nil || string(b) != "approved" {
+		t.Fatalf("legacy approved write = %q, %v", b, err)
+	}
+}
+
 func TestApprovalModeChangesAffectOnlyNewToolCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
