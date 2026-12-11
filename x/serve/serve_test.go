@@ -1300,3 +1300,57 @@ func TestCancelDuringLeaseHandoffDoesNotStart(t *testing.T) {
 		t.Fatalf("cancelled run invoked agent %d times", got)
 	}
 }
+
+// TestCancelRegisteredRunBeforeValidationDoesNotPanic covers the adjacent
+// ordering to the lease-handoff race: local cancellation state already exists,
+// so CancelRun cancels the execution context before the first ownership probe.
+// That earlier cancellation must not hide ErrQueueLeaseLost from execute and
+// turn the skipped invocation into a nil-result panic.
+func TestCancelRegisteredRunBeforeValidationDoesNotPanic(t *testing.T) {
+	task := Task{ID: "run-registered-cancel", Agent: "tester", Thread: "registered-cancel-thread"}
+	queue := newLeaseHandoffQueue(task)
+	// This test does not need the pre-registration handoff gate. Closing it up
+	// front lets execute reach agent construction, which is still before the
+	// first synchronous lease validation.
+	close(queue.releaseTask)
+	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	factoryEntered := make(chan struct{})
+	releaseFactory := make(chan struct{})
+	var factoryOnce sync.Once
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) {
+		factoryOnce.Do(func() { close(factoryEntered) })
+		// execute validates the lease only after the factory returns. Holding
+		// construction open makes the post-registration cancellation ordering
+		// deterministic instead of depending on which goroutine the scheduler
+		// runs first.
+		<-releaseFactory
+		return blocked, nil
+	})
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: queue, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		blocked.finish()
+		_ = s.Close()
+	})
+	select {
+	case <-factoryEntered:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not reach agent construction")
+	}
+	if err := s.CancelRun(t.Context(), task.Thread, task.ID); err != nil {
+		t.Fatalf("cancel registered run: %v", err)
+	}
+	close(releaseFactory)
+	select {
+	case <-queue.validationCalls:
+	case <-time.After(time.Second):
+		t.Fatal("worker never validated or renewed the lease")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := blocked.invoked.Load(); got != 0 {
+		t.Fatalf("cancelled registered run invoked agent %d times", got)
+	}
+}
