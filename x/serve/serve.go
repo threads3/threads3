@@ -420,6 +420,19 @@ type runState struct {
 	active   int
 	cancels  []context.CancelFunc
 	shutdown bool
+	// cancelMu serializes operator cancellation with this run's terminal queue
+	// acknowledgement. That per-run ordering is what makes cancellation
+	// commit-or-terminalize behavior independent of goroutine scheduling without
+	// blocking unrelated runs behind the server-wide mutex.
+	cancelMu sync.Mutex
+	// cancelRequested records an operator cancellation observed by this process
+	// while the run was active. It is deliberately separate from shutdown: a
+	// model or transport adapter can surface cancellation as an EOF/protocol
+	// error rather than context.Canceled, and that concrete error must not
+	// rewrite an accepted cancellation into a failed run. Close does not set
+	// this flag because distributed shutdown leaves queued work recoverable.
+	// Access it only while cancelMu is held.
+	cancelRequested bool
 }
 
 // New constructs a server. Store defaults to an in-memory log store;
@@ -698,6 +711,12 @@ func (s *Server) execute(lease Lease) {
 		r.err = ""
 		r.done = make(chan struct{})
 		r.cancels = r.cancels[:0]
+		// At-least-once redelivery of an older terminal run starts a fresh
+		// execution attempt. A cancellation requested for the prior attempt must
+		// not leak into that retry and reclassify its independent outcome.
+		r.cancelMu.Lock()
+		r.cancelRequested = false
+		r.cancelMu.Unlock()
 	}
 	r.status = "running"
 	r.active++
@@ -777,6 +796,18 @@ func (s *Server) execute(lease Lease) {
 	// independently; relying only on context.Cause would turn the skipped
 	// invocation into a nil result and panic while classifying the run.
 	leaseLoss := validationLeaseLost || errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
+	s.mu.Lock()
+	closing := s.closing
+	s.mu.Unlock()
+	// Serialize classification plus queue acknowledgement with CancelRun on
+	// this run's own mutex. If cancellation enters first, a transport-shaped
+	// cancellation error is classified as cancelled even when it does not wrap
+	// context.Canceled. If the terminal acknowledgement enters first, the
+	// terminal outcome has already won the overlapping operation and cancellation
+	// cannot rewrite it behind the worker's back. The lock is per run because SQL
+	// acknowledgement can wait on storage and must not freeze unrelated threads.
+	r.cancelMu.Lock()
+	cancelRequested := r.cancelRequested
 	candidate := &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Result: res}
 	if leaseLoss {
 		// The ownership probe above can stop execution before the agent produces
@@ -786,7 +817,12 @@ func (s *Server) execute(lease Lease) {
 		candidate.Status = "cancelled"
 	} else if err != nil {
 		candidate.Status = "failed"
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || cancelRequested {
+			// Cancellation is cooperative at the model/transport boundary. Some
+			// adapters report a canceled streaming request as a provider EOF or
+			// network error instead of wrapping context.Canceled. Once the operator
+			// cancellation has been accepted locally, that transport-specific shape
+			// is still the canceled execution, not an independent model failure.
 			candidate.Status = "cancelled"
 		}
 		candidate.Error = err.Error()
@@ -800,15 +836,13 @@ func (s *Server) execute(lease Lease) {
 			candidate.Status = "done"
 		}
 	}
-
-	quota.Done(runTokens(candidate))
-	s.mu.Lock()
-	closing := s.closing
-	s.mu.Unlock()
 	acked := false
 	if !closing && !leaseLoss && !errors.Is(err, context.Canceled) {
 		acked = doneLease(lease, candidate) == nil
 	}
+	r.cancelMu.Unlock()
+
+	quota.Done(runTokens(candidate))
 
 	_, distributed := s.cfg.Queue.(RunRecordingQueue)
 	recoverableShutdown := closing && distributed
@@ -1121,16 +1155,20 @@ func snapshotRun(r *runState) *Run {
 // are not killed; cancellation is observed at execution boundaries.
 func (s *Server) cancelRun(ctx context.Context, runID string) error {
 	var quota QuotaLease
+	var cancels []context.CancelFunc
 	s.mu.Lock()
 	r := s.runs[runID]
 	if r == nil {
 		s.mu.Unlock()
 		return errNotFound("run")
 	}
-	if r.active != 0 {
-		for _, cancel := range r.cancels {
-			cancel()
-		}
+	active := r.active != 0
+	if active {
+		// Copy the execution cancel callbacks while the run table is locked, but
+		// do not wait on cancelMu here: a worker may hold that per-run mutex while
+		// a SQL acknowledgement is committing, and unrelated server operations must
+		// not be frozen behind that storage write.
+		cancels = append(cancels, r.cancels...)
 	} else {
 		select {
 		case <-r.done:
@@ -1142,6 +1180,19 @@ func (s *Server) cancelRun(ctx context.Context, runID string) error {
 		}
 	}
 	s.mu.Unlock()
+	if active {
+		// This per-run critical section is the cancellation side of the worker's
+		// terminal-acknowledgement ordering. Whichever side enters first defines
+		// the outcome of the overlapping operation; once cancellation enters, the
+		// worker must classify even transport-shaped cancellation errors as the
+		// accepted cancellation rather than as independent provider failures.
+		r.cancelMu.Lock()
+		r.cancelRequested = true
+		for _, cancel := range cancels {
+			cancel()
+		}
+		r.cancelMu.Unlock()
+	}
 	if quota != nil {
 		quota.Done(0)
 	}

@@ -502,6 +502,11 @@ type blockingAgent struct {
 	invoked     atomic.Int32
 	startOnce   atomic.Bool
 	releaseOnce sync.Once
+	// cancelErr optionally replaces context.Canceled as the error observed when
+	// the invocation context ends. Cancellation regression tests use this to
+	// model streaming transports that surface the same operator cancellation as
+	// a provider EOF or network protocol error.
+	cancelErr error
 }
 
 func (a *blockingAgent) finish() { a.releaseOnce.Do(func() { close(a.release) }) }
@@ -515,6 +520,9 @@ func (a *blockingAgent) Invoke(ctx context.Context, thread string, in agent.Inpu
 	case <-a.release:
 		return &agent.Result{Thread: thread, Status: agent.StatusReady}, nil
 	case <-ctx.Done():
+		if a.cancelErr != nil {
+			return nil, a.cancelErr
+		}
 		return nil, ctx.Err()
 	}
 }
@@ -909,6 +917,111 @@ func TestCancelQueuedRunDoesNotExecute(t *testing.T) {
 	run, err := s.Run(t.Context(), "queued", second.Run)
 	if err != nil || run.Status != "cancelled" {
 		t.Fatalf("cancelled state %+v err=%v", run, err)
+	}
+}
+
+// cancellationWriteRaceQueue makes the cancellation/terminal-write ordering
+// deterministic without depending on SQLite or the scheduler. Its CancelTask
+// deliberately waits until the worker has written its terminal candidate. That
+// models a slow durable cancellation commit racing an invocation which wakes
+// immediately when its context is canceled.
+type cancellationWriteRaceQueue struct {
+	*MemoryQueue
+	mu    sync.Mutex
+	lease *cancellationWriteRaceLease
+}
+
+func newCancellationWriteRaceQueue() *cancellationWriteRaceQueue {
+	return &cancellationWriteRaceQueue{MemoryQueue: NewMemoryQueue(1)}
+}
+
+func (q *cancellationWriteRaceQueue) Dequeue(ctx context.Context) (Lease, error) {
+	lease, err := q.MemoryQueue.Dequeue(ctx)
+	if err != nil {
+		return nil, err
+	}
+	wrapped := &cancellationWriteRaceLease{Lease: lease, doneRun: make(chan struct{})}
+	q.mu.Lock()
+	q.lease = wrapped
+	q.mu.Unlock()
+	return wrapped, nil
+}
+
+func (q *cancellationWriteRaceQueue) CancelTask(ctx context.Context, id string) error {
+	q.mu.Lock()
+	lease := q.lease
+	q.mu.Unlock()
+	if lease == nil || lease.Task().ID != id {
+		return errNotFound("run")
+	}
+	select {
+	case <-lease.doneRun:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Second):
+		return errors.New("terminal run write did not complete")
+	}
+}
+
+type cancellationWriteRaceLease struct {
+	Lease
+	doneRun     chan struct{}
+	doneRunOnce sync.Once
+}
+
+func (l *cancellationWriteRaceLease) DoneRun(ctx context.Context, run *Run) error {
+	err := l.Lease.Done(ctx)
+	l.doneRunOnce.Do(func() { close(l.doneRun) })
+	return err
+}
+
+// TestCancelRunTransportErrorStaysCancelled reproduces the production race
+// behind a flaky console cancellation test: the operator cancel unblocks a
+// streaming model request, but the adapter reports that same cancellation as a
+// transport EOF instead of context.Canceled. The cancellation has already been
+// accepted, so the operational run must remain cancelled even if the worker's
+// terminal write wins the race against the durable cancellation commit.
+func TestCancelRunTransportErrorStaysCancelled(t *testing.T) {
+	queue := newCancellationWriteRaceQueue()
+	blocked := &blockingAgent{
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+		cancelErr: errors.New("stream ended without [DONE]"),
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return blocked, nil })
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: queue, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { blocked.finish(); _ = s.Close() })
+	h := s.Handler()
+	createThread(t, h, "cancel-transport")
+	w := post(t, h, "/v1/threads/cancel-transport/runs?background=true", map[string]any{"prompt": "cancel me"})
+	if w.Code != 202 {
+		t.Fatalf("enqueue: %d %s", w.Code, w.Body)
+	}
+	var accepted struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Run == "" {
+		t.Fatalf("accepted %q: %v", w.Body, err)
+	}
+	select {
+	case <-blocked.started:
+	case <-time.After(time.Second):
+		t.Fatal("run did not start")
+	}
+	if err := s.CancelRun(t.Context(), "cancel-transport", accepted.Run); err != nil {
+		t.Fatalf("cancel run: %v", err)
+	}
+	waitCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	run, err := s.WaitRun(waitCtx, accepted.Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "cancelled" {
+		t.Fatalf("cancelled transport error became %q with error %q", run.Status, run.Error)
 	}
 }
 
