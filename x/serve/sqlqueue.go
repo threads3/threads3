@@ -75,11 +75,16 @@ const (
 // every supported SQL dialect. Keys must be valid UTF-8 because they round-trip
 // through SQL text equality; Go strings may otherwise contain arbitrary invalid
 // bytes which drivers and collations do not preserve as one portable character
-// sequence. Beyond that encoding rule there is deliberately no label grammar:
-// hosts may choose opaque hashes, host names or shared filesystem labels.
+// sequence. NUL is rejected separately because PostgreSQL TEXT cannot store a
+// zero byte even when the surrounding string is valid UTF-8. Beyond those
+// encoding rules there is deliberately no label grammar: hosts may choose
+// opaque hashes, host names or shared filesystem labels.
 func validatePlacementKey(key string) error {
 	if !utf8.ValidString(key) {
 		return errors.New("serve: placement key must be valid UTF-8")
+	}
+	if strings.ContainsRune(key, '\x00') {
+		return errors.New("serve: placement key must not contain NUL")
 	}
 	if len(key) > maxPlacementKeyBytes {
 		return fmt.Errorf("serve: placement key is %d bytes, maximum %d", len(key), maxPlacementKeyBytes)

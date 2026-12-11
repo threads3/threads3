@@ -47,7 +47,7 @@ type AgentInfo struct {
 	Description  string   `json:"description,omitempty"`
 	Version      string   `json:"version,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
-	// Placement is the opaque UTF-8 placement constraint copied to queued tasks for
+	// Placement is the opaque UTF-8 placement constraint (without NUL) copied to queued tasks for
 	// this agent. Empty means the agent has no placement constraint. Durable
 	// queues use it to keep workspace- or host-bound work off workers that do
 	// not advertise the same placement. It is operational routing metadata,
@@ -156,7 +156,7 @@ type Task struct {
 	Tenant        string
 	User          string
 	QuotaAdmitted bool
-	// Placement is the opaque UTF-8 worker-placement constraint durable queues use
+	// Placement is the opaque UTF-8 worker-placement constraint (without NUL) durable queues use
 	// when leasing this task. Empty means unconstrained. Enqueue helpers copy
 	// it from the registered agent at admission so later registry changes do
 	// not rewrite work that was already accepted.

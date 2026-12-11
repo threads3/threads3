@@ -209,15 +209,24 @@ func TestSQLQueueRejectsInvalidUTF8Placement(t *testing.T) {
 	if err := q.Enqueue(context.Background(), task); err == nil {
 		t.Fatal("invalid UTF-8 task placement accepted")
 	}
+
+	task.ID = "run-nul-placement"
+	task.Placement = "host\x00a"
+	if err := q.Enqueue(context.Background(), task); err == nil {
+		t.Fatal("NUL task placement accepted")
+	}
+	if _, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid-utf8", serve.WithSQLQueuePlacements("host\x00a")); err == nil {
+		t.Fatal("NUL worker placement accepted")
+	}
 }
 
 func TestSQLQueuePlacementWorksWithLegacySchema(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
 	// Recreate the queue tables exactly as they existed before placement was
-	// introduced. Placement is carried in the task JSON precisely so this legacy
-	// schema remains usable without an ALTER grant; existing rows simply decode
-	// as unconstrained because they do not contain the optional JSON field.
+	// introduced. Placement lives in an additive side table precisely so this
+	// legacy schema remains usable without an ALTER grant; existing rows simply
+	// have no side-table metadata and are therefore unconstrained.
 	for _, ddl := range []string{
 		`CREATE TABLE serve_queue (
 			scope TEXT NOT NULL,
