@@ -478,6 +478,46 @@ func (a *blockingAgent) Reconcile(context.Context, string, string, durable.Verdi
 }
 func (a *blockingAgent) Steer(context.Context, string, ...schema.Message) error { return nil }
 
+type fullRunReloadQueue struct {
+	*MemoryQueue
+	summaries []RunSummary
+}
+
+func (q *fullRunReloadQueue) Run(context.Context, string) (*Run, error) {
+	return nil, errors.New("full run result reloaded")
+}
+
+func (q *fullRunReloadQueue) Runs(context.Context, string) ([]RunSummary, error) {
+	return append([]RunSummary(nil), q.summaries...), nil
+}
+
+// TestRunsDoesNotReloadFullResults reproduces a restarted SQL worker listing
+// terminal runs whose stored results contain the whole model-visible
+// conversation. The summary rows already contain every field the listing
+// promises; resolving them through Run would repeatedly decode those large
+// transcripts for no semantic benefit.
+func TestRunsDoesNotReloadFullResults(t *testing.T) {
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: "summary-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	q := &fullRunReloadQueue{MemoryQueue: NewMemoryQueue(1), summaries: []RunSummary{{ID: "shared-run", Agent: "tester", Thread: "summary-thread", Status: "done"}}}
+	s, err := New(Config{Agents: NewRegistry(), Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	runs, err := s.Runs(t.Context(), "summary-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != "shared-run" || runs[0].Status != "done" {
+		t.Fatalf("summary runs %+v", runs)
+	}
+}
+
 func TestRESTListsRunsForOneThread(t *testing.T) {
 	store := log.NewMemory()
 	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}

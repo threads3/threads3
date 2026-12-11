@@ -898,11 +898,14 @@ func (e errNotFound) Error() string { return "serve: " + string(e) + " not found
 // RunListingQueue. The union is important after a service restart: queued SQL
 // work admitted by an earlier process is visible before this process leases
 // it, while very recent local state remains visible for queues that do not
-// implement listing. Individual rows are resolved through Run so terminal
-// local acknowledgements win over stale shared in-flight rows on the same
-// consistency rules as the single-run API. Ordering is operational (local
-// admission order followed by shared rows unknown locally), not durable
-// workflow ordering, and clients must not use it as a synchronization signal.
+// implement listing. Resolution uses only summary state: a terminal local
+// acknowledgement wins over stale shared in-flight rows, a shared row newer
+// than queued wins over preliminary local state, and otherwise local state is
+// fresher. Full Run results are deliberately not refetched because they can
+// contain the entire model-visible conversation while listing clients need
+// only the bounded summary. Ordering is operational (local admission order
+// followed by shared rows unknown locally), not durable workflow ordering,
+// and clients must not use it as a synchronization signal.
 func (s *Server) Runs(ctx context.Context, thread string) ([]RunSummary, error) {
 	if _, err := s.cfg.Store.Stat(ctx, thread); err != nil {
 		return nil, err
@@ -915,37 +918,39 @@ func (s *Server) Runs(ctx context.Context, thread string) ([]RunSummary, error) 
 			ids = append(ids, id)
 		}
 	}
+	local := map[string]RunSummary{}
 	s.mu.Lock()
 	for _, runID := range s.order {
 		r := s.runs[runID]
 		if r != nil && r.task.Thread == thread {
+			local[runID] = RunSummary{ID: runID, Agent: r.task.Agent, Thread: r.task.Thread, Status: r.status, Error: r.err}
 			add(runID)
 		}
 	}
 	s.mu.Unlock()
-	if shared, ok := s.cfg.Queue.(RunListingQueue); ok {
-		sharedRuns, err := shared.Runs(ctx, thread)
+	shared := map[string]RunSummary{}
+	if queue, ok := s.cfg.Queue.(RunListingQueue); ok {
+		sharedRuns, err := queue.Runs(ctx, thread)
 		if err != nil {
 			return nil, err
 		}
 		for _, run := range sharedRuns {
+			shared[run.ID] = run
 			add(run.ID)
 		}
 	}
 	out := make([]RunSummary, 0, len(ids))
 	for _, runID := range ids {
-		run, err := s.Run(ctx, thread, runID)
-		if err != nil {
-			// Operational rows race with terminal pruning and with in-memory
-			// retention. A row that disappeared between enumeration and lookup
-			// is genuinely no longer visible rather than a consistency failure.
-			var nf errNotFound
-			if errors.As(err, &nf) {
-				continue
-			}
-			return nil, err
+		localRun, hasLocal := local[runID]
+		sharedRun, hasShared := shared[runID]
+		switch {
+		case hasLocal && terminalRun(localRun.Status):
+			out = append(out, localRun)
+		case hasShared && (!hasLocal || sharedRun.Status != "queued"):
+			out = append(out, sharedRun)
+		case hasLocal:
+			out = append(out, localRun)
 		}
-		out = append(out, summarizeRun(run))
 	}
 	return out, nil
 }
