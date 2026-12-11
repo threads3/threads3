@@ -31,3 +31,25 @@ func TestDurableReconcileVerdictKeepsEntriesWithoutResult(t *testing.T) {
 		t.Fatalf("entries-only verdict decoded as %#v", verdict.Result)
 	}
 }
+
+func TestDurableReconcileVerdictCanonicalizesEmptyEntries(t *testing.T) {
+	nullEntries, err := durableReconcileVerdict(ReconcileVerdict{Applied: true, Result: json.RawMessage(`{"result":{"content":[{"type":"text","text":"charged"}]},"entries":null}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyEntries, err := durableReconcileVerdict(ReconcileVerdict{Applied: true, Result: json.RawMessage(`{"result":{"content":[{"type":"text","text":"charged"}]},"entries":[]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullWire, err := json.Marshal(nullEntries.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyWire, err := json.Marshal(emptyEntries.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(nullWire) != string(emptyWire) {
+		t.Fatalf("empty retry outcome differs: null=%s empty=%s", nullWire, emptyWire)
+	}
+}

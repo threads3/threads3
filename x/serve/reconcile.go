@@ -33,10 +33,11 @@ func durableReconcileVerdict(v ReconcileVerdict) (durable.Verdict, error) {
 	return out, nil
 }
 
-// decodeReconcileResult preserves the historical REST result contract: a
-// middleware outcome with content or entries is an agent.ToolOutcome, while
-// simpler payloads are decoded as tool.Result. The raw JSON is never first
-// decoded into an interface, preserving exact large integer spellings.
+// decodeReconcileResult preserves the REST result contract: payloads with a
+// result or entries member are an agent.ToolOutcome envelope, while simpler
+// payloads are decoded as tool.Result. The raw JSON is never first decoded
+// into an interface, preserving exact large integer spellings inside the
+// typed result and entry payloads.
 func decodeReconcileResult(raw json.RawMessage) (any, error) {
 	var object map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &object); err != nil {
@@ -58,6 +59,13 @@ func decodeReconcileResult(raw json.RawMessage) (any, error) {
 		var outcome agent.ToolOutcome
 		if err := json.Unmarshal(raw, &outcome); err != nil {
 			return nil, err
+		}
+		if len(outcome.Entries) == 0 {
+			// Nil and empty slices have identical ToolOutcome semantics. Force
+			// the single representation produced by Agent.Reconcile for a plain
+			// result so durable write-ID comparison cannot fail merely because a
+			// retry spelled the empty wire slice as [] instead of null.
+			outcome.Entries = nil
 		}
 		return outcome, nil
 	}
