@@ -322,7 +322,25 @@ type Config struct {
 	Quota          QuotaPolicy
 	Triggers       []Trigger
 	Webhooks       []WebhookTrigger
-	Workers        int
+	// Workers is the number of embedded queue consumers started by New. A
+	// non-positive value selects the historical default of four workers so an
+	// omitted field keeps single-process deployments self-sufficient. Set
+	// DisableWorkers when zero consumers are intentional instead.
+	Workers int
+	// DisableWorkers explicitly makes this server a control-plane-only
+	// instance: it may authenticate requests, validate admission, write
+	// threads, and enqueue work, but it starts no embedded goroutine that
+	// dequeues or executes that work. This distinction cannot be represented
+	// by Workers == 0 because zero is also the value of an omitted field and
+	// must retain its historical default. DisableWorkers is therefore an
+	// explicit opt-in for distributed deployments whose execution lives in
+	// separate worker processes sharing the same durable queue. Admission is
+	// intentionally unchanged: EnqueueRun and EnqueueResume still accept and
+	// persist work for those workers, direct streaming invocations still run
+	// in their request context, and synchronous non-streaming requests wait
+	// until some worker terminalizes the run. Setting both DisableWorkers and
+	// a non-zero Workers value is rejected as contradictory configuration.
+	DisableWorkers bool
 	// MaxRuns bounds completed run states retained for polling (default 1024).
 	MaxRuns int
 }
@@ -366,7 +384,11 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Queue == nil {
 		cfg.Queue = NewMemoryQueue(64)
 	}
-	if cfg.Workers <= 0 {
+	if cfg.DisableWorkers {
+		if cfg.Workers != 0 {
+			return nil, errors.New("serve: Workers conflicts with DisableWorkers")
+		}
+	} else if cfg.Workers <= 0 {
 		cfg.Workers = 4
 	}
 	if cfg.MaxRuns <= 0 {
