@@ -566,6 +566,41 @@ func TestVersionPinsExistingThreads(t *testing.T) {
 	}
 }
 
+func TestVersionConcurrentInitialization(t *testing.T) {
+	st := log.NewMemory()
+	fn := func(c durable.Ctx) (int, error) {
+		// The gate makes the first check/append critical sections overlap instead
+		// of depending on scheduler luck. Version pins are thread-wide metadata,
+		// so concurrent gated tools must still write exactly one record.
+		gate := make(chan struct{})
+		futures := make([]durable.Future[int], 0, 16)
+		for i := 0; i < 16; i++ {
+			futures = append(futures, durable.Go(c, fmt.Sprint("worker", i), func(c durable.Ctx) (int, error) {
+				<-gate
+				return durable.Version(c, "change", 1, 2), nil
+			}))
+		}
+		close(gate)
+		total := 0
+		for i := range futures {
+			v, err := futures[i].Wait()
+			if err != nil {
+				return 0, err
+			}
+			total += v
+		}
+		return total, nil
+	}
+	res, err := durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 32 {
+		t.Fatalf("concurrent version init: %+v %v", res, err)
+	}
+	res, err = durable.Run(context.Background(), st, "t", fn)
+	if err != nil || res.Status != durable.StatusDone || res.Out != 32 {
+		t.Fatalf("version replay: %+v %v", res, err)
+	}
+}
+
 func TestSnapshotsRecoverSameResult(t *testing.T) {
 	st := log.NewMemory()
 	var calls atomic.Int32

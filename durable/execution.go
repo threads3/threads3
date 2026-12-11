@@ -71,6 +71,11 @@ type execution struct {
 	counts      map[string]int
 	futures     []*futureBase
 	encountered map[string]string
+	// versionMu serializes the check-and-write in Version. Version pins are
+	// thread-wide rather than scoped to one concurrent workflow branch, unlike
+	// ordinary ordinal operation keys, so the generic append mutex alone is too
+	// late to prevent two gated workers from both observing the pin as absent.
+	versionMu sync.Mutex
 }
 
 func newExecution(ctx context.Context, st log.Store, h log.Handle, hist *history, cfg runConfig) *execution {
