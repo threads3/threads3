@@ -19,11 +19,13 @@ func TestUnchangedCheckpointBlobDoesNotBufferLargeReplacement(t *testing.T) {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
 	ctx := context.Background()
-	smallOID, err := hashObjectBytes(ctx, dir, []byte("small"))
+	checkpointData := bytes.Repeat([]byte{'c'}, 8<<20)
+	checkpointOID, err := hashObjectBytes(ctx, dir, checkpointData)
 	if err != nil {
 		t.Fatal(err)
 	}
-	large := bytes.Repeat([]byte{'x'}, 8<<20)
+	large := bytes.Repeat([]byte{'c'}, 8<<20)
+	large[len(large)-1] = 'x'
 	if err := os.WriteFile(filepath.Join(dir, "generated.bin"), large, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -41,12 +43,12 @@ func TestUnchangedCheckpointBlobDoesNotBufferLargeReplacement(t *testing.T) {
 	runtime.GC()
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
-	unchanged, err := unchangedCheckpointBlob(ctx, dir, root, "generated.bin", smallOID, false, false, 0, false)
+	unchanged, err := unchangedCheckpointBlob(ctx, dir, root, "generated.bin", checkpointOID, false, false, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if unchanged {
-		t.Fatal("large replacement unexpectedly matched small checkpoint blob")
+		t.Fatal("large replacement unexpectedly matched checkpoint blob")
 	}
 	var after runtime.MemStats
 	runtime.ReadMemStats(&after)
