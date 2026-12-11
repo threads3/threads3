@@ -491,6 +491,135 @@ func (q *fullRunReloadQueue) Runs(context.Context, string) ([]RunSummary, error)
 	return append([]RunSummary(nil), q.summaries...), nil
 }
 
+type gatedAdmissionQueue struct {
+	entered   chan struct{}
+	release   chan struct{}
+	closed    chan struct{}
+	once      sync.Once
+	closeOnce sync.Once
+	mu        sync.Mutex
+	tasks     map[string]Task
+}
+
+func newGatedAdmissionQueue() *gatedAdmissionQueue {
+	return &gatedAdmissionQueue{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}), tasks: map[string]Task{}}
+}
+
+func (q *gatedAdmissionQueue) Enqueue(ctx context.Context, task Task) error {
+	q.once.Do(func() { close(q.entered) })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-q.release:
+	}
+	q.mu.Lock()
+	q.tasks[task.ID] = task
+	q.mu.Unlock()
+	return nil
+}
+
+func (q *gatedAdmissionQueue) Dequeue(ctx context.Context) (Lease, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-q.closed:
+		return nil, ErrQueueClosed
+	}
+}
+
+func (q *gatedAdmissionQueue) Close() error {
+	q.closeOnce.Do(func() { close(q.closed) })
+	return nil
+}
+
+func (q *gatedAdmissionQueue) CancelTask(_ context.Context, id string) error {
+	q.mu.Lock()
+	delete(q.tasks, id)
+	q.mu.Unlock()
+	return nil
+}
+
+func (q *gatedAdmissionQueue) Run(_ context.Context, id string) (*Run, error) {
+	q.mu.Lock()
+	task, ok := q.tasks[id]
+	q.mu.Unlock()
+	if !ok {
+		return nil, errNotFound("run")
+	}
+	return &Run{ID: task.ID, Agent: task.Agent, Thread: task.Thread, Status: "queued"}, nil
+}
+
+func (q *gatedAdmissionQueue) Runs(_ context.Context, thread string) ([]RunSummary, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := []RunSummary{}
+	for _, task := range q.tasks {
+		if task.Thread == thread {
+			out = append(out, RunSummary{ID: task.ID, Agent: task.Agent, Thread: task.Thread, Status: "queued"})
+		}
+	}
+	return out, nil
+}
+
+// TestDistributedRunHiddenUntilQueueAdmission reproduces the publication race
+// in durable queue admission: a run visible while Enqueue is still pending can
+// be cancelled before its SQL row exists, after which another worker may lease
+// the admitted row. Clients must not be able to target the run until queue
+// admission has committed.
+func TestDistributedRunHiddenUntilQueueAdmission(t *testing.T) {
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: "admission-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	q := newGatedAdmissionQueue()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	registry.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: registry, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	type enqueueResult struct {
+		id  string
+		err error
+	}
+	enqueued := make(chan enqueueResult, 1)
+	go func() {
+		id, err := s.EnqueueRun(t.Context(), "tester", "admission-thread", agent.Prompt("hello"))
+		enqueued <- enqueueResult{id: id, err: err}
+	}()
+	select {
+	case <-q.entered:
+	case <-time.After(time.Second):
+		t.Fatal("queue admission did not start")
+	}
+	runs, err := s.Runs(t.Context(), "admission-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("unadmitted run was visible: %+v", runs)
+	}
+	close(q.release)
+	result := <-enqueued
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	runs, err = s.Runs(t.Context(), "admission-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != result.id {
+		t.Fatalf("admitted runs %+v, want %q", runs, result.id)
+	}
+}
+
 // TestRunsDoesNotReloadFullResults reproduces a restarted SQL worker listing
 // terminal runs whose stored results contain the whole model-visible
 // conversation. The summary rows already contain every field the listing

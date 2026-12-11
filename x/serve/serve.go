@@ -752,6 +752,27 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	task.ID = id.New("run")
 	task.QuotaAdmitted = quota != nil
 	r := &runState{id: task.ID, task: task, quota: quota, status: "queued", done: make(chan struct{})}
+	if distributed {
+		// A recording queue publishes rows to other workers as soon as its
+		// admission transaction commits. Do not make this server's random run id
+		// visible before that commit: a console could otherwise cancel the local
+		// placeholder while the row is still absent, after which a different
+		// worker would lease the admitted row and execute supposedly cancelled
+		// work. A worker on this server can win the narrow post-commit race and
+		// create the run state in execute; that state is authoritative, so the
+		// registration below only fills the case where no worker has started yet.
+		if err := s.cfg.Queue.Enqueue(ctx, task); err != nil {
+			return "", err
+		}
+		s.mu.Lock()
+		if s.runs[task.ID] == nil {
+			s.runs[task.ID] = r
+			s.order = append(s.order, task.ID)
+			s.pruneRunsLocked()
+		}
+		s.mu.Unlock()
+		return task.ID, nil
+	}
 	s.mu.Lock()
 	s.runs[task.ID] = r
 	s.order = append(s.order, task.ID)
