@@ -77,11 +77,11 @@ type ToolOutcome struct {
 	// boundary after middleware rewrites. The runtime copies it onto the
 	// durable tool_result when it differs from the model-requested input so
 	// auditors do not attribute output to arguments that never executed.
-	EffectiveInput json.RawMessage
+	EffectiveInput json.RawMessage `json:",omitempty"`
 	// ResultSource is copied to the tool_result's synthetic-source field when
 	// middleware answers without executing the tool. Audit consumers use it to
 	// distinguish operator-supplied results from real command or tool output.
-	ResultSource string
+	ResultSource string `json:",omitempty"`
 }
 
 // ToolHandler is the inner or wrapped tool invocation.
