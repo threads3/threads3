@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1343,7 +1344,7 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 				entries[i].Data = vault.RedactJSON(entries[i].Data, secrets)
 			}
 		}
-		out := ToolOutcome{Result: res, Entries: entries}
+		out := ToolOutcome{Result: res, Entries: entries, EffectiveInput: append(json.RawMessage(nil), call.Input...)}
 		if len(a.cfg.Callbacks.Handlers) != 0 {
 			a.callbackEnd(ctx, callbackInfo, callbackCopy(out))
 		} else {
@@ -1447,11 +1448,23 @@ func (a *Agent) appendToolResults(c durable.Ctx, calls []ToolCall, results []Too
 	v, err := durable.StepEntries(c, "tool-results", func(context.Context) (int, []log.Entry, error) {
 		blocks := make([]schema.Block, 0, len(calls))
 		for i, call := range calls {
+			// EffectiveInput normally stays empty because most middleware approve a
+			// call unchanged. Approval edit flows are the important exception: the
+			// assistant's tool_use must remain the model's original request, while
+			// this result-side copy is the exact replacement input that reached the
+			// execution boundary. Keeping them separate prevents audits from
+			// crediting broad or dangerous arguments that were never run.
+			effective := results[i].EffectiveInput
+			if bytes.Equal(effective, call.Input) {
+				effective = nil
+			}
 			blocks = append(blocks, schema.Block{
 				Type:       schema.BlockToolResult,
 				ToolCallID: call.ID,
 				ToolName:   call.Name,
+				Input:      append(json.RawMessage(nil), effective...),
 				IsError:    results[i].Result.IsError,
+				Source:     results[i].ResultSource,
 				Taint:      schema.TaintUntrusted,
 				Content:    schema.TaintBlocks(results[i].Result.Content, schema.TaintUntrusted),
 			})

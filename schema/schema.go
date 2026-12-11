@@ -72,7 +72,9 @@ const (
 //	thinking:          Thinking + Signature (Signature must round-trip verbatim)
 //	redacted_thinking: Redacted
 //	tool_use:          ToolCallID + ToolName + Input
-//	tool_result:       ToolCallID + IsError + Content
+//	tool_result:       ToolCallID + IsError + Content; Input only when middleware
+//	                   changed the arguments that reached execution, Source when
+//	                   the result was synthesized rather than tool-produced
 type Block struct {
 	Type BlockType `json:"type"`
 	Text string    `json:"text,omitempty"`

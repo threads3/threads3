@@ -783,6 +783,86 @@ func TestEditedFileApprovalIsRechecked(t *testing.T) {
 	}
 }
 
+func TestHumanInTheLoopEditRecordsEffectiveInput(t *testing.T) {
+	b := deep.FilesystemBackend(t.TempDir())
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"file_path":"/original.txt","content":"model input"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithInterruptOn("write_file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || len(res.Pending) != 1 {
+		t.Fatalf("expected approval pause: %v %+v", err, res)
+	}
+	edited := `{"file_path":"/edited.txt","content":"operator replacement"}`
+	res, err = a.Resume(ctx, "t", deep.Decide(res, func(deep.ApprovalRequest) deep.Decision {
+		return deep.Decision{Type: deep.Edit, Args: json.RawMessage(edited)}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := b.Read(ctx, "/edited.txt")
+	if err != nil || string(file) != "operator replacement" {
+		t.Fatalf("edited write content %+v, %v", file, err)
+	}
+	var useInput, resultInput string
+	for _, message := range res.Messages {
+		for _, block := range message.Content {
+			if block.ToolCallID != "w" {
+				continue
+			}
+			switch block.Type {
+			case schema.BlockToolUse:
+				useInput = string(block.Input)
+			case schema.BlockToolResult:
+				resultInput = string(block.Input)
+			}
+		}
+	}
+	if useInput != `{"file_path":"/original.txt","content":"model input"}` || resultInput != edited {
+		t.Fatalf("provenance inputs use=%q result=%q", useInput, resultInput)
+	}
+}
+
+func TestHumanInTheLoopRespondMarksSyntheticResult(t *testing.T) {
+	b := deep.FilesystemBackend(t.TempDir())
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w", "write_file", `{"file_path":"/responded.txt","content":"must not be written"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithBackend(b), deep.WithMiddleware(deep.HumanInTheLoop(map[string]deep.InterruptConfig{
+		"write_file": {Allowed: []deep.DecisionType{deep.Approve, deep.Edit, deep.Reject, deep.Respond}},
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil || len(res.Pending) != 1 {
+		t.Fatalf("expected approval pause: %v %+v", err, res)
+	}
+	res, err = a.Resume(ctx, "t", deep.Decide(res, func(deep.ApprovalRequest) deep.Decision {
+		return deep.Decision{Type: deep.Respond, Message: "operator completed it manually"}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Read(ctx, "/responded.txt"); err == nil {
+		t.Fatal("respond unexpectedly executed write_file")
+	}
+	marked := false
+	for _, message := range res.Messages {
+		for _, block := range message.Content {
+			marked = marked || block.Type == schema.BlockToolResult && block.ToolCallID == "w" && block.Source == deep.RespondResultSource
+		}
+	}
+	if !marked {
+		t.Fatalf("respond tool result is not marked as operator-supplied: %+v", res.Messages)
+	}
+}
+
 func TestEmptyDefaultPathKeepsRootPermissions(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "keep.txt"), []byte("x"), 0o644); err != nil {
