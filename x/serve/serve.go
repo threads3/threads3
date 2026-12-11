@@ -799,6 +799,14 @@ func (s *Server) execute(lease Lease) {
 	s.mu.Lock()
 	closing := s.closing
 	s.mu.Unlock()
+	// Settle quota before entering terminal publication. SQL-backed workers and
+	// admission paths can observe DoneRun immediately after it commits; if
+	// publication preceded this settlement, a follow-up could still see the old
+	// concurrency slot or miss the predecessor's token consumption. The usage
+	// total depends only on the agent result, so this host callback does not need
+	// to run while the per-run cancellation mutex is held.
+	candidate := &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Result: res}
+	quota.Done(runTokens(candidate))
 	// Serialize classification plus queue acknowledgement with CancelRun on
 	// this run's own mutex. If cancellation enters first, a transport-shaped
 	// cancellation error is classified as cancelled even when it does not wrap
@@ -808,7 +816,6 @@ func (s *Server) execute(lease Lease) {
 	// acknowledgement can wait on storage and must not freeze unrelated threads.
 	r.cancelMu.Lock()
 	cancelRequested := r.cancelRequested
-	candidate := &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Result: res}
 	if leaseLoss {
 		// The ownership probe above can stop execution before the agent produces
 		// either a result or an error. That is not successful work: the shared
@@ -841,8 +848,6 @@ func (s *Server) execute(lease Lease) {
 		acked = doneLease(lease, candidate) == nil
 	}
 	r.cancelMu.Unlock()
-
-	quota.Done(runTokens(candidate))
 
 	_, distributed := s.cfg.Queue.(RunRecordingQueue)
 	recoverableShutdown := closing && distributed

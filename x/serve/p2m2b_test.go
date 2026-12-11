@@ -87,6 +87,68 @@ func (l recordingLease) Done(tokens int64) {
 	l.q.done = append(l.q.done, tokens)
 }
 
+type publishOrderedQuota struct {
+	events *[]string
+}
+
+func (q *publishOrderedQuota) Admit(context.Context, string, QuotaRequest) (QuotaLease, error) {
+	return publishOrderedQuotaLease{events: q.events}, nil
+}
+
+type publishOrderedQuotaLease struct {
+	events *[]string
+}
+
+func (l publishOrderedQuotaLease) Done(int64) {
+	*l.events = append(*l.events, "quota")
+}
+
+type publishOrderedLease struct {
+	task   Task
+	events *[]string
+}
+
+func (l *publishOrderedLease) Task() Task                   { return l.task }
+func (l *publishOrderedLease) Renew(context.Context) error  { return nil }
+func (l *publishOrderedLease) RenewInterval() time.Duration { return 0 }
+func (l *publishOrderedLease) Done(context.Context) error   { return nil }
+func (l *publishOrderedLease) DoneRun(context.Context, *Run) error {
+	*l.events = append(*l.events, "publish")
+	return nil
+}
+
+// TestExecuteSettlesQuotaBeforeTerminalPublish pins the resource-accounting
+// order required by SQL-backed queues: the terminal row is visible to other
+// workers and follow-up admissions as soon as DoneRun commits, so the quota
+// slot and token usage must already be settled before that publication.
+// Reversing the order can reject a follow-up whose predecessor is already
+// complete, or admit work against tokens that the predecessor actually used.
+func TestExecuteSettlesQuotaBeforeTerminalPublish(t *testing.T) {
+	events := []string{}
+	release := make(chan struct{})
+	close(release)
+	finished := &blockingAgent{started: make(chan struct{}), release: release}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return finished, nil })
+	s, err := New(Config{
+		Agents:  reg,
+		Store:   log.NewMemory(),
+		Workers: 1,
+		Quota:   &publishOrderedQuota{events: &events},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	s.execute(&publishOrderedLease{
+		task:   Task{ID: "run-quota-order", Agent: "tester", Thread: "quota-order-thread"},
+		events: &events,
+	})
+	if len(events) != 2 || events[0] != "quota" || events[1] != "publish" {
+		t.Fatalf("quota/publish order %v, want [quota publish]", events)
+	}
+}
+
 func TestQuotaCountsOnlyNewModelTokens(t *testing.T) {
 	step := fake.Call("lookup", nil)
 	step.Message.Usage = &schema.Usage{InputTokens: 3, OutputTokens: 4, Known: true}
