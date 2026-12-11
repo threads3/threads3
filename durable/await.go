@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 
 	"github.com/threads3/threads3/log"
@@ -56,6 +57,24 @@ func Await[T any](c Ctx, key string, prompt any) (T, error) {
 		return zero, err
 	}
 	panic(pauseSignal{pending: Pending{Key: key, Prompt: rawPrompt}})
+}
+
+// canonicalJSONValue normalizes whitespace and object member order while
+// preserving number spellings as json.Number. It deliberately does not decode
+// numbers as float64: approval answers can carry exact tool arguments whose
+// large integers must survive recovery unchanged.
+func canonicalJSONValue(raw json.RawMessage) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("trailing JSON data")
+	}
+	return json.Marshal(v)
 }
 
 // Resume writes answers for pending Await keys on thread. The batch is
@@ -109,7 +128,21 @@ func Resume(ctx context.Context, st log.Store, thread string, answers map[string
 			return fmt.Errorf("durable: resume %q: %w", key, err)
 		}
 		if existing, answered := hist.resumes[key]; answered {
-			if bytes.Equal(bytes.TrimSpace(existing), bytes.TrimSpace(raw)) {
+			// JSON object member order and whitespace are not meaningful answer
+			// identity. A synchronous writer may store producer ordering while an
+			// at-least-once queue retry carries a decoded copy in canonical map
+			// order. Compare a UseNumber canonical form so those equivalent values
+			// retry as no-ops without rounding large integers; nested value changes
+			// still conflict below.
+			existingCanonical, err := canonicalJSONValue(existing)
+			if err != nil {
+				return fmt.Errorf("%w: stored resume answer %q: %v", log.ErrCorrupt, key, err)
+			}
+			newCanonical, err := canonicalJSONValue(raw)
+			if err != nil {
+				return fmt.Errorf("durable: resume %q: %w", key, err)
+			}
+			if bytes.Equal(existingCanonical, newCanonical) {
 				continue
 			}
 			return fmt.Errorf("%w: resume answers %q with a conflicting value", log.ErrInvalid, key)

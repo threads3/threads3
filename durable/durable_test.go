@@ -2,6 +2,7 @@ package durable_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -156,6 +157,31 @@ func TestAwaitResume(t *testing.T) {
 	}
 	if got := steps.Load(); got != 1 {
 		t.Fatalf("before calls = %d, want 1", got)
+	}
+}
+
+func TestExactDuplicateResumeIgnoresJSONObjectOrder(t *testing.T) {
+	st := log.NewMemory()
+	fn := func(c durable.Ctx) (any, error) {
+		return durable.Await[any](c, "approve", nil)
+	}
+	ctx := context.Background()
+	res, err := durable.Run(ctx, st, "t-json-order", fn)
+	if err != nil || res.Status != durable.StatusPaused {
+		t.Fatalf("first run: %+v %v", res, err)
+	}
+	// A synchronous/direct answer can preserve producer field order. A queued
+	// copy of the same JSON object may order fields differently after decoding;
+	// object order is not meaningful JSON identity and must not become a
+	// conflicting answer during recovery.
+	if err := durable.Resume(ctx, st, "t-json-order", map[string]any{"approve": json.RawMessage(`{"type":"edit","args":{"n":1}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := durable.Resume(ctx, st, "t-json-order", map[string]any{"approve": map[string]any{"args": map[string]any{"n": 1}, "type": "edit"}}); err != nil {
+		t.Fatalf("same JSON object with reordered fields rejected: %v", err)
+	}
+	if err := durable.Resume(ctx, st, "t-json-order", map[string]any{"approve": map[string]any{"args": map[string]any{"n": 2}, "type": "edit"}}); err == nil {
+		t.Fatal("conflicting nested JSON value accepted")
 	}
 }
 
