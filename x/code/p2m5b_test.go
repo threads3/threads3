@@ -230,6 +230,78 @@ func TestUndoPreservesCheckpointedFileIgnoredBeforeRestore(t *testing.T) {
 	}
 }
 
+func TestUndoRejectsSelfIgnoredCheckpointIgnoreRules(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "prior.txt\n")
+	write("prior.txt", "prior")
+	cp, err := code.CreateCheckpoint(ctx, dir, "checkpoint ignore rules")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Once the ignore-rule file itself is ignored, neither overwriting it nor
+	// silently skipping it is correct: overwriting loses bytes no safety
+	// checkpoint captured, while skipping it changes which paths count as ignored
+	// during post-restore cleanup. Undo must fail before mutating the worktree.
+	write(".gitignore", ".gitignore\n")
+	git(t, dir, "check-ignore", ".gitignore")
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err == nil {
+		t.Fatal("undo succeeded with unrestorable ignore rules")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || string(b) != ".gitignore\n" {
+		t.Fatalf("ignore rule %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "prior.txt")); err != nil || string(b) != "prior" {
+		t.Fatalf("checkpoint-ignored file %q %v", b, err)
+	}
+}
+
+func TestUndoRejectsTrackedCheckpointFileIgnoredBeforeRestore(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("tracked.txt", "base")
+	git(t, dir, "add", "tracked.txt")
+	git(t, dir, "commit", "-m", "base")
+	cp, err := code.CreateCheckpoint(ctx, dir, "tracked checkpoint")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "rm", "--cached", "tracked.txt")
+	write(".gitignore", "tracked.txt\n")
+	write("tracked.txt", "current")
+	git(t, dir, "check-ignore", "tracked.txt")
+	// The checkpoint requires this path as tracked content, while the current
+	// ignored bytes cannot be captured by a recovery checkpoint. Undo must report
+	// that conflict instead of retracking the path but leaving the wrong bytes.
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err == nil {
+		t.Fatal("undo succeeded with unrestorable tracked content")
+	}
+	cmd := exec.Command("git", "ls-files", "--error-unmatch", "tracked.txt")
+	cmd.Dir = dir
+	if err := cmd.Run(); err == nil {
+		t.Fatal("failed undo retracked ignored file")
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "tracked.txt")); err != nil || string(b) != "current" {
+		t.Fatalf("ignored tracked file %q %v", b, err)
+	}
+}
+
 func TestUndoPreservesFilesIgnoredAtCheckpoint(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")

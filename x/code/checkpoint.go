@@ -671,7 +671,10 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 // ignored before or after recovery. An existing ignored file is not overwritten
 // even when the checkpoint contains an older ordinary-untracked copy of the
 // same path, because recovery checkpoints cannot contain that ignored current
-// content and overwriting it would be irreversible.
+// content and overwriting it would be irreversible. If that content is required
+// for exact recovery (checkpoint-tracked data or ignore rules that control
+// cleanup), UndoCheckpoint fails before mutating the worktree rather than
+// reporting a successful partial restore.
 func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if err := requireGitWorktreeRoot(ctx, workdir); err != nil {
 		return err
@@ -714,6 +717,36 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		keep[path] = true
 		ignoredBefore[path] = true
 	}
+	indexSource := commit
+	if indexCommit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", checkpointIndexRef(id)); err == nil {
+		indexSource = indexCommit
+	}
+	indexEntries, err := readTree(ctx, workdir, indexSource)
+	if err != nil {
+		return err
+	}
+	checkpointTracked := map[string]bool{}
+	for _, e := range indexEntries {
+		checkpointTracked[e.path] = true
+	}
+	for _, e := range entries {
+		if e.typ != "blob" || !ignoredBefore[e.path] {
+			continue
+		}
+		// Ignored ordinary-untracked blobs can be omitted from the restore, but
+		// two shapes have no safe partial answer. A checkpoint-tracked path must
+		// re-enter the index with its checkpoint bytes, while an ignore-rule file
+		// determines which other files survive cleanup. In both cases skipping the
+		// write would make a successful undo diverge from the checkpoint, and
+		// overwriting the current ignored bytes would be unrecoverable because no
+		// safety checkpoint can contain them. Fail before any mutation instead.
+		if checkpointTracked[e.path] {
+			return fmt.Errorf("cannot restore checkpoint-tracked file %s while it is ignored", e.path)
+		}
+		if e.path == ".gitignore" || strings.HasSuffix(e.path, "/.gitignore") {
+			return fmt.Errorf("cannot restore ignored ignore-rule file %s without changing cleanup semantics", e.path)
+		}
+	}
 	for _, e := range entries {
 		if !safeTreePath(e.path) {
 			return fmt.Errorf("unsafe checkpoint path %q", e.path)
@@ -753,10 +786,6 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		if err := writeCheckpointFile(root, rel, data, e.mode == "100755", mode, hasMode); err != nil {
 			return err
 		}
-	}
-	indexSource := commit
-	if indexCommit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", checkpointIndexRef(id)); err == nil {
-		indexSource = indexCommit
 	}
 	if _, err := gitOutput(ctx, workdir, nil, "read-tree", indexSource); err != nil {
 		return err
