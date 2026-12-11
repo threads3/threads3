@@ -366,6 +366,66 @@ func (s *SQLStore) Open(ctx context.Context, id string, access Access) (Handle, 
 	return wh, nil
 }
 
+// ReadEntries implements RangeReader with a direct seq-range SELECT. Unlike
+// a read-only sqlHandle, it does not retain every observed row in memory for
+// the lifetime of the caller's stream. Each append is already its own
+// committed transaction in this store, so a SELECT started after that commit
+// observes it without waiting for a separate Flush barrier.
+func (s *SQLStore) ReadEntries(ctx context.Context, id string, from int64, n int) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if from < 0 {
+		from = 0
+	}
+	query := `SELECT seq, id, parent, prev_hash, type, time_ns, data FROM kernel_session_entries WHERE scope=? AND session_id=? AND seq>=? ORDER BY seq`
+	args := []any{s.scope, id, from}
+	if n > 0 {
+		// All supported dialects accept a bound LIMIT. Keeping the clause
+		// out of the unlimited form avoids depending on dialect-specific
+		// sentinel values such as SQLite's negative limit.
+		query += ` LIMIT ?`
+		args = append(args, n)
+	}
+	rows, err := s.db.QueryContext(ctx, s.q(query), args...)
+	if err != nil {
+		return nil, err
+	}
+	var out []Entry
+	defer rows.Close()
+	for rows.Next() {
+		var e Entry
+		var ns int64
+		var data string
+		if err := rows.Scan(&e.Seq, &e.ID, &e.Parent, &e.PrevHash, &e.Type, &ns, &data); err != nil {
+			return nil, err
+		}
+		e.Time = time.Unix(0, ns).UTC()
+		if e.Data, err = s.open(json.RawMessage(data)); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		// Entries alone cannot distinguish an existing empty/end-of-log thread
+		// from an absent one. Pay that extra existence lookup only in the idle
+		// or empty case; when rows are present, the append-only/delete-in-one-
+		// transaction design already proves the thread existed for this read.
+		var x string
+		err := s.db.QueryRowContext(ctx, s.q(`SELECT id FROM kernel_sessions WHERE scope=? AND id=?`), s.scope, id).Scan(&x)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, ctx.Err()
+}
+
 func (s *SQLStore) handle(h Header, access Access, owner string) *sqlHandle {
 	wh := &sqlHandle{st: s, header: h, access: access, owner: owner, lg: newLog(), stop: make(chan struct{}), done: make(chan struct{})}
 	if access == ReadWrite {

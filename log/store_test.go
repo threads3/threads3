@@ -24,6 +24,45 @@ func TestJSONLContract(t *testing.T) {
 
 func logFile(dir, id string) string { return filepath.Join(dir, id, "session.v2.jsonl") }
 
+func TestMemoryRangeReader(t *testing.T) {
+	ctx := context.Background()
+	st := log.NewMemory()
+	ranged, ok := st.(log.RangeReader)
+	if !ok {
+		t.Fatal("memory store does not implement RangeReader")
+	}
+	h, err := st.Create(ctx, log.Header{ID: "ranged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appended, err := h.Append(ctx,
+		logtest.Msg(schema.RoleUser, "one"),
+		logtest.Msg(schema.RoleAssistant, "two"),
+		logtest.Msg(schema.RoleUser, "three"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ranged.ReadEntries(ctx, "ranged", 1, 1)
+	if err != nil || len(entries) != 1 || entries[0].ID != appended[1].ID || entries[0].Seq != 1 {
+		t.Fatalf("bounded range: %+v, %v", entries, err)
+	}
+	entries, err = ranged.ReadEntries(ctx, "ranged", -1, 0)
+	if err != nil || len(entries) != 3 || entries[0].ID != appended[0].ID || entries[2].ID != appended[2].ID {
+		t.Fatalf("full range after negative cursor: %d entries, %v", len(entries), err)
+	}
+	entries, err = ranged.ReadEntries(ctx, "ranged", 3, 10)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("end cursor: %d entries, %v", len(entries), err)
+	}
+	if _, err := ranged.ReadEntries(ctx, "missing", 0, 1); !errors.Is(err, log.ErrNotFound) {
+		t.Fatalf("missing thread: %v, want ErrNotFound", err)
+	}
+}
+
 func TestForkValidatesBeforeCreatingDestination(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()

@@ -235,6 +235,155 @@ func appendStreamMessage(t *testing.T, store log.Store, thread, text string) {
 	}
 }
 
+type rangeSpyStore struct {
+	log.Store
+	opens atomic.Int64
+	reads atomic.Int64
+}
+
+func (s *rangeSpyStore) Open(ctx context.Context, id string, access log.Access) (log.Handle, error) {
+	s.opens.Add(1)
+	return s.Store.Open(ctx, id, access)
+}
+
+func (s *rangeSpyStore) ReadEntries(ctx context.Context, id string, from int64, n int) ([]log.Entry, error) {
+	s.reads.Add(1)
+	return s.Store.(log.RangeReader).ReadEntries(ctx, id, from, n)
+}
+
+// TestEntriesStreamUsesRangeReader pins the memory/service scaling contract:
+// when the store exposes ranged reads, a long-lived follower must not open a
+// handle that materializes and retains the whole thread for that subscriber.
+func TestEntriesStreamUsesRangeReader(t *testing.T) {
+	base := log.NewMemory()
+	spy := &rangeSpyStore{Store: base}
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: spy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serverWithAgent(t, spy, a)
+	thread := "stream-ranged"
+	h, err := base.Create(t.Context(), log.Header{ID: thread})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "ranged-entry"}}})
+	if _, err := h.Append(t.Context(), entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/threads/"+thread+"/entries/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if block := readSSEEntryBlock(t, bufio.NewReader(resp.Body)); !strings.Contains(block, "ranged-entry") {
+		t.Fatalf("ranged stream block %q", block)
+	}
+	cancel()
+	if spy.reads.Load() == 0 {
+		t.Fatal("entries stream did not use the store's ranged reader")
+	}
+	if got := spy.opens.Load(); got != 0 {
+		t.Fatalf("entries stream opened %d whole-log handles", got)
+	}
+}
+
+// TestEntriesStreamThreadExistencePreflight pins the pre-header distinction
+// the ranged path must preserve: a missing thread is still an HTTP 404, while
+// an existing but empty thread is a valid live stream.
+func TestEntriesStreamThreadExistencePreflight(t *testing.T) {
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serverWithAgent(t, store, a)
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	resp, err := server.Client().Get(server.URL + "/v1/threads/missing/entries/stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing ranged thread status %d", resp.StatusCode)
+	}
+	h, err := store.Create(t.Context(), log.Header{ID: "empty-stream-thread"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/threads/empty-stream-thread/entries/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("empty ranged thread status %d", resp.StatusCode)
+	}
+	cancel()
+}
+
+// TestEntriesStreamHandleFallback keeps coverage for stores that do not
+// implement RangeReader. JSONL is the built-in example: the stream must still
+// follow the same durable log through the portable read-only handle path.
+func TestEntriesStreamHandleFallback(t *testing.T) {
+	store := log.NewJSONL(t.TempDir())
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serverWithAgent(t, store, a)
+	thread := "stream-handle-fallback"
+	h, err := store.Create(t.Context(), log.Header{ID: thread})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "handle-entry"}}})
+	if _, err := h.Append(t.Context(), entry); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/threads/"+thread+"/entries/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if block := readSSEEntryBlock(t, bufio.NewReader(resp.Body)); !strings.Contains(block, "handle-entry") {
+		t.Fatalf("handle fallback stream block %q", block)
+	}
+	cancel()
+}
+
 // TestEntriesStreamReplaysAndFollowsIndependentAppends covers the operational
 // difference from invocation SSE: this stream follows the durable thread log,
 // so an append made outside any request-bound run still reaches the client.
