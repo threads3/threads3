@@ -1354,3 +1354,39 @@ func TestCancelRegisteredRunBeforeValidationDoesNotPanic(t *testing.T) {
 		t.Fatalf("cancelled registered run invoked agent %d times", got)
 	}
 }
+
+// TestWaitRunAfterClosePrefersFinishedMemoryRun reproduces the shutdown race
+// where a finished in-memory run has both done and server-closed channels
+// ready. Even when Close wins the select race, WaitRun must return the final
+// result that the server still holds rather than hiding it behind ErrQueueClosed.
+func TestWaitRunAfterClosePrefersFinishedMemoryRun(t *testing.T) {
+	s, _ := testServer(t)
+	done := make(chan struct{})
+	close(done)
+	s.mu.Lock()
+	s.runs["finished-run"] = &runState{
+		id:     "finished-run",
+		task:   Task{ID: "finished-run", Agent: "tester", Thread: "finished-thread"},
+		status: "done",
+		result: &agent.Result{Thread: "finished-thread", Status: agent.StatusReady},
+		done:   done,
+	}
+	s.order = append(s.order, "finished-run")
+	s.mu.Unlock()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Both channels are already closed before every call. The exact select
+	// choice is deliberately nondeterministic, so repeat enough times to make a
+	// result-hiding implementation overwhelmingly likely to choose closed at
+	// least once while requiring every fixed call to return the retained result.
+	for i := 0; i < 100; i++ {
+		run, err := s.WaitRun(t.Context(), "finished-run")
+		if err != nil {
+			t.Fatalf("finished memory run hidden after close on iteration %d: %v", i, err)
+		}
+		if run.Status != "done" || run.Result == nil {
+			t.Fatalf("finished memory run after close %+v", run)
+		}
+	}
+}

@@ -861,10 +861,28 @@ func (s *Server) WaitRun(ctx context.Context, runID string) (*Run, error) {
 		if r == nil {
 			return nil, errNotFound("run")
 		}
+		s.mu.Lock()
+		if terminalRun(r.status) {
+			out := snapshotRun(r)
+			s.mu.Unlock()
+			return out, nil
+		}
+		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-s.closed:
+			// Close and the run's terminal transition can race in either order.
+			// Once both channels are ready Go chooses randomly, so re-check the
+			// terminal state under the run mutex before reporting shutdown; the
+			// server still owns this in-memory result even though it is closed.
+			s.mu.Lock()
+			if terminalRun(r.status) {
+				out := snapshotRun(r)
+				s.mu.Unlock()
+				return out, nil
+			}
+			s.mu.Unlock()
 			return nil, ErrQueueClosed
 		case <-r.done:
 		}
@@ -902,6 +920,20 @@ func (s *Server) WaitRun(ctx context.Context, runID string) (*Run, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-s.closed:
+			// A locally executing distributed run has the same terminal/close
+			// select race as the memory-queue path above. Prefer a terminal
+			// local result when it is already known; remote shared rows are not
+			// refetched during shutdown because this server no longer owns them.
+			s.mu.Lock()
+			r := s.runs[runID]
+			var local *Run
+			if r != nil && terminalRun(r.status) {
+				local = snapshotRun(r)
+			}
+			s.mu.Unlock()
+			if local != nil {
+				return local, nil
+			}
 			return nil, ErrQueueClosed
 		case <-ticker.C:
 		}
