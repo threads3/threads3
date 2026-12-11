@@ -134,13 +134,17 @@ func (q *SQLQueue) expiryExpr() string {
 // an indexed range lookup and narrow InnoDB row locks; the second applies an
 // explicit utf8mb4 binary collation to the comparison itself. Unlike a BINARY
 // cast, that compares the same character values after MySQL's normal charset
-// conversion instead of comparing incompatible raw byte encodings. Unlike a
-// collation-only predicate, the plain prefix still gives the optimizer an
+// conversion instead of comparing incompatible raw byte encodings. Both sides
+// are converted before COLLATE is applied because a client may force another
+// connection charset and interpolate parameters into string literals; applying
+// a utf8mb4 collation directly to such a literal is rejected by MySQL. Unlike
+// a collation-only predicate, the plain prefix still gives the optimizer an
 // indexable lookup on legacy ai_ci indexes. eqArgs duplicates each MySQL value
 // because the two predicates cannot share one wire placeholder.
 func (q *SQLQueue) eq(column string) string {
 	if q.d == log.MySQL {
-		return column + " = ? AND " + column + " = ? COLLATE utf8mb4_0900_bin"
+		exactColumn := "CONVERT(" + column + " USING utf8mb4) COLLATE utf8mb4_0900_bin"
+		return column + " = ? AND " + exactColumn + " = CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_bin"
 	}
 	return column + " = ?"
 }

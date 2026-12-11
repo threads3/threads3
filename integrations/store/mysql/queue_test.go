@@ -3,6 +3,7 @@ package mysql_test
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,6 +232,42 @@ func TestSQLQueueLegacyMySQLDoesNotRequireAlter(t *testing.T) {
 		t.Fatal(err)
 	}
 	if lease.Task().ID != "run-limited" {
+		t.Fatalf("dequeued %+v", lease.Task())
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSQLQueueMySQLLatin1InterpolatedConnection reproduces a client connection
+// that both forces a legacy charset and interpolates parameters locally. The
+// exact comparison must remain valid SQL for the literal produced by that
+// connection rather than only for server-side utf8mb4 parameters.
+func TestSQLQueueMySQLLatin1InterpolatedConnection(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	db, err := sql.Open("mysql", dsn+sep+"charset=latin1&interpolateParams=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "interpolated", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-interpolated", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().ID != "run-interpolated" {
 		t.Fatalf("dequeued %+v", lease.Task())
 	}
 	if err := lease.Done(ctx); err != nil {
