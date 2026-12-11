@@ -2,7 +2,9 @@ package code
 
 import (
 	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -11,6 +13,16 @@ import (
 
 func TestUnchangedCheckpointBlobDoesNotBufferLargeReplacement(t *testing.T) {
 	dir := t.TempDir()
+	init := exec.Command("git", "init")
+	init.Dir = dir
+	if out, err := init.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	ctx := context.Background()
+	smallOID, err := hashObjectBytes(ctx, dir, []byte("small"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	large := bytes.Repeat([]byte{'x'}, 8<<20)
 	if err := os.WriteFile(filepath.Join(dir, "generated.bin"), large, 0o600); err != nil {
 		t.Fatal(err)
@@ -29,7 +41,7 @@ func TestUnchangedCheckpointBlobDoesNotBufferLargeReplacement(t *testing.T) {
 	runtime.GC()
 	var before runtime.MemStats
 	runtime.ReadMemStats(&before)
-	unchanged, err := unchangedCheckpointBlob(root, "generated.bin", []byte("small"), false, false, 0, false)
+	unchanged, err := unchangedCheckpointBlob(ctx, dir, root, "generated.bin", smallOID, false, false, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
