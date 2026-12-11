@@ -481,10 +481,23 @@ func LookupCheckpoint(ctx context.Context, workdir, id string) (*Checkpoint, err
 		return nil, fmt.Errorf("invalid checkpoint id %q", id)
 	}
 	ref := checkpointRefPrefix + id
-	out, err := gitOutput(ctx, workdir, nil, "for-each-ref", "--format=%(refname) %(objectname) %(subject)", ref)
-	if err != nil {
-		return nil, err
+	args := []string{"for-each-ref", "--format=%(refname) %(objectname) %(subject)", ref}
+	cmd := gitCmd(ctx, workdir, nil, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
+	// for-each-ref can exit successfully while omitting exactly the requested
+	// corrupt loose ref and printing only a warning. A missing checkpoint is an
+	// operator-input condition, but a corrupt checkpoint is repository damage;
+	// conflating them would let hosts skip safety validation precisely when the
+	// recovery namespace needs manual repair.
+	if strings.Contains(stderr.String(), "ignoring broken ref "+ref) {
+		return nil, fmt.Errorf("malformed checkpoint ref %s: %s", ref, strings.TrimSpace(stderr.String()))
+	}
+	out := strings.TrimSpace(stdout.String())
 	if out == "" {
 		return nil, fmt.Errorf("%w %q", ErrCheckpointNotFound, id)
 	}
