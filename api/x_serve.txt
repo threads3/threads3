@@ -12,6 +12,7 @@ const SurfaceREST Surface
 const SurfaceResponses Surface
 const SurfaceTriggers Surface
 embed CancelingQueue Queue
+embed ReleasingLease Lease
 embed RunListingQueue RunRecordingQueue
 embed RunRecordingQueue Queue
 field AgentDiagnostics.Extensions func() (ext.Snapshot, bool)
@@ -147,6 +148,7 @@ method Queue.Dequeue(context.Context) (Lease, error)
 method Queue.Enqueue(context.Context, Task) error
 method QuotaLease.Done(int64)
 method QuotaPolicy.Admit(context.Context, string, QuotaRequest) (QuotaLease, error)
+method ReleasingLease.Release(context.Context) error
 method RunListingQueue.Runs(context.Context, string) ([]RunSummary, error)
 method RunRecordingQueue.Run(context.Context, string) (*Run, error)
 method Trigger.Start(context.Context, *Server) error
@@ -169,6 +171,7 @@ type QuotaLease interface
 type QuotaPolicy interface
 type QuotaRequest struct
 type Registry struct
+type ReleasingLease interface
 type Run struct
 type RunListingQueue interface
 type RunRecordingQueue interface

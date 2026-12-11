@@ -168,6 +168,19 @@ type Lease interface {
 	Done(context.Context) error
 }
 
+// ReleasingLease can return a leased task to its durable queue without a
+// terminal acknowledgement. Distributed workers use this when the row is valid
+// but this process cannot currently construct its agent (for example a worker
+// leased newly admitted work before its host-specific registration scan caught
+// up). Release is ownership-checked just like Renew and Done: losing the lease
+// must report ErrQueueLeaseLost rather than resurrecting cancelled or stolen
+// work. Implementations may make the row visible immediately or after a short
+// retry backoff, but they must not treat release as successful execution.
+type ReleasingLease interface {
+	Lease
+	Release(context.Context) error
+}
+
 // Queue accepts runner work. MemoryQueue is the phase-2 core default;
 // durable SQL queues are protocol-independent extensions.
 type Queue interface {
@@ -186,6 +199,11 @@ type CancelingQueue interface {
 }
 
 // RunRecordingQueue exposes run states shared across worker processes.
+// Implementations must make accepted work visible as queued when Enqueue
+// commits, then keep the row current as it is leased and terminalized. The
+// service deliberately does not maintain a second never-executed local copy
+// for distributed admission; relying on one shared row is what prevents stale
+// placeholders after another worker completes the run.
 type RunRecordingQueue interface {
 	Queue
 	Run(ctx context.Context, id string) (*Run, error)
@@ -318,6 +336,8 @@ type Server struct {
 	runs       map[string]*runState
 	order      []string
 	closing    bool
+	closeOnce  sync.Once
+	closed     chan struct{}
 	trigCancel context.CancelFunc
 }
 
@@ -352,7 +372,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.MaxRuns <= 0 {
 		cfg.MaxRuns = 1024
 	}
-	s := &Server{cfg: cfg, runs: map[string]*runState{}}
+	s := &Server{cfg: cfg, runs: map[string]*runState{}, closed: make(chan struct{})}
 	for _, tr := range cfg.Triggers {
 		if v, ok := tr.(interface{ Validate() error }); ok {
 			if err := v.Validate(); err != nil {
@@ -472,6 +492,12 @@ func renewLease(lease Lease) error {
 	return lease.Renew(ctx)
 }
 
+func releaseLease(lease ReleasingLease) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return lease.Release(ctx)
+}
+
 func (s *Server) admitQuota(ctx context.Context, tenant, agentName, thread string) (QuotaLease, error) {
 	if s.cfg.Quota == nil {
 		return noopQuotaLease{}, nil
@@ -527,6 +553,19 @@ func (s *Server) invokeTask(ctx context.Context, a Agent, t Task) (*agent.Result
 
 func (s *Server) execute(lease Lease) {
 	t := lease.Task()
+	if _, ok := s.cfg.Agents.Factory(t.Agent); !ok {
+		if releasing, ok := lease.(ReleasingLease); ok {
+			// Registry state is host-local while SQL queue rows are shared. A row
+			// admitted before this worker's registration scan caught up is valid
+			// work, just not work this process can construct yet. Releasing it is
+			// the only safe outcome here: acknowledging it as failed would delete
+			// the durable input before a correctly registered worker could run it.
+			// If release itself fails, leave the existing lease to expire rather
+			// than converting a transient storage error into terminal loss.
+			_ = releaseLease(releasing)
+			return
+		}
+	}
 	ctx, cancelCause := context.WithCancelCause(context.Background())
 	ctx = contextWithPrincipal(ctx, Principal{Tenant: t.Tenant, User: t.User})
 	cancel := func() { cancelCause(nil) }
@@ -668,12 +707,21 @@ func (s *Server) execute(lease Lease) {
 		acked = doneLease(lease, candidate) == nil
 	}
 
+	_, distributed := s.cfg.Queue.(RunRecordingQueue)
+	recoverableShutdown := closing && distributed
 	s.mu.Lock()
 	r.active--
 	switch {
 	case leaseLoss:
 	case errors.Is(err, context.Canceled):
-		if !terminalRun(r.status) {
+		// Close skips Done for in-flight work. With a recording queue that
+		// unacknowledged row is still recoverable by another worker or a later
+		// process, so local shutdown cancellation is not the run's terminal
+		// outcome. Leave this process's copy nonterminal; shared cancellation
+		// state still wins when the operator explicitly cancelled the row.
+		// MemoryQueue has no such recovery ownership, so shutdown cancellation
+		// remains terminal there.
+		if !recoverableShutdown && !terminalRun(r.status) {
 			r.result = candidate.Result
 			r.err = candidate.Error
 			r.status = "cancelled"
@@ -780,28 +828,21 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	}
 	task.ID = id.New("run")
 	task.QuotaAdmitted = quota != nil
-	r := &runState{id: task.ID, task: task, quota: quota, status: "queued", done: make(chan struct{})}
 	if distributed {
 		// A recording queue publishes rows to other workers as soon as its
-		// admission transaction commits. Do not make this server's random run id
-		// visible before that commit: a console could otherwise cancel the local
-		// placeholder while the row is still absent, after which a different
-		// worker would lease the admitted row and execute supposedly cancelled
-		// work. A worker on this server can win the narrow post-commit race and
-		// create the run state in execute; that state is authoritative, so the
-		// registration below only fills the case where no worker has started yet.
+		// admission transaction commits, and that shared row is sufficient for
+		// Run/Runs/cancel lookups. Deliberately do not register a never-executed
+		// local queued placeholder here: in a worker pool the row may be
+		// terminalized by another process, and an unexecuted placeholder would
+		// otherwise become stale once the queue's bounded operational retention
+		// prunes that row. When a worker on this server wins the race, execute
+		// registers the real execution state itself.
 		if err := s.cfg.Queue.Enqueue(ctx, task); err != nil {
 			return "", err
 		}
-		s.mu.Lock()
-		if s.runs[task.ID] == nil {
-			s.runs[task.ID] = r
-			s.order = append(s.order, task.ID)
-			s.pruneRunsLocked()
-		}
-		s.mu.Unlock()
 		return task.ID, nil
 	}
+	r := &runState{id: task.ID, task: task, quota: quota, status: "queued", done: make(chan struct{})}
 	s.mu.Lock()
 	s.runs[task.ID] = r
 	s.order = append(s.order, task.ID)
@@ -829,9 +870,29 @@ func (s *Server) WaitRun(ctx context.Context, runID string) (*Run, error) {
 		if r == nil {
 			return nil, errNotFound("run")
 		}
+		s.mu.Lock()
+		if terminalRun(r.status) {
+			out := snapshotRun(r)
+			s.mu.Unlock()
+			return out, nil
+		}
+		s.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-s.closed:
+			// Close and the run's terminal transition can race in either order.
+			// Once both channels are ready Go chooses randomly, so re-check the
+			// terminal state under the run mutex before reporting shutdown; the
+			// server still owns this in-memory result even though it is closed.
+			s.mu.Lock()
+			if terminalRun(r.status) {
+				out := snapshotRun(r)
+				s.mu.Unlock()
+				return out, nil
+			}
+			s.mu.Unlock()
+			return nil, ErrQueueClosed
 		case <-r.done:
 		}
 		s.mu.Lock()
@@ -867,6 +928,22 @@ func (s *Server) WaitRun(ctx context.Context, runID string) (*Run, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-s.closed:
+			// A locally executing distributed run has the same terminal/close
+			// select race as the memory-queue path above. Prefer a terminal
+			// local result when it is already known; remote shared rows are not
+			// refetched during shutdown because this server no longer owns them.
+			s.mu.Lock()
+			r := s.runs[runID]
+			var local *Run
+			if r != nil && terminalRun(r.status) {
+				local = snapshotRun(r)
+			}
+			s.mu.Unlock()
+			if local != nil {
+				return local, nil
+			}
+			return nil, ErrQueueClosed
 		case <-ticker.C:
 		}
 	}
@@ -1066,6 +1143,11 @@ func (s *Server) CancelRun(ctx context.Context, thread, runID string) error {
 // Close releases the queue, cancels unfinished runs, and waits for workers.
 // Registered agents are owned by their factories.
 func (s *Server) Close() error {
+	// Wake polling waiters before waiting for worker shutdown. Distributed SQL
+	// rows intentionally survive Close for another worker or a later process,
+	// so there may be no local runState whose done channel can terminate a
+	// WaitRun call on this server instance.
+	s.closeOnce.Do(func() { close(s.closed) })
 	if s.trigCancel != nil {
 		s.trigCancel()
 	}
