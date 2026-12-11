@@ -378,8 +378,24 @@ func TestEntriesStreamHandleFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if block := readSSEEntryBlock(t, bufio.NewReader(resp.Body)); !strings.Contains(block, "handle-entry") {
+	reader := bufio.NewReader(resp.Body)
+	if block := readSSEEntryBlock(t, reader); !strings.Contains(block, "handle-entry") {
 		t.Fatalf("handle fallback stream block %q", block)
+	}
+	writer, err := store.Open(t.Context(), thread, log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	follow := log.Message.MustNew(schema.Message{Role: schema.RoleAssistant, Content: []schema.Block{{Type: schema.BlockText, Text: "handle-follow"}}})
+	if _, err := writer.Append(t.Context(), follow); err != nil {
+		writer.Close()
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if block := readSSEEntryBlock(t, reader); !strings.Contains(block, "handle-follow") {
+		t.Fatalf("handle fallback follow block %q", block)
 	}
 	cancel()
 }
