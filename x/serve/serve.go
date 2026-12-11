@@ -796,9 +796,6 @@ func (s *Server) execute(lease Lease) {
 	// independently; relying only on context.Cause would turn the skipped
 	// invocation into a nil result and panic while classifying the run.
 	leaseLoss := validationLeaseLost || errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
-	s.mu.Lock()
-	closing := s.closing
-	s.mu.Unlock()
 	// Settle quota before entering terminal publication. SQL-backed workers and
 	// admission paths can observe DoneRun immediately after it commits; if
 	// publication preceded this settlement, a follow-up could still see the old
@@ -807,6 +804,13 @@ func (s *Server) execute(lease Lease) {
 	// to run while the per-run cancellation mutex is held.
 	candidate := &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Result: res}
 	quota.Done(runTokens(candidate))
+	// Read the shutdown flag only after quota settlement. A host quota callback
+	// can overlap Close; using a closing snapshot taken before that callback
+	// would acknowledge and delete recoverable SQL work even though shutdown had
+	// already begun when the terminal publication decision was made.
+	s.mu.Lock()
+	closing := s.closing
+	s.mu.Unlock()
 	// Serialize classification plus queue acknowledgement with CancelRun on
 	// this run's own mutex. If cancellation enters first, a transport-shaped
 	// cancellation error is classified as cancelled even when it does not wrap
