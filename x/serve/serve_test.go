@@ -657,6 +657,52 @@ func TestQueuedResumeWaitsForThreadOwnership(t *testing.T) {
 	}
 }
 
+func TestResumeAdmissionPreservesLargeJSONIntegers(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	large := int64(9007199254740993)
+	answers := map[string]any{"deep/approval/edit": map[string]any{"type": "edit", "args": map[string]any{"n": large}}}
+	_, _ = s.EnqueueResumeAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", answers)
+	select {
+	case task := <-q.tasks:
+		raw, err := json.Marshal(task.ResumeAnswers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "9007199254740993") || strings.Contains(string(raw), "9007199254740992") {
+			t.Fatalf("large integer was rounded in queued answer: %s", raw)
+		}
+	default:
+		t.Fatal("no captured resume task")
+	}
+}
+
+func TestDecodeResumePreservesLargeJSONIntegers(t *testing.T) {
+	body := []byte(`{"answers":{"deep/approval/edit":{"type":"edit","args":{"n":9007199254740993}}}}`)
+	r := httptest.NewRequest("POST", "/v1/threads/t/resume", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	var req struct {
+		Answers map[string]any `json:"answers"`
+	}
+	if !decode(w, r, &req) {
+		t.Fatalf("decode failed: %s", w.Body)
+	}
+	raw, err := json.Marshal(req.Answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "9007199254740993") || strings.Contains(string(raw), "9007199254740992") {
+		t.Fatalf("large integer was rounded while decoding: %s", raw)
+	}
+}
+
 func TestEnqueueResumeCopiesAnswersAtAdmission(t *testing.T) {
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })

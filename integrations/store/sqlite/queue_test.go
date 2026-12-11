@@ -6,6 +6,7 @@ import (
 	"errors"
 	"iter"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -80,7 +81,11 @@ func TestSQLQueuePreservesResumeAnswers(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-resume", time.Second)
 	withAnswers := queueTask("resume-answers", "thread1")
-	withAnswers.ResumeAnswers = map[string]any{"agent/approval/one": true, "agent/input/2": []any{map[string]any{"role": "user"}}}
+	withAnswers.ResumeAnswers = map[string]any{
+		"agent/approval/one": true,
+		"agent/input/2":      []any{map[string]any{"role": "user"}},
+		"deep/approval/edit": map[string]any{"type": "edit", "args": map[string]any{"n": int64(9007199254740993)}},
+	}
 	continuation := queueTask("resume-continuation", "thread1")
 	continuation.ResumeAnswers = map[string]any{}
 	for _, task := range []serve.Task{withAnswers, continuation} {
@@ -95,6 +100,13 @@ func TestSQLQueuePreservesResumeAnswers(t *testing.T) {
 	got := lease.Task()
 	if got.ResumeAnswers["agent/approval/one"] != true {
 		t.Fatalf("boolean answer did not round trip: %#v", got.ResumeAnswers)
+	}
+	rawAnswers, err := json.Marshal(got.ResumeAnswers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(rawAnswers), "9007199254740993") || strings.Contains(string(rawAnswers), "9007199254740992") {
+		t.Fatalf("large integer did not round trip exactly: %s", rawAnswers)
 	}
 	if len(got.Input.Messages) != 1 {
 		t.Fatalf("input unexpectedly mutated: %#v", got.Input)

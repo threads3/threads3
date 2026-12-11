@@ -692,9 +692,19 @@ func (s *Server) enqueueResumeForIdentity(ctx context.Context, tenant, user, age
 		if err != nil {
 			return "", err
 		}
-		if err := json.Unmarshal(raw, &copyOfAnswers); err != nil {
+		// Decode numbers as json.Number rather than float64. Approval edit
+		// answers carry the exact tool arguments selected by the operator, and
+		// rounding a large integer here would make the worker execute different
+		// input from the input that was approved.
+		decoded, err := decodeJSONValue(raw)
+		if err != nil {
 			return "", err
 		}
+		object, ok := decoded.(map[string]any)
+		if !ok {
+			return "", errBadRequest("resume answers must be a JSON object")
+		}
+		copyOfAnswers = object
 	}
 	return s.enqueueTaskForIdentity(ctx, Task{Agent: agentName, Thread: thread, Tenant: tenant, User: user, ResumeAnswers: copyOfAnswers})
 }

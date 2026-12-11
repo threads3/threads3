@@ -253,6 +253,10 @@ func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 		return false
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	// Interface-valued approval answers are wire JSON, not float64 application
+	// state. UseNumber keeps large integers exact until durable.Resume stores
+	// the answer; typed struct fields still decode into their declared types.
+	dec.UseNumber()
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

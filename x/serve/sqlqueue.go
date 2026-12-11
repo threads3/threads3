@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -249,7 +250,12 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 		return nil, false, nil
 	}
 	var in sqlInput
-	if err := json.Unmarshal([]byte(raw), &in); err != nil {
+	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	// ResumeAnswers is interface-valued user JSON. Preserve integer spellings
+	// exactly across the durable queue round trip; decoding them as float64
+	// could make a retried approval edit execute different tool arguments.
+	dec.UseNumber()
+	if err := dec.Decode(&in); err != nil {
 		return nil, false, err
 	}
 	t.Tenant = in.Tenant
