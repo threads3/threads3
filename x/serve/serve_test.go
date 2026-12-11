@@ -1621,7 +1621,7 @@ func outcomeUnknownLogStore(t *testing.T, thread, key string) (log.Store, string
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted})
+	start, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted, Info: json.RawMessage(`{"tool":"charge"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1743,7 +1743,7 @@ func TestQueuedReconcileRejectsStaleEffectAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondStart, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted})
+	secondStart, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted, Info: json.RawMessage(`{"tool":"charge"}`)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1781,6 +1781,60 @@ func TestQueuedReconcileRejectsStaleEffectAttempt(t *testing.T) {
 	}
 	if reconciles != 1 {
 		t.Fatalf("stale queued verdict wrote a reconcile for the newer attempt; entries=%d", reconciles)
+	}
+}
+
+func TestEnqueueReconcileRetryMatchesWrappedToolVerdict(t *testing.T) {
+	thread := "reconcile-wrapped-tool-retry"
+	key := "workflow/charge#1"
+	store, effectID := outcomeUnknownLogStore(t, thread, key)
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("done")), Store: store, SnapshotEvery: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	plain := tool.Result{Content: []schema.Block{{Type: schema.BlockText, Text: "charged"}}}
+	// Continuation of this deliberately minimal fabricated log may immediately
+	// become ready; only the reconcile audit write matters here.
+	_, _ = a.Reconcile(t.Context(), thread, key, durable.Verdict{Applied: true, Result: plain, WriteID: "client-write", EffectID: effectID})
+	entries, err := a.Entries(t.Context(), thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := false
+	for _, entry := range entries {
+		if !log.Reconcile.Is(entry) {
+			continue
+		}
+		data, err := log.Reconcile.Decode(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapped = wrapped || strings.Contains(string(data.Result), `"Result"`)
+	}
+	if !wrapped {
+		t.Fatal("test setup did not write a ToolOutcome-wrapped reconcile verdict")
+	}
+	// Agent.Reconcile stores the plain tool result in the ToolOutcome envelope
+	// needed for workflow replay. Retrying the same client payload must still
+	// be recognized as the same logical write ID at admission.
+	verdict := ReconcileVerdict{Applied: true, Result: json.RawMessage(`{"content":[{"type":"text","text":"charged"}]}`), WriteID: "client-write"}
+	// captureIdentityQueue reports its sentinel only after recording admission.
+	_, _ = s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, verdict)
+	select {
+	case task := <-q.tasks:
+		if task.Reconcile == nil || task.Reconcile.Verdict.EffectID != effectID {
+			t.Fatalf("retried admission target %+v, want %q", task.Reconcile, effectID)
+		}
+	default:
+		t.Fatal("no retried reconcile task")
 	}
 }
 

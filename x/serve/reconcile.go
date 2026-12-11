@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
@@ -37,9 +38,22 @@ func durableReconcileVerdict(v ReconcileVerdict) (durable.Verdict, error) {
 // simpler payloads are decoded as tool.Result. The raw JSON is never first
 // decoded into an interface, preserving exact large integer spellings.
 func decodeReconcileResult(raw json.RawMessage) (any, error) {
-	var outcome agent.ToolOutcome
-	if err := json.Unmarshal(raw, &outcome); err == nil && (len(outcome.Result.Content) != 0 || len(outcome.Entries) != 0) {
-		return outcome, nil
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return nil, err
+	}
+	// tool.Result has no result member, while agent.ToolOutcome always carries
+	// the tool result under that name. Use the envelope shape rather than
+	// content/entries emptiness as the discriminant: an error outcome can
+	// legitimately have no content and an empty middleware-entry slice.
+	for name := range object {
+		if strings.EqualFold(name, "result") {
+			var outcome agent.ToolOutcome
+			if err := json.Unmarshal(raw, &outcome); err != nil {
+				return nil, err
+			}
+			return outcome, nil
+		}
 	}
 	var result tool.Result
 	if err := json.Unmarshal(raw, &result); err != nil {
@@ -70,7 +84,23 @@ func canonicalReconcileJSON(raw json.RawMessage) ([]byte, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	semantic, err := decodeReconcileResult(raw)
+	if err != nil {
+		return nil, err
+	}
+	// Agent.Reconcile stores a plain tool.Result in the ToolOutcome envelope
+	// required for workflow replay. That envelope is representation, not a new
+	// operator decision: when it carries no middleware entries, compare the
+	// inner tool result so an exact client retry of the original plain verdict
+	// is recognized as the same logical write.
+	if outcome, ok := semantic.(agent.ToolOutcome); ok && len(outcome.Entries) == 0 {
+		semantic = outcome.Result
+	}
+	wire, err := json.Marshal(semantic)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(wire))
 	dec.UseNumber()
 	var value any
 	if err := dec.Decode(&value); err != nil {
