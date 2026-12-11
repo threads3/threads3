@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -193,6 +194,150 @@ func TestCreateThreadAddsHostBindingMetadata(t *testing.T) {
 	}
 }
 
+func readSSEBlock(t *testing.T, reader *bufio.Reader) string {
+	t.Helper()
+	var block strings.Builder
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE block: %v", err)
+		}
+		if line == "\n" || line == "\r\n" {
+			return block.String()
+		}
+		block.WriteString(line)
+	}
+}
+
+func readSSEEntryBlock(t *testing.T, reader *bufio.Reader) string {
+	t.Helper()
+	for {
+		block := readSSEBlock(t, reader)
+		if strings.Contains(block, "event: entry\n") {
+			return block
+		}
+	}
+}
+
+func appendStreamMessage(t *testing.T, store log.Store, thread, text string) {
+	t.Helper()
+	h, err := store.Open(t.Context(), thread, log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: text}}})
+	if _, err := h.Append(t.Context(), entry); err != nil {
+		h.Close()
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestEntriesStreamReplaysAndFollowsIndependentAppends covers the operational
+// difference from invocation SSE: this stream follows the durable thread log,
+// so an append made outside any request-bound run still reaches the client.
+func TestEntriesStreamReplaysAndFollowsIndependentAppends(t *testing.T) {
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serverWithAgent(t, store, a)
+	thread := "stream-follow"
+	h, err := store.Create(t.Context(), log.Header{ID: thread})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "first"}}})
+	if _, err := h.Append(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/threads/"+thread+"/entries/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("entries stream status/content-type %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	reader := bufio.NewReader(resp.Body)
+	block := readSSEEntryBlock(t, reader)
+	if !strings.Contains(block, "id: 0\n") || !strings.Contains(block, "first") {
+		t.Fatalf("initial stream block %q", block)
+	}
+
+	appendStreamMessage(t, store, thread, "second")
+	block = readSSEEntryBlock(t, reader)
+	if !strings.Contains(block, "id: 1\n") || !strings.Contains(block, "second") {
+		t.Fatalf("follow stream block %q", block)
+	}
+	cancel()
+}
+
+// TestEntriesStreamHonorsLastEventID pins the standard SSE cursor conversion:
+// the header names the last entry the client already has, so replay starts at
+// the next contiguous log offset rather than repeating that entry.
+func TestEntriesStreamHonorsLastEventID(t *testing.T) {
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := serverWithAgent(t, store, a)
+	thread := "stream-cursor"
+	h, err := store.Create(t.Context(), log.Header{ID: thread})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := log.Message.MustNew(schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "already-seen"}}})
+	if _, err := h.Append(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	appendStreamMessage(t, store, thread, "next-entry")
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/threads/"+thread+"/entries/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Last-Event-ID", "0")
+	client := &http.Client{Timeout: 4 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("entries stream status %d", resp.StatusCode)
+	}
+	block := readSSEEntryBlock(t, bufio.NewReader(resp.Body))
+	if strings.Contains(block, "already-seen") || !strings.Contains(block, "id: 1\n") || !strings.Contains(block, "next-entry") {
+		t.Fatalf("cursor replay block %q", block)
+	}
+	cancel()
+}
+
 func TestSSEReplaysMessagesAfterLastEventID(t *testing.T) {
 	s, _ := testServer(t)
 	h := s.Handler()
@@ -213,6 +358,44 @@ func TestSSEReplaysMessagesAfterLastEventID(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if !strings.Contains(w.Body.String(), "id: ") || !strings.Contains(w.Body.String(), "event: message") {
 		t.Fatalf("replay: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestEntriesStreamRejectsHEAD(t *testing.T) {
+	s, _ := testServer(t)
+	r := httptest.NewRequest("HEAD", "/v1/threads/t/entries/stream", nil)
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("HEAD status %d allow %q body %s", w.Code, w.Header().Get("Allow"), w.Body)
+	}
+}
+
+func TestEntriesStreamRejectsInvalidCursors(t *testing.T) {
+	s, _ := testServer(t)
+	for _, tc := range []struct {
+		name  string
+		query string
+		last  string
+	}{
+		{name: "negative from", query: "?from=-1"},
+		{name: "non-numeric from", query: "?from=not-a-number"},
+		{name: "negative Last-Event-ID", last: "-1"},
+		{name: "non-numeric Last-Event-ID", last: "not-a-number"},
+		// The SSE header is converted to the next offset. MaxInt64 is therefore
+		// invalid even though it parses: incrementing it would wrap negative and
+		// silently replay the beginning of the log.
+		{name: "overflowing Last-Event-ID", last: "9223372036854775807"},
+	} {
+		r := httptest.NewRequest("GET", "/v1/threads/t/entries/stream"+tc.query, nil)
+		if tc.last != "" {
+			r.Header.Set("Last-Event-ID", tc.last)
+		}
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s status %d body %s", tc.name, w.Code, w.Body)
+		}
 	}
 }
 

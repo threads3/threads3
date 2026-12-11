@@ -194,12 +194,13 @@ Core endpoints:
 | `POST` | `/v1/threads/{id}/steer` | Insert steering messages. |
 | `POST` | `/v1/threads/{id}/fork` | Fork at a durable execution boundary (or at the leaf when `at` is omitted). |
 | `GET` | `/v1/threads/{id}/entries?from=&limit=` | Audit/debug entries. |
+| `GET` | `/v1/threads/{id}/entries/stream?from=` | SSE stream of immutable log entries; follows later appends from any worker sharing the store. |
 | `POST` | `/v1/responses` | OpenAI Responses-compatible subset (`model` is the registered agent name); non-stream runs use the queue, `stream:true` emits Responses SSE. |
 | `POST` | `/v1/agui/{agent}` | AG-UI 1.0 HTTP+SSE binding for `RunAgentInput`; the server thread log is authoritative and `runId` is the input idempotency key. |
 | `GET` | `/v1/a2a/{agent}/agent-card` | A2A 1.0 agent card prototype endpoint. |
 | `POST` | `/v1/a2a/{agent}/rpc` | A2A 1.0 JSON-RPC endpoint (`SendMessage`, streaming SSE, task get/list/cancel). |
 
-Hierarchical thread ids must be escaped as one path segment, for example `tenant%2Fuser%2Fthread`. SSE `id` values exist only for persistent message events; reconnect with `Last-Event-ID` to replay those messages. Token deltas and result events are transient and intentionally have no cursor id.
+Hierarchical thread ids must be escaped as one path segment, for example `tenant%2Fuser%2Fthread`. Invocation SSE `id` values exist only for persistent message events; reconnect with `Last-Event-ID` to replay those messages. Token deltas and result events are transient and intentionally have no cursor id. The separate entries stream uses contiguous immutable entry sequence numbers as event ids: `Last-Event-ID` names the last entry already received, and replay resumes at the next sequence number.
 
 
 The protocol adapters intentionally expose a compatibility subset. Responses accepts text input, `previous_response_id` thread chaining and streaming semantic events; unsupported OpenAI features are rejected explicitly. AG-UI reconciles the client transcript with the authoritative server thread before submitting the new tail. Neither adapter bypasses approval, quota, tenant namespace checks or durable execution semantics; human approval and outcome reconciliation remain on the native threads3 endpoints. The A2A adapter maps `contextId` to a server thread and `messageId` to the durable input key; it is currently a text-only prototype subset (final-text artifacts, status-level SSE rather than incremental artifact chunks, no push notifications, extended cards or task continuation by `taskId`).
