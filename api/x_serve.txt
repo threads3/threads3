@@ -24,6 +24,7 @@ field AgentInfo.Version string
 field Config.Agents *Registry
 field Config.Auth Authenticator
 field Config.DevWrite bool
+field Config.DisableWorkers bool
 field Config.MaxRuns int
 field Config.Queue Queue
 field Config.Quota QuotaPolicy

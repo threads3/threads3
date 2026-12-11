@@ -356,6 +356,74 @@ func TestServeRunnerOnSQLQueue(t *testing.T) {
 	}
 }
 
+func TestServeControlPlaneCanDisableEmbeddedWorkers(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-control-plane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newQueue := func() *serve.SQLQueue {
+		q, err := serve.NewSQLQueue(db, log.SQLite, "serve-control-plane", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := serve.NewRegistry()
+	reg.Register("tester", func(context.Context) (serve.Agent, error) { return a, nil })
+	controlQ := newQueue()
+	control, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: controlQ, DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	h, err := st.Create(ctx, log.Header{ID: "control-plane-run", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	runID, err := control.EnqueueRun(ctx, "tester", "control-plane-run", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The split control plane must be able to admit durable work without
+	// racing the execution plane for it. The queue poller is much faster than
+	// this pause, so an accidental hidden embedded worker would consume the row
+	// before the separate worker server below is even constructed.
+	time.Sleep(50 * time.Millisecond)
+	queued, err := control.Run(ctx, "control-plane-run", runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued.Status != "queued" {
+		t.Fatalf("control-plane consumed its own run: %+v", queued)
+	}
+
+	workerQ := newQueue()
+	worker, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: workerQ, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer worker.Close()
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	// Waiting on the control-plane server is deliberate: distributed run state
+	// comes from the shared SQL row, so the client does not need to know which
+	// worker process terminalized the execution.
+	run, err := control.WaitRun(wait, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result.Text() != "hello" {
+		t.Fatalf("distributed run %+v", run)
+	}
+}
+
 func TestServeRunsSurviveSQLRestart(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)

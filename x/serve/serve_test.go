@@ -57,6 +57,67 @@ func post(t *testing.T, h http.Handler, path string, body any) *httptest.Respons
 	return w
 }
 
+func TestDisableWorkersLeavesBackgroundRunQueued(t *testing.T) {
+	store := log.NewMemory()
+	model := fake.Script(fake.Reply("hello"))
+	a, err := agent.New(agent.Config{Name: "tester", Model: model, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: reg, Store: store, Queue: NewMemoryQueue(1), DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Create(t.Context(), log.Header{ID: "disabled-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	runID, err := s.EnqueueRun(t.Context(), "tester", "disabled-thread", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A control-plane-only process must not secretly keep the historical
+	// default consumers alive. Give any wrongly started worker ample time to
+	// consume the memory queue before asserting that the model was untouched;
+	// the fake model would otherwise complete this run almost immediately.
+	time.Sleep(50 * time.Millisecond)
+	if got := len(model.Requests()); got != 0 {
+		t.Fatalf("disabled workers made %d model requests", got)
+	}
+	run, err := s.Run(t.Context(), "disabled-thread", runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "queued" {
+		t.Fatalf("run status %q, want queued", run.Status)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDisableWorkersRequiresExplicitQueue(t *testing.T) {
+	// Without an injected queue the server would create a private memory queue
+	// that no other process or embedding host could drain. Admitting background
+	// work there would be a guaranteed stranded success response, so this
+	// configuration must fail at construction instead of at the first client
+	// timeout.
+	if _, err := New(Config{DisableWorkers: true}); err == nil {
+		t.Fatal("DisableWorkers accepted an omitted queue")
+	}
+}
+
+func TestDisableWorkersRejectsContradictoryWorkerCount(t *testing.T) {
+	for _, workers := range []int{-1, 1} {
+		if _, err := New(Config{Queue: NewMemoryQueue(1), DisableWorkers: true, Workers: workers}); err == nil {
+			t.Fatalf("Workers=%d unexpectedly accepted with DisableWorkers", workers)
+		}
+	}
+}
+
 func TestRESTRunAndEntries(t *testing.T) {
 	s, _ := testServer(t)
 	h := s.Handler()
