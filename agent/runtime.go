@@ -1352,7 +1352,15 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 				entries[i].Data = vault.RedactJSON(entries[i].Data, secrets)
 			}
 		}
-		out := ToolOutcome{Result: res, Entries: entries, EffectiveInput: append(json.RawMessage(nil), call.Input...)}
+		effectiveInput := append(json.RawMessage(nil), call.Input...)
+		if len(secrets) != 0 {
+			// Nested tools can receive an already-resolved secret from their parent.
+			// Result content and middleware entries were redacted above for the same
+			// reason; the provenance copy must never become a second plaintext copy
+			// of that secret in the durable log.
+			effectiveInput = vault.RedactJSON(effectiveInput, secrets)
+		}
+		out := ToolOutcome{Result: res, Entries: entries, EffectiveInput: effectiveInput}
 		if len(a.cfg.Callbacks.Handlers) != 0 {
 			a.callbackEnd(ctx, callbackInfo, callbackCopy(out))
 		} else {
