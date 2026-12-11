@@ -500,6 +500,14 @@ func TestServeShutdownLeavesSQLTaskForRecovery(t *testing.T) {
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// Shutdown cancellation is only local worker teardown. Because execute does
+	// not acknowledge the SQL lease, another worker can still recover this run;
+	// WaitRun must not present that recoverable interruption as the terminal
+	// cancelled outcome. The closed server reports its own shutdown boundary
+	// instead, leaving final state to the worker that eventually owns the row.
+	if _, err := s.WaitRun(ctx, runID); !errors.Is(err, serve.ErrQueueClosed) {
+		t.Fatalf("recoverable shutdown wait err=%v", err)
+	}
 
 	q2, err := serve.NewSQLQueue(db, log.SQLite, "serve-shutdown", serve.WithSQLQueueLeaseTTL(80*time.Millisecond), serve.WithSQLQueuePollInterval(5*time.Millisecond))
 	if err != nil {

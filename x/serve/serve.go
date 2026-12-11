@@ -707,12 +707,21 @@ func (s *Server) execute(lease Lease) {
 		acked = doneLease(lease, candidate) == nil
 	}
 
+	_, distributed := s.cfg.Queue.(RunRecordingQueue)
+	recoverableShutdown := closing && distributed
 	s.mu.Lock()
 	r.active--
 	switch {
 	case leaseLoss:
 	case errors.Is(err, context.Canceled):
-		if !terminalRun(r.status) {
+		// Close skips Done for in-flight work. With a recording queue that
+		// unacknowledged row is still recoverable by another worker or a later
+		// process, so local shutdown cancellation is not the run's terminal
+		// outcome. Leave this process's copy nonterminal; shared cancellation
+		// state still wins when the operator explicitly cancelled the row.
+		// MemoryQueue has no such recovery ownership, so shutdown cancellation
+		// remains terminal there.
+		if !recoverableShutdown && !terminalRun(r.status) {
 			r.result = candidate.Result
 			r.err = candidate.Error
 			r.status = "cancelled"
