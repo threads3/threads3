@@ -338,8 +338,11 @@ type Config struct {
 	// intentionally unchanged: EnqueueRun and EnqueueResume still accept and
 	// persist work for those workers, direct streaming invocations still run
 	// in their request context, and synchronous non-streaming requests wait
-	// until some worker terminalizes the run. Setting both DisableWorkers and
-	// a non-zero Workers value is rejected as contradictory configuration.
+	// until some worker terminalizes the run. Queue must be explicit in this
+	// mode: an omitted queue would be a private memory queue no external worker
+	// or embedding host could drain, making every accepted background run
+	// permanently stranded. Setting both DisableWorkers and a non-zero Workers
+	// value is rejected as contradictory configuration.
 	DisableWorkers bool
 	// MaxRuns bounds completed run states retained for polling (default 1024).
 	MaxRuns int
@@ -381,12 +384,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Store == nil {
 		cfg.Store = log.NewMemory()
 	}
+	queueProvided := cfg.Queue != nil
 	if cfg.Queue == nil {
 		cfg.Queue = NewMemoryQueue(64)
 	}
 	if cfg.DisableWorkers {
 		if cfg.Workers != 0 {
 			return nil, errors.New("serve: Workers conflicts with DisableWorkers")
+		}
+		if !queueProvided {
+			return nil, errors.New("serve: DisableWorkers requires an explicit shared or host-managed Queue")
 		}
 	} else if cfg.Workers <= 0 {
 		cfg.Workers = 4

@@ -66,7 +66,7 @@ func TestDisableWorkersLeavesBackgroundRunQueued(t *testing.T) {
 	}
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
-	s, err := New(Config{Agents: reg, Store: store, DisableWorkers: true})
+	s, err := New(Config{Agents: reg, Store: store, Queue: NewMemoryQueue(1), DisableWorkers: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,9 +99,20 @@ func TestDisableWorkersLeavesBackgroundRunQueued(t *testing.T) {
 	}
 }
 
+func TestDisableWorkersRequiresExplicitQueue(t *testing.T) {
+	// Without an injected queue the server would create a private memory queue
+	// that no other process or embedding host could drain. Admitting background
+	// work there would be a guaranteed stranded success response, so this
+	// configuration must fail at construction instead of at the first client
+	// timeout.
+	if _, err := New(Config{DisableWorkers: true}); err == nil {
+		t.Fatal("DisableWorkers accepted an omitted queue")
+	}
+}
+
 func TestDisableWorkersRejectsContradictoryWorkerCount(t *testing.T) {
 	for _, workers := range []int{-1, 1} {
-		if _, err := New(Config{DisableWorkers: true, Workers: workers}); err == nil {
+		if _, err := New(Config{Queue: NewMemoryQueue(1), DisableWorkers: true, Workers: workers}); err == nil {
 			t.Fatalf("Workers=%d unexpectedly accepted with DisableWorkers", workers)
 		}
 	}
