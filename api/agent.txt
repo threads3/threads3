@@ -154,8 +154,10 @@ field ToolEvent.Output string
 field ToolInvocation.ID string
 field ToolInvocation.Input json.RawMessage
 field ToolInvocation.Name string
+field ToolOutcome.EffectiveInput json.RawMessage
 field ToolOutcome.Entries []log.Entry
 field ToolOutcome.Result tool.Result
+field ToolOutcome.ResultSource string
 field TurnLimitPrompt.MaxTurns int
 func After(string, func(context.Context) error) Middleware
 func Before(string, func(context.Context) error) Middleware

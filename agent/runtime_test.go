@@ -544,6 +544,40 @@ func (h *injectHandle) Close() error {
 	return err
 }
 
+func TestUneditedToolInputIsNotDuplicatedInDurableOutcomes(t *testing.T) {
+	ctx := context.Background()
+	payload := strings.Repeat("unedited-payload-", 32)
+	echo := tool.Func(tool.Spec{Name: "echo", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, tool.Call) (tool.Result, error) {
+		return tool.TextResult("fixed output", false), nil
+	})
+	fm := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("c1", "echo", `{"text":"`+payload+`"}`),
+		textStep("done"),
+	}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{echo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Run(ctx, "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := a.Entries(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw strings.Builder
+	for _, entry := range entries {
+		raw.Write(entry.Data)
+	}
+	// The payload legitimately appears in the memoized model response and in the
+	// visible assistant tool_use message. Any additional occurrence means the
+	// execution outcome journal duplicated the same unedited input.
+	if count := strings.Count(raw.String(), payload); count != 2 {
+		t.Fatalf("unedited input appears %d times in durable log; want model+message copies only", count)
+	}
+}
+
 func TestNonIdempotentToolOutcomeUnknownReconcilesWithoutRerun(t *testing.T) {
 	ctx := context.Background()
 	base := log.NewMemory()

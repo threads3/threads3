@@ -30,6 +30,7 @@ const OpRead Operation
 const OpWrite Operation
 const Reject DecisionType
 const Respond DecisionType
+const RespondResultSource
 const ScopeAssistant
 const ScopeThread SandboxScope
 const StatusOutcomeUnknown

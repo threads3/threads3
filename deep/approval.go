@@ -123,7 +123,7 @@ func (h humanInTheLoop) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			cp.Input = append(json.RawMessage(nil), dec.Args...)
 			return next(c, &cp)
 		case Respond:
-			return agent.ToolOutcome{Result: tool.TextResult(dec.Message, false)}, nil
+			return agent.ToolOutcome{Result: tool.TextResult(dec.Message, false), ResultSource: RespondResultSource}, nil
 		default:
 			text := "tool call rejected"
 			if dec.Message != "" {

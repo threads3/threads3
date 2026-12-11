@@ -36,6 +36,12 @@ type PolicyConfig struct {
 // durable execution as a nondeterministic prompt change.
 const policyRespondChangeID = "deep-policy-respond"
 
+// RespondResultSource marks a tool_result synthesized from an operator
+// respond decision rather than produced by executing the tool. Evidence and
+// audit consumers must not treat blocks carrying this source as proof that a
+// command, write, or external side effect actually ran.
+const RespondResultSource = "deep.approval.respond"
+
 type policyMW struct{ cfg PolicyConfig }
 
 // Policy enforces an agent definition's allow/ask/deny policy on every tool call.
@@ -127,7 +133,7 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			cp.Input = append(json.RawMessage(nil), dec.Args...)
 			return next(c, &cp)
 		case Respond:
-			return agent.ToolOutcome{Result: tool.TextResult(dec.Message, false)}, nil
+			return agent.ToolOutcome{Result: tool.TextResult(dec.Message, false), ResultSource: RespondResultSource}, nil
 		default:
 			text := "tool call rejected"
 			if dec.Message != "" {

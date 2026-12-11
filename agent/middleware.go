@@ -73,6 +73,15 @@ type ModelHandler func(ctx context.Context, req *ModelRequest) (*ModelResponse, 
 type ToolOutcome struct {
 	Result  tool.Result
 	Entries []log.Entry
+	// EffectiveInput is the exact input that reached the tool execution
+	// boundary after middleware rewrites. The runtime copies it onto the
+	// durable tool_result when it differs from the model-requested input so
+	// auditors do not attribute output to arguments that never executed.
+	EffectiveInput json.RawMessage `json:",omitempty"`
+	// ResultSource is copied to the tool_result's synthetic-source field when
+	// middleware answers without executing the tool. Audit consumers use it to
+	// distinguish operator-supplied results from real command or tool output.
+	ResultSource string `json:",omitempty"`
 }
 
 // ToolHandler is the inner or wrapped tool invocation.

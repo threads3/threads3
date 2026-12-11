@@ -1815,6 +1815,66 @@ func TestAskModeRespondSkipsToolAndReturnsSuccessfulOperatorResult(t *testing.T)
 	if !operatorResult {
 		t.Fatalf("respond did not become the successful tool result: %+v", res.Messages)
 	}
+	respondMarked := false
+	for _, message := range res.Messages {
+		for _, block := range message.Content {
+			respondMarked = respondMarked || block.Type == schema.BlockToolResult && block.ToolCallID == "write" && block.Source == deep.RespondResultSource
+		}
+	}
+	if !respondMarked {
+		t.Fatalf("respond tool result is not marked as operator-supplied: %+v", res.Messages)
+	}
+}
+
+func TestAskModeEditRecordsEffectiveInputOnToolResult(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("write", "write_file", `{"path":"original.txt","content":"model input"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("paused %+v", res)
+	}
+	edited := `{"path":"edited.txt","content":"operator replacement"}`
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: deep.Decision{Type: deep.Edit, Args: json.RawMessage(edited)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("resumed %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "edited.txt")); err != nil {
+		t.Fatalf("edited write did not execute: %v", err)
+	}
+	var useInput, resultInput string
+	for _, message := range res.Messages {
+		for _, block := range message.Content {
+			if block.ToolCallID != "write" {
+				continue
+			}
+			switch block.Type {
+			case schema.BlockToolUse:
+				useInput = string(block.Input)
+			case schema.BlockToolResult:
+				resultInput = string(block.Input)
+			}
+		}
+	}
+	if useInput != `{"path":"original.txt","content":"model input"}` {
+		t.Fatalf("original tool use input changed: %q", useInput)
+	}
+	if resultInput != edited {
+		t.Fatalf("tool result does not record the exact edited input: %q", resultInput)
+	}
 }
 
 func TestPolicyRespondSurvivesSmallTalkBeforeFirstApproval(t *testing.T) {
