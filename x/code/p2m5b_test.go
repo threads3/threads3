@@ -1,6 +1,7 @@
 package code_test
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -473,6 +474,41 @@ func TestCheckpointsArePerLinkedWorktree(t *testing.T) {
 	}
 	if latest.ID != first.ID || latest.ID == second.ID {
 		t.Fatalf("latest %+v first %+v second %+v", latest, first, second)
+	}
+}
+
+func TestLookupCheckpointExactID(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("base"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "a.txt")
+	git(t, dir, "commit", "-m", "base")
+	cp, err := code.CreateCheckpoint(ctx, dir, "exact target")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookedUp, err := code.LookupCheckpoint(ctx, dir, cp.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lookedUp.ID != cp.ID || lookedUp.Commit != cp.Commit {
+		t.Fatalf("lookup %+v checkpoint %+v", lookedUp, cp)
+	}
+	if _, err := code.LookupCheckpoint(ctx, dir, "000000000000000000000000"); !errors.Is(err, code.ErrCheckpointNotFound) {
+		t.Fatalf("missing checkpoint error %v", err)
+	}
+	if _, err := code.LookupCheckpoint(ctx, dir, "not-a-checkpoint"); errors.Is(err, code.ErrCheckpointNotFound) {
+		t.Fatalf("malformed checkpoint misclassified as missing: %v", err)
+	}
+
+	linked := filepath.Join(t.TempDir(), "linked")
+	git(t, dir, "worktree", "add", linked, "HEAD")
+	if _, err := code.LookupCheckpoint(ctx, linked, cp.ID); !errors.Is(err, code.ErrCheckpointNotFound) {
+		t.Fatalf("checkpoint leaked into linked worktree: %v", err)
 	}
 }
 

@@ -64,6 +64,7 @@ func GitToolsWith(GitConfig) []tool.Tool
 func IsUntrustedProfile(error) bool
 func LatestCheckpoint(context.Context, string) (*Checkpoint, error)
 func LoadProfile(*Environment) (*Profile, error)
+func LookupCheckpoint(context.Context, string, string) (*Checkpoint, error)
 func New(model.Model, Config) (*Agent, error)
 func NewWithEnvironment(model.Model, *Environment, Config) (*Agent, error)
 func ParseApprovalMode(string) (ApprovalMode, error)
@@ -98,3 +99,4 @@ type QueueMode string
 type QueuedMessage struct
 type UntrustedProfileError struct
 type UsageSummary struct
+var ErrCheckpointNotFound

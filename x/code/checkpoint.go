@@ -30,6 +30,13 @@ type Checkpoint struct {
 
 const checkpointRefPrefix = "refs/worktree/threads3/checkpoints/"
 
+// ErrCheckpointNotFound marks an exact checkpoint ID that is well formed but
+// absent from this linked worktree. It is intentionally separate from Git or
+// object-reading errors: callers that create safety backups before destructive
+// recovery need to reject an unresolved operator target without treating a
+// transient repository failure as a user typo.
+var ErrCheckpointNotFound = errors.New("threads3 checkpoint not found")
+
 func checkpointIndexRef(id string) string { return checkpointRefPrefix + id + "-index" }
 func checkpointMetaRef(id string) string  { return checkpointRefPrefix + id + "-meta" }
 
@@ -461,6 +468,37 @@ func CreateCheckpoint(ctx context.Context, workdir, message string) (*Checkpoint
 	return &Checkpoint{ID: id, Commit: commit, Message: message}, nil
 }
 
+// LookupCheckpoint resolves one exact checkpoint ID in this linked worktree.
+// refs/worktree is per-worktree, unlike ordinary refs, so an ID created in one
+// task worktree is correctly reported as absent in another worktree of the
+// same repository. The lookup reads only the primary recovery ref; index and
+// permission metadata remain optional compatibility data consumed by undo.
+func LookupCheckpoint(ctx context.Context, workdir, id string) (*Checkpoint, error) {
+	if err := requireGitWorktreeRoot(ctx, workdir); err != nil {
+		return nil, err
+	}
+	if !validCheckpointID(id) {
+		return nil, fmt.Errorf("invalid checkpoint id %q", id)
+	}
+	ref := checkpointRefPrefix + id
+	out, err := gitOutput(ctx, workdir, nil, "for-each-ref", "--format=%(refname) %(objectname) %(subject)", ref)
+	if err != nil {
+		return nil, err
+	}
+	if out == "" {
+		return nil, fmt.Errorf("%w %q", ErrCheckpointNotFound, id)
+	}
+	fields := strings.Fields(out)
+	if len(fields) < 2 || fields[0] != ref {
+		return nil, errors.New("malformed checkpoint ref")
+	}
+	cp := &Checkpoint{ID: id, Commit: fields[1]}
+	if len(fields) > 2 {
+		cp.Message = strings.Join(fields[2:], " ")
+	}
+	return cp, nil
+}
+
 // LatestCheckpoint returns the most recently created checkpoint ref of this
 // linked worktree (refs/worktree is per-worktree, unlike ordinary refs).
 func LatestCheckpoint(ctx context.Context, workdir string) (*Checkpoint, error) {
@@ -779,11 +817,11 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if !validCheckpointID(id) {
 		return fmt.Errorf("invalid checkpoint id %q", id)
 	}
-	ref := checkpointRefPrefix + id
-	commit, err := gitOutput(ctx, workdir, nil, "rev-parse", "--verify", ref)
+	checkpoint, err := LookupCheckpoint(ctx, workdir, id)
 	if err != nil {
 		return err
 	}
+	commit := checkpoint.Commit
 	entries, err := readTree(ctx, workdir, commit)
 	if err != nil {
 		return err
