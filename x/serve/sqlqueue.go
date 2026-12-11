@@ -360,11 +360,38 @@ type sqlLease struct {
 func (l *sqlLease) Task() Task { return l.task }
 
 func (l *sqlLease) Renew(ctx context.Context) error {
-	res, err := l.q.db.ExecContext(ctx, l.q.query("UPDATE serve_queue SET lease_until_ms="+l.q.expiryExpr()+" WHERE "+l.q.eq("scope")+" AND "+l.q.eq("id")+" AND "+l.q.eq("owner")), l.q.eqArgs(l.q.scope, l.task.ID, l.owner)...)
+	tx, err := l.q.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	return leaseRowsAffected(res)
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, l.q.query("UPDATE serve_queue SET lease_until_ms="+l.q.expiryExpr()+" WHERE "+l.q.eq("scope")+" AND "+l.q.eq("id")+" AND "+l.q.eq("owner")), l.q.eqArgs(l.q.scope, l.task.ID, l.owner)...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		// MySQL's default client protocol counts changed rather than matched
+		// rows. When dequeue and an immediate renewal compute the same millisecond
+		// expiry, the UPDATE above is a no-op even though this lease is still
+		// owned by us. Distinguish that unchanged row from cancellation or owner
+		// theft inside the same transaction: a matching UPDATE has already locked
+		// the row, so the existence check cannot observe ownership changing in
+		// between. Other dialects normally never take this branch because they
+		// report matched rows, but the semantics are identical if they do.
+		var exists int
+		err := tx.QueryRowContext(ctx, l.q.query("SELECT 1 FROM serve_queue WHERE "+l.q.eq("scope")+" AND "+l.q.eq("id")+" AND "+l.q.eq("owner")+" LIMIT 1"), l.q.eqArgs(l.q.scope, l.task.ID, l.owner)...).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrQueueLeaseLost
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (l *sqlLease) RenewInterval() time.Duration { return l.q.ttl / 3 }

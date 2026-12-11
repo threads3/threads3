@@ -1141,3 +1141,216 @@ func TestEnqueueRunAsPreservesCallerIdentity(t *testing.T) {
 		t.Fatal("no captured task")
 	}
 }
+
+type leaseHandoffQueue struct {
+	task            Task
+	entered         chan struct{}
+	releaseTask     chan struct{}
+	validationCalls chan struct{}
+	closed          chan struct{}
+	dequeueOnce     sync.Once
+	closeOnce       sync.Once
+	validationOnce  sync.Once
+	mu              sync.Mutex
+	cancelled       bool
+}
+
+func newLeaseHandoffQueue(task Task) *leaseHandoffQueue {
+	return &leaseHandoffQueue{
+		task:            task,
+		entered:         make(chan struct{}),
+		releaseTask:     make(chan struct{}),
+		validationCalls: make(chan struct{}, 1),
+		closed:          make(chan struct{}),
+	}
+}
+
+func (q *leaseHandoffQueue) Enqueue(context.Context, Task) error { return errors.New("unused") }
+
+func (q *leaseHandoffQueue) Dequeue(ctx context.Context) (Lease, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-q.closed:
+		return nil, ErrQueueClosed
+	default:
+	}
+	leased := false
+	q.dequeueOnce.Do(func() { leased = true })
+	if leased {
+		return &leaseHandoffLease{q: q}, nil
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-q.closed:
+		return nil, ErrQueueClosed
+	}
+}
+
+func (q *leaseHandoffQueue) Close() error {
+	q.closeOnce.Do(func() { close(q.closed) })
+	return nil
+}
+
+func (q *leaseHandoffQueue) CancelTask(_ context.Context, id string) error {
+	if id != q.task.ID {
+		return errNotFound("run")
+	}
+	q.mu.Lock()
+	q.cancelled = true
+	q.mu.Unlock()
+	return nil
+}
+
+func (q *leaseHandoffQueue) Run(_ context.Context, id string) (*Run, error) {
+	if id != q.task.ID {
+		return nil, errNotFound("run")
+	}
+	q.mu.Lock()
+	cancelled := q.cancelled
+	q.mu.Unlock()
+	status := "running"
+	if cancelled {
+		status = "cancelled"
+	}
+	return &Run{ID: q.task.ID, Agent: q.task.Agent, Thread: q.task.Thread, Status: status}, nil
+}
+
+func (q *leaseHandoffQueue) isCancelled() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.cancelled
+}
+
+type leaseHandoffLease struct {
+	q           *leaseHandoffQueue
+	enteredOnce sync.Once
+}
+
+func (l *leaseHandoffLease) Task() Task {
+	// execute reads Task before it publishes local run state. Holding that read
+	// open gives the test a deterministic cancellation overlap: cancellation
+	// can only use shared queue state because this worker has not registered
+	// its cancel function yet.
+	l.enteredOnce.Do(func() { close(l.q.entered) })
+	<-l.q.releaseTask
+	return l.q.task
+}
+
+func (l *leaseHandoffLease) Renew(context.Context) error {
+	l.q.validationOnce.Do(func() { close(l.q.validationCalls) })
+	if l.q.isCancelled() {
+		return ErrQueueLeaseLost
+	}
+	return nil
+}
+
+func (l *leaseHandoffLease) RenewInterval() time.Duration { return 5 * time.Millisecond }
+
+func (l *leaseHandoffLease) Done(context.Context) error {
+	if l.q.isCancelled() {
+		return ErrQueueLeaseLost
+	}
+	return nil
+}
+
+// TestCancelDuringLeaseHandoffDoesNotStart reproduces the restart recovery
+// race in which a worker has leased durable queue work but has not yet
+// registered local cancellation state. Cancellation must remain meaningful in
+// that handoff: once the queue row is durably cancelled, the worker must not
+// invoke the agent merely because its next periodic renewal has not fired.
+func TestCancelDuringLeaseHandoffDoesNotStart(t *testing.T) {
+	task := Task{ID: "run-handoff", Agent: "tester", Thread: "handoff-thread"}
+	queue := newLeaseHandoffQueue(task)
+	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return blocked, nil })
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: queue, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseHandoff := sync.Once{}
+	release := func() { releaseHandoff.Do(func() { close(queue.releaseTask) }) }
+	t.Cleanup(func() {
+		release()
+		blocked.finish()
+		_ = s.Close()
+	})
+	select {
+	case <-queue.entered:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not enter lease handoff")
+	}
+	if err := s.CancelRun(t.Context(), task.Thread, task.ID); err != nil {
+		t.Fatalf("cancel during handoff: %v", err)
+	}
+	release()
+	select {
+	case <-queue.validationCalls:
+	case <-time.After(time.Second):
+		t.Fatal("worker never validated or renewed the lease")
+	}
+	// In the broken handoff the invocation is already in flight before the
+	// first renewal tick. blockingAgent increments invoked before waiting, so
+	// this short settling window cannot hide that ordering behind a slow model
+	// or tool implementation.
+	time.Sleep(20 * time.Millisecond)
+	if got := blocked.invoked.Load(); got != 0 {
+		t.Fatalf("cancelled run invoked agent %d times", got)
+	}
+}
+
+// TestCancelRegisteredRunBeforeValidationDoesNotPanic covers the adjacent
+// ordering to the lease-handoff race: local cancellation state already exists,
+// so CancelRun cancels the execution context before the first ownership probe.
+// That earlier cancellation must not hide ErrQueueLeaseLost from execute and
+// turn the skipped invocation into a nil-result panic.
+func TestCancelRegisteredRunBeforeValidationDoesNotPanic(t *testing.T) {
+	task := Task{ID: "run-registered-cancel", Agent: "tester", Thread: "registered-cancel-thread"}
+	queue := newLeaseHandoffQueue(task)
+	// This test does not need the pre-registration handoff gate. Closing it up
+	// front lets execute reach agent construction, which is still before the
+	// first synchronous lease validation.
+	close(queue.releaseTask)
+	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	factoryEntered := make(chan struct{})
+	releaseFactory := make(chan struct{})
+	var factoryOnce sync.Once
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) {
+		factoryOnce.Do(func() { close(factoryEntered) })
+		// execute validates the lease only after the factory returns. Holding
+		// construction open makes the post-registration cancellation ordering
+		// deterministic instead of depending on which goroutine the scheduler
+		// runs first.
+		<-releaseFactory
+		return blocked, nil
+	})
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: queue, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		blocked.finish()
+		_ = s.Close()
+	})
+	select {
+	case <-factoryEntered:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not reach agent construction")
+	}
+	if err := s.CancelRun(t.Context(), task.Thread, task.ID); err != nil {
+		t.Fatalf("cancel registered run: %v", err)
+	}
+	close(releaseFactory)
+	select {
+	case <-queue.validationCalls:
+	case <-time.After(time.Second):
+		t.Fatal("worker never validated or renewed the lease")
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := blocked.invoked.Load(); got != 0 {
+		t.Fatalf("cancelled registered run invoked agent %d times", got)
+	}
+}

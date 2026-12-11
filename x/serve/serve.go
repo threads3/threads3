@@ -607,13 +607,42 @@ func (s *Server) execute(lease Lease) {
 		}
 	}
 	var res *agent.Result
+	validationLeaseLost := false
 	if err == nil {
-		res, err = s.invokeTask(ctx, a, t)
+		// Dequeue and local run registration are separate operations. A durable
+		// cancellation can therefore commit after this worker leases the row but
+		// before its cancel function becomes visible locally. The periodic
+		// renewal loop above is intentionally asynchronous and cannot close that
+		// handoff by itself: without one synchronous ownership check, the agent
+		// could start new model or tool work after cancellation had already
+		// succeeded. Renewing here extends a still-valid lease exactly as the
+		// background loop does; ErrQueueLeaseLost is the only outcome that proves
+		// cancellation or ownership loss, while transient storage errors keep
+		// the historical at-least-once behavior instead of inventing a terminal
+		// failure for work that may still own the lease.
+		if renewErr := renewLease(lease); errors.Is(renewErr, ErrQueueLeaseLost) {
+			validationLeaseLost = true
+			cancelCause(ErrQueueLeaseLost)
+		} else {
+			res, err = s.invokeTask(ctx, a, t)
+		}
 	}
 	cancel()
-	leaseLoss := errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
+	// context.WithCancelCause retains the first cancellation cause. When a
+	// registered run is cancelled locally just before the ownership probe, that
+	// cause is already context.Canceled, so cancelCause cannot overwrite it with
+	// ErrQueueLeaseLost. The synchronous validation outcome is therefore tracked
+	// independently; relying only on context.Cause would turn the skipped
+	// invocation into a nil result and panic while classifying the run.
+	leaseLoss := validationLeaseLost || errors.Is(context.Cause(ctx), ErrQueueLeaseLost)
 	candidate := &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Result: res}
-	if err != nil {
+	if leaseLoss {
+		// The ownership probe above can stop execution before the agent produces
+		// either a result or an error. That is not successful work: the shared
+		// queue row remains authoritative for retry/cancellation state, while
+		// this candidate only needs a non-success terminal shape for diagnostics.
+		candidate.Status = "cancelled"
+	} else if err != nil {
 		candidate.Status = "failed"
 		if errors.Is(err, context.Canceled) {
 			candidate.Status = "cancelled"
