@@ -101,6 +101,80 @@ func BackgroundProcessesSupported() bool {
 	return processesSupported
 }
 
+// CountActiveProcesses conservatively counts managed background-process leases
+// that may still write to their workspace. It is a read-only safety projection
+// for destructive host operations such as checkpoint rollback: no lease or
+// process is adopted, killed or marked lost by calling it.
+//
+// The count is intentionally fail-closed rather than merely a count of pids
+// known to be alive at one instant. A starting lease is counted even before
+// exec has assigned a pid because the reservation already means execution can
+// begin. A running lease remains counted while its exact shell leader is
+// alive, while any non-zombie member of its process group remains, or while
+// its owning agent process is still alive and may merely not have published
+// the terminal reaping update yet. Conversely, a running lease whose owner,
+// leader and group are all gone does not block forever on stale metadata.
+//
+// Leases are written by atomic rename, so the scan does not take the manager
+// lock or create the lease directory. Malformed lease metadata is an error:
+// a destructive caller cannot use an unreadable lease as proof that no
+// background process exists. Unsupported platforms have no managed background
+// processes and therefore report zero.
+func CountActiveProcesses(dir string) (int, error) {
+	if !processesSupported {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	active := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return 0, fmt.Errorf("read process lease %q: %w", entry.Name(), err)
+		}
+		var meta processMeta
+		if err := json.Unmarshal(data, &meta); err != nil {
+			return 0, fmt.Errorf("corrupt process lease %q: %w", entry.Name(), err)
+		}
+		if !validProcessID.MatchString(meta.ID) || meta.ID+".json" != entry.Name() {
+			return 0, fmt.Errorf("corrupt process lease %q", entry.Name())
+		}
+		switch meta.Status {
+		case processStarting:
+			// The lease reservation happens before exec. Until a manager either
+			// publishes a terminal state or proves the reservation dead, rollback
+			// must assume the command can still start and write. This includes the
+			// narrow crash window after exec but before the running metadata update.
+			active++
+		case processRunning:
+			if meta.PID <= 0 || meta.PGID <= 0 || meta.StartToken == "" || meta.OwnerPID <= 0 || meta.OwnerStart == "" {
+				// A running lease missing its ownership or process-group proof cannot
+				// be ruled out by probing. Treat it as active rather than accidentally
+				// interpreting incomplete metadata as proof that execution finished.
+				active++
+			} else if processLive(meta.PID, meta.StartToken) || processGroupAlive(meta.PGID) || processLive(meta.OwnerPID, meta.OwnerStart) {
+				active++
+			}
+		case processExited, processKilled, processTimedOut, processLost:
+			// These are the terminal states written by the current manager.
+		default:
+			// A downgraded host can encounter a lifecycle state introduced by a
+			// newer manager. Unknown states are counted because only the states
+			// above are known proofs that the process can no longer write.
+			active++
+		}
+	}
+	return active, nil
+}
+
 // cappedLogWriter keeps a background log append-only and bounded. Once the
 // cap is reached it discards new bytes while still consuming the pipe, so a
 // verbose child cannot block forever or fill the session disk. The terminal

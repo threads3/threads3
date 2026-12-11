@@ -55,6 +55,119 @@ func waitForFileText(t *testing.T, path, want string) {
 	t.Fatalf("log did not contain %q: %q", want, data)
 }
 
+func writeCountProbeLease(t *testing.T, dir, name string, meta processMeta) {
+	t.Helper()
+	data, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCountActiveProcessesIgnoresMissingAndTerminalLeases(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	if count, err := CountActiveProcesses(missing); err != nil || count != 0 {
+		t.Fatalf("missing count=%d err=%v", count, err)
+	}
+
+	dir := t.TempDir()
+	writeCountProbeLease(t, dir, "proc_00000000000000000000000000000000.json", processMeta{
+		ID:     "proc_00000000000000000000000000000000",
+		Status: processExited,
+	})
+	if count, err := CountActiveProcesses(dir); err != nil || count != 0 {
+		t.Fatalf("terminal count=%d err=%v", count, err)
+	}
+}
+
+func TestCountActiveProcessesCountsStartingLeaseAndRejectsCorruption(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	writeCountProbeLease(t, dir, "proc_00000000000000000000000000000000.json", processMeta{
+		ID:     "proc_00000000000000000000000000000000",
+		Status: processStarting,
+	})
+	if count, err := CountActiveProcesses(dir); err != nil || count != 1 {
+		t.Fatalf("starting count=%d err=%v", count, err)
+	}
+
+	corrupt := t.TempDir()
+	if err := os.WriteFile(filepath.Join(corrupt, "proc_00000000000000000000000000000000.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CountActiveProcesses(corrupt); err == nil || !strings.Contains(err.Error(), "corrupt process lease") {
+		t.Fatalf("corrupt lease error=%v", err)
+	}
+}
+
+func TestCountActiveProcessesFailsClosedForIncompleteOrUnknownLeaseStates(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	for _, tc := range []struct {
+		name   string
+		status string
+	}{
+		{name: "incomplete running", status: processRunning},
+		{name: "unknown future state", status: "future_running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeCountProbeLease(t, dir, "proc_00000000000000000000000000000000.json", processMeta{
+				ID:     "proc_00000000000000000000000000000000",
+				Status: tc.status,
+			})
+			if count, err := CountActiveProcesses(dir); err != nil || count != 1 {
+				t.Fatalf("count=%d err=%v", count, err)
+			}
+		})
+	}
+}
+
+func TestCountActiveProcessesTracksLiveProcessUntilClose(t *testing.T) {
+	if !processesSupported {
+		t.Skip("managed background processes unsupported")
+	}
+	dir := t.TempDir()
+	mgr, err := NewProcessManager(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = mgr.Starter("run-count").Start(context.Background(), tool.ProcessSpec{Command: "sleep 30"})
+	if err != nil {
+		_ = mgr.Close()
+		t.Fatal(err)
+	}
+	if count, err := CountActiveProcesses(dir); err != nil || count != 1 {
+		_ = mgr.Close()
+		t.Fatalf("live count=%d err=%v", count, err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		count, err := CountActiveProcesses(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("process lease still active after close: count=%d", count)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestBackgroundProcessOutputAndKill(t *testing.T) {
 	if !processesSupported {
 		t.Skip("managed background processes unsupported")
