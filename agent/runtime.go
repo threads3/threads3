@@ -1166,7 +1166,15 @@ func (a *Agent) runToolChain(c durable.Ctx, thread string, call *ToolCall, start
 		}
 	}
 	cp := *call
+	originalInput := append(json.RawMessage(nil), call.Input...)
 	out, err := h(c, &cp)
+	if err == nil && bytes.Equal(out.EffectiveInput, originalInput) {
+		// executeTool reports the boundary input without knowing what the model
+		// originally requested. Drop the duplicate here so ordinary unedited calls
+		// do not store large write/shell payloads twice in durable outcomes;
+		// approval edits keep the field because their bytes differ.
+		out.EffectiveInput = nil
+	}
 	if finish && err == nil {
 		a.publishTool(c, EventToolResult, call, out, time.Since(started))
 	}
