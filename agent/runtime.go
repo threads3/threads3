@@ -532,6 +532,12 @@ func (a *Agent) runOptions() []durable.RunOption {
 type threadContextKey struct{}
 type runtimeContextKey struct{}
 type branchContextKey struct{}
+
+// originalToolInputKey carries the model-requested input only across the
+// in-memory middleware chain. executeTool compares it with the post-middleware
+// input before the inner durable execution operation is memoized, which is
+// early enough to avoid journaling a second copy of large unchanged payloads.
+type originalToolInputKey struct{}
 type invocationUsageKey struct{}
 
 // contextWithStreamInvocationUsage installs an unbound accumulator for the
@@ -1167,14 +1173,7 @@ func (a *Agent) runToolChain(c durable.Ctx, thread string, call *ToolCall, start
 	}
 	cp := *call
 	originalInput := append(json.RawMessage(nil), call.Input...)
-	out, err := h(c, &cp)
-	if err == nil && bytes.Equal(out.EffectiveInput, originalInput) {
-		// executeTool reports the boundary input without knowing what the model
-		// originally requested. Drop the duplicate here so ordinary unedited calls
-		// do not store large write/shell payloads twice in durable outcomes;
-		// approval edits keep the field because their bytes differ.
-		out.EffectiveInput = nil
-	}
+	out, err := h(c.WithValue(originalToolInputKey{}, originalInput), &cp)
 	if finish && err == nil {
 		a.publishTool(c, EventToolResult, call, out, time.Since(started))
 	}
@@ -1353,7 +1352,10 @@ func (a *Agent) executeTool(c durable.Ctx, thread string, call *ToolCall) (ToolO
 			}
 		}
 		effectiveInput := append(json.RawMessage(nil), call.Input...)
-		if len(secrets) != 0 {
+		if original, ok := c.Value(originalToolInputKey{}).(json.RawMessage); ok && bytes.Equal(original, effectiveInput) {
+			effectiveInput = nil
+		}
+		if len(effectiveInput) != 0 && len(secrets) != 0 {
 			// Nested tools can receive an already-resolved secret from their parent.
 			// Result content and middleware entries were redacted above for the same
 			// reason; the provenance copy must never become a second plaintext copy
