@@ -50,4 +50,17 @@ func TestSQLQueueScopeComparisonExact(t *testing.T) {
 		_ = lease.Done(context.Background())
 		t.Fatal("lowercase scope dequeued uppercase-scope work")
 	}
+	lease, err = upper.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().ID != "run-scope" {
+		t.Fatalf("uppercase scope dequeued %+v", lease.Task())
+	}
+	if err := lease.Renew(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
