@@ -336,6 +336,8 @@ type Server struct {
 	runs       map[string]*runState
 	order      []string
 	closing    bool
+	closeOnce  sync.Once
+	closed     chan struct{}
 	trigCancel context.CancelFunc
 }
 
@@ -370,7 +372,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.MaxRuns <= 0 {
 		cfg.MaxRuns = 1024
 	}
-	s := &Server{cfg: cfg, runs: map[string]*runState{}}
+	s := &Server{cfg: cfg, runs: map[string]*runState{}, closed: make(chan struct{})}
 	for _, tr := range cfg.Triggers {
 		if v, ok := tr.(interface{ Validate() error }); ok {
 			if err := v.Validate(); err != nil {
@@ -862,6 +864,8 @@ func (s *Server) WaitRun(ctx context.Context, runID string) (*Run, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-s.closed:
+			return nil, ErrQueueClosed
 		case <-r.done:
 		}
 		s.mu.Lock()
@@ -897,6 +901,8 @@ func (s *Server) WaitRun(ctx context.Context, runID string) (*Run, error) {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-s.closed:
+			return nil, ErrQueueClosed
 		case <-ticker.C:
 		}
 	}
@@ -1096,6 +1102,11 @@ func (s *Server) CancelRun(ctx context.Context, thread, runID string) error {
 // Close releases the queue, cancels unfinished runs, and waits for workers.
 // Registered agents are owned by their factories.
 func (s *Server) Close() error {
+	// Wake polling waiters before waiting for worker shutdown. Distributed SQL
+	// rows intentionally survive Close for another worker or a later process,
+	// so there may be no local runState whose done channel can terminate a
+	// WaitRun call on this server instance.
+	s.closeOnce.Do(func() { close(s.closed) })
 	if s.trigCancel != nil {
 		s.trigCancel()
 	}

@@ -808,3 +808,42 @@ func TestServeDoesNotResurrectRemoteTerminalPlaceholder(t *testing.T) {
 	_, _ = control.WaitRun(wait, occupiedRun)
 	cancel()
 }
+
+// TestServeWaitRunStopsWhenServerCloses reproduces a distributed-queue shutdown
+// boundary: work that never starts locally has no local runState whose done
+// channel Close can close. WaitRun must still stop when this server shuts down;
+// the durable row itself remains queued for other workers or a later process.
+func TestServeWaitRunStopsWhenServerCloses(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-close-wait")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "serve-close-wait", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.Create(ctx, log.Header{ID: "close-wait-thread", Meta: map[string]string{"agent": "missing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	registry := serve.NewRegistry()
+	s, err := serve.New(serve.Config{Agents: registry, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Enqueue(ctx, serve.Task{ID: "close-wait-run", Agent: "missing", Thread: "close-wait-thread", Input: agent.Prompt("queued")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	_, err = s.WaitRun(wait, "close-wait-run")
+	if !errors.Is(err, serve.ErrQueueClosed) {
+		t.Fatalf("WaitRun after server close err=%v", err)
+	}
+}
