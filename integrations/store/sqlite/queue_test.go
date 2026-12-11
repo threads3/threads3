@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 	"github.com/threads3/threads3/x/serve"
 )
 
@@ -120,6 +122,69 @@ func TestSQLQueuePreservesResumeAnswers(t *testing.T) {
 	}
 	if lease.Task().ResumeAnswers == nil || len(lease.Task().ResumeAnswers) != 0 {
 		t.Fatalf("empty continuation answers did not remain non-nil: %#v", lease.Task().ResumeAnswers)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLQueuePreservesReconcileInput(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-reconcile",
+		serve.WithSQLQueueLeaseTTL(time.Second), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	raw := json.RawMessage(`{"content":[{"type":"text","text":"charged"}],"big":9007199254740993}`)
+	task := serve.Task{
+		ID:     "reconcile-run",
+		Agent:  "tester",
+		Thread: "thread1",
+		Reconcile: &serve.ReconcileInput{
+			Key: "workflow/charge#1",
+			Verdict: serve.ReconcileVerdict{
+				Applied: true,
+				Result:  raw,
+				Note:    "operator verified",
+				WriteID: "client-retry-1",
+			},
+		},
+	}
+	if err := q.Enqueue(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := db.QueryRow(`SELECT input FROM serve_queue WHERE scope='queue-reconcile' AND id='reconcile-run'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	// This struct models workers released before queued reconciliation: they
+	// decode messages as an array and have no reconcile field at all. The row
+	// must be undecodable to them before invocation. Otherwise their JSON
+	// decoder would ignore the verdict and execute the row as an empty input.
+	var legacy struct {
+		Messages []schema.Message `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(stored), &legacy); err == nil {
+		t.Fatalf("pre-reconcile worker decoded queued verdict %s as executable input", stored)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := lease.Task()
+	if got.Reconcile == nil {
+		t.Fatalf("reconcile input did not round trip: %+v", got)
+	}
+	if got.Reconcile.Key != "workflow/charge#1" || !got.Reconcile.Verdict.Applied || got.Reconcile.Verdict.Note != "operator verified" || got.Reconcile.Verdict.WriteID != "client-retry-1" {
+		t.Fatalf("dequeued reconcile input %+v", got.Reconcile)
+	}
+	if string(got.Reconcile.Verdict.Result) != string(raw) {
+		t.Fatalf("raw verdict result changed: %s", got.Reconcile.Verdict.Result)
+	}
+	if got.ResumeAnswers != nil || len(got.Input.Messages) != 0 || got.Input.Key != "" {
+		t.Fatalf("reconcile task gained another execution shape: %+v", got)
 	}
 	if err := lease.Done(ctx); err != nil {
 		t.Fatal(err)
@@ -921,5 +986,177 @@ func TestServeWaitRunStopsWhenServerCloses(t *testing.T) {
 	_, err = s.WaitRun(wait, "close-wait-run")
 	if !errors.Is(err, serve.ErrQueueClosed) {
 		t.Fatalf("WaitRun after server close err=%v", err)
+	}
+}
+
+var errSQLInjected = errors.New("sqlite test injected crash")
+
+type sqlInjectStore struct {
+	base log.Store
+	left int
+	mu   sync.Mutex
+}
+
+func (s *sqlInjectStore) Create(ctx context.Context, h log.Header) (log.Handle, error) {
+	base, err := s.base.Create(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	return &sqlInjectHandle{Handle: base, store: s}, nil
+}
+
+func (s *sqlInjectStore) Open(ctx context.Context, id string, access log.Access) (log.Handle, error) {
+	base, err := s.base.Open(ctx, id, access)
+	if err != nil {
+		return nil, err
+	}
+	return &sqlInjectHandle{Handle: base, store: s}, nil
+}
+
+func (s *sqlInjectStore) Stat(ctx context.Context, id string) (log.Info, error) {
+	return s.base.Stat(ctx, id)
+}
+func (s *sqlInjectStore) List(ctx context.Context) ([]log.Info, error) { return s.base.List(ctx) }
+func (s *sqlInjectStore) Delete(ctx context.Context, id string) error  { return s.base.Delete(ctx, id) }
+
+type sqlInjectHandle struct {
+	log.Handle
+	store *sqlInjectStore
+	once  sync.Once
+}
+
+func (h *sqlInjectHandle) Append(ctx context.Context, es ...log.Entry) ([]log.Entry, error) {
+	h.store.mu.Lock()
+	if h.store.left == 0 {
+		h.store.mu.Unlock()
+		h.once.Do(func() { h.Handle.Close() })
+		return nil, errSQLInjected
+	}
+	h.store.left--
+	h.store.mu.Unlock()
+	return h.Handle.Append(ctx, es...)
+}
+
+func (h *sqlInjectHandle) Close() error {
+	var err error
+	h.once.Do(func() { err = h.Handle.Close() })
+	return err
+}
+
+func TestServeQueuedReconcileOnSQLQueue(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-reconcile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	injected := &sqlInjectStore{base: st, left: 7}
+	var calls atomic.Int32
+	charge := tool.Func(tool.Spec{Name: "charge", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("charged", false), nil
+		})
+	initial, err := agent.New(agent.Config{
+		Name: "tester", Model: fake.Script(fake.CallID("c1", "charge", `{}`), fake.Reply("done")),
+		Store: injected, Tools: []tool.Tool{charge}, SnapshotEvery: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initial.Invoke(ctx, "sql-reconcile", agent.Prompt("charge")); !errors.Is(err, errSQLInjected) {
+		t.Fatalf("initial invoke error = %v, want injected crash", err)
+	}
+	h, err := st.Open(ctx, "sql-reconcile", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(ctx, h)
+	_ = h.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	effectKey := ""
+	effectStartID := ""
+	for _, entry := range entries {
+		if !log.Effect.Is(entry) {
+			continue
+		}
+		data, err := log.Effect.Decode(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Phase == log.EffectPhaseStarted {
+			effectKey = data.Key
+			effectStartID = entry.ID
+		}
+	}
+	if effectKey == "" {
+		t.Fatal("no started outcome-unknown effect")
+	}
+	recovered, err := agent.New(agent.Config{
+		Name: "tester", Model: fake.Script(fake.Reply("done")),
+		Store: st, Tools: []tool.Tool{charge}, SnapshotEvery: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "serve-reconcile", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := serve.NewRegistry()
+	reg.Register("tester", func(context.Context) (serve.Agent, error) { return recovered, nil })
+	s, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	resultRaw, err := json.Marshal(tool.TextResult("charged", false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID, err := s.EnqueueReconcile(ctx, "tester", "sql-reconcile", effectKey, serve.ReconcileVerdict{Applied: true, Result: resultRaw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	run, err := s.WaitRun(wait, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("queued reconcile run %+v calls=%d", run, calls.Load())
+	}
+	h, err = st.Open(ctx, "sql-reconcile", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err = log.All(ctx, h)
+	_ = h.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeID := ""
+	reconciledEffectID := ""
+	for _, entry := range entries {
+		if !log.Reconcile.Is(entry) {
+			continue
+		}
+		data, err := log.Reconcile.Decode(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Key == effectKey {
+			writeID = data.WriteID
+			reconciledEffectID = data.EffectID
+		}
+	}
+	if writeID != runID {
+		t.Fatalf("queued reconcile write id %q, want run id %q", writeID, runID)
+	}
+	if reconciledEffectID != effectStartID {
+		t.Fatalf("queued reconcile effect id %q, want started effect %q", reconciledEffectID, effectStartID)
 	}
 }

@@ -257,14 +257,32 @@ class Thread:
         params = {"agent": self.agent, "thread": self.id, "answers": answers, "stream": True}
         return self._stream_call("threads.resume", params, from_seq)
 
-    async def reconcile(self, key: str, applied: bool, result: Any = None, note: str = "") -> RunResult:
+    async def reconcile(self, key: str, applied: bool, result: Any = None, note: str = "", write_id: str = "", effect_id: str = "") -> RunResult:
         verdict: dict[str, Any] = {"applied": applied, "note": note}
         if result is not None:
             verdict["result"] = result
+        if write_id:
+            verdict["write_id"] = write_id
+        if effect_id:
+            verdict["effect_id"] = effect_id
         res = await self.client._call("threads.reconcile", {"agent": self.agent, "thread": self.id, "key": key, "verdict": verdict})
         out = parse_result(res)
         assert out is not None
         return out
+
+    async def reconcile_background(self, key: str, applied: bool, result: Any = None, note: str = "", write_id: str = "", effect_id: str = "") -> str:
+        verdict: dict[str, Any] = {"applied": applied, "note": note}
+        if result is not None:
+            verdict["result"] = result
+        if write_id:
+            verdict["write_id"] = write_id
+        if effect_id:
+            verdict["effect_id"] = effect_id
+        res = await self.client._call("threads.reconcile", {"agent": self.agent, "thread": self.id, "key": key, "background": True, "verdict": verdict})
+        run = res.get("run")
+        if not isinstance(run, str) or not run:
+            raise RuntimeError("missing reconcile run id")
+        return run
 
     async def steer(self, text: str) -> None:
         await self.client._call("threads.steer", {"thread": self.id, "messages": [{"id": "steer-" + uuid.uuid4().hex, "role": "user", "content": [{"type": "text", "text": text}], "created_at": "0001-01-01T00:00:00Z"}]})

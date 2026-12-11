@@ -156,6 +156,42 @@ type Task struct {
 	// intent. Delivery remains at-least-once: exact duplicate answer retries
 	// are filtered by durable.Resume before the workflow continuation runs.
 	ResumeAnswers map[string]any
+	// Reconcile, when non-nil, makes this task an outcome-unknown verdict write
+	// plus workflow continuation. The verdict is stored in serializable wire form
+	// because durable queue rows must survive process restarts without rounding
+	// or reinterpretation. Delivery remains at-least-once: exact duplicate
+	// verdict retries are filtered by durable.Reconcile before continuation.
+	// Reconcile is mutually exclusive with input and resume task shapes.
+	Reconcile *ReconcileInput
+}
+
+// ReconcileInput is the serializable queue form of one outcome-unknown
+// operator decision. It intentionally mirrors the REST verdict shape rather
+// than durable.Verdict: Result stays raw JSON so large integers and exact
+// middleware entry payloads survive a durable queue round trip without a
+// float64 or type-erasure conversion.
+type ReconcileInput struct {
+	Key     string           `json:"key"`
+	Verdict ReconcileVerdict `json:"verdict"`
+}
+
+// ReconcileVerdict is the service-wire form of durable.Verdict. Applied true
+// means the operator verified that the effect took place; false means it may
+// be rerun. Result optionally carries the externally observed tool outcome.
+type ReconcileVerdict struct {
+	Applied bool            `json:"applied"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Note    string          `json:"note,omitempty"`
+	// WriteID optionally names one logical verdict write across client retries.
+	// When empty, queued execution uses the run ID so redelivery of that queue
+	// row is still idempotent. A conflicting payload with the same write ID is
+	// rejected rather than replacing the immutable audit verdict.
+	WriteID string `json:"write_id,omitempty"`
+	// EffectID identifies the exact started-effect entry whose unknown outcome
+	// is being answered. Queue admission fills it from the authoritative thread
+	// when omitted and rejects a stale explicit value, so a delayed verdict
+	// cannot decide a newer rerun of the same effect key.
+	EffectID string `json:"effect_id,omitempty"`
 }
 
 // Lease is one checked-out task. Done acknowledges terminal processing;
@@ -551,10 +587,37 @@ func (s *Server) admitQuota(ctx context.Context, tenant, agentName, thread strin
 // lifetime. Lease loss, cancellation and server shutdown still stop the wait
 // through ctx.
 func (s *Server) invokeTask(ctx context.Context, a Agent, t Task) (*agent.Result, error) {
+	// Queue rows are a transport boundary, not trusted construction. Embedded
+	// callers can bypass the Enqueue* helpers, so validate the mutually
+	// exclusive execution shape at the final execution boundary as well. A
+	// malformed row cannot become valid on retry and is therefore terminal.
+	if t.Reconcile != nil && (t.ResumeAnswers != nil || t.Input.Key != "" || len(t.Input.Messages) != 0 || len(t.Input.Entries) != 0) {
+		return nil, errBadRequest("reconcile task cannot carry input or resume answers")
+	}
+	if t.Reconcile != nil {
+		if err := validateReconcileInput(*t.Reconcile); err != nil {
+			return nil, err
+		}
+	}
 	for {
 		var res *agent.Result
 		var err error
-		if t.ResumeAnswers != nil {
+		if t.Reconcile != nil {
+			verdict, verdictErr := durableReconcileVerdict(t.Reconcile.Verdict)
+			if verdictErr != nil {
+				return nil, verdictErr
+			}
+			// The run id is the default write idempotency key for this queued
+			// verdict; an explicit caller-supplied write id also deduplicates
+			// independently admitted retries of the same logical operation. If
+			// the first worker crashed after a rerun verdict started a new effect
+			// outcome, redelivery resumes that paused state instead of applying
+			// the old operator decision to the new outcome.
+			if verdict.WriteID == "" {
+				verdict.WriteID = t.ID
+			}
+			res, err = a.Reconcile(ctx, t.Thread, t.Reconcile.Key, verdict)
+		} else if t.ResumeAnswers != nil {
 			// Normalize only after the exact queue payload has been decoded.
 			// This is a semantic JSON-number normalization, not a precision
 			// loss: it lets integer-typed tool decoders accept mathematically
@@ -842,7 +905,43 @@ func (s *Server) enqueueResumeForIdentity(ctx context.Context, tenant, user, age
 	return s.enqueueTaskForIdentity(ctx, Task{Agent: agentName, Thread: thread, Tenant: tenant, User: user, ResumeAnswers: copyOfAnswers})
 }
 
+// EnqueueReconcile queues one outcome-unknown verdict write plus workflow
+// continuation and returns its run id. Queue delivery is at-least-once; exact
+// duplicate verdict retries are idempotent in durable.Reconcile. The run ID is
+// the default write ID; callers that may retry admission itself can supply
+// ReconcileVerdict.WriteID. Conflicting verdicts still fail as immutable audit
+// conflicts.
+func (s *Server) EnqueueReconcile(ctx context.Context, agentName, thread, key string, verdict ReconcileVerdict) (string, error) {
+	return s.EnqueueReconcileFor(ctx, "", agentName, thread, key, verdict)
+}
+
+// EnqueueReconcileFor queues one reconcile for tenant quota accounting.
+func (s *Server) EnqueueReconcileFor(ctx context.Context, tenant, agentName, thread, key string, verdict ReconcileVerdict) (string, error) {
+	return s.enqueueReconcileForIdentity(ctx, tenant, "", agentName, thread, key, verdict)
+}
+
+// EnqueueReconcileAs queues one reconcile under an exact tenant/user identity.
+// The input is validated and copied at admission so a caller cannot mutate the
+// raw result bytes after the verdict has been accepted.
+func (s *Server) EnqueueReconcileAs(ctx context.Context, tenant, user, agentName, thread, key string, verdict ReconcileVerdict) (string, error) {
+	return s.enqueueReconcileForIdentity(ctx, tenant, user, agentName, thread, key, verdict)
+}
+
+func (s *Server) enqueueReconcileForIdentity(ctx context.Context, tenant, user, agentName, thread, key string, verdict ReconcileVerdict) (string, error) {
+	input := ReconcileInput{Key: key, Verdict: verdict}
+	if err := validateReconcileInput(input); err != nil {
+		return "", err
+	}
+	if err := s.resolveReconcileTarget(ctx, thread, &input); err != nil {
+		return "", err
+	}
+	return s.enqueueTaskForIdentity(ctx, Task{Agent: agentName, Thread: thread, Tenant: tenant, User: user, Reconcile: copyReconcileInput(input)})
+}
+
 func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string, error) {
+	if task.Reconcile != nil && (task.ResumeAnswers != nil || task.Input.Key != "" || len(task.Input.Messages) != 0 || len(task.Input.Entries) != 0) {
+		return "", errBadRequest("reconcile task cannot carry input or resume answers")
+	}
 	if _, ok := s.cfg.Agents.Factory(task.Agent); !ok {
 		return "", errNotFound("agent")
 	}

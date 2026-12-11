@@ -190,7 +190,7 @@ Core endpoints:
 | `GET` | `/v1/threads/{id}/runs` | List bounded operational run summaries for the thread, including shared SQL rows visible after a worker restart. |
 | `GET` / `DELETE` | `/v1/threads/{id}/runs/{run}` | Poll or cancel a queued/background run. |
 | `POST` | `/v1/threads/{id}/resume` | Answer approval/input waits (`{"answers":{"<key>":true}}`). The default waits synchronously; `background=true` durably queues the answer write plus continuation and returns a run id. Empty answers in background mode request continuation-only recovery after a previously written answer. `background` and `stream` are mutually exclusive. |
-| `POST` | `/v1/threads/{id}/reconcile` | Apply or rerun an outcome-unknown side effect. |
+| `POST` | `/v1/threads/{id}/reconcile` | Apply or rerun an outcome-unknown side effect. The default waits synchronously; `background=true` durably queues the verdict write plus continuation and returns a run id. Optional `verdict.write_id` deduplicates client retries of one logical verdict write. |
 | `POST` | `/v1/threads/{id}/steer` | Insert steering messages. |
 | `POST` | `/v1/threads/{id}/fork` | Fork at a durable execution boundary (or at the leaf when `at` is omitted). |
 | `GET` | `/v1/threads/{id}/entries?from=&limit=` | Audit/debug entries. |

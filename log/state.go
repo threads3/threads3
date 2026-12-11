@@ -306,6 +306,7 @@ func checkEffectFinishRef(e Entry, d EffectData, get func(string) (Entry, bool))
 
 func checkReconcileRef(e Entry, d ReconcileData, get func(string) (Entry, bool)) error {
 	started, finished, reconciled := false, false, false
+	startID := ""
 	ancestorsOf(e, get, func(p Entry) bool {
 		switch p.Type {
 		case Reconcile.name:
@@ -321,6 +322,9 @@ func checkReconcileRef(e Entry, d ReconcileData, get func(string) (Entry, bool))
 			}
 			started = x.Phase == EffectPhaseStarted
 			finished = x.Phase == EffectPhaseFinished
+			if started {
+				startID = p.ID
+			}
 			return false
 		}
 		return true
@@ -332,6 +336,8 @@ func checkReconcileRef(e Entry, d ReconcileData, get func(string) (Entry, bool))
 		return fmt.Errorf("%w: effect %q is finished, not outcome-unknown", ErrInvalid, d.Key)
 	case !started:
 		return fmt.Errorf("%w: reconcile answers %q, not an earlier effect start of its branch", ErrInvalid, d.Key)
+	case d.EffectID != "" && d.EffectID != startID:
+		return fmt.Errorf("%w: reconcile answers stale outcome %q of effect %q", ErrInvalid, d.EffectID, d.Key)
 	}
 	return nil
 }

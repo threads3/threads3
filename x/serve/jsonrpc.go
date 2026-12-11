@@ -609,10 +609,13 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 	case "threads.reconcile":
 		var p struct {
 			Agent, Thread, Key string
+			Background         bool `json:"background,omitempty"`
 			Verdict            struct {
-				Applied *bool           `json:"applied"`
-				Result  json.RawMessage `json:"result,omitempty"`
-				Note    string          `json:"note,omitempty"`
+				Applied  *bool           `json:"applied"`
+				Result   json.RawMessage `json:"result,omitempty"`
+				Note     string          `json:"note,omitempty"`
+				WriteID  string          `json:"write_id,omitempty"`
+				EffectID string          `json:"effect_id,omitempty"`
 			}
 		}
 		if err := params(raw, &p); err != nil {
@@ -621,25 +624,35 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 		if err := c.check(ctx, p.Thread, ScopeApprove); err != nil {
 			return nil, err
 		}
-		a, agentName, err := c.agentFor(ctx, p.Thread, p.Agent)
+		agentName, err := s.threadAgent(ctx, p.Thread, p.Agent)
 		if err != nil {
 			return nil, err
 		}
 		if p.Verdict.Applied == nil {
 			return nil, errBadRequest("verdict.applied is required")
 		}
-		verdict := durable.Verdict{Applied: *p.Verdict.Applied, Note: p.Verdict.Note}
-		if len(p.Verdict.Result) != 0 {
-			var outcome agent.ToolOutcome
-			if err := json.Unmarshal(p.Verdict.Result, &outcome); err == nil && (len(outcome.Result.Content) != 0 || len(outcome.Entries) != 0) {
-				verdict.Result = outcome
-			} else {
-				var tr tool.Result
-				if err := json.Unmarshal(p.Verdict.Result, &tr); err != nil {
-					return nil, errBadRequest("invalid verdict.result")
-				}
-				verdict.Result = tr
+		wireVerdict := ReconcileVerdict{Applied: *p.Verdict.Applied, Result: p.Verdict.Result, Note: p.Verdict.Note, WriteID: p.Verdict.WriteID, EffectID: p.Verdict.EffectID}
+		if err := validateReconcileInput(ReconcileInput{Key: p.Key, Verdict: wireVerdict}); err != nil {
+			return nil, err
+		}
+		if p.Background {
+			// JSON-RPC connections have the same lifecycle problem as HTTP
+			// requests: after the audit verdict commits, continuation may still
+			// be long-running. Background admission gives that composite work a
+			// queue-owned durable retry identity under the exact caller principal.
+			runID, err := s.EnqueueReconcileAs(ctx, c.principal.Tenant, c.principal.User, agentName, p.Thread, p.Key, wireVerdict)
+			if err != nil {
+				return nil, err
 			}
+			return map[string]any{"run": runID}, nil
+		}
+		a, err := s.agent(contextWithPrincipal(ctx, c.principal), agentName)
+		if err != nil {
+			return nil, err
+		}
+		verdict, err := durableReconcileVerdict(wireVerdict)
+		if err != nil {
+			return nil, errBadRequest("invalid verdict.result")
 		}
 		quota, err := s.admitQuota(ctx, c.principal.Tenant, agentName, p.Thread)
 		if err != nil {

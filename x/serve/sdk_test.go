@@ -393,3 +393,64 @@ func mustMarshal(v any) []byte {
 	raw, _ := json.Marshal(v)
 	return raw
 }
+
+func TestJSONRPCReconcileBackground(t *testing.T) {
+	s, calls, store := outcomeUnknownServer(t)
+	defer s.Close()
+	client, cleanup := newSDKTestClient(t, s)
+	defer cleanup()
+	handle, err := store.Open(t.Context(), "reconcile-bg", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(t.Context(), handle)
+	_ = handle.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ""
+	for _, entry := range entries {
+		if log.Effect.Is(entry) {
+			data, err := log.Effect.Decode(entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data.Phase == log.EffectPhaseStarted {
+				key = data.Key
+			}
+		}
+	}
+	if key == "" {
+		t.Fatal("no outcome-unknown effect")
+	}
+	resultRaw, err := json.Marshal(map[string]any{"content": []map[string]any{{"type": "text", "text": "charged"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := client.request("threads.reconcile", map[string]any{
+		"thread":     "reconcile-bg",
+		"key":        key,
+		"background": true,
+		"verdict": map[string]any{
+			"applied":  true,
+			"result":   json.RawMessage(resultRaw),
+			"write_id": "rpc-reconcile-1",
+		},
+	})
+	if resp.Error != nil {
+		t.Fatalf("reconcile error %+v", resp.Error)
+	}
+	runID, _ := resp.Result.(map[string]any)["run"].(string)
+	if runID == "" {
+		t.Fatalf("background reconcile result %#v", resp.Result)
+	}
+	wait, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	run, err := s.WaitRun(wait, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "done" || run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("json-rpc queued reconcile %+v calls=%d", run, calls.Load())
+	}
+}

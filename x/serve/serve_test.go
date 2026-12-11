@@ -1451,3 +1451,426 @@ func TestWaitRunAfterClosePrefersFinishedMemoryRun(t *testing.T) {
 		}
 	}
 }
+
+var errServeInjected = errors.New("serve test injected crash")
+
+type serveInjectStore struct {
+	base log.Store
+	left int
+	mu   sync.Mutex
+}
+
+func (s *serveInjectStore) Create(ctx context.Context, h log.Header) (log.Handle, error) {
+	base, err := s.base.Create(ctx, h)
+	if err != nil {
+		return nil, err
+	}
+	return &serveInjectHandle{Handle: base, store: s}, nil
+}
+
+func (s *serveInjectStore) Open(ctx context.Context, id string, access log.Access) (log.Handle, error) {
+	base, err := s.base.Open(ctx, id, access)
+	if err != nil {
+		return nil, err
+	}
+	return &serveInjectHandle{Handle: base, store: s}, nil
+}
+
+func (s *serveInjectStore) Stat(ctx context.Context, id string) (log.Info, error) {
+	return s.base.Stat(ctx, id)
+}
+func (s *serveInjectStore) List(ctx context.Context) ([]log.Info, error) { return s.base.List(ctx) }
+func (s *serveInjectStore) Delete(ctx context.Context, id string) error {
+	return s.base.Delete(ctx, id)
+}
+
+type serveInjectHandle struct {
+	log.Handle
+	store *serveInjectStore
+	once  sync.Once
+}
+
+func (h *serveInjectHandle) Append(ctx context.Context, es ...log.Entry) ([]log.Entry, error) {
+	h.store.mu.Lock()
+	if h.store.left == 0 {
+		h.store.mu.Unlock()
+		h.once.Do(func() { h.Handle.Close() })
+		return nil, errServeInjected
+	}
+	h.store.left--
+	h.store.mu.Unlock()
+	return h.Handle.Append(ctx, es...)
+}
+
+func (h *serveInjectHandle) Close() error {
+	var err error
+	h.once.Do(func() { err = h.Handle.Close() })
+	return err
+}
+
+func outcomeUnknownServer(t *testing.T) (*Server, *atomic.Int32, log.Store) {
+	t.Helper()
+	base := log.NewMemory()
+	injected := &serveInjectStore{base: base, left: 7}
+	var calls atomic.Int32
+	charge := tool.Func(tool.Spec{Name: "charge", Effect: tool.EffectExternalWrite, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) {
+			calls.Add(1)
+			return tool.TextResult("charged", false), nil
+		})
+	initial, err := agent.New(agent.Config{
+		Name: "tester", Model: fake.Script(fake.CallID("c1", "charge", `{}`), fake.Reply("done")),
+		Store: injected, Tools: []tool.Tool{charge}, SnapshotEvery: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initial.Invoke(t.Context(), "reconcile-bg", agent.Prompt("charge")); !errors.Is(err, errServeInjected) {
+		t.Fatalf("initial invoke error = %v, want injected crash", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("effect calls before crash = %d", calls.Load())
+	}
+	recovered, err := agent.New(agent.Config{
+		Name: "tester", Model: fake.Script(fake.Reply("done")),
+		Store: base, Tools: []tool.Tool{charge}, SnapshotEvery: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return serverWithAgent(t, base, recovered), &calls, base
+}
+
+func TestReconcileThroughRESTBackground(t *testing.T) {
+	s, calls, store := outcomeUnknownServer(t)
+	defer s.Close()
+	h := s.Handler()
+	w := get(t, h, "/v1/threads/reconcile-bg")
+	if w.Code != 200 {
+		t.Fatalf("thread projection: %d %s", w.Code, w.Body)
+	}
+	var projection struct {
+		Status  string `json:"status"`
+		Pending []struct {
+			Key string `json:"key"`
+		} `json:"pending"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &projection); err != nil {
+		t.Fatal(err)
+	}
+	if projection.Status != "outcome_unknown" || len(projection.Pending) != 1 {
+		t.Fatalf("projection %+v: %s", projection, w.Body)
+	}
+	resultRaw, err := json.Marshal(tool.TextResult("charged", false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := projection.Pending[0].Key
+	w = post(t, h, "/v1/threads/reconcile-bg/reconcile", map[string]any{
+		"key":        key,
+		"background": true,
+		"verdict": map[string]any{
+			"applied":  true,
+			"result":   json.RawMessage(resultRaw),
+			"note":     "verified externally",
+			"write_id": "operator-reconcile-1",
+		},
+	})
+	if w.Code != 202 {
+		t.Fatalf("background reconcile admission: %d %s", w.Code, w.Body)
+	}
+	var accepted struct{ Run string }
+	if err := json.Unmarshal(w.Body.Bytes(), &accepted); err != nil || accepted.Run == "" {
+		t.Fatalf("accepted %q: %v", w.Body, err)
+	}
+	run := waitForRunStatus(t, h, "reconcile-bg", accepted.Run, "done")
+	if run.Result == nil || run.Result.Text() != "done" || calls.Load() != 1 {
+		t.Fatalf("background reconcile result %+v calls=%d", run, calls.Load())
+	}
+	handle, err := store.Open(t.Context(), "reconcile-bg", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(t.Context(), handle)
+	_ = handle.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeID := ""
+	for _, entry := range entries {
+		if !log.Reconcile.Is(entry) {
+			continue
+		}
+		data, err := log.Reconcile.Decode(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data.Key == key {
+			writeID = data.WriteID
+		}
+	}
+	if writeID != "operator-reconcile-1" {
+		t.Fatalf("reconcile write id %q, want operator-supplied id", writeID)
+	}
+}
+
+func outcomeUnknownLogStore(t *testing.T, thread, key string) (log.Store, string) {
+	t.Helper()
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: thread, Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted, Info: json.RawMessage(`{"tool":"charge"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appended, err := h.Append(t.Context(), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return store, appended[0].ID
+}
+
+func TestEnqueueReconcileValidatesAndCopiesVerdictAtAdmission(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	store, effectID := outcomeUnknownLogStore(t, "tenant-a/operator-a/thread", "effect#1")
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", "", ReconcileVerdict{Applied: true}); err == nil {
+		t.Fatal("empty reconcile key was accepted")
+	}
+	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", "effect#1", ReconcileVerdict{Applied: true, Result: json.RawMessage(`{"content":`)}); err == nil {
+		t.Fatal("invalid verdict result was accepted")
+	}
+	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", "effect#1", ReconcileVerdict{Applied: true, EffectID: "stale-effect"}); err == nil {
+		t.Fatal("stale effect target was accepted")
+	}
+	mutable := json.RawMessage(`{"content":[{"type":"text","text":"charged"}],"big":9007199254740993}`)
+	// captureIdentityQueue reports a test sentinel after recording admission, so
+	// the successful call intentionally does not create an operational run.
+	_, _ = s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", "effect#1", ReconcileVerdict{Applied: true, Result: mutable, Note: "verified", WriteID: "client-write-1"})
+	mutable[0] = '['
+	select {
+	case task := <-q.tasks:
+		if task.Reconcile == nil || task.Reconcile.Key != "effect#1" || !task.Reconcile.Verdict.Applied || task.Reconcile.Verdict.Note != "verified" || task.Reconcile.Verdict.WriteID != "client-write-1" || task.Reconcile.Verdict.EffectID != effectID {
+			t.Fatalf("captured reconcile task %+v", task.Reconcile)
+		}
+		if task.Reconcile.Verdict.Result[0] != '{' {
+			t.Fatalf("queued verdict result was not immutable: %s", task.Reconcile.Verdict.Result)
+		}
+		if !strings.Contains(string(task.Reconcile.Verdict.Result), "9007199254740993") {
+			t.Fatalf("large integer did not remain exact: %s", task.Reconcile.Verdict.Result)
+		}
+		if task.Tenant != "tenant-a" || task.User != "operator-a" {
+			t.Fatalf("reconcile identity %q/%q", task.Tenant, task.User)
+		}
+	default:
+		t.Fatal("no captured reconcile task")
+	}
+}
+
+func TestEnqueueReconcileRejectsMixedExecutionShape(t *testing.T) {
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// The public constructors cannot create a mixed task, but Task is public and
+	// embedded hosts may construct it directly. Service admission rejects the
+	// ambiguity rather than silently choosing one operation; direct Queue storage
+	// remains a dumb transport.
+	mixed := Task{Agent: "tester", Thread: "tenant-a/operator-a/thread", Input: agent.Prompt("input"), Reconcile: &ReconcileInput{Key: "effect#1", Verdict: ReconcileVerdict{Applied: true}}}
+	if _, err := s.enqueueTaskForIdentity(t.Context(), mixed); err == nil {
+		t.Fatal("mixed input/reconcile task was accepted")
+	}
+	mixed = Task{Agent: "tester", Thread: "tenant-a/operator-a/thread", ResumeAnswers: map[string]any{}, Reconcile: &ReconcileInput{Key: "effect#1", Verdict: ReconcileVerdict{Applied: true}}}
+	if _, err := s.enqueueTaskForIdentity(t.Context(), mixed); err == nil {
+		t.Fatal("mixed resume/reconcile task was accepted")
+	}
+}
+
+func TestQueuedReconcileRejectsStaleEffectAttempt(t *testing.T) {
+	thread := "reconcile-stale-attempt"
+	key := "workflow/charge#1"
+	store, firstEffectID := outcomeUnknownLogStore(t, thread, key)
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("done")), Store: store, SnapshotEvery: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	q := NewMemoryQueue(1)
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	runID, err := s.EnqueueReconcile(t.Context(), "tester", thread, key, ReconcileVerdict{Applied: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := lease.Task()
+	if queued.Reconcile == nil || queued.Reconcile.Verdict.EffectID != firstEffectID {
+		t.Fatalf("queued verdict target %+v, want first effect %q", queued.Reconcile, firstEffectID)
+	}
+	// Before the delayed row executes, another operator decision reruns the
+	// effect and that rerun becomes outcome-unknown as a different started-entry
+	// ID. The queued verdict was only evidence about the first outcome and must
+	// not decide this new one merely because the ordinal key is unchanged.
+	if err := durable.Reconcile(t.Context(), store, thread, key, durable.Verdict{Applied: false, EffectID: firstEffectID, WriteID: "operator-rerun"}); err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Open(t.Context(), thread, log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondStart, err := log.Effect.New(log.EffectData{Key: key, Phase: log.EffectPhaseStarted, Info: json.RawMessage(`{"tool":"charge"}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Append(t.Context(), secondStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Flush(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.execute(lease)
+	run, err := s.WaitRun(t.Context(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status != "failed" || !strings.Contains(run.Error, "stale outcome") {
+		t.Fatalf("stale queued reconcile run %+v", run)
+	}
+	h, err = store.Open(t.Context(), thread, log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(t.Context(), h)
+	_ = h.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciles := 0
+	for _, entry := range entries {
+		if log.Reconcile.Is(entry) {
+			reconciles++
+		}
+	}
+	if reconciles != 1 {
+		t.Fatalf("stale queued verdict wrote a reconcile for the newer attempt; entries=%d", reconciles)
+	}
+}
+
+func TestEnqueueReconcileRetryMatchesWrappedToolVerdict(t *testing.T) {
+	thread := "reconcile-wrapped-tool-retry"
+	key := "workflow/charge#1"
+	store, effectID := outcomeUnknownLogStore(t, thread, key)
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("done")), Store: store, SnapshotEvery: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	plain := tool.Result{Content: []schema.Block{{Type: schema.BlockText, Text: "charged"}}}
+	// Continuation of this deliberately minimal fabricated log may immediately
+	// become ready; only the reconcile audit write matters here.
+	_, _ = a.Reconcile(t.Context(), thread, key, durable.Verdict{Applied: true, Result: plain, WriteID: "client-write", EffectID: effectID})
+	entries, err := a.Entries(t.Context(), thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := false
+	for _, entry := range entries {
+		if !log.Reconcile.Is(entry) {
+			continue
+		}
+		data, err := log.Reconcile.Decode(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapped = wrapped || strings.Contains(string(data.Result), `"Result"`)
+	}
+	if !wrapped {
+		t.Fatal("test setup did not write a ToolOutcome-wrapped reconcile verdict")
+	}
+	// Agent.Reconcile stores the plain tool result in the ToolOutcome envelope
+	// needed for workflow replay. Retrying the same client payload must still
+	// be recognized as the same logical write ID at admission.
+	verdict := ReconcileVerdict{Applied: true, Result: json.RawMessage(`{"content":[{"type":"text","text":"charged"}]}`), WriteID: "client-write"}
+	// captureIdentityQueue reports its sentinel only after recording admission.
+	_, _ = s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, verdict)
+	select {
+	case task := <-q.tasks:
+		if task.Reconcile == nil || task.Reconcile.Verdict.EffectID != effectID {
+			t.Fatalf("retried admission target %+v, want %q", task.Reconcile, effectID)
+		}
+	default:
+		t.Fatal("no retried reconcile task")
+	}
+}
+
+func TestEnqueueReconcileRetriesAdmittedWriteAfterSuccess(t *testing.T) {
+	thread := "reconcile-admission-retry"
+	key := "workflow/charge#1"
+	store, effectID := outcomeUnknownLogStore(t, thread, key)
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 2), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	verdict := ReconcileVerdict{Applied: true, Note: "verified", WriteID: "client-write"}
+	if err := durable.Reconcile(t.Context(), store, thread, key, durable.Verdict{Applied: true, Note: "verified", WriteID: verdict.WriteID, EffectID: effectID}); err != nil {
+		t.Fatal(err)
+	}
+	// The first delivery has already written the audit verdict, so the key is
+	// no longer outcome-unknown. Retrying admission with the same logical write
+	// ID must still be safe: it can become a durable no-op when executed rather
+	// than being rejected as a stale or missing outcome.
+	// captureIdentityQueue reports a test sentinel after recording admission.
+	_, _ = s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, verdict)
+	select {
+	case task := <-q.tasks:
+		if task.Reconcile == nil || task.Reconcile.Verdict.EffectID != effectID {
+			t.Fatalf("retried admission target %+v, want %q", task.Reconcile, effectID)
+		}
+	default:
+		t.Fatal("no retried reconcile task")
+	}
+	conflicting := verdict
+	conflicting.Note = "different decision"
+	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, conflicting); err == nil {
+		t.Fatal("conflicting reuse of a write ID was accepted")
+	}
+}

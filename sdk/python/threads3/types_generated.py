@@ -56,6 +56,7 @@ class PendingWire(WireModel):
     prompt: Any = None
     unknown: bool = False
     effect: Any = None
+    effect_id: str = ''
     child: str = ''
     children: list["PendingWire"] = Field(default_factory=list)
 

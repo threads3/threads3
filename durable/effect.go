@@ -1,6 +1,7 @@
 package durable
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,14 @@ type Verdict struct {
 	Applied bool   `json:"applied"`
 	Result  any    `json:"result,omitempty"`
 	Note    string `json:"note,omitempty"`
+	// WriteID, when set, uniquely identifies one logical verdict write. It is
+	// needed because a rerun verdict may make the same effect key produce a new
+	// outcome before an at-least-once queue redelivers the original write.
+	WriteID string `json:"write_id,omitempty"`
+	// EffectID, when set, identifies the exact started-effect entry being
+	// answered. A rerun creates a new entry ID, so stale delayed verdicts are
+	// rejected instead of deciding an outcome the operator never inspected.
+	EffectID string `json:"effect_id,omitempty"`
 }
 
 type effectConfig struct{ prepare func(context.Context) error }
@@ -76,7 +85,7 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 		}
 		// A rerun verdict permits one fresh started record; fall through.
 	case eh.Started:
-		panic(pauseSignal{pending: Pending{Key: key, Unknown: true, Effect: eh.Start.Info}})
+		panic(pauseSignal{pending: Pending{Key: key, Unknown: true, Effect: eh.Start.Info, EffectID: eh.StartID}})
 	}
 	if cfg.prepare != nil {
 		if err := cfg.prepare(c); err != nil {
@@ -128,8 +137,12 @@ func Effect[T any](c Ctx, name string, info any, fn func(context.Context) (T, er
 }
 
 // Reconcile writes the verdict for an effect paused as outcome-unknown.
-// Call Run again afterwards to continue execution.
-func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) error {
+// Replaying exactly the same verdict is a no-op rather than an error, so an
+// at-least-once queue worker can retry after crashing between the durable
+// verdict write and its acknowledgement. A different verdict for the same
+// effect remains a conflict because operator reconciliation is an immutable
+// audit decision. Call Run again afterwards to continue execution.
+func Reconcile(ctx context.Context, st log.Store, thread string, key string, v Verdict) (err error) {
 	if key == "" {
 		return errors.New("durable: empty effect key")
 	}
@@ -145,7 +158,8 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 	if v.Applied {
 		verdict = log.ReconcileApplied
 	}
-	e, err := log.Reconcile.New(log.ReconcileData{Key: key, Verdict: verdict, Result: raw, Note: v.Note})
+	data := log.ReconcileData{Key: key, Verdict: verdict, Result: raw, Note: v.Note, WriteID: v.WriteID, EffectID: v.EffectID}
+	e, err := log.Reconcile.New(data)
 	if err != nil {
 		return err
 	}
@@ -153,13 +167,85 @@ func Reconcile(ctx context.Context, st log.Store, thread string, key string, v V
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if cerr := h.Close(); err == nil && cerr != nil {
+			err = cerr
+		}
+	}()
+
+	// Like Resume, this imperative write sits outside workflow replay. Inspect
+	// the current branch before appending so a retried exact verdict can be
+	// filtered semantically even if its JSON object order or number spelling is
+	// different. The append validation below remains the authoritative branch
+	// reference check for the first write and for malformed histories.
+	all, err := log.All(ctx, h)
+	if err != nil {
+		return err
+	}
+	path, err := log.Path(all, h.Leaf())
+	if err != nil {
+		return err
+	}
+	hist, _, err := loadHistory(path)
+	if err != nil {
+		return err
+	}
+	// A queue write ID is scoped to the whole branch, not merely to the current
+	// effect state. A rerun verdict can legitimately make the same effect key
+	// start again; redelivering the original write must then be a no-op rather
+	// than auto-deciding that newer outcome without operator evidence.
+	if data.WriteID != "" {
+		for _, entry := range path {
+			if !log.Reconcile.Is(entry) {
+				continue
+			}
+			existing, err := log.Reconcile.Decode(entry)
+			if err != nil {
+				return fmt.Errorf("%w: stored reconcile verdict %q: %v", log.ErrCorrupt, key, err)
+			}
+			if existing.WriteID != data.WriteID {
+				continue
+			}
+			same, err := sameReconcileData(existing, data)
+			if err != nil {
+				return fmt.Errorf("%w: stored reconcile verdict %q: %v", log.ErrCorrupt, key, err)
+			}
+			if same {
+				return nil
+			}
+			return fmt.Errorf("%w: reconcile write %q conflicts with an earlier verdict", log.ErrInvalid, data.WriteID)
+		}
+	}
+	if effect, ok := hist.effects[key]; ok && effect.Reconciled {
+		same, err := sameReconcileData(effect.Reconcile, data)
+		if err != nil {
+			return fmt.Errorf("%w: stored reconcile verdict %q: %v", log.ErrCorrupt, key, err)
+		}
+		if same {
+			return nil
+		}
+		return fmt.Errorf("%w: reconcile answers %q with a conflicting verdict", log.ErrInvalid, key)
+	}
 	if _, err := h.Append(ctx, e); err != nil {
-		h.Close()
 		return err
 	}
-	if err := h.Flush(ctx); err != nil {
-		h.Close()
-		return err
+	return h.Flush(ctx)
+}
+
+func sameReconcileData(a, b log.ReconcileData) (bool, error) {
+	if a.Key != b.Key || a.Verdict != b.Verdict || a.Note != b.Note || a.WriteID != b.WriteID || a.EffectID != b.EffectID {
+		return false, nil
 	}
-	return h.Close()
+	if len(a.Result) == 0 || len(b.Result) == 0 {
+		return len(a.Result) == len(b.Result), nil
+	}
+	aCanonical, err := canonicalJSONValue(a.Result)
+	if err != nil {
+		return false, err
+	}
+	bCanonical, err := canonicalJSONValue(b.Result)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(aCanonical, bCanonical), nil
 }

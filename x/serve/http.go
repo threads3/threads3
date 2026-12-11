@@ -17,7 +17,6 @@ import (
 	"github.com/threads3/threads3/internal/jsonnum"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
-	"github.com/threads3/threads3/tool"
 )
 
 // Handler returns the REST/SSE adapter.
@@ -405,7 +404,10 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 		return "", nil, err
 	}
 	awaits := map[string]log.AwaitData{}
-	effects := map[string]log.EffectData{}
+	effects := map[string]struct {
+		data log.EffectData
+		id   string
+	}{}
 	var order []string
 	open := func(key string) {
 		for _, existing := range order {
@@ -436,7 +438,10 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 				return "", nil, err
 			}
 			if d.Phase == log.EffectPhaseStarted {
-				effects[d.Key] = d
+				effects[d.Key] = struct {
+					data log.EffectData
+					id   string
+				}{data: d, id: e.ID}
 				open(d.Key)
 			} else {
 				delete(effects, d.Key)
@@ -463,7 +468,7 @@ func (s *Server) projectThread(ctx context.Context, thread string) (string, []du
 			continue
 		}
 		if e, ok := effects[key]; ok {
-			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: e.Info})
+			pending = append(pending, durable.Pending{Key: key, Unknown: true, Effect: e.data.Info, EffectID: e.id})
 		}
 	}
 	status := "unknown"
@@ -699,12 +704,15 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Agent   string `json:"agent"`
-		Key     string `json:"key"`
-		Verdict struct {
-			Applied *bool           `json:"applied"`
-			Result  json.RawMessage `json:"result,omitempty"`
-			Note    string          `json:"note,omitempty"`
+		Agent      string `json:"agent"`
+		Key        string `json:"key"`
+		Background bool   `json:"background,omitempty"`
+		Verdict    struct {
+			Applied  *bool           `json:"applied"`
+			Result   json.RawMessage `json:"result,omitempty"`
+			Note     string          `json:"note,omitempty"`
+			WriteID  string          `json:"write_id,omitempty"`
+			EffectID string          `json:"effect_id,omitempty"`
 		} `json:"verdict"`
 	}
 	if !decode(w, r, &req) {
@@ -713,6 +721,30 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
 	if err != nil {
 		writeErr(w, err)
+		return
+	}
+	if req.Verdict.Applied == nil {
+		writeErr(w, errBadRequest("verdict.applied is required"))
+		return
+	}
+	wireVerdict := ReconcileVerdict{Applied: *req.Verdict.Applied, Result: req.Verdict.Result, Note: req.Verdict.Note, WriteID: req.Verdict.WriteID, EffectID: req.Verdict.EffectID}
+	input := ReconcileInput{Key: req.Key, Verdict: wireVerdict}
+	if err := validateReconcileInput(input); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.Background || r.URL.Query().Get("background") == "true" {
+		// Reconciliation both writes an immutable audit verdict and continues a
+		// potentially long workflow. Background admission makes that composite
+		// operation queue-owned, so an HTTP disconnect cannot strand it between
+		// the verdict write and the continuation, and a pure control plane can
+		// hand execution to a worker instead of running tools locally.
+		runID, err := s.EnqueueReconcileAs(r.Context(), s.requestTenant(r), s.requestUser(r), agentName, r.PathValue("id"), req.Key, wireVerdict)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		writeJSON(w, 202, map[string]any{"run": runID})
 		return
 	}
 	quota, err := s.admitQuota(r.Context(), s.requestTenant(r), agentName, r.PathValue("id"))
@@ -727,23 +759,10 @@ func (s *Server) handleReconcile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if req.Verdict.Applied == nil {
-		writeErr(w, errBadRequest("verdict.applied is required"))
+	verdict, err := durableReconcileVerdict(wireVerdict)
+	if err != nil {
+		writeErr(w, errBadRequest("invalid verdict.result"))
 		return
-	}
-	verdict := durable.Verdict{Applied: *req.Verdict.Applied, Note: req.Verdict.Note}
-	if len(req.Verdict.Result) != 0 {
-		var outcome agent.ToolOutcome
-		if err := json.Unmarshal(req.Verdict.Result, &outcome); err == nil && (len(outcome.Result.Content) != 0 || len(outcome.Entries) != 0) {
-			verdict.Result = outcome
-		} else {
-			var tr tool.Result
-			if err := json.Unmarshal(req.Verdict.Result, &tr); err != nil {
-				writeErr(w, errBadRequest("invalid verdict.result"))
-				return
-			}
-			verdict.Result = tr
-		}
 	}
 	res, err := a.Reconcile(r.Context(), r.PathValue("id"), req.Key, verdict)
 	tokens = runTokens(&Run{Result: res})

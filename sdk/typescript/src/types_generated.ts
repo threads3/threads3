@@ -51,6 +51,7 @@ export const PendingWireSchema: z.ZodTypeAny = z.object({
   prompt: z.any().optional(),
   unknown: z.boolean().default(false),
   effect: z.any().optional(),
+  effect_id: z.string().default(""),
   child: z.string().default(""),
   children: z.array(z.lazy(() => PendingWireSchema)).default([]),
 }).passthrough();

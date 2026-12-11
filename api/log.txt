@@ -85,10 +85,12 @@ field ModelChange.Settings json.RawMessage
 field PendingCall.CallID string
 field PendingCall.Dispatch *ToolDispatchData
 field PendingCall.Name string
+field ReconcileData.EffectID string
 field ReconcileData.Key string
 field ReconcileData.Note string
 field ReconcileData.Result json.RawMessage
 field ReconcileData.Verdict ReconcileVerdict
+field ReconcileData.WriteID string
 field ResumeData.Key string
 field ResumeData.Value json.RawMessage
 field Section.Name string
