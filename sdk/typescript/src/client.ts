@@ -230,13 +230,23 @@ export class Thread {
     yield* this.streamCall("threads.resume", { agent: this.agent, thread: this.id, answers, stream: true }, opts.from);
   }
 
-  async reconcile(key: string, applied: boolean, result?: any, note = ""): Promise<RunResult> {
+  async reconcile(key: string, applied: boolean, result?: any, note = "", writeID = ""): Promise<RunResult> {
     const verdict: JsonObject = { applied, note };
     if (result !== undefined) verdict.result = result;
+    if (writeID) verdict.write_id = writeID;
     const res = await this.client.call("threads.reconcile", { agent: this.agent, thread: this.id, key, verdict });
     const out = parseResult(res);
     if (!out) throw new Error("missing reconcile result");
     return out;
+  }
+
+  async reconcileBackground(key: string, applied: boolean, result?: any, note = "", writeID = ""): Promise<string> {
+    const verdict: JsonObject = { applied, note };
+    if (result !== undefined) verdict.result = result;
+    if (writeID) verdict.write_id = writeID;
+    const res = await this.client.call("threads.reconcile", { agent: this.agent, thread: this.id, key, background: true, verdict });
+    if (typeof res.run !== "string" || !res.run) throw new Error("missing reconcile run id");
+    return res.run;
   }
 
   async steer(text: string): Promise<void> {

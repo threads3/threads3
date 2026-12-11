@@ -193,6 +193,10 @@ type sqlInput struct {
 	// invocation. Keeping that distinction avoids turning a queued recovery
 	// continuation into a malformed new-input invocation after restart.
 	ResumeAnswers map[string]any `json:"resume_answers"`
+	// Reconcile is omitted in rows written before queued reconciliation existed;
+	// nil therefore unambiguously means the older input/resume task shapes. Its
+	// raw verdict JSON does not pass through float64 on decode.
+	Reconcile *ReconcileInput `json:"reconcile,omitempty"`
 }
 
 // Enqueue durably adds t.
@@ -202,7 +206,7 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		return ErrQueueClosed
 	default:
 	}
-	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers})
+	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers, Reconcile: t.Reconcile})
 	if err != nil {
 		return err
 	}
@@ -306,6 +310,7 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	t.Input.Messages = in.Messages
 	t.Input.Entries = in.Entries
 	t.ResumeAnswers = in.ResumeAnswers
+	t.Reconcile = in.Reconcile
 	if err := q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "running"}, false); err != nil {
 		return nil, false, err
 	}

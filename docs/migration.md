@@ -4,6 +4,10 @@
 
 `durable.Resume` remains all-or-nothing for new answers, but retrying an answer that is already present with exactly the same JSON value is now a successful no-op rather than a duplicate-answer error. This supports at-least-once service queues after uncertain crashes. Conflicting values and keys without an earlier branch-local `await` still reject the entire batch. Hosts that used the old duplicate error only as an idempotency signal can remove that workaround; no log migration is required.
 
+## Durable reconcile retry semantics (unreleased)
+
+`durable.Reconcile` now treats retrying a verdict already present with exactly the same verdict, note and canonical JSON result as a successful no-op rather than a duplicate-reconcile error. Hosts that need idempotence after a rerun verdict can set the additive `durable.Verdict.WriteID`: one logical write remains deduplicated even if the first verdict caused the same effect key to start a new outcome. A conflicting payload with the same write ID still fails. Existing logs require no migration; older entries simply have no write ID.
+
 ## Coding shell environment isolation (unreleased)
 
 `tools/coding` shell commands no longer inherit environment variables whose underscore/dash/dot-separated name segments look secret-bearing (`KEY`, `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `CREDENTIAL`, or `AUTH`). This applies equally to foreground commands and managed background processes. Hosts that intentionally need one such variable in subprocesses should pass its exact name through `coding.ShellConfig.EnvPassthrough` or `x/code.Config.ShellEnvPassthrough`; ordinary non-secret build variables require no migration.

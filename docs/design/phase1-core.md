@@ -111,7 +111,7 @@ func Fork(ctx context.Context, dst Store, src Handle, at string, h Header) (Hand
 | `await` | `{key, prompt?}` | key 在本分支唯一 |
 | `resume` | `{key, value}` | key 必须对应本分支之前的 `await`；重复写入同一 JSON 值的恢复重试是无操作，冲突值或未答复 key 仍拒绝 |
 | `effect` | `{key, phase: started \| finished, info?, result? \| error?}` | `finished` 必须对应本分支之前未完成、且之后未被 reconcile 的 `started`（rerun 后要重新写 started） |
-| `reconcile` | `{key, verdict: applied \| rerun, result?, note?}` | key 必须是本分支仍未知的 `effect` |
+| `reconcile` | `{key, verdict: applied \| rerun, result?, note?, write_id?}` | key 必须是本分支仍未知的 `effect`；`write_id` 用于 at-least-once 队列按逻辑写入去重 |
 | `child` | `{key, thread}` | 无；结果仍写入 `step` |
 | `version` | `{change_id, min, max, version}` | `min ≤ version ≤ max`；Go 绑定叫 `VersionChange`，避免和格式版本常量 `Version` 冲突 |
 | `snapshot` | `{commit, state}` | `commit ≥ 0`，`state` 必须是 JSON object；内容归 `durable` 解释（当前为自上次快照以来的执行条目增量链） |

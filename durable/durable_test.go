@@ -352,6 +352,120 @@ func TestEffectUnknownOutcomeReconciles(t *testing.T) {
 	}
 }
 
+func TestReconcileExactDuplicateRetry(t *testing.T) {
+	st := log.NewMemory()
+	var cancel context.CancelFunc
+	crash := func(c durable.Ctx) (string, error) {
+		return durable.Effect(c, "charge", nil, func(ctx context.Context) (string, error) {
+			cancel()
+			return "", context.Canceled
+		})
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, _ = durable.Run(ctx, st, "reconcile-retry", crash)
+	res, err := durable.Run(context.Background(), st, "reconcile-retry", crash)
+	if err != nil || res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 {
+		t.Fatalf("unknown: %+v %v", res, err)
+	}
+	key := res.Pending[0].Key
+	first := durable.Verdict{Applied: true, Result: map[string]any{"n": json.Number("1.2e1")}, Note: "observed externally"}
+	if err := durable.Reconcile(context.Background(), st, "reconcile-retry", key, first); err != nil {
+		t.Fatal(err)
+	}
+	// At-least-once delivery can retry the same operator verdict after a crash.
+	// Object member order and mathematically equivalent JSON number spellings do
+	// not make it a different audit decision.
+	retry := durable.Verdict{Applied: true, Result: map[string]any{"n": json.Number("12")}, Note: "observed externally"}
+	if err := durable.Reconcile(context.Background(), st, "reconcile-retry", key, retry); err != nil {
+		t.Fatalf("exact reconcile retry: %v", err)
+	}
+	h, err := st.Open(context.Background(), "reconcile-retry", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(context.Background(), h)
+	_ = h.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciles := 0
+	for _, entry := range entries {
+		if log.Reconcile.Is(entry) {
+			reconciles++
+		}
+	}
+	if reconciles != 1 {
+		t.Fatalf("exact retry wrote %d reconcile entries, want 1", reconciles)
+	}
+	conflict := retry
+	conflict.Note = "different audit note"
+	if err := durable.Reconcile(context.Background(), st, "reconcile-retry", key, conflict); err == nil {
+		t.Fatal("conflicting reconcile verdict was accepted")
+	}
+}
+
+func TestReconcileWriteIDDoesNotDecideRerunOutcome(t *testing.T) {
+	st := log.NewMemory()
+	var cancel context.CancelFunc
+	crash := func(c durable.Ctx) (string, error) {
+		return durable.Effect(c, "charge", nil, func(ctx context.Context) (string, error) {
+			cancel()
+			return "", context.Canceled
+		})
+	}
+	firstCtx, firstCancel := context.WithCancel(context.Background())
+	defer firstCancel()
+	cancel = firstCancel
+	_, _ = durable.Run(firstCtx, st, "reconcile-write-id", crash)
+	res, err := durable.Run(context.Background(), st, "reconcile-write-id", crash)
+	if err != nil || res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 {
+		t.Fatalf("first unknown: %+v %v", res, err)
+	}
+	key := res.Pending[0].Key
+	verdict := durable.Verdict{Applied: false, Note: "not observed", WriteID: "run-1"}
+	if err := durable.Reconcile(context.Background(), st, "reconcile-write-id", key, verdict); err != nil {
+		t.Fatal(err)
+	}
+	// The rerun starts the same effect key again and crashes before its outcome.
+	// A redelivery of the original queued write must not apply the old verdict
+	// to this new outcome merely because the key and verdict bytes match.
+	secondCtx, secondCancel := context.WithCancel(context.Background())
+	defer secondCancel()
+	cancel = secondCancel
+	_, _ = durable.Run(secondCtx, st, "reconcile-write-id", crash)
+	res, err = durable.Run(context.Background(), st, "reconcile-write-id", crash)
+	if err != nil || res.Status != durable.StatusOutcomeUnknown || len(res.Pending) != 1 {
+		t.Fatalf("second unknown: %+v %v", res, err)
+	}
+	if err := durable.Reconcile(context.Background(), st, "reconcile-write-id", key, verdict); err != nil {
+		t.Fatalf("same write id redelivery: %v", err)
+	}
+	conflict := verdict
+	conflict.Note = "different"
+	if err := durable.Reconcile(context.Background(), st, "reconcile-write-id", key, conflict); err == nil {
+		t.Fatal("conflicting verdict with the same write id was accepted")
+	}
+	h, err := st.Open(context.Background(), "reconcile-write-id", log.ReadOnly)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := log.All(context.Background(), h)
+	_ = h.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reconciles := 0
+	for _, entry := range entries {
+		if log.Reconcile.Is(entry) {
+			reconciles++
+		}
+	}
+	if reconciles != 1 {
+		t.Fatalf("write-id redelivery produced %d reconcile entries, want 1", reconciles)
+	}
+}
+
 func TestEffectRerunVerdict(t *testing.T) {
 	st := log.NewMemory()
 	var calls atomic.Int32

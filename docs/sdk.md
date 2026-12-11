@@ -15,7 +15,7 @@ The principal methods are:
 | `threads.get` / `threads.entries` | inspect thread state and log entries |
 | `runs.create` / `runs.stream` | synchronous or streaming invocation |
 | `threads.resume` | answer durable approvals/input waits, optionally streaming |
-| `threads.reconcile` | record an outcome-unknown effect verdict |
+| `threads.reconcile` | record an outcome-unknown effect verdict (`background` queues it; optional `verdict.write_id` deduplicates retries) |
 | `threads.steer` / `threads.fork` | steer or fork a thread |
 | `sdk.tool` | server-to-client reverse invocation of a host-defined SDK tool |
 

@@ -55,6 +55,12 @@ field Principal.Tenant string
 field Principal.User string
 field QuotaRequest.Agent string
 field QuotaRequest.Thread string
+field ReconcileInput.Key string
+field ReconcileInput.Verdict ReconcileVerdict
+field ReconcileVerdict.Applied bool
+field ReconcileVerdict.Note string
+field ReconcileVerdict.Result json.RawMessage
+field ReconcileVerdict.WriteID string
 field Run.Agent string
 field Run.Error string
 field Run.ID string
@@ -76,6 +82,7 @@ field Task.Agent string
 field Task.ID string
 field Task.Input agent.Input
 field Task.QuotaAdmitted bool
+field Task.Reconcile *ReconcileInput
 field Task.ResumeAnswers map[string]any
 field Task.Tenant string
 field Task.Thread string
@@ -113,6 +120,9 @@ method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*SQLQueue) Runs(context.Context, string) ([]RunSummary, error)
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
+method (*Server) EnqueueReconcile(context.Context, string, string, string, ReconcileVerdict) (string, error)
+method (*Server) EnqueueReconcileAs(context.Context, string, string, string, string, string, ReconcileVerdict) (string, error)
+method (*Server) EnqueueReconcileFor(context.Context, string, string, string, string, ReconcileVerdict) (string, error)
 method (*Server) EnqueueResume(context.Context, string, string, map[string]any) (string, error)
 method (*Server) EnqueueResumeAs(context.Context, string, string, string, string, map[string]any) (string, error)
 method (*Server) EnqueueResumeFor(context.Context, string, string, string, map[string]any) (string, error)
@@ -171,6 +181,8 @@ type Queue interface
 type QuotaLease interface
 type QuotaPolicy interface
 type QuotaRequest struct
+type ReconcileInput struct
+type ReconcileVerdict struct
 type Registry struct
 type ReleasingLease interface
 type Run struct

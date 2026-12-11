@@ -41,6 +41,7 @@ field RunInfo.Thread string
 field Verdict.Applied bool
 field Verdict.Note string
 field Verdict.Result any
+field Verdict.WriteID string
 func Await[T any](Ctx, string, any) (T, error)
 func Cache(time.Duration, string) StepOption
 func CallbackEnd(context.Context, RunInfo, any)

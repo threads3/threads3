@@ -542,6 +542,10 @@ type ReconcileData struct {
 	Verdict ReconcileVerdict `json:"verdict"`
 	Result  json.RawMessage  `json:"result,omitempty"`
 	Note    string           `json:"note,omitempty"`
+	// WriteID, when present, deduplicates one logical verdict write across
+	// at-least-once delivery. It is deliberately separate from Key because a
+	// rerun verdict may cause the same effect key to start a new outcome.
+	WriteID string `json:"write_id,omitempty"`
 }
 
 // GoData is the data of a Go entry.
