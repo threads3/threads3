@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -364,6 +365,133 @@ func (s *SQLStore) Open(ctx context.Context, id string, access Access) (Handle, 
 		return nil, err
 	}
 	return wh, nil
+}
+
+// ReadEntries implements RangeReader with a direct seq-range SELECT. Unlike
+// a read-only sqlHandle, it does not retain every observed row in memory for
+// the lifetime of the caller's stream. Each append is already its own
+// committed transaction in this store, so a SELECT started after that commit
+// observes it without waiting for a separate Flush barrier.
+func (s *SQLStore) ReadEntries(ctx context.Context, id string, from int64, n int) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if from < 0 {
+		from = 0
+	}
+	out, err := s.selectEntries(ctx, id, from, -1, n)
+	if err != nil {
+		return nil, err
+	}
+	if needsHashFill(out) {
+		// Rows written before audit chaining have no stored prev_hash. Handles
+		// hide that migration detail because they always fold the log forward
+		// from sequence zero; a stateless range read cannot infer the missing
+		// parent hash from the bounded rows alone. Modern rows take the fast
+		// path above. Only when a legacy row is present do we read the needed
+		// contiguous prefix and reuse FillHashes, preserving handle-equivalent
+		// entries at the cost proportional to that legacy prefix.
+		if from == 0 {
+			out = FillHashes(out)
+		} else {
+			// Rows are ordered, so the last requested sequence bounds the prefix
+			// needed for hash reconstruction. Use an unlimited prefix read only
+			// for the theoretical MaxInt64 edge, where no exclusive upper bound
+			// can represent inclusion of that final sequence without overflow.
+			end := int64(-1)
+			if last := out[len(out)-1].Seq; last < math.MaxInt64 {
+				end = last + 1
+			}
+			all, err := s.selectEntries(ctx, id, 0, end, 0)
+			if err != nil {
+				return nil, err
+			}
+			out = rangedFromFilled(FillHashes(all), from, n)
+		}
+	}
+	if len(out) == 0 {
+		// Entries alone cannot distinguish an existing empty/end-of-log thread
+		// from an absent one. Pay that extra existence lookup only in the idle
+		// or empty case; when rows are present, the append-only/delete-in-one-
+		// transaction design already proves the thread existed for this read.
+		var x string
+		err := s.db.QueryRowContext(ctx, s.q(`SELECT id FROM kernel_sessions WHERE scope=? AND id=?`), s.scope, id).Scan(&x)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, ctx.Err()
+}
+
+// selectEntries scans raw stored rows in sequence order. before is exclusive
+// when non-negative; n <= 0 means unlimited. It deliberately does not check
+// thread existence: ReadEntries layers that public contract on top only when
+// an empty result makes existence ambiguous.
+func (s *SQLStore) selectEntries(ctx context.Context, id string, from, before int64, n int) ([]Entry, error) {
+	query := `SELECT seq, id, parent, prev_hash, type, time_ns, data FROM kernel_session_entries WHERE scope=? AND session_id=? AND seq>=?`
+	args := []any{s.scope, id, from}
+	if before >= 0 {
+		query += ` AND seq<?`
+		args = append(args, before)
+	}
+	query += ` ORDER BY seq`
+	if n > 0 {
+		// All supported dialects accept a bound LIMIT. Keeping the clause
+		// out of the unlimited form avoids depending on dialect-specific
+		// sentinel values such as SQLite's negative limit.
+		query += ` LIMIT ?`
+		args = append(args, n)
+	}
+	rows, err := s.db.QueryContext(ctx, s.q(query), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Entry
+	for rows.Next() {
+		var e Entry
+		var ns int64
+		var data string
+		if err := rows.Scan(&e.Seq, &e.ID, &e.Parent, &e.PrevHash, &e.Type, &ns, &data); err != nil {
+			return nil, err
+		}
+		e.Time = time.Unix(0, ns).UTC()
+		if e.Data, err = s.open(json.RawMessage(data)); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// needsHashFill reports whether a range contains legacy rows whose audit link
+// was not stored. The root is excluded because it has no parent hash to fill.
+func needsHashFill(entries []Entry) bool {
+	for _, e := range entries {
+		if e.Parent != "" && e.PrevHash == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// rangedFromFilled selects the originally requested rows after a legacy hash
+// prefix has been reconstructed. Filtering by sequence rather than slicing by
+// position keeps the helper honest even if a corrupted database has gaps.
+func rangedFromFilled(filled []Entry, from int64, n int) []Entry {
+	var out []Entry
+	for _, e := range filled {
+		if e.Seq >= from {
+			out = append(out, e)
+		}
+	}
+	if n > 0 && len(out) > n {
+		out = out[:n]
+	}
+	return out
 }
 
 func (s *SQLStore) handle(h Header, access Access, owner string) *sqlHandle {

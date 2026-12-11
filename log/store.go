@@ -72,6 +72,22 @@ type Store interface {
 	Delete(ctx context.Context, id string) error
 }
 
+// RangeReader is an optional capability a Store may implement when it can
+// read a contiguous entry range without first materializing the whole log in
+// a Handle. It has the same visibility contract as Handle.Read: a call
+// observes every append that completed before it started, on any handle of
+// the same store. Implementations must preserve the immutable entries exactly
+// and return ErrNotFound for an absent thread. A negative from is treated as
+// zero; n <= 0 means every remaining entry.
+//
+// Long-lived followers such as audit/event streams use this capability when
+// available so one subscriber does not retain a full copy of the thread.
+// Stores without an efficient representation may omit it; callers must then
+// use an ordinary read-only handle.
+type RangeReader interface {
+	ReadEntries(ctx context.Context, id string, from int64, n int) ([]Entry, error)
+}
+
 // Handle is one open channel onto a stored log. Handles are safe for
 // concurrent use; appends through one handle are serialized.
 type Handle interface {

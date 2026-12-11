@@ -194,7 +194,7 @@ Core endpoints:
 | `POST` | `/v1/threads/{id}/steer` | Insert steering messages. |
 | `POST` | `/v1/threads/{id}/fork` | Fork at a durable execution boundary (or at the leaf when `at` is omitted). |
 | `GET` | `/v1/threads/{id}/entries?from=&limit=` | Audit/debug entries. |
-| `GET` | `/v1/threads/{id}/entries/stream?from=` | SSE stream of immutable log entries; follows later appends from any worker sharing the store. |
+| `GET` | `/v1/threads/{id}/entries/stream?from=` | SSE stream of immutable log entries; follows later appends from any worker sharing the store and uses ranged store reads when available. |
 | `POST` | `/v1/responses` | OpenAI Responses-compatible subset (`model` is the registered agent name); non-stream runs use the queue, `stream:true` emits Responses SSE. |
 | `POST` | `/v1/agui/{agent}` | AG-UI 1.0 HTTP+SSE binding for `RunAgentInput`; the server thread log is authoritative and `runId` is the input idempotency key. |
 | `GET` | `/v1/a2a/{agent}/agent-card` | A2A 1.0 agent card prototype endpoint. |

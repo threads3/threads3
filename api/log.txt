@@ -162,6 +162,7 @@ method (*SQLStore) Create(context.Context, Header) (Handle, error)
 method (*SQLStore) Delete(context.Context, string) error
 method (*SQLStore) List(context.Context) ([]Info, error)
 method (*SQLStore) Open(context.Context, string, Access) (Handle, error)
+method (*SQLStore) ReadEntries(context.Context, string, int64, int) ([]Entry, error)
 method (*SQLStore) Stat(context.Context, string) (Info, error)
 method (Fold[V]) Fold(V, Entry) (V, error)
 method (Fold[V]) Init() V
@@ -183,6 +184,7 @@ method Handle.Read(context.Context, int64, int) ([]Entry, error)
 method Handle.SetLeaf(string) error
 method Projection.Fold(V, Entry) (V, error)
 method Projection.Init() V
+method RangeReader.ReadEntries(context.Context, string, int64, int) ([]Entry, error)
 method Store.Create(context.Context, Header) (Handle, error)
 method Store.Delete(context.Context, string) error
 method Store.List(context.Context) ([]Info, error)
@@ -211,6 +213,7 @@ type LabelData struct
 type ModelChange struct
 type PendingCall struct
 type Projection[V any] interface
+type RangeReader interface
 type ReconcileData struct
 type ReconcileVerdict string
 type ResumeData struct

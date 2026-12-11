@@ -33,6 +33,48 @@ func TestDurableSQLContractMySQL(t *testing.T) {
 	})
 }
 
+func TestSQLRangeReaderMySQL(t *testing.T) {
+	base := os.Getenv("THREADS3_MYSQL_DSN")
+	if base == "" {
+		t.Skip("THREADS3_MYSQL_DSN not set")
+	}
+	db, err := sql.Open("mysql", freshDB(t, base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st, err := log.NewSQL(db, log.MySQL, "range-reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testRangeReaderDialect(t, st)
+}
+
+func testRangeReaderDialect(t *testing.T, st log.Store) {
+	t.Helper()
+	ranged, ok := st.(log.RangeReader)
+	if !ok {
+		t.Fatal("SQL store does not implement RangeReader")
+	}
+	h, err := st.Create(t.Context(), log.Header{ID: "ranged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"one", "two"} {
+		if _, err := h.Append(t.Context(), logtest.Msg("user", text)); err != nil {
+			h.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ranged.ReadEntries(t.Context(), "ranged", 1, 1)
+	if err != nil || len(entries) != 1 || entries[0].Seq != 1 {
+		t.Fatalf("dialect ranged read: %+v, %v", entries, err)
+	}
+}
+
 func TestSessionSQLContractMySQL(t *testing.T) {
 	logtest.Run(t, func(t *testing.T) log.Store {
 		base := os.Getenv("THREADS3_MYSQL_DSN")

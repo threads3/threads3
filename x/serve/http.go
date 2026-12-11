@@ -749,12 +749,40 @@ func (s *Server) handleEntriesStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errors.New("serve: streaming unsupported"))
 		return
 	}
-	h, err := s.cfg.Store.Open(r.Context(), r.PathValue("id"), log.ReadOnly)
-	if err != nil {
-		writeErr(w, err)
-		return
+	thread := r.PathValue("id")
+	rangeReader, useRange := s.cfg.Store.(log.RangeReader)
+	var h log.Handle
+	var pending []log.Entry
+	hasPending := false
+	if useRange {
+		// Validate existence and read the first batch before committing to
+		// SSE headers. RangeReader itself distinguishes a missing thread from
+		// an empty/end-of-log range, so no separate Stat or probe read is
+		// needed; reusing this batch also avoids charging the follower for the
+		// same rows twice.
+		pending, err = rangeReader.ReadEntries(r.Context(), thread, from, entryStreamBatch)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		hasPending = true
+	} else {
+		// JSONL and custom stores without RangeReader keep the historical
+		// handle fallback. That fallback may retain the observed thread in the
+		// handle, but it remains the correct portable representation.
+		h, err = s.cfg.Store.Open(r.Context(), thread, log.ReadOnly)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		defer h.Close()
 	}
-	defer h.Close()
+	readEntries := func(ctx context.Context, from int64, n int) ([]log.Entry, error) {
+		if useRange {
+			return rangeReader.ReadEntries(ctx, thread, from, n)
+		}
+		return h.Read(ctx, from, n)
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -790,7 +818,14 @@ func (s *Server) handleEntriesStream(w http.ResponseWriter, r *http.Request) {
 	defer poll.Stop()
 	lastActivity := time.Now()
 	for {
-		entries, err := h.Read(r.Context(), from, entryStreamBatch)
+		var entries []log.Entry
+		if hasPending {
+			entries = pending
+			pending = nil
+			hasPending = false
+		} else {
+			entries, err = readEntries(r.Context(), from, entryStreamBatch)
+		}
 		if err != nil {
 			// Once headers are sent the transport cannot represent a clean HTTP
 			// failure. An SSE error event lets the client drop the cursor/cache

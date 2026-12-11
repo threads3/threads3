@@ -64,6 +64,32 @@ func (s *memStore) Open(ctx context.Context, id string, access Access) (Handle, 
 	return h, nil
 }
 
+// ReadEntries implements RangeReader without copying the session into a
+// per-reader handle. The memory store itself is still volatile; this method
+// only removes the additional per-subscriber slice of every Entry.
+func (s *memStore) ReadEntries(ctx context.Context, id string, from int64, n int) ([]Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if from < 0 {
+		from = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ms, ok := s.sessions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if from >= int64(len(ms.entries)) {
+		return nil, ctx.Err()
+	}
+	rest := ms.entries[from:]
+	if n > 0 && n < len(rest) {
+		rest = rest[:n]
+	}
+	return append([]Entry(nil), rest...), ctx.Err()
+}
+
 func (s *memStore) Stat(ctx context.Context, id string) (Info, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

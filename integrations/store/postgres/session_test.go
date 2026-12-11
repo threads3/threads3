@@ -71,6 +71,31 @@ func freshSchema(t *testing.T, ctx context.Context, dsn string) string {
 	return schema
 }
 
+func TestSQLRangeReaderPostgres(t *testing.T) {
+	st := pgSessionStore(t)
+	ranged, ok := st.(log.RangeReader)
+	if !ok {
+		t.Fatal("SQL store does not implement RangeReader")
+	}
+	h, err := st.Create(t.Context(), log.Header{ID: "ranged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"one", "two"} {
+		if _, err := h.Append(t.Context(), logtest.Msg("user", text)); err != nil {
+			h.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := ranged.ReadEntries(t.Context(), "ranged", 1, 1)
+	if err != nil || len(entries) != 1 || entries[0].Seq != 1 {
+		t.Fatalf("postgres ranged read: %+v, %v", entries, err)
+	}
+}
+
 func TestDurableSQLContractPostgres(t *testing.T) {
 	durabletest.Run(t, func(t *testing.T) log.Store {
 		return pgSessionStore(t)
