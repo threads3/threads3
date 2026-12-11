@@ -191,6 +191,45 @@ func TestCheckpointPreservesWhitespacePaths(t *testing.T) {
 	}
 }
 
+func TestUndoPreservesCheckpointedFileIgnoredBeforeRestore(t *testing.T) {
+	dir := canonicalPath(t, t.TempDir())
+	git(t, dir, "init")
+	git(t, dir, "config", "user.email", "test@example.com")
+	git(t, dir, "config", "user.name", "test")
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte(""), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", ".gitignore")
+	git(t, dir, "commit", "-m", "ignore")
+	if err := os.WriteFile(filepath.Join(dir, "generated.txt"), []byte("checkpoint"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cp, err := code.CreateCheckpoint(ctx, dir, "ordinary untracked")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Once the operator or agent starts ignoring the path, checkpoint creation
+	// intentionally excludes its current bytes. Undo must therefore not overwrite
+	// those bytes with the older checkpointed copy: the post-checkpoint safety
+	// checkpoint cannot contain them, so overwriting would be irreversible.
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("generated.txt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "generated.txt"), []byte("current"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "check-ignore", "generated.txt")
+	if err := code.UndoCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "generated.txt")); err != nil || string(b) != "current" {
+		t.Fatalf("ignored checkpointed file %q %v", b, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, ".gitignore")); err != nil || string(b) != "" {
+		t.Fatalf("ignore rule %q %v", b, err)
+	}
+}
+
 func TestUndoPreservesFilesIgnoredAtCheckpoint(t *testing.T) {
 	dir := canonicalPath(t, t.TempDir())
 	git(t, dir, "init")

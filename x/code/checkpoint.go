@@ -668,7 +668,10 @@ func writeCheckpointFile(root *os.Root, rel string, data []byte, executable bool
 }
 
 // UndoCheckpoint restores a checkpoint without deleting files that are
-// ignored before or after recovery.
+// ignored before or after recovery. An existing ignored file is not overwritten
+// even when the checkpoint contains an older ordinary-untracked copy of the
+// same path, because recovery checkpoints cannot contain that ignored current
+// content and overwriting it would be irreversible.
 func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if err := requireGitWorktreeRoot(ctx, workdir); err != nil {
 		return err
@@ -706,8 +709,10 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 	if err != nil {
 		return err
 	}
+	ignoredBefore := map[string]bool{}
 	for _, path := range zsplitRaw(ignored) {
 		keep[path] = true
+		ignoredBefore[path] = true
 	}
 	for _, e := range entries {
 		if !safeTreePath(e.path) {
@@ -715,6 +720,14 @@ func UndoCheckpoint(ctx context.Context, workdir, id string) error {
 		}
 		keep[e.path] = true
 		if e.typ != "blob" {
+			continue
+		}
+		if ignoredBefore[e.path] {
+			// Checkpoints intentionally do not capture ignored files. When a path
+			// was ordinary untracked data in the old checkpoint but is ignored now,
+			// a safety checkpoint of the current worktree cannot contain its current
+			// bytes either. Restoring the old copy would therefore destroy data that
+			// the documented ignore preservation rule is meant to protect.
 			continue
 		}
 		data, err := gitRaw(ctx, workdir, nil, "cat-file", "blob", e.oid)
