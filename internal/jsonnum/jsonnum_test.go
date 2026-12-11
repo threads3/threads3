@@ -12,6 +12,7 @@ func TestNormalizeIntegers(t *testing.T) {
 		"large":    json.Number("9007199254740993"),
 		"fraction": json.Number("12.5"),
 		"huge":     json.Number("1e1000000000"),
+		"minexp":   json.Number("1e-9223372036854775808"),
 		"nested":   []any{map[string]any{"zero": json.Number("-0.0")}},
 	}
 	got := NormalizeIntegers(value).(map[string]any)
@@ -21,6 +22,7 @@ func TestNormalizeIntegers(t *testing.T) {
 		"large":    "9007199254740993",
 		"fraction": "12.5",
 		"huge":     "1e1000000000",
+		"minexp":   "1e-9223372036854775808",
 	}
 	for key, text := range want {
 		if got[key] != json.Number(text) {
