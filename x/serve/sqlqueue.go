@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/internal/id"
@@ -71,10 +72,15 @@ const (
 )
 
 // validatePlacementKey rejects keys too large to compare predictably across
-// every supported SQL dialect. It deliberately does not impose a character
-// grammar: hosts may choose opaque hashes, host names or shared filesystem
-// labels, but queue equality treats every byte as significant.
+// every supported SQL dialect. Keys must be valid UTF-8 because they round-trip
+// through SQL text equality; Go strings may otherwise contain arbitrary invalid
+// bytes which drivers and collations do not preserve as one portable character
+// sequence. Beyond that encoding rule there is deliberately no label grammar:
+// hosts may choose opaque hashes, host names or shared filesystem labels.
 func validatePlacementKey(key string) error {
+	if !utf8.ValidString(key) {
+		return errors.New("serve: placement key must be valid UTF-8")
+	}
 	if len(key) > maxPlacementKeyBytes {
 		return fmt.Errorf("serve: placement key is %d bytes, maximum %d", len(key), maxPlacementKeyBytes)
 	}

@@ -335,7 +335,7 @@ func TestSQLQueuePlacementMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hostA.Close()
-	foreign := serve.Task{ID: "run-01-foreign", Agent: "tester", Thread: "foreign", Placement: "host-b", Input: agent.Prompt("foreign")}
+	foreign := serve.Task{ID: "run-01-foreign", Agent: "tester", Thread: "foreign", Placement: "HOST-雪", Input: agent.Prompt("foreign")}
 	local := serve.Task{ID: "run-02-local", Agent: "tester", Thread: "local", Placement: "host-雪", Input: agent.Prompt("local")}
 	universal := serve.Task{ID: "run-03-universal", Agent: "tester", Thread: "universal", Input: agent.Prompt("universal")}
 	for _, task := range []serve.Task{foreign, local, universal} {
@@ -364,7 +364,7 @@ func TestSQLQueuePlacementMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := lease.Task(); got.ID != foreign.ID || got.Placement != "host-b" {
+	if got := lease.Task(); got.ID != foreign.ID || got.Placement != "HOST-雪" {
 		t.Fatalf("foreign lease %+v", got)
 	}
 	if err := lease.Done(ctx); err != nil {

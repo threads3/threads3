@@ -193,6 +193,24 @@ func TestSQLQueuePlacementDoesNotLeaseForeignRows(t *testing.T) {
 	}
 }
 
+func TestSQLQueueRejectsInvalidUTF8Placement(t *testing.T) {
+	db := openSessionDB(t)
+	invalid := string([]byte{'h', 0xff, 's', 't'})
+	if _, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid-utf8", serve.WithSQLQueuePlacements(invalid)); err == nil {
+		t.Fatal("invalid UTF-8 worker placement accepted")
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid-utf8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	task := queueTask("invalid-utf8-placement", "thread")
+	task.Placement = invalid
+	if err := q.Enqueue(context.Background(), task); err == nil {
+		t.Fatal("invalid UTF-8 task placement accepted")
+	}
+}
+
 func TestSQLQueuePlacementWorksWithLegacySchema(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
