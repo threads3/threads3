@@ -658,6 +658,54 @@ func TestRunsListsQueuedRunBeforeThreadCreation(t *testing.T) {
 	}
 }
 
+// TestRunsForAgentListsWorkspaceRunsAcrossThreads reproduces the destructive
+// workspace guard case: queued work may not have a thread log yet, but it still
+// belongs to the workspace agent and must be discoverable before rollback.
+func TestRunsForAgentListsWorkspaceRunsAcrossThreads(t *testing.T) {
+	store := log.NewMemory()
+	blocker := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(blocker.finish)
+	registry := NewRegistry()
+	registry.Register("tester", func(context.Context) (Agent, error) { return blocker, nil })
+	registry.Register("other", func(context.Context) (Agent, error) { return blocker, nil })
+	s, err := New(Config{Agents: registry, Store: store, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	first, err := s.EnqueueRun(t.Context(), "tester", "running-thread", agent.Prompt("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-blocker.started:
+	case <-time.After(time.Second):
+		t.Fatal("first run did not start")
+	}
+	queued, err := s.EnqueueRun(t.Context(), "tester", "queue-only-thread", agent.Prompt("queued"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.EnqueueRun(t.Context(), "other", "other-agent-thread", agent.Prompt("other"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.RunsForAgent(t.Context(), "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]string{}
+	for _, run := range runs {
+		seen[run.ID] = run.Status
+		if run.ID == other {
+			t.Fatalf("agent filter leaked other agent run: %+v", runs)
+		}
+	}
+	if seen[first] != "running" || seen[queued] != "queued" || len(runs) != 2 {
+		t.Fatalf("agent runs %+v, want running %q and queued %q", runs, first, queued)
+	}
+}
+
 // TestDistributedRunHiddenUntilQueueAdmission reproduces the publication race
 // in durable queue admission: a run visible while Enqueue is still pending can
 // be cancelled before its SQL row exists, after which another worker may lease

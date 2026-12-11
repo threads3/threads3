@@ -255,6 +255,17 @@ type RunListingQueue interface {
 	Runs(ctx context.Context, thread string) ([]RunSummary, error)
 }
 
+// RunAgentListingQueue exposes the operational run rows belonging to one
+// workspace/agent across every thread. Hosts need this wider projection when
+// a destructive workspace operation must first rule out queued queue-first
+// work whose thread log does not exist yet. Active rows must not be hidden by
+// terminal retention limits; rows remain operational state rather than durable
+// workflow history.
+type RunAgentListingQueue interface {
+	RunRecordingQueue
+	RunsForAgent(ctx context.Context, agentName string) ([]RunSummary, error)
+}
+
 var (
 	// ErrQueueFull reports a bounded queue without room for another task.
 	ErrQueueFull = errors.New("serve: queue full")
@@ -1163,24 +1174,7 @@ func (s *Server) Runs(ctx context.Context, thread string) ([]RunSummary, error) 
 	// and hiding exactly those rows would make them impossible to cancel before
 	// execution. An empty result for an unknown thread is acceptable because
 	// this is an operational queue projection rather than thread history.
-	seen := map[string]bool{}
-	ids := []string{}
-	add := func(id string) {
-		if id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	local := map[string]RunSummary{}
-	s.mu.Lock()
-	for _, runID := range s.order {
-		r := s.runs[runID]
-		if r != nil && r.task.Thread == thread {
-			local[runID] = RunSummary{ID: runID, Agent: r.task.Agent, Thread: r.task.Thread, Status: r.status, Error: r.err}
-			add(runID)
-		}
-	}
-	s.mu.Unlock()
+	local, ids := s.localRunSummaries(func(_ string, runThread string) bool { return runThread == thread })
 	shared := map[string]RunSummary{}
 	if queue, ok := s.cfg.Queue.(RunListingQueue); ok {
 		sharedRuns, err := queue.Runs(ctx, thread)
@@ -1189,9 +1183,74 @@ func (s *Server) Runs(ctx context.Context, thread string) ([]RunSummary, error) 
 		}
 		for _, run := range sharedRuns {
 			shared[run.ID] = run
-			add(run.ID)
+			ids = appendRunSummaryID(ids, run.ID)
 		}
 	}
+	return mergeRunSummaries(local, shared, ids), nil
+}
+
+// RunsForAgent returns the currently retained operational summaries for one
+// agent across all threads. Unlike per-thread discovery, this projection can
+// find queue-first work admitted for a not-yet-created thread; that is the
+// shape a host must check before destructive workspace operations such as a
+// checkpoint rollback. The projection is not a lease or admission interlock:
+// callers use it as a fail-closed preflight and still need their normal
+// workspace execution serialization. Shared rows are included when the
+// injected queue implements RunAgentListingQueue; the memory queue remains
+// visible through this server's local runner state.
+func (s *Server) RunsForAgent(ctx context.Context, agentName string) ([]RunSummary, error) {
+	local, ids := s.localRunSummaries(func(runAgent string, _ string) bool { return runAgent == agentName })
+	shared := map[string]RunSummary{}
+	if queue, ok := s.cfg.Queue.(RunAgentListingQueue); ok {
+		sharedRuns, err := queue.RunsForAgent(ctx, agentName)
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range sharedRuns {
+			shared[run.ID] = run
+			ids = appendRunSummaryID(ids, run.ID)
+		}
+	}
+	return mergeRunSummaries(local, shared, ids), nil
+}
+
+// localRunSummaries snapshots this server's operational runs in stable
+// admission order. The predicate receives the task's agent and thread because
+// per-thread console discovery and workspace-wide destructive-operation
+// guards need the same local/shared merge semantics.
+func (s *Server) localRunSummaries(match func(agentName, thread string) bool) (map[string]RunSummary, []string) {
+	local := map[string]RunSummary{}
+	ids := []string{}
+	s.mu.Lock()
+	for _, runID := range s.order {
+		r := s.runs[runID]
+		if r != nil && match(r.task.Agent, r.task.Thread) {
+			local[runID] = RunSummary{ID: runID, Agent: r.task.Agent, Thread: r.task.Thread, Status: r.status, Error: r.err}
+			ids = appendRunSummaryID(ids, runID)
+		}
+	}
+	s.mu.Unlock()
+	return local, ids
+}
+
+func appendRunSummaryID(ids []string, id string) []string {
+	if id == "" {
+		return ids
+	}
+	for _, existing := range ids {
+		if existing == id {
+			return ids
+		}
+	}
+	return append(ids, id)
+}
+
+// mergeRunSummaries applies the terminal/local versus shared queued state
+// rules once for both listing dimensions. A terminal local result is the most
+// precise final state for this server's execution. Otherwise a non-queued
+// shared row represents progress observed by another worker or a restart;
+// a merely queued shared row must not hide richer local execution metadata.
+func mergeRunSummaries(local, shared map[string]RunSummary, ids []string) []RunSummary {
 	out := make([]RunSummary, 0, len(ids))
 	for _, runID := range ids {
 		localRun, hasLocal := local[runID]
@@ -1205,7 +1264,7 @@ func (s *Server) Runs(ctx context.Context, thread string) ([]RunSummary, error) 
 			out = append(out, localRun)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // Run returns the current state of runID when it belongs to thread.

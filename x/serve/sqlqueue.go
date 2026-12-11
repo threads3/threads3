@@ -585,11 +585,41 @@ func (q *SQLQueue) Runs(ctx context.Context, thread string) ([]RunSummary, error
 	// terminal pruning because a live worker may still own them. Newest rows
 	// are the useful cancellation/discovery candidates, so the cap cannot turn
 	// into an unbounded scan or hide fresh work behind ancient stale rows.
-	rows, err := q.db.QueryContext(ctx, q.query("SELECT id,agent,thread_id,run_status,run_error FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("thread_id")+" ORDER BY updated_ms DESC,id DESC LIMIT 1024"), q.eqArgs(q.scope, thread)...)
+	return queryRunSummaries(ctx, q.db, q.query("SELECT id,agent,thread_id,run_status,run_error FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("thread_id")+" ORDER BY updated_ms DESC,id DESC LIMIT 1024"), q.eqArgs(q.scope, thread)...)
+}
+
+// RunsForAgent returns operational rows for one agent across every thread.
+// Active rows are never truncated: destructive workspace guards use this
+// projection to rule out work which could still write after a rollback, and a
+// cap ordered by recency could hide an old crashed-but-recoverable running row.
+// Terminal rows remain bounded because they are useful only for operational
+// context, not for that safety decision.
+func (q *SQLQueue) RunsForAgent(ctx context.Context, agentName string) ([]RunSummary, error) {
+	activeRuns, err := queryRunSummaries(ctx, q.db, q.query("SELECT id,agent,thread_id,run_status,run_error FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("agent")+" AND run_status NOT IN ('done','paused','outcome_unknown','failed','cancelled') ORDER BY updated_ms DESC,id DESC"), q.eqArgs(q.scope, agentName)...)
+	if err != nil {
+		return nil, err
+	}
+	terminalRuns, err := queryRunSummaries(ctx, q.db, q.query("SELECT id,agent,thread_id,run_status,run_error FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("agent")+" AND run_status IN ('done','paused','outcome_unknown','failed','cancelled') ORDER BY updated_ms DESC,id DESC LIMIT 1024"), q.eqArgs(q.scope, agentName)...)
+	if err != nil {
+		return nil, err
+	}
+	return append(activeRuns, terminalRuns...), nil
+}
+
+// queryRunSummaries fully drains and closes one rows result before returning.
+// Some SQL integration tests deliberately cap the database at one connection;
+// deferring closure across the active/terminal pair of queries could therefore
+// turn an otherwise simple implementation into a self-deadlock.
+func queryRunSummaries(ctx context.Context, db *sql.DB, query string, args ...any) ([]RunSummary, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	return scanRunSummaries(rows)
+}
+
+func scanRunSummaries(rows *sql.Rows) ([]RunSummary, error) {
 	out := []RunSummary{}
 	for rows.Next() {
 		var run RunSummary
@@ -649,5 +679,6 @@ func leaseRowsAffected(res sql.Result) error {
 
 var _ CancelingQueue = (*SQLQueue)(nil)
 var _ RunListingQueue = (*SQLQueue)(nil)
+var _ RunAgentListingQueue = (*SQLQueue)(nil)
 var _ Lease = (*sqlLease)(nil)
 var _ ReleasingLease = (*sqlLease)(nil)
