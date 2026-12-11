@@ -710,7 +710,9 @@ const (
 // run: entries appended by any worker sharing the store become visible when
 // the read-only handle observes them. Event ids are exact contiguous entry
 // sequence numbers, so standard Last-Event-ID reconnection can resume without
-// duplicating entries that the client already received.
+// duplicating entries that the client already received. This is intentionally
+// a live operator view, not a crash-proof replication protocol: log stores may
+// expose entries before their Flush barrier, just as invocation SSE does.
 func (s *Server) handleEntriesStream(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		// Go's method patterns intentionally match HEAD for GET. That default is
