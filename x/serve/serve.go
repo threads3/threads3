@@ -867,10 +867,6 @@ type RunSummary struct {
 	Error  string `json:"error,omitempty"`
 }
 
-func summarizeRun(run *Run) RunSummary {
-	return RunSummary{ID: run.ID, Agent: run.Agent, Thread: run.Thread, Status: run.Status, Error: run.Error}
-}
-
 func snapshotRun(r *runState) *Run {
 	s := &Run{ID: r.id, Agent: r.task.Agent, Thread: r.task.Thread, Status: r.status, Result: r.result, Error: r.err}
 	return s
