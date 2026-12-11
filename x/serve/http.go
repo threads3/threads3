@@ -14,6 +14,7 @@ import (
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/jsonnum"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/schema"
 	"github.com/threads3/threads3/tool"
@@ -616,6 +617,13 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	}
 	if !decode(w, r, &req) {
 		return
+	}
+	if req.Answers != nil {
+		// REST decoding uses json.Number to preserve large integers exactly.
+		// Normalize mathematically integral spellings before the answer becomes
+		// durable so an edited integer argument such as 12.0 reaches the typed
+		// tool decoder in the integer spelling its derived schema accepts.
+		req.Answers = jsonnum.NormalizeIntegers(req.Answers).(map[string]any)
 	}
 	agentName, err := s.threadAgent(r.Context(), r.PathValue("id"), req.Agent)
 	if err != nil {

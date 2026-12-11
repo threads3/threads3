@@ -735,6 +735,44 @@ func TestQueuedResumeWaitsForThreadOwnership(t *testing.T) {
 	}
 }
 
+type captureResumeAgent struct {
+	blockingAgent
+	answers map[string]any
+}
+
+func (a *captureResumeAgent) Resume(_ context.Context, thread string, answers map[string]any) (*agent.Result, error) {
+	a.answers = answers
+	return &agent.Result{Thread: thread, Status: agent.StatusReady}, nil
+}
+
+func TestRESTResumeNormalizesWholeNumberDecimalEdits(t *testing.T) {
+	capture := &captureResumeAgent{}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return capture, nil })
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := s.Handler()
+	createThread(t, h, "approval-decimal")
+	body := []byte(`{"answers":{"deep/approval/edit":{"type":"edit","args":{"n":12.0}}}}`)
+	r := httptest.NewRequest("POST", "/v1/threads/approval-decimal/resume", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("resume: %d %s", w.Code, w.Body)
+	}
+	raw, err := json.Marshal(capture.answers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"n":12`) || strings.Contains(string(raw), `"n":12.0`) {
+		t.Fatalf("whole-number decimal edit was not normalized: %s", raw)
+	}
+}
+
 func TestResumeAdmissionPreservesLargeJSONIntegers(t *testing.T) {
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })

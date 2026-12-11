@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 
+	"github.com/threads3/threads3/internal/jsonnum"
 	"github.com/threads3/threads3/log"
 )
 
@@ -74,6 +75,10 @@ func canonicalJSONValue(raw json.RawMessage) ([]byte, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, errors.New("trailing JSON data")
 	}
+	// Integer normalization is semantic JSON equality, not float rounding:
+	// 12.0 and 1e2 are the same integer value as 12 and 100, while exact
+	// large-integer digits remain json.Number strings end to end.
+	v = jsonnum.NormalizeIntegers(v)
 	return json.Marshal(v)
 }
 

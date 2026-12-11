@@ -16,6 +16,7 @@ import (
 	"github.com/threads3/threads3/durable"
 	"github.com/threads3/threads3/ext"
 	"github.com/threads3/threads3/internal/id"
+	"github.com/threads3/threads3/internal/jsonnum"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/schema"
@@ -489,6 +490,11 @@ func (s *Server) invokeTask(ctx context.Context, a Agent, t Task) (*agent.Result
 		var res *agent.Result
 		var err error
 		if t.ResumeAnswers != nil {
+			// Normalize only after the exact queue payload has been decoded.
+			// This is a semantic JSON-number normalization, not a precision
+			// loss: it lets integer-typed tool decoders accept mathematically
+			// integral spellings such as 12.0 while large integers remain exact.
+			t.ResumeAnswers = jsonnum.NormalizeIntegers(t.ResumeAnswers).(map[string]any)
 			res, err = a.Resume(ctx, t.Thread, t.ResumeAnswers)
 		} else {
 			if t.Input.Key == "" {
@@ -715,7 +721,7 @@ func (s *Server) enqueueResumeForIdentity(ctx context.Context, tenant, user, age
 		if !ok {
 			return "", errBadRequest("resume answers must be a JSON object")
 		}
-		copyOfAnswers = object
+		copyOfAnswers = jsonnum.NormalizeIntegers(object).(map[string]any)
 	}
 	return s.enqueueTaskForIdentity(ctx, Task{Agent: agentName, Thread: thread, Tenant: tenant, User: user, ResumeAnswers: copyOfAnswers})
 }
