@@ -1766,6 +1766,132 @@ func TestAskModePausesBashAndResumeUsesDecision(t *testing.T) {
 	}
 }
 
+func TestAskModeRespondSkipsToolAndReturnsSuccessfulOperatorResult(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("write", "write_file", `{"path":"responded.txt","content":"must not be written"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("paused %+v", res)
+	}
+	reqs := deep.Requests(res)
+	offerRespond := false
+	for _, req := range reqs {
+		offerRespond = offerRespond || slices.Contains(req.Allowed, deep.Respond)
+	}
+	if len(reqs) != 1 || !offerRespond {
+		t.Fatalf("coding policy approval does not offer respond: %+v", reqs)
+	}
+
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: deep.Decision{Type: deep.Respond, Message: "operator completed it manually"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("resumed %+v", res)
+	}
+	if _, err := os.Stat(filepath.Join(workdir, "responded.txt")); !os.IsNotExist(err) {
+		t.Fatalf("respond unexpectedly executed write_file: %v", err)
+	}
+	operatorResult := false
+	for _, message := range res.Messages {
+		for _, block := range message.Content {
+			if block.Type == schema.BlockToolResult && block.ToolCallID == "write" && !block.IsError &&
+				len(block.Content) == 1 && block.Content[0].Text == "operator completed it manually" {
+				operatorResult = true
+			}
+		}
+	}
+	if !operatorResult {
+		t.Fatalf("respond did not become the successful tool result: %+v", res.Messages)
+	}
+}
+
+func TestPolicyRespondSurvivesSmallTalkBeforeFirstApproval(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		textStep("hello"),
+		callStep("write", "write_file", `{"path":"after-small-talk.txt","content":"must not be written"}`),
+		textStep("done"),
+	}})
+	a, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	res, err := a.Invoke(ctx, "", deep.Prompt("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("small talk %+v", res)
+	}
+	res, err = a.Invoke(ctx, res.Thread, deep.Prompt("write"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("approval after small talk %+v", res)
+	}
+	reqs := deep.Requests(res)
+	offerRespond := false
+	for _, req := range reqs {
+		offerRespond = offerRespond || slices.Contains(req.Allowed, deep.Respond)
+	}
+	if !offerRespond {
+		t.Fatalf("respond disappeared after small talk: %+v", reqs)
+	}
+}
+
+func TestPolicyRespondUpgradeKeepsOldApprovalsResumable(t *testing.T) {
+	workdir, conf := setupProject(t)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("write", "write_file", `{"path":"legacy.txt","content":"approved"}`),
+		textStep("done"),
+	}})
+	legacyPolicy := deep.Policy(deep.PolicyConfig{Policy: policy.Config{Mode: policy.ModeSuggest}, Env: policy.Env{Sandboxed: true}})
+	legacy, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk, Middleware: []agent.Middleware{legacyPolicy}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := legacy.Invoke(ctx, "", deep.Prompt("run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paused.Status != agent.StatusPaused || len(paused.Pending) != 1 {
+		t.Fatalf("paused %+v", paused)
+	}
+	if err := legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := code.New(m, code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upgraded.Close()
+	res, err := upgraded.Resume(ctx, paused.Thread, map[string]any{paused.Pending[0].Key: deep.Decision{Type: deep.Approve}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("resumed legacy approval %+v", res)
+	}
+	if b, err := os.ReadFile(filepath.Join(workdir, "legacy.txt")); err != nil || string(b) != "approved" {
+		t.Fatalf("legacy approved write = %q, %v", b, err)
+	}
+}
+
 func TestApprovalModeChangesAffectOnlyNewToolCalls(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string

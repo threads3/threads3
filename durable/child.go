@@ -101,6 +101,12 @@ func Version(c Ctx, changeID string, min, max int) int {
 	if err := c.ex.encounter(key, "version"); err != nil {
 		panic(err)
 	}
+	// The existence check must be atomic with the append. Parallel tool calls
+	// can reach the same newly introduced pin before either worker has folded
+	// its record; without this lock both append it and the thread becomes
+	// unreadable as a duplicate version change.
+	c.ex.versionMu.Lock()
+	defer c.ex.versionMu.Unlock()
 	if rec, ok := c.ex.versionData(changeID); ok {
 		if rec.Version < min || rec.Version > max {
 			panic(systemf(fmt.Errorf("%w: change %q recorded version %d outside [%d, %d]", ErrNondeterministic, changeID, rec.Version, min, max)))
