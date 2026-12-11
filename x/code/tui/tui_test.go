@@ -470,6 +470,49 @@ func TestApprovalAnswerResumes(t *testing.T) {
 	assertRows(1)
 }
 
+func TestApprovalRespondReturnsOperatorResultWithoutRunningTool(t *testing.T) {
+	dir := t.TempDir()
+	conf := t.TempDir()
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopToolUse, Content: []schema.Block{{Type: schema.BlockToolUse, ToolCallID: "w", ToolName: "write_file", Input: json.RawMessage(`{"path":"manual.txt","content":"must not be written"}`)}}}},
+		{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn, Content: []schema.Block{{Type: schema.BlockText, Text: "done"}}}},
+	}})
+	a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: conf, ApprovalMode: code.ModeAsk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	model := tui.New(tui.Config{Agent: a, Workdir: dir})
+	for _, r := range "write" {
+		model, _ = model.Update(key(r, string(r)))
+	}
+	var cmd tea.Cmd
+	model, cmd = model.Update(key(tea.KeyEnter, ""))
+	model = drain(t, model, cmd)
+	if view := model.View().Content; !strings.Contains(view, "approval required") || !strings.Contains(view, "r respond") {
+		t.Fatalf("approval does not offer respond in %q", view)
+	}
+	model, cmd = model.Update(key('r', "r"))
+	if cmd != nil {
+		t.Fatal("entering respond mode resumed the approval before operator text")
+	}
+	model, cmd = model.Update(key(tea.KeyEnter, ""))
+	if cmd != nil || !strings.Contains(model.View().Content, "respond requires a non-empty result") {
+		t.Fatalf("empty respond was accepted or did not explain the requirement: %q", model.View().Content)
+	}
+	for _, r := range "operator finished it manually" {
+		model, _ = model.Update(key(r, string(r)))
+	}
+	model, cmd = model.Update(key(tea.KeyEnter, ""))
+	model = drain(t, model, cmd)
+	if _, err := os.Stat(filepath.Join(dir, "manual.txt")); !os.IsNotExist(err) {
+		t.Fatalf("respond unexpectedly executed write_file: %v", err)
+	}
+	if view := model.View().Content; !strings.Contains(view, "done") {
+		t.Fatalf("respond did not resume the turn: %q", view)
+	}
+}
+
 func TestApprovalShortcutsOnlyOnEmptyDraft(t *testing.T) {
 	for _, tc := range []struct {
 		mode   code.ApprovalMode

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -85,6 +86,11 @@ type uiModel struct {
 	order      []approvalItem
 	decisions  map[string]deep.Decision
 	paused     *agent.Result
+	// responding means the input editor is collecting the operator-authored
+	// successful result for the current approval, not a normal prompt. The mode
+	// is explicit so an ordinary follow-up typed during an approval can never be
+	// silently reinterpreted as fabricated tool output.
+	responding bool
 	text       strings.Builder
 	queue      []code.QueuedMessage
 	// retrying is user input accepted while the durable thread was still
@@ -349,12 +355,18 @@ func (m *uiModel) transcriptContent() string {
 
 func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	key := tea.Key(msg)
-	if len(m.pending) > 0 && m.input.Value() == "" {
+	if len(m.pending) > 0 && !m.responding && m.input.Value() == "" {
 		switch strings.ToLower(key.Text) {
 		case "y":
 			return m, m.answer(deep.Decision{Type: deep.Approve})
 		case "n":
 			return m, m.answer(deep.Decision{Type: deep.Reject})
+		case "r":
+			if len(m.order) != 0 && slices.Contains(m.order[0].req.Allowed, deep.Respond) {
+				m.responding = true
+				m.line(helpStyle.Render("type the tool result to return without running the tool, then Enter; Escape leaves respond mode"))
+				return m, nil
+			}
 		}
 	}
 	if key.Mod&tea.ModCtrl != 0 && (key.Code == 'c' || key.Code == 'C') {
@@ -385,9 +397,21 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.layout()
 			return m, nil
 		}
-		text := strings.TrimSpace(m.input.Value())
+		rawText := m.input.Value()
+		text := strings.TrimSpace(rawText)
 		m.input.Reset()
 		m.layout()
+		if m.responding {
+			if text == "" {
+				m.line(errStyle.Render("respond requires a non-empty result; use n to reject instead"))
+				return m, nil
+			}
+			m.responding = false
+			// Unlike ordinary prompts, a respond answer is tool output verbatim.
+			// Preserve leading/trailing whitespace the operator deliberately typed;
+			// trimming is used only to reject a whitespace-only non-answer.
+			return m, m.answer(deep.Decision{Type: deep.Respond, Message: rawText})
+		}
 		if text == "" {
 			return m, nil
 		}
@@ -408,6 +432,14 @@ func (m *uiModel) key(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyEscape:
+		if m.responding {
+			// Keep the typed text visible as an ordinary draft rather than
+			// deleting user input. It is not submitted as a tool result unless
+			// the operator explicitly enters respond mode again.
+			m.responding = false
+			m.line(helpStyle.Render("respond mode cancelled"))
+			return m, nil
+		}
 		if m.running && m.cancel != nil {
 			m.cancelling = true
 			m.cancel()
@@ -693,7 +725,11 @@ func (m *uiModel) showApproval() {
 		}
 		detail += args
 	}
-	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — y approve / n reject", r.Tool, detail)))
+	actions := "y approve / n reject"
+	if slices.Contains(r.Allowed, deep.Respond) {
+		actions += " / r respond"
+	}
+	m.line(errStyle.Render(fmt.Sprintf("approval required: %s %s — %s", r.Tool, detail, actions)))
 }
 
 func (m *uiModel) answer(d deep.Decision) tea.Cmd {
