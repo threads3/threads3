@@ -42,18 +42,24 @@ func decodeReconcileResult(raw json.RawMessage) (any, error) {
 	if err := json.Unmarshal(raw, &object); err != nil {
 		return nil, err
 	}
-	// tool.Result has no result member, while agent.ToolOutcome always carries
-	// the tool result under that name. Use the envelope shape rather than
-	// content/entries emptiness as the discriminant: an error outcome can
-	// legitimately have no content and an empty middleware-entry slice.
+	// tool.Result has no result or entries member, while agent.ToolOutcome
+	// carries the tool result and any middleware-owned entries under those
+	// names. Either member therefore discriminates the envelope: an applied
+	// error outcome can legitimately have no content, and middleware state is
+	// meaningful even when the operator leaves the plain result empty.
+	envelope := false
 	for name := range object {
-		if strings.EqualFold(name, "result") {
-			var outcome agent.ToolOutcome
-			if err := json.Unmarshal(raw, &outcome); err != nil {
-				return nil, err
-			}
-			return outcome, nil
+		if strings.EqualFold(name, "result") || strings.EqualFold(name, "entries") {
+			envelope = true
+			break
 		}
+	}
+	if envelope {
+		var outcome agent.ToolOutcome
+		if err := json.Unmarshal(raw, &outcome); err != nil {
+			return nil, err
+		}
+		return outcome, nil
 	}
 	var result tool.Result
 	if err := json.Unmarshal(raw, &result); err != nil {
