@@ -38,6 +38,12 @@ func SQLQueueDDL(d log.SQLDialect) []string {
     attempts BIGINT NOT NULL DEFAULT 0,
     PRIMARY KEY (scope, id)` + index + `
 )` + opts
+	placements := `CREATE TABLE IF NOT EXISTS serve_queue_placement (
+    scope ` + key + ` NOT NULL,
+    id ` + key + ` NOT NULL,
+    placement ` + key + ` NOT NULL,
+    PRIMARY KEY (scope, id)
+)` + opts
 	runs := `CREATE TABLE IF NOT EXISTS serve_runs (
     scope ` + key + ` NOT NULL,
     id ` + key + ` NOT NULL,
@@ -50,9 +56,9 @@ func SQLQueueDDL(d log.SQLDialect) []string {
     PRIMARY KEY (scope, id)
 )` + opts
 	if d == log.MySQL {
-		return []string{ddl, runs}
+		return []string{ddl, placements, runs}
 	}
-	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`, runs}
+	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`, placements, runs}
 }
 
 const (
@@ -150,9 +156,10 @@ func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOpt
 }
 
 // normalizePlacements removes duplicates and redundant empty entries once, then
-// prebuilds the dialect-aware dequeue predicate. The empty placement key is
-// always included separately because it means “unconstrained”, not one of the
-// worker's advertised placement groups.
+// prebuilds the dialect-aware dequeue predicate. Placement rows live in a
+// side table keyed by the queue row's scope and id. Missing metadata means
+// unconstrained, which keeps rows written before placement existed drainable
+// without ALTERing legacy queue tables.
 func (q *SQLQueue) normalizePlacements() {
 	seen := map[string]bool{}
 	accepted := q.placements[:0]
@@ -167,33 +174,23 @@ func (q *SQLQueue) normalizePlacements() {
 	if len(q.placements) == 0 {
 		return
 	}
-	keys := append([]string{""}, q.placements...)
-	clauses := make([]string, 0, len(keys))
-	expr := q.placementExpr()
-	for _, key := range keys {
-		clauses = append(clauses, "("+q.eq(expr)+")")
+	clauses := make([]string, 0, len(q.placements))
+	for _, key := range q.placements {
+		clauses = append(clauses, "("+q.eq("p.placement")+")")
 		q.placementArgs = append(q.placementArgs, q.eqArgs(key)...)
 	}
-	q.placementSQL = " AND (" + strings.Join(clauses, " OR ") + ")"
+	correlation := q.placementCorrelation()
+	missing := `NOT EXISTS (SELECT 1 FROM serve_queue_placement p WHERE ` + correlation + `)`
+	matching := `EXISTS (SELECT 1 FROM serve_queue_placement p WHERE ` + correlation + ` AND (` + strings.Join(clauses, ` OR `) + `))`
+	q.placementSQL = ` AND (` + missing + ` OR ` + matching + `)`
 }
 
-// placementExpr extracts the admission-time placement key from the durable
-// task JSON. Keeping placement inside the existing input document is deliberate:
-// rolling upgrades and least-privilege workers must be able to resume existing
-// queue tables without first acquiring ALTER. Rows written before placement
-// existed have no field and therefore evaluate to the empty unconstrained key.
-// The predicate is applied after the indexed scope/lease prefix; queue rows are
-// operational and normally bounded, so correctness and compatibility are more
-// important here than maintaining a second generated index representation.
-func (q *SQLQueue) placementExpr() string {
-	switch q.d {
-	case log.Postgres:
-		return `COALESCE(input::jsonb ->> 'placement','')`
-	case log.MySQL:
-		return `COALESCE(JSON_UNQUOTE(JSON_EXTRACT(input,'$.placement')),'')`
-	default:
-		return `COALESCE(json_extract(input,'$.placement'),'')`
-	}
+// placementCorrelation compares the side-table primary key with the outer
+// queue row. Identifier equality is part of queue isolation, so legacy MySQL
+// collation or charset conversion must not make case-equivalent scopes or ids
+// share placement metadata.
+func (q *SQLQueue) placementCorrelation() string {
+	return q.eqColumns("p.scope", "serve_queue.scope") + " AND " + q.eqColumns("p.id", "serve_queue.id")
 }
 
 func (q *SQLQueue) nowExpr() string {
@@ -237,6 +234,17 @@ func (q *SQLQueue) eq(column string) string {
 	return column + " = ?"
 }
 
+// eqColumns renders exact equality between two identifier columns. Unlike eq,
+// no indexed candidate predicate or wire placeholder is needed because both
+// sides are database values; on legacy MySQL tables the explicit utf8mb4
+// binary comparison is therefore the whole predicate.
+func (q *SQLQueue) eqColumns(left, right string) string {
+	if q.d == log.MySQL {
+		return "CONVERT(" + left + " USING utf8mb4) COLLATE utf8mb4_0900_bin = CONVERT(" + right + " USING utf8mb4) COLLATE utf8mb4_0900_bin"
+	}
+	return left + " = " + right
+}
+
 // eqArgs expands identifier values in the same left-to-right order as the eq
 // predicates in a query. PostgreSQL and SQLite need one argument per column;
 // MySQL needs the same value for its indexed collation-candidate predicate and
@@ -273,10 +281,7 @@ type sqlInput struct {
 	Tenant        string `json:"tenant,omitempty"`
 	User          string `json:"user,omitempty"`
 	QuotaAdmitted bool   `json:"quota_admitted,omitempty"`
-	// Placement lives in the task JSON rather than a schema column so upgraded
-	// workers can use placement on pre-existing queue tables without ALTER.
-	Placement string `json:"placement,omitempty"`
-	Key       string `json:"key,omitempty"`
+	Key           string `json:"key,omitempty"`
 	// Messages remains raw until the execution shape is known. Ordinary input
 	// rows still contain the historical message array; reconcile rows contain
 	// the compatibility sentinel object documented below. Decoding this field
@@ -314,7 +319,7 @@ func marshalSQLInput(t Task) ([]byte, error) {
 	if t.Reconcile != nil {
 		messages = json.RawMessage(sqlQueuedReconcileMessages)
 	}
-	return json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Placement: t.Placement, Key: t.Input.Key, Messages: messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers, Reconcile: t.Reconcile})
+	return json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers, Reconcile: t.Reconcile})
 }
 
 func decodeSQLMessages(raw json.RawMessage) ([]schema.Message, error) {
@@ -351,6 +356,15 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		q.scope, t.ID, t.Agent, t.Thread, string(raw))
 	if err != nil {
 		return err
+	}
+	// Empty placement deliberately has no side-table row. That one representation
+	// covers both intentionally unconstrained new work and legacy rows written
+	// before placement existed, so rolling upgrades never need to rewrite or
+	// ALTER the historical queue table.
+	if t.Placement != "" {
+		if _, err := tx.ExecContext(ctx, q.query(`INSERT INTO serve_queue_placement (scope,id,placement) VALUES (?,?,?)`), q.scope, t.ID, t.Placement); err != nil {
+			return err
+		}
 	}
 	if err := q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "queued"}, false); err != nil {
 		return err
@@ -451,11 +465,15 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	t.Tenant = in.Tenant
 	t.User = in.User
 	t.QuotaAdmitted = in.QuotaAdmitted
-	t.Placement = in.Placement
 	t.Input.Key = in.Key
 	t.Input.Entries = in.Entries
 	t.ResumeAnswers = in.ResumeAnswers
 	t.Reconcile = in.Reconcile
+	placement, err := q.readPlacement(ctx, tx, t.ID)
+	if err != nil {
+		return nil, false, err
+	}
+	t.Placement = placement
 	if err := q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "running"}, false); err != nil {
 		return nil, false, err
 	}
@@ -463,6 +481,28 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 		return nil, false, err
 	}
 	return &sqlLease{q: q, task: t, owner: leaseOwner, attempts: attempts + 1}, true, nil
+}
+
+// readPlacement returns the side-table constraint for one leased queue row.
+// Missing metadata is the portable representation of an unconstrained task,
+// including every row written before placement-aware workers existed.
+func (q *SQLQueue) readPlacement(ctx context.Context, tx *sql.Tx, taskID string) (string, error) {
+	var placement string
+	err := tx.QueryRowContext(ctx, q.query(`SELECT placement FROM serve_queue_placement WHERE `+q.eq("scope")+` AND `+q.eq("id")+` LIMIT 1`), q.eqArgs(q.scope, taskID)...).Scan(&placement)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return placement, nil
+}
+
+// deletePlacement removes routing metadata together with its queue row. The
+// helper is idempotent because empty-placement tasks intentionally have no row.
+func (q *SQLQueue) deletePlacement(ctx context.Context, tx *sql.Tx, taskID string) error {
+	_, err := tx.ExecContext(ctx, q.query(`DELETE FROM serve_queue_placement WHERE `+q.eq("scope")+` AND `+q.eq("id")), q.eqArgs(q.scope, taskID)...)
+	return err
 }
 
 // CancelTask removes a queued or leased task, making cancellation durable:
@@ -484,6 +524,9 @@ func (q *SQLQueue) CancelTask(ctx context.Context, id string) error {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, q.query("DELETE FROM serve_queue WHERE "+q.eq("scope")+" AND "+q.eq("id")), q.eqArgs(q.scope, id)...); err != nil {
+		return err
+	}
+	if err := q.deletePlacement(ctx, tx, id); err != nil {
 		return err
 	}
 	if err := q.writeRun(ctx, tx, &Run{ID: id, Status: "cancelled"}, true); err != nil {
@@ -600,6 +643,9 @@ func (l *sqlLease) Done(ctx context.Context) error {
 	if err := leaseRowsAffected(res); err != nil {
 		return err
 	}
+	if err := l.q.deletePlacement(ctx, tx, l.task.ID); err != nil {
+		return err
+	}
 	if err := l.q.writeRun(ctx, tx, &Run{ID: l.task.ID, Status: "done"}, true); err != nil {
 		return err
 	}
@@ -622,6 +668,9 @@ func (l *sqlLease) DoneRun(ctx context.Context, run *Run) error {
 		return err
 	}
 	if err := leaseRowsAffected(res); err != nil {
+		return err
+	}
+	if err := l.q.deletePlacement(ctx, tx, l.task.ID); err != nil {
 		return err
 	}
 	if err := l.q.writeRun(ctx, tx, run, false); err != nil {
