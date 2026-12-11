@@ -53,3 +53,10 @@ func TestDurableReconcileVerdictCanonicalizesEmptyEntries(t *testing.T) {
 		t.Fatalf("empty retry outcome differs: null=%s empty=%s", nullWire, emptyWire)
 	}
 }
+
+func TestDecodeReconcileResultRejectsFlatResultWithEntries(t *testing.T) {
+	raw := json.RawMessage(`{"content":[{"type":"text","text":"charged"}],"is_error":true,"entries":[]}`)
+	if _, err := decodeReconcileResult(raw); err == nil {
+		t.Fatal("mixed flat tool result and entries envelope was accepted")
+	}
+}

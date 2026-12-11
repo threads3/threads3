@@ -49,11 +49,20 @@ func decodeReconcileResult(raw json.RawMessage) (any, error) {
 	// error outcome can legitimately have no content, and middleware state is
 	// meaningful even when the operator leaves the plain result empty.
 	envelope := false
+	mixed := false
 	for name := range object {
 		if strings.EqualFold(name, "result") || strings.EqualFold(name, "entries") {
 			envelope = true
-			break
+		} else {
+			mixed = true
 		}
+	}
+	// A flat tool.Result accidentally carrying entries is ambiguous: treating
+	// it as an envelope would erase the flat content and error flag, while
+	// treating it as a result would erase middleware state. Reject that shape
+	// at admission instead of choosing which operator evidence to discard.
+	if envelope && mixed {
+		return nil, errors.New("reconcile result mixes a flat tool result with an outcome envelope")
 	}
 	if envelope {
 		var outcome agent.ToolOutcome
