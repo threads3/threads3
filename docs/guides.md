@@ -187,6 +187,7 @@ Core endpoints:
 | `POST` | `/v1/threads` | Create a thread bound to an agent (`{"agent":"assistant","id":"optional"}`). |
 | `GET` | `/v1/threads/{id}` | Thread metadata plus projected `ready` / `paused` / `outcome_unknown` / `unknown` state and visible pending approvals. |
 | `POST` | `/v1/threads/{id}/runs` | Send `prompt` or `messages`; waits for the run by default, returns immediately with `background=true`, streams SSE with `?stream=true`. |
+| `GET` | `/v1/threads/{id}/runs` | List bounded operational run summaries for the thread, including shared SQL rows visible after a worker restart. |
 | `GET` / `DELETE` | `/v1/threads/{id}/runs/{run}` | Poll or cancel a queued/background run. |
 | `POST` | `/v1/threads/{id}/resume` | Answer approval/input waits (`{"answers":{"<key>":true}}`). The default waits synchronously; `background=true` durably queues the answer write plus continuation and returns a run id. Empty answers in background mode request continuation-only recovery after a previously written answer. `background` and `stream` are mutually exclusive. |
 | `POST` | `/v1/threads/{id}/reconcile` | Apply or rerun an outcome-unknown side effect. |

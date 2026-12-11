@@ -1,0 +1,276 @@
+package mysql_test
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"testing"
+	"time"
+
+	gomysql "github.com/go-sql-driver/mysql"
+
+	"github.com/threads3/threads3/agent"
+	"github.com/threads3/threads3/log"
+	"github.com/threads3/threads3/x/serve"
+)
+
+// TestSQLQueueScopeComparisonExact reproduces MySQL's default case-insensitive
+// database collation against the serve queue tables. Scope is an isolation
+// boundary, not a display label: Scope and scope must never share rows merely
+// because the database was created with an ai_ci collation.
+func TestSQLQueueScopeComparisonExact(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	upper, err := serve.NewSQLQueue(db, log.MySQL, "Scope", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upper.Close()
+	lower, err := serve.NewSQLQueue(db, log.MySQL, "scope", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lower.Close()
+	if err := upper.Enqueue(ctx, serve.Task{ID: "run-scope", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := lower.Runs(ctx, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("lowercase scope listed uppercase rows: %+v", runs)
+	}
+	short, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	lease, err := lower.Dequeue(short)
+	if err == nil {
+		_ = lease.Done(context.Background())
+		t.Fatal("lowercase scope dequeued uppercase-scope work")
+	}
+	lease, err = upper.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().ID != "run-scope" {
+		t.Fatalf("uppercase scope dequeued %+v", lease.Task())
+	}
+	if err := lease.Renew(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSQLQueueLegacyMySQLNonASCIIScope reproduces a pre-existing queue table
+// created with a non-UTF8 latin1 collation. The scope café is representable
+// there, so admission succeeds; a byte-wise comparison against the UTF-8
+// connection spelling must not strand that row from its own worker.
+func TestSQLQueueLegacyMySQLNonASCIIScope(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	legacy := []string{
+		`CREATE TABLE serve_queue (
+    scope VARCHAR(191) NOT NULL,
+    id VARCHAR(191) NOT NULL,
+    agent VARCHAR(191) NOT NULL,
+    thread_id VARCHAR(191) NOT NULL,
+    input LONGTEXT NOT NULL,
+    enqueued_ms BIGINT NOT NULL,
+    owner VARCHAR(191) NOT NULL DEFAULT '',
+    lease_until_ms BIGINT NOT NULL DEFAULT 0,
+    attempts BIGINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, id),
+    KEY serve_queue_ready (scope, lease_until_ms, enqueued_ms, id)
+) ENGINE=InnoDB DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci`,
+		`CREATE TABLE serve_runs (
+    scope VARCHAR(191) NOT NULL,
+    id VARCHAR(191) NOT NULL,
+    agent VARCHAR(191) NOT NULL,
+    thread_id VARCHAR(191) NOT NULL,
+    run_status VARCHAR(191) NOT NULL,
+    run_result LONGTEXT,
+    run_error LONGTEXT,
+    updated_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, id)
+) ENGINE=InnoDB DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci`,
+	}
+	for _, ddl := range legacy {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "café", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-cafe", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	lease, err := q.Dequeue(short)
+	if err != nil {
+		t.Fatalf("non-ASCII scope could not dequeue its own row: %v", err)
+	}
+	if lease.Task().ID != "run-cafe" {
+		t.Fatalf("dequeued %+v", lease.Task())
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSQLQueueMySQLColumnCollationOverride reproduces a manually provisioned
+// table whose default is binary but whose scope column was explicitly left at
+// the case-insensitive database collation. Table-level catalog checks must not
+// be treated as proof that the identifier columns themselves compare exactly.
+func TestSQLQueueMySQLColumnCollationOverride(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, ddl := range serve.SQLQueueDDL(log.MySQL) {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, table := range []string{"serve_queue", "serve_runs"} {
+		if _, err := db.Exec(`ALTER TABLE ` + table + ` MODIFY scope VARCHAR(191) COLLATE utf8mb4_0900_ai_ci NOT NULL`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	upper, err := serve.NewSQLQueue(db, log.MySQL, "Scope", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upper.Close()
+	lower, err := serve.NewSQLQueue(db, log.MySQL, "scope", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lower.Close()
+	if err := upper.Enqueue(ctx, serve.Task{ID: "run-override", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := lower.Runs(ctx, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("case-equivalent scope listed foreign rows: %+v", runs)
+	}
+}
+
+// TestSQLQueueLegacyMySQLDoesNotRequireAlter reproduces a least-privilege
+// worker upgrading a database whose queue tables already exist. Queue startup
+// must not depend on acquiring a new ALTER grant just to resume existing jobs.
+func TestSQLQueueLegacyMySQLDoesNotRequireAlter(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	root, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, ddl := range serve.SQLQueueDDL(log.MySQL) {
+		if _, err := root.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, table := range []string{"serve_queue", "serve_runs"} {
+		if _, err := root.Exec(`ALTER TABLE ` + table + ` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := gomysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(`DROP USER IF EXISTS 'queue_noalter'@'%'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(`CREATE USER 'queue_noalter'@'%' IDENTIFIED BY 'queue-noalter-pw'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = root.Exec(`DROP USER IF EXISTS 'queue_noalter'@'%'`) })
+	if _, err := root.Exec(`GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON ` + cfg.DBName + `.* TO 'queue_noalter'@'%'`); err != nil {
+		t.Fatal(err)
+	}
+	cfg.User = "queue_noalter"
+	cfg.Passwd = "queue-noalter-pw"
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "limited", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-limited", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().ID != "run-limited" {
+		t.Fatalf("dequeued %+v", lease.Task())
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSQLQueueMySQLLatin1InterpolatedConnection reproduces a client connection
+// that both forces a legacy charset and interpolates parameters locally. The
+// exact comparison must remain valid SQL for the literal produced by that
+// connection rather than only for server-side utf8mb4 parameters.
+func TestSQLQueueMySQLLatin1InterpolatedConnection(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	db, err := sql.Open("mysql", dsn+sep+"charset=latin1&interpolateParams=true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "interpolated", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-interpolated", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().ID != "run-interpolated" {
+		t.Fatalf("dequeued %+v", lease.Task())
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

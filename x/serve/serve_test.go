@@ -478,6 +478,274 @@ func (a *blockingAgent) Reconcile(context.Context, string, string, durable.Verdi
 }
 func (a *blockingAgent) Steer(context.Context, string, ...schema.Message) error { return nil }
 
+type fullRunReloadQueue struct {
+	*MemoryQueue
+	summaries []RunSummary
+}
+
+func (q *fullRunReloadQueue) Run(context.Context, string) (*Run, error) {
+	return nil, errors.New("full run result reloaded")
+}
+
+func (q *fullRunReloadQueue) Runs(context.Context, string) ([]RunSummary, error) {
+	return append([]RunSummary(nil), q.summaries...), nil
+}
+
+type gatedAdmissionQueue struct {
+	entered   chan struct{}
+	release   chan struct{}
+	closed    chan struct{}
+	once      sync.Once
+	closeOnce sync.Once
+	mu        sync.Mutex
+	tasks     map[string]Task
+}
+
+func newGatedAdmissionQueue() *gatedAdmissionQueue {
+	return &gatedAdmissionQueue{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}), tasks: map[string]Task{}}
+}
+
+func (q *gatedAdmissionQueue) Enqueue(ctx context.Context, task Task) error {
+	q.once.Do(func() { close(q.entered) })
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-q.release:
+	}
+	q.mu.Lock()
+	q.tasks[task.ID] = task
+	q.mu.Unlock()
+	return nil
+}
+
+func (q *gatedAdmissionQueue) Dequeue(ctx context.Context) (Lease, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-q.closed:
+		return nil, ErrQueueClosed
+	}
+}
+
+func (q *gatedAdmissionQueue) Close() error {
+	q.closeOnce.Do(func() { close(q.closed) })
+	return nil
+}
+
+func (q *gatedAdmissionQueue) CancelTask(_ context.Context, id string) error {
+	q.mu.Lock()
+	delete(q.tasks, id)
+	q.mu.Unlock()
+	return nil
+}
+
+func (q *gatedAdmissionQueue) Run(_ context.Context, id string) (*Run, error) {
+	q.mu.Lock()
+	task, ok := q.tasks[id]
+	q.mu.Unlock()
+	if !ok {
+		return nil, errNotFound("run")
+	}
+	return &Run{ID: task.ID, Agent: task.Agent, Thread: task.Thread, Status: "queued"}, nil
+}
+
+func (q *gatedAdmissionQueue) Runs(_ context.Context, thread string) ([]RunSummary, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := []RunSummary{}
+	for _, task := range q.tasks {
+		if task.Thread == thread {
+			out = append(out, RunSummary{ID: task.ID, Agent: task.Agent, Thread: task.Thread, Status: "queued"})
+		}
+	}
+	return out, nil
+}
+
+// TestRunsListsQueuedRunBeforeThreadCreation reproduces webhook-style intake:
+// the queue can legitimately hold the first invocation for a thread whose log
+// is created only when Invoke starts. The operational run collection must
+// expose that queued row so an operator can cancel it before execution.
+func TestRunsListsQueuedRunBeforeThreadCreation(t *testing.T) {
+	store := log.NewMemory()
+	blocker := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(blocker.finish)
+	registry := NewRegistry()
+	registry.Register("tester", func(context.Context) (Agent, error) { return blocker, nil })
+	s, err := New(Config{Agents: registry, Store: store, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := s.EnqueueRun(t.Context(), "tester", "busy-thread", agent.Prompt("busy")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-blocker.started:
+	case <-time.After(time.Second):
+		t.Fatal("first run did not start")
+	}
+	runID, err := s.EnqueueRun(t.Context(), "tester", "uncreated-thread", agent.Prompt("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.Runs(t.Context(), "uncreated-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "queued" {
+		t.Fatalf("queued uncreated-thread runs %+v, want %q", runs, runID)
+	}
+}
+
+// TestDistributedRunHiddenUntilQueueAdmission reproduces the publication race
+// in durable queue admission: a run visible while Enqueue is still pending can
+// be cancelled before its SQL row exists, after which another worker may lease
+// the admitted row. Clients must not be able to target the run until queue
+// admission has committed.
+func TestDistributedRunHiddenUntilQueueAdmission(t *testing.T) {
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: "admission-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	q := newGatedAdmissionQueue()
+	a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry()
+	registry.Register("tester", func(context.Context) (Agent, error) { return a, nil })
+	s, err := New(Config{Agents: registry, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	type enqueueResult struct {
+		id  string
+		err error
+	}
+	enqueued := make(chan enqueueResult, 1)
+	go func() {
+		id, err := s.EnqueueRun(t.Context(), "tester", "admission-thread", agent.Prompt("hello"))
+		enqueued <- enqueueResult{id: id, err: err}
+	}()
+	select {
+	case <-q.entered:
+	case <-time.After(time.Second):
+		t.Fatal("queue admission did not start")
+	}
+	runs, err := s.Runs(t.Context(), "admission-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("unadmitted run was visible: %+v", runs)
+	}
+	close(q.release)
+	result := <-enqueued
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	runs, err = s.Runs(t.Context(), "admission-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != result.id {
+		t.Fatalf("admitted runs %+v, want %q", runs, result.id)
+	}
+}
+
+// TestRunsDoesNotReloadFullResults reproduces a restarted SQL worker listing
+// terminal runs whose stored results contain the whole model-visible
+// conversation. The summary rows already contain every field the listing
+// promises; resolving them through Run would repeatedly decode those large
+// transcripts for no semantic benefit.
+func TestRunsDoesNotReloadFullResults(t *testing.T) {
+	store := log.NewMemory()
+	h, err := store.Create(t.Context(), log.Header{ID: "summary-thread", Meta: map[string]string{"agent": "tester"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Close()
+	q := &fullRunReloadQueue{MemoryQueue: NewMemoryQueue(1), summaries: []RunSummary{{ID: "shared-run", Agent: "tester", Thread: "summary-thread", Status: "done"}}}
+	s, err := New(Config{Agents: NewRegistry(), Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	runs, err := s.Runs(t.Context(), "summary-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != "shared-run" || runs[0].Status != "done" {
+		t.Fatalf("summary runs %+v", runs)
+	}
+}
+
+func TestRESTListsRunsForOneThread(t *testing.T) {
+	store := log.NewMemory()
+	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return blocked, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { blocked.finish(); s.Close() })
+	h := s.Handler()
+	createThread(t, h, "list-thread")
+	createThread(t, h, "other-thread")
+	enqueue := func(thread string) string {
+		t.Helper()
+		w := post(t, h, "/v1/threads/"+thread+"/runs?background=true", map[string]any{"prompt": "work"})
+		if w.Code != 202 {
+			t.Fatalf("enqueue %s: %d %s", thread, w.Code, w.Body)
+		}
+		var admitted struct{ Run string }
+		if err := json.Unmarshal(w.Body.Bytes(), &admitted); err != nil || admitted.Run == "" {
+			t.Fatalf("admission %s: %s err=%v", thread, w.Body.Bytes(), err)
+		}
+		return admitted.Run
+	}
+	running := enqueue("list-thread")
+	select {
+	case <-blocked.started:
+	case <-time.After(time.Second):
+		t.Fatal("first run did not start")
+	}
+	queued := enqueue("list-thread")
+	other := enqueue("other-thread")
+
+	runsFor := func(thread string) []RunSummary {
+		t.Helper()
+		w := get(t, h, "/v1/threads/"+thread+"/runs")
+		if w.Code != 200 {
+			t.Fatalf("list %s: %d %s", thread, w.Code, w.Body)
+		}
+		var body struct {
+			Runs []RunSummary `json:"runs"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Runs
+	}
+	runs := runsFor("list-thread")
+	if len(runs) != 2 || runs[0].ID != running || runs[0].Status != "running" || runs[1].ID != queued || runs[1].Status != "queued" {
+		t.Fatalf("listed runs %+v, want running %q then queued %q", runs, running, queued)
+	}
+	for _, run := range runs {
+		if run.ID == other {
+			t.Fatalf("list leaked another thread: %+v", runs)
+		}
+	}
+	others := runsFor("other-thread")
+	if len(others) != 1 || others[0].ID != other {
+		t.Fatalf("other thread runs %+v, want only %q", others, other)
+	}
+}
+
 func TestCancelQueuedRunDoesNotExecute(t *testing.T) {
 	store := log.NewMemory()
 	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}

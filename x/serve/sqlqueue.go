@@ -23,7 +23,7 @@ func SQLQueueDDL(d log.SQLDialect) []string {
 	key, data, opts := "TEXT", "TEXT", ""
 	index := ""
 	if d == log.MySQL {
-		key, data, opts = "VARCHAR(191)", "LONGTEXT", " ENGINE=InnoDB"
+		key, data, opts = "VARCHAR(191)", "LONGTEXT", " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"
 		index = ",\n    KEY serve_queue_ready (scope, lease_until_ms, enqueued_ms, id)"
 	}
 	ddl := `CREATE TABLE IF NOT EXISTS serve_queue (
@@ -127,6 +127,43 @@ func (q *SQLQueue) expiryExpr() string {
 	return fmt.Sprintf("(%s+%d)", q.nowExpr(), ms)
 }
 
+// eq renders exact equality for one internally controlled identifier column.
+// MySQL deployments created before the DDL pinned a binary collation may use
+// case-insensitive column collations or non-UTF-8 legacy encodings. The first
+// predicate deliberately uses the column's own collation so MySQL can perform
+// an indexed range lookup and narrow InnoDB row locks; the second applies an
+// explicit utf8mb4 binary collation to the comparison itself. Unlike a BINARY
+// cast, that compares the same character values after MySQL's normal charset
+// conversion instead of comparing incompatible raw byte encodings. Both sides
+// are converted before COLLATE is applied because a client may force another
+// connection charset and interpolate parameters into string literals; applying
+// a utf8mb4 collation directly to such a literal is rejected by MySQL. Unlike
+// a collation-only predicate, the plain prefix still gives the optimizer an
+// indexable lookup on legacy ai_ci indexes. eqArgs duplicates each MySQL value
+// because the two predicates cannot share one wire placeholder.
+func (q *SQLQueue) eq(column string) string {
+	if q.d == log.MySQL {
+		exactColumn := "CONVERT(" + column + " USING utf8mb4) COLLATE utf8mb4_0900_bin"
+		return column + " = ? AND " + exactColumn + " = CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_bin"
+	}
+	return column + " = ?"
+}
+
+// eqArgs expands identifier values in the same left-to-right order as the eq
+// predicates in a query. PostgreSQL and SQLite need one argument per column;
+// MySQL needs the same value for its indexed collation-candidate predicate and
+// its exact binary-collation predicate.
+func (q *SQLQueue) eqArgs(values ...any) []any {
+	out := make([]any, 0, len(values)*2)
+	for _, value := range values {
+		out = append(out, value)
+		if q.d == log.MySQL {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
 func (q *SQLQueue) query(query string) string {
 	if !q.pg {
 		return query
@@ -228,7 +265,7 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	if q.d != log.SQLite {
 		suffix = " FOR UPDATE SKIP LOCKED"
 	}
-	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms FROM serve_queue WHERE scope=? AND lease_until_ms<`+q.nowExpr()+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), q.scope).
+	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms FROM serve_queue WHERE `+q.eq("scope")+` AND lease_until_ms<`+q.nowExpr()+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), q.eqArgs(q.scope)...).
 		Scan(&t.ID, &t.Agent, &t.Thread, &raw, &leaseUntil)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
@@ -237,8 +274,11 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 		return nil, false, err
 	}
 	leaseOwner := id.New("worker")
-	res, err := tx.ExecContext(ctx, q.query(`UPDATE serve_queue SET owner=?, lease_until_ms=`+q.expiryExpr()+`, attempts=attempts+1 WHERE scope=? AND id=? AND lease_until_ms=?`),
-		leaseOwner, q.scope, t.ID, leaseUntil)
+	updateArgs := []any{leaseOwner}
+	updateArgs = append(updateArgs, q.eqArgs(q.scope, t.ID)...)
+	updateArgs = append(updateArgs, leaseUntil)
+	res, err := tx.ExecContext(ctx, q.query(`UPDATE serve_queue SET owner=?, lease_until_ms=`+q.expiryExpr()+`, attempts=attempts+1 WHERE `+q.eq("scope")+` AND `+q.eq("id")+` AND lease_until_ms=?`),
+		updateArgs...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -283,16 +323,16 @@ func (q *SQLQueue) CancelTask(ctx context.Context, id string) error {
 	}
 	defer tx.Rollback()
 	var queued, recorded int
-	if err := tx.QueryRowContext(ctx, q.query(`SELECT COUNT(*) FROM serve_queue WHERE scope=? AND id=?`), q.scope, id).Scan(&queued); err != nil {
+	if err := tx.QueryRowContext(ctx, q.query("SELECT COUNT(*) FROM serve_queue WHERE "+q.eq("scope")+" AND "+q.eq("id")), q.eqArgs(q.scope, id)...).Scan(&queued); err != nil {
 		return err
 	}
-	if err := tx.QueryRowContext(ctx, q.query(`SELECT COUNT(*) FROM serve_runs WHERE scope=? AND id=?`), q.scope, id).Scan(&recorded); err != nil {
+	if err := tx.QueryRowContext(ctx, q.query("SELECT COUNT(*) FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("id")), q.eqArgs(q.scope, id)...).Scan(&recorded); err != nil {
 		return err
 	}
 	if queued+recorded == 0 {
 		return nil
 	}
-	if _, err := tx.ExecContext(ctx, q.query(`DELETE FROM serve_queue WHERE scope=? AND id=?`), q.scope, id); err != nil {
+	if _, err := tx.ExecContext(ctx, q.query("DELETE FROM serve_queue WHERE "+q.eq("scope")+" AND "+q.eq("id")), q.eqArgs(q.scope, id)...); err != nil {
 		return err
 	}
 	if err := q.writeRun(ctx, tx, &Run{ID: id, Status: "cancelled"}, true); err != nil {
@@ -320,7 +360,7 @@ type sqlLease struct {
 func (l *sqlLease) Task() Task { return l.task }
 
 func (l *sqlLease) Renew(ctx context.Context) error {
-	res, err := l.q.db.ExecContext(ctx, l.q.query(`UPDATE serve_queue SET lease_until_ms=`+l.q.expiryExpr()+` WHERE scope=? AND id=? AND owner=?`), l.q.scope, l.task.ID, l.owner)
+	res, err := l.q.db.ExecContext(ctx, l.q.query("UPDATE serve_queue SET lease_until_ms="+l.q.expiryExpr()+" WHERE "+l.q.eq("scope")+" AND "+l.q.eq("id")+" AND "+l.q.eq("owner")), l.q.eqArgs(l.q.scope, l.task.ID, l.owner)...)
 	if err != nil {
 		return err
 	}
@@ -335,7 +375,7 @@ func (l *sqlLease) Done(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, l.q.query(`DELETE FROM serve_queue WHERE scope=? AND id=? AND owner=?`), l.q.scope, l.task.ID, l.owner)
+	res, err := tx.ExecContext(ctx, l.q.query("DELETE FROM serve_queue WHERE "+l.q.eq("scope")+" AND "+l.q.eq("id")+" AND "+l.q.eq("owner")), l.q.eqArgs(l.q.scope, l.task.ID, l.owner)...)
 	if err != nil {
 		return err
 	}
@@ -359,7 +399,7 @@ func (l *sqlLease) DoneRun(ctx context.Context, run *Run) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, l.q.query(`DELETE FROM serve_queue WHERE scope=? AND id=? AND owner=?`), l.q.scope, l.task.ID, l.owner)
+	res, err := tx.ExecContext(ctx, l.q.query("DELETE FROM serve_queue WHERE "+l.q.eq("scope")+" AND "+l.q.eq("id")+" AND "+l.q.eq("owner")), l.q.eqArgs(l.q.scope, l.task.ID, l.owner)...)
 	if err != nil {
 		return err
 	}
@@ -382,7 +422,7 @@ func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTermi
 	if q.d != log.SQLite {
 		lock = " FOR UPDATE"
 	}
-	err := tx.QueryRowContext(ctx, q.query(`SELECT agent,thread_id,run_status FROM serve_runs WHERE scope=? AND id=?`+lock), q.scope, run.ID).Scan(&existingAgent, &existingThread, &existingStatus)
+	err := tx.QueryRowContext(ctx, q.query("SELECT agent,thread_id,run_status FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("id")+lock), q.eqArgs(q.scope, run.ID)...).Scan(&existingAgent, &existingThread, &existingStatus)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -397,7 +437,7 @@ func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTermi
 		}
 		result = string(raw)
 	}
-	if _, err := tx.ExecContext(ctx, q.query(`DELETE FROM serve_runs WHERE scope=? AND id=?`), q.scope, run.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, q.query("DELETE FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("id")), q.eqArgs(q.scope, run.ID)...); err != nil {
 		return err
 	}
 	agentName, thread := run.Agent, run.Thread
@@ -412,11 +452,44 @@ func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTermi
 	return err
 }
 
+// Runs returns every currently retained operational row for thread. The SQL
+// table is shared runner state rather than durable workflow history: terminal
+// rows are pruned by pruneRuns, while queued/running rows remain visible so a
+// console restarted in another process can still discover work that may be
+// cancelled. Results are deliberately not decoded here because list clients
+// need the bounded RunSummary shape and active rows normally have no result.
+func (q *SQLQueue) Runs(ctx context.Context, thread string) ([]RunSummary, error) {
+	// Keep the operational listing bounded even if crashed workers leave
+	// running rows behind forever: those rows are deliberately excluded from
+	// terminal pruning because a live worker may still own them. Newest rows
+	// are the useful cancellation/discovery candidates, so the cap cannot turn
+	// into an unbounded scan or hide fresh work behind ancient stale rows.
+	rows, err := q.db.QueryContext(ctx, q.query("SELECT id,agent,thread_id,run_status,run_error FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("thread_id")+" ORDER BY updated_ms DESC,id DESC LIMIT 1024"), q.eqArgs(q.scope, thread)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RunSummary{}
+	for rows.Next() {
+		var run RunSummary
+		var runErr sql.NullString
+		if err := rows.Scan(&run.ID, &run.Agent, &run.Thread, &run.Status, &runErr); err != nil {
+			return nil, err
+		}
+		run.Error = runErr.String
+		out = append(out, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Run returns the shared terminal or in-flight state for id.
 func (q *SQLQueue) Run(ctx context.Context, id string) (*Run, error) {
 	var r Run
 	var result, runErr sql.NullString
-	err := q.db.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,run_status,run_result,run_error FROM serve_runs WHERE scope=? AND id=?`), q.scope, id).
+	err := q.db.QueryRowContext(ctx, q.query("SELECT id,agent,thread_id,run_status,run_result,run_error FROM serve_runs WHERE "+q.eq("scope")+" AND "+q.eq("id")), q.eqArgs(q.scope, id)...).
 		Scan(&r.ID, &r.Agent, &r.Thread, &r.Status, &result, &runErr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound("run")
@@ -436,7 +509,7 @@ func (q *SQLQueue) Run(ctx context.Context, id string) (*Run, error) {
 
 func (q *SQLQueue) pruneRuns(ctx context.Context) {
 	day := int64(24 * time.Hour / time.Millisecond)
-	_, _ = q.db.ExecContext(ctx, q.query(fmt.Sprintf(`DELETE FROM serve_runs WHERE scope=? AND run_status IN ('done','paused','outcome_unknown','failed','cancelled') AND updated_ms<(%s-%d)`, q.nowExpr(), day)), q.scope)
+	_, _ = q.db.ExecContext(ctx, q.query(fmt.Sprintf("DELETE FROM serve_runs WHERE "+q.eq("scope")+" AND run_status IN ('done','paused','outcome_unknown','failed','cancelled') AND updated_ms<(%s-%d)", q.nowExpr(), day)), q.eqArgs(q.scope)...)
 }
 
 // ErrQueueLeaseLost reports a renewal or acknowledgement after another owner took the task.
@@ -454,4 +527,5 @@ func leaseRowsAffected(res sql.Result) error {
 }
 
 var _ CancelingQueue = (*SQLQueue)(nil)
+var _ RunListingQueue = (*SQLQueue)(nil)
 var _ Lease = (*sqlLease)(nil)

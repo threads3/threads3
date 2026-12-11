@@ -12,6 +12,7 @@ const SurfaceREST Surface
 const SurfaceResponses Surface
 const SurfaceTriggers Surface
 embed CancelingQueue Queue
+embed RunListingQueue RunRecordingQueue
 embed RunRecordingQueue Queue
 field AgentDiagnostics.Extensions func() (ext.Snapshot, bool)
 field AgentInfo.Capabilities []string
@@ -58,6 +59,11 @@ field Run.ID string
 field Run.Result *agent.Result
 field Run.Status string
 field Run.Thread string
+field RunSummary.Agent string
+field RunSummary.Error string
+field RunSummary.ID string
+field RunSummary.Status string
+field RunSummary.Thread string
 field SDKConfig.Instructions string
 field SDKConfig.OpenModel func(context.Context, string) (model.Model, error)
 field SDKToolSpec.Description string
@@ -102,6 +108,7 @@ method (*SQLQueue) Close() error
 method (*SQLQueue) Dequeue(context.Context) (Lease, error)
 method (*SQLQueue) Enqueue(context.Context, Task) error
 method (*SQLQueue) Run(context.Context, string) (*Run, error)
+method (*SQLQueue) Runs(context.Context, string) ([]RunSummary, error)
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueResume(context.Context, string, string, map[string]any) (string, error)
@@ -112,6 +119,7 @@ method (*Server) EnqueueRunAs(context.Context, string, string, string, string, a
 method (*Server) EnqueueRunFor(context.Context, string, string, string, agent.Input) (string, error)
 method (*Server) Handler() http.Handler
 method (*Server) Run(context.Context, string, string) (*Run, error)
+method (*Server) Runs(context.Context, string) ([]RunSummary, error)
 method (*Server) ServeACP(context.Context, string, io.Reader, io.Writer) error
 method (*Server) ServeStdio(context.Context, io.Reader, io.Writer) error
 method (*Server) WaitRun(context.Context, string) (*Run, error)
@@ -139,6 +147,7 @@ method Queue.Dequeue(context.Context) (Lease, error)
 method Queue.Enqueue(context.Context, Task) error
 method QuotaLease.Done(int64)
 method QuotaPolicy.Admit(context.Context, string, QuotaRequest) (QuotaLease, error)
+method RunListingQueue.Runs(context.Context, string) ([]RunSummary, error)
 method RunRecordingQueue.Run(context.Context, string) (*Run, error)
 method Trigger.Start(context.Context, *Server) error
 type Agent interface
@@ -161,7 +170,9 @@ type QuotaPolicy interface
 type QuotaRequest struct
 type Registry struct
 type Run struct
+type RunListingQueue interface
 type RunRecordingQueue interface
+type RunSummary struct
 type SDKConfig struct
 type SDKToolSpec struct
 type SQLQueue struct
