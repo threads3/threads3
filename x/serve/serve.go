@@ -928,9 +928,11 @@ func (e errNotFound) Error() string { return "serve: " + string(e) + " not found
 // followed by shared rows unknown locally), not durable workflow ordering,
 // and clients must not use it as a synchronization signal.
 func (s *Server) Runs(ctx context.Context, thread string) ([]RunSummary, error) {
-	if _, err := s.cfg.Store.Stat(ctx, thread); err != nil {
-		return nil, err
-	}
+	// Do not require the thread log to exist. Queue-first intake can admit the
+	// initial invocation for a webhook thread before Invoke creates that log,
+	// and hiding exactly those rows would make them impossible to cancel before
+	// execution. An empty result for an unknown thread is acceptable because
+	// this is an operational queue projection rather than thread history.
 	seen := map[string]bool{}
 	ids := []string{}
 	add := func(id string) {

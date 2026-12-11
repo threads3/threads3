@@ -561,6 +561,42 @@ func (q *gatedAdmissionQueue) Runs(_ context.Context, thread string) ([]RunSumma
 	return out, nil
 }
 
+// TestRunsListsQueuedRunBeforeThreadCreation reproduces webhook-style intake:
+// the queue can legitimately hold the first invocation for a thread whose log
+// is created only when Invoke starts. The operational run collection must
+// expose that queued row so an operator can cancel it before execution.
+func TestRunsListsQueuedRunBeforeThreadCreation(t *testing.T) {
+	store := log.NewMemory()
+	blocker := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(blocker.finish)
+	registry := NewRegistry()
+	registry.Register("tester", func(context.Context) (Agent, error) { return blocker, nil })
+	s, err := New(Config{Agents: registry, Store: store, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	if _, err := s.EnqueueRun(t.Context(), "tester", "busy-thread", agent.Prompt("busy")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-blocker.started:
+	case <-time.After(time.Second):
+		t.Fatal("first run did not start")
+	}
+	runID, err := s.EnqueueRun(t.Context(), "tester", "uncreated-thread", agent.Prompt("first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := s.Runs(t.Context(), "uncreated-thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "queued" {
+		t.Fatalf("queued uncreated-thread runs %+v, want %q", runs, runID)
+	}
+}
+
 // TestDistributedRunHiddenUntilQueueAdmission reproduces the publication race
 // in durable queue admission: a run visible while Enqueue is still pending can
 // be cancelled before its SQL row exists, after which another worker may lease
