@@ -124,6 +124,7 @@ method (*SQLQueue) Enqueue(context.Context, Task) error
 method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*SQLQueue) Runs(context.Context, string) ([]RunSummary, error)
 method (*SQLQueue) RunsForAgent(context.Context, string) ([]RunSummary, error)
+method (*SQLQueue) SetPlacementFilter(...string) error
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueReconcile(context.Context, string, string, string, ReconcileVerdict) (string, error)
