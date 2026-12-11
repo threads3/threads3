@@ -43,6 +43,11 @@ func (s *Server) Handler() http.Handler {
 			s.handleRun(w, r)
 		}
 	})
+	m.HandleFunc("GET /v1/threads/{id}/runs", func(w http.ResponseWriter, r *http.Request) {
+		if s.authorize(w, r, ScopeRead) {
+			s.handleRuns(w, r)
+		}
+	})
 	m.HandleFunc("GET /v1/threads/{id}/runs/{run}", func(w http.ResponseWriter, r *http.Request) {
 		if s.authorize(w, r, ScopeRead) {
 			s.handleRunState(w, r)
@@ -590,6 +595,15 @@ func (s *Server) writeSSE(w http.ResponseWriter, seq iter.Seq2[agent.Event, erro
 		write(id, string(ev.Kind), ev)
 	}
 	return result
+}
+
+func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
+	runs, err := s.Runs(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"runs": runs})
 }
 
 func (s *Server) handleRunState(w http.ResponseWriter, r *http.Request) {

@@ -356,6 +356,84 @@ func TestServeRunnerOnSQLQueue(t *testing.T) {
 	}
 }
 
+func TestServeRunsSurviveSQLRestart(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	st, err := log.NewSQL(db, log.SQLite, "serve-list-restart")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newQueue := func() *serve.SQLQueue {
+		q, err := serve.NewSQLQueue(db, log.SQLite, "serve-list-restart", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	newServer := func(q *serve.SQLQueue) *serve.Server {
+		a, err := agent.New(agent.Config{Name: "tester", Model: fake.Script(fake.Reply("hello")), Store: st})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg := serve.NewRegistry()
+		reg.Register("tester", func(context.Context) (serve.Agent, error) { return a, nil })
+		s, err := serve.New(serve.Config{Agents: reg, Store: st, Queue: q, Workers: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, thread := range []string{"listed-sql-run", "other-sql-run"} {
+		h, err := st.Create(ctx, log.Header{ID: thread, Meta: map[string]string{"agent": "tester"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Close()
+	}
+	q1 := newQueue()
+	s1 := newServer(q1)
+	runID, err := s1.EnqueueRun(ctx, "tester", "listed-sql-run", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherID, err := s1.EnqueueRun(ctx, "tester", "other-sql-run", agent.Prompt("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	if _, err := s1.WaitRun(wait, runID); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	if _, err := s1.WaitRun(wait, otherID); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	cancel()
+	if err := s1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The replacement server has an empty in-memory run table. Its only way to
+	// expose the already admitted work is the shared SQL operational rows; this
+	// is the restart case a console hits before it can offer cancellation.
+	q2 := newQueue()
+	s2 := newServer(q2)
+	defer s2.Close()
+	runs, err := s2.Runs(ctx, "listed-sql-run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "done" {
+		t.Fatalf("restarted runs %+v, want done %q", runs, runID)
+	}
+	for _, run := range runs {
+		if run.ID == otherID {
+			t.Fatalf("thread filter leaked other run: %+v", runs)
+		}
+	}
+}
+
 type crashTestAgent struct {
 	started chan struct{}
 	once    sync.Once

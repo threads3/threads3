@@ -191,6 +191,16 @@ type RunRecordingQueue interface {
 	Run(ctx context.Context, id string) (*Run, error)
 }
 
+// RunListingQueue exposes the operational run rows belonging to one thread.
+// It embeds RunRecordingQueue because list-only discovery is not useful after
+// a restart unless the same queue can resolve the row selected by a client.
+// Rows are operational state, not durable workflow history: implementations
+// may bound or prune them independently of the thread log.
+type RunListingQueue interface {
+	RunRecordingQueue
+	Runs(ctx context.Context, thread string) ([]RunSummary, error)
+}
+
 var (
 	// ErrQueueFull reports a bounded queue without room for another task.
 	ErrQueueFull = errors.New("serve: queue full")
@@ -822,6 +832,24 @@ type Run struct {
 	Error  string        `json:"error,omitempty"`
 }
 
+// RunSummary is the bounded operational view used when listing every known
+// run for a thread. It intentionally omits Result: terminal results can carry
+// large model transcripts or pending approval payloads, and run discovery
+// clients normally need only the identifier and lifecycle state before they
+// fetch one full Run or cancel it. Error remains because it is the operator-
+// visible reason a terminal run failed and is already exposed by Run.
+type RunSummary struct {
+	ID     string `json:"id"`
+	Agent  string `json:"agent"`
+	Thread string `json:"thread"`
+	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
+}
+
+func summarizeRun(run *Run) RunSummary {
+	return RunSummary{ID: run.ID, Agent: run.Agent, Thread: run.Thread, Status: run.Status, Error: run.Error}
+}
+
 func snapshotRun(r *runState) *Run {
 	s := &Run{ID: r.id, Agent: r.task.Agent, Thread: r.task.Thread, Status: r.status, Result: r.result, Error: r.err}
 	return s
@@ -864,6 +892,63 @@ func (s *Server) cancelRun(ctx context.Context, runID string) error {
 type errNotFound string
 
 func (e errNotFound) Error() string { return "serve: " + string(e) + " not found" }
+
+// Runs returns the currently visible operational runs belonging to thread.
+// Local memory-queue state is merged with rows exposed by a distributed
+// RunListingQueue. The union is important after a service restart: queued SQL
+// work admitted by an earlier process is visible before this process leases
+// it, while very recent local state remains visible for queues that do not
+// implement listing. Individual rows are resolved through Run so terminal
+// local acknowledgements win over stale shared in-flight rows on the same
+// consistency rules as the single-run API. Ordering is operational (local
+// admission order followed by shared rows unknown locally), not durable
+// workflow ordering, and clients must not use it as a synchronization signal.
+func (s *Server) Runs(ctx context.Context, thread string) ([]RunSummary, error) {
+	if _, err := s.cfg.Store.Stat(ctx, thread); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	ids := []string{}
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	s.mu.Lock()
+	for _, runID := range s.order {
+		r := s.runs[runID]
+		if r != nil && r.task.Thread == thread {
+			add(runID)
+		}
+	}
+	s.mu.Unlock()
+	if shared, ok := s.cfg.Queue.(RunListingQueue); ok {
+		sharedRuns, err := shared.Runs(ctx, thread)
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range sharedRuns {
+			add(run.ID)
+		}
+	}
+	out := make([]RunSummary, 0, len(ids))
+	for _, runID := range ids {
+		run, err := s.Run(ctx, thread, runID)
+		if err != nil {
+			// Operational rows race with terminal pruning and with in-memory
+			// retention. A row that disappeared between enumeration and lookup
+			// is genuinely no longer visible rather than a consistency failure.
+			var nf errNotFound
+			if errors.As(err, &nf) {
+				continue
+			}
+			return nil, err
+		}
+		out = append(out, summarizeRun(run))
+	}
+	return out, nil
+}
 
 // Run returns the current state of runID when it belongs to thread.
 func (s *Server) Run(ctx context.Context, thread, runID string) (*Run, error) {

@@ -412,6 +412,39 @@ func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTermi
 	return err
 }
 
+// Runs returns every currently retained operational row for thread. The SQL
+// table is shared runner state rather than durable workflow history: terminal
+// rows are pruned by pruneRuns, while queued/running rows remain visible so a
+// console restarted in another process can still discover work that may be
+// cancelled. Results are deliberately not decoded here because list clients
+// need the bounded RunSummary shape and active rows normally have no result.
+func (q *SQLQueue) Runs(ctx context.Context, thread string) ([]RunSummary, error) {
+	// Keep the operational listing bounded even if crashed workers leave
+	// running rows behind forever: those rows are deliberately excluded from
+	// terminal pruning because a live worker may still own them. Newest rows
+	// are the useful cancellation/discovery candidates, so the cap cannot turn
+	// into an unbounded scan or hide fresh work behind ancient stale rows.
+	rows, err := q.db.QueryContext(ctx, q.query(`SELECT id,agent,thread_id,run_status,run_error FROM serve_runs WHERE scope=? AND thread_id=? ORDER BY updated_ms DESC,id DESC LIMIT 1024`), q.scope, thread)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RunSummary{}
+	for rows.Next() {
+		var run RunSummary
+		var runErr sql.NullString
+		if err := rows.Scan(&run.ID, &run.Agent, &run.Thread, &run.Status, &runErr); err != nil {
+			return nil, err
+		}
+		run.Error = runErr.String
+		out = append(out, run)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // Run returns the shared terminal or in-flight state for id.
 func (q *SQLQueue) Run(ctx context.Context, id string) (*Run, error) {
 	var r Run
@@ -454,4 +487,5 @@ func leaseRowsAffected(res sql.Result) error {
 }
 
 var _ CancelingQueue = (*SQLQueue)(nil)
+var _ RunListingQueue = (*SQLQueue)(nil)
 var _ Lease = (*sqlLease)(nil)

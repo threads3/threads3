@@ -478,6 +478,69 @@ func (a *blockingAgent) Reconcile(context.Context, string, string, durable.Verdi
 }
 func (a *blockingAgent) Steer(context.Context, string, ...schema.Message) error { return nil }
 
+func TestRESTListsRunsForOneThread(t *testing.T) {
+	store := log.NewMemory()
+	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return blocked, nil })
+	s, err := New(Config{Agents: reg, Store: store, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { blocked.finish(); s.Close() })
+	h := s.Handler()
+	createThread(t, h, "list-thread")
+	createThread(t, h, "other-thread")
+	enqueue := func(thread string) string {
+		t.Helper()
+		w := post(t, h, "/v1/threads/"+thread+"/runs?background=true", map[string]any{"prompt": "work"})
+		if w.Code != 202 {
+			t.Fatalf("enqueue %s: %d %s", thread, w.Code, w.Body)
+		}
+		var admitted struct{ Run string }
+		if err := json.Unmarshal(w.Body.Bytes(), &admitted); err != nil || admitted.Run == "" {
+			t.Fatalf("admission %s: %s err=%v", thread, w.Body.Bytes(), err)
+		}
+		return admitted.Run
+	}
+	running := enqueue("list-thread")
+	select {
+	case <-blocked.started:
+	case <-time.After(time.Second):
+		t.Fatal("first run did not start")
+	}
+	queued := enqueue("list-thread")
+	other := enqueue("other-thread")
+
+	runsFor := func(thread string) []RunSummary {
+		t.Helper()
+		w := get(t, h, "/v1/threads/"+thread+"/runs")
+		if w.Code != 200 {
+			t.Fatalf("list %s: %d %s", thread, w.Code, w.Body)
+		}
+		var body struct {
+			Runs []RunSummary `json:"runs"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body.Runs
+	}
+	runs := runsFor("list-thread")
+	if len(runs) != 2 || runs[0].ID != running || runs[0].Status != "running" || runs[1].ID != queued || runs[1].Status != "queued" {
+		t.Fatalf("listed runs %+v, want running %q then queued %q", runs, running, queued)
+	}
+	for _, run := range runs {
+		if run.ID == other {
+			t.Fatalf("list leaked another thread: %+v", runs)
+		}
+	}
+	others := runsFor("other-thread")
+	if len(others) != 1 || others[0].ID != other {
+		t.Fatalf("other thread runs %+v, want only %q", others, other)
+	}
+}
+
 func TestCancelQueuedRunDoesNotExecute(t *testing.T) {
 	store := log.NewMemory()
 	blocked := &blockingAgent{started: make(chan struct{}), release: make(chan struct{})}

@@ -79,6 +79,7 @@ Runner：
 | POST | `/v1/threads` | 新建线程 |
 | GET | `/v1/threads/{id}` | 线程信息、当前状态、待办审批 |
 | POST | `/v1/threads/{id}/runs` | 发送输入；`stream=true` 返回 SSE |
+| GET | `/v1/threads/{id}/runs` | 列出该线程当前保留的 operational run 摘要，用于发现可轮询/取消的 run id |
 | POST | `/v1/threads/{id}/resume` | 回答 Await（审批、补充输入）；`background=true` 时排队执行，`stream` 与 `background` 互斥 |
 | POST | `/v1/threads/{id}/reconcile` | 对账答复（applied / rerun） |
 | POST | `/v1/threads/{id}/steer` | 运行中插入消息 |
