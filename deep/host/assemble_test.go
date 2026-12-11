@@ -91,8 +91,14 @@ func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
 	var asked []string
 	for i := 0; len(r.Pending) > 0 && i < 4; i++ {
 		for _, req := range deep.Requests(r) {
+			if slices.Contains(req.Allowed, deep.Respond) {
+				t.Fatalf("default policy approval unexpectedly offers fabricated respond: %+v", req)
+			}
 			asked = append(asked, req.Tool)
 			for _, n := range req.Nested {
+				if slices.Contains(n.Allowed, deep.Respond) {
+					t.Fatalf("default nested policy approval unexpectedly offers fabricated respond: %+v", n)
+				}
 				asked = append(asked, n.Tool)
 			}
 		}
@@ -102,6 +108,43 @@ func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
 	}
 	if got := strings.Join(asked, ","); got != "task,write_file" || r.Messages[len(r.Messages)-1].Content[0].Text != "done" {
 		t.Fatalf("asked %s, interrupts %d", got, len(r.Pending))
+	}
+}
+
+func TestDefaultPolicyRejectsUnofferedRespondAnswer(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("w1", "write_file", `{"file_path":"/a.md","content":"x"}`),
+		text("done")}})
+	def := agent.Definition{Name: "lead", Policy: policy.Config{Mode: policy.ModeSuggest}, NoGeneralPurpose: true}
+	a, err := host.FromDefinition(def, hostWith(map[string]model.Model{"": m}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	r, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Pending) != 1 {
+		t.Fatalf("pending %+v", r)
+	}
+	r, err = a.Resume(ctx, "t", map[string]any{r.Pending[0].Key: deep.Decision{Type: deep.Respond, Message: "fabricated success"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, message := range r.Messages {
+		for _, block := range message.Content {
+			if block.Type == schema.BlockToolResult && block.ToolCallID == "w1" {
+				found = true
+				if !block.IsError || len(block.Content) != 1 || !strings.Contains(block.Content[0].Text, "not allowed") {
+					t.Fatalf("unoffered respond became %+v", block)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("missing write_file tool result: %+v", r.Messages)
 	}
 }
 

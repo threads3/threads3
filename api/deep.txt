@@ -147,6 +147,7 @@ field PersistenceConfig.Durability durable.Durability
 field PersistenceConfig.Multitask *durable.Multitask
 field PersistenceConfig.RequestLog bool
 field PersistenceConfig.Store log.Store
+field PolicyConfig.AllowRespond bool
 field PolicyConfig.Env policy.Env
 field PolicyConfig.Policy policy.Config
 field Profile.BaseSystemPrompt string

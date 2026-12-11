@@ -1252,7 +1252,13 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	tools = append(tools, sandboxedTools(agentSandbox, GitToolsWith(GitConfig{TempDir: scratchDir})...)...)
 	tools = append(tools, webtool.Tools(webcfg)...)
 	tools = append(tools, sandboxedTools(agentSandbox, cfg.ExtraTools...)...)
-	pmw := deep.Policy(deep.PolicyConfig{Policy: env.Policy, Env: policy.Env{Sandboxed: true}})
+	// Interactive coding operators can legitimately complete an external side
+	// effect themselves (for example a manual deployment or browser-only step)
+	// and then need to tell the model what happened without making the tool run
+	// again. Keep that as an explicit per-call respond decision: the durable
+	// approval prompt advertises it, but every call still pauses for a human
+	// answer and nothing is auto-approved.
+	pmw := deep.Policy(deep.PolicyConfig{Policy: env.Policy, Env: policy.Env{Sandboxed: true}, AllowRespond: true})
 	mws := append([]agent.Middleware{pmw}, cfg.Middleware...)
 	system := cfg.SystemPrompt
 	if system == "" {

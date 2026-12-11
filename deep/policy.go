@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/threads3/threads3/agent"
@@ -21,6 +22,11 @@ import (
 type PolicyConfig struct {
 	Policy policy.Config
 	Env    policy.Env
+	// AllowRespond offers the explicit respond decision in addition to
+	// approve, edit and reject. Respond returns operator-authored text as a
+	// successful tool result without executing the tool, so hosts that do not
+	// want fabricated successful results can leave it disabled.
+	AllowRespond bool
 }
 
 type policyMW struct{ cfg PolicyConfig }
@@ -67,11 +73,18 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		case policy.DecisionDeny:
 			return agent.ToolOutcome{Result: tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: denyText(spec)}}}}, nil
 		}
+		allowed := []DecisionType{Approve, Edit, Reject}
+		if p.cfg.AllowRespond {
+			allowed = append(allowed, Respond)
+		}
 		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: secretflow.RedactJSON(c, call.Input),
-			Description: "policy requires approval for " + call.Name, Allowed: []DecisionType{Approve, Edit, Reject}}
+			Description: "policy requires approval for " + call.Name, Allowed: allowed}
 		dec, err := durable.Await[Decision](c, policyApprovalKey(call), req)
 		if err != nil {
 			return agent.ToolOutcome{}, err
+		}
+		if !slices.Contains(allowed, dec.Type) {
+			return agent.ToolOutcome{Result: tool.TextResult("tool call answer type "+string(dec.Type)+" is not allowed", true)}, nil
 		}
 		switch dec.Type {
 		case Approve:
@@ -90,6 +103,8 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			cp := *call
 			cp.Input = append(json.RawMessage(nil), dec.Args...)
 			return next(c, &cp)
+		case Respond:
+			return agent.ToolOutcome{Result: tool.TextResult(dec.Message, false)}, nil
 		default:
 			text := "tool call rejected"
 			if dec.Message != "" {
