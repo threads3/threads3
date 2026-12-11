@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	gomysql "github.com/go-sql-driver/mysql"
+
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/x/serve"
@@ -123,6 +125,112 @@ func TestSQLQueueLegacyMySQLNonASCIIScope(t *testing.T) {
 		t.Fatalf("non-ASCII scope could not dequeue its own row: %v", err)
 	}
 	if lease.Task().ID != "run-cafe" {
+		t.Fatalf("dequeued %+v", lease.Task())
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSQLQueueMySQLColumnCollationOverride reproduces a manually provisioned
+// table whose default is binary but whose scope column was explicitly left at
+// the case-insensitive database collation. Table-level catalog checks must not
+// be treated as proof that the identifier columns themselves compare exactly.
+func TestSQLQueueMySQLColumnCollationOverride(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, ddl := range serve.SQLQueueDDL(log.MySQL) {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, table := range []string{"serve_queue", "serve_runs"} {
+		if _, err := db.Exec(`ALTER TABLE ` + table + ` MODIFY scope VARCHAR(191) COLLATE utf8mb4_0900_ai_ci NOT NULL`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	upper, err := serve.NewSQLQueue(db, log.MySQL, "Scope", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upper.Close()
+	lower, err := serve.NewSQLQueue(db, log.MySQL, "scope", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lower.Close()
+	if err := upper.Enqueue(ctx, serve.Task{ID: "run-override", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := lower.Runs(ctx, "thread")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("case-equivalent scope listed foreign rows: %+v", runs)
+	}
+}
+
+// TestSQLQueueLegacyMySQLDoesNotRequireAlter reproduces a least-privilege
+// worker upgrading a database whose queue tables already exist. Queue startup
+// must not depend on acquiring a new ALTER grant just to resume existing jobs.
+func TestSQLQueueLegacyMySQLDoesNotRequireAlter(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	root, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	for _, ddl := range serve.SQLQueueDDL(log.MySQL) {
+		if _, err := root.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, table := range []string{"serve_queue", "serve_runs"} {
+		if _, err := root.Exec(`ALTER TABLE ` + table + ` CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg, err := gomysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(`DROP USER IF EXISTS 'queue_noalter'@'%'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(`CREATE USER 'queue_noalter'@'%' IDENTIFIED BY 'queue-noalter-pw'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = root.Exec(`DROP USER IF EXISTS 'queue_noalter'@'%'`) })
+	if _, err := root.Exec(`GRANT CREATE, SELECT, INSERT, UPDATE, DELETE ON ` + cfg.DBName + `.* TO 'queue_noalter'@'%'`); err != nil {
+		t.Fatal(err)
+	}
+	cfg.User = "queue_noalter"
+	cfg.Passwd = "queue-noalter-pw"
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "limited", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-limited", Agent: "tester", Thread: "thread", Input: agent.Prompt("hello")}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease.Task().ID != "run-limited" {
 		t.Fatalf("dequeued %+v", lease.Task())
 	}
 	if err := lease.Done(ctx); err != nil {
