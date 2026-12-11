@@ -511,22 +511,35 @@ func TestLookupCheckpointExactID(t *testing.T) {
 		t.Fatalf("checkpoint leaked into linked worktree: %v", err)
 	}
 
+	writeCheckpointRef := func(suffix string) {
+		t.Helper()
+		gitPath := exec.Command("git", "rev-parse", "--git-path", "refs/worktree/threads3/checkpoints/"+cp.ID+suffix)
+		gitPath.Dir = dir
+		pathOut, err := gitPath.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git rev-parse --git-path: %s %v", pathOut, err)
+		}
+		refPath := strings.TrimSpace(string(pathOut))
+		if !filepath.IsAbs(refPath) {
+			refPath = filepath.Join(dir, refPath)
+		}
+		if err := os.WriteFile(refPath, []byte("garbage\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Index and permission metadata are optional compatibility inputs to undo.
+	// Their corruption must not make lookup reject an otherwise valid primary
+	// recovery ref merely because their ref names share the primary ref as a
+	// string prefix.
+	writeCheckpointRef("-index")
+	if _, err := code.LookupCheckpoint(ctx, dir, cp.ID); err != nil {
+		t.Fatalf("corrupt auxiliary checkpoint ref blocked primary lookup: %v", err)
+	}
+
 	// A corrupt loose ref is not a missing checkpoint. Git prints a warning but
 	// can still exit successfully while omitting that ref, so lookup must not
 	// let an operator typo classifier swallow repository corruption.
-	gitPath := exec.Command("git", "rev-parse", "--git-path", "refs/worktree/threads3/checkpoints/"+cp.ID)
-	gitPath.Dir = dir
-	pathOut, err := gitPath.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git rev-parse --git-path: %s %v", pathOut, err)
-	}
-	refPath := strings.TrimSpace(string(pathOut))
-	if !filepath.IsAbs(refPath) {
-		refPath = filepath.Join(dir, refPath)
-	}
-	if err := os.WriteFile(refPath, []byte("garbage\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeCheckpointRef("")
 	if _, err := code.LookupCheckpoint(ctx, dir, cp.ID); err == nil || errors.Is(err, code.ErrCheckpointNotFound) {
 		t.Fatalf("corrupt checkpoint ref misclassified: %v", err)
 	}

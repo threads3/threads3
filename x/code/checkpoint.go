@@ -494,8 +494,11 @@ func LookupCheckpoint(ctx context.Context, workdir, id string) (*Checkpoint, err
 	// operator-input condition, but a corrupt checkpoint is repository damage;
 	// conflating them would let hosts skip safety validation precisely when the
 	// recovery namespace needs manual repair.
-	if strings.Contains(stderr.String(), "ignoring broken ref "+ref) {
-		return nil, fmt.Errorf("malformed checkpoint ref %s: %s", ref, strings.TrimSpace(stderr.String()))
+	for _, line := range strings.Split(stderr.String(), "\n") {
+		broken, ok := strings.CutPrefix(strings.TrimSpace(line), "warning: ignoring broken ref ")
+		if ok && broken == ref {
+			return nil, fmt.Errorf("malformed checkpoint ref %s: %s", ref, strings.TrimSpace(stderr.String()))
+		}
 	}
 	out := strings.TrimSpace(stdout.String())
 	if out == "" {
