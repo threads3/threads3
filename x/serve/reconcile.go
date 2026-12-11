@@ -1,11 +1,15 @@
 package serve
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 
 	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/durable"
+	"github.com/threads3/threads3/internal/jsonnum"
 	"github.com/threads3/threads3/log"
 	"github.com/threads3/threads3/tool"
 )
@@ -62,6 +66,89 @@ func copyReconcileInput(in ReconcileInput) *ReconcileInput {
 	return &cp
 }
 
+func canonicalReconcileJSON(raw json.RawMessage) ([]byte, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, errors.New("trailing JSON data")
+	}
+	return json.Marshal(jsonnum.CanonicalNumbers(value))
+}
+
+func sameQueuedReconcileWrite(stored log.ReconcileData, key string, verdict ReconcileVerdict) (bool, error) {
+	want := log.ReconcileRerun
+	if verdict.Applied {
+		want = log.ReconcileApplied
+	}
+	if stored.Key != key || stored.Verdict != want || stored.Note != verdict.Note || stored.WriteID != verdict.WriteID {
+		return false, nil
+	}
+	storedResult, err := canonicalReconcileJSON(stored.Result)
+	if err != nil {
+		return false, err
+	}
+	newResult, err := canonicalReconcileJSON(verdict.Result)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(storedResult, newResult), nil
+}
+
+// existingReconcileWrite looks up one logical write ID in the authoritative
+// branch. Admission normally pins a queued verdict to the currently open
+// outcome, but a client retry can arrive after the first worker already wrote
+// that verdict and closed the outcome. Recognizing the same write here keeps
+// such a retry admit-table as a durable no-op instead of turning at-least-once
+// admission into a conflict merely because the first delivery succeeded.
+func (s *Server) existingReconcileWrite(ctx context.Context, thread, key string, verdict ReconcileVerdict) (string, bool, error) {
+	if verdict.WriteID == "" {
+		return "", false, nil
+	}
+	h, err := s.cfg.Store.Open(ctx, thread, log.ReadOnly)
+	if err != nil {
+		return "", false, err
+	}
+	all, err := log.All(ctx, h)
+	leaf := h.Leaf()
+	_ = h.Close()
+	if err != nil {
+		return "", false, err
+	}
+	path, err := log.Path(all, leaf)
+	if err != nil {
+		return "", false, err
+	}
+	for _, entry := range path {
+		if !log.Reconcile.Is(entry) {
+			continue
+		}
+		stored, err := log.Reconcile.Decode(entry)
+		if err != nil {
+			return "", false, err
+		}
+		if stored.WriteID != verdict.WriteID {
+			continue
+		}
+		same, err := sameQueuedReconcileWrite(stored, key, verdict)
+		if err != nil {
+			return "", false, err
+		}
+		if !same || (verdict.EffectID != "" && verdict.EffectID != stored.EffectID) {
+			return "", false, errConflict("reconcile write ID conflicts with an earlier verdict")
+		}
+		return stored.EffectID, true, nil
+	}
+	return "", false, nil
+}
+
 // currentOutcomeUnknownEffect returns the exact started-entry ID for the
 // branch's current unresolved outcome of key. The fold mirrors the thread
 // projection: a finish or reconcile closes the current attempt, while a rerun
@@ -111,6 +198,12 @@ func (s *Server) currentOutcomeUnknownEffect(ctx context.Context, thread, key st
 }
 
 func (s *Server) resolveReconcileTarget(ctx context.Context, thread string, in *ReconcileInput) error {
+	if target, found, err := s.existingReconcileWrite(ctx, thread, in.Key, in.Verdict); err != nil {
+		return err
+	} else if found {
+		in.Verdict.EffectID = target
+		return nil
+	}
 	current, err := s.currentOutcomeUnknownEffect(ctx, thread, in.Key)
 	if err != nil {
 		return err

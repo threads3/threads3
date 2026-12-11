@@ -1783,3 +1783,40 @@ func TestQueuedReconcileRejectsStaleEffectAttempt(t *testing.T) {
 		t.Fatalf("stale queued verdict wrote a reconcile for the newer attempt; entries=%d", reconciles)
 	}
 }
+
+func TestEnqueueReconcileRetriesAdmittedWriteAfterSuccess(t *testing.T) {
+	thread := "reconcile-admission-retry"
+	key := "workflow/charge#1"
+	store, effectID := outcomeUnknownLogStore(t, thread, key)
+	reg := NewRegistry()
+	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 2), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: store, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	verdict := ReconcileVerdict{Applied: true, Note: "verified", WriteID: "client-write"}
+	if err := durable.Reconcile(t.Context(), store, thread, key, durable.Verdict{Applied: true, Note: "verified", WriteID: verdict.WriteID, EffectID: effectID}); err != nil {
+		t.Fatal(err)
+	}
+	// The first delivery has already written the audit verdict, so the key is
+	// no longer outcome-unknown. Retrying admission with the same logical write
+	// ID must still be safe: it can become a durable no-op when executed rather
+	// than being rejected as a stale or missing outcome.
+	// captureIdentityQueue reports a test sentinel after recording admission.
+	_, _ = s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, verdict)
+	select {
+	case task := <-q.tasks:
+		if task.Reconcile == nil || task.Reconcile.Verdict.EffectID != effectID {
+			t.Fatalf("retried admission target %+v, want %q", task.Reconcile, effectID)
+		}
+	default:
+		t.Fatal("no retried reconcile task")
+	}
+	conflicting := verdict
+	conflicting.Note = "different decision"
+	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, conflicting); err == nil {
+		t.Fatal("conflicting reuse of a write ID was accepted")
+	}
+}
