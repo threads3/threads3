@@ -1690,6 +1690,61 @@ func TestEnqueueResumeCopiesAnswersAtAdmission(t *testing.T) {
 	}
 }
 
+func TestEnqueueCopiesAgentPlacement(t *testing.T) {
+	reg := NewRegistry()
+	reg.RegisterInfo(AgentInfo{Name: "tester", Placement: "workspace-a"}, func(context.Context) (Agent, error) { return nil, nil })
+	q := &captureIdentityQueue{tasks: make(chan Task, 1), done: make(chan struct{})}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueRunAs(t.Context(), "tenant-a", "operator-a", "tester", "tenant-a/operator-a/thread", agent.Input{}); err == nil {
+		t.Fatal("capture queue should stop the test task")
+	}
+	select {
+	case task := <-q.tasks:
+		if task.Placement != "workspace-a" {
+			t.Fatalf("task placement %q", task.Placement)
+		}
+	default:
+		t.Fatal("no captured task")
+	}
+}
+
+func TestAgentCatalogHidesPlacement(t *testing.T) {
+	reg := NewRegistry()
+	reg.RegisterInfo(AgentInfo{Name: "tester", Description: "catalog visible", Placement: "workspace-a"}, func(context.Context) (Agent, error) { return nil, nil })
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	w := request(t, s.Handler(), "GET", "/v1/agents", "", nil)
+	if w.Code != 200 {
+		t.Fatalf("catalog status %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(w.Body.String(), "catalog visible") {
+		t.Fatalf("catalog missing public metadata: %s", w.Body)
+	}
+	if strings.Contains(w.Body.String(), "workspace-a") || strings.Contains(w.Body.String(), "placement") {
+		t.Fatalf("catalog exposed placement topology: %s", w.Body)
+	}
+}
+
+func TestEnqueueRejectsOversizedAgentPlacement(t *testing.T) {
+	reg := NewRegistry()
+	reg.RegisterInfo(AgentInfo{Name: "tester", Placement: strings.Repeat("p", 192)}, func(context.Context) (Agent, error) { return nil, nil })
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueRun(t.Context(), "tester", "thread", agent.Input{}); err == nil || !strings.Contains(err.Error(), "placement") {
+		t.Fatalf("oversized placement error %v", err)
+	}
+}
+
 func TestEnqueueRunAsPreservesCallerIdentity(t *testing.T) {
 	reg := NewRegistry()
 	reg.Register("tester", func(context.Context) (Agent, error) { return nil, nil })

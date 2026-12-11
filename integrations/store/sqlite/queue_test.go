@@ -59,6 +59,267 @@ func TestSQLQueueDequeueOrder(t *testing.T) {
 	}
 }
 
+func TestSQLQueuePlacementFiltersDequeue(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	const scope = "queue-placement-filter"
+	newWorker := func(placements ...string) *serve.SQLQueue {
+		q, err := serve.NewSQLQueue(db, log.SQLite, scope,
+			serve.WithSQLQueueLeaseTTL(time.Second),
+			serve.WithSQLQueuePollInterval(5*time.Millisecond),
+			serve.WithSQLQueuePlacements(placements...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { q.Close() })
+		return q
+	}
+	hostA := newWorker("unused-host", "host-雪")
+	hostB := newWorker("host-b")
+	foreign := queueTask("run-01-foreign", "thread-foreign")
+	foreign.Placement = "host-b"
+	local := queueTask("run-02-local", "thread-local")
+	local.Placement = "host-雪"
+	universal := queueTask("run-03-universal", "thread-universal")
+	for _, task := range []serve.Task{foreign, local, universal} {
+		if err := hostA.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// host-a must skip the older host-b row rather than leasing and releasing
+	// it ahead of every poll. Placement filtering preserves FIFO order among the
+	// rows this worker is actually eligible to execute.
+	lease, err := hostA.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != local.ID || got.Placement != "host-雪" {
+		t.Fatalf("host-a first lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = hostA.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != universal.ID || got.Placement != "" {
+		t.Fatalf("host-a universal lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = hostB.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != foreign.ID || got.Placement != "host-b" {
+		t.Fatalf("host-b lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLQueueExplicitEmptyPlacementOnlyClaimsUnconstrained(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	const scope = "queue-placement-empty-filter"
+	q, err := serve.NewSQLQueue(db, log.SQLite, scope,
+		serve.WithSQLQueuePollInterval(5*time.Millisecond),
+		serve.WithSQLQueuePlacements())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	foreign := queueTask("run-01-placed", "thread-placed")
+	foreign.Placement = "host-b"
+	universal := queueTask("run-02-universal", "thread-universal")
+	for _, task := range []serve.Task{foreign, universal} {
+		if err := q.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != universal.ID || got.Placement != "" {
+		t.Fatalf("empty-placement worker lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLQueuePlacementDoesNotLeaseForeignRows(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	const scope = "queue-placement-negative"
+	writer, err := serve.NewSQLQueue(db, log.SQLite, scope, serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close() })
+	foreign := queueTask("foreign-only", "thread-foreign")
+	foreign.Placement = "host-b"
+	if err := writer.Enqueue(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	hostA, err := serve.NewSQLQueue(db, log.SQLite, scope,
+		serve.WithSQLQueuePollInterval(5*time.Millisecond),
+		serve.WithSQLQueuePlacements("host-雪"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { hostA.Close() })
+	wait, cancel := context.WithTimeout(ctx, 60*time.Millisecond)
+	defer cancel()
+	if _, err := hostA.Dequeue(wait); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("host-a foreign dequeue error %v", err)
+	}
+	// A mismatched worker must not even claim the row. If it did, this direct
+	// unfiltered dequeue would observe owner/lease state instead of immediately
+	// receiving the still-available task.
+	lease, err := writer.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != foreign.ID || got.Placement != "host-b" {
+		t.Fatalf("foreign row after negative dequeue %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLQueueRejectsInvalidUTF8Placement(t *testing.T) {
+	db := openSessionDB(t)
+	invalid := string([]byte{'h', 0xff, 's', 't'})
+	if _, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid-utf8", serve.WithSQLQueuePlacements(invalid)); err == nil {
+		t.Fatal("invalid UTF-8 worker placement accepted")
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid-utf8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	task := queueTask("invalid-utf8-placement", "thread")
+	task.Placement = invalid
+	if err := q.Enqueue(context.Background(), task); err == nil {
+		t.Fatal("invalid UTF-8 task placement accepted")
+	}
+
+	task.ID = "run-nul-placement"
+	task.Placement = "host\x00a"
+	if err := q.Enqueue(context.Background(), task); err == nil {
+		t.Fatal("NUL task placement accepted")
+	}
+	if _, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid-utf8", serve.WithSQLQueuePlacements("host\x00a")); err == nil {
+		t.Fatal("NUL worker placement accepted")
+	}
+}
+
+func TestSQLQueuePlacementWorksWithLegacySchema(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	// Recreate the queue tables exactly as they existed before placement was
+	// introduced. Placement lives in an additive side table precisely so this
+	// legacy schema remains usable without an ALTER grant; existing rows simply
+	// have no side-table metadata and are therefore unconstrained.
+	for _, ddl := range []string{
+		`CREATE TABLE serve_queue (
+			scope TEXT NOT NULL,
+			id TEXT NOT NULL,
+			agent TEXT NOT NULL,
+			thread_id TEXT NOT NULL,
+			input TEXT NOT NULL,
+			enqueued_ms BIGINT NOT NULL,
+			owner TEXT NOT NULL DEFAULT '',
+			lease_until_ms BIGINT NOT NULL DEFAULT 0,
+			attempts BIGINT NOT NULL DEFAULT 0,
+			PRIMARY KEY (scope, id)
+		)`,
+		`CREATE INDEX serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`,
+		`CREATE TABLE serve_runs (
+			scope TEXT NOT NULL,
+			id TEXT NOT NULL,
+			agent TEXT NOT NULL,
+			thread_id TEXT NOT NULL,
+			run_status TEXT NOT NULL,
+			run_result TEXT,
+			run_error TEXT,
+			updated_ms BIGINT NOT NULL,
+			PRIMARY KEY (scope, id)
+		)`,
+	} {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-migration", serve.WithSQLQueuePollInterval(5*time.Millisecond), serve.WithSQLQueuePlacements("host-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	var placementColumns int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('serve_queue') WHERE name='placement'`).Scan(&placementColumns); err != nil {
+		t.Fatal(err)
+	}
+	if placementColumns != 0 {
+		t.Fatalf("legacy schema unexpectedly gained placement column")
+	}
+	// A row written before the upgrade has no placement key in its JSON input.
+	// It must remain universally visible instead of becoming a permanent head-of
+	// line blocker for every placement-filtered replacement worker.
+	if _, err := db.Exec(`INSERT INTO serve_queue (scope,id,agent,thread_id,input,enqueued_ms) VALUES (?,?,?,?,?,?)`,
+		"queue-placement-migration", "legacy-unplaced", "tester", "legacy-thread", `{"messages":null}`, 1); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != "legacy-unplaced" || got.Placement != "" {
+		t.Fatalf("legacy unplaced lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+	task := queueTask("migration-placed", "thread")
+	task.Placement = "host-a"
+	if err := q.Enqueue(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != task.ID || got.Placement != "host-a" {
+		t.Fatalf("migrated placement lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLQueueRejectsOversizedPlacement(t *testing.T) {
+	db := openSessionDB(t)
+	if _, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid", serve.WithSQLQueuePlacements(strings.Repeat("p", 192))); err == nil {
+		t.Fatal("oversized worker placement accepted")
+	}
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-placement-invalid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	task := queueTask("oversized-placement", "thread")
+	task.Placement = strings.Repeat("p", 192)
+	if err := q.Enqueue(context.Background(), task); err == nil {
+		t.Fatal("oversized task placement accepted")
+	}
+}
+
 func TestSQLQueueRunsForAgentScopesAcrossThreads(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-agent-runs", time.Second)
