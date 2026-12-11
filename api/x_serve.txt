@@ -13,6 +13,7 @@ const SurfaceResponses Surface
 const SurfaceTriggers Surface
 embed CancelingQueue Queue
 embed ReleasingLease Lease
+embed RunAgentListingQueue RunRecordingQueue
 embed RunListingQueue RunRecordingQueue
 embed RunRecordingQueue Queue
 field AgentDiagnostics.Extensions func() (ext.Snapshot, bool)
@@ -119,6 +120,7 @@ method (*SQLQueue) Dequeue(context.Context) (Lease, error)
 method (*SQLQueue) Enqueue(context.Context, Task) error
 method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*SQLQueue) Runs(context.Context, string) ([]RunSummary, error)
+method (*SQLQueue) RunsForAgent(context.Context, string) ([]RunSummary, error)
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueReconcile(context.Context, string, string, string, ReconcileVerdict) (string, error)
@@ -133,6 +135,7 @@ method (*Server) EnqueueRunFor(context.Context, string, string, string, agent.In
 method (*Server) Handler() http.Handler
 method (*Server) Run(context.Context, string, string) (*Run, error)
 method (*Server) Runs(context.Context, string) ([]RunSummary, error)
+method (*Server) RunsForAgent(context.Context, string) ([]RunSummary, error)
 method (*Server) ServeACP(context.Context, string, io.Reader, io.Writer) error
 method (*Server) ServeStdio(context.Context, io.Reader, io.Writer) error
 method (*Server) WaitRun(context.Context, string) (*Run, error)
@@ -161,6 +164,7 @@ method Queue.Enqueue(context.Context, Task) error
 method QuotaLease.Done(int64)
 method QuotaPolicy.Admit(context.Context, string, QuotaRequest) (QuotaLease, error)
 method ReleasingLease.Release(context.Context) error
+method RunAgentListingQueue.RunsForAgent(context.Context, string) ([]RunSummary, error)
 method RunListingQueue.Runs(context.Context, string) ([]RunSummary, error)
 method RunRecordingQueue.Run(context.Context, string) (*Run, error)
 method Trigger.Start(context.Context, *Server) error
@@ -187,6 +191,7 @@ type ReconcileVerdict struct
 type Registry struct
 type ReleasingLease interface
 type Run struct
+type RunAgentListingQueue interface
 type RunListingQueue interface
 type RunRecordingQueue interface
 type RunSummary struct

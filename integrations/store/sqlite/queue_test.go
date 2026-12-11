@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http/httptest"
 	"strings"
@@ -55,6 +56,73 @@ func TestSQLQueueDequeueOrder(t *testing.T) {
 		if err := lease.Done(ctx); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestSQLQueueRunsForAgentScopesAcrossThreads(t *testing.T) {
+	ctx := context.Background()
+	q := openQueue(t, "queue-agent-runs", time.Second)
+	first := queueTask("agent-run-1", "thread-one")
+	second := queueTask("agent-run-2", "thread-two")
+	other := queueTask("other-run-1", "thread-three")
+	other.Agent = "other"
+	for _, task := range []serve.Task{first, second, other} {
+		if err := q.Enqueue(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs, err := q.RunsForAgent(ctx, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, run := range runs {
+		seen[run.ID] = true
+		if run.ID == other.ID {
+			t.Fatalf("agent filter leaked other agent run: %+v", runs)
+		}
+	}
+	if !seen[first.ID] || !seen[second.ID] || len(runs) != 2 {
+		t.Fatalf("agent runs %+v, want %q and %q", runs, first.ID, second.ID)
+	}
+}
+
+func TestSQLQueueRunsForAgentNeverTruncatesActiveRows(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	const scope = "queue-agent-active-retention"
+	q, err := serve.NewSQLQueue(db, log.SQLite, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	insert := `INSERT INTO serve_runs (scope,id,agent,thread_id,run_status,run_result,run_error,updated_ms) VALUES (?,?,?,?,?,?,?,?)`
+	if _, err := tx.ExecContext(ctx, insert, scope, "active-run", "tester", "active-thread", "running", nil, nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	// Terminal operational rows are retained for context and bounded separately.
+	// Even more than one listing page of them must not push the active row out:
+	// a destructive workspace guard would otherwise miss exactly the work that
+	// makes rollback unsafe.
+	for i := 0; i < 1100; i++ {
+		if _, err := tx.ExecContext(ctx, insert, scope, fmt.Sprintf("terminal-run-%04d", i), "tester", "terminal-thread", "done", nil, nil, i+2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := q.RunsForAgent(ctx, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1025 || runs[0].ID != "active-run" {
+		t.Fatalf("active-first bounded runs len=%d first=%+v", len(runs), runs[0])
 	}
 }
 
