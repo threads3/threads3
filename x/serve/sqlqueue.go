@@ -182,12 +182,17 @@ func (q *SQLQueue) query(query string) string {
 }
 
 type sqlInput struct {
-	Tenant        string           `json:"tenant,omitempty"`
-	User          string           `json:"user,omitempty"`
-	QuotaAdmitted bool             `json:"quota_admitted,omitempty"`
-	Key           string           `json:"key,omitempty"`
-	Messages      []schema.Message `json:"messages"`
-	Entries       []log.Entry      `json:"entries,omitempty"`
+	Tenant        string `json:"tenant,omitempty"`
+	User          string `json:"user,omitempty"`
+	QuotaAdmitted bool   `json:"quota_admitted,omitempty"`
+	Key           string `json:"key,omitempty"`
+	// Messages remains raw until the execution shape is known. Ordinary input
+	// rows still contain the historical message array; reconcile rows contain
+	// the compatibility sentinel object documented below. Decoding this field
+	// before that branch would either discard the mixed-version protection or
+	// reject valid queued verdicts in the new worker as well.
+	Messages json.RawMessage `json:"messages"`
+	Entries  []log.Entry     `json:"entries,omitempty"`
 	// ResumeAnswers is deliberately not omitempty: a continuation-only resume
 	// is an empty object, while a missing field in older rows means an input
 	// invocation. Keeping that distinction avoids turning a queued recovery
@@ -199,6 +204,39 @@ type sqlInput struct {
 	Reconcile *ReconcileInput `json:"reconcile,omitempty"`
 }
 
+// sqlQueuedReconcileMessages intentionally makes the existing messages field
+// an object rather than the array understood by workers released before queued
+// reconciliation. Adding a new top-level task-kind/version field alone would
+// not protect a mixed-version pool because those old decoders ignore unknown
+// fields and would then execute the reconcile row as an empty input. Those
+// decoders cannot ignore a type error in a field they already understand: they
+// fail before leasing/acknowledging the row, leaving it available for a new
+// worker instead of silently discarding the operator verdict. New workers
+// recognize the sentinel only for rows that also carry reconcile data.
+const sqlQueuedReconcileMessages = `{"unsupported_task":"reconcile"}`
+
+func marshalSQLInput(t Task) ([]byte, error) {
+	messages, err := json.Marshal(t.Input.Messages)
+	if err != nil {
+		return nil, err
+	}
+	if t.Reconcile != nil {
+		messages = json.RawMessage(sqlQueuedReconcileMessages)
+	}
+	return json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers, Reconcile: t.Reconcile})
+}
+
+func decodeSQLMessages(raw json.RawMessage) ([]schema.Message, error) {
+	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	var messages []schema.Message
+	if err := json.Unmarshal(raw, &messages); err != nil {
+		return nil, err
+	}
+	return messages, nil
+}
+
 // Enqueue durably adds t.
 func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 	select {
@@ -206,7 +244,7 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		return ErrQueueClosed
 	default:
 	}
-	raw, err := json.Marshal(sqlInput{Tenant: t.Tenant, User: t.User, QuotaAdmitted: t.QuotaAdmitted, Key: t.Input.Key, Messages: t.Input.Messages, Entries: t.Input.Entries, ResumeAnswers: t.ResumeAnswers, Reconcile: t.Reconcile})
+	raw, err := marshalSQLInput(t)
 	if err != nil {
 		return err
 	}
@@ -303,11 +341,21 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	if err := dec.Decode(&in); err != nil {
 		return nil, false, err
 	}
+	if in.Reconcile != nil {
+		if !bytes.Equal(bytes.TrimSpace(in.Messages), []byte(sqlQueuedReconcileMessages)) {
+			return nil, false, errors.New("queued reconcile row lacks its compatibility sentinel")
+		}
+	} else {
+		messages, err := decodeSQLMessages(in.Messages)
+		if err != nil {
+			return nil, false, err
+		}
+		t.Input.Messages = messages
+	}
 	t.Tenant = in.Tenant
 	t.User = in.User
 	t.QuotaAdmitted = in.QuotaAdmitted
 	t.Input.Key = in.Key
-	t.Input.Messages = in.Messages
 	t.Input.Entries = in.Entries
 	t.ResumeAnswers = in.ResumeAnswers
 	t.Reconcile = in.Reconcile

@@ -130,7 +130,13 @@ func TestSQLQueuePreservesResumeAnswers(t *testing.T) {
 
 func TestSQLQueuePreservesReconcileInput(t *testing.T) {
 	ctx := context.Background()
-	q := openQueue(t, "queue-reconcile", time.Second)
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "queue-reconcile",
+		serve.WithSQLQueueLeaseTTL(time.Second), serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
 	raw := json.RawMessage(`{"content":[{"type":"text","text":"charged"}],"big":9007199254740993}`)
 	task := serve.Task{
 		ID:     "reconcile-run",
@@ -148,6 +154,20 @@ func TestSQLQueuePreservesReconcileInput(t *testing.T) {
 	}
 	if err := q.Enqueue(ctx, task); err != nil {
 		t.Fatal(err)
+	}
+	var stored string
+	if err := db.QueryRow(`SELECT input FROM serve_queue WHERE scope='queue-reconcile' AND id='reconcile-run'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	// This struct models workers released before queued reconciliation: they
+	// decode messages as an array and have no reconcile field at all. The row
+	// must be undecodable to them before invocation. Otherwise their JSON
+	// decoder would ignore the verdict and execute the row as an empty input.
+	var legacy struct {
+		Messages []schema.Message `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(stored), &legacy); err == nil {
+		t.Fatalf("pre-reconcile worker decoded queued verdict %s as executable input", stored)
 	}
 	lease, err := q.Dequeue(ctx)
 	if err != nil {
