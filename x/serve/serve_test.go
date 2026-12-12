@@ -64,6 +64,54 @@ func (q terminalRecordingQueue) Run(_ context.Context, runID string) (*Run, erro
 	return &Run{ID: runID, Status: "failed", Error: "test recording queue has no executor"}, nil
 }
 
+// mutableRecordingQueue models the small part of a shared SQL queue needed
+// by remote-task lifecycle tests: admission publishes a queued row, direct row
+// lookup remains possible after registry revocation, and cancellation updates
+// that shared row without requiring a local factory for the remote agent.
+type mutableRecordingQueue struct {
+	Queue
+	mu       sync.Mutex
+	tasks    map[string]Task
+	statuses map[string]string
+}
+
+func newMutableRecordingQueue() *mutableRecordingQueue {
+	return &mutableRecordingQueue{Queue: NewMemoryQueue(8), tasks: map[string]Task{}, statuses: map[string]string{}}
+}
+
+func (q *mutableRecordingQueue) Enqueue(ctx context.Context, task Task) error {
+	if err := q.Queue.Enqueue(ctx, task); err != nil {
+		return err
+	}
+	q.mu.Lock()
+	q.tasks[task.ID] = task
+	q.statuses[task.ID] = "queued"
+	q.mu.Unlock()
+	return nil
+}
+
+func (q *mutableRecordingQueue) Run(_ context.Context, runID string) (*Run, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	task, ok := q.tasks[runID]
+	if !ok {
+		return nil, errNotFound("run")
+	}
+	return &Run{ID: runID, Agent: task.Agent, Thread: task.Thread, Status: q.statuses[runID]}, nil
+}
+
+func (q *mutableRecordingQueue) CancelTask(_ context.Context, runID string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.tasks[runID]; !ok {
+		return errNotFound("run")
+	}
+	if !terminalRun(q.statuses[runID]) {
+		q.statuses[runID] = "cancelled"
+	}
+	return nil
+}
+
 func remoteAdmissionTestServer(t *testing.T) *Server {
 	t.Helper()
 	reg := NewRegistry()
@@ -2582,6 +2630,54 @@ func TestRemoteAgentProtocolAdmissionUsesCatalogRegistration(t *testing.T) {
 	})
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "not found") {
 		t.Fatalf("remote A2A admission: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestA2ARemoteTaskLifecycleSurvivesRegistrationRevocation(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	q := newMutableRecordingQueue()
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h, err := s.createThread(t.Context(), "remote-task", "local/local/revoked-remote", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	runID, err := s.EnqueueRun(t.Context(), "remote-task", "local/local/revoked-remote", agent.Prompt("continue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reg.UnregisterRemote("remote-task") {
+		t.Fatal("remote registration was not revoked")
+	}
+
+	call := func(method string, params map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": method, "method": method, "params": params})
+		r := httptest.NewRequest("POST", "/v1/a2a/remote-task/rpc", bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("A2A-Version", "1.0")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	w := call("GetTask", map[string]any{"id": runID})
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("GetTask after revocation: %d %s", w.Code, w.Body)
+	}
+	w = call("CancelTask", map[string]any{"id": runID})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "TASK_STATE_CANCELED") {
+		t.Fatalf("CancelTask after revocation: %d %s", w.Code, w.Body)
+	}
+	w = call("SendMessage", map[string]any{"message": map[string]any{"messageId": "after-revocation", "role": "ROLE_USER", "parts": []map[string]string{{"text": "new work"}}}})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("SendMessage after revocation: %d %s", w.Code, w.Body)
 	}
 }
 

@@ -251,10 +251,18 @@ func (s *Server) handleA2ARPC(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, scope) {
 		return
 	}
-	if _, ok := s.cfg.Agents.registration(agentName); !ok {
-		writeErr(w, errNotFound("agent"))
-		return
+	if req.Method == "SendMessage" || req.Method == "SendStreamingMessage" {
+		if _, ok := s.cfg.Agents.registration(agentName); !ok {
+			writeErr(w, errNotFound("agent"))
+			return
+		}
 	}
+	// Task lookup, listing and cancellation are lifecycle operations over rows
+	// that were already admitted. They deliberately do not require the agent to
+	// remain registered: revoking contradictory remote discovery must close new
+	// admission without making operator cancellation or audit of in-flight work
+	// impossible. Each handler still authorizes the owning thread and compares
+	// the row's agent name before exposing or changing it.
 	if v := r.Header.Get("A2A-Version"); v != "1.0" {
 		writeJSON(w, 200, a2aError(req.ID, -32009, "A2A version 1.0 is required"))
 		return
