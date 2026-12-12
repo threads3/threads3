@@ -3,6 +3,7 @@ package code_test
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1035,6 +1036,53 @@ func TestStableScratchKeyPersistsAcrossAgentReopen(t *testing.T) {
 	}
 	if err := env.RemoveStableScratch("task-test"); err != nil {
 		t.Fatalf("repeated stable scratch removal: %v", err)
+	}
+}
+
+func TestStableScratchKeepsUnixSocketPathBudget(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stableDir, err := env.StableScratchDir("task-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unix-domain sockets have a fixed path budget of roughly one hundred
+	// bytes on Linux and macOS. Applications commonly create sockets directly
+	// below TMPDIR, so a stable scratch leaf must not be materially longer
+	// than the ephemeral leaf it replaces. Use the longest leaf shape produced
+	// by Go's MkdirTemp decimal suffix as the comparison point: stable scratch
+	// must never make the socket prefix worse than the existing worst case.
+	ephemeralReference := filepath.Join(env.ShellTempDir, "agent-0123456789")
+	stableSocket := filepath.Join(stableDir, "s")
+	ephemeralSocket := filepath.Join(ephemeralReference, "s")
+	if len(stableSocket) > len(ephemeralSocket) {
+		t.Fatalf("stable scratch socket path length %d exceeds ephemeral reference length %d: %q", len(stableSocket), len(ephemeralSocket), stableSocket)
+	}
+
+	// Exercise the real operating-system constraint where the temporary test
+	// config tree is short enough for the ephemeral reference itself to fit.
+	// The length comparison above remains the portable regression invariant on
+	// platforms or CI images whose test roots already consume the budget.
+	socketBudget := 108
+	if runtime.GOOS == "darwin" {
+		socketBudget = 104
+	}
+	if runtime.GOOS == "windows" || len(ephemeralSocket)+1 >= socketBudget {
+		return
+	}
+	if err := os.MkdirAll(stableDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", stableSocket)
+	if err != nil {
+		t.Fatalf("stable scratch cannot hold a Unix socket at %q (%d bytes): %v", stableSocket, len(stableSocket), err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

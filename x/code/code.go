@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -197,11 +198,20 @@ func stableScratchName(key string) (string, error) {
 	// ephemeral MkdirTemp children (agent-*). The path uses a digest rather
 	// than the raw key so hosts may use mixed-case identifiers without two
 	// distinct keys colliding on case-insensitive macOS/Windows filesystems.
-	// The prefix still makes operator inspection honest: stable-* is cache
-	// state whose lifetime is owned by the embedding host, while agent-*
-	// belongs to one framework agent instance.
+	// Base32's single-case alphabet preserves that property after encoding.
+	//
+	// The digest is deliberately short: TMPDIR is the prefix for sockets,
+	// package-manager lock files and other application-created paths, and Unix
+	// socket paths have a fixed budget of roughly one hundred bytes. A full
+	// hexadecimal SHA-256 digest would make stable scratch materially longer
+	// than the ephemeral directory it replaces. Eight digest bytes provide
+	// 64 bits of accidental-collision resistance, which is sufficient here
+	// because the embedding host already chooses and controls the keys; this
+	// namespace is not a tenant or security boundary. The resulting basename
+	// is no longer than the longest agent-* shape produced by MkdirTemp.
 	sum := sha256.Sum256([]byte(key))
-	return "stable-" + hex.EncodeToString(sum[:]), nil
+	encoding := base32.StdEncoding.WithPadding(base32.NoPadding)
+	return "st-" + encoding.EncodeToString(sum[:8]), nil
 }
 
 // StableScratchDir returns the canonical host-keyed scratch path below this
