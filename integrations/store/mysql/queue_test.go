@@ -3,6 +3,7 @@ package mysql_test
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -372,6 +373,21 @@ func TestSQLQueuePlacementMySQL(t *testing.T) {
 	}
 }
 
+func TestSQLQueueRejectsOversizedScopeMySQL(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// INSERT IGNORE must never be allowed to turn an overlong scope into a
+	// different truncated routing namespace; MySQL otherwise converts that data
+	// error into a warning and silently writes the shorter key.
+	if _, err := serve.NewSQLQueue(db, log.MySQL, strings.Repeat("s", 192)); err == nil {
+		t.Fatal("oversized MySQL queue scope accepted")
+	}
+}
+
 func TestSQLQueueWorkerDirectoryMySQL(t *testing.T) {
 	_, dsn := mysqlStore(t)
 	db, err := sql.Open("mysql", dsn)
@@ -407,5 +423,48 @@ func TestSQLQueueWorkerDirectoryMySQL(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("removed worker still listed: %+v", entries)
+	}
+
+	assignment, err := q.EnsureWorkerAssignment(ctx, "Task-雪", "host-雪")
+	if err != nil || assignment.Revision != 1 || assignment.State != serve.SQLWorkerAssignmentActive {
+		t.Fatalf("initial assignment = %+v, %v", assignment, err)
+	}
+	// Agent names use the same exact binary equality semantics as placement keys:
+	// a case-only difference is a distinct assignment, not a collation collision.
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-雪"); err != nil {
+		t.Fatalf("case-distinct assignment rejected: %v", err)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "Task-雪", "host-b"); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("placement conflict error = %v", err)
+	}
+	migrated, err := q.MigrateWorkerAssignment(ctx, "Task-雪", "host-雪", "host-b")
+	if err != nil || migrated.Placement != "host-b" || migrated.Revision != 2 {
+		t.Fatalf("migrated assignment = %+v, %v", migrated, err)
+	}
+	revoked, err := q.RevokeWorkerAssignment(ctx, "Task-雪")
+	if err != nil || revoked.State != serve.SQLWorkerAssignmentRevoked {
+		t.Fatalf("revoked assignment = %+v, %v", revoked, err)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "Task-雪", "host-b"); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("revoked rediscovery error = %v", err)
+	}
+	reinstated, err := q.ReinstateWorkerAssignment(ctx, "Task-雪", "host-c")
+	if err != nil || reinstated.State != serve.SQLWorkerAssignmentActive || reinstated.Placement != "host-c" {
+		t.Fatalf("reinstated assignment = %+v, %v", reinstated, err)
+	}
+	atomicTask := serve.Task{ID: "run-atomic-mysql", Agent: "task-atomic-mysql", Thread: "tenant/user/atomic", Placement: "host-atomic", Input: agent.Prompt("atomic")}
+	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); err != nil {
+		t.Fatal(err)
+	}
+	assignment, err = q.WorkerAssignment(ctx, "task-atomic-mysql")
+	if err != nil || assignment.State != serve.SQLWorkerAssignmentActive || assignment.Placement != "host-atomic" {
+		t.Fatalf("atomic admission assignment = %+v, %v", assignment, err)
+	}
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-atomic-mysql"); err != nil {
+		t.Fatal(err)
+	}
+	atomicTask.ID = "run-atomic-retired-mysql"
+	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("retired atomic admission error = %v", err)
 	}
 }

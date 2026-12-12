@@ -1,4 +1,6 @@
 const SDKProtocolVersion
+const SQLWorkerAssignmentActive
+const SQLWorkerAssignmentRevoked
 const ScopeAdmin
 const ScopeApprove
 const ScopeRead
@@ -85,6 +87,12 @@ field SDKToolSpec.RequireApproval bool
 field SQLWorkerAgent.Metadata json.RawMessage
 field SQLWorkerAgent.Name string
 field SQLWorkerAgent.Placement string
+field SQLWorkerAssignment.Agent string
+field SQLWorkerAssignment.CreatedAt time.Time
+field SQLWorkerAssignment.Placement string
+field SQLWorkerAssignment.Revision int64
+field SQLWorkerAssignment.State string
+field SQLWorkerAssignment.UpdatedAt time.Time
 field SQLWorkerDirectoryEntry.Agents []SQLWorkerAgent
 field SQLWorkerDirectoryEntry.HeartbeatAt time.Time
 field SQLWorkerDirectoryEntry.ID string
@@ -134,13 +142,20 @@ method (*SQLQueue) CancelTask(context.Context, string) error
 method (*SQLQueue) Close() error
 method (*SQLQueue) Dequeue(context.Context) (Lease, error)
 method (*SQLQueue) Enqueue(context.Context, Task) error
+method (*SQLQueue) EnqueueWithWorkerAssignment(context.Context, Task) error
+method (*SQLQueue) EnsureWorkerAssignment(context.Context, string, string) (SQLWorkerAssignment, error)
 method (*SQLQueue) HeartbeatWorker(context.Context, string, SQLWorkerHeartbeat) error
+method (*SQLQueue) ListWorkerAssignments(context.Context) ([]SQLWorkerAssignment, error)
 method (*SQLQueue) ListWorkers(context.Context) ([]SQLWorkerDirectoryEntry, error)
+method (*SQLQueue) MigrateWorkerAssignment(context.Context, string, string, string) (SQLWorkerAssignment, error)
+method (*SQLQueue) ReinstateWorkerAssignment(context.Context, string, string) (SQLWorkerAssignment, error)
 method (*SQLQueue) RemoveWorker(context.Context, string) error
+method (*SQLQueue) RevokeWorkerAssignment(context.Context, string) (SQLWorkerAssignment, error)
 method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*SQLQueue) Runs(context.Context, string) ([]RunSummary, error)
 method (*SQLQueue) RunsForAgent(context.Context, string) ([]RunSummary, error)
 method (*SQLQueue) SetPlacementFilter(...string) error
+method (*SQLQueue) WorkerAssignment(context.Context, string) (SQLWorkerAssignment, error)
 method (*Server) CancelRun(context.Context, string, string) error
 method (*Server) Close() error
 method (*Server) EnqueueReconcile(context.Context, string, string, string, ReconcileVerdict) (string, error)
@@ -220,6 +235,7 @@ type SDKToolSpec struct
 type SQLQueue struct
 type SQLQueueOption func(*SQLQueue)
 type SQLWorkerAgent struct
+type SQLWorkerAssignment struct
 type SQLWorkerDirectoryEntry struct
 type SQLWorkerHeartbeat struct
 type Server struct
@@ -234,3 +250,6 @@ var ErrQueueFull
 var ErrQueueLeaseLost
 var ErrQuotaExceeded
 var ErrUnauthenticated
+var ErrWorkerAssignmentConflict
+var ErrWorkerAssignmentNotFound
+var ErrWorkerAssignmentRevoked

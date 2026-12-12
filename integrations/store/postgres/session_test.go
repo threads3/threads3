@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -350,5 +351,43 @@ func TestSQLQueueWorkerDirectoryPostgres(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("removed worker still listed: %+v", entries)
+	}
+
+	assignment, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-雪")
+	if err != nil || assignment.Revision != 1 || assignment.State != serve.SQLWorkerAssignmentActive {
+		t.Fatalf("initial assignment = %+v, %v", assignment, err)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-b"); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("placement conflict error = %v", err)
+	}
+	migrated, err := q.MigrateWorkerAssignment(ctx, "task-雪", "host-雪", "host-b")
+	if err != nil || migrated.Placement != "host-b" || migrated.Revision != 2 {
+		t.Fatalf("migrated assignment = %+v, %v", migrated, err)
+	}
+	revoked, err := q.RevokeWorkerAssignment(ctx, "task-雪")
+	if err != nil || revoked.State != serve.SQLWorkerAssignmentRevoked {
+		t.Fatalf("revoked assignment = %+v, %v", revoked, err)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-b"); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("revoked rediscovery error = %v", err)
+	}
+	reinstated, err := q.ReinstateWorkerAssignment(ctx, "task-雪", "host-c")
+	if err != nil || reinstated.State != serve.SQLWorkerAssignmentActive || reinstated.Placement != "host-c" {
+		t.Fatalf("reinstated assignment = %+v, %v", reinstated, err)
+	}
+	atomicTask := serve.Task{ID: "run-atomic-pg", Agent: "task-atomic-pg", Thread: "tenant/user/atomic", Placement: "host-atomic", Input: agent.Prompt("atomic")}
+	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); err != nil {
+		t.Fatal(err)
+	}
+	assignment, err = q.WorkerAssignment(ctx, "task-atomic-pg")
+	if err != nil || assignment.State != serve.SQLWorkerAssignmentActive || assignment.Placement != "host-atomic" {
+		t.Fatalf("atomic admission assignment = %+v, %v", assignment, err)
+	}
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-atomic-pg"); err != nil {
+		t.Fatal(err)
+	}
+	atomicTask.ID = "run-atomic-retired-pg"
+	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("retired atomic admission error = %v", err)
 	}
 }

@@ -1,5 +1,10 @@
 # Migration guide
 
+## SQL worker assignments and queue scope validation (unreleased)
+
+`serve.SQLQueue` now creates the additive `serve_worker_assignments` table automatically. Hosts that provision queue schema themselves instead of relying on constructor DDL must refresh and run the current `SQLQueueDDL` before using worker-assignment lifecycle operations or assignment-aware remote admission; existing queue, run, placement and worker-directory rows require no rewrite.
+
+Queue scopes are now validated before schema opening: they must be valid UTF-8, contain no NUL and fit the 191-character MySQL key bound. Empty scopes remain accepted for compatibility. SQLite/PostgreSQL deployments that previously used longer scopes should treat them as unsupported legacy namespaces rather than attempting automatic migration; create a bounded scope for new work and drain the old queue with the exact previous deployment.
 ## Durable resume retry semantics (unreleased)
 
 `durable.Resume` remains all-or-nothing for new answers, but retrying an answer that is already present with exactly the same JSON value is now a successful no-op rather than a duplicate-answer error. This supports at-least-once service queues after uncertain crashes. Conflicting values and keys without an earlier branch-local `await` still reject the entire batch. Hosts that used the old duplicate error only as an idempotency signal can remove that workaround; no log migration is required.
