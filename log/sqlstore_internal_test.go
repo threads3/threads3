@@ -36,13 +36,15 @@ func TestSQLRebind(t *testing.T) {
 // forever here; NewSQLContext must propagate the startup deadline instead.
 type blockingSchemaDriver struct{}
 
-type blockingSchemaConn struct{}
+type blockingSchemaConn struct{ mode string }
 
 func init() {
 	sql.Register("threads3-blocking-schema", blockingSchemaDriver{})
 }
 
-func (blockingSchemaDriver) Open(string) (driver.Conn, error) { return blockingSchemaConn{}, nil }
+func (blockingSchemaDriver) Open(name string) (driver.Conn, error) {
+	return blockingSchemaConn{mode: name}, nil
+}
 func (blockingSchemaConn) Prepare(string) (driver.Stmt, error) {
 	return nil, errors.New("blocking schema driver does not prepare statements")
 }
@@ -50,9 +52,34 @@ func (blockingSchemaConn) Close() error { return nil }
 func (blockingSchemaConn) Begin() (driver.Tx, error) {
 	return nil, errors.New("blocking schema driver does not begin transactions")
 }
-func (blockingSchemaConn) ExecContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Result, error) {
+func (c blockingSchemaConn) ExecContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Result, error) {
+	if c.mode == "block-query" {
+		return driver.RowsAffected(1), nil
+	}
 	<-ctx.Done()
 	return nil, ctx.Err()
+}
+func (blockingSchemaConn) QueryContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestNewSQLContextCancellationUnblocksAuditProbe covers the second half of
+// schema initialization. CREATE TABLE can succeed while the information_schema
+// compatibility probe waits on the same network/database stall; construction
+// must still observe the caller deadline rather than only cancelling DDL.
+func TestNewSQLContextCancellationUnblocksAuditProbe(t *testing.T) {
+	db, err := sql.Open("threads3-blocking-schema", "block-query")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err = NewSQLContext(ctx, db, Postgres, "cancel-audit-probe")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("audit schema probe error = %v", err)
+	}
 }
 
 // TestNewSQLContextCancellationUnblocksSchema reproduces the network-startup
