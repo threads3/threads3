@@ -1608,3 +1608,208 @@ func TestServeQueuedReconcileOnSQLQueue(t *testing.T) {
 		t.Fatalf("queued reconcile effect id %q, want started effect %q", reconciledEffectID, effectStartID)
 	}
 }
+
+func TestSQLQueueWorkerDirectoryLifecycle(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-directory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	other, err := serve.NewSQLQueue(db, log.SQLite, "worker-directory-other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	first := []serve.SQLWorkerAgent{
+		{Name: "task-b", Placement: "host-雪", Metadata: json.RawMessage(`{"thread":"local/operator/task-b","issue":12}`)},
+		{Name: "task-a"},
+	}
+	if err := q.HeartbeatWorker(ctx, "worker-雪", serve.SQLWorkerHeartbeat{Placements: []string{"host-雪"}, Agents: first}); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.HeartbeatWorker(ctx, "worker-雪", serve.SQLWorkerHeartbeat{Agents: []serve.SQLWorkerAgent{{Name: "other-scope"}}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := q.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("initial workers = %+v", entries)
+	}
+	if entries[0].ID != "worker-雪" || len(entries[0].Agents) != 2 || len(entries[0].Placements) != 1 || entries[0].Placements[0] != "host-雪" {
+		t.Fatalf("initial worker entry = %+v", entries[0])
+	}
+	if entries[0].Agents[0].Name != "task-a" || entries[0].Agents[1].Name != "task-b" {
+		t.Fatalf("heartbeat did not canonicalize agents: %+v", entries[0].Agents)
+	}
+	if entries[0].Agents[1].Placement != "host-雪" || string(entries[0].Agents[1].Metadata) != `{"thread":"local/operator/task-b","issue":12}` {
+		t.Fatalf("placement/metadata round trip = %+v", entries[0].Agents)
+	}
+	if age := time.Since(entries[0].HeartbeatAt); age < 0 || age > 5*time.Second {
+		t.Fatalf("heartbeat age %s for %+v", age, entries[0].HeartbeatAt)
+	}
+
+	// Two process instances may intentionally serve the same placement domain.
+	// Their IDs, rather than the shared placement key, must be the directory key.
+	if err := q.HeartbeatWorker(ctx, "worker-b", serve.SQLWorkerHeartbeat{Placements: []string{"host-雪"}, Agents: []serve.SQLWorkerAgent{{Name: "task-b", Placement: "host-雪"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.HeartbeatWorker(ctx, "worker-雪", serve.SQLWorkerHeartbeat{Placements: []string{"host-雪"}, Agents: []serve.SQLWorkerAgent{{Name: "task-c", Placement: "host-雪"}}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = q.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("same-placement workers overwrote each other: %+v", entries)
+	}
+	byID := map[string]serve.SQLWorkerDirectoryEntry{}
+	for _, entry := range entries {
+		byID[entry.ID] = entry
+	}
+	if got := byID["worker-雪"].Agents; len(got) != 1 || got[0].Name != "task-c" {
+		t.Fatalf("upsert did not replace capabilities: %+v", got)
+	}
+	if err := q.RemoveWorker(ctx, "worker-雪"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = q.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].ID != "worker-b" {
+		t.Fatalf("remove/list workers = %+v", entries)
+	}
+	otherEntries, err := other.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(otherEntries) != 1 || otherEntries[0].ID != "worker-雪" {
+		t.Fatalf("remove crossed scope boundary: %+v", otherEntries)
+	}
+}
+
+func TestSQLQueueWorkerDirectoryValidationAndRetention(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-directory-validation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+
+	for name, test := range map[string]struct {
+		workerID string
+		agents   []serve.SQLWorkerAgent
+	}{
+		"empty worker id":     {"", nil},
+		"worker NUL":          {"worker\x00a", nil},
+		"empty agent":         {"worker", []serve.SQLWorkerAgent{{Name: ""}}},
+		"duplicate agent":     {"worker", []serve.SQLWorkerAgent{{Name: "task"}, {Name: "task"}}},
+		"placement NUL":       {"worker", []serve.SQLWorkerAgent{{Name: "task", Placement: "host\x00a"}}},
+		"invalid worker utf8": {string([]byte{0xff}), nil},
+		"metadata array":      {"worker", []serve.SQLWorkerAgent{{Name: "task", Metadata: json.RawMessage(`[]`)}}},
+		"metadata invalid":    {"worker", []serve.SQLWorkerAgent{{Name: "task", Metadata: json.RawMessage(`{`)}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := q.HeartbeatWorker(ctx, test.workerID, serve.SQLWorkerHeartbeat{Agents: test.agents}); err == nil {
+				t.Fatal("invalid worker heartbeat accepted")
+			}
+		})
+	}
+	tooMany := make([]serve.SQLWorkerAgent, 1025)
+	for i := range tooMany {
+		tooMany[i].Name = fmt.Sprintf("task-%d", i)
+	}
+	if err := q.HeartbeatWorker(ctx, "worker", serve.SQLWorkerHeartbeat{Agents: tooMany}); err == nil {
+		t.Fatal("1025-agent heartbeat accepted")
+	}
+
+	// A heartbeat is operational metadata, not workflow evidence. Rows whose
+	// heartbeat is more than one retention interval old are pruned by the next
+	// successful heartbeat in the same scope, while other scopes stay isolated.
+	if _, err := db.ExecContext(ctx, `INSERT INTO serve_workers (scope,worker_id,capabilities,heartbeat_ms) VALUES (?,?,?,0)`, "worker-directory-validation", "stale", "{\"placements\":[],\"agents\":[]}"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO serve_workers (scope,worker_id,capabilities,heartbeat_ms) VALUES (?,?,?,0)`, "worker-directory-other-retention", "stale-other", "{\"placements\":[],\"agents\":[]}"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.HeartbeatWorker(ctx, "live", serve.SQLWorkerHeartbeat{}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := q.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].ID != "live" || len(entries[0].Agents) != 0 {
+		t.Fatalf("stale row survived pruning or empty agents lost: %+v", entries)
+	}
+	var otherCount int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM serve_workers WHERE scope=? AND worker_id=?`, "worker-directory-other-retention", "stale-other").Scan(&otherCount); err != nil {
+		t.Fatal(err)
+	}
+	if otherCount != 1 {
+		t.Fatal("same-scope pruning removed another scope's stale row")
+	}
+}
+
+func TestSQLQueueWorkerDirectoryRejectsCorruptPayload(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-directory-corrupt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.HeartbeatWorker(ctx, "worker", serve.SQLWorkerHeartbeat{Agents: []serve.SQLWorkerAgent{{Name: "task"}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, payload := range []string{"not-json", "null", `{"name":"task"}`} {
+		if _, err := db.ExecContext(ctx, `UPDATE serve_workers SET capabilities=? WHERE scope=? AND worker_id=?`, payload, "worker-directory-corrupt", "worker"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.ListWorkers(ctx); err == nil || !strings.Contains(err.Error(), "decode worker directory heartbeat") {
+			t.Fatalf("corrupt capabilities payload %q list error = %v", payload, err)
+		}
+	}
+}
+
+func TestRemoteRegisteredSQLWorkIsReleasedByNonConstructingWorker(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "remote-registration-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	reg := serve.NewRegistry()
+	if err := reg.RegisterRemote(serve.AgentInfo{Name: "task-remote", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := serve.New(serve.Config{Agents: reg, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	runID, err := svc.EnqueueRun(ctx, "task-remote", "tenant/user/thread", agent.Prompt("remote input"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Give the worker several dequeue/release cycles. The exact cycle count is
+	// not the property under test; the important safety invariant is that a
+	// remote-only admission entry never becomes a terminal local failure merely
+	// because this control-plane process cannot construct the remote workspace.
+	time.Sleep(150 * time.Millisecond)
+	runs, err := svc.RunsForAgent(ctx, "task-remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "queued" || runs[0].Error != "" {
+		t.Fatalf("remote-only run after non-constructing worker cycles = %+v", runs)
+	}
+}

@@ -22,6 +22,7 @@ field AgentInfo.Description string
 field AgentInfo.Diagnostics *AgentDiagnostics
 field AgentInfo.Name string
 field AgentInfo.Placement string
+field AgentInfo.Remote bool
 field AgentInfo.Version string
 field Config.Agents *Registry
 field Config.Auth Authenticator
@@ -81,6 +82,15 @@ field SDKToolSpec.Description string
 field SDKToolSpec.InputSchema json.RawMessage
 field SDKToolSpec.Name string
 field SDKToolSpec.RequireApproval bool
+field SQLWorkerAgent.Metadata json.RawMessage
+field SQLWorkerAgent.Name string
+field SQLWorkerAgent.Placement string
+field SQLWorkerDirectoryEntry.Agents []SQLWorkerAgent
+field SQLWorkerDirectoryEntry.HeartbeatAt time.Time
+field SQLWorkerDirectoryEntry.ID string
+field SQLWorkerDirectoryEntry.Placements []string
+field SQLWorkerHeartbeat.Agents []SQLWorkerAgent
+field SQLWorkerHeartbeat.Placements []string
 field Task.Agent string
 field Task.ID string
 field Task.Input agent.Input
@@ -118,10 +128,15 @@ method (*Registry) Catalog() []AgentInfo
 method (*Registry) Factory(string) (AgentFactory, bool)
 method (*Registry) Register(string, AgentFactory)
 method (*Registry) RegisterInfo(AgentInfo, AgentFactory)
+method (*Registry) RegisterRemote(AgentInfo) error
+method (*Registry) UnregisterRemote(string) bool
 method (*SQLQueue) CancelTask(context.Context, string) error
 method (*SQLQueue) Close() error
 method (*SQLQueue) Dequeue(context.Context) (Lease, error)
 method (*SQLQueue) Enqueue(context.Context, Task) error
+method (*SQLQueue) HeartbeatWorker(context.Context, string, SQLWorkerHeartbeat) error
+method (*SQLQueue) ListWorkers(context.Context) ([]SQLWorkerDirectoryEntry, error)
+method (*SQLQueue) RemoveWorker(context.Context, string) error
 method (*SQLQueue) Run(context.Context, string) (*Run, error)
 method (*SQLQueue) Runs(context.Context, string) ([]RunSummary, error)
 method (*SQLQueue) RunsForAgent(context.Context, string) ([]RunSummary, error)
@@ -204,6 +219,9 @@ type SDKConfig struct
 type SDKToolSpec struct
 type SQLQueue struct
 type SQLQueueOption func(*SQLQueue)
+type SQLWorkerAgent struct
+type SQLWorkerDirectoryEntry struct
+type SQLWorkerHeartbeat struct
 type Server struct
 type Surface string
 type Task struct

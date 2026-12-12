@@ -48,6 +48,89 @@ func serverWithAgent(t *testing.T, store log.Store, a *agent.Agent) *Server {
 	return s
 }
 
+// terminalRecordingQueue is the smallest honest RunRecordingQueue test double:
+// it shares the wrapped queue's tasks but reports every admitted run as a
+// terminal infrastructure failure. Protocol admission tests can therefore
+// distinguish "the request reached shared queue admission" from the unrelated
+// absence of a real external worker without starting a second server process.
+type terminalRecordingQueue struct {
+	Queue
+}
+
+func (q terminalRecordingQueue) Run(_ context.Context, runID string) (*Run, error) {
+	if runID == "" {
+		return nil, errNotFound("run")
+	}
+	return &Run{ID: runID, Status: "failed", Error: "test recording queue has no executor"}, nil
+}
+
+// mutableRecordingQueue models the small part of a shared SQL queue needed
+// by remote-task lifecycle tests: admission publishes a queued row, direct row
+// lookup remains possible after registry revocation, and cancellation updates
+// that shared row without requiring a local factory for the remote agent.
+type mutableRecordingQueue struct {
+	Queue
+	mu       sync.Mutex
+	tasks    map[string]Task
+	statuses map[string]string
+}
+
+func newMutableRecordingQueue() *mutableRecordingQueue {
+	return &mutableRecordingQueue{Queue: NewMemoryQueue(8), tasks: map[string]Task{}, statuses: map[string]string{}}
+}
+
+func (q *mutableRecordingQueue) Enqueue(ctx context.Context, task Task) error {
+	if err := q.Queue.Enqueue(ctx, task); err != nil {
+		return err
+	}
+	q.mu.Lock()
+	q.tasks[task.ID] = task
+	q.statuses[task.ID] = "queued"
+	q.mu.Unlock()
+	return nil
+}
+
+func (q *mutableRecordingQueue) Run(_ context.Context, runID string) (*Run, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	task, ok := q.tasks[runID]
+	if !ok {
+		return nil, errNotFound("run")
+	}
+	return &Run{ID: runID, Agent: task.Agent, Thread: task.Thread, Status: q.statuses[runID]}, nil
+}
+
+func (q *mutableRecordingQueue) CancelTask(_ context.Context, runID string) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if _, ok := q.tasks[runID]; !ok {
+		return errNotFound("run")
+	}
+	if !terminalRun(q.statuses[runID]) {
+		q.statuses[runID] = "cancelled"
+	}
+	return nil
+}
+
+func remoteAdmissionTestServer(t *testing.T) *Server {
+	t.Helper()
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{
+		Agents:         reg,
+		Store:          log.NewMemory(),
+		Queue:          terminalRecordingQueue{Queue: NewMemoryQueue(8)},
+		DisableWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
 func post(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	raw, _ := json.Marshal(body)
@@ -2511,5 +2594,181 @@ func TestEnqueueReconcileRetriesAdmittedWriteAfterSuccess(t *testing.T) {
 	conflicting.Note = "different decision"
 	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, conflicting); err == nil {
 		t.Fatal("conflicting reuse of a write ID was accepted")
+	}
+}
+
+func TestRemoteAgentProtocolAdmissionUsesCatalogRegistration(t *testing.T) {
+	s := remoteAdmissionTestServer(t)
+	h := s.Handler()
+	w := post(t, h, "/v1/threads", map[string]string{"agent": "remote-task", "id": "remote-thread"})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("remote thread creation: %d %s", w.Code, w.Body)
+	}
+
+	w = post(t, h, "/v1/responses", map[string]any{"model": "remote-task", "input": "continue remotely"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("remote responses admission: %d %s", w.Code, w.Body)
+	}
+	w = post(t, h, "/v1/responses", map[string]any{"model": "remote-task", "input": "stream locally", "stream": true})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("remote streaming responses admission: %d %s", w.Code, w.Body)
+	}
+	rpc := rpcRoundTrip(t, s, `{"jsonrpc":"2.0","id":"remote-create","method":"threads.create","params":{"agent":"remote-task","id":"rpc-remote-thread"}}`+"\n")
+	if rpc["remote-create"].Error != nil {
+		t.Fatalf("remote JSON-RPC thread creation error %+v", rpc["remote-create"].Error)
+	}
+
+	r := httptest.NewRequest("GET", "/v1/a2a/remote-task/agent-card", nil)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("remote agent card: %d %s", w.Code, w.Body)
+	}
+	w = post(t, h, "/v1/a2a/remote-task/rpc", map[string]any{
+		"jsonrpc": "2.0", "id": "remote-send", "method": "SendMessage",
+		"params": map[string]any{"message": map[string]any{"messageId": "remote-message", "role": "ROLE_USER", "parts": []map[string]string{{"text": "continue remotely"}}}},
+	})
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "not found") {
+		t.Fatalf("remote A2A admission: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestA2ARemoteTaskLifecycleSurvivesRegistrationRevocation(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	q := newMutableRecordingQueue()
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: q, DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h, err := s.createThread(t.Context(), "remote-task", "local/local/revoked-remote", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = h.Close()
+	runID, err := s.EnqueueRun(t.Context(), "remote-task", "local/local/revoked-remote", agent.Prompt("continue"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reg.UnregisterRemote("remote-task") {
+		t.Fatal("remote registration was not revoked")
+	}
+
+	call := func(method string, params map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": method, "method": method, "params": params})
+		r := httptest.NewRequest("POST", "/v1/a2a/remote-task/rpc", bytes.NewReader(raw))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("A2A-Version", "1.0")
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, r)
+		return w
+	}
+	w := call("GetTask", map[string]any{"id": runID})
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"error"`) {
+		t.Fatalf("GetTask after revocation: %d %s", w.Code, w.Body)
+	}
+	w = call("CancelTask", map[string]any{"id": runID})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "TASK_STATE_CANCELED") {
+		t.Fatalf("CancelTask after revocation: %d %s", w.Code, w.Body)
+	}
+	w = call("SendMessage", map[string]any{"message": map[string]any{"messageId": "after-revocation", "role": "ROLE_USER", "parts": []map[string]string{{"text": "new work"}}}})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("SendMessage after revocation: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestRegisterRemoteRejectsPrivateQueueAdmission(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: NewMemoryQueue(1), DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueRun(t.Context(), "remote-task", "tenant/user/thread", agent.Prompt("continue")); err == nil {
+		t.Fatal("private in-process queue accepted unroutable remote work")
+	}
+	w := post(t, s.Handler(), "/v1/threads", map[string]string{"agent": "remote-task", "id": "tenant/user/thread"})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("private-queue remote thread creation: %d %s", w.Code, w.Body)
+	}
+	if _, err := s.cfg.Store.Stat(t.Context(), "tenant/user/thread"); !errors.Is(err, log.ErrNotFound) {
+		t.Fatalf("rejected remote admission left thread state: %v", err)
+	}
+}
+
+func TestRegisterRemoteAdmitsPlacedWorkWithoutLocalFactory(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Description: "remote workspace", Placement: "worker-domain-remote", Capabilities: []string{"coding"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reg.Factory("remote-task"); ok {
+		t.Fatal("remote registration exposed a local factory")
+	}
+	q := terminalRecordingQueue{Queue: NewMemoryQueue(1)}
+	s, err := New(Config{Agents: reg, Queue: q, DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueRun(t.Context(), "remote-task", "tenant/user/thread", agent.Prompt("continue")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := lease.Task()
+	if task.Agent != "remote-task" || task.Placement != "worker-domain-remote" {
+		t.Fatalf("remote admission task = %+v", task)
+	}
+	infos := reg.Catalog()
+	if len(infos) != 1 || !infos[0].Remote || infos[0].Placement != "worker-domain-remote" {
+		t.Fatalf("remote catalog entry = %+v", infos)
+	}
+}
+
+func TestRegisterRemoteRejectsUnsafeOrConflictingRegistration(t *testing.T) {
+	reg := NewRegistry()
+	for name, info := range map[string]AgentInfo{
+		"empty name":      {Placement: "worker-domain"},
+		"empty placement": {Name: "remote"},
+		"NUL placement":   {Name: "remote", Placement: "bad\x00placement"},
+		"diagnostics":     {Name: "remote", Placement: "worker-domain", Diagnostics: &AgentDiagnostics{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := reg.RegisterRemote(info); err == nil {
+				t.Fatal("unsafe remote registration accepted")
+			}
+		})
+	}
+	reg.Register("local", func(context.Context) (Agent, error) { return nil, nil })
+	if err := reg.RegisterRemote(AgentInfo{Name: "local", Placement: "worker-domain"}); err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("local conflict error = %v", err)
+	}
+	if _, ok := reg.Factory("local"); !ok {
+		t.Fatal("remote conflict downgraded the local registration")
+	}
+	if reg.UnregisterRemote("local") {
+		t.Fatal("local registration was removed as remote")
+	}
+	if err := reg.RegisterRemote(AgentInfo{Name: "temporary-remote", Placement: "worker-domain"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.UnregisterRemote("temporary-remote") {
+		t.Fatal("remote registration was not revoked")
+	}
+	for _, info := range reg.Catalog() {
+		if info.Name == "temporary-remote" {
+			t.Fatal("revoked remote registration remained in catalog")
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"slices"
@@ -54,6 +55,12 @@ type AgentInfo struct {
 	// not a security sandbox, and is intentionally omitted from public catalog
 	// JSON so remote clients do not learn worker topology by default.
 	Placement string `json:"-"`
+	// Remote marks a catalog entry admitted by this control plane but
+	// intentionally not constructible in this process. Remote entries must carry
+	// a non-empty placement so queue rows stay bound to the worker domain that
+	// can really construct them; Factory deliberately hides them from local
+	// workers. The flag is operational routing metadata and is not serialized.
+	Remote bool `json:"-"`
 	// Diagnostics is optional debug metadata. It is never serialized or
 	// probed through the factory because building an agent can open resources.
 	Diagnostics *AgentDiagnostics `json:"-"`
@@ -99,16 +106,80 @@ func (r *Registry) RegisterInfo(info AgentInfo, f AgentFactory) {
 	if r.m == nil {
 		r.m = map[string]registeredAgent{}
 	}
+	// Remote is a registry-lifecycle invariant rather than ordinary catalog
+	// metadata: only RegisterRemote may create a non-constructible entry. This
+	// prevents an accidentally nil factory in a normal registration from being
+	// reinterpreted as deliberate distributed assignment.
+	info.Remote = false
 	info.Capabilities = append([]string(nil), info.Capabilities...)
 	r.m[info.Name] = registeredAgent{info: info, factory: f}
 }
 
-// Factory returns the named factory.
+// RegisterRemote adds or replaces an explicitly remote agent admission entry.
+// The entry lets a control plane bind placement and validate the agent name at
+// queue admission without giving local workers a factory. Placement is required
+// because an unconstrained remote-only row could otherwise be leased by every
+// worker in a mixed pool even though none of them can construct it. A normal
+// local registration is never downgraded implicitly; the host must remove or
+// replace that registration through its own lifecycle rather than hiding an
+// operator configuration conflict.
+func (r *Registry) RegisterRemote(info AgentInfo) error {
+	if info.Name == "" {
+		return errors.New("serve: remote agent name is required")
+	}
+	if info.Placement == "" {
+		return fmt.Errorf("serve: remote agent %q requires a placement", info.Name)
+	}
+	if err := validatePlacementKey(info.Placement); err != nil {
+		return err
+	}
+	if info.Diagnostics != nil {
+		return fmt.Errorf("serve: remote agent %q cannot expose local diagnostics", info.Name)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = map[string]registeredAgent{}
+	}
+	if existing, ok := r.m[info.Name]; ok && !existing.info.Remote {
+		return fmt.Errorf("serve: remote agent %q conflicts with a local registration", info.Name)
+	}
+	info.Remote = true
+	info.Capabilities = append([]string(nil), info.Capabilities...)
+	r.m[info.Name] = registeredAgent{info: info}
+	return nil
+}
+
+// UnregisterRemote removes an explicitly remote admission entry without
+// touching a same-name local registration. It exists for control planes whose
+// discovery evidence later becomes contradictory (for example incompatible
+// placements for one agent): revocation must fail admission closed while any
+// rows already admitted continue to carry their original durable placement.
+// Missing heartbeats alone should not normally trigger removal because worker
+// restart is ordinary durable-queue operation.
+func (r *Registry) UnregisterRemote(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	registered, ok := r.m[name]
+	if !ok || !registered.info.Remote {
+		return false
+	}
+	delete(r.m, name)
+	return true
+}
+
+// Factory returns the named factory. Explicitly remote registrations are
+// admission metadata only and deliberately report no factory; workers use that
+// absence to release rows they cannot construct rather than invoking a local
+// placeholder or treating shared work as executable everywhere.
 func (r *Registry) Factory(name string) (AgentFactory, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	a, ok := r.m[name]
-	return a.factory, ok
+	if !ok || a.info.Remote {
+		return nil, false
+	}
+	return a.factory, true
 }
 
 func (r *Registry) registration(name string) (registeredAgent, bool) {
@@ -521,7 +592,26 @@ func (s *Server) agent(ctx context.Context, name string) (Agent, error) {
 // collisions because it can carry security-sensitive bindings, and neither
 // source may override the registered agent name because run admission relies
 // on that key to keep one thread attached to one agent.
+func (s *Server) validateRemoteQueueRoute(agentName string) error {
+	registration, ok := s.cfg.Agents.registration(agentName)
+	if !ok || !registration.info.Remote {
+		return nil
+	}
+	if _, shared := s.cfg.Queue.(RunRecordingQueue); shared {
+		return nil
+	}
+	// Remote catalog entries are meaningful only when another process can see
+	// the accepted row. Check this before either thread creation or queue
+	// admission mutates state: otherwise the first rejected run would still
+	// leave an empty thread, while a direct queue-first submission could be
+	// terminalized by an embedded worker that deliberately has no factory.
+	return errConflict("remote agent requires a shared run-recording queue")
+}
+
 func (s *Server) createThread(ctx context.Context, agentName, threadID string, adapterMeta map[string]string) (log.Handle, error) {
+	if err := s.validateRemoteQueueRoute(agentName); err != nil {
+		return nil, err
+	}
 	meta := map[string]string{}
 	for key, value := range adapterMeta {
 		meta[key] = value
@@ -1011,6 +1101,9 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	registration, ok := s.cfg.Agents.registration(task.Agent)
 	if !ok {
 		return "", errNotFound("agent")
+	}
+	if err := s.validateRemoteQueueRoute(task.Agent); err != nil {
+		return "", err
 	}
 	// Bind placement at admission. A durable row can outlive this process and
 	// its registry, so the queue row must carry the constraint that was true

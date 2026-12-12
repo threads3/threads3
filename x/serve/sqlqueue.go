@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +19,9 @@ import (
 	"github.com/threads3/threads3/schema"
 )
 
-// SQLQueueDDL returns the queue table for a dialect. NewSQLQueue runs it at
-// construction; hosts provisioning schema themselves may run it ahead.
+// SQLQueueDDL returns the queue, placement, run and worker-directory tables
+// for a dialect. NewSQLQueue runs them at construction; hosts provisioning
+// schema themselves may run the same bounded DDL ahead.
 func SQLQueueDDL(d log.SQLDialect) []string {
 	key, data, opts := "TEXT", "TEXT", ""
 	index := ""
@@ -56,10 +58,17 @@ func SQLQueueDDL(d log.SQLDialect) []string {
     updated_ms BIGINT NOT NULL,
     PRIMARY KEY (scope, id)
 )` + opts
+	workers := `CREATE TABLE IF NOT EXISTS serve_workers (
+    scope ` + key + ` NOT NULL,
+    worker_id ` + key + ` NOT NULL,
+    capabilities ` + data + ` NOT NULL,
+    heartbeat_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, worker_id)
+)` + opts
 	if d == log.MySQL {
-		return []string{ddl, placements, runs}
+		return []string{ddl, placements, runs, workers}
 	}
-	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`, placements, runs}
+	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`, placements, runs, workers}
 }
 
 const (
@@ -93,6 +102,26 @@ func validatePlacementKey(key string) error {
 	}
 	if len(key) > maxPlacementKeyBytes {
 		return fmt.Errorf("serve: placement key is %d bytes, maximum %d", len(key), maxPlacementKeyBytes)
+	}
+	return nil
+}
+
+// validateSQLWorkerToken applies the same portable encoding and size envelope
+// to worker IDs and agent names as placement keys. Directory rows are SQL
+// equality keys rather than display labels, so arbitrary bytes and NUL would
+// be just as non-portable here even though the text itself is opaque.
+func validateSQLWorkerToken(value, label string) error {
+	if value == "" {
+		return fmt.Errorf("serve: worker directory %s is required", label)
+	}
+	if !utf8.ValidString(value) {
+		return fmt.Errorf("serve: worker directory %s must be valid UTF-8", label)
+	}
+	if strings.ContainsRune(value, '\x00') {
+		return fmt.Errorf("serve: worker directory %s must not contain NUL", label)
+	}
+	if len(value) > maxPlacementKeyBytes {
+		return fmt.Errorf("serve: worker directory %s is %d bytes, maximum %d", label, len(value), maxPlacementKeyBytes)
 	}
 	return nil
 }
@@ -135,6 +164,73 @@ func WithSQLQueuePlacements(placements ...string) SQLQueueOption {
 		q.placementFilter = true
 		q.placements = append(q.placements, placements...)
 	}
+}
+
+const (
+	// maxSQLWorkerAgents bounds one heartbeat's capability list at the same
+	// operational-key budget already used for placement filters. A worker with
+	// more agents should partition its fleet rather than make every control-plane
+	// scan copy an unbounded directory row.
+	maxSQLWorkerAgents = maxPlacementFilterKeys
+	// maxSQLWorkerAgentMetadataBytes keeps one capability's host-provided
+	// annotation small enough that heartbeats cannot become a shadow content
+	// store even before the whole-payload cap is checked. Metadata is stored
+	// verbatim in a shared SQL row, so implementations must never use it for
+	// credentials or other secrets.
+	maxSQLWorkerAgentMetadataBytes = 4 * 1024
+	// maxSQLWorkerHeartbeatBytes is a hard byte cap for the canonical JSON payload.
+	// The count cap alone still allows pathological whitespace-free payloads near
+	// half a megabyte; this cap keeps heartbeats small enough to remain operational
+	// metadata rather than a second durable content store. Worker-specific rich
+	// state belongs in the durable log or host-owned storage, not in this row.
+	maxSQLWorkerHeartbeatBytes = 512 * 1024
+	// sqlWorkerRetention bounds crash-abandoned directory rows. HeartbeatAt
+	// remains the honest freshness signal while a row is retained; after one day
+	// it is operational noise rather than useful diagnostics and is pruned by the
+	// next successful heartbeat in the same scope.
+	sqlWorkerRetention = 24 * time.Hour
+)
+
+// SQLWorkerAgent is one constructible agent capability advertised by a queue
+// worker. Placement is the exact equality token used at queue admission; empty
+// means the agent is eligible for unconstrained legacy work. The framework
+// deliberately does not interpret Name as a workspace or tenant label.
+//
+// Metadata is an optional host-owned JSON object carried verbatim with the
+// capability. It exists for small non-secret routing/display facts such as a
+// product's canonical thread ID; it is not encrypted, redacted, interpreted,
+// or migrated by the framework and therefore must never carry credentials.
+// Keeping it opaque preserves the generic queue boundary: x/serve stores
+// scheduling evidence, while product control planes own the meaning of the
+// fields they choose to publish.
+type SQLWorkerAgent struct {
+	Name      string          `json:"name"`
+	Placement string          `json:"placement,omitempty"`
+	Metadata  json.RawMessage `json:"metadata,omitempty"`
+}
+
+// SQLWorkerHeartbeat is the replaceable capability snapshot one worker process
+// publishes. Placements advertises the exact execution-domain keys in the
+// worker's dequeue filter, including an empty workspace inventory; it is not a
+// wildcard and does not describe historical unfiltered workers. Agents is the
+// currently constructible agent set. The snapshot is replaced atomically rather
+// than merged so scan removals or process restarts cannot leave stale
+// capabilities behind in a live worker's row.
+type SQLWorkerHeartbeat struct {
+	Placements []string         `json:"placements"`
+	Agents     []SQLWorkerAgent `json:"agents"`
+}
+
+// SQLWorkerDirectoryEntry is one operational worker heartbeat stored beside a
+// SQL queue. It is discovery/scheduling metadata, not durable workflow history:
+// a crashed worker can leave a stale row until retention pruning, and consumers
+// must judge freshness from HeartbeatAt rather than treating presence as a
+// liveness lease or a security boundary.
+type SQLWorkerDirectoryEntry struct {
+	ID          string
+	Placements  []string
+	Agents      []SQLWorkerAgent
+	HeartbeatAt time.Time
 }
 
 // SQLQueue is a durable queue stored in SQL, ordered by database enqueue
@@ -451,6 +547,242 @@ func decodeSQLMessages(raw json.RawMessage) ([]schema.Message, error) {
 		return nil, err
 	}
 	return messages, nil
+}
+
+// validateSQLWorkerPlacements checks the exact execution-domain keys in one
+// heartbeat. Empty keys are invalid here rather than redundant: an empty task
+// placement means unconstrained legacy work, while an empty worker placement
+// would not identify any domain a control plane could assign. The count limit
+// is shared with the dequeue filter because advertising keys the worker could
+// never install in that filter would be false capability evidence.
+func validateSQLWorkerPlacements(placements []string) error {
+	if len(placements) > maxPlacementFilterKeys {
+		return fmt.Errorf("serve: worker heartbeat has %d placements, maximum %d", len(placements), maxPlacementFilterKeys)
+	}
+	seen := map[string]bool{}
+	for _, placement := range placements {
+		if placement == "" {
+			return errors.New("serve: worker heartbeat placement is required")
+		}
+		if err := validatePlacementKey(placement); err != nil {
+			return err
+		}
+		if seen[placement] {
+			return fmt.Errorf("serve: worker heartbeat placement %q is duplicated", placement)
+		}
+		seen[placement] = true
+	}
+	return nil
+}
+
+// validateSQLWorkerAgents checks the portable capability payload before it is
+// written or trusted after a read. Names are unique because directory consumers
+// otherwise cannot tell which placement applies to an agent; placement values
+// reuse the queue key contract exactly. Validation is semantic rather than a
+// trust boundary: the database belongs to the same service deployment, but
+// fail-closed validation prevents a corrupt row from surfacing as ambiguous
+// remote execution capability.
+func validateSQLWorkerAgents(agents []SQLWorkerAgent) error {
+	if len(agents) > maxSQLWorkerAgents {
+		return fmt.Errorf("serve: worker heartbeat has %d agents, maximum %d", len(agents), maxSQLWorkerAgents)
+	}
+	seen := map[string]bool{}
+	for _, agent := range agents {
+		if err := validateSQLWorkerToken(agent.Name, "agent name"); err != nil {
+			return err
+		}
+		if seen[agent.Name] {
+			return fmt.Errorf("serve: worker heartbeat agent %q is duplicated", agent.Name)
+		}
+		seen[agent.Name] = true
+		if err := validatePlacementKey(agent.Placement); err != nil {
+			return err
+		}
+		if len(agent.Metadata) != 0 {
+			if len(agent.Metadata) > maxSQLWorkerAgentMetadataBytes {
+				return fmt.Errorf("serve: worker heartbeat agent %q metadata is %d bytes, maximum %d", agent.Name, len(agent.Metadata), maxSQLWorkerAgentMetadataBytes)
+			}
+			trimmed := bytes.TrimSpace(agent.Metadata)
+			if len(trimmed) == 0 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' || !json.Valid(trimmed) {
+				return fmt.Errorf("serve: worker heartbeat agent %q metadata must be a valid JSON object", agent.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// validateSQLWorkerHeartbeat validates the replaceable snapshot as a whole.
+// Agents may carry placements outside the worker-level filter when a host uses
+// per-agent scheduling metadata differently; the framework stores both exact
+// declarations rather than silently intersecting operational evidence.
+func validateSQLWorkerHeartbeat(heartbeat SQLWorkerHeartbeat) error {
+	if err := validateSQLWorkerPlacements(heartbeat.Placements); err != nil {
+		return err
+	}
+	return validateSQLWorkerAgents(heartbeat.Agents)
+}
+
+// marshalSQLWorkerHeartbeat canonicalizes the heartbeat payload by sorting
+// placements and agent names. Canonical ordering makes repeated heartbeats
+// byte-stable, which keeps SQL updates and tests deterministic without
+// assigning meaning to scan order.
+func marshalSQLWorkerHeartbeat(heartbeat SQLWorkerHeartbeat) (string, error) {
+	if err := validateSQLWorkerHeartbeat(heartbeat); err != nil {
+		return "", err
+	}
+	canonical := SQLWorkerHeartbeat{
+		Placements: append([]string(nil), heartbeat.Placements...),
+		Agents:     append([]SQLWorkerAgent(nil), heartbeat.Agents...),
+	}
+	// Nil slices marshal as null, while the directory schema is deliberately
+	// arrays-only. Keeping empty snapshots as [] lets strict readers distinguish
+	// an empty inventory from schema corruption without a schema-version field.
+	if canonical.Placements == nil {
+		canonical.Placements = []string{}
+	}
+	if canonical.Agents == nil {
+		canonical.Agents = []SQLWorkerAgent{}
+	}
+	for i := range canonical.Agents {
+		if len(canonical.Agents[i].Metadata) == 0 {
+			continue
+		}
+		// Compact metadata so the same logical object heartbeats byte-stably even
+		// when a host marshals it with incidental whitespace. Object key order is
+		// already deterministic for hosts that encode maps through encoding/json,
+		// and preserving the raw object order avoids interpreting fields the
+		// framework does not own.
+		var compacted bytes.Buffer
+		if err := json.Compact(&compacted, canonical.Agents[i].Metadata); err != nil {
+			return "", fmt.Errorf("serve: compact worker heartbeat agent %q metadata: %w", canonical.Agents[i].Name, err)
+		}
+		canonical.Agents[i].Metadata = append(json.RawMessage(nil), compacted.Bytes()...)
+		// The byte bound applies to the object as it will actually be embedded
+		// and later decoded, not merely to the caller's raw spelling. encoding/json
+		// escapes HTML-significant characters in Marshaler output, so a raw object
+		// just below the cap can grow several times larger in the stored heartbeat;
+		// without this second measurement the write/read validators disagree and
+		// one bad accepted row makes the whole directory unreadable.
+		embedded, err := json.Marshal(canonical.Agents[i].Metadata)
+		if err != nil {
+			return "", fmt.Errorf("serve: encode worker heartbeat agent %q metadata: %w", canonical.Agents[i].Name, err)
+		}
+		if len(embedded) > maxSQLWorkerAgentMetadataBytes {
+			return "", fmt.Errorf("serve: worker heartbeat agent %q encoded metadata is %d bytes, maximum %d", canonical.Agents[i].Name, len(embedded), maxSQLWorkerAgentMetadataBytes)
+		}
+	}
+	sort.Strings(canonical.Placements)
+	sort.Slice(canonical.Agents, func(i, j int) bool {
+		if canonical.Agents[i].Name != canonical.Agents[j].Name {
+			return canonical.Agents[i].Name < canonical.Agents[j].Name
+		}
+		return canonical.Agents[i].Placement < canonical.Agents[j].Placement
+	})
+	raw, err := json.Marshal(canonical)
+	if err != nil {
+		return "", err
+	}
+	if len(raw) > maxSQLWorkerHeartbeatBytes {
+		return "", fmt.Errorf("serve: worker heartbeat payload is %d bytes, maximum %d", len(raw), maxSQLWorkerHeartbeatBytes)
+	}
+	return string(raw), nil
+}
+
+// HeartbeatWorker upserts one worker's operational capability directory entry.
+// The caller must supply a unique process-instance ID, not merely a placement
+// key: several workers can intentionally share one placement domain, and using
+// the domain itself as the ID would make their heartbeats overwrite each other.
+// The database clock is the heartbeat timestamp so entries are comparable even
+// when worker machines have small local clock differences. Each successful
+// heartbeat also prunes same-scope rows abandoned for more than one day; this
+// is bounded operational cleanup, not deletion of workflow evidence.
+func (q *SQLQueue) HeartbeatWorker(ctx context.Context, workerID string, heartbeat SQLWorkerHeartbeat) error {
+	select {
+	case <-q.closed:
+		return ErrQueueClosed
+	default:
+	}
+	if err := validateSQLWorkerToken(workerID, "worker id"); err != nil {
+		return err
+	}
+	payload, err := marshalSQLWorkerHeartbeat(heartbeat)
+	if err != nil {
+		return err
+	}
+	retentionMS := int64(sqlWorkerRetention / time.Millisecond)
+	pruneArgs := q.eqArgs(q.scope)
+	pruneArgs = append(pruneArgs, retentionMS)
+	if _, err := q.db.ExecContext(ctx, q.query("DELETE FROM serve_workers WHERE "+q.eq("scope")+" AND heartbeat_ms + ? < "+q.nowExpr()), pruneArgs...); err != nil {
+		return err
+	}
+	insert := "INSERT INTO serve_workers (scope,worker_id,capabilities,heartbeat_ms) VALUES (?,?,?," + q.nowExpr() + ")"
+	if q.d == log.MySQL {
+		insert += " ON DUPLICATE KEY UPDATE capabilities=VALUES(capabilities), heartbeat_ms=VALUES(heartbeat_ms)"
+	} else {
+		insert += " ON CONFLICT(scope,worker_id) DO UPDATE SET capabilities=excluded.capabilities, heartbeat_ms=excluded.heartbeat_ms"
+	}
+	_, err = q.db.ExecContext(ctx, q.query(insert), q.scope, workerID, payload)
+	return err
+}
+
+// ListWorkers returns every retained worker directory entry in this queue
+// scope, ordered by worker ID for deterministic control-plane projections. A
+// row whose worker crashed remains visible until retention pruning precisely
+// because silent disappearance would hide the difference between a graceful
+// unregister and a lost executor; callers that need live workers must compare
+// HeartbeatAt with their deployment's heartbeat interval.
+func (q *SQLQueue) ListWorkers(ctx context.Context) ([]SQLWorkerDirectoryEntry, error) {
+	rows, err := q.db.QueryContext(ctx, q.query("SELECT worker_id,capabilities,heartbeat_ms FROM serve_workers WHERE "+q.eq("scope")+" ORDER BY worker_id"), q.eqArgs(q.scope)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SQLWorkerDirectoryEntry{}
+	for rows.Next() {
+		var entry SQLWorkerDirectoryEntry
+		var payload string
+		var heartbeatMS int64
+		if err := rows.Scan(&entry.ID, &payload, &heartbeatMS); err != nil {
+			return nil, err
+		}
+		if err := validateSQLWorkerToken(entry.ID, "worker id"); err != nil {
+			return nil, err
+		}
+		trimmed := bytes.TrimSpace([]byte(payload))
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, errors.New("serve: decode worker directory heartbeat: payload is not an object")
+		}
+		var heartbeat SQLWorkerHeartbeat
+		if err := json.Unmarshal(trimmed, &heartbeat); err != nil {
+			return nil, fmt.Errorf("serve: decode worker directory heartbeat: %w", err)
+		}
+		if heartbeat.Placements == nil || heartbeat.Agents == nil {
+			return nil, errors.New("serve: decode worker directory heartbeat: placements and agents must be arrays")
+		}
+		if err := validateSQLWorkerHeartbeat(heartbeat); err != nil {
+			return nil, err
+		}
+		entry.Placements = heartbeat.Placements
+		entry.Agents = heartbeat.Agents
+		entry.HeartbeatAt = time.UnixMilli(heartbeatMS).UTC()
+		out = append(out, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RemoveWorker best-effort unregisters one process instance during graceful
+// worker shutdown. Failure is intentionally returned rather than hidden, but
+// callers should normally join it with other close errors and still rely on
+// HeartbeatAt staleness as the crash-safe liveness signal.
+func (q *SQLQueue) RemoveWorker(ctx context.Context, workerID string) error {
+	if err := validateSQLWorkerToken(workerID, "worker id"); err != nil {
+		return err
+	}
+	_, err := q.db.ExecContext(ctx, q.query("DELETE FROM serve_workers WHERE "+q.eq("scope")+" AND "+q.eq("worker_id")), q.eqArgs(q.scope, workerID)...)
+	return err
 }
 
 // Enqueue durably adds t.
