@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"net/http/httptest"
@@ -2770,5 +2771,13 @@ func TestRegisterRemoteRejectsUnsafeOrConflictingRegistration(t *testing.T) {
 		if info.Name == "temporary-remote" {
 			t.Fatal("revoked remote registration remained in catalog")
 		}
+	}
+}
+
+func TestWriteErrMapsMigrationHoldToConflict(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	writeErr(recorder, fmt.Errorf("%w: task-moving", ErrWorkerAssignmentMigrating))
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("migration hold status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 }
