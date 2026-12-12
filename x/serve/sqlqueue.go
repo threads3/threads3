@@ -977,10 +977,10 @@ func (q *SQLQueue) EnsureWorkerAssignment(ctx context.Context, agent, placement 
 		return SQLWorkerAssignment{}, err
 	}
 	if current.State == SQLWorkerAssignmentRevoked {
-		return current, fmt.Errorf("%w: %s remains retired at placement %q", ErrWorkerAssignmentRevoked, agent, current.Placement)
+		return current, fmt.Errorf("%w: %s remains retired", ErrWorkerAssignmentRevoked, agent)
 	}
 	if current.Placement != placement {
-		return current, fmt.Errorf("%w: %s is assigned to placement %q, not %q", ErrWorkerAssignmentConflict, agent, current.Placement, placement)
+		return current, fmt.Errorf("%w: %s is assigned to a different placement", ErrWorkerAssignmentConflict, agent)
 	}
 	return current, nil
 }
@@ -1034,9 +1034,9 @@ func (q *SQLQueue) MigrateWorkerAssignment(ctx context.Context, agent, fromPlace
 		return SQLWorkerAssignment{}, currentErr
 	}
 	if current.State == SQLWorkerAssignmentRevoked {
-		return current, fmt.Errorf("%w: %s remains retired at placement %q", ErrWorkerAssignmentRevoked, agent, current.Placement)
+		return current, fmt.Errorf("%w: %s remains retired", ErrWorkerAssignmentRevoked, agent)
 	}
-	return current, fmt.Errorf("%w: %s is assigned to placement %q, not expected placement %q", ErrWorkerAssignmentConflict, agent, current.Placement, fromPlacement)
+	return current, fmt.Errorf("%w: %s is assigned to a different placement than the migration source", ErrWorkerAssignmentConflict, agent)
 }
 
 // ReinstateWorkerAssignment explicitly reverses a revoked tombstone and moves
@@ -1080,7 +1080,7 @@ func (q *SQLQueue) ReinstateWorkerAssignment(ctx context.Context, agent, placeme
 	if currentErr != nil {
 		return SQLWorkerAssignment{}, currentErr
 	}
-	return current, fmt.Errorf("%w: %s is already active at placement %q", ErrWorkerAssignmentConflict, agent, current.Placement)
+	return current, fmt.Errorf("%w: %s is already active", ErrWorkerAssignmentConflict, agent)
 }
 
 // RevokeWorkerAssignment tombstones one agent without deleting its history.

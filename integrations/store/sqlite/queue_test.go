@@ -1968,6 +1968,11 @@ func TestSQLQueueWorkerAssignmentValidationAndCorruption(t *testing.T) {
 	if _, err := q.EnsureWorkerAssignment(ctx, "task", "host"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task", "other"); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("conflicting assignment error = %v", err)
+	} else if strings.Contains(err.Error(), "host") {
+		t.Fatalf("assignment conflict leaked stored worker topology: %q", err.Error())
+	}
 	if _, err := db.ExecContext(ctx, `UPDATE serve_worker_assignments SET assignment_state=? WHERE scope=? AND agent=?`, "missing", "worker-assignment-validation", "task"); err != nil {
 		t.Fatal(err)
 	}
