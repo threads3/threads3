@@ -2598,6 +2598,13 @@ func TestRegisterRemoteRejectsPrivateQueueAdmission(t *testing.T) {
 	if _, err := s.EnqueueRun(t.Context(), "remote-task", "tenant/user/thread", agent.Prompt("continue")); err == nil {
 		t.Fatal("private in-process queue accepted unroutable remote work")
 	}
+	w := post(t, s.Handler(), "/v1/threads", map[string]string{"agent": "remote-task", "id": "tenant/user/thread"})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("private-queue remote thread creation: %d %s", w.Code, w.Body)
+	}
+	if _, err := s.cfg.Store.Stat(t.Context(), "tenant/user/thread"); !errors.Is(err, log.ErrNotFound) {
+		t.Fatalf("rejected remote admission left thread state: %v", err)
+	}
 }
 
 func TestRegisterRemoteAdmitsPlacedWorkWithoutLocalFactory(t *testing.T) {

@@ -592,7 +592,26 @@ func (s *Server) agent(ctx context.Context, name string) (Agent, error) {
 // collisions because it can carry security-sensitive bindings, and neither
 // source may override the registered agent name because run admission relies
 // on that key to keep one thread attached to one agent.
+func (s *Server) validateRemoteQueueRoute(agentName string) error {
+	registration, ok := s.cfg.Agents.registration(agentName)
+	if !ok || !registration.info.Remote {
+		return nil
+	}
+	if _, shared := s.cfg.Queue.(RunRecordingQueue); shared {
+		return nil
+	}
+	// Remote catalog entries are meaningful only when another process can see
+	// the accepted row. Check this before either thread creation or queue
+	// admission mutates state: otherwise the first rejected run would still
+	// leave an empty thread, while a direct queue-first submission could be
+	// terminalized by an embedded worker that deliberately has no factory.
+	return errConflict("remote agent requires a shared run-recording queue")
+}
+
 func (s *Server) createThread(ctx context.Context, agentName, threadID string, adapterMeta map[string]string) (log.Handle, error) {
+	if err := s.validateRemoteQueueRoute(agentName); err != nil {
+		return nil, err
+	}
 	meta := map[string]string{}
 	for key, value := range adapterMeta {
 		meta[key] = value
@@ -1083,14 +1102,8 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	if !ok {
 		return "", errNotFound("agent")
 	}
-	if registration.info.Remote {
-		if _, shared := s.cfg.Queue.(RunRecordingQueue); !shared {
-			// A private queue has no path by which another machine can observe or
-			// lease this row. Accepting it would only let an embedded worker lease
-			// the row, discover that the intentionally absent local factory cannot
-			// construct it, and terminalize client-visible work that never ran.
-			return "", errConflict("remote agent requires a shared run-recording queue")
-		}
+	if err := s.validateRemoteQueueRoute(task.Agent); err != nil {
+		return "", err
 	}
 	// Bind placement at admission. A durable row can outlive this process and
 	// its registry, so the queue row must carry the constraint that was true

@@ -285,8 +285,16 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if _, ok := s.cfg.Agents.registration(req.Model); !ok {
+		registration, ok := s.cfg.Agents.registration(req.Model)
+		if !ok {
 			writeErr(w, errNotFound("agent"))
+			return
+		}
+		if req.Stream && registration.info.Remote {
+			// Streaming Responses execution is request-local rather than queue
+			// admission. Reject before createProtocolThread so the unsupported
+			// request cannot leave an empty remote thread behind.
+			writeErr(w, errConflict("remote agents require queued non-streaming execution"))
 			return
 		}
 		thread, err = s.createProtocolThread(r.Context(), tenant, user, req.Model)
