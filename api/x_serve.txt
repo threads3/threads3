@@ -103,6 +103,7 @@ func New(Config) (*Server, error)
 func NewMemoryQueue(int) *MemoryQueue
 func NewRegistry() *Registry
 func NewSQLQueue(*sql.DB, log.SQLDialect, string, ...SQLQueueOption) (*SQLQueue, error)
+func NewSQLQueueContext(context.Context, *sql.DB, log.SQLDialect, string, ...SQLQueueOption) (*SQLQueue, error)
 func PresetProfile(string) (ext.Layer, error)
 func SQLQueueDDL(log.SQLDialect) []string
 func WithSQLQueueLeaseTTL(time.Duration) SQLQueueOption

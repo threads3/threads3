@@ -174,24 +174,40 @@ func (s *SQLStore) open(data json.RawMessage) (json.RawMessage, error) {
 // single-tenant use), creating its tables when missing. The db stays the
 // caller's (Close of handles never closes it); for SQLite configure a
 // single writer connection and busy_timeout yourself.
+//
+// Schema creation and the audit-column probe use context.Background because
+// this compatibility signature predates cancellable startup. Network hosts
+// with a startup deadline should call NewSQLContext instead; otherwise a
+// schema lock or stalled driver connection can block construction even after
+// the surrounding service open timeout expires.
 func NewSQL(db *sql.DB, d SQLDialect, scope string, opts ...SQLOption) (Store, error) {
+	return NewSQLContext(context.Background(), db, d, scope, opts...)
+}
+
+// NewSQLContext is NewSQL with caller-controlled cancellation for its
+// idempotent schema initialization. The context is used only during
+// construction; Store methods receive their own per-call contexts later. This
+// distinction matters for network SQL: a deadline must cover CREATE TABLE,
+// catalog probes and compatibility ALTERs without making the returned store
+// unusable after that startup deadline expires.
+func NewSQLContext(ctx context.Context, db *sql.DB, d SQLDialect, scope string, opts ...SQLOption) (Store, error) {
 	s := &SQLStore{db: db, pg: d == Postgres, mysql: d == MySQL, scope: scope, ttl: SQLLeaseTTL}
 	for _, o := range opts {
 		o(s)
 	}
 	for _, ddl := range SQLDDL(d) {
-		if _, err := db.Exec(ddl); err != nil {
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			return nil, fmt.Errorf("log: sql schema: %w", err)
 		}
 	}
-	if err := s.ensureAuditSchema(); err != nil {
+	if err := s.ensureAuditSchema(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func sqliteHasColumn(db *sql.DB, table, column string) (bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+func sqliteHasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return false, err
 	}
@@ -216,24 +232,24 @@ func sqliteHasColumn(db *sql.DB, table, column string) (bool, error) {
 // chaining. It checks the catalog first because duplicate-column errors are
 // driver-specific; a concurrent migration can still race and is accepted
 // when the database reports the column as already present.
-func (s *SQLStore) ensureAuditSchema() error {
+func (s *SQLStore) ensureAuditSchema(ctx context.Context) error {
 	exists := false
 	switch {
 	case s.pg:
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&n); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&n); err != nil {
 			return fmt.Errorf("log: sql audit schema probe: %w", err)
 		}
 		exists = n != 0
 	case s.mysql:
 		var n int
-		if err := s.db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&n); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='kernel_session_entries' AND column_name='prev_hash'`).Scan(&n); err != nil {
 			return fmt.Errorf("log: sql audit schema probe: %w", err)
 		}
 		exists = n != 0
 	default:
 		var err error
-		exists, err = sqliteHasColumn(s.db, "kernel_session_entries", "prev_hash")
+		exists, err = sqliteHasColumn(ctx, s.db, "kernel_session_entries", "prev_hash")
 		if err != nil {
 			return fmt.Errorf("log: sql audit schema probe: %w", err)
 		}
@@ -246,7 +262,7 @@ func (s *SQLStore) ensureAuditSchema() error {
 		// MySQL forbids defaults on TEXT columns; the DDL key type fits hashes.
 		columnType = "VARCHAR(191)"
 	}
-	if _, err := s.db.Exec(`ALTER TABLE kernel_session_entries ADD COLUMN prev_hash ` + columnType + ` NOT NULL DEFAULT ''`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `ALTER TABLE kernel_session_entries ADD COLUMN prev_hash `+columnType+` NOT NULL DEFAULT ''`); err != nil {
 		lower := strings.ToLower(err.Error())
 		if strings.Contains(lower, "duplicate column") || strings.Contains(lower, "already exists") {
 			return nil
