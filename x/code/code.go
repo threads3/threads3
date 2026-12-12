@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -114,6 +115,25 @@ type Config struct {
 	// names do not look secret-bearing, and it does not weaken the filesystem
 	// or network sandbox.
 	ShellEnvPassthrough []string
+	// StableScratchKey optionally replaces the default per-agent temporary
+	// directory with one host-keyed scratch directory shared by every agent
+	// constructed for the same project, config directory and key. The directory
+	// survives Close and process restart so a durable coding session can resume
+	// with the dependency caches and scratch-build products it created before
+	// cancellation. Empty keeps the safer default: an ephemeral child unique to
+	// this agent instance, removed when the final agent using it closes.
+	//
+	// A non-empty key is a host lifecycle and concurrency contract, not a cache
+	// hint that the framework can validate globally. The host must serialize
+	// executions sharing the key (or deliberately accept shared mutable cache
+	// state), must treat the contents as rebuildable scratch rather than user
+	// data, and must eventually remove the directory through
+	// Environment.RemoveStableScratch or an equivalent operator cleanup path.
+	// Keys are deliberately one small portable path segment: ASCII letters,
+	// digits, dot, underscore and dash, at most 128 bytes, excluding "." and
+	// "..". This keeps host task identifiers usable without letting scratch
+	// escape the per-project scratch root.
+	StableScratchKey string
 	// SessionStore optionally replaces the per-project JSONL thread store.
 	// Terminal sessions keep the zero value; service hosts that run several
 	// coding workspaces in one process can instead share one store with their
@@ -166,6 +186,74 @@ type Environment struct {
 	SkillDirs    []string
 	Policy       policy.Config
 	Sandbox      sandbox.Spec
+}
+
+var stableScratchKeyRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+func stableScratchName(key string) (string, error) {
+	if !stableScratchKeyRe.MatchString(key) || key == "." || key == ".." {
+		return "", fmt.Errorf("invalid stable scratch key %q", key)
+	}
+	// Keep host-keyed directories in a separate flat namespace from the
+	// ephemeral MkdirTemp children (agent-*). The path uses a digest rather
+	// than the raw key so hosts may use mixed-case identifiers without two
+	// distinct keys colliding on case-insensitive macOS/Windows filesystems.
+	// Base32's single-case alphabet preserves that property after encoding.
+	//
+	// The digest is deliberately short: TMPDIR is the prefix for sockets,
+	// package-manager lock files and other application-created paths, and Unix
+	// socket paths have a fixed budget of roughly one hundred bytes. A full
+	// hexadecimal SHA-256 digest would make stable scratch materially longer
+	// than the ephemeral directory it replaces. Eight digest bytes provide
+	// 64 bits of accidental-collision resistance, which is sufficient here
+	// because the embedding host already chooses and controls the keys; this
+	// namespace is not a tenant or security boundary. The resulting basename
+	// is no longer than the longest agent-* shape produced by MkdirTemp.
+	sum := sha256.Sum256([]byte(key))
+	encoding := base32.StdEncoding.WithPadding(base32.NoPadding)
+	return "st-" + encoding.EncodeToString(sum[:8]), nil
+}
+
+// StableScratchDir returns the canonical host-keyed scratch path below this
+// prepared environment's per-project scratch root. It does not create or
+// remove anything. The method exists so hosts can implement their lifecycle
+// obligation without depending on the framework's internal directory layout.
+func (e *Environment) StableScratchDir(key string) (string, error) {
+	if e == nil {
+		return "", errors.New("code: nil environment")
+	}
+	name, err := stableScratchName(key)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(e.ShellTempDir, name), nil
+}
+
+// RemoveStableScratch deletes one host-keyed scratch tree after the host has
+// finished the executions that shared it. Missing directories are success so
+// task cleanup remains idempotent after a crash. A malformed non-directory or
+// symlink at the stable path is not removed: construction would have rejected
+// that shape, so deleting it here could hide operator state or a security
+// boundary violation rather than cleaning a cache.
+func (e *Environment) RemoveStableScratch(key string) error {
+	dir, err := e.StableScratchDir(key)
+	if err != nil {
+		return err
+	}
+	st, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect stable scratch directory: %w", err)
+	}
+	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("stable scratch path %q is not a real directory", dir)
+	}
+	if err := removeScratchTree(dir); err != nil {
+		return fmt.Errorf("remove stable scratch directory: %w", err)
+	}
+	return nil
 }
 
 // Sessions lists the project's user-facing durable sessions in store order.
@@ -1066,12 +1154,14 @@ var processManagers = struct {
 	byDir map[string]*sharedProcessManager
 }{byDir: map[string]*sharedProcessManager{}}
 
-func acquireProcessManager(dir, scratchDir string) (*coding.ProcessManager, func() error, error) {
+func acquireProcessManager(dir, scratchDir string, removeScratch bool) (*coding.ProcessManager, func() error, error) {
 	key := filepath.Clean(dir)
 	processManagers.Lock()
 	if entry := processManagers.byDir[key]; entry != nil {
 		entry.refs++
-		entry.scratchDirs[scratchDir] = struct{}{}
+		if removeScratch {
+			entry.scratchDirs[scratchDir] = struct{}{}
+		}
 		processManagers.Unlock()
 		return entry.manager, releaseProcessManager(key, entry), nil
 	}
@@ -1084,7 +1174,10 @@ func acquireProcessManager(dir, scratchDir string) (*coding.ProcessManager, func
 		processManagers.Unlock()
 		return nil, nil, err
 	}
-	entry := &sharedProcessManager{manager: manager, refs: 1, scratchDirs: map[string]struct{}{scratchDir: {}}}
+	entry := &sharedProcessManager{manager: manager, refs: 1, scratchDirs: map[string]struct{}{}}
+	if removeScratch {
+		entry.scratchDirs[scratchDir] = struct{}{}
+	}
 	processManagers.byDir[key] = entry
 	processManagers.Unlock()
 	return manager, releaseProcessManager(key, entry), nil
@@ -1130,15 +1223,54 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	if webcfg.ConfigDir == "" {
 		webcfg.ConfigDir = env.ConfigDir
 	}
-	// Each agent instance receives a fresh child of the prepared scratch root.
-	// This preserves temporary files across the shell calls of one run while
-	// preventing unrelated agents from reading or deleting one another's build
-	// debris. The child is removed through closeExtra; normal shutdown therefore
-	// does not turn dependency caches and compiler temporaries into permanent
-	// config-directory growth.
-	scratchDir, err := os.MkdirTemp(env.ShellTempDir, "agent-")
-	if err != nil {
-		return nil, fmt.Errorf("code: create agent scratch directory: %w", err)
+	// By default each agent instance receives a fresh child of the prepared
+	// scratch root. This preserves temporary files across the shell calls of
+	// one run while preventing unrelated agents from reading or deleting one
+	// another's build debris. The child is removed through closeExtra; normal
+	// shutdown therefore does not turn dependency caches and compiler
+	// temporaries into permanent config-directory growth.
+	//
+	// StableScratchKey deliberately trades that automatic isolation/cleanup for
+	// recovery fidelity. A host such as a task runner can key scratch to the
+	// same serialized execution domain it uses for workspace mutations; a new
+	// process then reopens the same dependency caches after cancellation or
+	// crash. The framework validates only the path shape. It does not infer
+	// when the host's task is finished, so stable scratch is never removed by
+	// Close and remains the host's cleanup responsibility.
+	stableScratch := cfg.StableScratchKey != ""
+	var scratchDir string
+	var err error
+	if stableScratch {
+		scratchDir, err = env.StableScratchDir(cfg.StableScratchKey)
+		if err != nil {
+			return nil, err
+		}
+		st, statErr := os.Lstat(scratchDir)
+		switch {
+		case errors.Is(statErr, os.ErrNotExist):
+			if err := os.Mkdir(scratchDir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+				return nil, fmt.Errorf("code: create stable scratch directory: %w", err)
+			}
+		case statErr != nil:
+			return nil, fmt.Errorf("code: inspect stable scratch directory: %w", statErr)
+		case !st.IsDir() || st.Mode()&os.ModeSymlink != 0:
+			// Do not repair or follow operator-shaped state at a cache path. In
+			// particular, accepting a symlink would widen the sandbox scratch grant
+			// to whatever host directory the link targets.
+			return nil, fmt.Errorf("code: stable scratch path %q is not a real directory", scratchDir)
+		}
+		// A concurrent first-open can race the Mkdir above. Re-check the final
+		// leaf rather than trusting the earlier not-exist branch.
+		if st, err := os.Lstat(scratchDir); err != nil {
+			return nil, fmt.Errorf("code: recheck stable scratch directory: %w", err)
+		} else if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("code: stable scratch path %q is not a real directory", scratchDir)
+		}
+	} else {
+		scratchDir, err = os.MkdirTemp(env.ShellTempDir, "agent-")
+		if err != nil {
+			return nil, fmt.Errorf("code: create agent scratch directory: %w", err)
+		}
 	}
 	// Narrow the prepared sandbox's scratch grant to this agent's child. The
 	// root itself is only scaffolding for allocating children; mounting it
@@ -1231,9 +1363,11 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	releaseProcs := func() error { return nil }
 	if coding.BackgroundProcessesSupported() {
 		var err error
-		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"), scratchDir)
+		procs, releaseProcs, err = acquireProcessManager(filepath.Join(env.SessionDir, "processes"), scratchDir, !stableScratch)
 		if err != nil {
-			_ = removeScratchTree(scratchDir)
+			if !stableScratch {
+				_ = removeScratchTree(scratchDir)
+			}
 			return nil, fmt.Errorf("code: open process manager: %w", err)
 		}
 		shellConfig.DisableBackground = false
@@ -1322,7 +1456,7 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 		var err error
 		if procs != nil {
 			err = releaseProcs()
-		} else {
+		} else if !stableScratch {
 			err = removeScratchTree(scratchDir)
 		}
 		return errors.Join(err, callCloser(previousCloseExtra))

@@ -3,6 +3,7 @@ package code_test
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -970,6 +971,168 @@ func TestNetworkedSandboxPreservesConfiguredGoModuleCache(t *testing.T) {
 	t.Setenv("GOPROXY", "")
 	if got, _ := run(t, cfg); got != "\n\n" {
 		t.Fatalf("relative GOENV storage env %q, want all Go storage left untouched", got)
+	}
+}
+
+func TestStableScratchKeyPersistsAcrossAgentReopen(t *testing.T) {
+	workdir, conf := setupProject(t)
+	cfg := code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto, StableScratchKey: "task-test"}
+	env, err := code.Prepare(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstModel := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("write-cache", "bash", `{"command":"mkdir -p \"$TMPDIR/dependency-cache\" && printf cached > \"$TMPDIR/dependency-cache/proof\""}`),
+		textStep("first done"),
+	}})
+	first, err := code.NewWithEnvironment(firstModel, env, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := first.Invoke(ctx, "", deep.Prompt("populate scratch")); err != nil || res.Status != agent.StatusReady {
+		t.Fatalf("first invoke result %+v error %v", res, err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stableDir, err := env.StableScratchDir("task-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := filepath.Join(stableDir, "dependency-cache", "proof")
+	if raw, err := os.ReadFile(proof); err != nil || string(raw) != "cached" {
+		t.Fatalf("stable scratch proof after first close %q error %v", raw, err)
+	}
+
+	// Open a completely new agent object against the same prepared project. This
+	// models coder resume after its process exited: no in-memory agent state can
+	// carry the old TMPDIR forward, so only the host-keyed scratch contract can
+	// preserve the dependency cache.
+	secondModel := fake.New(fake.Config{Steps: []fake.Step{
+		callStep("reuse-cache", "bash", `{"command":"if [ -f \"$TMPDIR/dependency-cache/proof\" ]; then printf reused > \"$TMPDIR/reused\"; fi"}`),
+		textStep("second done"),
+	}})
+	second, err := code.NewWithEnvironment(secondModel, env, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := second.Invoke(ctx, "", deep.Prompt("reuse scratch")); err != nil || res.Status != agent.StatusReady {
+		t.Fatalf("second invoke result %+v error %v", res, err)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(stableDir, "reused")); err != nil || string(raw) != "reused" {
+		t.Fatalf("reopened agent did not reuse stable scratch %q error %v", raw, err)
+	}
+	if _, err := os.Stat(stableDir); err != nil {
+		t.Fatalf("stable scratch was removed by agent close: %v", err)
+	}
+	if err := env.RemoveStableScratch("task-test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stableDir); !os.IsNotExist(err) {
+		t.Fatalf("stable scratch after explicit removal: %v", err)
+	}
+	if err := env.RemoveStableScratch("task-test"); err != nil {
+		t.Fatalf("repeated stable scratch removal: %v", err)
+	}
+}
+
+func TestStableScratchKeepsUnixSocketPathBudget(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stableDir, err := env.StableScratchDir("task-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unix-domain sockets have a fixed path budget of roughly one hundred
+	// bytes on Linux and macOS. Applications commonly create sockets directly
+	// below TMPDIR, so a stable scratch leaf must not be materially longer
+	// than the ephemeral leaf it replaces. Use the longest leaf shape produced
+	// by Go's MkdirTemp decimal suffix as the comparison point: stable scratch
+	// must never make the socket prefix worse than the existing worst case.
+	ephemeralReference := filepath.Join(env.ShellTempDir, "agent-0123456789")
+	stableSocket := filepath.Join(stableDir, "s")
+	ephemeralSocket := filepath.Join(ephemeralReference, "s")
+	if len(stableSocket) > len(ephemeralSocket) {
+		t.Fatalf("stable scratch socket path length %d exceeds ephemeral reference length %d: %q", len(stableSocket), len(ephemeralSocket), stableSocket)
+	}
+
+	// Exercise the real operating-system constraint where the temporary test
+	// config tree is short enough for the ephemeral reference itself to fit.
+	// The length comparison above remains the portable regression invariant on
+	// platforms or CI images whose test roots already consume the budget.
+	socketBudget := 108
+	if runtime.GOOS == "darwin" {
+		socketBudget = 104
+	}
+	if runtime.GOOS == "windows" || len(ephemeralSocket)+1 >= socketBudget {
+		return
+	}
+	if err := os.MkdirAll(stableDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", stableSocket)
+	if err != nil {
+		t.Fatalf("stable scratch cannot hold a Unix socket at %q (%d bytes): %v", stableSocket, len(stableSocket), err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStableScratchKeyValidation(t *testing.T) {
+	workdir, conf := setupProject(t)
+	env, err := code.Prepare(code.Config{Workdir: workdir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upper, upperErr := env.StableScratchDir("Task-ABCDEF")
+	lower, lowerErr := env.StableScratchDir("task-abcdef")
+	if upperErr != nil || lowerErr != nil || upper == lower {
+		t.Fatalf("mixed-case stable scratch keys collapsed or failed: upper=%q/%v lower=%q/%v", upper, upperErr, lower, lowerErr)
+	}
+	for _, key := range []string{"../escape", "a/b", `a\\b`, ".", "..", "bad%", strings.Repeat("x", 129)} {
+		if _, err := env.StableScratchDir(key); err == nil {
+			t.Fatalf("stable scratch key %q accepted", key)
+		}
+		if err := env.RemoveStableScratch(key); err == nil {
+			t.Fatalf("removal accepted invalid stable scratch key %q", key)
+		}
+	}
+}
+
+func TestStableScratchRejectsSymlinkedCachePath(t *testing.T) {
+	workdir, conf := setupProject(t)
+	cfg := code.Config{Workdir: workdir, ConfigDir: conf, ApprovalMode: code.ModeAuto, StableScratchKey: "task-linked"}
+	env, err := code.Prepare(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stableDir, err := env.StableScratchDir(cfg.StableScratchKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, stableDir); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{textStep("unused")}})
+	a, err := code.NewWithEnvironment(m, env, cfg)
+	if err == nil {
+		_ = a.Close()
+		t.Fatal("symlinked stable scratch path accepted")
+	}
+	if !strings.Contains(err.Error(), "not a real directory") {
+		t.Fatalf("symlinked stable scratch error = %v", err)
+	}
+	if err := env.RemoveStableScratch(cfg.StableScratchKey); err == nil {
+		t.Fatal("malformed symlinked stable scratch was silently removed")
 	}
 }
 
