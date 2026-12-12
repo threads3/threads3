@@ -26,6 +26,7 @@ field Config.SandboxNetwork bool
 field Config.SandboxReadRoots []string
 field Config.SessionStore log.Store
 field Config.ShellEnvPassthrough []string
+field Config.StableScratchKey string
 field Config.SystemPrompt string
 field Config.Web webtool.Config
 field Config.Workdir string
@@ -84,8 +85,10 @@ method (*Agent) Reconcile(context.Context, string, string, durable.Verdict) (*ag
 method (*Agent) Resume(context.Context, string, map[string]any) (*agent.Result, error)
 method (*Agent) ThreadUsage(context.Context, string) (*UsageSummary, error)
 method (*Environment) LatestSession(context.Context) (string, error)
+method (*Environment) RemoveStableScratch(string) error
 method (*Environment) SessionTree(context.Context) (string, error)
 method (*Environment) Sessions(context.Context) ([]log.Info, error)
+method (*Environment) StableScratchDir(string) (string, error)
 method (*Profile) Close() error
 method (*UntrustedProfileError) Error() string
 type Agent struct
