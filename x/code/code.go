@@ -194,10 +194,14 @@ func stableScratchName(key string) (string, error) {
 		return "", fmt.Errorf("invalid stable scratch key %q", key)
 	}
 	// Keep host-keyed directories in a separate flat namespace from the
-	// ephemeral MkdirTemp children (agent-*). The prefix also makes operator
-	// inspection honest: stable-* is cache state whose lifetime is owned by the
-	// embedding host, while agent-* belongs to one framework agent instance.
-	return "stable-" + key, nil
+	// ephemeral MkdirTemp children (agent-*). The path uses a digest rather
+	// than the raw key so hosts may use mixed-case identifiers without two
+	// distinct keys colliding on case-insensitive macOS/Windows filesystems.
+	// The prefix still makes operator inspection honest: stable-* is cache
+	// state whose lifetime is owned by the embedding host, while agent-*
+	// belongs to one framework agent instance.
+	sum := sha256.Sum256([]byte(key))
+	return "stable-" + hex.EncodeToString(sum[:]), nil
 }
 
 // StableScratchDir returns the canonical host-keyed scratch path below this

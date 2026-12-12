@@ -1044,6 +1044,11 @@ func TestStableScratchKeyValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	upper, upperErr := env.StableScratchDir("Task-ABCDEF")
+	lower, lowerErr := env.StableScratchDir("task-abcdef")
+	if upperErr != nil || lowerErr != nil || upper == lower {
+		t.Fatalf("mixed-case stable scratch keys collapsed or failed: upper=%q/%v lower=%q/%v", upper, upperErr, lower, lowerErr)
+	}
 	for _, key := range []string{"../escape", "a/b", `a\\b`, ".", "..", "bad%", strings.Repeat("x", 129)} {
 		if _, err := env.StableScratchDir(key); err == nil {
 			t.Fatalf("stable scratch key %q accepted", key)
