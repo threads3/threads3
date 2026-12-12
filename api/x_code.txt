@@ -55,6 +55,7 @@ field UsageSummary.CostUSD float64
 field UsageSummary.Models map[string]schema.Usage
 field UsageSummary.Total schema.Usage
 field UsageSummary.UnknownCall int
+func CheckpointRefs(string) (string, string, string, error)
 func CreateCheckpoint(context.Context, string, string) (*Checkpoint, error)
 func DiscoverContext(string, string, string) []string
 func ExpandFileRefs(string, string) (string, error)

@@ -452,6 +452,18 @@ func TestSQLQueueWorkerDirectoryMySQL(t *testing.T) {
 	if err != nil || reinstated.State != serve.SQLWorkerAssignmentActive || reinstated.Placement != "host-c" {
 		t.Fatalf("reinstated assignment = %+v, %v", reinstated, err)
 	}
+
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-migration-mysql", "host-a"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := q.BeginWorkerAssignmentMigration(ctx, "task-migration-mysql", "host-a")
+	if err != nil || held.State != serve.SQLWorkerAssignmentMigrating || held.Placement != "host-a" {
+		t.Fatalf("migration hold = %+v, %v", held, err)
+	}
+	completed, err := q.CompleteWorkerAssignmentMigration(ctx, "task-migration-mysql", "host-a", "host-b")
+	if err != nil || completed.State != serve.SQLWorkerAssignmentActive || completed.Placement != "host-b" {
+		t.Fatalf("completed migration = %+v, %v", completed, err)
+	}
 	atomicTask := serve.Task{ID: "run-atomic-mysql", Agent: "task-atomic-mysql", Thread: "tenant/user/atomic", Placement: "host-atomic", Input: agent.Prompt("atomic")}
 	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); err != nil {
 		t.Fatal(err)

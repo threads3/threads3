@@ -40,6 +40,21 @@ var ErrCheckpointNotFound = errors.New("threads3 checkpoint not found")
 func checkpointIndexRef(id string) string { return checkpointRefPrefix + id + "-index" }
 func checkpointMetaRef(id string) string  { return checkpointRefPrefix + id + "-meta" }
 
+// CheckpointRefs returns the exact linked-worktree refs that make one checkpoint
+// portable. Host-owned migration or backup transport must copy all three refs
+// together: the commit ref carries the worktree snapshot, the index ref carries
+// the staged-index companion needed by undo, and the metadata ref preserves the
+// operator-readable checkpoint record. The checkpoint namespace remains an
+// implementation contract; callers must not construct or rewrite those refs by
+// string concatenation because future recovery versions may change their shape.
+func CheckpointRefs(id string) (commit, index, meta string, err error) {
+	if !validCheckpointID(id) {
+		return "", "", "", fmt.Errorf("malformed checkpoint id %q", id)
+	}
+	base := checkpointRefPrefix + id
+	return base, checkpointIndexRef(id), checkpointMetaRef(id), nil
+}
+
 func gitCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
 	// Recovery operations must not execute repository-configured hooks. Blob
 	// contents are copied with --no-filters, so clean/smudge filters do not

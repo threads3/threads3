@@ -1,5 +1,6 @@
 const SDKProtocolVersion
 const SQLWorkerAssignmentActive
+const SQLWorkerAssignmentMigrating
 const SQLWorkerAssignmentRevoked
 const ScopeAdmin
 const ScopeApprove
@@ -138,8 +139,11 @@ method (*Registry) Register(string, AgentFactory)
 method (*Registry) RegisterInfo(AgentInfo, AgentFactory)
 method (*Registry) RegisterRemote(AgentInfo) error
 method (*Registry) UnregisterRemote(string) bool
+method (*SQLQueue) AbortWorkerAssignmentMigration(context.Context, string, string) (SQLWorkerAssignment, error)
+method (*SQLQueue) BeginWorkerAssignmentMigration(context.Context, string, string) (SQLWorkerAssignment, error)
 method (*SQLQueue) CancelTask(context.Context, string) error
 method (*SQLQueue) Close() error
+method (*SQLQueue) CompleteWorkerAssignmentMigration(context.Context, string, string, string) (SQLWorkerAssignment, error)
 method (*SQLQueue) Dequeue(context.Context) (Lease, error)
 method (*SQLQueue) Enqueue(context.Context, Task) error
 method (*SQLQueue) EnqueueWithWorkerAssignment(context.Context, Task) error
@@ -251,5 +255,6 @@ var ErrQueueLeaseLost
 var ErrQuotaExceeded
 var ErrUnauthenticated
 var ErrWorkerAssignmentConflict
+var ErrWorkerAssignmentMigrating
 var ErrWorkerAssignmentNotFound
 var ErrWorkerAssignmentRevoked

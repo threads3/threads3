@@ -629,6 +629,9 @@ func (s *Server) validateRemoteQueueRoute(ctx context.Context, info AgentInfo) e
 		if current.State == SQLWorkerAssignmentRevoked {
 			return fmt.Errorf("%w: %s remains retired", ErrWorkerAssignmentRevoked, info.Name)
 		}
+		if current.State == SQLWorkerAssignmentMigrating {
+			return fmt.Errorf("%w: %s", ErrWorkerAssignmentMigrating, info.Name)
+		}
 		if current.Placement != info.Placement {
 			return fmt.Errorf("%w: %s is assigned to a different placement", ErrWorkerAssignmentConflict, info.Name)
 		}
