@@ -2568,4 +2568,18 @@ func TestRegisterRemoteRejectsUnsafeOrConflictingRegistration(t *testing.T) {
 	if _, ok := reg.Factory("local"); !ok {
 		t.Fatal("remote conflict downgraded the local registration")
 	}
+	if reg.UnregisterRemote("local") {
+		t.Fatal("local registration was removed as remote")
+	}
+	if err := reg.RegisterRemote(AgentInfo{Name: "temporary-remote", Placement: "worker-domain"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reg.UnregisterRemote("temporary-remote") {
+		t.Fatal("remote registration was not revoked")
+	}
+	for _, info := range reg.Catalog() {
+		if info.Name == "temporary-remote" {
+			t.Fatal("revoked remote registration remained in catalog")
+		}
+	}
 }

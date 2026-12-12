@@ -150,6 +150,24 @@ func (r *Registry) RegisterRemote(info AgentInfo) error {
 	return nil
 }
 
+// UnregisterRemote removes an explicitly remote admission entry without
+// touching a same-name local registration. It exists for control planes whose
+// discovery evidence later becomes contradictory (for example incompatible
+// placements for one agent): revocation must fail admission closed while any
+// rows already admitted continue to carry their original durable placement.
+// Missing heartbeats alone should not normally trigger removal because worker
+// restart is ordinary durable-queue operation.
+func (r *Registry) UnregisterRemote(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	registered, ok := r.m[name]
+	if !ok || !registered.info.Remote {
+		return false
+	}
+	delete(r.m, name)
+	return true
+}
+
 // Factory returns the named factory. Explicitly remote registrations are
 // admission metadata only and deliberately report no factory; workers use that
 // absence to release rows they cannot construct rather than invoking a local

@@ -129,6 +129,7 @@ method (*Registry) Factory(string) (AgentFactory, bool)
 method (*Registry) Register(string, AgentFactory)
 method (*Registry) RegisterInfo(AgentInfo, AgentFactory)
 method (*Registry) RegisterRemote(AgentInfo) error
+method (*Registry) UnregisterRemote(string) bool
 method (*SQLQueue) CancelTask(context.Context, string) error
 method (*SQLQueue) Close() error
 method (*SQLQueue) Dequeue(context.Context) (Lease, error)
