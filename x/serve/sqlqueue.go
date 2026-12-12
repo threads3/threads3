@@ -92,6 +92,11 @@ const (
 	// for a future indexed representation on every supported dialect. The key
 	// is an opaque equality token rather than a path or label grammar.
 	maxPlacementKeyBytes = 191
+	// maxSQLScopeChars matches the VARCHAR(191) character bound used for scope
+	// in MySQL DDL. Scope is separate from placement's byte budget because the
+	// database column itself is character-counted; rejecting beyond this bound
+	// prevents INSERT IGNORE truncation without tightening valid Unicode names.
+	maxSQLScopeChars = 191
 	// maxPlacementFilterKeys keeps one dequeue query inside the parameter and
 	// parser budgets shared by SQLite, PostgreSQL and MySQL. The limit is part
 	// of the API contract because silently retrying a query the database cannot
@@ -116,6 +121,25 @@ func validatePlacementKey(key string) error {
 	}
 	if len(key) > maxPlacementKeyBytes {
 		return fmt.Errorf("serve: placement key is %d bytes, maximum %d", len(key), maxPlacementKeyBytes)
+	}
+	return nil
+}
+
+// validateSQLQueueScope applies the same portable SQL-key envelope to the
+// queue namespace itself. Empty remains a valid legacy namespace, but an
+// overlong or non-UTF-8 scope is not: MySQL key columns are character-bounded, and
+// INSERT IGNORE would otherwise be especially dangerous because it can turn
+// data truncation into a warning and write the row under a different shorter
+// scope than the caller intended.
+func validateSQLQueueScope(scope string) error {
+	if !utf8.ValidString(scope) {
+		return errors.New("serve: SQL queue scope must be valid UTF-8")
+	}
+	if strings.ContainsRune(scope, '\x00') {
+		return errors.New("serve: SQL queue scope must not contain NUL")
+	}
+	if utf8.RuneCountInString(scope) > maxSQLScopeChars {
+		return fmt.Errorf("serve: SQL queue scope is %d characters, maximum %d", utf8.RuneCountInString(scope), maxSQLScopeChars)
 	}
 	return nil
 }
@@ -333,6 +357,9 @@ func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOpt
 // dequeue, enqueue, lease renewal and operational run writes continue to use
 // their own call contexts after the startup deadline has expired.
 func NewSQLQueueContext(ctx context.Context, db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOption) (*SQLQueue, error) {
+	if err := validateSQLQueueScope(scope); err != nil {
+		return nil, err
+	}
 	q := &SQLQueue{db: db, d: d, scope: scope, ttl: defaultSQLQueueLeaseTTL, poll: defaultSQLQueuePoll, pg: d == log.Postgres, closed: make(chan struct{})}
 	for _, opt := range opts {
 		opt(q)

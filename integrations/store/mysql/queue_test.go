@@ -373,6 +373,21 @@ func TestSQLQueuePlacementMySQL(t *testing.T) {
 	}
 }
 
+func TestSQLQueueRejectsOversizedScopeMySQL(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// INSERT IGNORE must never be allowed to turn an overlong scope into a
+	// different truncated routing namespace; MySQL otherwise converts that data
+	// error into a warning and silently writes the shorter key.
+	if _, err := serve.NewSQLQueue(db, log.MySQL, strings.Repeat("s", 192)); err == nil {
+		t.Fatal("oversized MySQL queue scope accepted")
+	}
+}
+
 func TestSQLQueueWorkerDirectoryMySQL(t *testing.T) {
 	_, dsn := mysqlStore(t)
 	db, err := sql.Open("mysql", dsn)

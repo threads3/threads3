@@ -38,6 +38,20 @@ func queueTask(id, thread string) serve.Task {
 	return serve.Task{ID: id, Agent: "tester", Thread: thread, Input: agent.Prompt("hello")}
 }
 
+func TestSQLQueueRejectsInvalidScope(t *testing.T) {
+	for name, scope := range map[string]string{
+		"oversized":    strings.Repeat("s", 192),
+		"invalid utf8": string([]byte{0xff}),
+		"NUL":          "scope\x00a",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := serve.NewSQLQueue(openSessionDB(t), log.SQLite, scope); err == nil {
+				t.Fatal("invalid SQL queue scope accepted")
+			}
+		})
+	}
+}
+
 func TestSQLQueueDequeueOrder(t *testing.T) {
 	ctx := context.Background()
 	q := openQueue(t, "queue-fifo", time.Second)
