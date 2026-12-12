@@ -951,20 +951,7 @@ type sqlAssignmentQueryRower interface {
 }
 
 func (q *SQLQueue) workerAssignmentFrom(ctx context.Context, queryer sqlAssignmentQueryRower, agent string) (SQLWorkerAssignment, error) {
-	return q.workerAssignmentFromLock(ctx, queryer, agent, false)
-}
-
-func (q *SQLQueue) workerAssignmentFromLock(ctx context.Context, queryer sqlAssignmentQueryRower, agent string, forUpdate bool) (SQLWorkerAssignment, error) {
 	query := "SELECT agent,placement,assignment_state,revision,created_ms,updated_ms FROM serve_worker_assignments WHERE " + q.eq("scope") + " AND " + q.eq("agent")
-	if forUpdate && q.d != log.SQLite {
-		// PostgreSQL/MySQL admission must serialize validation and lifecycle
-		// mutation on this exact row. Without the row lock, READ COMMITTED can
-		// validate a still-active snapshot while a migration hold commits, then
-		// publish the queue row after the hold reports success. SQLite has no
-		// FOR UPDATE syntax; its snapshot conflict makes that interleaving fail
-		// at the first later write rather than silently committing it.
-		query += " FOR UPDATE"
-	}
 	args := q.eqArgs(q.scope, agent)
 	assignment, err := scanSQLWorkerAssignment(queryer.QueryRowContext(ctx, q.query(query), args...).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1352,15 +1339,23 @@ func (q *SQLQueue) EnqueueWithWorkerAssignment(ctx context.Context, t Task) erro
 	}
 	defer tx.Rollback()
 	insert := "INSERT INTO serve_worker_assignments (scope,agent,placement,assignment_state,revision,created_ms,updated_ms) VALUES (?,?,?,'active',1," + q.nowExpr() + "," + q.nowExpr() + ")"
+	// The conflict branch is a semantic no-op but an essential locking write:
+	// admission must hold the assignment row exclusively while it validates and
+	// publishes queue work. MySQL's INSERT IGNORE takes only a shared duplicate-
+	// check lock on an existing row, so two concurrent admissions could both
+	// upgrade toward exclusive access and deadlock. PostgreSQL/SQLite expose the
+	// same linearization requirement even though their usual timing makes it
+	// less visible. Upserting the existing revision never changes routing data,
+	// while the winner/loser ordering exactly matches lifecycle mutation order.
 	if q.d == log.MySQL {
-		insert = "INSERT IGNORE" + insert[len("INSERT"):]
+		insert += " ON DUPLICATE KEY UPDATE revision=revision"
 	} else {
-		insert += " ON CONFLICT(scope,agent) DO NOTHING"
+		insert += " ON CONFLICT(scope,agent) DO UPDATE SET revision=serve_worker_assignments.revision"
 	}
 	if _, err := tx.ExecContext(ctx, q.query(insert), q.scope, t.Agent, t.Placement); err != nil {
 		return err
 	}
-	current, err := q.workerAssignmentFromLock(ctx, tx, t.Agent, true)
+	current, err := q.workerAssignmentFrom(ctx, tx, t.Agent)
 	if err != nil {
 		return err
 	}

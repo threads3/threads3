@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -385,6 +386,49 @@ func TestSQLQueueRejectsOversizedScopeMySQL(t *testing.T) {
 	// error into a warning and silently writes the shorter key.
 	if _, err := serve.NewSQLQueue(db, log.MySQL, strings.Repeat("s", 192)); err == nil {
 		t.Fatal("oversized MySQL queue scope accepted")
+	}
+}
+
+// TestSQLQueueConcurrentAssignedAdmissionMySQL exercises the exact row-locking
+// shape used by remote admission. MySQL's INSERT IGNORE uses a shared duplicate-
+// check lock on an existing row; when followed by an exclusive lock request,
+// overlapping admissions can be chosen as deadlock victims. Admission therefore
+// uses a semantic no-op upsert that takes the exclusive row lock in one step.
+// This test cannot control the scheduler inside database/sql, but repeated
+// same-row overlaps make a regression to the shared-lock shape visible in real
+// MySQL integration runs while asserting the important external invariant:
+// overlapping valid admissions serialize and both publish their distinct runs.
+func TestSQLQueueConcurrentAssignedAdmissionMySQL(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "queue-admission-lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-lock", "host-a"); err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 12; round++ {
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		for _, suffix := range []string{"a", "b"} {
+			go func(suffix string) {
+				<-start
+				errs <- q.EnqueueWithWorkerAssignment(ctx, serve.Task{ID: fmt.Sprintf("run-lock-%s-%d", suffix, round), Agent: "task-lock", Thread: "tenant/user/lock", Placement: "host-a", Input: agent.Prompt("lock")})
+			}(suffix)
+		}
+		close(start)
+		for i := 0; i < 2; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("concurrent assigned admission round %d: %v", round, err)
+			}
+		}
 	}
 }
 
