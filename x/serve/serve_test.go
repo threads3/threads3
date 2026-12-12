@@ -48,6 +48,22 @@ func serverWithAgent(t *testing.T, store log.Store, a *agent.Agent) *Server {
 	return s
 }
 
+// terminalRecordingQueue is the smallest honest RunRecordingQueue test double:
+// it shares the wrapped queue's tasks but reports every admitted run as a
+// terminal infrastructure failure. Protocol admission tests can therefore
+// distinguish "the request reached shared queue admission" from the unrelated
+// absence of a real external worker without starting a second server process.
+type terminalRecordingQueue struct {
+	Queue
+}
+
+func (q terminalRecordingQueue) Run(_ context.Context, runID string) (*Run, error) {
+	if runID == "" {
+		return nil, errNotFound("run")
+	}
+	return &Run{ID: runID, Status: "failed", Error: "test recording queue has no executor"}, nil
+}
+
 func post(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	raw, _ := json.Marshal(body)
@@ -2514,6 +2530,21 @@ func TestEnqueueReconcileRetriesAdmittedWriteAfterSuccess(t *testing.T) {
 	}
 }
 
+func TestRegisterRemoteRejectsPrivateQueueAdmission(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Agents: reg, Store: log.NewMemory(), Queue: NewMemoryQueue(1), DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueRun(t.Context(), "remote-task", "tenant/user/thread", agent.Prompt("continue")); err == nil {
+		t.Fatal("private in-process queue accepted unroutable remote work")
+	}
+}
+
 func TestRegisterRemoteAdmitsPlacedWorkWithoutLocalFactory(t *testing.T) {
 	reg := NewRegistry()
 	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Description: "remote workspace", Placement: "worker-domain-remote", Capabilities: []string{"coding"}}); err != nil {
@@ -2522,7 +2553,7 @@ func TestRegisterRemoteAdmitsPlacedWorkWithoutLocalFactory(t *testing.T) {
 	if _, ok := reg.Factory("remote-task"); ok {
 		t.Fatal("remote registration exposed a local factory")
 	}
-	q := NewMemoryQueue(1)
+	q := terminalRecordingQueue{Queue: NewMemoryQueue(1)}
 	s, err := New(Config{Agents: reg, Queue: q, DisableWorkers: true})
 	if err != nil {
 		t.Fatal(err)

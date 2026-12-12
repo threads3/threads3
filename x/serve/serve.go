@@ -1083,6 +1083,15 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	if !ok {
 		return "", errNotFound("agent")
 	}
+	if registration.info.Remote {
+		if _, shared := s.cfg.Queue.(RunRecordingQueue); !shared {
+			// A private queue has no path by which another machine can observe or
+			// lease this row. Accepting it would only let an embedded worker lease
+			// the row, discover that the intentionally absent local factory cannot
+			// construct it, and terminalize client-visible work that never ran.
+			return "", errConflict("remote agent requires a shared run-recording queue")
+		}
+	}
 	// Bind placement at admission. A durable row can outlive this process and
 	// its registry, so the queue row must carry the constraint that was true
 	// when the work was accepted rather than depending on mutable catalog state.
