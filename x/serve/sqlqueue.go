@@ -951,7 +951,20 @@ type sqlAssignmentQueryRower interface {
 }
 
 func (q *SQLQueue) workerAssignmentFrom(ctx context.Context, queryer sqlAssignmentQueryRower, agent string) (SQLWorkerAssignment, error) {
+	return q.workerAssignmentFromLock(ctx, queryer, agent, false)
+}
+
+func (q *SQLQueue) workerAssignmentFromLock(ctx context.Context, queryer sqlAssignmentQueryRower, agent string, forUpdate bool) (SQLWorkerAssignment, error) {
 	query := "SELECT agent,placement,assignment_state,revision,created_ms,updated_ms FROM serve_worker_assignments WHERE " + q.eq("scope") + " AND " + q.eq("agent")
+	if forUpdate && q.d != log.SQLite {
+		// PostgreSQL/MySQL admission must serialize validation and lifecycle
+		// mutation on this exact row. Without the row lock, READ COMMITTED can
+		// validate a still-active snapshot while a migration hold commits, then
+		// publish the queue row after the hold reports success. SQLite has no
+		// FOR UPDATE syntax; its snapshot conflict makes that interleaving fail
+		// at the first later write rather than silently committing it.
+		query += " FOR UPDATE"
+	}
 	args := q.eqArgs(q.scope, agent)
 	assignment, err := scanSQLWorkerAssignment(queryer.QueryRowContext(ctx, q.query(query), args...).Scan)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1347,7 +1360,7 @@ func (q *SQLQueue) EnqueueWithWorkerAssignment(ctx context.Context, t Task) erro
 	if _, err := tx.ExecContext(ctx, q.query(insert), q.scope, t.Agent, t.Placement); err != nil {
 		return err
 	}
-	current, err := q.workerAssignmentFrom(ctx, tx, t.Agent)
+	current, err := q.workerAssignmentFromLock(ctx, tx, t.Agent, true)
 	if err != nil {
 		return err
 	}
