@@ -2781,3 +2781,9 @@ func TestWriteErrMapsMigrationHoldToConflict(t *testing.T) {
 		t.Fatalf("migration hold status = %d body=%s", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestWorkerAssignmentAdmissionRequiresAtomicSQLQueue(t *testing.T) {
+	if _, err := New(Config{Queue: NewMemoryQueue(1), WorkerAssignmentAdmission: true}); err == nil || !strings.Contains(err.Error(), "WorkerAssignmentAdmission") {
+		t.Fatalf("memory queue accepted worker assignment admission: %v", err)
+	}
+}

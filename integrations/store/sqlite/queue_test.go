@@ -2150,3 +2150,45 @@ func TestSQLQueueWorkerAssignmentMigrationHold(t *testing.T) {
 		t.Fatalf("completion after revoke error = %v", err)
 	}
 }
+
+func TestWorkerAssignmentAdmissionAppliesMigrationHoldToLocalAgents(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-assignment-local-admission")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	reg := serve.NewRegistry()
+	reg.RegisterInfo(serve.AgentInfo{Name: "task-local", Placement: "worker-domain-local"}, func(context.Context) (serve.Agent, error) { return nil, nil })
+	svc, err := serve.New(serve.Config{Agents: reg, Queue: q, DisableWorkers: true, WorkerAssignmentAdmission: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	if _, err := svc.EnqueueRun(ctx, "task-local", "tenant/user/local", agent.Prompt("first input")); err != nil {
+		t.Fatal(err)
+	}
+	assignment, err := q.WorkerAssignment(ctx, "task-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assignment.State != serve.SQLWorkerAssignmentActive || assignment.Placement != "worker-domain-local" {
+		t.Fatalf("first local admission assignment = %+v", assignment)
+	}
+	if _, err := q.BeginWorkerAssignmentMigration(ctx, "task-local", "worker-domain-local"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EnqueueRun(ctx, "task-local", "tenant/user/local", agent.Prompt("held input")); !errors.Is(err, serve.ErrWorkerAssignmentMigrating) {
+		t.Fatalf("local admission bypassed migration hold: %v", err)
+	}
+	if _, err := q.AbortWorkerAssignmentMigration(ctx, "task-local", "worker-domain-local"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-local"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EnqueueRun(ctx, "task-local", "tenant/user/local", agent.Prompt("retired input")); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("local admission bypassed assignment tombstone: %v", err)
+	}
+}
