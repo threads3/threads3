@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -80,5 +81,34 @@ func TestMarshalSQLWorkerHeartbeatBoundsCanonicalPayload(t *testing.T) {
 	}
 	if payload != "{\"placements\":[],\"agents\":[]}" {
 		t.Fatalf("empty heartbeat canonical payload %q", payload)
+	}
+}
+
+func TestMarshalSQLWorkerHeartbeatCanonicalizesMetadata(t *testing.T) {
+	payload, err := marshalSQLWorkerHeartbeat(SQLWorkerHeartbeat{Agents: []SQLWorkerAgent{{
+		Name:     "task",
+		Metadata: json.RawMessage(" { \"thread\": \"local/operator/task\", \"issue\": 7 } "),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, `"metadata":{"thread":"local/operator/task","issue":7}`) {
+		t.Fatalf("metadata was not compacted verbatim in canonical payload: %s", payload)
+	}
+	for name, metadata := range map[string]json.RawMessage{
+		"array":        json.RawMessage(`[]`),
+		"scalar":       json.RawMessage(`1`),
+		"invalid JSON": json.RawMessage(`{`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := marshalSQLWorkerHeartbeat(SQLWorkerHeartbeat{Agents: []SQLWorkerAgent{{Name: "task", Metadata: metadata}}})
+			if err == nil || !strings.Contains(err.Error(), "metadata") {
+				t.Fatalf("invalid metadata error = %v", err)
+			}
+		})
+	}
+	oversized := json.RawMessage(`{"padding":"` + strings.Repeat("x", maxSQLWorkerAgentMetadataBytes) + `"}`)
+	if _, err := marshalSQLWorkerHeartbeat(SQLWorkerHeartbeat{Agents: []SQLWorkerAgent{{Name: "task", Metadata: oversized}}}); err == nil || !strings.Contains(err.Error(), "metadata is") {
+		t.Fatalf("oversized metadata error = %v", err)
 	}
 }

@@ -1624,7 +1624,7 @@ func TestSQLQueueWorkerDirectoryLifecycle(t *testing.T) {
 	defer other.Close()
 
 	first := []serve.SQLWorkerAgent{
-		{Name: "task-b", Placement: "host-雪"},
+		{Name: "task-b", Placement: "host-雪", Metadata: json.RawMessage(`{"thread":"local/operator/task-b","issue":12}`)},
 		{Name: "task-a"},
 	}
 	if err := q.HeartbeatWorker(ctx, "worker-雪", serve.SQLWorkerHeartbeat{Placements: []string{"host-雪"}, Agents: first}); err != nil {
@@ -1646,8 +1646,8 @@ func TestSQLQueueWorkerDirectoryLifecycle(t *testing.T) {
 	if entries[0].Agents[0].Name != "task-a" || entries[0].Agents[1].Name != "task-b" {
 		t.Fatalf("heartbeat did not canonicalize agents: %+v", entries[0].Agents)
 	}
-	if entries[0].Agents[1].Placement != "host-雪" {
-		t.Fatalf("placement round trip = %+v", entries[0].Agents)
+	if entries[0].Agents[1].Placement != "host-雪" || string(entries[0].Agents[1].Metadata) != `{"thread":"local/operator/task-b","issue":12}` {
+		t.Fatalf("placement/metadata round trip = %+v", entries[0].Agents)
 	}
 	if age := time.Since(entries[0].HeartbeatAt); age < 0 || age > 5*time.Second {
 		t.Fatalf("heartbeat age %s for %+v", age, entries[0].HeartbeatAt)
@@ -1713,6 +1713,8 @@ func TestSQLQueueWorkerDirectoryValidationAndRetention(t *testing.T) {
 		"duplicate agent":     {"worker", []serve.SQLWorkerAgent{{Name: "task"}, {Name: "task"}}},
 		"placement NUL":       {"worker", []serve.SQLWorkerAgent{{Name: "task", Placement: "host\x00a"}}},
 		"invalid worker utf8": {string([]byte{0xff}), nil},
+		"metadata array":      {"worker", []serve.SQLWorkerAgent{{Name: "task", Metadata: json.RawMessage(`[]`)}}},
+		"metadata invalid":    {"worker", []serve.SQLWorkerAgent{{Name: "task", Metadata: json.RawMessage(`{`)}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := q.HeartbeatWorker(ctx, test.workerID, serve.SQLWorkerHeartbeat{Agents: test.agents}); err == nil {
@@ -1774,5 +1776,40 @@ func TestSQLQueueWorkerDirectoryRejectsCorruptPayload(t *testing.T) {
 		if _, err := q.ListWorkers(ctx); err == nil || !strings.Contains(err.Error(), "decode worker directory heartbeat") {
 			t.Fatalf("corrupt capabilities payload %q list error = %v", payload, err)
 		}
+	}
+}
+
+func TestRemoteRegisteredSQLWorkIsReleasedByNonConstructingWorker(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "remote-registration-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	reg := serve.NewRegistry()
+	if err := reg.RegisterRemote(serve.AgentInfo{Name: "task-remote", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := serve.New(serve.Config{Agents: reg, Queue: q, Workers: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	runID, err := svc.EnqueueRun(ctx, "task-remote", "tenant/user/thread", agent.Prompt("remote input"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Give the worker several dequeue/release cycles. The exact cycle count is
+	// not the property under test; the important safety invariant is that a
+	// remote-only admission entry never becomes a terminal local failure merely
+	// because this control-plane process cannot construct the remote workspace.
+	time.Sleep(150 * time.Millisecond)
+	runs, err := svc.RunsForAgent(ctx, "task-remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "queued" || runs[0].Error != "" {
+		t.Fatalf("remote-only run after non-constructing worker cycles = %+v", runs)
 	}
 }

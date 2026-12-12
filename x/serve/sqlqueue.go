@@ -172,6 +172,12 @@ const (
 	// more agents should partition its fleet rather than make every control-plane
 	// scan copy an unbounded directory row.
 	maxSQLWorkerAgents = maxPlacementFilterKeys
+	// maxSQLWorkerAgentMetadataBytes keeps one capability's host-provided
+	// annotation small enough that heartbeats cannot become a shadow content
+	// store even before the whole-payload cap is checked. Metadata is stored
+	// verbatim in a shared SQL row, so implementations must never use it for
+	// credentials or other secrets.
+	maxSQLWorkerAgentMetadataBytes = 4 * 1024
 	// maxSQLWorkerHeartbeatBytes is a hard byte cap for the canonical JSON payload.
 	// The count cap alone still allows pathological whitespace-free payloads near
 	// half a megabyte; this cap keeps heartbeats small enough to remain operational
@@ -189,9 +195,18 @@ const (
 // worker. Placement is the exact equality token used at queue admission; empty
 // means the agent is eligible for unconstrained legacy work. The framework
 // deliberately does not interpret Name as a workspace or tenant label.
+//
+// Metadata is an optional host-owned JSON object carried verbatim with the
+// capability. It exists for small non-secret routing/display facts such as a
+// product's canonical thread ID; it is not encrypted, redacted, interpreted,
+// or migrated by the framework and therefore must never carry credentials.
+// Keeping it opaque preserves the generic queue boundary: x/serve stores
+// scheduling evidence, while product control planes own the meaning of the
+// fields they choose to publish.
 type SQLWorkerAgent struct {
-	Name      string `json:"name"`
-	Placement string `json:"placement,omitempty"`
+	Name      string          `json:"name"`
+	Placement string          `json:"placement,omitempty"`
+	Metadata  json.RawMessage `json:"metadata,omitempty"`
 }
 
 // SQLWorkerHeartbeat is the replaceable capability snapshot one worker process
@@ -583,6 +598,15 @@ func validateSQLWorkerAgents(agents []SQLWorkerAgent) error {
 		if err := validatePlacementKey(agent.Placement); err != nil {
 			return err
 		}
+		if len(agent.Metadata) != 0 {
+			if len(agent.Metadata) > maxSQLWorkerAgentMetadataBytes {
+				return fmt.Errorf("serve: worker heartbeat agent %q metadata is %d bytes, maximum %d", agent.Name, len(agent.Metadata), maxSQLWorkerAgentMetadataBytes)
+			}
+			trimmed := bytes.TrimSpace(agent.Metadata)
+			if len(trimmed) == 0 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' || !json.Valid(trimmed) {
+				return fmt.Errorf("serve: worker heartbeat agent %q metadata must be a valid JSON object", agent.Name)
+			}
+		}
 	}
 	return nil
 }
@@ -618,6 +642,21 @@ func marshalSQLWorkerHeartbeat(heartbeat SQLWorkerHeartbeat) (string, error) {
 	}
 	if canonical.Agents == nil {
 		canonical.Agents = []SQLWorkerAgent{}
+	}
+	for i := range canonical.Agents {
+		if len(canonical.Agents[i].Metadata) == 0 {
+			continue
+		}
+		// Compact metadata so the same logical object heartbeats byte-stably even
+		// when a host marshals it with incidental whitespace. Object key order is
+		// already deterministic for hosts that encode maps through encoding/json,
+		// and preserving the raw object order avoids interpreting fields the
+		// framework does not own.
+		var compacted bytes.Buffer
+		if err := json.Compact(&compacted, canonical.Agents[i].Metadata); err != nil {
+			return "", fmt.Errorf("serve: compact worker heartbeat agent %q metadata: %w", canonical.Agents[i].Name, err)
+		}
+		canonical.Agents[i].Metadata = append(json.RawMessage(nil), compacted.Bytes()...)
 	}
 	sort.Strings(canonical.Placements)
 	sort.Slice(canonical.Agents, func(i, j int) bool {

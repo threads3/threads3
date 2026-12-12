@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"iter"
 	"slices"
@@ -54,6 +55,12 @@ type AgentInfo struct {
 	// not a security sandbox, and is intentionally omitted from public catalog
 	// JSON so remote clients do not learn worker topology by default.
 	Placement string `json:"-"`
+	// Remote marks a catalog entry admitted by this control plane but
+	// intentionally not constructible in this process. Remote entries must carry
+	// a non-empty placement so queue rows stay bound to the worker domain that
+	// can really construct them; Factory deliberately hides them from local
+	// workers. The flag is operational routing metadata and is not serialized.
+	Remote bool `json:"-"`
 	// Diagnostics is optional debug metadata. It is never serialized or
 	// probed through the factory because building an agent can open resources.
 	Diagnostics *AgentDiagnostics `json:"-"`
@@ -99,16 +106,62 @@ func (r *Registry) RegisterInfo(info AgentInfo, f AgentFactory) {
 	if r.m == nil {
 		r.m = map[string]registeredAgent{}
 	}
+	// Remote is a registry-lifecycle invariant rather than ordinary catalog
+	// metadata: only RegisterRemote may create a non-constructible entry. This
+	// prevents an accidentally nil factory in a normal registration from being
+	// reinterpreted as deliberate distributed assignment.
+	info.Remote = false
 	info.Capabilities = append([]string(nil), info.Capabilities...)
 	r.m[info.Name] = registeredAgent{info: info, factory: f}
 }
 
-// Factory returns the named factory.
+// RegisterRemote adds or replaces an explicitly remote agent admission entry.
+// The entry lets a control plane bind placement and validate the agent name at
+// queue admission without giving local workers a factory. Placement is required
+// because an unconstrained remote-only row could otherwise be leased by every
+// worker in a mixed pool even though none of them can construct it. A normal
+// local registration is never downgraded implicitly; the host must remove or
+// replace that registration through its own lifecycle rather than hiding an
+// operator configuration conflict.
+func (r *Registry) RegisterRemote(info AgentInfo) error {
+	if info.Name == "" {
+		return errors.New("serve: remote agent name is required")
+	}
+	if info.Placement == "" {
+		return fmt.Errorf("serve: remote agent %q requires a placement", info.Name)
+	}
+	if err := validatePlacementKey(info.Placement); err != nil {
+		return err
+	}
+	if info.Diagnostics != nil {
+		return fmt.Errorf("serve: remote agent %q cannot expose local diagnostics", info.Name)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.m == nil {
+		r.m = map[string]registeredAgent{}
+	}
+	if existing, ok := r.m[info.Name]; ok && !existing.info.Remote {
+		return fmt.Errorf("serve: remote agent %q conflicts with a local registration", info.Name)
+	}
+	info.Remote = true
+	info.Capabilities = append([]string(nil), info.Capabilities...)
+	r.m[info.Name] = registeredAgent{info: info}
+	return nil
+}
+
+// Factory returns the named factory. Explicitly remote registrations are
+// admission metadata only and deliberately report no factory; workers use that
+// absence to release rows they cannot construct rather than invoking a local
+// placeholder or treating shared work as executable everywhere.
 func (r *Registry) Factory(name string) (AgentFactory, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	a, ok := r.m[name]
-	return a.factory, ok
+	if !ok || a.info.Remote {
+		return nil, false
+	}
+	return a.factory, true
 }
 
 func (r *Registry) registration(name string) (registeredAgent, bool) {

@@ -2513,3 +2513,59 @@ func TestEnqueueReconcileRetriesAdmittedWriteAfterSuccess(t *testing.T) {
 		t.Fatal("conflicting reuse of a write ID was accepted")
 	}
 }
+
+func TestRegisterRemoteAdmitsPlacedWorkWithoutLocalFactory(t *testing.T) {
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Description: "remote workspace", Placement: "worker-domain-remote", Capabilities: []string{"coding"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reg.Factory("remote-task"); ok {
+		t.Fatal("remote registration exposed a local factory")
+	}
+	q := NewMemoryQueue(1)
+	s, err := New(Config{Agents: reg, Queue: q, DisableWorkers: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.EnqueueRun(t.Context(), "remote-task", "tenant/user/thread", agent.Prompt("continue")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	lease, err := q.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := lease.Task()
+	if task.Agent != "remote-task" || task.Placement != "worker-domain-remote" {
+		t.Fatalf("remote admission task = %+v", task)
+	}
+	infos := reg.Catalog()
+	if len(infos) != 1 || !infos[0].Remote || infos[0].Placement != "worker-domain-remote" {
+		t.Fatalf("remote catalog entry = %+v", infos)
+	}
+}
+
+func TestRegisterRemoteRejectsUnsafeOrConflictingRegistration(t *testing.T) {
+	reg := NewRegistry()
+	for name, info := range map[string]AgentInfo{
+		"empty name":      {Placement: "worker-domain"},
+		"empty placement": {Name: "remote"},
+		"NUL placement":   {Name: "remote", Placement: "bad\x00placement"},
+		"diagnostics":     {Name: "remote", Placement: "worker-domain", Diagnostics: &AgentDiagnostics{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := reg.RegisterRemote(info); err == nil {
+				t.Fatal("unsafe remote registration accepted")
+			}
+		})
+	}
+	reg.Register("local", func(context.Context) (Agent, error) { return nil, nil })
+	if err := reg.RegisterRemote(AgentInfo{Name: "local", Placement: "worker-domain"}); err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("local conflict error = %v", err)
+	}
+	if _, ok := reg.Factory("local"); !ok {
+		t.Fatal("remote conflict downgraded the local registration")
+	}
+}
