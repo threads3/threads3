@@ -162,7 +162,21 @@ type SQLQueue struct {
 }
 
 // NewSQLQueue constructs a queue over db. The caller retains ownership of db.
+//
+// Schema creation uses context.Background because this compatibility
+// signature predates cancellable startup. Network hosts with a startup
+// deadline should call NewSQLQueueContext instead; otherwise a schema lock or
+// stalled driver connection can outlive the service open timeout that was
+// meant to bound startup.
 func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOption) (*SQLQueue, error) {
+	return NewSQLQueueContext(context.Background(), db, d, scope, opts...)
+}
+
+// NewSQLQueueContext is NewSQLQueue with caller-controlled cancellation for
+// idempotent schema initialization. The context is scoped to construction;
+// dequeue, enqueue, lease renewal and operational run writes continue to use
+// their own call contexts after the startup deadline has expired.
+func NewSQLQueueContext(ctx context.Context, db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOption) (*SQLQueue, error) {
 	q := &SQLQueue{db: db, d: d, scope: scope, ttl: defaultSQLQueueLeaseTTL, poll: defaultSQLQueuePoll, pg: d == log.Postgres, closed: make(chan struct{})}
 	for _, opt := range opts {
 		opt(q)
@@ -177,7 +191,7 @@ func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOpt
 		q.placements = nil
 	}
 	for _, ddl := range SQLQueueDDL(d) {
-		if _, err := db.Exec(ddl); err != nil {
+		if _, err := db.ExecContext(ctx, ddl); err != nil {
 			return nil, err
 		}
 	}
