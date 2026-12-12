@@ -60,3 +60,17 @@ func TestUnchangedCheckpointBlobDoesNotBufferLargeReplacement(t *testing.T) {
 		t.Fatalf("comparison buffered replacement: allocated %d bytes", delta)
 	}
 }
+
+func TestCheckpointRefsExactPortableShape(t *testing.T) {
+	commit, index, meta, err := CheckpointRefs("0123456789abcdef01234567")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := "refs/worktree/threads3/checkpoints/0123456789abcdef01234567"
+	if commit != prefix || index != prefix+"-index" || meta != prefix+"-meta" {
+		t.Fatalf("checkpoint refs = %q %q %q", commit, index, meta)
+	}
+	if _, _, _, err := CheckpointRefs("../bad"); err == nil {
+		t.Fatal("malformed checkpoint id accepted")
+	}
+}

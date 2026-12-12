@@ -209,6 +209,71 @@ func TestSQLQueueSmokePostgres(t *testing.T) {
 	}
 }
 
+// TestSQLQueueMigrationLockPostgres reproduces the admission race that makes
+// migration drain checks unsafe. The queue table lock pauses publication after
+// the admission transaction has read the active assignment but before its run
+// row commits. Before the fix, the migration hold could commit in that gap;
+// after the fix the admission holds the assignment row lock, so the migration
+// cannot report success until the earlier admission is fully visible.
+func TestSQLQueueMigrationLockPostgres(t *testing.T) {
+	dsn := os.Getenv("THREADS3_PG_DSN")
+	if dsn == "" {
+		t.Skip("THREADS3_PG_DSN not set")
+	}
+	ctx := context.Background()
+	schema := freshSchema(t, ctx, dsn)
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = schema
+	db := sql.OpenDB(stdlib.GetConnector(*cfg))
+	defer db.Close()
+	q, err := serve.NewSQLQueue(db, log.Postgres, "queue-migration-lock", serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-lock", "host-a"); err != nil {
+		t.Fatal(err)
+	}
+	publicationLock, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := publicationLock.ExecContext(ctx, "LOCK TABLE serve_queue IN ACCESS EXCLUSIVE MODE"); err != nil {
+		publicationLock.Rollback()
+		t.Fatal(err)
+	}
+	enqueueDone := make(chan error, 1)
+	go func() {
+		enqueueDone <- q.EnqueueWithWorkerAssignment(ctx, serve.Task{ID: "run-lock", Agent: "task-lock", Thread: "tenant/user/lock", Placement: "host-a", Input: agent.Prompt("lock")})
+	}()
+	// Give admission time to pass first-use insertion and assignment validation
+	// and reach the intentionally locked queue publication statement.
+	time.Sleep(150 * time.Millisecond)
+	holdDone := make(chan error, 1)
+	go func() {
+		_, err := q.BeginWorkerAssignmentMigration(ctx, "task-lock", "host-a")
+		holdDone <- err
+	}()
+	select {
+	case err := <-holdDone:
+		publicationLock.Rollback()
+		t.Fatalf("migration hold committed while an earlier admission was still unpublished: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := publicationLock.Rollback(); err != nil {
+		t.Fatalf("release publication lock: %v", err)
+	}
+	if err := <-enqueueDone; err != nil {
+		t.Fatalf("enqueue after publication unlock = %v", err)
+	}
+	if err := <-holdDone; err != nil {
+		t.Fatalf("migration hold after serialized admission = %v", err)
+	}
+}
+
 func TestSQLQueuePlacementPostgres(t *testing.T) {
 	dsn := os.Getenv("THREADS3_PG_DSN")
 	if dsn == "" {
@@ -374,6 +439,18 @@ func TestSQLQueueWorkerDirectoryPostgres(t *testing.T) {
 	reinstated, err := q.ReinstateWorkerAssignment(ctx, "task-雪", "host-c")
 	if err != nil || reinstated.State != serve.SQLWorkerAssignmentActive || reinstated.Placement != "host-c" {
 		t.Fatalf("reinstated assignment = %+v, %v", reinstated, err)
+	}
+
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-migration-pg", "host-a"); err != nil {
+		t.Fatal(err)
+	}
+	held, err := q.BeginWorkerAssignmentMigration(ctx, "task-migration-pg", "host-a")
+	if err != nil || held.State != serve.SQLWorkerAssignmentMigrating || held.Placement != "host-a" {
+		t.Fatalf("migration hold = %+v, %v", held, err)
+	}
+	completed, err := q.CompleteWorkerAssignmentMigration(ctx, "task-migration-pg", "host-a", "host-b")
+	if err != nil || completed.State != serve.SQLWorkerAssignmentActive || completed.Placement != "host-b" {
+		t.Fatalf("completed migration = %+v, %v", completed, err)
 	}
 	atomicTask := serve.Task{ID: "run-atomic-pg", Agent: "task-atomic-pg", Thread: "tenant/user/atomic", Placement: "host-atomic", Input: agent.Prompt("atomic")}
 	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); err != nil {

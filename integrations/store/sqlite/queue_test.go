@@ -2067,3 +2067,86 @@ func TestSQLQueueWorkerAssignmentValidationAndCorruption(t *testing.T) {
 		t.Fatalf("corrupt assignment state accepted: %v", err)
 	}
 }
+
+func TestSQLQueueWorkerAssignmentMigrationHold(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-assignment-migration-hold")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+
+	assignment, err := q.EnsureWorkerAssignment(ctx, "task-migration", "host-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := q.BeginWorkerAssignmentMigration(ctx, "task-migration", "host-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held.State != serve.SQLWorkerAssignmentMigrating || held.Placement != "host-a" || held.Revision != assignment.Revision+1 {
+		t.Fatalf("migration hold = %+v", held)
+	}
+	again, err := q.BeginWorkerAssignmentMigration(ctx, "task-migration", "host-a")
+	if err != nil || again.Revision != held.Revision {
+		t.Fatalf("migration hold retry = %+v, %v", again, err)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-migration", "host-a"); !errors.Is(err, serve.ErrWorkerAssignmentMigrating) {
+		t.Fatalf("held rediscovery error = %v", err)
+	}
+	queued := serve.Task{ID: "run-migration-hold", Agent: "task-migration", Thread: "tenant/user/migration", Placement: "host-a", Input: agent.Prompt("held")}
+	if err := q.EnqueueWithWorkerAssignment(ctx, queued); !errors.Is(err, serve.ErrWorkerAssignmentMigrating) {
+		t.Fatalf("held enqueue error = %v", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM serve_queue WHERE scope=? AND id=?`, "worker-assignment-migration-hold", queued.ID).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatal("migration hold published queue row")
+	}
+	if _, err := q.AbortWorkerAssignmentMigration(ctx, "task-migration", "host-b"); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("wrong-source abort error = %v", err)
+	}
+	aborted, err := q.AbortWorkerAssignmentMigration(ctx, "task-migration", "host-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if aborted.State != serve.SQLWorkerAssignmentActive || aborted.Placement != "host-a" || aborted.Revision != held.Revision+1 {
+		t.Fatalf("aborted assignment = %+v", aborted)
+	}
+
+	held, err = q.BeginWorkerAssignmentMigration(ctx, "task-migration", "host-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.CompleteWorkerAssignmentMigration(ctx, "task-migration", "host-b", "host-c"); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("wrong-source completion error = %v", err)
+	}
+	completed, err := q.CompleteWorkerAssignmentMigration(ctx, "task-migration", "host-a", "host-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if completed.State != serve.SQLWorkerAssignmentActive || completed.Placement != "host-b" || completed.Revision != held.Revision+1 {
+		t.Fatalf("completed migration = %+v", completed)
+	}
+	completedAgain, err := q.CompleteWorkerAssignmentMigration(ctx, "task-migration", "host-a", "host-b")
+	if err != nil || completedAgain.Revision != completed.Revision {
+		t.Fatalf("completion retry = %+v, %v", completedAgain, err)
+	}
+
+	if _, err := q.BeginWorkerAssignmentMigration(ctx, "task-migration", "host-b"); err != nil {
+		t.Fatal(err)
+	}
+	revoked, err := q.RevokeWorkerAssignment(ctx, "task-migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoked.State != serve.SQLWorkerAssignmentRevoked || revoked.Placement != "host-b" {
+		t.Fatalf("migration revoke = %+v", revoked)
+	}
+	if _, err := q.CompleteWorkerAssignmentMigration(ctx, "task-migration", "host-b", "host-c"); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("completion after revoke error = %v", err)
+	}
+}

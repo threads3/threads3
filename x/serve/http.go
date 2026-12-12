@@ -231,7 +231,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusServiceUnavailable
 	} else if errors.As(err, &bad) || errors.Is(err, log.ErrInvalid) || strings.Contains(err.Error(), "invalid") {
 		status = http.StatusBadRequest
-	} else if errors.As(err, &conflict) || errors.Is(err, log.ErrExists) || errors.Is(err, ErrWorkerAssignmentConflict) || errors.Is(err, ErrWorkerAssignmentRevoked) {
+	} else if errors.As(err, &conflict) || errors.Is(err, log.ErrExists) || errors.Is(err, ErrWorkerAssignmentConflict) || errors.Is(err, ErrWorkerAssignmentRevoked) || errors.Is(err, ErrWorkerAssignmentMigrating) {
 		status = http.StatusConflict
 	}
 	if status == http.StatusInternalServerError {
