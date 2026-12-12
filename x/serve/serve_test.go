@@ -64,6 +64,25 @@ func (q terminalRecordingQueue) Run(_ context.Context, runID string) (*Run, erro
 	return &Run{ID: runID, Status: "failed", Error: "test recording queue has no executor"}, nil
 }
 
+func remoteAdmissionTestServer(t *testing.T) *Server {
+	t.Helper()
+	reg := NewRegistry()
+	if err := reg.RegisterRemote(AgentInfo{Name: "remote-task", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{
+		Agents:         reg,
+		Store:          log.NewMemory(),
+		Queue:          terminalRecordingQueue{Queue: NewMemoryQueue(8)},
+		DisableWorkers: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
 func post(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	raw, _ := json.Marshal(body)
@@ -2527,6 +2546,42 @@ func TestEnqueueReconcileRetriesAdmittedWriteAfterSuccess(t *testing.T) {
 	conflicting.Note = "different decision"
 	if _, err := s.EnqueueReconcileAs(t.Context(), "tenant-a", "operator-a", "tester", thread, key, conflicting); err == nil {
 		t.Fatal("conflicting reuse of a write ID was accepted")
+	}
+}
+
+func TestRemoteAgentProtocolAdmissionUsesCatalogRegistration(t *testing.T) {
+	s := remoteAdmissionTestServer(t)
+	h := s.Handler()
+	w := post(t, h, "/v1/threads", map[string]string{"agent": "remote-task", "id": "remote-thread"})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("remote thread creation: %d %s", w.Code, w.Body)
+	}
+
+	w = post(t, h, "/v1/responses", map[string]any{"model": "remote-task", "input": "continue remotely"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("remote responses admission: %d %s", w.Code, w.Body)
+	}
+	w = post(t, h, "/v1/responses", map[string]any{"model": "remote-task", "input": "stream locally", "stream": true})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("remote streaming responses admission: %d %s", w.Code, w.Body)
+	}
+	rpc := rpcRoundTrip(t, s, `{"jsonrpc":"2.0","id":"remote-create","method":"threads.create","params":{"agent":"remote-task","id":"rpc-remote-thread"}}`+"\n")
+	if rpc["remote-create"].Error != nil {
+		t.Fatalf("remote JSON-RPC thread creation error %+v", rpc["remote-create"].Error)
+	}
+
+	r := httptest.NewRequest("GET", "/v1/a2a/remote-task/agent-card", nil)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("remote agent card: %d %s", w.Code, w.Body)
+	}
+	w = post(t, h, "/v1/a2a/remote-task/rpc", map[string]any{
+		"jsonrpc": "2.0", "id": "remote-send", "method": "SendMessage",
+		"params": map[string]any{"message": map[string]any{"messageId": "remote-message", "role": "ROLE_USER", "parts": []map[string]string{{"text": "continue remotely"}}}},
+	})
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "not found") {
+		t.Fatalf("remote A2A admission: %d %s", w.Code, w.Body)
 	}
 }
 

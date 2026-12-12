@@ -285,13 +285,19 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		if _, ok := s.cfg.Agents.Factory(req.Model); !ok {
+		if _, ok := s.cfg.Agents.registration(req.Model); !ok {
 			writeErr(w, errNotFound("agent"))
 			return
 		}
 		thread, err = s.createProtocolThread(r.Context(), tenant, user, req.Model)
 		if err != nil {
 			writeErr(w, err)
+			return
+		}
+	}
+	if req.Stream {
+		if registration, ok := s.cfg.Agents.registration(req.Model); ok && registration.info.Remote {
+			writeErr(w, errConflict("remote agents require queued non-streaming execution"))
 			return
 		}
 	}

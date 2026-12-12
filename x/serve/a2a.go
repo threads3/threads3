@@ -219,7 +219,7 @@ func (s *Server) handleA2ACard(w http.ResponseWriter, r *http.Request) {
 			info = x
 		}
 	}
-	if _, ok := s.cfg.Agents.Factory(name); !ok {
+	if _, ok := s.cfg.Agents.registration(name); !ok {
 		writeErr(w, errNotFound("agent"))
 		return
 	}
@@ -251,7 +251,7 @@ func (s *Server) handleA2ARPC(w http.ResponseWriter, r *http.Request) {
 	if !s.authorize(w, r, scope) {
 		return
 	}
-	if _, ok := s.cfg.Agents.Factory(agentName); !ok {
+	if _, ok := s.cfg.Agents.registration(agentName); !ok {
 		writeErr(w, errNotFound("agent"))
 		return
 	}

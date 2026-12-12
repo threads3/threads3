@@ -365,7 +365,7 @@ func (c rpcConn) call(ctx context.Context, method string, raw json.RawMessage) (
 			return nil, errBadRequest("agent is required")
 		}
 		if !dynamic {
-			if _, ok := s.cfg.Agents.Factory(p.Agent); !ok {
+			if _, ok := s.cfg.Agents.registration(p.Agent); !ok {
 				return nil, errNotFound("agent")
 			}
 		}

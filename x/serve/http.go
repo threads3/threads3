@@ -328,7 +328,7 @@ func (s *Server) handleCreateThread(w http.ResponseWriter, r *http.Request) {
 	if req.ID != "" && !s.authorizeThreadID(w, r, req.ID) {
 		return
 	}
-	if _, ok := s.cfg.Agents.Factory(req.Agent); !ok {
+	if _, ok := s.cfg.Agents.registration(req.Agent); !ok {
 		writeErr(w, errNotFound("agent"))
 		return
 	}
