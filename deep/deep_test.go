@@ -509,10 +509,6 @@ func TestTaskForkAndResponseSchema(t *testing.T) {
 	}
 }
 
-// A registered response schema is host-owned: the parent does not have to copy
-// it into model-generated tool JSON, and a weaker per-call schema cannot replace
-// the specialist contract. The child still sees the schema and malformed or
-// nonconforming answers use the ordinary correction retry.
 func TestAsyncSubAgentRejectsResponseSchema(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
 	_, err := deep.New(m, deep.WithAsyncSubAgents(deep.AsyncSubAgent{
@@ -523,6 +519,10 @@ func TestAsyncSubAgentRejectsResponseSchema(t *testing.T) {
 	}
 }
 
+// A registered response schema is host-owned: the parent does not have to copy
+// it into model-generated tool JSON, and a weaker per-call schema cannot replace
+// the specialist contract. The child still sees the schema and malformed or
+// nonconforming answers use the ordinary correction retry.
 func TestSubAgentRegisteredResponseSchemaIsAuthoritative(t *testing.T) {
 	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
 	child := fake.New(fake.Config{Steps: []fake.Step{text(`{"ok":"yes"}`), text(`{"score": 7}`)}})
@@ -550,6 +550,111 @@ func TestSubAgentRegisteredResponseSchemaIsAuthoritative(t *testing.T) {
 	first := reqs[0].Messages[0].Content[0].Text
 	if !strings.Contains(first, `"required":["score"]`) || strings.Contains(first, `"response_schema"`) {
 		t.Fatalf("child prompt did not receive only the registered schema: %q", first)
+	}
+}
+
+func TestReadyMadeSubAgentStructuredOutputSatisfiesRegisteredSchema(t *testing.T) {
+	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	inner := fake.New(fake.Config{Steps: []fake.Step{
+		call("out1", agent.OutputName, `{"score":9}`),
+	}})
+	ready, err := agent.New(agent.Config{Name: "critic", Model: inner, Output: &agent.OutputSpec{Schema: registered}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"rate the plan","subagent_type":"critic"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "critic", Description: "rates", Agent: ready, ResponseSchema: registered,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "t1"); got != `{"score":9}` {
+		t.Fatalf("structured answer %q", got)
+	}
+	if len(inner.Requests()) != 1 {
+		t.Fatalf("ready-made child requests=%d, want no malformed-text correction", len(inner.Requests()))
+	}
+}
+
+func TestReadyMadeSubAgentStructuredOutputSurvivesSchemaCorrection(t *testing.T) {
+	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	// The ready-made child's own output tool is intentionally broader than the
+	// delegation contract. Its first structured report is therefore well-formed
+	// output but invalid for this task schema; the correction round produces a
+	// second structured output rather than assistant text.
+	inner := fake.New(fake.Config{Steps: []fake.Step{
+		call("out1", agent.OutputName, `{"note":"unstructured"}`),
+		call("out2", agent.OutputName, `{"score":9}`),
+	}})
+	ready, err := agent.New(agent.Config{Name: "critic", Model: inner, Output: &agent.OutputSpec{Schema: json.RawMessage(`{"type":"object"}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"rate the plan","subagent_type":"critic"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "critic", Description: "rates", Agent: ready, ResponseSchema: registered,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "t1"); got != `{"score":9}` {
+		t.Fatalf("structured answer %q", got)
+	}
+	if len(inner.Requests()) != 2 {
+		t.Fatalf("ready-made child requests=%d, want initial output plus correction", len(inner.Requests()))
+	}
+}
+
+func TestReadyMadeSubAgentStructuredOutputSurvivesTaskReplay(t *testing.T) {
+	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	store := log.NewMemory()
+	inner := fake.New(fake.Config{Steps: []fake.Step{
+		call("out1", agent.OutputName, `{"score":9}`),
+	}})
+	ready, err := agent.New(agent.Config{Name: "critic", Model: inner, Store: store, Output: &agent.OutputSpec{Schema: registered}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-populate the exact durable child thread that the parent's task call
+	// will own. This is the state a process restart sees after the child output
+	// committed but before the parent task result committed.
+	if _, err := ready.Invoke(ctx, "t/task/t1", agent.Prompt("rate the plan")); err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"rate the plan","subagent_type":"critic"}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSessionStore(store), deep.WithSubAgents(deep.SubAgent{
+		Name: "critic", Description: "rates", Agent: ready, ResponseSchema: registered,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "t1"); got != `{"score":9}` {
+		t.Fatalf("structured answer %q", got)
+	}
+	if len(inner.Requests()) != 1 {
+		t.Fatalf("ready-made child requests=%d, want no duplicate child turn on replay", len(inner.Requests()))
 	}
 }
 

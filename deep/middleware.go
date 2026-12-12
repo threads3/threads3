@@ -335,7 +335,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		if err != nil && !errors.Is(err, log.ErrNotFound) {
 			return tool.Result{}, err
 		}
-		waitingInput, nested, err := childWaits(entries)
+		_, nested, err := childWaits(entries)
 		if err != nil {
 			return tool.Result{}, err
 		}
@@ -370,9 +370,12 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 				return tool.Result{}, err
 			}
 			continue
-		case waitingInput:
-			res = &agent.Result{Thread: thread, Status: agent.StatusReady}
 		default:
+			// An empty input continues an unfinished child. When the child is
+			// merely waiting for its next input it cannot start another model
+			// turn, but the replayed Result still reloads structured output
+			// committed in its durable thread; that output is essential after a
+			// schema-correction round or a parent-process restart.
 			res, err = drive(sub.Stream(ctx, thread, agent.Input{}))
 		}
 		if err != nil {
@@ -413,6 +416,16 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			return tool.Result{}, err
 		}
 		text := lastAssistantText(msgs)
+		if len(res.Output) > 0 {
+			// A ready-made child agent can use the structured-output tool instead
+			// of answering with assistant text. In that execution shape the final
+			// assistant message is the tool-call turn itself, so text alone is
+			// empty even though the run recorded a structured report. The schema
+			// validation below still canonicalizes the report, so use the durable
+			// output as the report payload rather than mistaking the empty
+			// transport text for a malformed answer.
+			text = string(res.Output)
+		}
 		if len(in.ResponseSchema) > 0 {
 			out, verr := agent.JSONAnswer(text, in.ResponseSchema)
 			if verr != nil {
