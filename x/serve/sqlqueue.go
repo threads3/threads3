@@ -69,6 +69,11 @@ const (
 	// for a future indexed representation on every supported dialect. The key
 	// is an opaque equality token rather than a path or label grammar.
 	maxPlacementKeyBytes = 191
+	// maxPlacementFilterKeys keeps one dequeue query inside the parameter and
+	// parser budgets shared by SQLite, PostgreSQL and MySQL. The limit is part
+	// of the API contract because silently retrying a query the database cannot
+	// prepare would make even unconstrained work invisible forever.
+	maxPlacementFilterKeys = 1024
 )
 
 // validatePlacementKey rejects keys too large to compare predictably across
@@ -118,9 +123,13 @@ func WithSQLQueuePollInterval(interval time.Duration) SQLQueueOption {
 // empty placement. A queue constructed without this option preserves the
 // historical behavior and may lease every task in its scope. Empty entries in
 // placements are redundant because unconstrained work is always included and
-// are ignored. Placement filtering is a scheduling contract: it prevents a
-// worker from repeatedly leasing rows it cannot construct, but it is not a
-// sandbox or tenant-isolation mechanism.
+// are ignored. Dynamic worker pools can later call SetPlacementFilter when a
+// workspace scan or agent registration changes the locally constructible set.
+// At most 1024 distinct non-empty keys are accepted so every supported SQL
+// dialect can prepare the bounded membership query. Placement filtering is a
+// scheduling contract: it prevents a worker from
+// repeatedly leasing rows it cannot construct, but it is not a sandbox or
+// tenant-isolation mechanism.
 func WithSQLQueuePlacements(placements ...string) SQLQueueOption {
 	return func(q *SQLQueue) {
 		q.placementFilter = true
@@ -142,8 +151,14 @@ type SQLQueue struct {
 
 	placementFilter bool
 	placements      []string
-	placementSQL    string
-	placementArgs   []any
+
+	// placementMu protects the SQL fragment and arguments together. Dequeue
+	// must never combine a newly widened key list with the placeholder count of
+	// the previous fragment; replacing both under one lock makes the visibility
+	// change atomic even while worker scans update the filter concurrently.
+	placementMu   sync.RWMutex
+	placementSQL  string
+	placementArgs []any
 }
 
 // NewSQLQueue constructs a queue over db. The caller retains ownership of db.
@@ -152,14 +167,15 @@ func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOpt
 	for _, opt := range opts {
 		opt(q)
 	}
-	// A misconfigured worker key should fail at startup rather than silently
-	// making the dequeue predicate match nothing forever.
-	for _, placement := range q.placements {
-		if err := validatePlacementKey(placement); err != nil {
+	// A misconfigured startup key should fail at startup rather than silently
+	// making the dequeue predicate match nothing forever. SetPlacementFilter
+	// performs the same validation for later dynamic replacements.
+	if q.placementFilter {
+		if err := q.SetPlacementFilter(q.placements...); err != nil {
 			return nil, err
 		}
+		q.placements = nil
 	}
-	q.normalizePlacements()
 	for _, ddl := range SQLQueueDDL(d) {
 		if _, err := db.Exec(ddl); err != nil {
 			return nil, err
@@ -168,40 +184,111 @@ func NewSQLQueue(db *sql.DB, d log.SQLDialect, scope string, opts ...SQLQueueOpt
 	return q, nil
 }
 
-// normalizePlacements removes duplicates and redundant empty entries once, then
-// prebuilds the dialect-aware dequeue predicate. Placement rows live in a
-// side table keyed by the queue row's scope and id. Missing metadata means
-// unconstrained, which keeps rows written before placement existed drainable
-// without ALTERing legacy queue tables.
-func (q *SQLQueue) normalizePlacements() {
+// SetPlacementFilter atomically replaces the placement keys this worker may
+// dequeue. Calling it with no keys does not restore the historical unfiltered
+// shape: because the call is an explicit filter operation, the worker remains
+// eligible only for unconstrained rows and cannot accidentally claim foreign
+// rows during a scan that temporarily finds no constructible workspaces. At
+// most 1024 distinct non-empty keys are accepted; larger configurations fail
+// before installation instead of leaving the worker to retry a query its SQL
+// dialect cannot prepare. The replacement is purely operational worker state;
+// durable rows keep the exact placement copied at admission, and a snapshot is
+// either the whole old filter or the whole validated new filter for any one
+// dequeue attempt.
+func (q *SQLQueue) SetPlacementFilter(placements ...string) error {
+	if err := validatePlacementKeySet(placements); err != nil {
+		return err
+	}
+	placementSQL, placementArgs := q.buildPlacementFilter(placements)
+	q.placementMu.Lock()
+	q.placementSQL = placementSQL
+	q.placementArgs = placementArgs
+	q.placementMu.Unlock()
+	return nil
+}
+
+// placementSnapshot returns the immutable SQL fragment and argument slice for
+// one dequeue attempt. Writers replace the slice rather than mutating it, so
+// after the lock is released the fragment and placeholder count cannot diverge.
+func (q *SQLQueue) placementSnapshot() (string, []any) {
+	q.placementMu.RLock()
+	defer q.placementMu.RUnlock()
+	return q.placementSQL, q.placementArgs
+}
+
+// buildPlacementFilter removes duplicates and redundant empty entries, then
+// renders the dialect-aware dequeue predicate for one atomically installed
+// snapshot. Placement rows live in a side table keyed by the queue row's scope
+// and id. Missing metadata means unconstrained, which keeps rows written
+// before placement existed drainable without ALTERing legacy queue tables.
+func (q *SQLQueue) buildPlacementFilter(placements []string) (string, []any) {
 	seen := map[string]bool{}
-	accepted := q.placements[:0]
-	for _, placement := range q.placements {
+	accepted := make([]string, 0, len(placements))
+	for _, placement := range placements {
 		if placement == "" || seen[placement] {
 			continue
 		}
 		seen[placement] = true
 		accepted = append(accepted, placement)
 	}
-	q.placements = append([]string(nil), accepted...)
-	if !q.placementFilter {
-		return
-	}
-	clauses := make([]string, 0, len(q.placements))
-	for _, key := range q.placements {
-		clauses = append(clauses, "("+q.eq("p.placement")+")")
-		q.placementArgs = append(q.placementArgs, q.eqArgs(key)...)
-	}
-	if len(clauses) == 0 {
+	membership, args := q.placementMembership(accepted)
+	correlation := q.placementCorrelation()
+	missing := `NOT EXISTS (SELECT 1 FROM serve_queue_placement p WHERE ` + correlation + `)`
+	matching := `EXISTS (SELECT 1 FROM serve_queue_placement p WHERE ` + correlation + ` AND ` + membership + `)`
+	return ` AND (` + missing + ` OR ` + matching + `)`, args
+}
+
+// placementMembership renders one flat IN predicate rather than a chain of OR
+// expressions. SQLite in particular applies its expression-depth limit to a
+// thousand-way OR chain even when every comparison is trivial; an IN list is
+// one indexed membership operation and supports the documented worker-filter
+// size. MySQL still needs its two-phase equality shape: the plain IN list gives
+// the optimizer an indexable candidate predicate under a legacy collation,
+// while the explicitly converted binary IN list makes the final comparison
+// exact and case-sensitive after connection-charset conversion.
+func (q *SQLQueue) placementMembership(keys []string) (string, []any) {
+	if len(keys) == 0 {
 		// An explicitly placement-filtered worker with no keys may still take
 		// unconstrained work, but must not fall back to the historical unfiltered
 		// shape and claim foreign rows.
-		clauses = append(clauses, "1=0")
+		return "1=0", nil
 	}
-	correlation := q.placementCorrelation()
-	missing := `NOT EXISTS (SELECT 1 FROM serve_queue_placement p WHERE ` + correlation + `)`
-	matching := `EXISTS (SELECT 1 FROM serve_queue_placement p WHERE ` + correlation + ` AND (` + strings.Join(clauses, ` OR `) + `))`
-	q.placementSQL = ` AND (` + missing + ` OR ` + matching + `)`
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(keys)), ",")
+	args := make([]any, 0, len(keys)*2)
+	for _, key := range keys {
+		args = append(args, key)
+	}
+	if q.d != log.MySQL {
+		return "p.placement IN (" + placeholders + ")", args
+	}
+	exactColumn := "CONVERT(p.placement USING utf8mb4) COLLATE utf8mb4_0900_bin"
+	exactPlaceholders := strings.TrimSuffix(strings.Repeat("CONVERT(? USING utf8mb4) COLLATE utf8mb4_0900_bin,", len(keys)), ",")
+	for _, key := range keys {
+		args = append(args, key)
+	}
+	return "(p.placement IN (" + placeholders + ") AND " + exactColumn + " IN (" + exactPlaceholders + "))", args
+}
+
+// validatePlacementKeySet validates every key and bounds the number of
+// distinct non-empty keys before a filter snapshot can be installed. Empty
+// entries do not count because normalization removes them as redundant.
+func validatePlacementKeySet(placements []string) error {
+	seen := map[string]bool{}
+	accepted := 0
+	for _, placement := range placements {
+		if err := validatePlacementKey(placement); err != nil {
+			return err
+		}
+		if placement == "" || seen[placement] {
+			continue
+		}
+		seen[placement] = true
+		accepted++
+	}
+	if accepted > maxPlacementFilterKeys {
+		return fmt.Errorf("serve: placement filter has %d keys, maximum %d", accepted, maxPlacementFilterKeys)
+	}
+	return nil
 }
 
 // placementCorrelation compares the side-table primary key with the outer
@@ -435,9 +522,10 @@ func (q *SQLQueue) tryDequeue(ctx context.Context) (*sqlLease, bool, error) {
 	if q.d != log.SQLite {
 		suffix = " FOR UPDATE SKIP LOCKED"
 	}
+	placementSQL, placementArgs := q.placementSnapshot()
 	queryArgs := q.eqArgs(q.scope)
-	queryArgs = append(queryArgs, q.placementArgs...)
-	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms,attempts FROM serve_queue WHERE `+q.eq("scope")+` AND lease_until_ms<`+q.nowExpr()+q.placementSQL+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), queryArgs...).
+	queryArgs = append(queryArgs, placementArgs...)
+	err = tx.QueryRowContext(ctx, q.query(`SELECT id,agent,thread_id,input,lease_until_ms,attempts FROM serve_queue WHERE `+q.eq("scope")+` AND lease_until_ms<`+q.nowExpr()+placementSQL+` ORDER BY enqueued_ms,id LIMIT 1`+suffix), queryArgs...).
 		Scan(&t.ID, &t.Agent, &t.Thread, &raw, &leaseUntil, &attempts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil

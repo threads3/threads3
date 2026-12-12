@@ -152,6 +152,125 @@ func TestSQLQueueExplicitEmptyPlacementOnlyClaimsUnconstrained(t *testing.T) {
 	}
 }
 
+func TestSQLQueuePlacementFilterCanExpandDynamically(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	const scope = "queue-placement-dynamic-filter"
+	writer, err := serve.NewSQLQueue(db, log.SQLite, scope, serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close() })
+	foreign := queueTask("run-dynamic-host-b", "thread-dynamic")
+	foreign.Placement = "host-b"
+	if err := writer.Enqueue(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := serve.NewSQLQueue(db, log.SQLite, scope,
+		serve.WithSQLQueuePollInterval(5*time.Millisecond),
+		serve.WithSQLQueuePlacements("host-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { worker.Close() })
+
+	// The initial snapshot must not see host-b work. This mirrors a worker that
+	// started before a scan registered the workspace owning that placement.
+	wait, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
+	if _, err := worker.Dequeue(wait); !errors.Is(err, context.DeadlineExceeded) {
+		cancel()
+		t.Fatalf("initial dynamic dequeue error %v", err)
+	}
+	cancel()
+
+	// Dynamic registration widens the atomically installed snapshot. The next
+	// dequeue attempt sees the newly constructible workspace without recreating
+	// the queue or dropping the durable row through a lease/release loop.
+	if err := worker.SetPlacementFilter("host-a", "host-b"); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := worker.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != foreign.ID || got.Placement != "host-b" {
+		t.Fatalf("expanded dynamic lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// A failed replacement must not partially install a widened or corrupted
+	// predicate. The old valid filter remains authoritative for later rows.
+	if err := worker.SetPlacementFilter(string([]byte{'h', 0xff, 's', 't'})); err == nil {
+		t.Fatal("invalid dynamic worker placement accepted")
+	}
+	next := queueTask("run-dynamic-host-b-next", "thread-dynamic-next")
+	next.Placement = "host-b"
+	if err := writer.Enqueue(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = worker.Dequeue(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := lease.Task(); got.ID != next.ID || got.Placement != "host-b" {
+		t.Fatalf("dynamic lease after invalid replacement %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSQLQueuePlacementFilterSupportsLargeDynamicSet(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	const scope = "queue-placement-large-filter"
+	writer, err := serve.NewSQLQueue(db, log.SQLite, scope, serve.WithSQLQueuePollInterval(5*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { writer.Close() })
+	local := queueTask("run-large-placement", "thread-large-placement")
+	local.Placement = "host-999"
+	if err := writer.Enqueue(ctx, local); err != nil {
+		t.Fatal(err)
+	}
+	worker, err := serve.NewSQLQueue(db, log.SQLite, scope,
+		serve.WithSQLQueuePollInterval(5*time.Millisecond),
+		serve.WithSQLQueuePlacements())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { worker.Close() })
+	placements := make([]string, 0, 1000)
+	for i := 0; i < 1000; i++ {
+		placements = append(placements, fmt.Sprintf("host-%03d", i))
+	}
+	oversized := append([]string(nil), placements...)
+	for i := 1000; i <= 1024; i++ {
+		oversized = append(oversized, fmt.Sprintf("host-%04d", i))
+	}
+	if err := worker.SetPlacementFilter(oversized...); err == nil {
+		t.Fatal("oversized placement filter accepted")
+	}
+	if err := worker.SetPlacementFilter(placements...); err != nil {
+		t.Fatal(err)
+	}
+	wait, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	lease, err := worker.Dequeue(wait)
+	if err != nil {
+		t.Fatalf("large placement filter dequeue: %v", err)
+	}
+	if got := lease.Task(); got.ID != local.ID || got.Placement != local.Placement {
+		t.Fatalf("large placement lease %+v", got)
+	}
+	if err := lease.Done(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSQLQueuePlacementDoesNotLeaseForeignRows(t *testing.T) {
 	ctx := context.Background()
 	db := openSessionDB(t)
