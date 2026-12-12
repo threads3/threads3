@@ -593,12 +593,15 @@ func (s *Server) agent(ctx context.Context, name string) (Agent, error) {
 // source may override the registered agent name because run admission relies
 // on that key to keep one thread attached to one agent.
 type remoteAssignmentQueue interface {
-	EnsureWorkerAssignment(context.Context, string, string) (SQLWorkerAssignment, error)
+	WorkerAssignment(context.Context, string) (SQLWorkerAssignment, error)
 }
 
-func (s *Server) validateRemoteQueueRoute(ctx context.Context, agentName string) error {
-	registration, ok := s.cfg.Agents.registration(agentName)
-	if !ok || !registration.info.Remote {
+type remoteAssignedEnqueueQueue interface {
+	EnqueueWithWorkerAssignment(context.Context, Task) error
+}
+
+func (s *Server) validateRemoteQueueRoute(ctx context.Context, info AgentInfo) error {
+	if !info.Remote {
 		return nil
 	}
 	if _, shared := s.cfg.Queue.(RunRecordingQueue); !shared {
@@ -610,22 +613,34 @@ func (s *Server) validateRemoteQueueRoute(ctx context.Context, agentName string)
 		return errConflict("remote agent requires a shared run-recording queue")
 	}
 	if assignments, ok := s.cfg.Queue.(remoteAssignmentQueue); ok {
-		// Admission is the exact moment routing authority matters, so do not rely
-		// on a host's periodic discovery loop having already mirrored the latest
-		// lifecycle row into this process-local registry. Ensure is idempotent
-		// for the normal path, creates first-use authority for manual remote
-		// registrations, and fail-closes revoked/conflicting durable tombstones
-		// even when an obsolete remote catalog entry is still present.
-		if _, err := assignments.EnsureWorkerAssignment(ctx, agentName, registration.info.Placement); err != nil {
+		// Thread creation must not create first-use routing authority: metadata
+		// validation or thread-store insertion can still reject it, and an
+		// orphaned assignment would otherwise pin one worker placement without
+		// any accepted work. This is only a fail-fast check for authority that
+		// already exists; run admission revalidates and creates it atomically
+		// with queue publication below.
+		current, err := assignments.WorkerAssignment(ctx, info.Name)
+		if errors.Is(err, ErrWorkerAssignmentNotFound) {
+			return nil
+		}
+		if err != nil {
 			return err
+		}
+		if current.State == SQLWorkerAssignmentRevoked {
+			return fmt.Errorf("%w: %s remains retired", ErrWorkerAssignmentRevoked, info.Name)
+		}
+		if current.Placement != info.Placement {
+			return fmt.Errorf("%w: %s is assigned to a different placement", ErrWorkerAssignmentConflict, info.Name)
 		}
 	}
 	return nil
 }
 
 func (s *Server) createThread(ctx context.Context, agentName, threadID string, adapterMeta map[string]string) (log.Handle, error) {
-	if err := s.validateRemoteQueueRoute(ctx, agentName); err != nil {
-		return nil, err
+	if registration, ok := s.cfg.Agents.registration(agentName); ok {
+		if err := s.validateRemoteQueueRoute(ctx, registration.info); err != nil {
+			return nil, err
+		}
 	}
 	meta := map[string]string{}
 	for key, value := range adapterMeta {
@@ -1117,7 +1132,7 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	if !ok {
 		return "", errNotFound("agent")
 	}
-	if err := s.validateRemoteQueueRoute(ctx, task.Agent); err != nil {
+	if err := s.validateRemoteQueueRoute(ctx, registration.info); err != nil {
 		return "", err
 	}
 	// Bind placement at admission. A durable row can outlive this process and
@@ -1147,7 +1162,17 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 		// otherwise become stale once the queue's bounded operational retention
 		// prunes that row. When a worker on this server wins the race, execute
 		// registers the real execution state itself.
-		if err := s.cfg.Queue.Enqueue(ctx, task); err != nil {
+		enqueue := s.cfg.Queue.Enqueue
+		if registration.info.Remote {
+			if assigned, ok := s.cfg.Queue.(remoteAssignedEnqueueQueue); ok {
+				// SQL-backed remote admission validates/creates assignment authority in
+				// the same transaction that publishes the row. This closes both race
+				// directions: revocation or migration committed first is observed, and
+				// a failed queue insert cannot leave an orphaned first-use assignment.
+				enqueue = assigned.EnqueueWithWorkerAssignment
+			}
+		}
+		if err := enqueue(ctx, task); err != nil {
 			return "", err
 		}
 		return task.ID, nil

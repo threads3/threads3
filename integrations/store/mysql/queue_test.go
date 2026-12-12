@@ -437,4 +437,19 @@ func TestSQLQueueWorkerDirectoryMySQL(t *testing.T) {
 	if err != nil || reinstated.State != serve.SQLWorkerAssignmentActive || reinstated.Placement != "host-c" {
 		t.Fatalf("reinstated assignment = %+v, %v", reinstated, err)
 	}
+	atomicTask := serve.Task{ID: "run-atomic-mysql", Agent: "task-atomic-mysql", Thread: "tenant/user/atomic", Placement: "host-atomic", Input: agent.Prompt("atomic")}
+	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); err != nil {
+		t.Fatal(err)
+	}
+	assignment, err = q.WorkerAssignment(ctx, "task-atomic-mysql")
+	if err != nil || assignment.State != serve.SQLWorkerAssignmentActive || assignment.Placement != "host-atomic" {
+		t.Fatalf("atomic admission assignment = %+v, %v", assignment, err)
+	}
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-atomic-mysql"); err != nil {
+		t.Fatal(err)
+	}
+	atomicTask.ID = "run-atomic-retired-mysql"
+	if err := q.EnqueueWithWorkerAssignment(ctx, atomicTask); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("retired atomic admission error = %v", err)
+	}
 }

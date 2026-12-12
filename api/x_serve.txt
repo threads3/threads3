@@ -142,6 +142,7 @@ method (*SQLQueue) CancelTask(context.Context, string) error
 method (*SQLQueue) Close() error
 method (*SQLQueue) Dequeue(context.Context) (Lease, error)
 method (*SQLQueue) Enqueue(context.Context, Task) error
+method (*SQLQueue) EnqueueWithWorkerAssignment(context.Context, Task) error
 method (*SQLQueue) EnsureWorkerAssignment(context.Context, string, string) (SQLWorkerAssignment, error)
 method (*SQLQueue) HeartbeatWorker(context.Context, string, SQLWorkerHeartbeat) error
 method (*SQLQueue) ListWorkerAssignments(context.Context) ([]SQLWorkerAssignment, error)

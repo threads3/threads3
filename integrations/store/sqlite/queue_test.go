@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -1833,6 +1834,78 @@ func TestRemoteRegisteredSQLWorkIsReleasedByNonConstructingWorker(t *testing.T) 
 	}
 	if _, err := svc.EnqueueRun(ctx, "task-remote", "tenant/user/thread", agent.Prompt("after cleanup")); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
 		t.Fatalf("stale remote registry bypassed assignment tombstone: %v", err)
+	}
+}
+
+func TestRejectedRemoteThreadCreationDoesNotPinAssignment(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "remote-thread-create-assignment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	reg := serve.NewRegistry()
+	if err := reg.RegisterRemote(serve.AgentInfo{Name: "task-remote-create", Placement: "worker-domain-remote"}); err != nil {
+		t.Fatal(err)
+	}
+	svc, err := serve.New(serve.Config{
+		Agents:         reg,
+		Queue:          q,
+		DisableWorkers: true,
+		ThreadMetadata: func(context.Context, string, string) (map[string]string, error) {
+			return nil, errors.New("workspace binding rejected")
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	req := httptest.NewRequest(http.MethodPost, "/v1/threads", strings.NewReader(`{"agent":"task-remote-create","id":"tenant/user/thread"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	svc.Handler().ServeHTTP(w, req)
+	if w.Code == http.StatusCreated {
+		t.Fatal("metadata rejection unexpectedly created thread")
+	}
+	if _, err := q.WorkerAssignment(ctx, "task-remote-create"); !errors.Is(err, serve.ErrWorkerAssignmentNotFound) {
+		t.Fatalf("rejected thread creation pinned assignment: %v", err)
+	}
+}
+
+func TestEnqueueWithWorkerAssignmentIsAtomic(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-assignment-atomic-enqueue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+
+	if err := q.Enqueue(ctx, serve.Task{ID: "run-duplicate", Agent: "existing", Thread: "tenant/user/existing", Input: agent.Prompt("existing")}); err != nil {
+		t.Fatal(err)
+	}
+	duplicate := serve.Task{ID: "run-duplicate", Agent: "task-atomic", Thread: "tenant/user/atomic", Placement: "worker-domain", Input: agent.Prompt("atomic")}
+	if err := q.EnqueueWithWorkerAssignment(ctx, duplicate); err == nil {
+		t.Fatal("duplicate queue row accepted")
+	}
+	if _, err := q.WorkerAssignment(ctx, "task-atomic"); !errors.Is(err, serve.ErrWorkerAssignmentNotFound) {
+		t.Fatalf("failed queue publication left first-use assignment: %v", err)
+	}
+
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-retired"); err != nil {
+		t.Fatal(err)
+	}
+	retired := serve.Task{ID: "run-retired", Agent: "task-retired", Thread: "tenant/user/retired", Placement: "worker-domain", Input: agent.Prompt("retired")}
+	if err := q.EnqueueWithWorkerAssignment(ctx, retired); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("retired assignment enqueue error = %v", err)
+	}
+	var queued int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM serve_queue WHERE scope=? AND id=?`, "worker-assignment-atomic-enqueue", "run-retired").Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Fatal("retired assignment published queue row")
 	}
 }
 

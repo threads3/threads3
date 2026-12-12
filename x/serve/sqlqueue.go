@@ -1128,6 +1128,75 @@ func (q *SQLQueue) RevokeWorkerAssignment(ctx context.Context, agent string) (SQ
 	return current, nil
 }
 
+func (q *SQLQueue) enqueueTx(ctx context.Context, tx *sql.Tx, t Task, raw []byte) error {
+	_, err := tx.ExecContext(ctx, q.query(`INSERT INTO serve_queue (scope,id,agent,thread_id,input,enqueued_ms) VALUES (?,?,?,?,?,`+q.nowExpr()+`)`),
+		q.scope, t.ID, t.Agent, t.Thread, string(raw))
+	if err != nil {
+		return err
+	}
+	// Empty placement deliberately has no side-table row. That one representation
+	// covers both intentionally unconstrained new work and legacy rows written
+	// before placement existed, so rolling upgrades never need to rewrite or
+	// ALTER the historical queue table.
+	if t.Placement != "" {
+		if _, err := tx.ExecContext(ctx, q.query(`INSERT INTO serve_queue_placement (scope,id,placement) VALUES (?,?,?)`), q.scope, t.ID, t.Placement); err != nil {
+			return err
+		}
+	}
+	return q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "queued"}, false)
+}
+
+// EnqueueWithWorkerAssignment atomically confirms first-placement routing
+// authority and publishes one placed remote task. The whole lifecycle check and
+// queue publication share one transaction: an already committed revocation or
+// migration is observed before insertion, while overlapping lifecycle operations
+// linearize either before or after this admission rather than exploiting a gap
+// between two independent database writes. If queue insertion fails, the
+// transaction also rolls back a first-use assignment so a rejected admission
+// cannot leave an orphaned routing claim behind.
+func (q *SQLQueue) EnqueueWithWorkerAssignment(ctx context.Context, t Task) error {
+	select {
+	case <-q.closed:
+		return ErrQueueClosed
+	default:
+	}
+	if err := validateSQLWorkerAssignmentKey(t.Agent, t.Placement); err != nil {
+		return err
+	}
+	raw, err := marshalSQLInput(t)
+	if err != nil {
+		return err
+	}
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	insert := "INSERT INTO serve_worker_assignments (scope,agent,placement,assignment_state,revision,created_ms,updated_ms) VALUES (?,?,?,'active',1," + q.nowExpr() + "," + q.nowExpr() + ")"
+	if q.d == log.MySQL {
+		insert = "INSERT IGNORE" + insert[len("INSERT"):]
+	} else {
+		insert += " ON CONFLICT(scope,agent) DO NOTHING"
+	}
+	if _, err := tx.ExecContext(ctx, q.query(insert), q.scope, t.Agent, t.Placement); err != nil {
+		return err
+	}
+	current, err := q.workerAssignmentFrom(ctx, tx, t.Agent)
+	if err != nil {
+		return err
+	}
+	if current.State == SQLWorkerAssignmentRevoked {
+		return fmt.Errorf("%w: %s remains retired", ErrWorkerAssignmentRevoked, t.Agent)
+	}
+	if current.Placement != t.Placement {
+		return fmt.Errorf("%w: %s is assigned to a different placement", ErrWorkerAssignmentConflict, t.Agent)
+	}
+	if err := q.enqueueTx(ctx, tx, t, raw); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // Enqueue durably adds t.
 func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 	select {
@@ -1147,21 +1216,7 @@ func (q *SQLQueue) Enqueue(ctx context.Context, t Task) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, q.query(`INSERT INTO serve_queue (scope,id,agent,thread_id,input,enqueued_ms) VALUES (?,?,?,?,?,`+q.nowExpr()+`)`),
-		q.scope, t.ID, t.Agent, t.Thread, string(raw))
-	if err != nil {
-		return err
-	}
-	// Empty placement deliberately has no side-table row. That one representation
-	// covers both intentionally unconstrained new work and legacy rows written
-	// before placement existed, so rolling upgrades never need to rewrite or
-	// ALTER the historical queue table.
-	if t.Placement != "" {
-		if _, err := tx.ExecContext(ctx, q.query(`INSERT INTO serve_queue_placement (scope,id,placement) VALUES (?,?,?)`), q.scope, t.ID, t.Placement); err != nil {
-			return err
-		}
-	}
-	if err := q.writeRun(ctx, tx, &Run{ID: t.ID, Agent: t.Agent, Thread: t.Thread, Status: "queued"}, false); err != nil {
+	if err := q.enqueueTx(ctx, tx, t, raw); err != nil {
 		return err
 	}
 	return tx.Commit()
