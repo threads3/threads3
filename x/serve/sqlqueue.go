@@ -657,6 +657,19 @@ func marshalSQLWorkerHeartbeat(heartbeat SQLWorkerHeartbeat) (string, error) {
 			return "", fmt.Errorf("serve: compact worker heartbeat agent %q metadata: %w", canonical.Agents[i].Name, err)
 		}
 		canonical.Agents[i].Metadata = append(json.RawMessage(nil), compacted.Bytes()...)
+		// The byte bound applies to the object as it will actually be embedded
+		// and later decoded, not merely to the caller's raw spelling. encoding/json
+		// escapes HTML-significant characters in Marshaler output, so a raw object
+		// just below the cap can grow several times larger in the stored heartbeat;
+		// without this second measurement the write/read validators disagree and
+		// one bad accepted row makes the whole directory unreadable.
+		embedded, err := json.Marshal(canonical.Agents[i].Metadata)
+		if err != nil {
+			return "", fmt.Errorf("serve: encode worker heartbeat agent %q metadata: %w", canonical.Agents[i].Name, err)
+		}
+		if len(embedded) > maxSQLWorkerAgentMetadataBytes {
+			return "", fmt.Errorf("serve: worker heartbeat agent %q encoded metadata is %d bytes, maximum %d", canonical.Agents[i].Name, len(embedded), maxSQLWorkerAgentMetadataBytes)
+		}
 	}
 	sort.Strings(canonical.Placements)
 	sort.Slice(canonical.Agents, func(i, j int) bool {

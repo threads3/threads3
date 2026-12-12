@@ -112,3 +112,17 @@ func TestMarshalSQLWorkerHeartbeatCanonicalizesMetadata(t *testing.T) {
 		t.Fatalf("oversized metadata error = %v", err)
 	}
 }
+
+func TestMarshalSQLWorkerHeartbeatAccountsForEscapedMetadata(t *testing.T) {
+	// JSON escaping expands every '<' to six bytes when the metadata object is
+	// embedded in the canonical heartbeat. This input is below the raw 4 KiB
+	// metadata cap but above it in the stored representation; accepting it
+	// would make ListWorkers reject the entire directory on the next read.
+	metadata := json.RawMessage(`{"padding":"` + strings.Repeat("<", maxSQLWorkerAgentMetadataBytes-16) + `"}`)
+	if len(metadata) >= maxSQLWorkerAgentMetadataBytes {
+		t.Fatalf("test metadata must start below the raw cap, got %d", len(metadata))
+	}
+	if _, err := marshalSQLWorkerHeartbeat(SQLWorkerHeartbeat{Agents: []SQLWorkerAgent{{Name: "task", Metadata: metadata}}}); err == nil || !strings.Contains(err.Error(), "encoded metadata") {
+		t.Fatalf("escaped metadata write error = %v", err)
+	}
+}
