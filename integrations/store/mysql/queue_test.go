@@ -371,3 +371,41 @@ func TestSQLQueuePlacementMySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSQLQueueWorkerDirectoryMySQL(t *testing.T) {
+	_, dsn := mysqlStore(t)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx := context.Background()
+	q, err := serve.NewSQLQueue(db, log.MySQL, "worker-directory-雪")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if err := q.HeartbeatWorker(ctx, "worker-雪", serve.SQLWorkerHeartbeat{Placements: []string{"host-雪"}, Agents: []serve.SQLWorkerAgent{{Name: "task-b", Placement: "host-雪"}, {Name: "task-a"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.HeartbeatWorker(ctx, "worker-雪", serve.SQLWorkerHeartbeat{Placements: []string{"host-雪"}, Agents: []serve.SQLWorkerAgent{{Name: "task-c", Placement: "host-雪"}}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := q.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].ID != "worker-雪" || len(entries[0].Agents) != 1 || entries[0].Agents[0].Name != "task-c" || entries[0].Agents[0].Placement != "host-雪" {
+		t.Fatalf("worker directory round trip = %+v", entries)
+	}
+	if err := q.RemoveWorker(ctx, "worker-雪"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = q.ListWorkers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("removed worker still listed: %+v", entries)
+	}
+}
