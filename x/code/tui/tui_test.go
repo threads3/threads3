@@ -744,3 +744,34 @@ func TestApprovalModeChangeRejectsLegacySession(t *testing.T) {
 		t.Fatalf("legacy mode switch not refused: %q", view)
 	}
 }
+
+func TestForkThreadIDHookNamespacesHostForks(t *testing.T) {
+	dir, conf := t.TempDir(), t.TempDir()
+	reply := fake.Step{Message: &schema.Message{Role: schema.RoleAssistant, StopReason: schema.StopEndTurn}}
+	m := fake.New(fake.Config{Steps: []fake.Step{reply}})
+	a, err := code.New(m, code.Config{Workdir: dir, ConfigDir: conf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	root, err := a.Invoke(context.Background(), "", deep.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := tui.New(tui.Config{
+		Agent: a, Workdir: dir, Thread: root.Thread,
+		ForkThreadID: func(thread, requested string) string {
+			return thread + "/fork/" + requested
+		},
+	})
+	for _, r := range "/fork branch" {
+		model, _ = model.Update(key(r, string(r)))
+	}
+	var cmd tea.Cmd
+	model, cmd = model.Update(key(tea.KeyEnter, ""))
+	drain(t, model, cmd)
+	info, err := a.Env.Store.Stat(context.Background(), root.Thread+"/fork/branch")
+	if err != nil || info.Header.Parent != root.Thread {
+		t.Fatalf("hooked fork header %+v err=%v", info.Header, err)
+	}
+}
