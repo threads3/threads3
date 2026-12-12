@@ -32,6 +32,7 @@ package deep
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -549,7 +550,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		cfg.tools = append(cfg.tools, mcptool.FromServer(srv)...)
 	}
 	out.Tools = slices.Clone(cfg.tools)
-	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agent.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
+	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agent.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}, schemas: map[string]json.RawMessage{}}
 	specs := slices.Clone(cfg.subagents)
 	ps := cfg.profiles
 	if ps == nil {
@@ -646,6 +647,9 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			Durability: cfg.durability, Multitask: cfg.multitask, RequestLog: cfg.requestLog})
 	}
 	for _, s := range specs {
+		if len(s.ResponseSchema) > 0 && s.Name != "" {
+			subs.schemas[s.Name] = append(json.RawMessage(nil), s.ResponseSchema...)
+		}
 		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
 			out.Close()
 			return cfg, nil, fmt.Errorf("deep: read-only sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)
@@ -682,6 +686,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		async.descs = append(async.descs, fmt.Sprintf("- %s (remote): %s", r.Name, r.Description))
 	}
 	for _, s := range cfg.async {
+		if len(s.ResponseSchema) > 0 {
+			out.Close()
+			return cfg, nil, fmt.Errorf("deep: async sub-agent %q cannot declare a synchronous task response schema", s.Name)
+		}
 		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
 			out.Close()
 			return cfg, nil, fmt.Errorf("deep: read-only async sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)

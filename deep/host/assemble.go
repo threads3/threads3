@@ -226,7 +226,10 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 		if !declared(sa) && generalName(sa.Name) {
 			continue
 		}
-		sub := deep.SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1]}
+		if sa.Background && len(sa.ResponseSchema) > 0 {
+			return nil, fmt.Errorf("deep: async sub-agent %q cannot declare a synchronous task response schema", sa.Name)
+		}
+		sub := deep.SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1], ResponseSchema: sa.ResponseSchema}
 		if hosted && !declared(sa) {
 			sub = hostbridge.MarkHostedSubAgent(sub).(deep.SubAgent)
 		}
@@ -234,7 +237,7 @@ func (h Host) options(def agent.Definition, models []model.Model) ([]deep.Option
 		case !sa.Background:
 			opts = append(opts, deep.WithSubAgents(sub))
 		case h.Background == nil:
-			sub = deep.SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1]}
+			sub = deep.SubAgent{Name: sa.Name, Description: sa.Description, SystemPrompt: sa.SystemPrompt, Model: models[i+1], ResponseSchema: sa.ResponseSchema}
 			opts = append(opts, deep.WithAsyncSubAgents(sub))
 		default:
 			if !declared(sa) {

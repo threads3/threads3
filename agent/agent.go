@@ -164,6 +164,11 @@ type SubAgent struct {
 	Model string `json:"model,omitempty"`
 	// Background offers the sub-agent to start_async_task instead of task.
 	Background bool `json:"background,omitempty"`
+	// ResponseSchema is the host-owned JSON report contract enforced for
+	// synchronous task delegation to this sub-agent. Unlike a model-supplied
+	// task response_schema, it is part of the registered definition and cannot
+	// be weakened by parent model input.
+	ResponseSchema json.RawMessage `json:"response_schema,omitempty"`
 }
 
 // SubAgentNames lists the sub-agent names (graph validation, allowlist

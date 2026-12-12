@@ -72,6 +72,28 @@ func TestFromDefinitionRunsTheDefinition(t *testing.T) {
 	}
 }
 
+func TestFromDefinitionEnforcesSubAgentResponseSchema(t *testing.T) {
+	lead := fake.New(fake.Config{Steps: []fake.Step{call("c1", "task", `{"description":"review","subagent_type":"critic"}`), text("done")}})
+	critic := fake.New(fake.Config{Steps: []fake.Step{text(`{"note":"unstructured"}`), text(`{"score": 8}`)}})
+	def := agent.Definition{Name: "lead", Model: "lead", Instructions: "You lead the review.", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{
+			Name: "critic", Description: "reviews drafts", SystemPrompt: "You critique.", Model: "critic",
+			ResponseSchema: json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`),
+		}}, NoGeneralPurpose: true}
+	a, err := host.FromDefinition(def, hostWith(map[string]model.Model{"lead": lead, "critic": critic}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out.Text() != "done" {
+		t.Fatalf("run: %q %v", out.Text(), err)
+	}
+	reqs := critic.Requests()
+	if len(reqs) != 2 || !strings.Contains(reqs[0].Messages[0].Content[0].Text, `"required":["score"]`) {
+		t.Fatalf("critic requests=%d first=%q", len(reqs), reqs[0].Messages[0].Content[0].Text)
+	}
+}
+
 func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("c1", "task", `{"description":"write it","subagent_type":"writer"}`),

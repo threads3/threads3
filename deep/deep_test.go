@@ -509,6 +509,50 @@ func TestTaskForkAndResponseSchema(t *testing.T) {
 	}
 }
 
+// A registered response schema is host-owned: the parent does not have to copy
+// it into model-generated tool JSON, and a weaker per-call schema cannot replace
+// the specialist contract. The child still sees the schema and malformed or
+// nonconforming answers use the ordinary correction retry.
+func TestAsyncSubAgentRejectsResponseSchema(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{text("done")}})
+	_, err := deep.New(m, deep.WithAsyncSubAgents(deep.AsyncSubAgent{
+		Name: "worker", Description: "works", ResponseSchema: json.RawMessage(`{"type":"object"}`),
+	}))
+	if err == nil || !strings.Contains(err.Error(), "cannot declare a synchronous task response schema") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestSubAgentRegisteredResponseSchemaIsAuthoritative(t *testing.T) {
+	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	child := fake.New(fake.Config{Steps: []fake.Step{text(`{"ok":"yes"}`), text(`{"score": 7}`)}})
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"rate the plan","subagent_type":"critic","response_schema":{"type":"object"}}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "critic", Description: "rates", Model: child, ResponseSchema: registered,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "t1"); got != `{"score":7}` {
+		t.Fatalf("structured answer %q", got)
+	}
+	reqs := child.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("child requests=%d, want initial answer plus schema correction", len(reqs))
+	}
+	first := reqs[0].Messages[0].Content[0].Text
+	if !strings.Contains(first, `"required":["score"]`) || strings.Contains(first, `"response_schema"`) {
+		t.Fatalf("child prompt did not receive only the registered schema: %q", first)
+	}
+}
+
 // Ready-made agents and functions (graphs, workflows) serve as sub-agents.
 func TestCompiledAndFuncSubAgents(t *testing.T) {
 	inner := fake.New(fake.Config{Steps: []fake.Step{text("from the ready-made agent")}})

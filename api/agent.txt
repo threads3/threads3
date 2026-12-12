@@ -135,6 +135,7 @@ field SubAgent.Background bool
 field SubAgent.Description string
 field SubAgent.Model string
 field SubAgent.Name string
+field SubAgent.ResponseSchema json.RawMessage
 field SubAgent.SystemPrompt string
 field ToolCall.BlockSensitiveURL bool
 field ToolCall.BlockSensitiveURLSet bool
