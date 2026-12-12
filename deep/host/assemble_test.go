@@ -94,6 +94,39 @@ func TestFromDefinitionEnforcesSubAgentResponseSchema(t *testing.T) {
 	}
 }
 
+func TestGeneralPurposeResponseSchemaIsADeclaration(t *testing.T) {
+	schemaJSON := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	// The same fake model is both parent and the unnamed general-purpose child.
+	// Its call order therefore proves the complete delegation path: parent task,
+	// malformed child answer, schema correction, canonical child answer, parent.
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("c1", "task", `{"description":"score the plan","subagent_type":"general-purpose"}`),
+		text(`{"note":"unstructured"}`),
+		text(`{"score": 6}`),
+		text("done"),
+	}})
+	def := agent.Definition{Name: "lead", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{Name: deep.GeneralPurpose, ResponseSchema: schemaJSON}}}
+	a, err := host.FromDefinition(def, hostWith(map[string]model.Model{"": m}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out.Text() != "done" {
+		t.Fatalf("run: %q %v", out.Text(), err)
+	}
+	reqs := m.Requests()
+	if len(reqs) != 4 || !strings.Contains(reqs[1].Messages[0].Content[0].Text, `"required":["score"]`) {
+		t.Fatalf("requests=%d first child=%q", len(reqs), reqs[1].Messages[0].Content[0].Text)
+	}
+
+	bad := def
+	bad.SubAgents = []agent.SubAgent{{Name: deep.GeneralPurpose, Background: true, ResponseSchema: schemaJSON}}
+	if _, err := host.FromDefinition(bad, hostWith(map[string]model.Model{"": fake.New(fake.Config{})})); err == nil || !strings.Contains(err.Error(), "cannot declare a synchronous task response schema") {
+		t.Fatalf("background schema err=%v", err)
+	}
+}
+
 func TestFromDefinitionEnforcesThePolicy(t *testing.T) {
 	m := fake.New(fake.Config{Steps: []fake.Step{
 		call("c1", "task", `{"description":"write it","subagent_type":"writer"}`),

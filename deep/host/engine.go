@@ -39,7 +39,12 @@ func deepOn(def agent.Definition) bool {
 }
 
 func declared(sa agent.SubAgent) bool {
-	return sa.Description != "" || sa.SystemPrompt != "" || sa.Model != ""
+	// A response schema is itself a declaration: it customizes even the
+	// otherwise default general-purpose specialist and must not be skipped as
+	// a mere name reference. Treating it as undeclared would both drop the
+	// schema and bypass validation of an invalid synchronous-schema/background
+	// combination.
+	return sa.Description != "" || sa.SystemPrompt != "" || sa.Model != "" || len(sa.ResponseSchema) > 0
 }
 
 // SubAgentTools are the tools of deep's sub-agent capability (task and
