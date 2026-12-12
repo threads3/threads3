@@ -474,6 +474,15 @@ type Config struct {
 	// permanently stranded. Setting both DisableWorkers and a non-zero Workers
 	// value is rejected as contradictory configuration.
 	DisableWorkers bool
+	// WorkerAssignmentAdmission extends durable worker-assignment authority
+	// from remote-only admissions to placement-bearing local agents. It is an
+	// explicit opt-in because legacy embedded deployments may deliberately
+	// allow a local factory to win same-name discovery conflicts; distributed
+	// coding hosts need the stronger invariant that migration holds, revoked
+	// tombstones and first-placement authority apply to every queued admission.
+	// The queue must implement run recording plus atomic assignment admission;
+	// agents with an empty placement remain explicitly unconstrained.
+	WorkerAssignmentAdmission bool
 	// MaxRuns bounds completed run states retained for polling (default 1024).
 	MaxRuns int
 }
@@ -541,6 +550,17 @@ func New(cfg Config) (*Server, error) {
 	} else if cfg.Workers <= 0 {
 		cfg.Workers = 4
 	}
+	if cfg.WorkerAssignmentAdmission {
+		if _, ok := cfg.Queue.(RunRecordingQueue); !ok {
+			return nil, errors.New("serve: WorkerAssignmentAdmission requires a run-recording queue")
+		}
+		if _, ok := cfg.Queue.(workerAssignmentReadQueue); !ok {
+			return nil, errors.New("serve: WorkerAssignmentAdmission requires worker assignment reads")
+		}
+		if _, ok := cfg.Queue.(workerAssignmentEnqueueQueue); !ok {
+			return nil, errors.New("serve: WorkerAssignmentAdmission requires atomic worker assignment admission")
+		}
+	}
 	if cfg.MaxRuns <= 0 {
 		cfg.MaxRuns = 1024
 	}
@@ -592,16 +612,17 @@ func (s *Server) agent(ctx context.Context, name string) (Agent, error) {
 // collisions because it can carry security-sensitive bindings, and neither
 // source may override the registered agent name because run admission relies
 // on that key to keep one thread attached to one agent.
-type remoteAssignmentQueue interface {
+type workerAssignmentReadQueue interface {
 	WorkerAssignment(context.Context, string) (SQLWorkerAssignment, error)
 }
 
-type remoteAssignedEnqueueQueue interface {
+type workerAssignmentEnqueueQueue interface {
 	EnqueueWithWorkerAssignment(context.Context, Task) error
 }
 
-func (s *Server) validateRemoteQueueRoute(ctx context.Context, info AgentInfo) error {
-	if !info.Remote {
+func (s *Server) validateAssignmentQueueRoute(ctx context.Context, info AgentInfo) error {
+	assignmentAdmission := info.Remote || (s.cfg.WorkerAssignmentAdmission && info.Placement != "")
+	if !assignmentAdmission {
 		return nil
 	}
 	if _, shared := s.cfg.Queue.(RunRecordingQueue); !shared {
@@ -612,7 +633,7 @@ func (s *Server) validateRemoteQueueRoute(ctx context.Context, info AgentInfo) e
 		// terminalized by an embedded worker that deliberately has no factory.
 		return errConflict("remote agent requires a shared run-recording queue")
 	}
-	if assignments, ok := s.cfg.Queue.(remoteAssignmentQueue); ok {
+	if assignments, ok := s.cfg.Queue.(workerAssignmentReadQueue); ok {
 		// Thread creation must not create first-use routing authority: metadata
 		// validation or thread-store insertion can still reject it, and an
 		// orphaned assignment would otherwise pin one worker placement without
@@ -641,7 +662,7 @@ func (s *Server) validateRemoteQueueRoute(ctx context.Context, info AgentInfo) e
 
 func (s *Server) createThread(ctx context.Context, agentName, threadID string, adapterMeta map[string]string) (log.Handle, error) {
 	if registration, ok := s.cfg.Agents.registration(agentName); ok {
-		if err := s.validateRemoteQueueRoute(ctx, registration.info); err != nil {
+		if err := s.validateAssignmentQueueRoute(ctx, registration.info); err != nil {
 			return nil, err
 		}
 	}
@@ -1135,7 +1156,7 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	if !ok {
 		return "", errNotFound("agent")
 	}
-	if err := s.validateRemoteQueueRoute(ctx, registration.info); err != nil {
+	if err := s.validateAssignmentQueueRoute(ctx, registration.info); err != nil {
 		return "", err
 	}
 	// Bind placement at admission. A durable row can outlive this process and
@@ -1166,9 +1187,9 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 		// prunes that row. When a worker on this server wins the race, execute
 		// registers the real execution state itself.
 		enqueue := s.cfg.Queue.Enqueue
-		if registration.info.Remote {
-			if assigned, ok := s.cfg.Queue.(remoteAssignedEnqueueQueue); ok {
-				// SQL-backed remote admission validates/creates assignment authority in
+		if registration.info.Remote || (s.cfg.WorkerAssignmentAdmission && registration.info.Placement != "") {
+			if assigned, ok := s.cfg.Queue.(workerAssignmentEnqueueQueue); ok {
+				// SQL-backed assignment admission validates/creates routing authority in
 				// the same transaction that publishes the row. This closes both race
 				// directions: revocation or migration committed first is observed, and
 				// a failed queue insert cannot leave an orphaned first-use assignment.
