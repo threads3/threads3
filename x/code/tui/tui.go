@@ -39,6 +39,14 @@ type Config struct {
 	// OnThreadChange runs synchronously when the active thread changes,
 	// including when the first turn assigns an ID or /fork succeeds.
 	OnThreadChange func(string)
+	// ForkThreadID optionally maps the current thread and the user's requested
+	// /fork argument to the durable ID that should be created. Hosts with a
+	// service-side thread namespace can use this hook to keep operator-created
+	// forks inside that namespace without giving the terminal shell knowledge
+	// of the product's routing rules. The hook also receives an empty requested
+	// ID for plain /fork; returning empty preserves x/code's random top-level
+	// fork ID. A nonempty return value is passed to ForkSession unchanged.
+	ForkThreadID func(thread, requested string) string
 	// Commands are extension slash commands (without the leading slash). A
 	// host-provided command with the same name as a built-in command replaces
 	// that built-in, which lets embedding products own user-facing help text or
@@ -834,7 +842,11 @@ func (m *uiModel) command(cmd code.Command) (tea.Model, tea.Cmd) {
 			m.line(tree)
 		}
 	case "fork":
-		id, err := m.a.ForkSession(context.Background(), m.thread, cmd.Args)
+		requested := cmd.Args
+		if m.cfg.ForkThreadID != nil {
+			requested = m.cfg.ForkThreadID(m.thread, requested)
+		}
+		id, err := m.a.ForkSession(context.Background(), m.thread, requested)
 		if err != nil {
 			m.line(errStyle.Render("fork: " + err.Error()))
 		} else {

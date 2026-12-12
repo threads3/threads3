@@ -1,6 +1,7 @@
 field Config.Agent *code.Agent
 field Config.ApprovalMode code.ApprovalMode
 field Config.Commands map[string]func(string) string
+field Config.ForkThreadID func(string, string) string
 field Config.Model string
 field Config.OnThreadChange func(string)
 field Config.SetApprovalMode func(code.ApprovalMode) (*code.Agent, error)
