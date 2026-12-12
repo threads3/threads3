@@ -65,10 +65,24 @@ func SQLQueueDDL(d log.SQLDialect) []string {
     heartbeat_ms BIGINT NOT NULL,
     PRIMARY KEY (scope, worker_id)
 )` + opts
+	assignmentIndex := ""
 	if d == log.MySQL {
-		return []string{ddl, placements, runs, workers}
+		assignmentIndex = ",\n    KEY serve_worker_assignment_placement (scope, placement)"
 	}
-	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`, placements, runs, workers}
+	assignments := `CREATE TABLE IF NOT EXISTS serve_worker_assignments (
+    scope ` + key + ` NOT NULL,
+    agent ` + key + ` NOT NULL,
+    placement ` + key + ` NOT NULL,
+    assignment_state ` + key + ` NOT NULL,
+    revision BIGINT NOT NULL,
+    created_ms BIGINT NOT NULL,
+    updated_ms BIGINT NOT NULL,
+    PRIMARY KEY (scope, agent)` + assignmentIndex + `
+)` + opts
+	if d == log.MySQL {
+		return []string{ddl, placements, runs, workers, assignments}
+	}
+	return []string{ddl, `CREATE INDEX IF NOT EXISTS serve_queue_ready ON serve_queue (scope, lease_until_ms, enqueued_ms, id)`, placements, runs, workers, assignments, `CREATE INDEX IF NOT EXISTS serve_worker_assignment_placement ON serve_worker_assignments (scope, placement)`}
 }
 
 const (
@@ -231,6 +245,52 @@ type SQLWorkerDirectoryEntry struct {
 	Placements  []string
 	Agents      []SQLWorkerAgent
 	HeartbeatAt time.Time
+}
+
+const (
+	// SQLWorkerAssignmentActive means new input may be admitted for the exact
+	// placement recorded in the row. SQLWorkerAssignmentRevoked is a durable
+	// tombstone: operator cleanup or decommission must survive control-plane
+	// restarts and must not be erased by a later heartbeat rediscovery.
+	SQLWorkerAssignmentActive  = "active"
+	SQLWorkerAssignmentRevoked = "revoked"
+)
+
+var (
+	// ErrWorkerAssignmentNotFound means no durable assignment exists for the
+	// requested agent in this queue scope. Discovery uses this as a first-use
+	// signal rather than as proof that the agent was retired.
+	ErrWorkerAssignmentNotFound = errors.New("serve: worker assignment not found")
+	// ErrWorkerAssignmentConflict means the durable row names a different
+	// placement or lifecycle state than the caller expected. Placement is
+	// routing authority, so callers must resolve the conflict explicitly rather
+	// than overwrite it from merely operational heartbeat evidence.
+	ErrWorkerAssignmentConflict = errors.New("serve: worker assignment conflict")
+	// ErrWorkerAssignmentRevoked means an operator tombstoned the assignment.
+	// Automatic rediscovery must not resurrect it; only an explicit reinstate
+	// operation may do so.
+	ErrWorkerAssignmentRevoked = errors.New("serve: worker assignment revoked")
+)
+
+// SQLWorkerAssignment is the durable cross-process routing/lifecycle record
+// for one remote-capable agent. Unlike a worker heartbeat, this row is not a
+// liveness signal and is not pruned: Placement is the authoritative execution
+// domain admitted for new work until explicit migration, while State preserves
+// operator cleanup/decommission tombstones. A revoked row may have an empty
+// placement when cleanup won the race before any discovery admission existed;
+// that empty value means no authorized execution domain rather than the legacy
+// unconstrained queue placement. Revision increases on every state
+// or placement mutation so operators and tests can distinguish a reused row
+// from the original admission decision. The framework intentionally stores no
+// workspace checkout or artifact data here; those bytes belong to host-owned
+// migration tooling, not queue routing metadata.
+type SQLWorkerAssignment struct {
+	Agent     string
+	Placement string
+	State     string
+	Revision  int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // SQLQueue is a durable queue stored in SQL, ordered by database enqueue
@@ -783,6 +843,289 @@ func (q *SQLQueue) RemoveWorker(ctx context.Context, workerID string) error {
 	}
 	_, err := q.db.ExecContext(ctx, q.query("DELETE FROM serve_workers WHERE "+q.eq("scope")+" AND "+q.eq("worker_id")), q.eqArgs(q.scope, workerID)...)
 	return err
+}
+
+// validateSQLWorkerAssignmentKey checks caller input for active routing
+// operations. Unlike an unconstrained queue task placement, an active
+// assignment placement must be nonempty: the empty string would say nothing
+// about which execution domain is authorized. Decode logic separately accepts
+// empty placement only on revoked tombstones, where it means no authorized
+// domain because cleanup won the race before first discovery.
+func validateSQLWorkerAssignmentKey(agent, placement string) error {
+	if err := validateSQLWorkerToken(agent, "assignment agent"); err != nil {
+		return err
+	}
+	if placement == "" {
+		return errors.New("serve: worker assignment placement is required")
+	}
+	return validatePlacementKey(placement)
+}
+
+func validateSQLWorkerAssignmentState(state string) error {
+	if state != SQLWorkerAssignmentActive && state != SQLWorkerAssignmentRevoked {
+		return fmt.Errorf("serve: worker assignment state %q is invalid", state)
+	}
+	return nil
+}
+
+func decodeSQLWorkerAssignment(agent, placement, state string, revision, createdMS, updatedMS int64) (SQLWorkerAssignment, error) {
+	if err := validateSQLWorkerToken(agent, "assignment agent"); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	if err := validateSQLWorkerAssignmentState(state); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	if state == SQLWorkerAssignmentActive && placement == "" {
+		return SQLWorkerAssignment{}, fmt.Errorf("serve: active worker assignment %q has no placement", agent)
+	}
+	if err := validatePlacementKey(placement); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	if revision < 1 || createdMS <= 0 || updatedMS <= 0 {
+		return SQLWorkerAssignment{}, fmt.Errorf("serve: worker assignment %q has invalid revision or timestamps", agent)
+	}
+	return SQLWorkerAssignment{
+		Agent:     agent,
+		Placement: placement,
+		State:     state,
+		Revision:  revision,
+		CreatedAt: time.UnixMilli(createdMS).UTC(),
+		UpdatedAt: time.UnixMilli(updatedMS).UTC(),
+	}, nil
+}
+
+func scanSQLWorkerAssignment(scan func(...any) error) (SQLWorkerAssignment, error) {
+	var agent, placement, state string
+	var revision, createdMS, updatedMS int64
+	if err := scan(&agent, &placement, &state, &revision, &createdMS, &updatedMS); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	return decodeSQLWorkerAssignment(agent, placement, state, revision, createdMS, updatedMS)
+}
+
+// WorkerAssignment returns the durable lifecycle row for one agent in this
+// queue scope. The result is authoritative routing metadata, not a liveness
+// claim: callers still use worker heartbeats and queue leases to decide whether
+// any executor is currently available.
+type sqlAssignmentQueryRower interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (q *SQLQueue) workerAssignmentFrom(ctx context.Context, queryer sqlAssignmentQueryRower, agent string) (SQLWorkerAssignment, error) {
+	query := "SELECT agent,placement,assignment_state,revision,created_ms,updated_ms FROM serve_worker_assignments WHERE " + q.eq("scope") + " AND " + q.eq("agent")
+	args := q.eqArgs(q.scope, agent)
+	assignment, err := scanSQLWorkerAssignment(queryer.QueryRowContext(ctx, q.query(query), args...).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SQLWorkerAssignment{}, fmt.Errorf("%w: %s", ErrWorkerAssignmentNotFound, agent)
+	}
+	return assignment, err
+}
+
+func (q *SQLQueue) WorkerAssignment(ctx context.Context, agent string) (SQLWorkerAssignment, error) {
+	if err := validateSQLWorkerToken(agent, "assignment agent"); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	return q.workerAssignmentFrom(ctx, q.db, agent)
+}
+
+// ListWorkerAssignments returns every durable assignment row in this scope in
+// deterministic agent order. Revoked rows are included deliberately: they are
+// the tombstones that distinguish explicit cleanup from never-discovered work.
+func (q *SQLQueue) ListWorkerAssignments(ctx context.Context) ([]SQLWorkerAssignment, error) {
+	query := "SELECT agent,placement,assignment_state,revision,created_ms,updated_ms FROM serve_worker_assignments WHERE " + q.eq("scope") + " ORDER BY agent"
+	rows, err := q.db.QueryContext(ctx, q.query(query), q.eqArgs(q.scope)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SQLWorkerAssignment{}
+	for rows.Next() {
+		assignment, err := scanSQLWorkerAssignment(rows.Scan)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, assignment)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// EnsureWorkerAssignment atomically creates the first active assignment for an
+// agent or returns the existing active row when it names the same placement.
+// It is intentionally not an upsert: a different placement is a migration
+// conflict, and a revoked row is an operator tombstone which automatic service
+// discovery must not resurrect. The returned assignment is re-read after the
+// insert attempt so concurrent control planes converge on the same durable row.
+func (q *SQLQueue) EnsureWorkerAssignment(ctx context.Context, agent, placement string) (SQLWorkerAssignment, error) {
+	if err := validateSQLWorkerAssignmentKey(agent, placement); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	insert := "INSERT INTO serve_worker_assignments (scope,agent,placement,assignment_state,revision,created_ms,updated_ms) VALUES (?,?,?,'active',1," + q.nowExpr() + "," + q.nowExpr() + ")"
+	if q.d == log.MySQL {
+		insert = "INSERT IGNORE" + insert[len("INSERT"):]
+	} else {
+		insert += " ON CONFLICT(scope,agent) DO NOTHING"
+	}
+	args := []any{q.scope, agent, placement}
+	if _, err := q.db.ExecContext(ctx, q.query(insert), args...); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	current, err := q.WorkerAssignment(ctx, agent)
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	if current.State == SQLWorkerAssignmentRevoked {
+		return current, fmt.Errorf("%w: %s remains retired at placement %q", ErrWorkerAssignmentRevoked, agent, current.Placement)
+	}
+	if current.Placement != placement {
+		return current, fmt.Errorf("%w: %s is assigned to placement %q, not %q", ErrWorkerAssignmentConflict, agent, current.Placement, placement)
+	}
+	return current, nil
+}
+
+// MigrateWorkerAssignment atomically moves an active assignment from one exact
+// placement to another. The compare-and-swap placement predicate is the safety
+// mechanism: if cleanup revokes the row or another control plane migrates it
+// first, this operation reports the current row instead of silently swapping
+// routing authority. Migration changes only durable scheduling metadata; the
+// host remains responsible for making the workspace checkout constructible in
+// the target execution domain before or after authorizing the move.
+func (q *SQLQueue) MigrateWorkerAssignment(ctx context.Context, agent, fromPlacement, toPlacement string) (SQLWorkerAssignment, error) {
+	if err := validateSQLWorkerAssignmentKey(agent, toPlacement); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	if fromPlacement == "" {
+		return SQLWorkerAssignment{}, errors.New("serve: worker assignment source placement is required")
+	}
+	if err := validatePlacementKey(fromPlacement); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	update := "UPDATE serve_worker_assignments SET placement=?, revision=revision+1, updated_ms=" + q.nowExpr() + " WHERE " + q.eq("scope") + " AND " + q.eq("agent") + " AND " + q.eq("placement") + " AND assignment_state='active'"
+	args := append([]any{toPlacement}, q.eqArgs(q.scope, agent, fromPlacement)...)
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, q.query(update), args...)
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	// Read inside the same transaction. When the update succeeded its row lock
+	// is held until commit, so a revoke/reinstatement cannot slip between the
+	// mutation and this response and leave the caller with a stale success.
+	current, currentErr := q.workerAssignmentFrom(ctx, tx, agent)
+	if affected == 1 {
+		if currentErr != nil {
+			return SQLWorkerAssignment{}, currentErr
+		}
+		if err := tx.Commit(); err != nil {
+			return SQLWorkerAssignment{}, err
+		}
+		return current, nil
+	}
+	if currentErr != nil {
+		return SQLWorkerAssignment{}, currentErr
+	}
+	if current.State == SQLWorkerAssignmentRevoked {
+		return current, fmt.Errorf("%w: %s remains retired at placement %q", ErrWorkerAssignmentRevoked, agent, current.Placement)
+	}
+	return current, fmt.Errorf("%w: %s is assigned to placement %q, not expected placement %q", ErrWorkerAssignmentConflict, agent, current.Placement, fromPlacement)
+}
+
+// ReinstateWorkerAssignment explicitly reverses a revoked tombstone and moves
+// the assignment to the supplied placement. This is deliberately separate from
+// EnsureWorkerAssignment: heartbeat rediscovery may safely recreate only a
+// never-before-seen row, while resurrection after cleanup/decommission requires
+// an operator-driven lifecycle decision. The same placement compare-and-swap
+// rules then apply to later migrations.
+func (q *SQLQueue) ReinstateWorkerAssignment(ctx context.Context, agent, placement string) (SQLWorkerAssignment, error) {
+	if err := validateSQLWorkerAssignmentKey(agent, placement); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	update := "UPDATE serve_worker_assignments SET placement=?, assignment_state='active', revision=revision+1, updated_ms=" + q.nowExpr() + " WHERE " + q.eq("scope") + " AND " + q.eq("agent") + " AND assignment_state='revoked'"
+	args := append([]any{placement}, q.eqArgs(q.scope, agent)...)
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, q.query(update), args...)
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	// Hold the successful row mutation through the response read for the same
+	// reason as migration: revocation must not be able to interleave and make
+	// an affirmative reinstatement response describe already-retired routing.
+	current, currentErr := q.workerAssignmentFrom(ctx, tx, agent)
+	if affected == 1 {
+		if currentErr != nil {
+			return SQLWorkerAssignment{}, currentErr
+		}
+		if err := tx.Commit(); err != nil {
+			return SQLWorkerAssignment{}, err
+		}
+		return current, nil
+	}
+	if currentErr != nil {
+		return SQLWorkerAssignment{}, currentErr
+	}
+	return current, fmt.Errorf("%w: %s is already active at placement %q", ErrWorkerAssignmentConflict, agent, current.Placement)
+}
+
+// RevokeWorkerAssignment tombstones one agent without deleting its history.
+// If no assignment exists yet, it creates a revoked row with an empty placement
+// so cleanup cannot race ahead of first discovery and then be resurrected by a
+// later heartbeat. Revocation is idempotent for operator cleanup retries and
+// deliberately wins over any already-completed migration because the update is
+// not conditional on a particular placement; a later explicit reinstatement is
+// required before discovery can admit new input again.
+func (q *SQLQueue) RevokeWorkerAssignment(ctx context.Context, agent string) (SQLWorkerAssignment, error) {
+	if err := validateSQLWorkerToken(agent, "assignment agent"); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	// Insert the tombstone first. If this cleanup races first discovery, the
+	// unique primary key—not application-level ordering—decides which lifecycle
+	// fact exists, and the subsequent active-only update converts a losing
+	// active insert into the same revoked end state.
+	insert := "INSERT INTO serve_worker_assignments (scope,agent,placement,assignment_state,revision,created_ms,updated_ms) VALUES (?,?,'','revoked',1," + q.nowExpr() + "," + q.nowExpr() + ")"
+	if q.d == log.MySQL {
+		insert = "INSERT IGNORE" + insert[len("INSERT"):]
+	} else {
+		insert += " ON CONFLICT(scope,agent) DO NOTHING"
+	}
+	tx, err := q.db.BeginTx(ctx, nil)
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	defer tx.Rollback()
+	insertArgs := []any{q.scope, agent}
+	if _, err := tx.ExecContext(ctx, q.query(insert), insertArgs...); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	update := "UPDATE serve_worker_assignments SET assignment_state='revoked', revision=revision+1, updated_ms=" + q.nowExpr() + " WHERE " + q.eq("scope") + " AND " + q.eq("agent") + " AND assignment_state='active'"
+	args := q.eqArgs(q.scope, agent)
+	if _, err := tx.ExecContext(ctx, q.query(update), args...); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	current, err := q.workerAssignmentFrom(ctx, tx, agent)
+	if err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return SQLWorkerAssignment{}, err
+	}
+	return current, nil
 }
 
 // Enqueue durably adds t.

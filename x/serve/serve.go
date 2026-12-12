@@ -592,24 +592,39 @@ func (s *Server) agent(ctx context.Context, name string) (Agent, error) {
 // collisions because it can carry security-sensitive bindings, and neither
 // source may override the registered agent name because run admission relies
 // on that key to keep one thread attached to one agent.
-func (s *Server) validateRemoteQueueRoute(agentName string) error {
+type remoteAssignmentQueue interface {
+	EnsureWorkerAssignment(context.Context, string, string) (SQLWorkerAssignment, error)
+}
+
+func (s *Server) validateRemoteQueueRoute(ctx context.Context, agentName string) error {
 	registration, ok := s.cfg.Agents.registration(agentName)
 	if !ok || !registration.info.Remote {
 		return nil
 	}
-	if _, shared := s.cfg.Queue.(RunRecordingQueue); shared {
-		return nil
+	if _, shared := s.cfg.Queue.(RunRecordingQueue); !shared {
+		// Remote catalog entries are meaningful only when another process can see
+		// the accepted row. Check this before either thread creation or queue
+		// admission mutates state: otherwise the first rejected run would still
+		// leave an empty thread, while a direct queue-first submission could be
+		// terminalized by an embedded worker that deliberately has no factory.
+		return errConflict("remote agent requires a shared run-recording queue")
 	}
-	// Remote catalog entries are meaningful only when another process can see
-	// the accepted row. Check this before either thread creation or queue
-	// admission mutates state: otherwise the first rejected run would still
-	// leave an empty thread, while a direct queue-first submission could be
-	// terminalized by an embedded worker that deliberately has no factory.
-	return errConflict("remote agent requires a shared run-recording queue")
+	if assignments, ok := s.cfg.Queue.(remoteAssignmentQueue); ok {
+		// Admission is the exact moment routing authority matters, so do not rely
+		// on a host's periodic discovery loop having already mirrored the latest
+		// lifecycle row into this process-local registry. Ensure is idempotent
+		// for the normal path, creates first-use authority for manual remote
+		// registrations, and fail-closes revoked/conflicting durable tombstones
+		// even when an obsolete remote catalog entry is still present.
+		if _, err := assignments.EnsureWorkerAssignment(ctx, agentName, registration.info.Placement); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Server) createThread(ctx context.Context, agentName, threadID string, adapterMeta map[string]string) (log.Handle, error) {
-	if err := s.validateRemoteQueueRoute(agentName); err != nil {
+	if err := s.validateRemoteQueueRoute(ctx, agentName); err != nil {
 		return nil, err
 	}
 	meta := map[string]string{}
@@ -1102,7 +1117,7 @@ func (s *Server) enqueueTaskForIdentity(ctx context.Context, task Task) (string,
 	if !ok {
 		return "", errNotFound("agent")
 	}
-	if err := s.validateRemoteQueueRoute(task.Agent); err != nil {
+	if err := s.validateRemoteQueueRoute(ctx, task.Agent); err != nil {
 		return "", err
 	}
 	// Bind placement at admission. A durable row can outlive this process and

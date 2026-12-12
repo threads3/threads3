@@ -1812,4 +1812,166 @@ func TestRemoteRegisteredSQLWorkIsReleasedByNonConstructingWorker(t *testing.T) 
 	if len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "queued" || runs[0].Error != "" {
 		t.Fatalf("remote-only run after non-constructing worker cycles = %+v", runs)
 	}
+	assignment, err := q.WorkerAssignment(ctx, "task-remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assignment.State != serve.SQLWorkerAssignmentActive || assignment.Placement != "worker-domain-remote" {
+		t.Fatalf("first remote admission did not create matching assignment: %+v", assignment)
+	}
+	if _, err := q.MigrateWorkerAssignment(ctx, "task-remote", "worker-domain-remote", "worker-domain-new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EnqueueRun(ctx, "task-remote", "tenant/user/thread", agent.Prompt("stale registry")); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("stale remote registry bypassed assignment conflict: %v", err)
+	}
+	if _, err := q.MigrateWorkerAssignment(ctx, "task-remote", "worker-domain-new", "worker-domain-remote"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-remote"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EnqueueRun(ctx, "task-remote", "tenant/user/thread", agent.Prompt("after cleanup")); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("stale remote registry bypassed assignment tombstone: %v", err)
+	}
+}
+
+func TestSQLQueueWorkerAssignmentLifecycle(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-assignments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	other, err := serve.NewSQLQueue(db, log.SQLite, "worker-assignments-other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	assignment, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if assignment.State != serve.SQLWorkerAssignmentActive || assignment.Placement != "host-a" || assignment.Revision != 1 {
+		t.Fatalf("initial assignment = %+v", assignment)
+	}
+	again, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-a")
+	if err != nil || again.Revision != assignment.Revision {
+		t.Fatalf("same-placement ensure = %+v, %v", again, err)
+	}
+	conflicted, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-b")
+	if !errors.Is(err, serve.ErrWorkerAssignmentConflict) || conflicted.Placement != "host-a" {
+		t.Fatalf("placement conflict = %+v, %v", conflicted, err)
+	}
+	if _, err := q.MigrateWorkerAssignment(ctx, "task-雪", "host-wrong", "host-b"); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("wrong-source migration error = %v", err)
+	}
+	migrated, err := q.MigrateWorkerAssignment(ctx, "task-雪", "host-a", "host-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if migrated.Placement != "host-b" || migrated.Revision != assignment.Revision+1 {
+		t.Fatalf("migrated assignment = %+v", migrated)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-a"); !errors.Is(err, serve.ErrWorkerAssignmentConflict) {
+		t.Fatalf("old placement rediscovery error = %v", err)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-b"); err != nil {
+		t.Fatalf("new placement rediscovery rejected: %v", err)
+	}
+
+	revoked, err := q.RevokeWorkerAssignment(ctx, "task-雪")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoked.State != serve.SQLWorkerAssignmentRevoked || revoked.Placement != "host-b" || revoked.Revision != migrated.Revision+1 {
+		t.Fatalf("revoked assignment = %+v", revoked)
+	}
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-雪"); err != nil {
+		t.Fatalf("idempotent revoke rejected: %v", err)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-雪", "host-b"); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("revoked rediscovery error = %v", err)
+	}
+	if _, err := q.MigrateWorkerAssignment(ctx, "task-雪", "host-b", "host-c"); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("revoked migration error = %v", err)
+	}
+	reinstated, err := q.ReinstateWorkerAssignment(ctx, "task-雪", "host-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reinstated.State != serve.SQLWorkerAssignmentActive || reinstated.Placement != "host-c" || reinstated.Revision != revoked.Revision+1 {
+		t.Fatalf("reinstated assignment = %+v (revoked %+v)", reinstated, revoked)
+	}
+
+	if _, err := q.EnsureWorkerAssignment(ctx, "task-b", "host-c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.RevokeWorkerAssignment(ctx, "task-b"); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := q.ListWorkerAssignments(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 2 || listed[0].Agent != "task-b" || listed[1].Agent != "task-雪" {
+		t.Fatalf("assignments = %+v", listed)
+	}
+	byAgent := map[string]serve.SQLWorkerAssignment{}
+	for _, entry := range listed {
+		byAgent[entry.Agent] = entry
+	}
+	if byAgent["task-b"].State != serve.SQLWorkerAssignmentRevoked || byAgent["task-雪"].State != serve.SQLWorkerAssignmentActive {
+		t.Fatalf("assignment states after per-agent revoke = %+v", byAgent)
+	}
+	preRevoked, err := q.RevokeWorkerAssignment(ctx, "cleanup-before-discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preRevoked.State != serve.SQLWorkerAssignmentRevoked || preRevoked.Placement != "" {
+		t.Fatalf("pre-discovery tombstone = %+v", preRevoked)
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "cleanup-before-discovery", "host-a"); !errors.Is(err, serve.ErrWorkerAssignmentRevoked) {
+		t.Fatalf("pre-discovery tombstone resurrected: %v", err)
+	}
+	if _, err := other.WorkerAssignment(ctx, "task-雪"); !errors.Is(err, serve.ErrWorkerAssignmentNotFound) {
+		t.Fatalf("assignment crossed scope boundary: %v", err)
+	}
+}
+
+func TestSQLQueueWorkerAssignmentValidationAndCorruption(t *testing.T) {
+	ctx := context.Background()
+	db := openSessionDB(t)
+	q, err := serve.NewSQLQueue(db, log.SQLite, "worker-assignment-validation")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	for name, test := range map[string]struct {
+		agent     string
+		placement string
+	}{
+		"empty agent":        {"", "host"},
+		"empty placement":    {"task", ""},
+		"agent NUL":          {"task\x00a", "host"},
+		"placement NUL":      {"task", "host\x00a"},
+		"invalid agent utf8": {string([]byte{0xff}), "host"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := q.EnsureWorkerAssignment(ctx, test.agent, test.placement); err == nil {
+				t.Fatal("invalid assignment accepted")
+			}
+		})
+	}
+	if _, err := q.EnsureWorkerAssignment(ctx, "task", "host"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE serve_worker_assignments SET assignment_state=? WHERE scope=? AND agent=?`, "missing", "worker-assignment-validation", "task"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.WorkerAssignment(ctx, "task"); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("corrupt assignment state accepted: %v", err)
+	}
 }
