@@ -324,6 +324,33 @@ func TestSendReasoningContent(t *testing.T) {
 	}
 }
 
+func TestSendEmptyReasoningContentForForeignToolCalls(t *testing.T) {
+	var lastBody []byte
+	srv := server(t, 200, textSSE, &lastBody)
+	c := clientFor(srv, func(cfg *Config) { cfg.SendReasoningContent = true })
+	req := &model.Request{
+		Messages: []schema.Message{
+			{Role: schema.RoleAssistant, Content: []schema.Block{
+				{Type: schema.BlockToolUse, ToolCallID: "call_foreign", ToolName: "read_file", Input: json.RawMessage(`{"path":"x"}`)},
+			}},
+		},
+	}
+	if _, err := c.Stream(context.Background(), req); err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+	var wire struct {
+		Messages []struct {
+			ReasoningContent *string `json:"reasoning_content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(lastBody, &wire); err != nil {
+		t.Fatalf("body: %v", err)
+	}
+	if wire.Messages[0].ReasoningContent == nil || *wire.Messages[0].ReasoningContent != "" {
+		t.Fatalf("reasoning_content presence/value = %v", wire.Messages[0].ReasoningContent)
+	}
+}
+
 func TestNoReasoningContentByDefault(t *testing.T) {
 	var lastBody []byte
 	srv := server(t, 200, textSSE, &lastBody)
