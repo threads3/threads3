@@ -1819,13 +1819,25 @@ func TestRemoteRegisteredSQLWorkIsReleasedByNonConstructingWorker(t *testing.T) 
 	// not the property under test; the important safety invariant is that a
 	// remote-only admission entry never becomes a terminal local failure merely
 	// because this control-plane process cannot construct the remote workspace.
-	time.Sleep(150 * time.Millisecond)
-	runs, err := svc.RunsForAgent(ctx, "task-remote")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(runs) != 1 || runs[0].ID != runID || runs[0].Status != "queued" || runs[0].Error != "" {
-		t.Fatalf("remote-only run after non-constructing worker cycles = %+v", runs)
+	deadline := time.Now().Add(2 * time.Second)
+	var runs []serve.RunSummary
+	for {
+		runs, err = svc.RunsForAgent(ctx, "task-remote")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs) == 1 && runs[0].ID == runID && runs[0].Status == "queued" && runs[0].Error == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("remote-only run after non-constructing worker cycles = %+v", runs)
+		}
+		// A dequeue/release cycle can legitimately expose the row as running
+		// while the non-constructing worker is deciding to release it. Poll the
+		// stable post-release state instead of assuming that 150 ms is enough
+		// on a loaded CI runner; the safety invariant remains that it never
+		// becomes a terminal local failure.
+		time.Sleep(10 * time.Millisecond)
 	}
 	assignment, err := q.WorkerAssignment(ctx, "task-remote")
 	if err != nil {
