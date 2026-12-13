@@ -610,6 +610,42 @@ func TestReadyMadeSubAgentStructuredOutputSatisfiesRegisteredSchema(t *testing.T
 	}
 }
 
+func TestUnschematizedSubAgentReportKeepsTextOverStructuredOutput(t *testing.T) {
+	outputSchema := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	inner := fake.New(fake.Config{Steps: []fake.Step{{Message: &schema.Message{
+		Role: schema.RoleAssistant, StopReason: schema.StopToolUse,
+		Content: []schema.Block{
+			{Type: schema.BlockText, Text: "written report"},
+			{Type: schema.BlockToolUse, ToolCallID: "out1", ToolName: agent.OutputName, Input: json.RawMessage(`{"score":9}`)},
+		},
+	}}}})
+	ready, err := agent.New(agent.Config{Name: "critic", Model: inner, Output: &agent.OutputSpec{Schema: outputSchema}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"rate the plan","subagent_type":"critic"}`),
+		text("done"),
+	}})
+	// No task response schema is registered or supplied. The structured output
+	// is therefore the child's internal final-answer mechanism, not a machine
+	// contract requested by this delegation, and the historical task report
+	// remains the child's written text.
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithSubAgents(deep.SubAgent{
+		Name: "critic", Description: "rates", Agent: ready,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "t1"); got != "written report" {
+		t.Fatalf("task report %q", got)
+	}
+}
+
 func TestReadyMadeSubAgentStructuredOutputSurvivesSchemaCorrection(t *testing.T) {
 	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
 	// The ready-made child's own output tool is intentionally broader than the

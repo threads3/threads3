@@ -416,17 +416,18 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 			return tool.Result{}, err
 		}
 		text := lastAssistantText(msgs)
-		if len(res.Output) > 0 {
-			// A ready-made child agent can use the structured-output tool instead
-			// of answering with assistant text. In that execution shape the final
-			// assistant message is the tool-call turn itself, so text alone is
-			// empty even though the run recorded a structured report. The schema
-			// validation below still canonicalizes the report, so use the durable
-			// output as the report payload rather than mistaking the empty
-			// transport text for a malformed answer.
-			text = string(res.Output)
-		}
 		if len(in.ResponseSchema) > 0 {
+			if len(res.Output) > 0 {
+				// A ready-made child agent can use the structured-output tool
+				// instead of answering with assistant text. In that execution
+				// shape the final assistant message is the tool-call turn itself,
+				// so text alone is empty even though the run recorded a
+				// structured report. The validation below still canonicalizes the
+				// report, so use durable output only when this delegation actually
+				// requested a machine-readable schema; otherwise a child's internal
+				// output mechanism must not replace its ordinary written report.
+				text = string(res.Output)
+			}
 			out, verr := agent.JSONAnswer(text, in.ResponseSchema)
 			if verr != nil {
 				if tries := countUserTurns(msgs) - 1; tries < maxSchemaRetries {
