@@ -326,7 +326,15 @@ func (c *Client) mapAssistantMessage(m schema.Message) []map[string]any {
 	} else {
 		msg["content"] = nil
 	}
-	if reasoning.Len() > 0 {
+	// DeepSeek-compatible thinking endpoints reject a replayed tool-call turn
+	// when reasoning_content is absent altogether. Cross-provider failover can
+	// legitimately have no captured reasoning for that turn (the primary model
+	// may not emit thinking, or may emit it under another provider's wire
+	// contract), so send the field with an empty string rather than omitting
+	// it. The endpoint accepts an empty value; omitting it is the protocol
+	// error. Providers whose presets disable SendReasoningContent are
+	// unaffected because the field is still never sent for them.
+	if reasoning.Len() > 0 || (c.cfg.SendReasoningContent && len(calls) > 0) {
 		msg["reasoning_content"] = reasoning.String()
 	}
 	if len(calls) > 0 {
