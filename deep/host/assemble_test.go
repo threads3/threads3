@@ -15,6 +15,7 @@ import (
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 var ctx = context.Background()
@@ -124,6 +125,33 @@ func TestGeneralPurposeResponseSchemaIsADeclaration(t *testing.T) {
 	bad.SubAgents = []agent.SubAgent{{Name: deep.GeneralPurpose, Background: true, ResponseSchema: schemaJSON}}
 	if _, err := host.FromDefinition(bad, hostWith(map[string]model.Model{"": fake.New(fake.Config{})})); err == nil || !strings.Contains(err.Error(), "cannot declare a synchronous task response schema") {
 		t.Fatalf("background schema err=%v", err)
+	}
+}
+
+func TestHostedGeneralPurposeResponseSchemaKeepsDefaultInstructions(t *testing.T) {
+	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("c1", "task", `{"description":"score the plan","subagent_type":"general-purpose"}`),
+		text("done"),
+	}})
+	def := agent.Definition{Name: "lead", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{Name: deep.GeneralPurpose, ResponseSchema: registered}}}
+	h := hostWith(map[string]model.Model{"": m})
+	var childDef agent.Definition
+	h.Children = func(_ context.Context, _ tool.Call, child agent.Definition, _, _, _ string) tool.Result {
+		childDef = child
+		return tool.TextResult(`{"score":5}`, false)
+	}
+	a, err := host.FromDefinition(def, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out.Text() != "done" {
+		t.Fatalf("run: %q %v", out.Text(), err)
+	}
+	if !strings.Contains(childDef.Instructions, "parent agent only sees your final message") {
+		t.Fatalf("hosted child instructions=%q", childDef.Instructions)
 	}
 }
 

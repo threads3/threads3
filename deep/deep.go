@@ -561,13 +561,24 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		cfg.system = strings.TrimSpace(cfg.system + "\n\n" + prof.BaseSystemPrompt)
 		out.System = cfg.system
 	}
-	if !cfg.noGeneral && !prof.NoGeneralPurpose && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
-		gp := SubAgent{Name: GeneralPurpose,
-			Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
-			SystemPrompt: GeneralPrompt}
-		if g := prof.GeneralPurpose; g != nil {
-			gp.Description, gp.SystemPrompt = cmp.Or(g.Description, gp.Description), cmp.Or(g.SystemPrompt, gp.SystemPrompt)
-		}
+	gp := SubAgent{Name: GeneralPurpose,
+		Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
+		SystemPrompt: GeneralPrompt}
+	if g := prof.GeneralPurpose; g != nil {
+		gp.Description, gp.SystemPrompt = cmp.Or(g.Description, gp.Description), cmp.Or(g.SystemPrompt, gp.SystemPrompt)
+	}
+	if i := slices.IndexFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }); i >= 0 {
+		// A general-purpose entry is a partial customization of the built-in
+		// specialist, not necessarily a replacement of every instruction. This
+		// matters for declarations that only add a model, response schema,
+		// permission boundary or approval policy: zero-valued strings mean
+		// "not customized" in this serializable struct, so they must inherit
+		// the default text rather than silently erase it. A caller that truly
+		// needs blank instructions can still supply an explicit non-empty
+		// replacement prompt.
+		specs[i].Description = cmp.Or(specs[i].Description, gp.Description)
+		specs[i].SystemPrompt = cmp.Or(specs[i].SystemPrompt, gp.SystemPrompt)
+	} else if !cfg.noGeneral && !prof.NoGeneralPurpose {
 		gp.hosted = cfg.lean && cfg.runner != nil // the host derives it from the definition
 		specs = append(specs, gp)
 	}

@@ -230,8 +230,18 @@ func (h Host) child(parent agent.Definition, scope, name string) (agent.Definiti
 	i := slices.IndexFunc(parent.SubAgents, func(s agent.SubAgent) bool { return s.Name == name })
 	if i >= 0 && declared(parent.SubAgents[i]) {
 		sa := parent.SubAgents[i]
+		instructions := sa.SystemPrompt
+		if generalName(name) && instructions == "" {
+			// The serializable general-purpose declaration has no way to
+			// distinguish "no instruction override" from an intentionally empty
+			// prompt. Schema/model/permission-only customizations must therefore
+			// inherit the same hosted default that an undeclared general-purpose
+			// child would use, rather than turning the specialist into an
+			// instructionless agent merely because it declared a response schema.
+			instructions = cmp.Or(h.GeneralPrompt, GeneralPrompt)
+		}
 		child := agent.Definition{Name: name, Model: cmp.Or(sa.Model, parent.Model), Policy: parent.Policy,
-			Tools: removeTask(parent.Tools), NoGeneralPurpose: true, Instructions: sa.SystemPrompt}
+			Tools: removeTask(parent.Tools), NoGeneralPurpose: true, Instructions: instructions}
 		return child, true
 	}
 	gp := generalName(name) && generalOffered(parent)

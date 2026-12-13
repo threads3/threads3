@@ -553,6 +553,32 @@ func TestSubAgentRegisteredResponseSchemaIsAuthoritative(t *testing.T) {
 	}
 }
 
+func TestGeneralPurposeResponseSchemaKeepsDefaultInstructions(t *testing.T) {
+	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	// One fake model is both parent and child because the declaration does not
+	// choose a separate model. The second request is therefore the child turn.
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("t1", "task", `{"description":"rate the plan","subagent_type":"general-purpose"}`),
+		text(`{"score":4}`),
+		text("done"),
+	}})
+	a, err := deep.New(m, deep.WithSubAgents(deep.SubAgent{Name: deep.GeneralPurpose, ResponseSchema: registered}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "t", deep.Prompt("go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := toolText(res, "t1"); got != `{"score":4}` {
+		t.Fatalf("structured answer %q", got)
+	}
+	reqs := m.Requests()
+	if len(reqs) != 3 || !strings.Contains(reqs[1].System, "parent agent only sees your final message") {
+		t.Fatalf("requests=%d child system=%q", len(reqs), reqs[1].System)
+	}
+}
+
 func TestReadyMadeSubAgentStructuredOutputSatisfiesRegisteredSchema(t *testing.T) {
 	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
 	inner := fake.New(fake.Config{Steps: []fake.Step{
