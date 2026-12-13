@@ -15,6 +15,7 @@ import (
 	"github.com/threads3/threads3/model"
 	"github.com/threads3/threads3/policy"
 	"github.com/threads3/threads3/schema"
+	"github.com/threads3/threads3/tool"
 )
 
 var ctx = context.Background()
@@ -69,6 +70,88 @@ func TestFromDefinitionRunsTheDefinition(t *testing.T) {
 	}
 	if got := critic.Requests(); len(got) != 1 || !strings.Contains(got[0].System, "You critique.") {
 		t.Fatalf("critic requests: %d", len(got))
+	}
+}
+
+func TestFromDefinitionEnforcesSubAgentResponseSchema(t *testing.T) {
+	lead := fake.New(fake.Config{Steps: []fake.Step{call("c1", "task", `{"description":"review","subagent_type":"critic"}`), text("done")}})
+	critic := fake.New(fake.Config{Steps: []fake.Step{text(`{"note":"unstructured"}`), text(`{"score": 8}`)}})
+	def := agent.Definition{Name: "lead", Model: "lead", Instructions: "You lead the review.", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{
+			Name: "critic", Description: "reviews drafts", SystemPrompt: "You critique.", Model: "critic",
+			ResponseSchema: json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`),
+		}}, NoGeneralPurpose: true}
+	a, err := host.FromDefinition(def, hostWith(map[string]model.Model{"lead": lead, "critic": critic}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out.Text() != "done" {
+		t.Fatalf("run: %q %v", out.Text(), err)
+	}
+	reqs := critic.Requests()
+	if len(reqs) != 2 || !strings.Contains(reqs[0].Messages[0].Content[0].Text, `"required":["score"]`) {
+		t.Fatalf("critic requests=%d first=%q", len(reqs), reqs[0].Messages[0].Content[0].Text)
+	}
+}
+
+func TestGeneralPurposeResponseSchemaIsADeclaration(t *testing.T) {
+	schemaJSON := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	// The same fake model is both parent and the unnamed general-purpose child.
+	// Its call order therefore proves the complete delegation path: parent task,
+	// malformed child answer, schema correction, canonical child answer, parent.
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("c1", "task", `{"description":"score the plan","subagent_type":"general-purpose"}`),
+		text(`{"note":"unstructured"}`),
+		text(`{"score": 6}`),
+		text("done"),
+	}})
+	def := agent.Definition{Name: "lead", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{Name: deep.GeneralPurpose, ResponseSchema: schemaJSON}}}
+	a, err := host.FromDefinition(def, hostWith(map[string]model.Model{"": m}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out.Text() != "done" {
+		t.Fatalf("run: %q %v", out.Text(), err)
+	}
+	reqs := m.Requests()
+	if len(reqs) != 4 || !strings.Contains(reqs[1].Messages[0].Content[0].Text, `"required":["score"]`) {
+		t.Fatalf("requests=%d first child=%q", len(reqs), reqs[1].Messages[0].Content[0].Text)
+	}
+
+	bad := def
+	bad.SubAgents = []agent.SubAgent{{Name: deep.GeneralPurpose, Background: true, ResponseSchema: schemaJSON}}
+	if _, err := host.FromDefinition(bad, hostWith(map[string]model.Model{"": fake.New(fake.Config{})})); err == nil || !strings.Contains(err.Error(), "cannot declare a synchronous task response schema") {
+		t.Fatalf("background schema err=%v", err)
+	}
+}
+
+func TestHostedGeneralPurposeResponseSchemaKeepsDefaultInstructions(t *testing.T) {
+	registered := json.RawMessage(`{"type":"object","required":["score"],"properties":{"score":{"type":"integer"}},"additionalProperties":false}`)
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		call("c1", "task", `{"description":"score the plan","subagent_type":"general-purpose"}`),
+		text("done"),
+	}})
+	def := agent.Definition{Name: "lead", Policy: policy.Config{Mode: policy.ModeFullAuto},
+		SubAgents: []agent.SubAgent{{Name: deep.GeneralPurpose, ResponseSchema: registered}}}
+	h := hostWith(map[string]model.Model{"": m})
+	var childDef agent.Definition
+	h.Children = func(_ context.Context, _ tool.Call, child agent.Definition, _, _, _ string) tool.Result {
+		childDef = child
+		return tool.TextResult(`{"score":5}`, false)
+	}
+	a, err := host.FromDefinition(def, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if out, err := a.Run(ctx, "review the plan"); err != nil || out.Text() != "done" {
+		t.Fatalf("run: %q %v", out.Text(), err)
+	}
+	if !strings.Contains(childDef.Instructions, "parent agent only sees your final message") {
+		t.Fatalf("hosted child instructions=%q", childDef.Instructions)
 	}
 }
 

@@ -135,6 +135,16 @@ type SubAgent struct {
 	// (nil = inherit, empty map = none).
 	Permissions []Permission
 	InterruptOn map[string]InterruptConfig
+	// ResponseSchema is the specialist's host-owned structured report contract
+	// for synchronous task delegation. When set, every task call to this
+	// sub-agent is answered as one JSON object matching the schema, even if
+	// the parent model omitted response_schema in its task input. Unlike a per-call schema, this registration is part of the
+	// sub-agent definition and therefore cannot be weakened or replaced by model
+	// text. The child prompt still receives the schema, and the existing retry
+	// loop asks the child to correct malformed answers before the parent sees
+	// the canonical JSON report. Keep the schema small: it is repeated in the
+	// child prompt for each delegation.
+	ResponseSchema json.RawMessage
 	// ReadOnly restricts a declarative sub-agent's effects on the workspace,
 	// processes and external systems. File tools are intersected with
 	// ls/read_file/glob/grep, explicitly supplied tools whose declared effect is
@@ -181,11 +191,12 @@ type TaskRequest struct {
 }
 
 type subAgents struct {
-	runner SubAgentRunner
-	hosted map[string]bool // run by the runner only
-	agents map[string]*agent.Agent
-	funcs  map[string]func(ctx context.Context, thread, prompt string) (string, error)
-	descs  []string
+	runner  SubAgentRunner
+	hosted  map[string]bool // run by the runner only
+	agents  map[string]*agent.Agent
+	funcs   map[string]func(ctx context.Context, thread, prompt string) (string, error)
+	schemas map[string]json.RawMessage
+	descs   []string
 }
 
 type taskIn struct {
@@ -238,6 +249,14 @@ func (s *subAgents) Tools() []tool.Tool {
 // resume) continues the same child instead of starting over, and the
 // child's approval pauses surface as this call's interrupt.
 func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Result, error) {
+	// A registered report contract is authoritative over model-produced input.
+	// This is deliberately not a merge or override operation: letting the parent
+	// choose a weaker schema would make the host's declared specialist contract
+	// unenforceable, while copying a large schema into model-generated JSON also
+	// needlessly increases truncation and invalid-tool-call risk.
+	if registered := s.schemas[in.SubagentType]; len(registered) > 0 {
+		in.ResponseSchema = append(json.RawMessage(nil), registered...)
+	}
 	if s.runner != nil {
 		prompt := taskPrompt(ctx, taskIn{Description: in.Description, Fork: in.Fork}) // the host enforces the schema
 		if res, ok := s.runner(ctx, c, TaskRequest{Agent: in.SubagentType, Prompt: prompt, Description: in.Description, ResponseSchema: in.ResponseSchema}); ok {
@@ -250,6 +269,18 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		out, err := fn(ctx, thread, taskPrompt(ctx, in))
 		if err != nil {
 			return tool.TextResult("sub-agent "+in.SubagentType+" failed: "+err.Error(), true), nil
+		}
+		if len(in.ResponseSchema) > 0 {
+			// Function sub-agents have no model turn to which the framework can
+			// send a schema-correction follow-up. Their report is therefore either
+			// valid canonical JSON or an explicit tool error; silently returning an
+			// unvalidated object would make the registered contract advisory only.
+			validated, verr := agent.JSONAnswer(out, in.ResponseSchema)
+			if verr != nil {
+				SubagentLifecycle(ctx, in.SubagentType, c.CallID, true, out)
+				return tool.TextResult("the sub-agent's answer does not match the response schema: "+verr.Error()+"\n"+out, true), nil
+			}
+			out = string(validated)
 		}
 		SubagentLifecycle(ctx, in.SubagentType, c.CallID, true, out)
 		return tool.TextResult(out, false), nil
@@ -304,7 +335,7 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		if err != nil && !errors.Is(err, log.ErrNotFound) {
 			return tool.Result{}, err
 		}
-		waitingInput, nested, err := childWaits(entries)
+		_, nested, err := childWaits(entries)
 		if err != nil {
 			return tool.Result{}, err
 		}
@@ -339,9 +370,12 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 				return tool.Result{}, err
 			}
 			continue
-		case waitingInput:
-			res = &agent.Result{Thread: thread, Status: agent.StatusReady}
 		default:
+			// An empty input continues an unfinished child. When the child is
+			// merely waiting for its next input it cannot start another model
+			// turn, but the replayed Result still reloads structured output
+			// committed in its durable thread; that output is essential after a
+			// schema-correction round or a parent-process restart.
 			res, err = drive(sub.Stream(ctx, thread, agent.Input{}))
 		}
 		if err != nil {
@@ -383,6 +417,17 @@ func (s *subAgents) run(ctx context.Context, c tool.Call, in taskIn) (tool.Resul
 		}
 		text := lastAssistantText(msgs)
 		if len(in.ResponseSchema) > 0 {
+			if len(res.Output) > 0 {
+				// A ready-made child agent can use the structured-output tool
+				// instead of answering with assistant text. In that execution
+				// shape the final assistant message is the tool-call turn itself,
+				// so text alone is empty even though the run recorded a
+				// structured report. The validation below still canonicalizes the
+				// report, so use durable output only when this delegation actually
+				// requested a machine-readable schema; otherwise a child's internal
+				// output mechanism must not replace its ordinary written report.
+				text = string(res.Output)
+			}
 			out, verr := agent.JSONAnswer(text, in.ResponseSchema)
 			if verr != nil {
 				if tries := countUserTurns(msgs) - 1; tries < maxSchemaRetries {

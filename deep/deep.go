@@ -32,6 +32,7 @@ package deep
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -549,7 +550,7 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		cfg.tools = append(cfg.tools, mcptool.FromServer(srv)...)
 	}
 	out.Tools = slices.Clone(cfg.tools)
-	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agent.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}}
+	subs := &subAgents{runner: cfg.runner, hosted: map[string]bool{}, agents: map[string]*agent.Agent{}, funcs: map[string]func(context.Context, string, string) (string, error){}, schemas: map[string]json.RawMessage{}}
 	specs := slices.Clone(cfg.subagents)
 	ps := cfg.profiles
 	if ps == nil {
@@ -560,13 +561,24 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		cfg.system = strings.TrimSpace(cfg.system + "\n\n" + prof.BaseSystemPrompt)
 		out.System = cfg.system
 	}
-	if !cfg.noGeneral && !prof.NoGeneralPurpose && !slices.ContainsFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }) {
-		gp := SubAgent{Name: GeneralPurpose,
-			Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
-			SystemPrompt: GeneralPrompt}
-		if g := prof.GeneralPurpose; g != nil {
-			gp.Description, gp.SystemPrompt = cmp.Or(g.Description, gp.Description), cmp.Or(g.SystemPrompt, gp.SystemPrompt)
-		}
+	gp := SubAgent{Name: GeneralPurpose,
+		Description:  "General-purpose agent with the same tools as you, for research and multi-step work that would clutter your context.",
+		SystemPrompt: GeneralPrompt}
+	if g := prof.GeneralPurpose; g != nil {
+		gp.Description, gp.SystemPrompt = cmp.Or(g.Description, gp.Description), cmp.Or(g.SystemPrompt, gp.SystemPrompt)
+	}
+	if i := slices.IndexFunc(specs, func(s SubAgent) bool { return s.Name == GeneralPurpose }); i >= 0 {
+		// A general-purpose entry is a partial customization of the built-in
+		// specialist, not necessarily a replacement of every instruction. This
+		// matters for declarations that only add a model, response schema,
+		// permission boundary or approval policy: zero-valued strings mean
+		// "not customized" in this serializable struct, so they must inherit
+		// the default text rather than silently erase it. A caller that truly
+		// needs blank instructions can still supply an explicit non-empty
+		// replacement prompt.
+		specs[i].Description = cmp.Or(specs[i].Description, gp.Description)
+		specs[i].SystemPrompt = cmp.Or(specs[i].SystemPrompt, gp.SystemPrompt)
+	} else if !cfg.noGeneral && !prof.NoGeneralPurpose {
 		gp.hosted = cfg.lean && cfg.runner != nil // the host derives it from the definition
 		specs = append(specs, gp)
 	}
@@ -646,6 +658,9 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 			Durability: cfg.durability, Multitask: cfg.multitask, RequestLog: cfg.requestLog})
 	}
 	for _, s := range specs {
+		if len(s.ResponseSchema) > 0 && s.Name != "" {
+			subs.schemas[s.Name] = append(json.RawMessage(nil), s.ResponseSchema...)
+		}
 		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
 			out.Close()
 			return cfg, nil, fmt.Errorf("deep: read-only sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)
@@ -682,6 +697,10 @@ func buildHarness(m model.Model, opts ...Option) (config, *Harness, error) {
 		async.descs = append(async.descs, fmt.Sprintf("- %s (remote): %s", r.Name, r.Description))
 	}
 	for _, s := range cfg.async {
+		if len(s.ResponseSchema) > 0 {
+			out.Close()
+			return cfg, nil, fmt.Errorf("deep: async sub-agent %q cannot declare a synchronous task response schema", s.Name)
+		}
 		if s.ReadOnly && (s.Agent != nil || s.Run != nil) {
 			out.Close()
 			return cfg, nil, fmt.Errorf("deep: read-only async sub-agent %q must be declarative; Agent and Run sub-agents own their execution stack", s.Name)
