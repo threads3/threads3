@@ -438,6 +438,125 @@ func TestNestedInvocationUsageIsIsolated(t *testing.T) {
 	}
 }
 
+func TestSteeringMessageIDMakesRetriesIdempotent(t *testing.T) {
+	ctx := context.Background()
+	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, tool.Call) (tool.Result, error) { return tool.TextResult("answer", false), nil })
+	fm := fake.New(fake.Config{Steps: []fake.Step{callStep("c1", "lookup", `{}`), textStep("done")}})
+	a, err := agent.New(agent.Config{Model: fm, Tools: []tool.Tool{lookup}, Middleware: []agent.Middleware{agent.RequireApproval("lookup")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "", agent.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusPaused || len(res.Pending) != 1 {
+		t.Fatalf("not paused for approval: %+v", res)
+	}
+	steer := schema.Message{ID: "client-steer-1", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "steer"}}}
+	if err := a.Steer(ctx, res.Thread, steer); err != nil {
+		t.Fatal(err)
+	}
+	// A transport retry after an outcome-unknown response must not become a
+	// second user instruction once the first inbox write is durable.
+	if err := a.Steer(ctx, res.Thread, steer); err != nil {
+		t.Fatalf("exact steering retry: %v", err)
+	}
+	conflict := steer
+	conflict.Content = []schema.Block{{Type: schema.BlockText, Text: "different"}}
+	if err := a.Steer(ctx, res.Thread, conflict); !errors.Is(err, schema.CodeStateConflict) {
+		t.Fatalf("conflicting steering ID error = %v", err)
+	}
+	res, err = a.Resume(ctx, res.Thread, map[string]any{res.Pending[0].Key: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("after resume: %+v", res)
+	}
+	countResumes := func() int {
+		entries, err := a.Entries(ctx, res.Thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, e := range entries {
+			if log.Resume.Is(e) {
+				count++
+			}
+		}
+		return count
+	}
+	resumesBeforeRetry := countResumes()
+	if err := a.Steer(ctx, res.Thread, steer); err != nil {
+		t.Fatalf("exact steering retry after inbox consumption: %v", err)
+	}
+	if got := countResumes(); got != resumesBeforeRetry {
+		t.Fatalf("consumed steering retry answered the next input wait: resumes %d -> %d", resumesBeforeRetry, got)
+	}
+	reqs := fm.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	count := 0
+	for _, m := range reqs[1].Messages {
+		for _, b := range m.Content {
+			if m.Role == schema.RoleUser && b.Type == schema.BlockText && b.Text == "steer" {
+				count++
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("steering text appears %d times in second model request: %+v", count, reqs[1].Messages)
+	}
+}
+
+func TestSteeringRetryAfterInputWaitAnswerIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("first"), textStep("second")}})
+	a, err := agent.New(agent.Config{Model: fm})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "steer-idle", agent.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("initial result %+v", res)
+	}
+	steer := schema.Message{ID: "client-steer-idle", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "next"}}}
+	if err := a.Steer(ctx, res.Thread, steer); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Steer(ctx, res.Thread, steer); err != nil {
+		t.Fatalf("exact input-wait steering retry: %v", err)
+	}
+	res, err = a.Continue(ctx, res.Thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != agent.StatusReady {
+		t.Fatalf("continued result %+v", res)
+	}
+	reqs := fm.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	count := 0
+	for _, m := range reqs[1].Messages {
+		for _, b := range m.Content {
+			if m.Role == schema.RoleUser && b.Type == schema.BlockText && b.Text == "next" {
+				count++
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("input-wait steering text appears %d times: %+v", count, reqs[1].Messages)
+	}
+}
+
 func TestSteeringEntersNextModelRequestOnce(t *testing.T) {
 	ctx := context.Background()
 	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
