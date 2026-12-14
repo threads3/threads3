@@ -75,7 +75,7 @@ func (a *Agent) Steer(ctx context.Context, thread string, msgs ...schema.Message
 		return closeH()
 	}
 	if scan.waiting {
-		raw, err := json.Marshal(msgs)
+		raw, err := json.Marshal(inputPayload{Messages: msgs, Steering: true})
 		if err != nil {
 			closeH()
 			return err
@@ -266,15 +266,14 @@ func scanSteerInputWait(ctx context.Context, h log.Handle) (steerInputWaitScan, 
 			if !strings.HasPrefix(d.Key, inputPrefix) {
 				continue
 			}
-			// Steer writes a bare message array when it answers an input wait.
-			// Other input payloads use the host-facing object shape and are not
-			// steering evidence; failed array decoding therefore means "not
-			// written by Steer", not corrupt durable state.
-			var msgs []schema.Message
-			if json.Unmarshal(d.Value, &msgs) != nil {
+			// Only answers explicitly marked by Steer participate in steering
+			// idempotency. Legacy bare-message input answers may carry unrelated
+			// client message IDs and must not capture that key namespace.
+			var payload inputPayload
+			if json.Unmarshal(d.Value, &payload) != nil || !payload.Steering {
 				continue
 			}
-			for _, m := range msgs {
+			for _, m := range payload.Messages {
 				if err := indexSteerMessage(out.steered, m); err != nil {
 					return out, err
 				}

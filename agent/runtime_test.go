@@ -438,6 +438,89 @@ func TestNestedInvocationUsageIsIsolated(t *testing.T) {
 	}
 }
 
+func TestOrdinaryInputMessageIDsAreNotSteeringKeys(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("first"), textStep("second")}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Model: fm, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "ordinary-input-id", agent.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordinary := schema.Message{ID: "shared-client-id", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "ordinary input"}}}
+	if err := durable.Resume(ctx, store, res.Thread, map[string]any{"agent/input/0": []schema.Message{ordinary}}); err != nil {
+		t.Fatal(err)
+	}
+	steer := schema.Message{ID: ordinary.ID, Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "steering guidance"}}}
+	if err := a.Steer(ctx, res.Thread, steer); err != nil {
+		t.Fatalf("ordinary input message ID blocked distinct steering: %v", err)
+	}
+	if _, err := a.Continue(ctx, res.Thread); err != nil {
+		t.Fatal(err)
+	}
+	reqs := fm.Requests()
+	if len(reqs) != 2 {
+		t.Fatalf("requests = %d", len(reqs))
+	}
+	texts := map[string]int{}
+	for _, m := range reqs[1].Messages {
+		for _, b := range m.Content {
+			if m.Role == schema.RoleUser && b.Type == schema.BlockText {
+				texts[b.Text]++
+			}
+		}
+	}
+	if texts["ordinary input"] != 1 || texts["steering guidance"] != 1 {
+		t.Fatalf("ordinary input and steering should both reach the model once: %+v", texts)
+	}
+}
+
+func TestHistoricalSteeringIDConflictDoesNotBlockFreshSteering(t *testing.T) {
+	ctx := context.Background()
+	fm := fake.New(fake.Config{Steps: []fake.Step{textStep("first")}})
+	store := log.NewMemory()
+	a, err := agent.New(agent.Config{Model: fm, Store: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.Invoke(ctx, "historical-steering-conflict", agent.Prompt("start"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.Open(ctx, res.Thread, log.ReadWrite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"legacy one", "legacy two"} {
+		raw, err := json.Marshal(schema.Message{ID: "legacy-shared", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Append(ctx, log.Entry{Type: "agent.inbox", Data: raw}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fresh := schema.Message{ID: "fresh-steering", Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "fresh guidance"}}}
+	if err := a.Steer(ctx, res.Thread, fresh); err != nil {
+		t.Fatalf("historical conflict blocked fresh steering ID: %v", err)
+	}
+	emptyID := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "unkeyed guidance"}}}
+	if err := a.Steer(ctx, res.Thread, emptyID); err == nil {
+		t.Fatal("a second input-wait answer unexpectedly succeeded; test setup no longer exercises the same state")
+	} else if !errors.Is(err, schema.CodeStateConflict) {
+		t.Fatalf("unkeyed follow-up error = %v", err)
+	}
+}
+
 func TestSteeringMessageIDMakesRetriesIdempotent(t *testing.T) {
 	ctx := context.Background()
 	lookup := tool.Func(tool.Spec{Name: "lookup", Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
