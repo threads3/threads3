@@ -179,7 +179,12 @@ func dedupeSteerMessages(msgs []schema.Message) ([]schema.Message, error) {
 	return out, nil
 }
 
-func indexSteerMessage(index map[string]string, m schema.Message) error {
+type steerIDState struct {
+	payload  string
+	conflict bool
+}
+
+func indexSteerMessage(index map[string]steerIDState, m schema.Message) error {
 	if m.ID == "" {
 		return nil
 	}
@@ -187,14 +192,22 @@ func indexSteerMessage(index map[string]string, m schema.Message) error {
 	if err != nil {
 		return err
 	}
-	if prior, ok := index[m.ID]; ok && prior != key {
-		return schema.Errorf(schema.CodeStateConflict, "stored steering message id %q has conflicting content", m.ID)
+	if prior, ok := index[m.ID]; ok {
+		if !prior.conflict && prior.payload == key {
+			return nil
+		}
+		// Historical logs predate steering idempotency and may already reuse an
+		// ID. Keep scanning so unrelated fresh IDs remain usable; only reuse of
+		// the ambiguous ID itself must fail closed.
+		prior.conflict = true
+		index[m.ID] = prior
+		return nil
 	}
-	index[m.ID] = key
+	index[m.ID] = steerIDState{payload: key}
 	return nil
 }
 
-func filterSteeredMessages(msgs []schema.Message, steered map[string]string) ([]schema.Message, error) {
+func filterSteeredMessages(msgs []schema.Message, steered map[string]steerIDState) ([]schema.Message, error) {
 	if len(steered) == 0 {
 		return msgs, nil
 	}
@@ -213,7 +226,7 @@ func filterSteeredMessages(msgs []schema.Message, steered map[string]string) ([]
 			out = append(out, m)
 			continue
 		}
-		if prior != key {
+		if prior.conflict || prior.payload != key {
 			return nil, schema.Errorf(schema.CodeStateConflict, "steering message id %q is already used with different content", m.ID)
 		}
 	}
@@ -224,12 +237,12 @@ type steerInputWaitScan struct {
 	key     string
 	waiting bool
 	fresh   bool
-	steered map[string]string
+	steered map[string]steerIDState
 }
 
 func scanSteerInputWait(ctx context.Context, h log.Handle) (steerInputWaitScan, error) {
 	var out steerInputWaitScan
-	out.steered = map[string]string{}
+	out.steered = map[string]steerIDState{}
 	path, err := inputWaitPath(ctx, h)
 	if err != nil {
 		return out, err

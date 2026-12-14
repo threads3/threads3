@@ -514,10 +514,8 @@ func TestHistoricalSteeringIDConflictDoesNotBlockFreshSteering(t *testing.T) {
 		t.Fatalf("historical conflict blocked fresh steering ID: %v", err)
 	}
 	emptyID := schema.Message{Role: schema.RoleUser, Content: []schema.Block{{Type: schema.BlockText, Text: "unkeyed guidance"}}}
-	if err := a.Steer(ctx, res.Thread, emptyID); err == nil {
-		t.Fatal("a second input-wait answer unexpectedly succeeded; test setup no longer exercises the same state")
-	} else if !errors.Is(err, schema.CodeStateConflict) {
-		t.Fatalf("unkeyed follow-up error = %v", err)
+	if err := a.Steer(ctx, res.Thread, emptyID); err != nil {
+		t.Fatalf("historical conflict blocked unkeyed steering: %v", err)
 	}
 }
 
