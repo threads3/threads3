@@ -284,7 +284,7 @@ type PromptProvider interface{ Prompt(PromptContext) string }
 - 自定义状态：`agent.NewState[T](name)` 存成命名空间化的 `agent.state` 条目，`Set(c, v)` 通过 `StepEntries` 原子提交，`Get(path)` 从当前分支路径取最新值。工具中间件要随工具结果原子更新状态时，用 `State.Entry(v)` 编码条目并放进 `ToolOutcome.Entries`；核心在 `tool-results` 批次里把结果和这些条目一起提交。`PromptContext.Entries` 给动态 prompt 同一条分支路径，避免它只能看到 `log.View` 的对话投影。原稿的 `State[T](name)`/`Get(view)` 不可直接实现：Go 不能同时拥有泛型类型和同名构造函数，且 `log.View` 不含自定义条目；因此 M3 固定为显式 API，M6a 补齐这两个 deep 迁移必需的原语。
 - `MaxTurns` 达到上限时暂停为 `TurnLimitPrompt` 的布尔 Await：true 用新的 turn 预算继续当前输入，false 放弃当前输入并进入下一次输入等待；不能把一个持久线程永久卡在根错误上。
 - 结构化输出：`Config.Output` + `agent.Output[T](result)`。工具有余时使用 tool strategy（合成 `final_answer` 工具，必须单独调用一次）；没有业务工具且模型声明 `StructuredOutput` 时使用 provider strategy（`ResponseFormat`）。两种策略都接受符合 schema 的纯 JSON 文本；不合规回复会写入一条请求重试的用户提醒，直到产出或达到 MaxTurns。
-- Steering：`Agent.Steer(thread, msgs...)` 写入 `agent.inbox` 条目。线程停在输入 `Await` 时，Steer 直接把它作为下一轮输入答复；停在回合中间（例如审批）时写入 inbox。下一个 model step 在步骤体内扫描 inbox，把未消费消息复制成普通 user `message`，复制件和 assistant 回复在同一个 `StepEntries` 批次提交；model 调用失败则复制件丢弃，因此不丢不重。复制件排在未决工具结果之后，避免破坏 tool_use/tool_result 邻接。线程正在运行时默认因写租约拒绝，`MultitaskEnqueue` 下等待它暂停。
+- Steering：`Agent.Steer(thread, msgs...)` 写入 `agent.inbox` 条目。线程停在输入 `Await` 时，Steer 直接把它作为下一轮输入答复；停在回合中间（例如审批）时写入 inbox。下一个 model step 在步骤体内扫描 inbox，把未消费消息复制成普通 user `message`，复制件和 assistant 回复在同一个 `StepEntries` 批次提交；model 调用失败则复制件丢弃，因此不丢不重。复制件排在未决工具结果之后，避免破坏 tool_use/tool_result 邻接。非空 `Message.ID` 是 active branch 内的 steering 幂等身份：相同 role/content 的传输重试是 no-op，冲突复用返回 state conflict，因此 HTTP 客户端在 outcome-unknown 后可以安全重试；空 ID 保留旧的非幂等行为。线程正在运行时默认因写租约拒绝，`MultitaskEnqueue` 下等待它暂停。
 
 ### 6.4 事件流
 

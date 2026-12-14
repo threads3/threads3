@@ -10,6 +10,10 @@ Worker assignments now also support an additive `migrating` lifecycle state. No 
 
 `x/serve.Config.WorkerAssignmentAdmission` is additive and off by default. Hosts that enable it must use a SQL queue implementing run recording and atomic assignment admission; server construction rejects memory or otherwise incompatible queues instead of silently weakening the invariant. The option changes routing authority only for registered agents with a non-empty placement: their first-use assignment is created atomically with queue publication, and migration/revocation rows reject later admissions even when a same-name local factory exists. Empty-placement agents keep the legacy unconstrained/local-wins behavior and require no migration.
 
+## Steering message IDs (unreleased)
+
+`Agent.Steer` now interprets a non-empty `schema.Message.ID` as the idempotency identity of that steering message within the active branch of the target thread. A retry carrying the same ID, role and content is a successful no-op even after the first write answered an input wait or was copied into the model conversation; the same ID with different role/content is a state conflict. Clients that retry steering after an outcome-unknown transport response should generate one stable unique ID per logical operator message before the first attempt. Clients that do not need this protection can leave IDs empty, preserving the prior non-idempotent behavior. Existing logs require no migration, but hosts that previously reused user-message IDs for another purpose must stop reusing them across distinct steering messages.
+
 ## Durable resume retry semantics (unreleased)
 
 `durable.Resume` remains all-or-nothing for new answers, but retrying an answer that is already present with exactly the same JSON value is now a successful no-op rather than a duplicate-answer error. This supports at-least-once service queues after uncertain crashes. Conflicting values and keys without an earlier branch-local `await` still reject the entire batch. Hosts that used the old duplicate error only as an idempotency signal can remove that workaround; no log migration is required.

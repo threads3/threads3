@@ -205,6 +205,10 @@ type inputPayload struct {
 	Key      string           `json:"key,omitempty"`
 	Messages []schema.Message `json:"messages"`
 	Entries  []log.Entry      `json:"entries,omitempty"`
+	// Steering marks input answers written by Steer. Ordinary input answers can
+	// use the legacy bare-message array shape, so the shape alone cannot decide
+	// whether message IDs are steering idempotency keys.
+	Steering bool `json:"steering,omitempty"`
 }
 
 func (p *inputPayload) UnmarshalJSON(data []byte) error {
