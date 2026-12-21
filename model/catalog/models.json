@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generated": "2026-12-06T12:50:38Z",
+  "generated": "2026-12-21T10:26:51Z",
   "source": "https://models.dev/api.json",
   "models": [
     {
@@ -447,7 +447,7 @@
     {
       "provider": "deepseek",
       "id": "deepseek-flash",
-      "display": "DeepSeek V4.1 Flash 1017",
+      "display": "DeepSeek V4.1 Flash 1214",
       "context": 1048576,
       "max_output": 393216,
       "inputs": [
@@ -693,9 +693,9 @@
         "vision": true
       },
       "price": {
-        "input_per_mtok": 0.75,
-        "output_per_mtok": 3.75,
-        "cache_read_per_mtok": 0.075
+        "input_per_mtok": 1.5,
+        "output_per_mtok": 7.5,
+        "cache_read_per_mtok": 0.15
       },
       "price_known": true
     },
@@ -752,32 +752,6 @@
         "input_per_mtok": 0.25,
         "output_per_mtok": 1.5,
         "cache_read_per_mtok": 0.025
-      },
-      "price_known": true
-    },
-    {
-      "provider": "gemini",
-      "id": "gemini-3.1-flash-lite-image",
-      "display": "Nano Banana 2 Lite",
-      "context": 65536,
-      "max_output": 4096,
-      "inputs": [
-        "text",
-        "image",
-        "video",
-        "pdf"
-      ],
-      "features": {
-        "tools": true,
-        "parallel_tools": true,
-        "thinking": true,
-        "structured_output": false,
-        "prompt_cache": false,
-        "vision": true
-      },
-      "price": {
-        "input_per_mtok": 0.25,
-        "output_per_mtok": 1.5
       },
       "price_known": true
     },
@@ -957,9 +931,9 @@
         "vision": true
       },
       "price": {
-        "input_per_mtok": 0.75,
-        "output_per_mtok": 3.75,
-        "cache_read_per_mtok": 0.075
+        "input_per_mtok": 1.5,
+        "output_per_mtok": 7.5,
+        "cache_read_per_mtok": 0.15
       },
       "price_known": true
     },
@@ -985,9 +959,9 @@
         "vision": true
       },
       "price": {
-        "input_per_mtok": 0.75,
-        "output_per_mtok": 3.75,
-        "cache_read_per_mtok": 0.075
+        "input_per_mtok": 1.5,
+        "output_per_mtok": 7.5,
+        "cache_read_per_mtok": 0.15
       },
       "price_known": true
     },
@@ -1013,9 +987,9 @@
         "vision": true
       },
       "price": {
-        "input_per_mtok": 0.75,
-        "output_per_mtok": 3.75,
-        "cache_read_per_mtok": 0.075
+        "input_per_mtok": 1.5,
+        "output_per_mtok": 7.5,
+        "cache_read_per_mtok": 0.15
       },
       "price_known": true
     },
@@ -1153,9 +1127,9 @@
         "vision": true
       },
       "price": {
-        "input_per_mtok": 0.75,
-        "output_per_mtok": 3.75,
-        "cache_read_per_mtok": 0.075
+        "input_per_mtok": 1.5,
+        "output_per_mtok": 7.5,
+        "cache_read_per_mtok": 0.15
       },
       "price_known": true
     },
@@ -1184,6 +1158,34 @@
         "input_per_mtok": 0.3,
         "output_per_mtok": 2.5,
         "cache_read_per_mtok": 0.03
+      },
+      "price_known": true
+    },
+    {
+      "provider": "gemini",
+      "id": "gemini-helium",
+      "display": "Gemini Helium",
+      "context": 1048576,
+      "max_output": 65536,
+      "inputs": [
+        "text",
+        "image",
+        "video",
+        "audio",
+        "pdf"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": true,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 1.5,
+        "output_per_mtok": 7.5,
+        "cache_read_per_mtok": 0.075
       },
       "price_known": true
     },
@@ -2107,105 +2109,6 @@
     },
     {
       "provider": "openai",
-      "id": "gpt-5",
-      "display": "GPT-5",
-      "context": 400000,
-      "max_output": 128000,
-      "inputs": [
-        "text",
-        "image"
-      ],
-      "features": {
-        "tools": true,
-        "parallel_tools": true,
-        "thinking": true,
-        "structured_output": true,
-        "prompt_cache": true,
-        "vision": true
-      },
-      "price": {
-        "input_per_mtok": 1.25,
-        "output_per_mtok": 10,
-        "cache_read_per_mtok": 0.125
-      },
-      "price_known": true
-    },
-    {
-      "provider": "openai",
-      "id": "gpt-5-mini",
-      "display": "GPT-5 Mini",
-      "context": 400000,
-      "max_output": 128000,
-      "inputs": [
-        "text",
-        "image"
-      ],
-      "features": {
-        "tools": true,
-        "parallel_tools": true,
-        "thinking": true,
-        "structured_output": true,
-        "prompt_cache": true,
-        "vision": true
-      },
-      "price": {
-        "input_per_mtok": 0.25,
-        "output_per_mtok": 2,
-        "cache_read_per_mtok": 0.025
-      },
-      "price_known": true
-    },
-    {
-      "provider": "openai",
-      "id": "gpt-5-nano",
-      "display": "GPT-5 Nano",
-      "context": 400000,
-      "max_output": 128000,
-      "inputs": [
-        "text",
-        "image"
-      ],
-      "features": {
-        "tools": true,
-        "parallel_tools": true,
-        "thinking": true,
-        "structured_output": true,
-        "prompt_cache": true,
-        "vision": true
-      },
-      "price": {
-        "input_per_mtok": 0.05,
-        "output_per_mtok": 0.4,
-        "cache_read_per_mtok": 0.005
-      },
-      "price_known": true
-    },
-    {
-      "provider": "openai",
-      "id": "gpt-5-pro",
-      "display": "GPT-5 Pro",
-      "context": 400000,
-      "max_output": 272000,
-      "inputs": [
-        "text",
-        "image"
-      ],
-      "features": {
-        "tools": true,
-        "parallel_tools": true,
-        "thinking": true,
-        "structured_output": true,
-        "prompt_cache": false,
-        "vision": true
-      },
-      "price": {
-        "input_per_mtok": 15,
-        "output_per_mtok": 120
-      },
-      "price_known": true
-    },
-    {
-      "provider": "openai",
       "id": "gpt-5.1",
       "display": "GPT-5.1",
       "context": 400000,
@@ -2737,6 +2640,42 @@
     },
     {
       "provider": "openai",
+      "id": "gpt-6-luna-healthcare",
+      "display": "GPT-6 Luna Healthcare",
+      "context": 1050000,
+      "max_output": 128000,
+      "inputs": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": true,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 0.1,
+        "output_per_mtok": 0.5,
+        "cache_read_per_mtok": 0.01,
+        "cache_write_per_mtok": 0.125,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input_per_mtok": 0.2,
+            "output_per_mtok": 0.75,
+            "cache_read_per_mtok": 0.02,
+            "cache_write_per_mtok": 0.25
+          }
+        ]
+      },
+      "price_known": true
+    },
+    {
+      "provider": "openai",
       "id": "gpt-6-sol",
       "display": "GPT-6 Sol",
       "context": 1050000,
@@ -2845,6 +2784,42 @@
       "provider": "openai",
       "id": "gpt-6.1-terra",
       "display": "GPT-6.1 Terra",
+      "context": 1050000,
+      "max_output": 128000,
+      "inputs": [
+        "text",
+        "image",
+        "pdf"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": true,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 1,
+        "output_per_mtok": 5,
+        "cache_read_per_mtok": 0.05,
+        "cache_write_per_mtok": 1.25,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input_per_mtok": 2,
+            "output_per_mtok": 7.5,
+            "cache_read_per_mtok": 0.1,
+            "cache_write_per_mtok": 2.5
+          }
+        ]
+      },
+      "price_known": true
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-6.1-terra-healthcare",
+      "display": "GPT-6.1 Terra Healthcare",
       "context": 1050000,
       "max_output": 128000,
       "inputs": [
@@ -3023,6 +2998,80 @@
     },
     {
       "provider": "openai",
+      "id": "gpt-6.3-astra",
+      "display": "GPT-6.3 Astra",
+      "context": 1050000,
+      "max_output": 128000,
+      "inputs": [
+        "text",
+        "image",
+        "pdf",
+        "audio"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": true,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 8,
+        "output_per_mtok": 40,
+        "cache_read_per_mtok": 0.4,
+        "cache_write_per_mtok": 10,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input_per_mtok": 16,
+            "output_per_mtok": 60,
+            "cache_read_per_mtok": 0.8,
+            "cache_write_per_mtok": 20
+          }
+        ]
+      },
+      "price_known": true
+    },
+    {
+      "provider": "openai",
+      "id": "gpt-6.3-astra-healthcare",
+      "display": "GPT-6.3 Astra Healthcare",
+      "context": 1050000,
+      "max_output": 128000,
+      "inputs": [
+        "text",
+        "image",
+        "pdf",
+        "audio"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": true,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 8,
+        "output_per_mtok": 40,
+        "cache_read_per_mtok": 0.4,
+        "cache_write_per_mtok": 10,
+        "tiers": [
+          {
+            "above_input_tokens": 272000,
+            "input_per_mtok": 16,
+            "output_per_mtok": 60,
+            "cache_read_per_mtok": 0.8,
+            "cache_write_per_mtok": 20
+          }
+        ]
+      },
+      "price_known": true
+    },
+    {
+      "provider": "openai",
       "id": "gpt-daybreak-blue-latest",
       "display": "Daybreak Blue",
       "context": 1050000,
@@ -3080,56 +3129,6 @@
         "output_per_mtok": 75,
         "cache_read_per_mtok": 1.25,
         "cache_write_per_mtok": 15.625
-      },
-      "price_known": true
-    },
-    {
-      "provider": "openai",
-      "id": "o3",
-      "display": "o3",
-      "context": 200000,
-      "max_output": 100000,
-      "inputs": [
-        "text",
-        "image",
-        "pdf"
-      ],
-      "features": {
-        "tools": true,
-        "parallel_tools": true,
-        "thinking": true,
-        "structured_output": true,
-        "prompt_cache": true,
-        "vision": true
-      },
-      "price": {
-        "input_per_mtok": 2,
-        "output_per_mtok": 8,
-        "cache_read_per_mtok": 0.5
-      },
-      "price_known": true
-    },
-    {
-      "provider": "openai",
-      "id": "o3-pro",
-      "display": "o3-pro",
-      "context": 200000,
-      "max_output": 100000,
-      "inputs": [
-        "text",
-        "image"
-      ],
-      "features": {
-        "tools": true,
-        "parallel_tools": true,
-        "thinking": true,
-        "structured_output": true,
-        "prompt_cache": false,
-        "vision": true
-      },
-      "price": {
-        "input_per_mtok": 20,
-        "output_per_mtok": 80
       },
       "price_known": true
     },
@@ -3272,7 +3271,8 @@
       "max_output": 262144,
       "inputs": [
         "text",
-        "image"
+        "image",
+        "video"
       ],
       "features": {
         "tools": true,
@@ -3419,6 +3419,31 @@
     },
     {
       "provider": "qwen",
+      "id": "antdigital/ling-3.2-air",
+      "display": "Ling 3.2 Air",
+      "context": 1048576,
+      "max_output": 262144,
+      "inputs": [
+        "text",
+        "image"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": false,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 0.299153,
+        "output_per_mtok": 0.897458,
+        "cache_read_per_mtok": 0.059831
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
       "id": "deepseek-v4-flash-0731",
       "display": "DeepSeek V4 Flash 0731",
       "context": 1000000,
@@ -3430,13 +3455,14 @@
         "tools": true,
         "parallel_tools": false,
         "thinking": true,
-        "structured_output": false,
-        "prompt_cache": false,
+        "structured_output": true,
+        "prompt_cache": true,
         "vision": false
       },
       "price": {
         "input_per_mtok": 0.449149,
-        "output_per_mtok": 1.347447
+        "output_per_mtok": 1.347447,
+        "cache_read_per_mtok": 0.044915
       },
       "price_known": true
     },
@@ -3484,7 +3510,32 @@
       "price": {
         "input_per_mtok": 0.29754,
         "output_per_mtok": 1.19015,
-        "cache_read_per_mtok": 0.01488
+        "cache_read_per_mtok": 0.005951
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "deepseek-v4.1-flash-1214",
+      "display": "DeepSeek V4.1 Flash 1214",
+      "context": 1000000,
+      "max_output": 393216,
+      "inputs": [
+        "text",
+        "image"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 0.298429,
+        "output_per_mtok": 1.193717,
+        "cache_read_per_mtok": 0.005969
       },
       "price_known": true
     },
@@ -3557,7 +3608,7 @@
       "id": "glm-5.2",
       "display": "GLM-5.2",
       "context": 1000000,
-      "max_output": 128000,
+      "max_output": 131072,
       "inputs": [
         "text"
       ],
@@ -3573,6 +3624,30 @@
         "input_per_mtok": 1.1,
         "output_per_mtok": 3.851,
         "cache_read_per_mtok": 0.275
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "glm-5.2-fast-preview",
+      "display": "GLM-5.2 Fast Preview",
+      "context": 1000000,
+      "max_output": 131072,
+      "inputs": [
+        "text"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": false
+      },
+      "price": {
+        "input_per_mtok": 2.2,
+        "output_per_mtok": 7.702,
+        "cache_read_per_mtok": 0.55
       },
       "price_known": true
     },
@@ -3620,6 +3695,31 @@
       "price": {
         "input_per_mtok": 2.395461,
         "output_per_mtok": 8.384113
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "glm-5.4",
+      "display": "GLM-5.4",
+      "context": 1048576,
+      "max_output": 131072,
+      "inputs": [
+        "text",
+        "image"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 1.19672,
+        "output_per_mtok": 4.188521,
+        "cache_read_per_mtok": 0.29918
       },
       "price_known": true
     },
@@ -4264,6 +4364,58 @@
     },
     {
       "provider": "qwen",
+      "id": "qwen3.5-omni-flash",
+      "display": "Qwen3.5 Omni Flash",
+      "context": 262144,
+      "max_output": 65536,
+      "inputs": [
+        "text",
+        "image",
+        "audio",
+        "video"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": false,
+        "structured_output": false,
+        "prompt_cache": false,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 0.32931,
+        "output_per_mtok": 1.99083
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "qwen3.5-omni-plus",
+      "display": "Qwen3.5 Omni Plus",
+      "context": 262144,
+      "max_output": 65536,
+      "inputs": [
+        "text",
+        "image",
+        "audio",
+        "video"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": false,
+        "structured_output": true,
+        "prompt_cache": false,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 1.047805,
+        "output_per_mtok": 5.987459
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
       "id": "qwen3.5-plus",
       "display": "Qwen3.5 Plus",
       "context": 1000000,
@@ -4680,8 +4832,8 @@
         "vision": false
       },
       "price": {
-        "input_per_mtok": 0.5,
-        "output_per_mtok": 2.18
+        "input_per_mtok": 0.59686,
+        "output_per_mtok": 2.387441
       },
       "price_known": true
     },
@@ -4703,8 +4855,8 @@
         "vision": false
       },
       "price": {
-        "input_per_mtok": 0.25,
-        "output_per_mtok": 1
+        "input_per_mtok": 0.29843,
+        "output_per_mtok": 1.19372
       },
       "price_known": true
     },
@@ -4726,8 +4878,8 @@
         "vision": false
       },
       "price": {
-        "input_per_mtok": 0.27,
-        "output_per_mtok": 1
+        "input_per_mtok": 0.59686,
+        "output_per_mtok": 1.790581
       },
       "price_known": true
     },
@@ -4749,8 +4901,8 @@
         "vision": false
       },
       "price": {
-        "input_per_mtok": 0.27,
-        "output_per_mtok": 0.42
+        "input_per_mtok": 0.29843,
+        "output_per_mtok": 0.447645
       },
       "price_known": true
     },
@@ -4803,6 +4955,104 @@
         "input_per_mtok": 1.047805,
         "output_per_mtok": 2.99373,
         "cache_read_per_mtok": 0.104781
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "vanchin/deepseek-v4-pro",
+      "display": "vanchin/deepseek-v4-pro",
+      "context": 1048576,
+      "max_output": 393216,
+      "inputs": [
+        "text"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": false
+      },
+      "price": {
+        "input_per_mtok": 1.796238,
+        "output_per_mtok": 3.592476,
+        "cache_read_per_mtok": 0.149686
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "vanchin/deepseek-v4-pro-0813",
+      "display": "vanchin/deepseek-v4-pro-0813",
+      "context": 1048576,
+      "max_output": 393216,
+      "inputs": [
+        "text"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": false
+      },
+      "price": {
+        "input_per_mtok": 1.347178,
+        "output_per_mtok": 4.041535,
+        "cache_read_per_mtok": 0.044906
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "vanchin/deepseek-v4.1-flash",
+      "display": "vanchin/deepseek-v4.1-flash",
+      "context": 1048576,
+      "max_output": 393216,
+      "inputs": [
+        "text",
+        "image"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 0.299373,
+        "output_per_mtok": 1.197492,
+        "cache_read_per_mtok": 0.005987
+      },
+      "price_known": true
+    },
+    {
+      "provider": "qwen",
+      "id": "vanchin/deepseek-v4.1-flash-1214",
+      "display": "vanchin/deepseek-v4.1-flash-1214",
+      "context": 1048576,
+      "max_output": 393216,
+      "inputs": [
+        "text",
+        "image"
+      ],
+      "features": {
+        "tools": true,
+        "parallel_tools": false,
+        "thinking": true,
+        "structured_output": true,
+        "prompt_cache": true,
+        "vision": true
+      },
+      "price": {
+        "input_per_mtok": 0.299373,
+        "output_per_mtok": 1.197492,
+        "cache_read_per_mtok": 0.005987
       },
       "price_known": true
     },
