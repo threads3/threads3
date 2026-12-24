@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+- **Conditional tool approvals.** Hosts can opt into `deep.PolicyConfig.ApprovalChecks` or `x/code.Config.ApprovalChecks` by tool name. The `approve_if` and `edit_if` decisions run a host check against the final arguments at tool execution. A failed check skips the tool and records an error result. Existing decisions and prompts stay compatible. See [the middleware guide](docs/deep-middleware.md#conditional-policy-approvals).
+
 ### Changed
 - **Policy respond approvals:** `deep.PolicyConfig.AllowRespond` now lets hosts explicitly offer the `respond` approval decision for policy-gated tools. When enabled, an operator may return operator-authored text as a successful tool result without executing the tool; the default remains `approve`/`edit`/`reject` only. `x/code` enables this explicit operator escape hatch for interactive coding approvals, including a ctrl+r respond flow in the terminal UI. Threads created before the upgrade keep their original approve/edit/reject prompts through a durable version pin, so already pending approvals remain resumable.
 - **Durable resume retry semantics:** `durable.Resume` now treats retrying an answer already present with exactly the same JSON value as a successful no-op, enabling safe at-least-once queue recovery after a crash between the durable write and acknowledgement. Unknown await keys and conflicting values still reject the whole batch. See `docs/migration.md`.
