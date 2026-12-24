@@ -20,6 +20,7 @@ const OutputName
 const StatusOutcomeUnknown Status
 const StatusPaused Status
 const StatusReady Status
+embed SteeringSource Middleware
 field ApprovalPrompt.CallID string
 field ApprovalPrompt.Input json.RawMessage
 field ApprovalPrompt.Tool string
@@ -175,10 +176,12 @@ func NamedSubAgents(...string) []SubAgent
 func New(Config) (*Agent, error)
 func NewState[T any](string) *State[T]
 func Output[T any](*Result) (T, error)
+func PollSteering(string, func(context.Context, string) ([]schema.Message, error)) Middleware
 func Prompt(string) Input
 func ReportUsage(context.Context, *schema.Usage)
 func RequireApproval(...string) Middleware
 func RuntimeOf(context.Context) *Runtime
+func SteeringRecorded([]log.Entry, schema.Message) (bool, error)
 func ValidateResumeAnswers(map[string]any) error
 func WithCallbacks(...Handler) Middleware
 func WithContext(context.Context, any) context.Context
@@ -217,6 +220,7 @@ method InputProcessor.ProcessInput(context.Context, Input) (Input, error)
 method Middleware.Name() string
 method ModelWrapper.WrapModel(ModelHandler) ModelHandler
 method PromptProvider.Prompt(PromptContext) string
+method SteeringSource.PendingSteering(context.Context, string) ([]schema.Message, error)
 method ToolProvider.Tools() []tool.Tool
 method ToolWrapper.WrapTool(ToolHandler) ToolHandler
 type Agent struct
@@ -247,6 +251,7 @@ type RunInfo = durable.RunInfo
 type Runtime struct
 type State[T any] struct
 type Status string
+type SteeringSource interface
 type SubAgent struct
 type ToolCall struct
 type ToolEvent struct

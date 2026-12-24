@@ -76,6 +76,30 @@ a, err := deep.Open("openai:gpt-5",
 
 The write handle is the thread lock. `durable.MultitaskEnqueue` waits for the current owner; `durable.MultitaskReject` returns `durable.ErrThreadBusy` immediately. In `deep`, configure this with `deep.WithMultitask`; in a custom durable workflow use `durable.WithMultitask`.
 
+### Guide an active turn
+
+A service worker can own a thread for an entire turn. Calling `Agent.Steer` from a second writer may have to wait until that turn finishes. If your host already keeps a durable inbox, install `agent.PollSteering` on the worker. It runs before each fresh model request, after tool results. It cannot change a call already in flight.
+
+```go
+func guidance(read func(context.Context, string) ([]schema.Message, error)) agent.Middleware {
+	return agent.PollSteering("operator", read)
+}
+
+// After a commit or restart, check an exact pending message before
+// removing it from the host's inbox.
+func recorded(ctx context.Context, a *agent.Agent, thread string, m schema.Message) (bool, error) {
+	path, err := a.Entries(ctx, thread)
+	if err != nil {
+		return false, err
+	}
+	return agent.SteeringRecorded(path, m)
+}
+```
+
+Add the middleware to `agent.Config.Middleware` or `deep.WithMiddleware`. Only return authorized user text or media for that thread. Use a stable, unique `schema.Message.ID` per instruction and keep the payload immutable. Return a bounded ordered batch without deleting rows. Entries already on the active branch are skipped. Conflicting content for an existing ID stops the attempt before the model call.
+
+Receipts from polling commit with the model step. If a poll, model request or log append fails, retain the pending messages and inspect the thread before recovery. Replaying a committed step skips the reader. If a turn ends without another model request, handle remaining guidance at the next input boundary. Hosts using both paths must use the same ID and content when calling `Agent.Steer`. A recorded instruction alone does not confirm any tool effect.
+
 ### Exactly-once tools and outcome-unknown recovery
 
 Finished tool calls are memoized and never run twice. Non-idempotent external tools (`tool.External`, or a write tool not marked idempotent) run through `durable.Effect`:

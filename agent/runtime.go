@@ -1013,10 +1013,19 @@ func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest,
 		return nil, nil, branchRuntime{}, err
 	}
 	path, v := branch.entries, branch.view
-	inboxEntries, inboxMessages, err := drainInbox(path)
+	// Only the owner of the active invocation can write this branch. Read
+	// queued guidance inside the fresh model step, then commit its receipts,
+	// projected user messages and reply together. Keep the prompt/runtime
+	// snapshot restricted to entries that have already committed.
+	pending, err := a.pollSteering(ctx, thread, path)
+	if err != nil {
+		return nil, nil, branchRuntime{}, durable.System(err)
+	}
+	copies, inboxMessages, err := drainInbox(path, pending...)
 	if err != nil {
 		return nil, nil, branchRuntime{}, err
 	}
+	inboxEntries := append(pending, copies...)
 	v.Messages = append(v.Messages, inboxMessages...)
 	system := v.System.Prompt()
 	if system == "" {
@@ -1054,7 +1063,7 @@ func (a *Agent) buildRequest(ctx context.Context, thread string) (*ModelRequest,
 	return req, inboxEntries, branch, nil
 }
 
-func drainInbox(path []log.Entry) ([]log.Entry, []schema.Message, error) {
+func drainInbox(path []log.Entry, pending ...log.Entry) ([]log.Entry, []schema.Message, error) {
 	consumed := map[string]bool{}
 	var inbox []log.Entry
 	for _, e := range path {
@@ -1075,7 +1084,7 @@ func drainInbox(path []log.Entry) ([]log.Entry, []schema.Message, error) {
 	}
 	var entries []log.Entry
 	var messages []schema.Message
-	for _, e := range inbox {
+	for _, e := range append(inbox, pending...) {
 		if consumed[e.ID] {
 			continue
 		}

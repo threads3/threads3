@@ -12,7 +12,9 @@ import (
 	"github.com/threads3/threads3/schema"
 )
 
-var inboxEntry = log.Register[schema.Message]("agent.inbox", func(m schema.Message) error {
+var inboxEntry = log.Register("agent.inbox", validateInboxMessage)
+
+func validateInboxMessage(m schema.Message) error {
 	if m.Role != "" && m.Role != schema.RoleUser {
 		return errors.New("inbox message must be user input")
 	}
@@ -20,7 +22,7 @@ var inboxEntry = log.Register[schema.Message]("agent.inbox", func(m schema.Messa
 		return errors.New("empty inbox message")
 	}
 	return nil
-})
+}
 
 // Steer adds user guidance to an in-progress turn. When the thread is idle
 // at its input wait, the messages instead answer that wait and start the next
@@ -241,12 +243,15 @@ type steerInputWaitScan struct {
 }
 
 func scanSteerInputWait(ctx context.Context, h log.Handle) (steerInputWaitScan, error) {
-	var out steerInputWaitScan
-	out.steered = map[string]steerIDState{}
 	path, err := inputWaitPath(ctx, h)
 	if err != nil {
-		return out, err
+		return steerInputWaitScan{}, err
 	}
+	return scanSteerPath(path)
+}
+
+func scanSteerPath(path []log.Entry) (steerInputWaitScan, error) {
+	out := steerInputWaitScan{steered: map[string]steerIDState{}}
 	resumed := map[string]bool{}
 	execution := false
 	var input string
