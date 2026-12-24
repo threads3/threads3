@@ -1,11 +1,13 @@
 package deep
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,6 +20,12 @@ import (
 	"github.com/threads3/threads3/tool"
 )
 
+// ApprovalCheck validates an operator-supplied condition against the final
+// tool call, including edited arguments. Return a safe, actionable error to
+// skip the tool. Checks must be read-only and tolerate repeated attempts.
+// Use a conditional operation in the tool itself when atomicity is required.
+type ApprovalCheck func(context.Context, tool.Call, json.RawMessage) error
+
 // PolicyConfig configures Policy.
 type PolicyConfig struct {
 	Policy policy.Config
@@ -27,6 +35,9 @@ type PolicyConfig struct {
 	// successful tool result without executing the tool, so hosts that do not
 	// want fabricated successful results can leave it disabled.
 	AllowRespond bool
+	// ApprovalChecks offers ApproveIf and EditIf for the exact tool names
+	// configured here. Ordinary approvals and automatic calls are unchanged.
+	ApprovalChecks map[string]ApprovalCheck
 }
 
 // policyRespondChangeID pins whether a thread's policy approval prompts may
@@ -35,6 +46,10 @@ type PolicyConfig struct {
 // approve/edit/reject waits resume after a binary upgrade instead of failing
 // durable execution as a nondeterministic prompt change.
 const policyRespondChangeID = "deep-policy-respond"
+
+// Pin each tool separately. Adding a second checked tool later must not
+// change a pending prompt for that tool on a thread using the first check.
+const policyCheckChangeID = "deep-policy-conditional-approval/"
 
 // RespondResultSource marks a tool_result synthesized from an operator
 // respond decision rather than produced by executing the tool. Evidence and
@@ -45,20 +60,28 @@ const RespondResultSource = "deep.approval.respond"
 type policyMW struct{ cfg PolicyConfig }
 
 // Policy enforces an agent definition's allow/ask/deny policy on every tool call.
-func Policy(cfg PolicyConfig) agent.Middleware { return policyMW{cfg: cfg} }
+func Policy(cfg PolicyConfig) agent.Middleware {
+	cfg.ApprovalChecks = maps.Clone(cfg.ApprovalChecks)
+	return policyMW{cfg: cfg}
+}
 
 func (policyMW) Name() string { return "policy" }
 
-// WrapModel eagerly initializes the respond prompt version before the first
+// WrapModel eagerly initializes the approval prompt versions before the first
 // model suspension/completion boundary. If the pin were first written inside a
 // later tool call, a perfectly new thread that merely exchanged small talk
-// would already look like a pre-upgrade thread and permanently lose respond.
+// would already look like a pre-upgrade thread and lose the new decisions.
 // The wrapper is a no-op for default hosts that do not opt in.
 func (p policyMW) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 	return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
-		if p.cfg.AllowRespond {
-			if c, ok := durable.FromContext(ctx); ok {
+		if c, ok := durable.FromContext(ctx); ok {
+			if p.cfg.AllowRespond {
 				durable.Version(c, policyRespondChangeID, 1, 2)
+			}
+			for _, name := range slices.Sorted(maps.Keys(p.cfg.ApprovalChecks)) {
+				if p.cfg.ApprovalChecks[name] != nil {
+					durable.Version(c, policyCheckChangeID+name, 1, 2)
+				}
 			}
 		}
 		return next(ctx, req)
@@ -106,6 +129,10 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		if p.cfg.AllowRespond && durable.Version(c, policyRespondChangeID, 1, 2) == 2 {
 			allowed = append(allowed, Respond)
 		}
+		check := p.cfg.ApprovalChecks[call.Name]
+		if check != nil && durable.Version(c, policyCheckChangeID+call.Name, 1, 2) == 2 {
+			allowed = append(allowed, ApproveIf, EditIf)
+		}
 		req := ApprovalRequest{CallID: call.ID, Tool: call.Name, Args: secretflow.RedactJSON(c, call.Input),
 			Description: "policy requires approval for " + call.Name, Allowed: allowed}
 		dec, err := durable.Await[Decision](c, policyApprovalKey(call), req)
@@ -115,10 +142,30 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		if !slices.Contains(allowed, dec.Type) {
 			return agent.ToolOutcome{Result: tool.TextResult("tool call answer type "+string(dec.Type)+" is not allowed", true)}, nil
 		}
+		conditional := dec.Type == ApproveIf || dec.Type == EditIf
+		if conditional && (len(dec.Condition) == 0 || bytes.Equal(bytes.TrimSpace(dec.Condition), []byte("null"))) {
+			return agent.ToolOutcome{Result: tool.TextResult("approval condition required", true)}, nil
+		}
+		if !conditional && len(dec.Condition) != 0 {
+			return agent.ToolOutcome{Result: tool.TextResult("approval condition requires approve_if or edit_if", true)}, nil
+		}
+		run := func(input json.RawMessage) (agent.ToolOutcome, error) {
+			cp := *call
+			cp.Input = slices.Clone(input)
+			if conditional {
+				cp.Tool = checkedTool{Tool: call.Tool, check: check, condition: slices.Clone(dec.Condition)}
+			}
+			return next(c, &cp)
+		}
 		switch dec.Type {
 		case Approve:
 			return next(c, call)
-		case Edit:
+		case ApproveIf:
+			if len(dec.Args) != 0 {
+				return agent.ToolOutcome{Result: tool.TextResult("approve_if does not accept replacement arguments", true)}, nil
+			}
+			return run(call.Input)
+		case Edit, EditIf:
 			if err := tool.Validate(spec, dec.Args); err != nil {
 				return agent.ToolOutcome{Result: tool.TextResult("edited arguments are invalid: "+err.Error(), true)}, nil
 			}
@@ -129,9 +176,7 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			if edited == policy.DecisionDeny {
 				return agent.ToolOutcome{Result: tool.TextResult("edited arguments are still denied by policy", true)}, nil
 			}
-			cp := *call
-			cp.Input = append(json.RawMessage(nil), dec.Args...)
-			return next(c, &cp)
+			return run(dec.Args)
 		case Respond:
 			return agent.ToolOutcome{Result: tool.TextResult(dec.Message, false), ResultSource: RespondResultSource}, nil
 		default:
@@ -142,4 +187,28 @@ func (p policyMW) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 			return agent.ToolOutcome{Result: tool.Result{IsError: true, Content: []schema.Block{{Type: schema.BlockText, Text: strings.TrimSpace(text)}}}}, nil
 		}
 	}
+}
+
+// Wrap the implementation so that a replayed outcome never consults live
+// state. The check runs inside the same durable execution as the tool, after
+// validation, policy evaluation and any secret substitution.
+type checkedTool struct {
+	tool.Tool
+	check     ApprovalCheck
+	condition json.RawMessage
+}
+
+func (t checkedTool) Execute(ctx context.Context, call tool.Call) (tool.Result, error) {
+	view := call
+	view.Input = slices.Clone(call.Input)
+	view.HiddenPaths = slices.Clone(call.HiddenPaths)
+	view.HiddenReadable = slices.Clone(call.HiddenReadable)
+	err := t.check(ctx, view, slices.Clone(t.condition))
+	if ctx.Err() != nil {
+		return tool.Result{}, ctx.Err()
+	}
+	if err != nil {
+		return tool.TextResult("approval condition failed: "+err.Error(), true), nil
+	}
+	return t.Tool.Execute(ctx, call)
 }

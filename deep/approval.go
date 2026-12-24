@@ -22,6 +22,11 @@ const (
 	Approve DecisionType = "approve"
 	Edit    DecisionType = "edit"
 	Reject  DecisionType = "reject"
+	// ApproveIf and EditIf run only when the host's execution-time
+	// precondition passes. A worker that does not offer these distinct
+	// decisions must never treat them as unconditional approval.
+	ApproveIf DecisionType = "approve_if"
+	EditIf    DecisionType = "edit_if"
 	// Respond answers the call in the tool's place: Message becomes the
 	// tool's successful result and the tool does not run.
 	Respond DecisionType = "respond"
@@ -30,11 +35,14 @@ const (
 // Decision answers an ApprovalRequest.
 type Decision struct {
 	Type DecisionType `json:"type"`
-	// Args replaces the call's input (Edit).
+	// Args replaces the call's input (Edit or EditIf).
 	Args json.RawMessage `json:"args,omitempty"`
 	// Message is returned to the model (Reject: as the reason; Respond:
 	// as the tool's result).
 	Message string `json:"message,omitempty"`
+	// Condition is opaque JSON for ApproveIf or EditIf. It is part of
+	// the durable answer and must never contain credentials.
+	Condition json.RawMessage `json:"condition,omitempty"`
 }
 
 // ApprovalRequest is the durable prompt of a paused tool call.
@@ -114,6 +122,9 @@ func (h humanInTheLoop) WrapTool(next agent.ToolHandler) agent.ToolHandler {
 		}
 		if !slices.Contains(allowed, dec.Type) {
 			return agent.ToolOutcome{Result: tool.TextResult("tool call answer type "+string(dec.Type)+" is not allowed", true)}, nil
+		}
+		if len(dec.Condition) != 0 {
+			return agent.ToolOutcome{Result: tool.TextResult("approval conditions require a configured policy check", true)}, nil
 		}
 		switch dec.Type {
 		case Approve:

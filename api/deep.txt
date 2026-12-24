@@ -1,8 +1,10 @@
 const Approve DecisionType
+const ApproveIf DecisionType
 const CompactionPrompt
 const DialectCoding
 const DialectDeepAgents
 const Edit DecisionType
+const EditIf DecisionType
 const EventCustom
 const EventMessage
 const EventSubagentEnd
@@ -110,6 +112,7 @@ field ContextConfig.NoSummarization bool
 field ContextConfig.PromptCaching string
 field ContextConfig.Summarization SummarizationConfig
 field Decision.Args json.RawMessage
+field Decision.Condition json.RawMessage
 field Decision.Message string
 field Decision.Type DecisionType
 field FileData.Content string
@@ -149,6 +152,7 @@ field PersistenceConfig.Multitask *durable.Multitask
 field PersistenceConfig.RequestLog bool
 field PersistenceConfig.Store log.Store
 field PolicyConfig.AllowRespond bool
+field PolicyConfig.ApprovalChecks map[string]ApprovalCheck
 field PolicyConfig.Env policy.Env
 field PolicyConfig.Policy policy.Config
 field Profile.BaseSystemPrompt string
@@ -378,6 +382,7 @@ method SandboxProvider.Close(context.Context, string) error
 method SandboxProvider.Open(context.Context, string) (Sandbox, bool, error)
 type Agent struct
 type AgentOption func(*agent.Config)
+type ApprovalCheck func(context.Context, tool.Call, json.RawMessage) error
 type ApprovalConfig struct
 type ApprovalRequest struct
 type AsyncSubAgent = SubAgent

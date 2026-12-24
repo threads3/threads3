@@ -40,6 +40,33 @@ Every Go identifier in this reference is verified against the source by `interna
 | 12 | `"context_pipeline"` | Always | — | Runs the explicit `agent/contextplan` transforms in order: offload old large results, truncate write/edit arguments, clear very old tool results, summarize at about 85% of the window, fit the remaining budget, and lay out cache-stable prefixes. Compaction still writes durable `log.Compaction` entries atomically with the assistant reply; folded messages can be archived under `/conversation_history/`. Each successful model call writes an `agent.context_plan` entry with token accounting and transform decisions. | `deep.WithSummarization(deep.SummarizationConfig{...})`, `deep.WithoutSummarization`, `deep.Config.Context.PromptCaching`, or replace the whole pipeline by name |
 | 13 | `"model_refusal"` | Always | — | Treats `schema.StopRefusal` as the final answer rather than an error. | Replace by name |
 
+## Conditional policy approvals
+
+An operator can review revision 7 and approve a change that sits in the queue while another person writes revision 8. Register a read-only check for each tool that supports this workflow. For example, given a host function `currentRevision(ctx, call.Input)` that returns the target's current revision and an error, configure the policy middleware like this.
+
+```go
+checks := map[string]deep.ApprovalCheck{
+    "update_document": func(ctx context.Context, call tool.Call, condition json.RawMessage) error {
+        var expected string
+        if json.Unmarshal(condition, &expected) != nil || expected == "" {
+            return errors.New("a document revision is required")
+        }
+        actual, err := currentRevision(ctx, call.Input)
+        if err != nil || expected != actual {
+            return errors.New("read the latest document and request a new review")
+        }
+        return nil
+    },
+}
+mw := deep.Policy(deep.PolicyConfig{Policy: rules, ApprovalChecks: checks})
+```
+
+Hosts using `x/code` can set `code.Config.ApprovalChecks` directly. For a paused policy call, check the advertised `ApprovalRequest.Allowed` list before sending `{"type":"approve_if","condition":"7"}`. Use `edit_if` with replacement `args` to change the proposal. Bind a condition to the final target as well as its revision when revisions are scoped to one resource. A condition is durable JSON, so keep credentials out of it. Return errors safe to share with the model.
+
+The check runs inside tool execution with the final input after validation and secret substitution. A failed check records an error result and skips the underlying tool. Recorded outcomes replay without consulting live state. Checks should tolerate retries. For atomic updates, the tool must also enforce the expected revision at storage commit time.
+
+This opt-in only extends policy prompts. Automatic calls, `approve`, `edit` and `deep.WithInterruptOn` retain their existing behavior. Use policy rules to require approval. Keep each tool's check installed across workers and for the lifetime of threads that use it. Threads that predate a check keep their existing prompts, including pending approvals.
+
 ## Sub-Agent Default Stack
 
 Declarative sub-agents configured with `deep.WithSubAgents` build a leaner stack sharing the parent's thread-log store and long-term `kv` store:

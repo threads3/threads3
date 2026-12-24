@@ -89,6 +89,9 @@ type Config struct {
 	// real directories, not symlinks relocating session storage elsewhere.
 	ConfigDir    string
 	ApprovalMode ApprovalMode
+	// ApprovalChecks lets hosts offer execution-time conditions for selected
+	// tools. It applies to both the main agent and its sub-agents.
+	ApprovalChecks map[string]deep.ApprovalCheck
 	// Rules are additional policy rules applied after the mode defaults.
 	Rules []policy.Rule
 	// SandboxNetwork allows outbound network access from shell commands. It is
@@ -1392,7 +1395,10 @@ func NewWithEnvironment(m model.Model, env *Environment, cfg Config) (*Agent, er
 	// again. Keep that as an explicit per-call respond decision: the durable
 	// approval prompt advertises it, but every call still pauses for a human
 	// answer and nothing is auto-approved.
-	pmw := deep.Policy(deep.PolicyConfig{Policy: env.Policy, Env: policy.Env{Sandboxed: true}, AllowRespond: true})
+	pmw := deep.Policy(deep.PolicyConfig{
+		Policy: env.Policy, Env: policy.Env{Sandboxed: true}, AllowRespond: true,
+		ApprovalChecks: cfg.ApprovalChecks,
+	})
 	mws := append([]agent.Middleware{pmw}, cfg.Middleware...)
 	system := cfg.SystemPrompt
 	if system == "" {

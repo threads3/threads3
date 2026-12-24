@@ -14,6 +14,7 @@ field Checkpoint.ID string
 field Checkpoint.Message string
 field Command.Args string
 field Command.Name string
+field Config.ApprovalChecks map[string]deep.ApprovalCheck
 field Config.ApprovalMode ApprovalMode
 field Config.ConfigDir string
 field Config.DeepOptions []deep.Option
