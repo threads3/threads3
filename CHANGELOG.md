@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- `deep.BudgetUsageOf(ctx)` gives downstream model middleware a read-only snapshot of pre-call run usage, including cache and delegated work.
 - `deep.BudgetExhausted` records the binding run limit, observed usage and configured cap in the same log batch as the tool-free wrap-up. Hosts can show partial progress without parsing the model response.
 - **In-turn guidance.** Optional `agent.PollSteering` middleware reads host inboxes before fresh model requests. `agent.SteeringRecorded` lets hosts reconcile pending messages against a branch. See [Guide an active turn](docs/guides.md#guide-an-active-turn).
 - **Conditional tool approvals.** Hosts can opt into `deep.PolicyConfig.ApprovalChecks` or `x/code.Config.ApprovalChecks` by tool name. The `approve_if` and `edit_if` decisions run a host check against the final arguments at tool execution. A failed check skips the tool and records an error result. Existing decisions and prompts stay compatible. See [the middleware guide](docs/deep-middleware.md#conditional-policy-approvals).
