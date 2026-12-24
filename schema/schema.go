@@ -193,7 +193,8 @@ type Message struct {
 
 // Usage reports token consumption for a model call. InputTokens is uncached
 // input; cache counters are disjoint input classes. Add them when a total
-// input count is required.
+// input count is required. OutputTokens is the full output count, including
+// reasoning. ReasoningTokens reports the reasoning subset when available.
 type Usage struct {
 	InputTokens      int64 `json:"input_tokens"`
 	OutputTokens     int64 `json:"output_tokens"`
