@@ -33,8 +33,8 @@ type BudgetConfig struct {
 	// MaxInputTokens bounds cumulative input-side tokens (input plus
 	// cache-read/cache-write) reported by providers.
 	MaxInputTokens int
-	// MaxOutputTokens bounds cumulative output tokens (output plus reasoning)
-	// reported by providers.
+	// MaxOutputTokens bounds cumulative provider-reported output tokens.
+	// OutputTokens already includes reasoning when present.
 	MaxOutputTokens int
 	// MaxDuration bounds wall-clock time since the user input opened this run.
 	// Approval and recovery waits are included deliberately: the limit is an
@@ -84,11 +84,7 @@ type budgetTotals struct {
 // provider reported usage, as token and cost consumption.
 func (t *budgetTotals) addMessage(cost *usagecost.Aggregator, m schema.Message) {
 	t.turns++
-	cost.Add(m.Provider, m.Model, m.Usage)
-	if m.Usage != nil && m.Usage.Known {
-		t.inputTokens += m.Usage.InputTokens + m.Usage.CacheReadTokens + m.Usage.CacheWriteTokens
-		t.outputTokens += m.Usage.OutputTokens + m.Usage.ReasoningTokens
-	}
+	t.addTokens(cost, m.Provider, m.Model, m.Usage)
 }
 
 // addUsage records usage telemetry that is not itself an assistant message,
@@ -99,11 +95,14 @@ func (t *budgetTotals) addUsage(cost *usagecost.Aggregator, d log.UsageData) {
 	if d.Kind == "subagent" {
 		t.turns++
 	}
-	u := d.Usage
-	cost.Add(d.Provider, d.Model, &u)
-	if u.Known {
+	t.addTokens(cost, d.Provider, d.Model, &d.Usage)
+}
+
+func (t *budgetTotals) addTokens(cost *usagecost.Aggregator, provider, model string, u *schema.Usage) {
+	cost.Add(provider, model, u)
+	if u != nil && u.Known {
 		t.inputTokens += u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens
-		t.outputTokens += u.OutputTokens + u.ReasoningTokens
+		t.outputTokens += u.OutputTokens
 	}
 }
 

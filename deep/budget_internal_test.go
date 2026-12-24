@@ -93,3 +93,39 @@ func TestPendingInputBoundaryIgnoresCompactionSummary(t *testing.T) {
 		t.Fatal("compaction summary was mistaken for fresh user input")
 	}
 }
+
+func TestBudgetCountsReasoningOnce(t *testing.T) {
+	// Output is the complete provider-reported completion. The reasoning
+	// detail describes part of that same completion.
+	m := schema.Message{Role: schema.RoleAssistant, Usage: &schema.Usage{
+		Known: true, OutputTokens: 14213, ReasoningTokens: 11995,
+	}}
+	for _, tt := range []struct {
+		limit int
+		want  bool
+	}{{24000, false}, {14214, false}, {14213, true}} {
+		b := budgetMW{cfg: BudgetConfig{MaxOutputTokens: tt.limit}}
+		got, err := b.exhausted(t.Context(), []schema.Message{m})
+		if err != nil || got != tt.want {
+			t.Errorf("limit %d: exhausted = %v, err = %v, want %v", tt.limit, got, err, tt.want)
+		}
+	}
+
+	entries := []log.Entry{messageEntryForBudgetTest(t, m)}
+	for _, kind := range []string{"subagent", "auxiliary"} {
+		e, err := log.Usage.New(log.UsageData{Kind: kind, Usage: schema.Usage{
+			Known: true, OutputTokens: 100, ReasoningTokens: 80,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, e)
+	}
+	totals, err := totalsFromEntries(nil, entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if totals.outputTokens != 14413 || totals.turns != 2 {
+		t.Fatalf("durable totals = %+v, want 14413 output tokens and 2 turns", totals)
+	}
+}
