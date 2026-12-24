@@ -387,3 +387,48 @@ func TestSteeringOpensNewBudgetBoundaryBeforeModelSeesIt(t *testing.T) {
 		t.Fatalf("old budget overrode steering; last request message %+v", last)
 	}
 }
+
+func TestBudgetExhaustionCommittedWithWrapup(t *testing.T) {
+	m := fake.New(fake.Config{Steps: []fake.Step{
+		usageCall("inspect", "ls", `{"path":"/"}`, 15, 7),
+		usageText("partial", 12, 3),
+		text("normal reply mentioning budget exhaustion"),
+	}})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(),
+		deep.WithMiddleware(deep.Budget(deep.BudgetConfig{MaxOutputTokens: 7})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	const thread = "exhausted-log"
+	for _, prompt := range []string{"inspect", "new question"} {
+		if _, err := a.Invoke(ctx, thread, deep.Prompt(prompt)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, err := a.Entries(ctx, thread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for i, e := range entries {
+		if !deep.BudgetExhausted.Is(e) {
+			continue
+		}
+		seen++
+		d, err := deep.BudgetExhausted.Decode(e)
+		if err != nil || d.Reason != "output_tokens" || d.Limit != 7 || d.Used != 7 {
+			t.Fatalf("budget exhaustion = %+v, %v", d, err)
+		}
+		if i+1 >= len(entries) || !log.Message.Is(entries[i+1]) {
+			t.Fatal("no wrap-up reply after exhaustion")
+		}
+		reply, err := log.Message.Decode(entries[i+1])
+		if err != nil || reply.Role != schema.RoleAssistant || schema.Text(reply.Content) != "partial" {
+			t.Fatalf("wrong wrap-up reply = %+v, %v", reply, err)
+		}
+	}
+	if seen != 1 {
+		t.Fatalf("budget entries = %d, want one across both runs", seen)
+	}
+}

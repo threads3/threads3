@@ -105,9 +105,9 @@ func TestBudgetCountsReasoningOnce(t *testing.T) {
 		want  bool
 	}{{24000, false}, {14214, false}, {14213, true}} {
 		b := budgetMW{cfg: BudgetConfig{MaxOutputTokens: tt.limit}}
-		got, err := b.exhausted(t.Context(), []schema.Message{m})
-		if err != nil || got != tt.want {
-			t.Errorf("limit %d: exhausted = %v, err = %v, want %v", tt.limit, got, err, tt.want)
+		hit := b.exhausted(totalsFromMessages(nil, []schema.Message{m}))
+		if (hit != nil) != tt.want {
+			t.Errorf("limit %d: exhaustion = %+v, want %v", tt.limit, hit, tt.want)
 		}
 	}
 
@@ -127,5 +127,30 @@ func TestBudgetCountsReasoningOnce(t *testing.T) {
 	}
 	if totals.outputTokens != 14413 || totals.turns != 2 {
 		t.Fatalf("durable totals = %+v, want 14413 output tokens and 2 turns", totals)
+	}
+}
+
+func TestBudgetReportsFirstBindingLimit(t *testing.T) {
+	totals := budgetTotals{turns: 4, inputTokens: 56, outputTokens: 28, costUSD: 1.25, start: time.Now().Add(-time.Minute)}
+	for _, tt := range []struct {
+		cfg  BudgetConfig
+		want BudgetExhaustedData
+	}{
+		{BudgetConfig{MaxTurns: 3, MaxOutputTokens: 28}, BudgetExhaustedData{"turns", 4, 3}},
+		{BudgetConfig{MaxInputTokens: 55}, BudgetExhaustedData{"input_tokens", 56, 55}},
+		{BudgetConfig{MaxOutputTokens: 28}, BudgetExhaustedData{"output_tokens", 28, 28}},
+		{BudgetConfig{MaxCostUSD: 1.1}, BudgetExhaustedData{"cost_usd", 1.25, 1.1}},
+	} {
+		got := (budgetMW{cfg: tt.cfg}).exhausted(totals)
+		if got == nil || *got != tt.want {
+			t.Errorf("exhaustion = %+v, want %+v", got, tt.want)
+		}
+	}
+	b := budgetMW{cfg: BudgetConfig{MaxDuration: 2 * time.Second}}
+	if hit := b.exhausted(totals); hit == nil || hit.Reason != "duration_seconds" || hit.Limit != 2 || hit.Used < 60 {
+		t.Fatalf("duration = %+v", hit)
+	}
+	if b.exhausted(budgetTotals{}) != nil {
+		t.Fatal("missing start time triggered a deadline")
 	}
 }
