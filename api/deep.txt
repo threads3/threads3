@@ -83,6 +83,11 @@ field BudgetConfig.MaxTurns int
 field BudgetExhaustedData.Limit float64
 field BudgetExhaustedData.Reason string
 field BudgetExhaustedData.Used float64
+field BudgetUsage.CostUSD float64
+field BudgetUsage.InputTokens int64
+field BudgetUsage.OutputTokens int64
+field BudgetUsage.StartedAt time.Time
+field BudgetUsage.Turns int
 field ChainEntry.Name string
 field ChainInfo.Entries []ChainEntry
 field Config.AgentOptions []AgentOption
@@ -238,6 +243,7 @@ func AskFor([]Operation, ...string) Permission
 func AudioFile(string) Part
 func Browser(BrowserConfig) agent.Middleware
 func Budget(BudgetConfig) agent.Middleware
+func BudgetUsageOf(context.Context) (BudgetUsage, bool)
 func ByTask(iter.Seq2[agent.Event, error]) iter.Seq2[TaskEvent, error]
 func CodingFileTools(...coding.Mount) []tool.Tool
 func CodingTools(...coding.Mount) []tool.Tool
@@ -398,6 +404,7 @@ type BrowserProvider interface
 type BrowserSession interface
 type BudgetConfig struct
 type BudgetExhaustedData struct
+type BudgetUsage struct
 type ChainEntry struct
 type ChainInfo struct
 type Config struct

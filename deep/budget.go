@@ -49,6 +49,29 @@ type BudgetConfig struct {
 	Catalog catalog.Catalog
 }
 
+// BudgetUsage is committed usage in the current run before a model call.
+// The current request, in-flight tools and future calls are excluded.
+// Accounting follows BudgetConfig, including cache and delegated usage.
+// Tokens and costs are best-effort when usage or prices are unavailable.
+type BudgetUsage struct {
+	Turns                     int
+	InputTokens, OutputTokens int64
+	CostUSD                   float64
+	// StartedAt is the latest user boundary, or zero if unknown.
+	StartedAt time.Time
+}
+
+type budgetUsageKey struct{}
+
+// BudgetUsageOf returns a snapshot inside a model handler wrapped by Budget,
+// including its final tool-free wrap-up. It returns false outside that scope.
+// Place an observing middleware after Budget to read the snapshot. Reading
+// does not reserve capacity, change limits, or add messages to the thread.
+func BudgetUsageOf(ctx context.Context) (BudgetUsage, bool) {
+	u, ok := ctx.Value(budgetUsageKey{}).(BudgetUsage)
+	return u, ok
+}
+
 type budgetMW struct{ cfg BudgetConfig }
 
 // Budget gives an exhausted run one tool-free wrap-up reply and then ends it.
@@ -288,6 +311,10 @@ func (b budgetMW) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 		if err != nil {
 			return nil, err
 		}
+		ctx = context.WithValue(ctx, budgetUsageKey{}, BudgetUsage{
+			Turns: totals.turns, InputTokens: totals.inputTokens, OutputTokens: totals.outputTokens,
+			CostUSD: totals.costUSD, StartedAt: totals.start,
+		})
 		hit := b.exhausted(totals)
 		if hit == nil {
 			return next(ctx, req)

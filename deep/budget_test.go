@@ -1,9 +1,11 @@
 package deep_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
+	"github.com/threads3/threads3/agent"
 	"github.com/threads3/threads3/deep"
 	"github.com/threads3/threads3/integrations/model/fake"
 	"github.com/threads3/threads3/log"
@@ -430,5 +432,53 @@ func TestBudgetExhaustionCommittedWithWrapup(t *testing.T) {
 	}
 	if seen != 1 {
 		t.Fatalf("budget entries = %d, want one across both runs", seen)
+	}
+}
+
+// An inner middleware may guide the current turn using exactly the same
+// accounting as enforcement, without adding another durable branch scan.
+func TestBudgetUsageOfModelStep(t *testing.T) {
+	if _, ok := deep.BudgetUsageOf(t.Context()); ok {
+		t.Fatal("no budget installed")
+	}
+	initial := usageCall("inspect", "ls", `{"path":"/"}`, 12, 7)
+	initial.Message.Usage.ReasoningTokens = 3
+	initial.Message.Usage.CacheReadTokens = 40
+	initial.Message.Usage.CacheWriteTokens = 4
+	m := fake.New(fake.Config{Steps: []fake.Step{initial, usageText("partial", 17, 2), text("next")}})
+	var seen []deep.BudgetUsage
+	observer := agent.MiddlewareFuncs("observe_budget", agent.MiddlewareOptions{
+		WrapModel: func(next agent.ModelHandler) agent.ModelHandler {
+			return func(call context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
+				usage, ok := deep.BudgetUsageOf(call)
+				if !ok {
+					t.Error("inner middleware did not see budget")
+				}
+				seen = append(seen, usage)
+				usage.Turns = 99
+				again, _ := deep.BudgetUsageOf(call)
+				if again.Turns != seen[len(seen)-1].Turns {
+					t.Error("observer mutated budget")
+				}
+				return next(call, req)
+			}
+		},
+	})
+	a, err := deep.New(m, deep.WithoutGeneralPurpose(), deep.WithMiddleware(deep.Budget(deep.BudgetConfig{MaxOutputTokens: 7}), observer))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	for _, prompt := range []string{"inspect", "follow up"} {
+		if _, err := a.Invoke(t.Context(), "budget-observer", deep.Prompt(prompt)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != 3 || seen[0].Turns != 0 || seen[1].Turns != 1 || seen[1].InputTokens != 56 ||
+		seen[1].OutputTokens != 7 || seen[1].StartedAt.IsZero() || seen[2].Turns != 0 || seen[2].InputTokens != 0 || seen[2].OutputTokens != 0 {
+		t.Fatalf("got %+v", seen)
+	}
+	if m.Requests()[1].ToolChoice != "none" {
+		t.Fatal("observation changed enforcement")
 	}
 }
