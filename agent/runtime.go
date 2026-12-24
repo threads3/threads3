@@ -908,6 +908,20 @@ func (a *Agent) modelStep(c durable.Ctx, thread string) (*ModelResponse, error) 
 			}
 			entries = append(entries, x)
 		}
+		// BuildView treats a repeated message ID as an intentional edit.
+		// Provider IDs can be reused across completions. Keep the wire ID
+		// in the exchange above, but never let a new reply replace a user
+		// message or orphan the tool results of an earlier assistant reply.
+		if resp.Message.ID != "" {
+			for _, previous := range req.Messages {
+				if previous.ID == resp.Message.ID {
+					local := *resp
+					local.Message.ID = id.New("msg")
+					resp = &local
+					break
+				}
+			}
+		}
 		e, err := messageEntry(resp.Message)
 		if err != nil {
 			return nil, nil, err
