@@ -2,6 +2,7 @@ package deep
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/threads3/threads3/agent"
@@ -236,56 +237,84 @@ func (b budgetMW) totals(ctx context.Context, msgs []schema.Message) (budgetTota
 	return totalsFromMessages(b.cfg.Catalog, msgs), nil
 }
 
-func (b budgetMW) exhausted(ctx context.Context, msgs []schema.Message) (bool, error) {
-	t, err := b.totals(ctx, msgs)
-	if err != nil {
-		return false, err
+// BudgetExhaustedData records the first binding limit before the tool-free
+// wrap-up call. It does not include usage from the wrap-up itself. Reason
+// identifies the unit for Used and Limit. Duration is measured in seconds.
+type BudgetExhaustedData struct {
+	Reason string  `json:"reason"` // turns, input_tokens, output_tokens, cost_usd, duration_seconds
+	Used   float64 `json:"used"`
+	Limit  float64 `json:"limit"`
+}
+
+// BudgetExhausted is committed with a budget-forced final answer. Consumers
+// can distinguish a partial handoff from a normal finish without inspecting
+// generated text or changing the provider's stop reason.
+var BudgetExhausted = log.Register[BudgetExhaustedData]("deep.budget_exhausted", func(d BudgetExhaustedData) error {
+	switch d.Reason {
+	case "turns", "input_tokens", "output_tokens", "cost_usd", "duration_seconds":
+	default:
+		return fmt.Errorf("unknown budget reason %q", d.Reason)
 	}
+	if d.Limit <= 0 || d.Used < d.Limit {
+		return fmt.Errorf("invalid budget exhaustion %v/%v", d.Used, d.Limit)
+	}
+	return nil
+})
+
+func (b budgetMW) exhausted(t budgetTotals) *BudgetExhaustedData {
 	if b.cfg.MaxTurns > 0 && t.turns >= b.cfg.MaxTurns {
-		return true, nil
+		return &BudgetExhaustedData{"turns", float64(t.turns), float64(b.cfg.MaxTurns)}
 	}
 	if b.cfg.MaxInputTokens > 0 && t.inputTokens >= int64(b.cfg.MaxInputTokens) {
-		return true, nil
+		return &BudgetExhaustedData{"input_tokens", float64(t.inputTokens), float64(b.cfg.MaxInputTokens)}
 	}
 	if b.cfg.MaxOutputTokens > 0 && t.outputTokens >= int64(b.cfg.MaxOutputTokens) {
-		return true, nil
+		return &BudgetExhaustedData{"output_tokens", float64(t.outputTokens), float64(b.cfg.MaxOutputTokens)}
 	}
 	if b.cfg.MaxCostUSD > 0 && t.costUSD >= b.cfg.MaxCostUSD {
-		return true, nil
+		return &BudgetExhaustedData{"cost_usd", t.costUSD, b.cfg.MaxCostUSD}
 	}
-	return b.cfg.MaxDuration > 0 && !t.start.IsZero() && time.Since(t.start) >= b.cfg.MaxDuration, nil
+	if b.cfg.MaxDuration > 0 && !t.start.IsZero() {
+		if elapsed := time.Since(t.start); elapsed >= b.cfg.MaxDuration {
+			return &BudgetExhaustedData{"duration_seconds", elapsed.Seconds(), b.cfg.MaxDuration.Seconds()}
+		}
+	}
+	return nil
 }
 
 func (b budgetMW) WrapModel(next agent.ModelHandler) agent.ModelHandler {
 	return func(ctx context.Context, req *agent.ModelRequest) (*agent.ModelResponse, error) {
-		exhausted, err := b.exhausted(ctx, req.Messages)
+		totals, err := b.totals(ctx, req.Messages)
 		if err != nil {
 			return nil, err
 		}
-		if !exhausted {
+		hit := b.exhausted(totals)
+		if hit == nil {
 			return next(ctx, req)
 		}
+		cp := *req
+		cp.Tools, cp.ToolChoice = nil, "none"
 		wrapped := false
 		for _, m := range req.Messages {
 			if m.ID == "budget-wrapup" {
 				wrapped = true
+				break
 			}
 		}
 		if !wrapped {
-			cp := *req
-			cp.Tools, cp.ToolChoice = nil, "none"
 			cp.Messages = append(append([]schema.Message(nil), req.Messages...), schema.Message{ID: "budget-wrapup", Role: schema.RoleUser,
 				Content: []schema.Block{{Type: schema.BlockText, Text: "The run budget is exhausted. Give one concise final answer with what you have; do not call tools."}}})
-			resp, err := next(ctx, &cp)
-			if resp != nil {
-				resp.End = true
-			}
+		}
+		resp, err := next(ctx, &cp)
+		if err != nil || resp == nil {
 			return resp, err
 		}
-		resp, err := next(ctx, req)
-		if resp != nil {
-			resp.End = true
+		entry, err := BudgetExhausted.New(*hit)
+		if err != nil {
+			return nil, err
 		}
-		return resp, err
+		resp.Entries = append(resp.Entries, entry)
+		resp.End = true
+		return resp, nil
 	}
 }

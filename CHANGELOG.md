@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- `deep.BudgetExhausted` records the binding run limit, observed usage and configured cap in the same log batch as the tool-free wrap-up. Hosts can show partial progress without parsing the model response.
 - **In-turn guidance.** Optional `agent.PollSteering` middleware reads host inboxes before fresh model requests. `agent.SteeringRecorded` lets hosts reconcile pending messages against a branch. See [Guide an active turn](docs/guides.md#guide-an-active-turn).
 - **Conditional tool approvals.** Hosts can opt into `deep.PolicyConfig.ApprovalChecks` or `x/code.Config.ApprovalChecks` by tool name. The `approve_if` and `edit_if` decisions run a host check against the final arguments at tool execution. A failed check skips the tool and records an error result. Existing decisions and prompts stay compatible. See [the middleware guide](docs/deep-middleware.md#conditional-policy-approvals).
 
@@ -20,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **JSON-RPC/SSE event wire casing:** `agent.Event` and `agent.Result` now marshal as the documented snake_case SDK protocol rather than Go-default capitalized field names. See `docs/migration.md`.
 
 ### Fixed
+- Run output budgets now count reasoning once across model messages, delegated calls and auxiliary usage. `schema.Usage.OutputTokens` already includes the reasoning subset.
 - **Repeated response IDs.** The agent assigns a fresh conversation ID when a provider reuses an existing message ID. Earlier user inputs and tool pairs remain in the active history. Enabled request logs retain the original provider ID.
 - **Steering retry idempotency:** `agent.Steer` now treats a non-empty `schema.Message.ID` as the steering message's idempotency identity within the active thread branch. Retrying the same role/content after an outcome-unknown transport write is a successful no-op even if the first write answered an input wait or was already copied into the model conversation; reusing the ID with different content fails as a state conflict. Empty IDs retain the previous non-idempotent behavior.
 - **Cross-provider reasoning replay:** OpenAI-compatible providers configured to replay `reasoning_content` now send an empty reasoning field on tool-call turns inherited from another provider when no reasoning was captured. DeepSeek-style thinking endpoints reject the absent field even though the tool call itself is valid; the empty replay preserves cross-provider fallback without fabricating chain-of-thought.

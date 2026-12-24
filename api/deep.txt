@@ -80,6 +80,9 @@ field BudgetConfig.MaxDuration time.Duration
 field BudgetConfig.MaxInputTokens int
 field BudgetConfig.MaxOutputTokens int
 field BudgetConfig.MaxTurns int
+field BudgetExhaustedData.Limit float64
+field BudgetExhaustedData.Reason string
+field BudgetExhaustedData.Used float64
 field ChainEntry.Name string
 field ChainInfo.Entries []ChainEntry
 field Config.AgentOptions []AgentOption
@@ -394,6 +397,7 @@ type BrowserConfig struct
 type BrowserProvider interface
 type BrowserSession interface
 type BudgetConfig struct
+type BudgetExhaustedData struct
 type ChainEntry struct
 type ChainInfo struct
 type Config struct
@@ -455,6 +459,7 @@ type Thread struct
 type ToolEvent = agent.ToolEvent
 type TruncateArgsConfig struct
 type UIState struct
+var BudgetExhausted
 var CompositeBackend
 var ErrNoOutput
 var ErrUnsupported
