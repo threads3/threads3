@@ -77,7 +77,7 @@ Runner：
 |---|---|---|
 | GET | `/v1/agents` | agent 目录（含能力、版本、可用性） |
 | POST | `/v1/threads` | 新建线程 |
-| GET | `/v1/threads/{id}` | 线程信息、当前状态、待办审批 |
+| GET | `/v1/threads/{id}` | 线程信息、当前状态、待办审批，支持时附带已提交的答复键 |
 | POST | `/v1/threads/{id}/runs` | 发送输入；`stream=true` 返回 SSE |
 | GET | `/v1/threads/{id}/runs` | 列出该线程当前保留的 operational run 摘要，用于发现可轮询/取消的 run id |
 | POST | `/v1/threads/{id}/resume` | 回答 Await（审批、补充输入）；`background=true` 时排队执行，`stream` 与 `background` 互斥 |
@@ -87,6 +87,10 @@ Runner：
 | GET | `/v1/threads/{id}/entries` | 日志分页（调试、审计） |
 | GET | `/v1/threads/{id}/entries/stream` | immutable 日志条目 SSE；跟随同一 store 上任意 worker 的后续追加 |
 | DELETE | `/v1/threads/{id}/runs/{run}` | 取消 |
+
+当普通待答事项仍在日志中，支持 `serve.ResumeListingQueue` 的队列会让 `GET /v1/threads/{id}` 额外返回 `submitted_answers`。它只列出该分支当前待答且已经提交到队列的顶层键。`SQLQueue` 包括仍在租约内的任务。客户端可暂时收起相应的操作按钮，保留未提交的其他待办。队列中的答复被取消后，若日志仍在等待，应重新显示相应操作。
+
+空数组表示本次查询没有匹配项。字段缺失时可能没有普通待答事项或该队列不支持查询。读取失败时会返回 `submitted_answers_unavailable: true`，此时应重新核对，避免盲目提交。队列记录只说明答复已接收，最终执行情况以运行记录和日志为准。该查询无锁，不能用于并发去重，也不涉及 `outcome_unknown` 的对账。
 
 调用级 SSE 事件就是阶段 1 的 `agent.Event` 的 JSON 形式；`Last-Event-ID` 对应持久 message 的日志 `Seq`，断线重连从该位置续传。`entries/stream` 则直接流式传输 immutable log entry，事件 id 是连续 entry `Seq`，`Last-Event-ID` 表示客户端已收到的最后一条，重连从下一条开始。
 

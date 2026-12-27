@@ -357,7 +357,39 @@ func (s *Server) handleThread(w http.ResponseWriter, r *http.Request) {
 	if active := s.activeRunStatus(r.Context(), thread); active != "" && status != "outcome_unknown" {
 		status = active
 	}
-	writeJSON(w, 200, map[string]any{"id": info.Header.ID, "agent": info.Header.Meta["agent"], "entries": info.Entries, "updated": info.Updated, "parent": info.Header.Parent, "forked_at": info.Header.ForkedAt, "status": status, "pending": pending})
+	view := map[string]any{"id": info.Header.ID, "agent": info.Header.Meta["agent"], "entries": info.Entries, "updated": info.Updated, "parent": info.Header.Parent, "forked_at": info.Header.ForkedAt, "status": status, "pending": pending}
+	if queue, ok := s.cfg.Queue.(ResumeListingQueue); ok && len(pending) > 0 {
+		projectSubmittedAnswers(r.Context(), queue, thread, pending, view)
+	}
+	writeJSON(w, 200, view)
+}
+
+// A worker can be busy with another thread after the operator has already
+// submitted an answer. Keep the log projection intact, exposing only keys
+// that the reader can already see as ordinary awaits on this branch.
+func projectSubmittedAnswers(ctx context.Context, queue ResumeListingQueue, thread string, pending []durable.Pending, view map[string]any) {
+	visible := make(map[string]bool)
+	for _, item := range pending {
+		if !item.Unknown && item.Key != "" {
+			visible[item.Key] = true
+		}
+	}
+	if len(visible) == 0 {
+		return
+	}
+	keys, err := queue.QueuedAnswerKeys(ctx, thread)
+	if err != nil {
+		view["submitted_answers_unavailable"] = true
+		return
+	}
+	submitted := make([]string, 0)
+	for _, key := range keys {
+		if visible[key] {
+			submitted = append(submitted, key)
+			delete(visible, key)
+		}
+	}
+	view["submitted_answers"] = submitted
 }
 
 func (s *Server) activeRunStatus(ctx context.Context, thread string) string {
