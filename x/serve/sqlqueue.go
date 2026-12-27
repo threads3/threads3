@@ -1747,6 +1747,42 @@ func (q *SQLQueue) writeRun(ctx context.Context, tx *sql.Tx, run *Run, keepTermi
 	return err
 }
 
+// QueuedAnswerKeys returns the distinct, sorted keys of answers still in
+// this queue, including live leases. Acknowledgement and cancellation remove
+// the queue row. Terminal run history must never keep an approval disabled.
+func (q *SQLQueue) QueuedAnswerKeys(ctx context.Context, thread string) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, q.query("SELECT input FROM serve_queue WHERE "+q.eq("scope")+" AND "+q.eq("thread_id")), q.eqArgs(q.scope, thread)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	keys := make(map[string]struct{})
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var item struct {
+			Answers map[string]json.RawMessage `json:"resume_answers"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("serve: read queued answer keys: %w", err)
+		}
+		for key := range item.Answers {
+			keys[key] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(keys))
+	for key := range keys {
+		out = append(out, key)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // Runs returns every currently retained operational row for thread. The SQL
 // table is shared runner state rather than durable workflow history: terminal
 // rows are pruned by pruneRuns, while queued/running rows remain visible so a

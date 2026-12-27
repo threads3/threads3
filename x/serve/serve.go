@@ -309,6 +309,15 @@ type Queue interface {
 	Close() error
 }
 
+// ResumeListingQueue optionally reports the top-level answer keys in queued
+// or leased background resumes for one thread. A key means the answer was
+// submitted, not that a worker applied it. Never return answer values. The
+// projection is advisory and cannot be used as an admission lock.
+type ResumeListingQueue interface {
+	Queue
+	QueuedAnswerKeys(ctx context.Context, thread string) ([]string, error)
+}
+
 // CancelingQueue can remove a task before cancellation is observed by a
 // worker. Durable queues implement it so cancellation survives restarts;
 // it is idempotent and may remove an already leased task.

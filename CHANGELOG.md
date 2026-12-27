@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- The thread REST view reports `submitted_answers` for still-pending waits on queues supporting `serve.ResumeListingQueue`. `SQLQueue` reads outstanding keys across processes without exposing answer values.
 - `deep.BudgetUsageOf(ctx)` gives downstream model middleware a read-only snapshot of pre-call run usage, including cache and delegated work.
 - `deep.BudgetExhausted` records the binding run limit, observed usage and configured cap in the same log batch as the tool-free wrap-up. Hosts can show partial progress without parsing the model response.
 - **In-turn guidance.** Optional `agent.PollSteering` middleware reads host inboxes before fresh model requests. `agent.SteeringRecorded` lets hosts reconcile pending messages against a branch. See [Guide an active turn](docs/guides.md#guide-an-active-turn).
