@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -148,7 +149,7 @@ type teeBody struct {
 	io.ReadCloser
 	c      *Capture
 	a      *Attempt
-	buf    []byte
+	buf    strings.Builder
 	n      int
 	closed bool
 }
@@ -158,14 +159,9 @@ func (t *teeBody) Read(p []byte) (int, error) {
 	if n > 0 {
 		t.c.mu.Lock()
 		t.n += n
-		if room := CaptureLimit - len(t.buf); room > 0 {
-			k := n
-			if k > room {
-				k = room
-			}
-			t.buf = append(t.buf, p[:k]...)
+		if room := CaptureLimit - t.buf.Len(); room > 0 {
+			t.buf.Write(p[:min(n, room)])
 		}
-		t.flush()
 		t.c.mu.Unlock()
 	}
 	return n, err
@@ -179,11 +175,13 @@ func (t *teeBody) Close() error {
 	return t.ReadCloser.Close()
 }
 
-// flush copies the buffer into the attempt; caller holds c.mu.
+// Snapshot only on inspection or close. The builder is append-only, so the
+// returned string remains a stable prefix without copying all earlier bytes
+// for every streamed chunk. The caller holds c.mu.
 func (t *teeBody) flush() {
-	t.a.Response = string(t.buf)
+	t.a.Response = t.buf.String()
 	t.a.ResponseBytes = t.n
-	t.a.ResponseTruncated = t.n > len(t.buf)
+	t.a.ResponseTruncated = t.n > t.buf.Len()
 	if !t.closed {
 		t.a.DurationMS = time.Since(t.a.StartedAt).Milliseconds()
 	}
